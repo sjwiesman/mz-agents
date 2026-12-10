@@ -1,8 +1,8 @@
-"""One endpoint serving S1 to S7 and S9 to S11.
+"""One app serving S1 to S7 and S9 to S11.
 
-    uv run mz-workflows serve comparisons.mz_workflows.endpoint:ENDPOINT --runtime ws://127.0.0.1:8766
+    uv run mz-workflows serve comparisons.mz_workflows.app:APP --runtime ws://127.0.0.1:8766
 
-The runtime deploys from `ENDPOINT.manifest()`. Change `code_version` whenever
+The runtime deploys from `APP.manifest()`. Change `code_version` whenever
 workflow behavior changes, then move cases with `Client.rollout`, as
 `s8_rollout.py` shows.
 """
@@ -21,9 +21,9 @@ from comparisons.mz_workflows import (
     s10_gold_perk,
     s11_dunning,
 )
-from mz_workflows import Endpoint
+from mz_workflows import App
 
-ENDPOINT = Endpoint(
+APP = App(
     [
         s1_refund.wf,
         s2_chargeback.wf,

@@ -80,7 +80,7 @@ def _iid(name: str) -> str:
 
 
 # A fixed build: the digest of the test sources would change with every edit of a test.
-MANIFEST = app.ENDPOINT.manifest().model_copy(update={"build": "blender-fixtures"})
+MANIFEST = app.APP.manifest().model_copy(update={"build": "blender-fixtures"})
 
 
 # The world, as the snapshot shows it.
@@ -491,7 +491,7 @@ def build() -> dict[str, dict]:
         "description": "An Invoke that names a code version this worker does not serve. The worker answers "
         "with an ItemError and runs nothing.",
         "request": warm["request"].model_copy(update={"case_id": "case-7", "code_version": "v0"}),
-        "response": {"error": {"type": "code_version", "message": f"this endpoint serves {CODE_VERSION!r}, not 'v0'"}},
+        "response": {"error": {"type": "code_version", "message": f"this app serves {CODE_VERSION!r}, not 'v0'"}},
     }
     bad = ObserveCall(kind="observe", observable="carrier.track", version="2", args=["TRK-3", "extra"])
     fixtures["13-observable-permanent.json"] = {

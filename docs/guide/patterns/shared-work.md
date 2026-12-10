@@ -16,7 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_workflows import ChildTimeoutError, Ctx, EffectFailedError, Endpoint, Workflow, observable
+from mz_workflows import App, ChildTimeoutError, Ctx, EffectFailedError, Workflow, observable
 from support.clients import llm
 from support.common import (
     Refund, Ticket, decide, orders, outcome_mail, payments, refund, reverse_refund, send_mail, tickets,
@@ -96,7 +96,7 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
     return ctx.end("refunded")
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf, fraud_review],
     actions=[refund, reverse_refund, send_mail],
     observables=[decide, assess_risk],

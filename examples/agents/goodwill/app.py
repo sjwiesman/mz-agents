@@ -69,10 +69,10 @@ from pydantic import BaseModel, Field
 
 from examples.models import model
 from mz_workflows import (
+    App,
     Budget,
     BudgetExceededError,
     Ctx,
-    Endpoint,
     Idempotent,
     Rate,
     Workflow,
@@ -243,7 +243,7 @@ async def handle(ctx: Ctx, t: Ticket) -> Outcome:
     return Outcome(status="declined", reason=decision.reason)
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[grant_credit, revoke_credit],
     observables=[LLM],

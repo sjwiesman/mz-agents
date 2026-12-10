@@ -1,6 +1,6 @@
 """The `mz-workflows` command line.
 
-    mz-workflows manifest module:ENDPOINT [--out FILE]
+    mz-workflows manifest module:APP [--out FILE]
     mz-workflows sql      [--part tables|views|maintenance|all] TARGET...
     mz-workflows deploy   [--url URL] [--schema agents] [--replace] TARGET...
     mz-workflows retire   [--url URL] [--schema agents] [--force] CODE_VERSION
@@ -13,10 +13,10 @@
     mz-workflows why      [--url URL] [--schema agents] WORKFLOW CASE
     mz-workflows rollout  plan|apply [--url URL] [--schema agents] WORKFLOW --to VERSION ...
     mz-workflows run      [--url URL] [--schema agents] [--listen HOST:PORT]
-    mz-workflows serve    module:ENDPOINT --runtime URL [--token T] [--workers auto|N]
-    mz-workflows dev      module:ENDPOINT [--url URL] [--schema agents] [--port P]
+    mz-workflows serve    module:APP --runtime URL [--token T] [--workers auto|N]
+    mz-workflows dev      module:APP [--url URL] [--schema agents] [--port P]
 
-A TARGET is `module:ENDPOINT`, imported with the working directory on the path, or a
+A TARGET is `module:APP`, imported with the working directory on the path, or a
 manifest JSON file as `mz-workflows manifest` writes it. `deploy` records the manifests
 in the engine, `run` reads them from there and listens for workers, and `serve` connects
 worker processes to a runtime, one per core by default. --url defaults to $MZ_URL. For
@@ -40,10 +40,10 @@ DEFAULT_LISTEN = "127.0.0.1:8766"
 
 
 def load_manifest(source: str) -> Manifest:
-    """Reads a manifest from a `module:ENDPOINT` target, a manifest JSON file, or a protocol fixture file
+    """Reads a manifest from a `module:APP` target, a manifest JSON file, or a protocol fixture file
     of kind "manifest"."""
     if not Path(source).is_file() and ":" in source and not source.endswith(".json"):
-        return _endpoint(source).manifest()
+        return _app(source).manifest()
     doc = json.loads(Path(source).read_text())
     if doc.get("kind") == "manifest":  # A protocol fixture file.
         doc = doc["manifest"]
@@ -59,7 +59,7 @@ def _connect(args: argparse.Namespace):
 
 
 def cmd_manifest(args: argparse.Namespace) -> None:
-    text = json.dumps(_endpoint(args.target).manifest().model_dump(mode="json", by_alias=True), indent=2)
+    text = json.dumps(_app(args.target).manifest().model_dump(mode="json", by_alias=True), indent=2)
     if args.out is None:
         print(text)
     else:
@@ -210,7 +210,7 @@ def cmd_rollout(args: argparse.Namespace) -> None:
                 canary_percent=args.canary,
                 drain=args.drain,
                 force=getattr(args, "force", False),
-                endpoint=args.endpoint,
+                app=args.app,
             )
         except (RolloutRefused, ValueError) as e:
             sys.exit(f"error: {e}")
@@ -220,11 +220,11 @@ def cmd_rollout(args: argparse.Namespace) -> None:
         print(f"rolled {args.workflow} out to {args.to}" + (f" for {args.canary}% of cases" if args.canary else ""))
 
 
-def _endpoint(target: str):
-    from mz_workflows.sdk.endpoint import load_endpoint
+def _app(target: str):
+    from mz_workflows.sdk.app import load_app
 
     try:
-        return load_endpoint(target)
+        return load_app(target)
     except ValueError as e:
         sys.exit(f"error: {e}")
 
@@ -310,12 +310,12 @@ def cmd_dev(args: argparse.Namespace) -> None:
         check_reachable(url)
     except Unreachable as e:
         sys.exit(f"error: {e}")
-    endpoint = _endpoint(args.target)
+    app = _app(args.target)
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(message)s")
 
     def ready(runtime_url: str) -> None:
         print(
-            f"serving {[w.name for w in endpoint.workflows]} to the runtime at {runtime_url}, engine in schema "
+            f"serving {[w.name for w in app.workflows]} to the runtime at {runtime_url}, engine in schema "
             f"{args.schema} of {url}",
             flush=True,
         )
@@ -323,7 +323,7 @@ def cmd_dev(args: argparse.Namespace) -> None:
     try:
         asyncio.run(
             run_dev(
-                endpoint,
+                app,
                 url=url,
                 schema=args.schema,
                 port=args.port,
@@ -344,10 +344,10 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--url", default=os.environ.get("MZ_URL"), help="Materialize URL (default: $MZ_URL)")
             p.add_argument("--schema", default=DEFAULT_SCHEMA, help=f"engine schema (default: {DEFAULT_SCHEMA})")
         if manifests:
-            p.add_argument("manifests", nargs="+", metavar="TARGET", help="module:ENDPOINT or a manifest JSON file")
+            p.add_argument("manifests", nargs="+", metavar="TARGET", help="module:APP or a manifest JSON file")
 
-    p = sub.add_parser("manifest", help="print the manifest of an SDK endpoint as JSON, for a deploy from CI")
-    p.add_argument("target", metavar="module:ENDPOINT")
+    p = sub.add_parser("manifest", help="print the manifest of an app as JSON, for a deploy from CI")
+    p.add_argument("target", metavar="module:APP")
     p.add_argument("--out", metavar="FILE", help="write to FILE instead of standard output")
     p.set_defaults(fn=cmd_manifest)
 
@@ -433,8 +433,8 @@ def main(argv: list[str] | None = None) -> None:
         q.add_argument("workflow", metavar="WORKFLOW")
         q.add_argument("--to", required=True, metavar="VERSION", help="the code version to move to")
         q.add_argument(
-            "--endpoint",
-            metavar="module:ENDPOINT",
+            "--app",
+            metavar="module:APP",
             help="the code of VERSION, imported and run in this process to plan; it must be the build deployed",
         )
         q.add_argument(
@@ -451,8 +451,8 @@ def main(argv: list[str] | None = None) -> None:
 
     from mz_workflows.sdk.worker import SWITCH_INTERVAL
 
-    p = sub.add_parser("serve", help="connect worker processes serving an SDK endpoint to a runtime")
-    p.add_argument("target", metavar="module:ENDPOINT")
+    p = sub.add_parser("serve", help="connect worker processes serving an app to a runtime")
+    p.add_argument("target", metavar="module:APP")
     p.add_argument(
         "--runtime", required=True, metavar="URL", help="where the runtime listens: ws://host:port or wss://"
     )
@@ -503,7 +503,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("dev", help="deploy, run the runtime and connect a worker to it in one process")
     common(p, manifests=False)
-    p.add_argument("target", metavar="module:ENDPOINT")
+    p.add_argument("target", metavar="module:APP")
     p.add_argument("--port", type=int, default=0, help="the port the runtime listens on (default: a free one)")
     p.add_argument("--log-level", default="warning")
     p.set_defaults(fn=cmd_dev)

@@ -88,7 +88,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     story.start()
     for record in (app.OUTBOX, app.APPLIED, app.PROMPTS):
         record.clear()
-    async with running_demo("agent_hr", app.ENDPOINT, SETUP, keep=keep, quiet=quiet) as demo:
+    async with running_demo("agent_hr", app.APP, SETUP, keep=keep, quiet=quiet) as demo:
         demo.client.start("hr_assistant", "conv-maria", {"user_name": "maria"})
         demo.client.start("hr_assistant", "conv-pat", {"user_name": "pat"})
         turns = {"conv-maria": 0, "conv-pat": 0}

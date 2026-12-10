@@ -48,7 +48,7 @@ The base of every exception the SDK raises to user code. Catching it catches all
 class UsageError(MzWorkflowsError)
 ```
 
-The SDK was used wrongly: an undeclared field, a view not registered on the endpoint, a `Pending` never awaited, a body that awaited something other than `ctx`, a naive datetime, an invalid declaration, `ctx.maintain` on an action without `undo=` or inside a step, `ctx.end` outside the body. Raised in a body, it fails the run. Raised by a declaration or by `Endpoint`, it fails at import or startup.
+The SDK was used wrongly: an undeclared field, a view not registered on the app, a `Pending` never awaited, a body that awaited something other than `ctx`, a naive datetime, an invalid declaration, `ctx.maintain` on an action without `undo=` or inside a step, `ctx.end` outside the body. Raised in a body, it fails the run. Raised by a declaration or by `App`, it fails at import or startup.
 
 ## `ObservableError`
 

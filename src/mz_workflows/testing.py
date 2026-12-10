@@ -73,8 +73,8 @@ from mz_workflows.runtime.schema import DEFAULT_RETENTION
 from mz_workflows.runtime.sqltext import ident, relation
 from mz_workflows.sdk import (
     Action,
+    App,
     ApprovalClosedError,
-    Endpoint,
     Observable,
     OutcomeUnknownError,
     PermanentError,
@@ -295,7 +295,7 @@ class Simulation:
     """Runs workflows on the real engine and runtime, for tests. See the module
     docstring for an example.
 
-    Serves `workflows` with `actions`, `observables` and `views`, as an Endpoint does.
+    Serves `workflows` with `actions`, `observables` and `views`, as an App does.
     Action and observable bodies are replaced by scripts (`sim.action`, `sim.observable`).
     `url` is the Materialize to use (default: $MZ_URL, else a local one). The
     Simulation creates a scratch database there with the world relations and the
@@ -362,10 +362,10 @@ class Simulation:
         self._observables: dict[str, ObservableScript] = {}
         self._actions: dict[str, ActionScript] = {}
         self._faults = Faults()
-        self._endpoints: dict[str, Endpoint] = {}  # By code version.
-        self.endpoint = self._serve(workflows, actions, observables, views, "sim")
+        self._apps: dict[str, App] = {}  # By code version.
+        self.app = self._serve(workflows, actions, observables, views, "sim")
         with scaled(self._factor):
-            manifest = self.endpoint.manifest()
+            manifest = self.app.manifest()
 
         base = url or os.environ.get("MZ_URL", DEFAULT_URL)
         self.db = f"sim_{uuid.uuid4().hex[:10]}"
@@ -421,10 +421,10 @@ class Simulation:
         wait(lambda r: r.started.is_set(), "start")
 
     async def _connect(self, code_version: str | None) -> None:
-        """Connects `workers` workers of each endpoint, or of the one at `code_version`, to every runtime."""
+        """Connects `workers` workers of each app, or of the one at `code_version`, to every runtime."""
         with scaled(self._factor):
             for r in self.runtimes:
-                for e in self._endpoints.values():
+                for e in self._apps.values():
                     if e.code_version in self._stopped or code_version not in (None, e.code_version):
                         continue
                     for i in range(self._worker_count):
@@ -438,7 +438,7 @@ class Simulation:
         away across a restart until `start_workers`. By default they go as a crashed process does: what
         they were running gets no answer. With `drain` they answer what they have first. Work for a
         version with no worker waits."""
-        self._stopped |= set(self._endpoints) if code_version is None else {code_version}
+        self._stopped |= set(self._apps) if code_version is None else {code_version}
 
         async def stop() -> None:
             gone = [w for w in self.workers if code_version is None or w.code_version == code_version]
@@ -482,8 +482,8 @@ class Simulation:
         observables: Sequence[Observable],
         views: Sequence[View],
         code_version: str,
-    ) -> Endpoint:
-        """An endpoint of `workflows` at `code_version`. Its observables and actions are copies whose
+    ) -> App:
+        """An app of `workflows` at `code_version`. Its observables and actions are copies whose
         bodies are the scripts, which every code version shares by name."""
         for t in observables:
             self._observables.setdefault(t.name, ObservableScript(t))
@@ -492,15 +492,15 @@ class Simulation:
         observable_copies = [t.with_body(self._observables[t.name]._run) for t in observables]
         action_copies = [a.with_body(self._actions[a.name]._run) for a in actions]
         with scaled(self._factor):
-            endpoint = Endpoint(
+            app = App(
                 list(workflows),
                 actions=action_copies,
                 observables=observable_copies,
                 views=views,
                 code_version=code_version,
             )
-        self._endpoints[code_version] = endpoint
-        return endpoint
+        self._apps[code_version] = app
+        return app
 
     def deploy(
         self,
@@ -528,16 +528,16 @@ class Simulation:
         `mz-workflows deploy --replace` does. Every open case then re-runs on it.
 
         Raises ValueError for a code version already served."""
-        if code_version in self._endpoints:
+        if code_version in self._apps:
             raise ValueError(f"code version {code_version!r} is already served")
         asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
         if replace:
-            self._endpoints.clear()
-        endpoint = self._serve(workflows, actions, observables, views, code_version)
+            self._apps.clear()
+        app = self._serve(workflows, actions, observables, views, code_version)
         if replace:
-            self.endpoint = endpoint
+            self.app = app
         with scaled(self._factor):
-            manifest = endpoint.manifest()
+            manifest = app.manifest()
         with self._lock:
             self._create_world(manifest.views)
             deploy(self.conn, [manifest], replace=replace)
@@ -556,7 +556,7 @@ class Simulation:
             finally:
                 self.conn.execute("SET search_path = agents, public")
         asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
-        self._endpoints.pop(code_version, None)
+        self._apps.pop(code_version, None)
         self._start_runtime()
         return uses
 
@@ -634,7 +634,7 @@ class Simulation:
         force: bool = False,
     ) -> RolloutPlan | None:
         """Moves the open cases of `workflow` to the code version `to` that this
-        Simulation serves, as `Client.rollout` does with its Endpoint. Settle
+        Simulation serves, as `Client.rollout` does with its App. Settle
         afterwards to let the moved cases re-run.
 
             print(sim.rollout(wf, "v2", plan=True))  # What would change, nothing written
@@ -643,8 +643,8 @@ class Simulation:
         from mz_workflows.runtime.db import Database
         from mz_workflows.runtime.rollout import apply_rollout, plan_rollout
 
-        endpoint = self._endpoints.get(to)
-        if endpoint is None:
+        app = self._apps.get(to)
+        if app is None:
             raise ValueError(f"this Simulation serves no code version {to!r}")
 
         async def run() -> RolloutPlan | None:
@@ -654,7 +654,7 @@ class Simulation:
                     if plan:
                         return await plan_rollout(
                             conn,
-                            endpoint,
+                            app,
                             name_of(workflow),
                             to,
                             canary_percent=canary_percent,
@@ -662,7 +662,7 @@ class Simulation:
                         )
                     return await apply_rollout(
                         conn,
-                        endpoint,
+                        app,
                         name_of(workflow),
                         to,
                         canary_percent=canary_percent,

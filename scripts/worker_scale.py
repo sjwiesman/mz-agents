@@ -5,7 +5,7 @@ workload keeps the workers busy within the global invoke cap.
     uv run python scripts/worker_scale.py --workers 4 --cpu-ms 0.25 --fetch-ms 6.2 --cap 64
 
 For each worker count it starts the runtime's listener and dispatcher in this process, and
-`mz-workflows serve scripts.worker_scale:ENDPOINT --workers N` as a child. Lanes lease an invoke credit
+`mz-workflows serve scripts.worker_scale:APP --workers N` as a child. Lanes lease an invoke credit
 and send an invocation whose body spends about `--cpu-ms` of CPU and reads nothing, for `--seconds`. No
 engine is involved, so the dispatcher, the adaptive invoke limit and the workers are all that is measured.
 With `--fetch-ms`, the body also reads one row it is not sent: each invocation fetches it, and the runtime
@@ -34,7 +34,7 @@ sys.path.insert(0, str(ROOT))
 from pydantic import BaseModel  # noqa: E402
 
 from mz_workflows import Workflow, view  # noqa: E402
-from mz_workflows.sdk import Endpoint  # noqa: E402
+from mz_workflows.sdk import App  # noqa: E402
 
 LOOPS = int(os.environ.get("WORKER_SCALE_LOOPS", "0"))  # Set by the driver from --cpu-ms.
 CPU_MS = 0.0
@@ -67,7 +67,7 @@ def read_then_burn(ctx, inp) -> int:
     return ctx.end((x & 1) + v)
 
 
-ENDPOINT = Endpoint([wf, fetching], views=[cells], code_version="scale")
+APP = App([wf, fetching], views=[cells], code_version="scale")
 
 
 def cpu_seconds(pids: list[int]) -> float | None:
@@ -102,10 +102,10 @@ async def measure(workers: int, seconds: float, lanes_per_worker: int, fetch_ms:
     from mz_workflows.runtime.registry import Registry
 
     # The manifest the workers send, built from the module they import, not from `__main__`.
-    endpoint = importlib.import_module("scripts.worker_scale").ENDPOINT
+    app = importlib.import_module("scripts.worker_scale").APP
     lanes = workers * lanes_per_worker
     cap = cap or lanes
-    d = Dispatcher(Registry([endpoint.manifest()]).pool_of, limits={Kind.INVOKE: cap})
+    d = Dispatcher(Registry([app.manifest()]).pool_of, limits={Kind.INVOKE: cap})
     server = await listen(d, "127.0.0.1", 0)
     url = f"ws://127.0.0.1:{port_of(server)}"
     child = subprocess.Popen(
@@ -114,7 +114,7 @@ async def measure(workers: int, seconds: float, lanes_per_worker: int, fetch_ms:
             "-m",
             "mz_workflows.cli",
             "serve",
-            "scripts.worker_scale:ENDPOINT",
+            "scripts.worker_scale:APP",
             "--runtime",
             url,
             "--workers",
@@ -125,7 +125,7 @@ async def measure(workers: int, seconds: float, lanes_per_worker: int, fetch_ms:
         cwd=ROOT,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
     )
-    pool = endpoint.code_version
+    pool = app.code_version
     try:
         deadline = time.monotonic() + 60
         while sum(not c.closed for c in d.pools.get(pool, ())) < workers:

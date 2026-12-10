@@ -64,7 +64,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     app.PROMPTS.clear()
     async with running_demo(
         "refunds",
-        app.ENDPOINT,
+        app.APP,
         SETUP,
         keep=keep,
         quiet=quiet,

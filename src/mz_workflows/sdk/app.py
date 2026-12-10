@@ -1,9 +1,9 @@
 """The declarations one version of your code offers, which workers serve to the runtime.
 
-    endpoint = Endpoint([wf], actions=[refund], observables=[track], views=[orders], code_version="v1")
-    serve(endpoint, runtime="ws://localhost:8766")
+    app = App([wf], actions=[refund], observables=[track], views=[orders], code_version="v1")
+    serve(app, runtime="ws://localhost:8766")
 
-An endpoint never connects to Materialize. `mz-workflows deploy` stores its manifest in the engine, and a
+An app never connects to Materialize. `mz-workflows deploy` stores its manifest in the engine, and a
 worker serving it (`mz_workflows.sdk.worker`) connects to the runtime, which sends it invocations,
 observations and acts.
 """
@@ -59,7 +59,7 @@ def _sdk_version() -> str:
         return "0.0.0"
 
 
-class Endpoint:
+class App:
     """The workflows, actions, observables and views that one version of your code offers.
 
     Every action, observable and view a workflow uses must be listed here. `code_version`
@@ -69,7 +69,7 @@ class Endpoint:
 
     The manifest also carries `build`, which identifies the code itself, bodies included:
     `$MZ_WORKFLOWS_BUILD` when set (a git SHA or an image digest), else a digest of the source
-    files of the top-level package of the module that constructs the Endpoint. The runtime accepts
+    files of the top-level package of the module that constructs the App. The runtime accepts
     a worker only when its manifest, build included, is deployed, so a changed body needs a deploy
     even under the same `code_version`.
 
@@ -134,7 +134,7 @@ class Endpoint:
         if clash:
             raise UsageError(f"workflow names {clash} are declared twice")
         self.code_version = code_version
-        # The module constructing the endpoint: its top-level package is what the build digest covers.
+        # The module constructing the app: its top-level package is what the build digest covers.
         self._module: str = sys._getframe(1).f_globals.get("__name__", "__main__")
         self._manifests: dict[float, Manifest] = {}
         # Resolve every body and annotation now, so a workflow without exactly one
@@ -164,7 +164,7 @@ class Endpoint:
 
     def build(self) -> str:
         """What identifies this build of the code: `$MZ_WORKFLOWS_BUILD`, else `source_digest` of the
-        module that constructed the endpoint."""
+        module that constructed the app."""
         return os.environ.get(BUILD_ENV) or source_digest(self._module)
 
     def manifest(self) -> Manifest:
@@ -188,17 +188,17 @@ class Endpoint:
         return manifest
 
 
-def load_endpoint(target: str) -> Endpoint:
-    """Imports the Endpoint named `module:attr`, with the working directory on `sys.path`. Raises
-    ValueError for a target of another shape, or that names something other than an Endpoint."""
+def load_app(target: str) -> App:
+    """Imports the App named `module:attr`, with the working directory on `sys.path`. Raises
+    ValueError for a target of another shape, or that names something other than an App."""
     import importlib
 
     module, _, attr = target.partition(":")
     if not module or not attr:
-        raise ValueError(f"{target!r} is not module:ENDPOINT, for example examples.workflows.refunds.app:ENDPOINT")
+        raise ValueError(f"{target!r} is not module:APP, for example examples.workflows.refunds.app:APP")
     if os.getcwd() not in sys.path:
         sys.path.insert(0, os.getcwd())
-    endpoint = getattr(importlib.import_module(module), attr, None)
-    if not isinstance(endpoint, Endpoint):
-        raise ValueError(f"{target} is a {type(endpoint).__name__}, not an Endpoint")
-    return endpoint
+    app = getattr(importlib.import_module(module), attr, None)
+    if not isinstance(app, App):
+        raise ValueError(f"{target} is a {type(app).__name__}, not an App")
+    return app

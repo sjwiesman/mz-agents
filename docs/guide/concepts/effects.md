@@ -21,7 +21,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 
 `ctx.maintain` and `ctx.commit` each declare the effect and return a handle. Nothing is sent at that line. Awaiting the handle reads the effect's outcome: the run is pending until the effect reaches a final state, and the next run gets the result. A handle you do not await is fire and forget.
 
-The action body runs in your endpoint only when the gate sends the effect. It receives the arguments and an **idempotency key**. Pass that key to the target so it can recognize a repeated request.
+The action body runs in a worker only when the gate sends the effect. It receives the arguments and an **idempotency key**. Pass that key to the target so it can recognize a repeated request.
 
 ## Maintained and committed
 

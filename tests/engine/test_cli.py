@@ -16,7 +16,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from mz_workflows import Ctx, Endpoint, Workflow
+from mz_workflows import App, Ctx, Workflow
 from mz_workflows.cli import main
 from mz_workflows.client import CaseResult, Client
 from mz_workflows.runtime.sqltext import trusted
@@ -34,7 +34,7 @@ def test_deploy_then_maintain(tmp_path: Path) -> None:
         return "ok"
 
     manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps(Endpoint([wf], code_version="v").manifest().model_dump(mode="json", by_alias=True)))
+    manifest.write_text(json.dumps(App([wf], code_version="v").manifest().model_dump(mode="json", by_alias=True)))
     db = f"cli_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
         admin.execute(trusted(f"CREATE DATABASE {db}"))
@@ -58,7 +58,7 @@ def test_manifest_deploy_replace_and_retire(tmp_path: Path, capsys) -> None:
     """`manifest` writes what `deploy` takes. A deploy adds to the deployed set, `--replace` makes the set
     exactly what is given, and `retire` removes a version unless something still names it."""
     out = tmp_path / "dev.json"
-    main(["manifest", "tests.engine.dev_app:ENDPOINT", "--out", str(out)])
+    main(["manifest", "tests.engine.dev_app:APP", "--out", str(out)])
     written = json.loads(out.read_text())
     assert written["code_version"] == "dev" and written["build"]
 
@@ -66,9 +66,7 @@ def test_manifest_deploy_replace_and_retire(tmp_path: Path, capsys) -> None:
         wf = Workflow("w")
         wf.run(lambda ctx, inp: "ok")
         path = tmp_path / f"{version}.json"
-        path.write_text(
-            json.dumps(Endpoint([wf], code_version=version).manifest().model_dump(mode="json", by_alias=True))
-        )
+        path.write_text(json.dumps(App([wf], code_version=version).manifest().model_dump(mode="json", by_alias=True)))
         return path
 
     db = f"cli_{uuid.uuid4().hex[:10]}"
@@ -109,7 +107,7 @@ def test_stop_writes_a_stop(tmp_path: Path) -> None:
         return "ok"
 
     manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps(Endpoint([wf], code_version="v").manifest().model_dump(mode="json", by_alias=True)))
+    manifest.write_text(json.dumps(App([wf], code_version="v").manifest().model_dump(mode="json", by_alias=True)))
     db = f"cli_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
         admin.execute(trusted(f"CREATE DATABASE {db}"))
@@ -141,7 +139,7 @@ def test_decide_records_a_decision(tmp_path: Path, capsys) -> None:
         return "ok"
 
     manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps(Endpoint([wf], code_version="v").manifest().model_dump(mode="json", by_alias=True)))
+    manifest.write_text(json.dumps(App([wf], code_version="v").manifest().model_dump(mode="json", by_alias=True)))
     db = f"cli_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
         admin.execute(trusted(f"CREATE DATABASE {db}"))
@@ -171,7 +169,7 @@ def test_decide_records_a_decision(tmp_path: Path, capsys) -> None:
             admin.execute(trusted(f"DROP DATABASE IF EXISTS {db} CASCADE"))
 
 
-def test_rollout_apply_needs_an_endpoint_only_to_move_cases(tmp_path: Path, capsys) -> None:
+def test_rollout_apply_needs_an_app_only_to_move_cases(tmp_path: Path, capsys) -> None:
     wf = Workflow("w")
 
     @wf.run
@@ -179,7 +177,7 @@ def test_rollout_apply_needs_an_endpoint_only_to_move_cases(tmp_path: Path, caps
         return "ok"
 
     manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps(Endpoint([wf], code_version="v").manifest().model_dump(mode="json", by_alias=True)))
+    manifest.write_text(json.dumps(App([wf], code_version="v").manifest().model_dump(mode="json", by_alias=True)))
     db = f"cli_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
         admin.execute(trusted(f"CREATE DATABASE {db}"))
@@ -193,7 +191,7 @@ def test_rollout_apply_needs_an_endpoint_only_to_move_cases(tmp_path: Path, caps
                 "INSERT INTO agents.facts (workflow, case_id, kind, payload, at) "
                 "VALUES ('w', 'c', 'start', '{}', now())"
             )
-            with pytest.raises(SystemExit, match="pass the Endpoint of v2"):
+            with pytest.raises(SystemExit, match="pass the App of v2"):
                 main(["rollout", "plan", "--url", url, "w", "--to", "v2"])
             main(["rollout", "apply", "--url", url, "w", "--to", "v2", "--canary", "50", "--force"])
             assert conn.execute("SELECT live, canary, canary_percent FROM agents.rollouts").fetchall() == [
@@ -211,7 +209,7 @@ def test_dev_starts() -> None:
         admin.execute(trusted(f"CREATE DATABASE {db}"))
     url = _url_for(MZ_URL, db)
     proc = subprocess.Popen(
-        [sys.executable, "-m", "mz_workflows.cli", "dev", "tests.engine.dev_app:ENDPOINT", "--url", url],
+        [sys.executable, "-m", "mz_workflows.cli", "dev", "tests.engine.dev_app:APP", "--url", url],
         cwd=Path(__file__).parents[2],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -224,14 +222,14 @@ def test_dev_starts() -> None:
     threading.Thread(target=lambda: [lines.put(line) for line in stdout], daemon=True).start()
     try:
         deadline, seen = time.monotonic() + 60, []
-        endpoint = None
-        while endpoint is None:
+        app = None
+        while app is None:
             assert time.monotonic() < deadline and proc.poll() is None, f"dev did not start: {seen}"
             try:
                 seen.append(lines.get(timeout=0.5))
             except queue.Empty:
                 continue
-            endpoint = next((w.rstrip(",") for w in seen[-1].split() if w.startswith("ws://")), None)
+            app = next((w.rstrip(",") for w in seen[-1].split() if w.startswith("ws://")), None)
         with Client(url) as client:
             assert client.start("dev_echo", "c-1", {"n": 1}).result(timedelta(seconds=30)) == CaseResult(
                 "done", {"n": 1}
@@ -249,6 +247,6 @@ def test_dev_starts() -> None:
 
 def test_dev_names_the_docker_command_when_materialize_is_unreachable() -> None:
     with pytest.raises(SystemExit) as raised:
-        main(["dev", "tests.engine.dev_app:ENDPOINT", "--url", "postgresql://materialize@127.0.0.1:1/materialize"])
+        main(["dev", "tests.engine.dev_app:APP", "--url", "postgresql://materialize@127.0.0.1:1/materialize"])
     message = str(raised.value.code)
     assert "docker run" in message and "materialize/materialized" in message and "\n" not in message

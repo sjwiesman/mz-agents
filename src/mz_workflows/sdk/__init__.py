@@ -1,5 +1,5 @@
 """The implementation of the workflow API: declare workflows, actions and observables, and serve
-them to the runtime from an `Endpoint`. Workflow code imports these names from `mz_workflows`, which
+them to the runtime from an `App`. Workflow code imports these names from `mz_workflows`, which
 re-exports `__all__`.
 """
 
@@ -14,6 +14,7 @@ from mz_workflows.sdk._pending import (
     Timer,
 )
 from mz_workflows.sdk._standing import Standing, StandingEffect
+from mz_workflows.sdk.app import App
 from mz_workflows.sdk.ctx import Ctx, End, LogLevel, Rows
 from mz_workflows.sdk.declarations import (
     Action,
@@ -31,7 +32,6 @@ from mz_workflows.sdk.declarations import (
     observable,
     view,
 )
-from mz_workflows.sdk.endpoint import Endpoint
 from mz_workflows.sdk.errors import (
     ApprovalClosedError,
     BudgetExceededError,
@@ -93,7 +93,7 @@ __all__ = [
     "Standing",
     "StandingEffect",
     # Serving
-    "Endpoint",
+    "App",
     "serve",
     "Worker",
     "Capacity",

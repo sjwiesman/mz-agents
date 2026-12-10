@@ -1,7 +1,7 @@
-"""OpenTelemetry spans for the runtime's and the endpoint's work, when the OpenTelemetry API is importable.
+"""OpenTelemetry spans for the runtime's and the workers' work, when the OpenTelemetry API is importable.
 
 Install the `otel` extra (`opentelemetry-api`) and configure a tracer provider in the process that runs the
-runtime or the endpoint. The runtime emits:
+runtime or a worker. The runtime emits:
 
     invoke   one invocation of a due case, through the runs it records, with the `Invoke`s it sent
     fetch    one lookup of snapshot keys in Materialize, with how many keys it asked for
@@ -12,7 +12,7 @@ runtime or the endpoint. The runtime emits:
     act      one `Act` sent to a worker, with its attempt number and outcome
     seal     one seal of a case, step or iteration, with whether it was reserved first
 
-The endpoint emits:
+A worker emits:
 
     body     one attempt of a workflow's body, with its number and its status, `miss` when it ended on a
              key the snapshot lacks

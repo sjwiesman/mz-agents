@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from pydantic import BaseModel
 
 from mz_workflows import (
-    Ctx, EffectFailedError, Endpoint, Idempotent, Retry, SignalTimeoutError, Workflow, action, view,
+    App, Ctx, EffectFailedError, Idempotent, Retry, SignalTimeoutError, Workflow, action, view,
 )
 from support.clients import provider
 from support.common import DAY, Email, send_mail
@@ -86,7 +86,7 @@ async def quote(ctx: Ctx, req: QuoteRequest) -> str:
     return ctx.end("charged")
 
 
-ENDPOINT = Endpoint([wf], actions=[charge, send_mail], views=[prices], code_version="quotes-1")
+APP = App([wf], actions=[charge, send_mail], views=[prices], code_version="quotes-1")
 ```
 
 Your application sends the customer's acceptance with `client.send("quote", quote_id, "accepted")`.

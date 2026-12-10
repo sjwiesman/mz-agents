@@ -8,7 +8,7 @@ An mz-workflows deployment has three kinds of process:
 
 - **Materialize**, a database that keeps SQL views up to date as their inputs change. It holds all durable state, and its views make every decision: which case must run, which effect may be sent, which case ends.
 - **The runtime**, one Python process per engine schema. It watches the views and moves rows: it runs bodies on workers, sends effects to their actions, answers observations, and writes the results back. It listens for workers on a WebSocket.
-- **Workers**, stateless processes that host your workflow, observable and action code. Each serves one code version, the `Endpoint` object in your code. Workers dial the runtime, so they need no inbound port, and you run as many of a version as its load needs.
+- **Workers**, stateless processes that host your workflow, observable and action code. Each serves one code version, the `App` object in your code. Workers dial the runtime, so they need no inbound port, and you run as many of a version as its load needs.
 
 Nothing else keeps state. A restart of the runtime or of a worker loses no work, because the tables say what to do next.
 

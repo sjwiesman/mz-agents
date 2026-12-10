@@ -131,12 +131,12 @@ asyncio.run(Runtime(config).run())
 | `item_timeout`, `item_deadline` | 60 s, 48 s | How long the runtime waits for a worker's answer to one item before it counts the answer as lost, and how long it tells the worker it may work on the item. |
 | `max_message_bytes` | 16 MiB | The largest message the runtime sends or accepts. |
 
-### Endpoint and worker settings
+### App and worker settings
 
-An endpoint is an `Endpoint` object in your code:
+An app is an `App` object in your code:
 
 ```python
-ENDPOINT = Endpoint(
+APP = App(
     [wf, fraud_review],
     actions=[refund, reship, send_email],
     observables=[track],
@@ -145,14 +145,14 @@ ENDPOINT = Endpoint(
 )
 ```
 
-`code_version` names this version of the code. Change it whenever the workflow code changes in a way that should re-run cases. A *worker* is a process that serves the endpoint to the runtime, started with `mz-workflows serve module:ENDPOINT --runtime URL`.
+`code_version` names this version of the code. Change it whenever the workflow code changes in a way that should re-run cases. A *worker* is a process that serves the app to the runtime, started with `mz-workflows serve module:APP --runtime URL`.
 
 `mz-workflows serve` starts one worker per core by default (see [scaling](deploying.md#scaling)). A worker declares how many items of each kind it takes at once, and the runtime never sends it more. `mz-workflows serve` uses the defaults. To change them, start a worker from Python; `serve` runs one worker in the calling process, and you run one such process per core:
 
 ```python
 from mz_workflows import Capacity, serve
 
-serve(ENDPOINT, runtime="wss://runtime.example.com:8766", capacity=Capacity(invoke=64, observe=48, act=16))
+serve(APP, runtime="wss://runtime.example.com:8766", capacity=Capacity(invoke=64, observe=48, act=16))
 ```
 
 `serve` also sets the process's thread switch interval, 0.25 ms unless you pass `switch_interval` (None keeps Python's own). It applies to every thread in the process.
@@ -173,7 +173,7 @@ The runtime listens on a WebSocket, and every worker dials it and keeps one conn
 
 ```
 runtime host:  mz-workflows run --listen 0.0.0.0:8766 --tls-cert runtime.crt --tls-key runtime.key
-worker hosts:  mz-workflows serve app:ENDPOINT --runtime wss://runtime.example.com:8766
+worker hosts:  mz-workflows serve app:APP --runtime wss://runtime.example.com:8766
 ```
 
 ### The token
@@ -191,7 +191,7 @@ The connection carries the token, snapshots and action arguments, so it is encry
 - `--tls-cert FILE --tls-key FILE` on `mz-workflows run` serve `wss://` with that certificate chain and key. You can also listen on loopback or a private interface and put a TLS-terminating proxy that passes WebSockets in front. Workers then dial the proxy's `wss://` URL.
 - `--insecure` on `serve` allows `ws://` to any host and skips verification of a `wss://` certificate. Use it only on a network you trust end to end.
 
-On one machine, the defaults need none of this: `mz-workflows run` listens on `127.0.0.1:8766`, and `mz-workflows serve app:ENDPOINT --runtime ws://127.0.0.1:8766` connects to it.
+On one machine, the defaults need none of this: `mz-workflows run` listens on `127.0.0.1:8766`, and `mz-workflows serve app:APP --runtime ws://127.0.0.1:8766` connects to it.
 
 ## One runtime at a time
 
@@ -215,7 +215,7 @@ A restart runs the loops, and nothing else. There is no failover, no standby and
 2. A role for the engine whose default cluster is the engine cluster.
 3. Every relation the manifests read exists and is current.
 4. `MZ_URL` set on the runtime host, and `MZ_WORKFLOWS_TOKEN` set on the runtime and worker hosts.
-5. The engine deployed from the manifests of your endpoints.
+5. The engine deployed from the manifests of your apps.
 6. One runtime, supervised so that at most one runs, listening where the workers can reach it over `wss://`.
 7. Workers running under a supervisor that restarts them.
 8. Alerts from [observability](observability.md#what-to-alert-on).

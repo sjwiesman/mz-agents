@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, Retry, Workflow, action, view
+from mz_workflows import App, Ctx, Idempotent, Retry, Workflow, action, view
 from support.clients import perks
 from support.common import DAY
 
@@ -66,7 +66,7 @@ async def track(ctx: Ctx, c: Customer) -> str:
     return c.tier
 
 
-ENDPOINT = Endpoint([wf], actions=[grant, change, revoke], views=[customers], code_version="perks-1")
+APP = App([wf], actions=[grant, change, revoke], views=[customers], code_version="perks-1")
 ```
 
 Each customer is one case for as long as the row is in `loyalty.customers`. The body states what should be true for the tier it reads, and the perk is a picture of current data, so the body maintains it. See [Choosing maintain or commit](../programming/maintain-or-commit.md).
@@ -103,7 +103,7 @@ Do not await it. A grant that changes the speed replaces the one the case holds 
 
 ## Pitfalls
 
-- **Maintain needs an undo.** `ctx.maintain` raises `UsageError` for an action without `undo=`, since the engine must be able to take the effect back. `update=` needs `undo=` too, and the endpoint must serve both actions.
+- **Maintain needs an undo.** `ctx.maintain` raises `UsageError` for an action without `undo=`, since the engine must be able to take the effect back. `update=` needs `undo=` too, and the app must serve both actions.
 - **An effect the case undoes itself stays undone.** The engine redoes an effect it undid because a run stopped declaring it. An effect the case undid with `ctx.undo()` is not redone. To declare it again, pass its error as `reissue=`.
 - **Flaps inside a settle window are absorbed.** That suits an entitlement. If the provider must see every tier change, read a log of tier changes instead.
 - **Keep the args to what the perk is.** If `Perk` carried the tier's start date, each period would update the perk through `change` even when the speed is the same.

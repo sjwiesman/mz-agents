@@ -11,7 +11,7 @@ from mz_workflows.protocol import InvokeRequest, InvokeResponse, verify_invoke
 from mz_workflows.protocol.v2 import codec, pb
 from mz_workflows.sdk.invoke import Invocation, Miss, VersionMismatch, act_item, item_error, observe_item
 from tests.protocol.fixtures import OUT
-from tests.sdk.blender_app import ENDPOINT
+from tests.sdk.blender_app import APP
 
 FILES = sorted(OUT.glob("*.json"))
 
@@ -24,7 +24,7 @@ def _of(*kinds: str) -> list[Path]:
 def test_an_invocation_matches_its_fixture(path: Path) -> None:
     """Each attempt misses the keys of the fixture's next fetch, and the last one gives its response."""
     fx = json.loads(path.read_text())
-    invocation = Invocation(ENDPOINT, InvokeRequest.model_validate(fx["request"]))
+    invocation = Invocation(APP, InvokeRequest.model_validate(fx["request"]))
     expected = InvokeResponse.model_validate(fx["response"])
     for fetch in fx.get("fetches", []):
         assert invocation.attempt() == Miss(fetch["keys"])
@@ -32,14 +32,14 @@ def test_an_invocation_matches_its_fixture(path: Path) -> None:
     got = invocation.attempt()
     assert isinstance(got, InvokeResponse)
     assert got.model_dump(mode="json") == expected.model_dump(mode="json")
-    assert verify_invoke(ENDPOINT.manifest(), invocation.request, got) == []
+    assert verify_invoke(APP.manifest(), invocation.request, got) == []
     assert invocation.attempts == len(fx.get("fetches", [])) + 1
 
 
 def _answer(wire: dict[str, Any]) -> pb.RoundResult:
     """What a worker answers the fixture's `Invoke` with, sending each of its `Fetch` messages on the way."""
     try:
-        invocation = Invocation(ENDPOINT, codec.invoke_request(pb.Invoke.FromString(bytes.fromhex(wire["request"]))))
+        invocation = Invocation(APP, codec.invoke_request(pb.Invoke.FromString(bytes.fromhex(wire["request"]))))
         for fetch in wire.get("fetches", []):
             missed = invocation.attempt()
             assert isinstance(missed, Miss)
@@ -63,7 +63,7 @@ def test_an_invocation_matches_the_wire(path: Path) -> None:
 def test_observe_item_matches_fixture(path: Path) -> None:
     """A stand-in observable's answer is its own, so only a failure, which runs no body, is compared whole."""
     fx = json.loads(path.read_text())
-    got = asyncio.run(observe_item(ENDPOINT, pb.Observe.FromString(bytes.fromhex(fx["wire"]["request"]))))
+    got = asyncio.run(observe_item(APP, pb.Observe.FromString(bytes.fromhex(fx["wire"]["request"]))))
     expected = pb.ObserveResult.FromString(bytes.fromhex(fx["wire"]["response"]))
     assert got.WhichOneof("outcome") == expected.WhichOneof("outcome")
     if expected.WhichOneof("outcome") == "failure":
@@ -78,5 +78,5 @@ def test_an_act_for_another_code_version_is_refused() -> None:
     fx = json.loads((OUT / "07-act-email-ok.json").read_text())
     message = pb.Act.FromString(bytes.fromhex(fx["wire"]["request"]))
     message.code_version = "v0"
-    got = asyncio.run(act_item(ENDPOINT, message))
+    got = asyncio.run(act_item(APP, message))
     assert got.WhichOneof("outcome") == "error" and got.error.type == pb.ItemError.CODE_VERSION

@@ -67,7 +67,7 @@ PAYMENTS = "INSERT INTO ops.alerts VALUES ('A-2', 'payments', 'us-east-1', 'erro
 async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
     story.start()
     reset()
-    async with running_demo("agent_oncall", app.ENDPOINT, SETUP, keep=keep, quiet=quiet) as demo:
+    async with running_demo("agent_oncall", app.APP, SETUP, keep=keep, quiet=quiet) as demo:
         demo.sql(CHANGE)
         try:
             print(

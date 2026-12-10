@@ -3,7 +3,7 @@
 `rows.until` reads the shipment's status from `support.shipments`, a relation
 the carrier integration's table reaches by CDC, with a seven-day deadline. The
 waiting run wakes when the row it read changes or the deadline fires. Nothing
-polls and nothing in the endpoint holds the wait.
+polls and nothing in the app holds the wait.
 
 The reship and the mail are decisions taken once, so both are committed. The
 body returns `ctx.end(purpose)` once it has mailed, which ends the case.

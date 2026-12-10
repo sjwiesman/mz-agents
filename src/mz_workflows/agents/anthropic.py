@@ -5,7 +5,7 @@
 
     clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 
-The client is created in the endpoint process, on the first turn asked, and reads its credentials
+The client is created in the worker process, on the first turn asked, and reads its credentials
 from the environment as the SDK does.
 """
 

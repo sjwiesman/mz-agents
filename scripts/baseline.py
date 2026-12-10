@@ -129,7 +129,7 @@ def hydration(sim: Simulation) -> tuple[float, float]:
     asyncio.run_coroutine_threadsafe(sim._stop(), sim._loop).result(timeout=30)
     began = time.monotonic()
     with sim._lock:
-        deploy(sim.conn, [sim.endpoint.manifest()], replace=True)
+        deploy(sim.conn, [sim.app.manifest()], replace=True)
         sim.conn.execute("SET search_path = agents, public")
     start = time.monotonic()
     while True:

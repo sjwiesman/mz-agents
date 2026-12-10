@@ -13,8 +13,8 @@ from typing import Literal
 from pydantic import BaseModel
 
 from mz_workflows import (
+    App,
     Ctx,
-    Endpoint,
     Idempotent,
     NotIdempotent,
     Retry,
@@ -81,7 +81,7 @@ payments = view("payments.payment_state", key="order_id", row=Payment)
 policy = view("support.refund_policy", key="policy_id", row=Policy)
 wf = Workflow("order_exception", cases=tickets, grace=timedelta(0))
 
-# What the fake providers received, for endpoint tests.
+# What the fake providers received, for app tests.
 SENT: list[tuple[str, dict, str]] = []
 
 
@@ -173,7 +173,7 @@ async def resolve(ctx: Ctx, ticket: Ticket) -> object:
     return ctx.end(remedy)
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[refund, send_email],
     observables=[track, classify, decide, write_reply],

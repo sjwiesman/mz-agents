@@ -64,8 +64,8 @@ def model(
     version: str,
     retry: Retry | None = None,
 ) -> Observable[[dict[str, Any]], dict[str, Any]]:
-    """An `@observable` that asks a model for one turn. Register it with `Endpoint(observables=...)` and pass it
-    to `run_agent`. Its body runs in the endpoint only for a request the case has not recorded.
+    """An `@observable` that asks a model for one turn. Register it with `App(observables=...)` and pass it
+    to `run_agent`. Its body runs in a worker only for a request the case has not recorded.
 
         clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 

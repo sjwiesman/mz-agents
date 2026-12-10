@@ -63,8 +63,8 @@ def until(sim: Simulation, check, what: str, timeout: float = 120) -> None:
         sim.settle(timedelta(seconds=timeout))
 
 
-def test_single_endpoint_redeploy_reruns() -> None:
-    """Redeploying the one endpoint with a new code version re-runs every
+def test_single_app_redeploy_reruns() -> None:
+    """Redeploying the one app with a new code version re-runs every
     waiting case on it. The defaulted field changes no effect ID, so nothing is
     notified twice and no approval is asked again."""
     with Simulation(waiter("v1"), actions=[notify], time_scale=600) as sim:

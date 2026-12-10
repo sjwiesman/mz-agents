@@ -1,6 +1,6 @@
 """Run a LangChain or LangGraph agent inside a materialized agent's body. Needs `mz-workflows[langchain]`.
 
-Declare the model as an observable, register it on the endpoint, and build and run the
+Declare the model as an observable, register it on the app, and build and run the
 agent in the body, on every run:
 
     LLM = model("llm.clerk", init_chat_model("anthropic:claude-opus-5-5"), version="opus-5-5.1")
@@ -16,7 +16,7 @@ agent in the body, on every run:
         state = await run_agent(ctx, agent, {"messages": messages}, approval_queue="ap")
         return state["structured_response"]
 
-    ENDPOINT = Endpoint([wf], observables=[LLM], ...)
+    APP = App([wf], observables=[LLM], ...)
 
 Every model turn is a call of the model observable, recorded per case by its request:
 the transcript, the bound tool schemas and the binding options. A re-run of the
@@ -95,8 +95,8 @@ def _message(d: dict[str, Any]) -> BaseMessage:
 
 
 def model(name: str, chat: BaseChatModel, *, version: str) -> Observable[[dict[str, Any]], dict[str, Any]]:
-    """An observable that asks `chat` for one turn. Register it with `Endpoint(observables=...)`
-    and hand it to the agent through `chat_model`. Its body runs in the endpoint
+    """An observable that asks `chat` for one turn. Register it with `App(observables=...)`
+    and hand it to the agent through `chat_model`. Its body runs in a worker
     only for a request the case has not recorded."""
 
     async def ask(request: dict[str, Any]) -> dict[str, Any]:

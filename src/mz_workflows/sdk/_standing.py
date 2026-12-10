@@ -16,7 +16,7 @@ class StandingEffect:
 
     action     the action's name.
     key        its business key, as text.
-    args       its args: the action's args type when the endpoint serves the action, else JSON.
+    args       its args: the action's args type when the app serves the action, else JSON.
                Once the effect has a state these are the args it was sent with, which is what a
                later declaration with other `detail=` fields left unchanged.
     mode       "maintain" or "commit".

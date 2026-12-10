@@ -101,7 +101,7 @@ class Watcher:
 
 
 class Park(Exception):
-    """Raised by a handler for work this runtime must not retry, such as a request the endpoint refused as
+    """Raised by a handler for work this runtime must not retry, such as a request the worker refused as
     misconfigured. The work queue logs it as an error and leaves the row alone until the runtime restarts."""
 
 

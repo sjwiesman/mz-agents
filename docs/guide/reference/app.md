@@ -1,11 +1,11 @@
-# Endpoint
+# App
 
-This page is the reference for `Endpoint`, which lists one code version of your workflows, actions and observables, and for `serve`, which connects a worker serving it to the runtime. For how to change code under waiting cases, see [The endpoint and code versions](../programming/endpoint-and-versions.md). Deploying and running are covered in [Operations](../operations/index.md).
+This page is the reference for `App`, which lists one code version of your workflows, actions and observables, and for `serve`, which connects a worker serving it to the runtime. For how to change code under waiting cases, see [The app and code versions](../programming/app-and-versions.md). Deploying and running are covered in [Operations](../operations/index.md).
 
-## `Endpoint`
+## `App`
 
 ```python
-class Endpoint:
+class App:
     def __init__(
         self,
         workflows: Sequence[Workflow],
@@ -27,14 +27,14 @@ The workflows, actions, observables and views one code version serves.
 | `views` | Every view a workflow reads. Case relations are added from `Workflow(cases=)` |
 | `code_version` | Names this version of the code. Every run records it, and a worker refuses work for any other version. Change it whenever workflow behavior changes |
 
-The endpoint also serves the workflows the SDK derives from the declarations: `hold:<action>` for each `@action.hold_while`, and `undo:<action>` for each action with `undo=`.
+The app also serves the workflows the SDK derives from the declarations: `hold:<action>` for each `@action.hold_while`, and `undo:<action>` for each action with `undo=`.
 
-The manifest also carries `build`, which identifies the code itself, bodies included: `$MZ_WORKFLOWS_BUILD` when set, for example a git SHA or an image digest, and otherwise a digest of the source files of the top-level package of the module that constructs the `Endpoint`. The runtime admits a worker only when its manifest, build included, is deployed, so a changed body needs a deploy even under the same `code_version`.
+The manifest also carries `build`, which identifies the code itself, bodies included: `$MZ_WORKFLOWS_BUILD` when set, for example a git SHA or an image digest, and otherwise a digest of the source files of the top-level package of the module that constructs the `App`. The runtime admits a worker only when its manifest, build included, is deployed, so a changed body needs a deploy even under the same `code_version`.
 
 **Raises** `UsageError` at construction if a workflow does not have exactly one `@wf.run` body, two views key one relation differently, an action's `undo=` or `update=` is not served, two workflows share a name, or an annotation cannot be resolved.
 
 ```python
-ENDPOINT = Endpoint(
+APP = App(
     [wf, fraud_review],
     actions=[refund, reverse, reship, send_email],
     observables=[track],
@@ -57,7 +57,7 @@ ENDPOINT = Endpoint(
 
 ```python
 def serve(
-    endpoint: Endpoint,
+    app: App,
     *,
     runtime: str,
     token: str | None = None,
@@ -66,7 +66,7 @@ def serve(
 ) -> None
 ```
 
-Connects a worker serving `endpoint` to the runtime and serves until interrupted. The CLI command `mz-workflows serve module:ENDPOINT --runtime URL` does the same, see [Operations](../operations/index.md).
+Connects a worker serving `app` to the runtime and serves until interrupted. The CLI command `mz-workflows serve module:APP --runtime URL` does the same, see [Operations](../operations/index.md).
 
 | Parameter | Meaning |
 |---|---|
@@ -82,12 +82,12 @@ The worker dials the runtime and keeps one connection open, so it needs no inbou
 ```python
 from mz_workflows import serve
 
-from app import ENDPOINT
+from app import APP
 
-serve(ENDPOINT, runtime="ws://127.0.0.1:8766")
+serve(APP, runtime="ws://127.0.0.1:8766")
 ```
 
-Construct the `Endpoint` in an importable module, as here, and not in the script that calls `serve`. The default `build` is computed from the module that constructs the `Endpoint`, so an endpoint built in the script you run has another build than the same file deployed as `app:ENDPOINT`, and its worker is refused as not deployed. Setting `$MZ_WORKFLOWS_BUILD` in both places avoids this too.
+Construct the `App` in an importable module, as here, and not in the script that calls `serve`. The default `build` is computed from the module that constructs the `App`, so an app built in the script you run has another build than the same file deployed as `app:APP`, and its worker is refused as not deployed. Setting `$MZ_WORKFLOWS_BUILD` in both places avoids this too.
 
 ### `Capacity`
 

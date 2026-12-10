@@ -1,8 +1,8 @@
-"""A worker: one process's connection to the runtime, serving an Endpoint.
+"""A worker: one process's connection to the runtime, serving an App.
 
-    serve(endpoint, runtime="ws://localhost:8766")
+    serve(app, runtime="ws://localhost:8766")
 
-A worker opens one WebSocket to the runtime, sends `Hello` with the endpoint's manifest and its capacity
+A worker opens one WebSocket to the runtime, sends `Hello` with the app's manifest and its capacity
 per kind of work, and answers each `Invoke`, `Observe` and `Act` it is sent as it finishes, in any order.
 It listens on nothing. When the connection is lost or refused it connects again with backoff, and on
 `drain` (SIGTERM under `serve`) it tells the runtime to send no new work, answers what it has, and
@@ -42,7 +42,7 @@ from mz_workflows.protocol import wire
 from mz_workflows.protocol.canonical import SUBPROTOCOL
 from mz_workflows.protocol.session import Channel, Closed, WebSocketChannel
 from mz_workflows.protocol.v2 import codec, pb
-from mz_workflows.sdk.endpoint import Endpoint, _sdk_version
+from mz_workflows.sdk.app import App, _sdk_version
 from mz_workflows.sdk.invoke import Invocation, Miss, act_item, item_error, observe_item
 
 log = logging.getLogger(__name__)
@@ -216,7 +216,7 @@ class _Connection:
         the result's `error`."""
         try:
             if item.state is None:
-                item.state = Invocation(self.worker.endpoint, codec.invoke_request(item.message))
+                item.state = Invocation(self.worker.app, codec.invoke_request(item.message))
             outcome = item.state.attempt()
             return outcome if isinstance(outcome, Miss) else codec.round_result(outcome)
         except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
@@ -298,7 +298,7 @@ class _Connection:
         self.running[request_id] = _Running("observe", started, message.deadline_ms)
         try:
             result = await asyncio.wait_for(
-                observe_item(self.worker.endpoint, message), message.deadline_ms / 1000 if message.deadline_ms else None
+                observe_item(self.worker.app, message), message.deadline_ms / 1000 if message.deadline_ms else None
             )
         except TimeoutError:
             result = pb.ObserveResult(error=_deadline_error("not finished before its deadline"))
@@ -312,7 +312,7 @@ class _Connection:
     async def act(self, request_id: int, message: pb.Act) -> None:
         started = time.monotonic()
         self.running[request_id] = _Running("act", started, message.deadline_ms)
-        result = await act_item(self.worker.endpoint, message)
+        result = await act_item(self.worker.app, message)
         result.timing.run_us = int((time.monotonic() - started) * 1e6)
         self.send(request_id, self.answer(request_id, "acted", result))
 
@@ -326,7 +326,7 @@ class _Connection:
 
 
 class Worker:
-    """Serves `endpoint` to a runtime over one connection at a time.
+    """Serves `app` to a runtime over one connection at a time.
 
     `capacity` is declared in `Hello` and holds for the connection's life. `max_message_bytes` is the
     largest message the worker accepts. A body still running `grace` seconds past its deadline cannot be
@@ -335,7 +335,7 @@ class Worker:
 
     def __init__(
         self,
-        endpoint: Endpoint,
+        app: App,
         *,
         capacity: Capacity = Capacity(),  # noqa: B008 - frozen
         name: str | None = None,
@@ -343,7 +343,7 @@ class Worker:
         grace: float = 60.0,
         on_hung: Callable[[], None] | None = None,
     ) -> None:
-        self.endpoint = endpoint
+        self.app = app
         self.capacity = capacity
         self.name = name or f"{socket.gethostname()}:{os.getpid()}"
         self.max_message_bytes = max_message_bytes
@@ -357,7 +357,7 @@ class Worker:
         self._acts: set[asyncio.Task] = set()
 
     def hello(self) -> pb.WorkerMessage:
-        manifest = self.endpoint.manifest()
+        manifest = self.app.manifest()
         return pb.WorkerMessage(
             hello=pb.Hello(
                 worker=self.name,
@@ -571,7 +571,7 @@ def connect_url(runtime: str) -> str:
 
 
 def serve(
-    endpoint: Endpoint,
+    app: App,
     *,
     runtime: str,
     token: str | None = None,
@@ -580,7 +580,7 @@ def serve(
     name: str | None = None,
     switch_interval: float | None = SWITCH_INTERVAL,
 ) -> None:
-    """Serves `endpoint` to the runtime listening at `runtime` (`ws://host:port` or `wss://host:port`)
+    """Serves `app` to the runtime listening at `runtime` (`ws://host:port` or `wss://host:port`)
     until interrupted, connecting again with backoff whenever the connection is lost or refused. SIGTERM
     drains: in-flight work is answered first. `token` (default `$MZ_WORKFLOWS_TOKEN`) is the runtime's
     bearer token. `ws://` is accepted for loopback hosts only, and a `wss://` certificate is verified,
@@ -597,7 +597,7 @@ def serve(
         sys.setswitchinterval(switch_interval)
 
     async def main() -> None:
-        worker = Worker(endpoint, capacity=capacity, name=name, on_hung=lambda: os._exit(70))
+        worker = Worker(app, capacity=capacity, name=name, on_hung=lambda: os._exit(70))
         loop = asyncio.get_running_loop()
         try:
             loop.add_signal_handler(signal.SIGTERM, worker.drain)

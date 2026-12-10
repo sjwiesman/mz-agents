@@ -310,7 +310,7 @@ Every case a rollout touches has one defined code version, and every run reads i
   `<wf>`. An `undo:` or `hold:` case, keyed by effect ID, takes `live` of the
   smallest `effect_declarers.root` of its effect.
 - **Always read.** The runtime records `version:<wf>/<case>` on every run, so a
-  changed assignment rolls the run back even when one endpoint serves the
+  changed assignment rolls the run back even when one code version serves the
   workflow. On start it writes a rollout row for each workflow it serves at one
   code version whose newest row names another.
 - **Plans read, never write.** `rollout plan` reads `cases`, `assigned_version`,

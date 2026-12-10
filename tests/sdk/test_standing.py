@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, NoDecision, UsageError, Workflow, action, view
+from mz_workflows import App, Ctx, NoDecision, UsageError, Workflow, action, view
 from mz_workflows.testing import run_step
 
 
@@ -84,11 +84,11 @@ async def watch(ctx: Ctx, account: Account) -> dict:
     return {"risky": account.risky, "standing": [e.action for e in ctx.standing().effects]}
 
 
-ENDPOINT = Endpoint([wf], actions=[freeze, thaw, notify], views=[accounts], code_version="t")
+APP = App([wf], actions=[freeze, thaw, notify], views=[accounts], code_version="t")
 
 
 def run(account: Account, **kwargs):
-    return run_step(wf, account, rows={accounts: {"a-1": account}}, case_id="a-1", endpoint=ENDPOINT, **kwargs)
+    return run_step(wf, account, rows={accounts: {"a-1": account}}, case_id="a-1", app=APP, **kwargs)
 
 
 def test_nothing_stands_before_a_done_run() -> None:
@@ -187,11 +187,11 @@ async def hold_it(ctx: Ctx, account: Account) -> None:
     ctx.maintain(hold, Hold(account_id=ctx.key, tier="gold" if account.risky else "basic", reason=account.note))
 
 
-HELD = Endpoint([held], actions=[hold, unhold], views=[accounts], code_version="t")
+HELD = App([held], actions=[hold, unhold], views=[accounts], code_version="t")
 
 
 def declared(account: Account):
-    run = run_step(held, account, rows={accounts: {"a-1": account}}, case_id="a-1", endpoint=HELD)
+    run = run_step(held, account, rows={accounts: {"a-1": account}}, case_id="a-1", app=HELD)
     (effect,) = run.effects
     return effect
 
@@ -232,13 +232,13 @@ async def peek_at(ctx: Ctx, account: Account) -> dict:
     return {"state": handle.state, "confirmed": handle.confirmed, "settled": handle.settled}
 
 
-PEEK = Endpoint([peek], actions=[freeze, thaw], views=[accounts], code_version="t")
+PEEK = App([peek], actions=[freeze, thaw], views=[accounts], code_version="t")
 
 
 def test_a_handle_says_what_happened_without_waiting() -> None:
     def run_peek(**kwargs):
         account = Account(risky=True)
-        return run_step(peek, account, rows={accounts: {"a-1": account}}, case_id="a-1", endpoint=PEEK, **kwargs)
+        return run_step(peek, account, rows={accounts: {"a-1": account}}, case_id="a-1", app=PEEK, **kwargs)
 
     unsent = run_peek()
     assert unsent.status == "done"  # Reading the state does not wait.
@@ -266,11 +266,11 @@ def test_a_reworded_detail_field_is_the_same_effect_within_one_run() -> None:
         if account.note == "other tier":
             ctx.commit(hold, Hold(account_id=ctx.key, tier="basic", reason="second wording"))
 
-    endpoint = Endpoint([both], actions=[hold, unhold], views=[accounts], code_version="t")
+    app = App([both], actions=[hold, unhold], views=[accounts], code_version="t")
 
     def go(note: str):
         account = Account(risky=True, note=note)
-        return run_step(both, account, rows={accounts: {"a-1": account}}, case_id="a-1", endpoint=endpoint)
+        return run_step(both, account, rows={accounts: {"a-1": account}}, case_id="a-1", app=app)
 
     assert go("").status == "done"
     other = go("other tier")

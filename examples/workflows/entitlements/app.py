@@ -29,7 +29,7 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
   engine releases every hold (`undo=release`). The cases view says when the
   reason is gone, so the body is one line.
 
-Serve it with `mz-workflows serve examples.workflows.entitlements.app:ENDPOINT`.
+Serve it with `mz-workflows serve examples.workflows.entitlements.app:APP`.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, NotIdempotent, Retry, Workflow, action, view
+from mz_workflows import App, Ctx, Idempotent, NotIdempotent, Retry, Workflow, action, view
 
 
 class Subscription(BaseModel):
@@ -136,7 +136,7 @@ async def hold_order(ctx: Ctx, order: RecalledOrder) -> str:
     return "held"
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [subscription, recall_hold],
     actions=[grant_access, change_plan, revoke, send_welcome, hold, release],
     views=[subscriptions, recalled_orders],

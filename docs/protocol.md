@@ -203,7 +203,7 @@ fields reach `current` through `to_jsonb`, so:
 | SQL `NULL` in a present field | JSON `null` |
 
 Numbers keep their exact digits end to end. Every reader (the runtime reading
-`jsonb`, the endpoint reading a request, the runtime reading a response) parses a
+`jsonb`, the worker reading a request, the runtime reading a response) parses a
 number with a fraction or an exponent as an arbitrary-precision decimal, and every
 writer writes such a decimal back with its exact text, so no digit is lost. Effect
 args built from a `numeric` therefore carry every digit Materialize holds.
@@ -213,7 +213,7 @@ args built from a `numeric` therefore carry every digit Materialize holds.
 The SDK converts values to the declared Python types (pydantic) for user code.
 Before that, it rewrites Materialize's timestamp text (`2026-11-17 00:00:00+00`,
 valid ISO 8601 but not RFC 3339) as RFC 3339 (`2026-11-17T00:00:00+00:00`).
-That conversion never flows back: the endpoint does not return read values (§1).
+That conversion never flows back: the worker does not return read values (§1).
 
 ### 3.2 Present, absent and null
 
@@ -221,7 +221,7 @@ A key can be **absent** (no row in `current`), or **present** with a value that
 may be JSON `null`. These are different. A field holding SQL NULL is present with
 value `null`, and an observable result that has not arrived is absent. On the wire, a
 snapshot carries present keys in `values` and absent keys in `absent` (§5.1). A key
-in neither list is **unknown** to the endpoint: reading it ends the attempt, and the
+in neither list is **unknown** to the worker: reading it ends the attempt, and the
 worker fetches it (§5.3).
 
 ### 3.3 Time
@@ -265,7 +265,7 @@ of identity can never collide, and `1` is the protocol version.
 A manifest declares what one code version serves. It is the JSON below, and it travels
 two ways: `mz-workflows deploy` records it in the engine and generates the engine's
 SQL from the deployed set, and every worker sends it in `Hello` (§2.2).
-`mz-workflows manifest module:ENDPOINT` writes it to a file, for a deploy from CI.
+`mz-workflows manifest module:APP` writes it to a file, for a deploy from CI.
 
 ```json
 {
@@ -346,10 +346,10 @@ SQL from the deployed set, and every worker sends it in `Hello` (§2.2).
   none of the earlier stay's seals, approvals or timers. `grace_ms` (default 0,
   allowed only with `cases`) is how long a row may be gone before its stay
   ends: a row back within it resumes the same case.
-- `views` has one entry per relation the endpoint reads, with the union of the
+- `views` has one entry per relation the app reads, with the union of the
   columns any of its views reads. Every workflow's case relation is among them.
   A relation has one key.
-- `columns` is the full projection the endpoint may read. Reading any other field
+- `columns` is the full projection the app may read. Reading any other field
   is an SDK error raised in user code, not a protocol error.
 - An action's `on_conflict` settles two versions of one (action, key) with
   different args. `hold` (the default) admits neither until an operator chooses.
@@ -980,7 +980,7 @@ unsealed children until they end.
 
 ### 8.1 What the runtime does with effects
 
-The endpoint never sees `ready_at`. The runtime sets it when it records the run:
+A worker never sees `ready_at`. The runtime sets it when it records the run:
 
 - If the previous latest run of the same case emitted the same `effect_id`,
   the runtime keeps its `ready_at`, so the settle window runs from **continuous
@@ -1023,7 +1023,7 @@ An update, an admitted effect that replaces a confirmed effect of the same
 business key with other args, is sent to the action's `update` action, with the new effect's
 declared `args`, its own `effect_id` as the idempotency key, and `replaces`: the
 replaced effect's action, ID, and the `result` it confirmed with. Every attempt
-of the update carries the same `replaces`. The endpoint builds the update
+of the update carries the same `replaces`. The worker builds the update
 action's args from both (`update_args` in the Python SDK), and answers
 `permanent` without running the body when it cannot, or when `action` is not the
 update of `replaces.action`. The update's `result` becomes the effect's result,

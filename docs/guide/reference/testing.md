@@ -10,7 +10,7 @@ from mz_workflows.testing import Simulation, check_stable, run_step
 
 ## In memory
 
-`run_step` and `check_stable` run a body exactly as the endpoint runs it, with keys answered from memory instead of the engine. They need no Materialize. They do not model durations passing, the gate, or any write: an effect happens as soon as it is answered, and `now` does not move: a timer whose deadline is at or before `now` fires, and a later one never does.
+`run_step` and `check_stable` run a body exactly as a worker runs it, with keys answered from memory instead of the engine. They need no Materialize. They do not model durations passing, the gate, or any write: an effect happens as soon as it is answered, and `now` does not move: a timer whose deadline is at or before `now` fires, and a later one never does.
 
 ### `run_step`
 
@@ -22,7 +22,7 @@ def run_step(
     answers: Mapping[Any, Any] = {},
     now: datetime | None = None,
     events: Mapping[str, Sequence[Any]] = {},
-    endpoint: Endpoint | None = None,
+    app: App | None = None,
     case_id: str = "case",
     standing: StepRun | None = None,
 ) -> StepRun
@@ -38,7 +38,7 @@ Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in 
 | `answers` | Answers to what the code waits on, by key. See below |
 | `now` | `ctx.now`. Default: the wall clock |
 | `events` | Event payloads by name, for `ctx.events` and `ctx.signal` |
-| `endpoint` | The endpoint that serves the code, for its views, `changes=` lint, `undo=` and children. Default: the one `Endpoint` at module level in the body's module that serves the workflow, else one built from that module's declarations |
+| `app` | The `App` of the code, for its views, `changes=` lint, `undo=` and children. Default: the one `App` at module level in the body's module that serves the workflow, else one built from that module's declarations |
 | `case_id` | The case ID |
 | `standing` | An earlier done run of the case, as `run_step` returned it: what `ctx.standing()` reads, and what a pending run holds (`StepRun.holds`). Default: nothing stands |
 
@@ -49,7 +49,7 @@ Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in 
 | An observation | The `Observable` or its name | The result, or a callable taking the args |
 | An approval | Its name | A `Decision`, or `"approved"`, `"rejected"` or `"edited"` |
 | An awaited effect | The `Action` or its name | The action's result |
-| A child | The `Workflow` or its name | The child's output. Without an answer, a child the endpoint serves runs in memory |
+| A child | The `Workflow` or its name | The child's output. Without an answer, a child the app serves runs in memory |
 
 An answer that is an exception is an error result: the observation raises, or the effect fails. An `OutcomeUnknownError` answer leaves the effect `unknown`. What no answer covers stays unanswered, and the run is `"pending"` there. Steps and iterations run inline, and one that ends is sealed at once.
 
@@ -72,7 +72,7 @@ def check_stable(
     apply: Mapping[Action[Any, Any] | str, Callable[[LocalWorld, Any], Any]] = {},
     *,
     events: Mapping[str, Sequence[Any]] = {},
-    endpoint: Endpoint | None = None,
+    app: App | None = None,
     case_id: str = "case",
     now: datetime | None = None,
 ) -> StepRun
@@ -87,7 +87,7 @@ Checks that the effects a body declares do not change its mind once they happen.
 ```python
 check_stable(wf, ticket, world={orders: {...}, payments: {...}}, answers={...},
              apply={refund: lambda w, r: w.table(payments).update(r.order_id, refunded_cents=r.amount_cents)},
-             endpoint=ENDPOINT)
+             app=APP)
 ```
 
 ### `StepRun`
@@ -126,7 +126,7 @@ class LocalEffect:
     compensates: str | None = None
 ```
 
-An effect a run declared. `args` are decoded into the action's args type when the endpoint serves the action, else JSON. `key` is the business key text. `workflow` and `case_id` name the case that declared it.
+An effect a run declared. `args` are decoded into the action's args type when the app serves the action, else JSON. `key` is the business key text. `workflow` and `case_id` name the case that declared it.
 
 ### `LocalRequest`
 
@@ -200,7 +200,7 @@ Runs workflows on the real engine and runtime, for tests. It creates a scratch d
 
 | Parameter | Meaning |
 |---|---|
-| `workflows`, `actions`, `observables`, `views` | What to serve, as for `Endpoint`. The first code version is `"sim"` |
+| `workflows`, `actions`, `observables`, `views` | What to serve, as for `App`. The first code version is `"sim"` |
 | `url` | The Materialize to use |
 | `time_scale` | How many times faster than real time durations pass. At 600, ten minutes take one second |
 | `maintenance_every` | Runs maintenance on this real-time schedule. Default: never. `maintain()` runs it once |
@@ -278,7 +278,7 @@ Writes (`table`, `cases`, `start`, `send`, `stop`, `respond`) return at once. Ca
 |---|---|
 | `deploy(*workflows, code_version, actions=(), observables=(), views=(), replace=False)` | Deploys `workflows` at `code_version` beside the code already deployed, restarts the runtime and connects workers serving the new version. Actions and observables share the scripts of those served under the same name. A workflow served by one version stays pinned to it until a rollout moves it. With `replace`, the new code replaces every deployed version, as `mz-workflows deploy --replace` does, and every open case re-runs on it. Raises `ValueError` for a version already served |
 | `retire(code_version, *, force=False) -> dict[str, int]` | Removes `code_version` from the deployed set, as `mz-workflows retire` does, disconnects its workers and restarts the runtime. Returns what still named the version, counted by kind. Raises `RetireRefused` (`mz_workflows.runtime.deploy`) while a rollout, an open case, an effect in flight or an open call names it, unless `force` |
-| `rollout(workflow, to, *, plan=False, canary_percent=0, drain=False, force=False) -> RolloutPlan \| None` | As `Client.rollout`, against the endpoint this simulation serves at `to`. Raises `ValueError` if it serves no such version. Settle afterwards |
+| `rollout(workflow, to, *, plan=False, canary_percent=0, drain=False, force=False) -> RolloutPlan \| None` | As `Client.rollout`, against the app this simulation serves at `to`. Raises `ValueError` if it serves no such version. Settle afterwards |
 
 ### `Table`
 

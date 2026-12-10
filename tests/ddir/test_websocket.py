@@ -117,7 +117,7 @@ def served() -> Iterator[Served]:
         server = sim._call(listen(dispatcher, "127.0.0.1", 0))
         url = f"ws://127.0.0.1:{port_of(server)}/connect"
 
-        worker = Worker(sim.endpoint, name="socket")
+        worker = Worker(sim.app, name="socket")
         loop = asyncio.new_event_loop()
 
         def run() -> None:
@@ -130,7 +130,7 @@ def served() -> Iterator[Served]:
         thread = threading.Thread(target=run, name="socket-worker", daemon=True)
         thread.start()
         deadline = time.monotonic() + WAIT.total_seconds()
-        while not dispatcher.connected(sim.endpoint.code_version):
+        while not dispatcher.connected(sim.app.code_version):
             assert time.monotonic() < deadline, "the worker did not connect over the socket"
             time.sleep(0.02)
         try:
@@ -150,7 +150,7 @@ def served() -> Iterator[Served]:
 def test_the_worker_is_on_a_socket_and_not_in_memory(served: Served) -> None:
     sim = served.sim
     assert not sim.workers, "the in-memory workers are stopped"
-    [conn] = sim.runtime.dispatcher.pools[sim.endpoint.code_version]
+    [conn] = sim.runtime.dispatcher.pools[sim.app.code_version]
     assert isinstance(conn.channel, _Recorded) and isinstance(conn.channel._inner, WebSocketChannel)
 
 

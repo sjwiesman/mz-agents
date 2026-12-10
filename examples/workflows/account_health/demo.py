@@ -52,9 +52,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     app.FEATURES[("acme", 48)] = {"dashboards": [400, 180], "exports": [500, 230], "alerts": [100, 45]}
     app.TICKETS["acme"] = [{"week": 47, "subject": "Exports time out on large reports"}]
     app.RELEASES[47] = [{"version": "4.2", "feature": "exports", "known_issue": "ENG-412"}]
-    async with running_demo(
-        "account_health", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale
-    ) as demo:
+    async with running_demo("account_health", app.APP, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         await drop(demo)
         await ticks(demo, time_scale)
         await recovery(demo)

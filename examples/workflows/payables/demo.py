@@ -51,7 +51,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     app.SENT.clear()
     app.PROMPTS.clear()
     app.REGISTRY.update({"V-1": "active", "V-2": "active", "V-9": "active"})
-    async with running_demo("payables", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
+    async with running_demo("payables", app.APP, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         demo.say("\n1. A clean three-way match is scheduled for payment")
         invoice(demo, "INV-1", "V-1", "PO-1", 100, 5000, received=100)
         await demo.until(lambda: sent("ap.schedule_payment", "INV-1"), "INV-1's payment", WAIT)

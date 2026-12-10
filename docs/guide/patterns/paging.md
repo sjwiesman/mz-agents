@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Retry, Workflow, observable
+from mz_workflows import App, Ctx, Retry, Workflow, observable
 from support.clients import invoices
 from support.common import Email, send_mail
 
@@ -80,7 +80,7 @@ async def build(ctx: Ctx, req: StatementRequest) -> Running:
     return ctx.end(done)
 
 
-ENDPOINT = Endpoint([wf], actions=[send_mail], observables=[list_page], code_version="statements-1")
+APP = App([wf], actions=[send_mail], observables=[list_page], code_version="statements-1")
 ```
 
 Start one case per customer and month: `client.start("statement", "cust-1:2026-10", {"customer_id": "cust-1", "month": "2026-10"})`.

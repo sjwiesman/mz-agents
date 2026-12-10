@@ -13,7 +13,7 @@ from datetime import timedelta
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, Retry, Workflow, action, view
+from mz_workflows import App, Ctx, Idempotent, Retry, Workflow, action, view
 from support.clients import warehouse
 from support.common import DAY, Email, send_mail
 
@@ -71,7 +71,7 @@ async def hold_order(ctx: Ctx, r: Recalled) -> str:
     return "held"
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf], actions=[hold, release, send_mail], views=[recalled_orders, destructions], code_version="recall-1"
 )
 ```

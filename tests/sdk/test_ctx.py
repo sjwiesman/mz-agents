@@ -13,6 +13,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import (
+    App,
     Budget,
     BudgetExceededError,
     Changes,
@@ -24,7 +25,6 @@ from mz_workflows import (
     EffectTimeoutError,
     EffectUndoneError,
     EffectUnknownError,
-    Endpoint,
     Idempotent,
     MzWorkflowsError,
     Rate,
@@ -132,8 +132,8 @@ def asked(prompt: str) -> ObserveCall:
     return ObserveCall(kind="observe", observable="t.ask", version="1", args=[prompt])
 
 
-def build(root: Any) -> Endpoint:
-    """An endpoint serving workflow `w` (started cases, two views, `root` as its
+def build(root: Any) -> App:
+    """An app serving workflow `w` (started cases, two views, `root` as its
     body) and child-only workflow `kid`."""
     wf = Workflow("w")
     wf.run(root)
@@ -144,11 +144,11 @@ def build(root: Any) -> Endpoint:
     async def only(ctx: Ctx, inp: Any) -> Any:
         return inp
 
-    return Endpoint([wf, kid], actions=[do, done], observables=[look, ask], views=[THINGS, FLAGS], code_version=CODE)
+    return App([wf, kid], actions=[do, done], observables=[look, ask], views=[THINGS, FLAGS], code_version=CODE)
 
 
 def attempt(
-    endpoint: Endpoint,
+    app: App,
     *,
     values: dict | None = None,
     absent: Sequence[str] = (),
@@ -171,11 +171,11 @@ def attempt(
         timers=timers or {},
         held=list(held),
     )
-    invocation = Invocation(endpoint, req)
+    invocation = Invocation(app, req)
     while True:
         res = invocation.attempt()
         if not isinstance(res, Miss):
-            problems = verify_invoke(endpoint.manifest(), invocation.request, res)
+            problems = verify_invoke(app.manifest(), invocation.request, res)
             assert problems == [], "every response must pass the runtime's checks"
             return res
         unsent = [k for k in res.keys if k.startswith(("outcome:", "released:", "obligation:"))]
@@ -184,16 +184,16 @@ def attempt(
         invocation.add({}, unsent)
 
 
-def invoke(endpoint: Endpoint, **snapshot: Any) -> InvokeResponse:
+def invoke(app: App, **snapshot: Any) -> InvokeResponse:
     """The answer of `attempt`, which must not miss a key."""
-    res = attempt(endpoint, **snapshot)
+    res = attempt(app, **snapshot)
     assert isinstance(res, InvokeResponse), f"the body missed {res.keys}"
     return res
 
 
-def miss(endpoint: Endpoint, **snapshot: Any) -> list[str]:
+def miss(app: App, **snapshot: Any) -> list[str]:
     """The keys `attempt` missed, which it must."""
-    res = attempt(endpoint, **snapshot)
+    res = attempt(app, **snapshot)
     assert isinstance(res, Miss), f"the body answered {res.status}"
     return res.keys
 
@@ -539,10 +539,10 @@ def test_an_unawaited_effect_is_fire_and_forget() -> None:
     assert res.status == "done" and res.output == "sent" and len(res.effects) == 1
 
 
-def _with_book(root: Any) -> Endpoint:
+def _with_book(root: Any) -> App:
     wf = Workflow("w")
     wf.run(root)
-    return Endpoint([wf], actions=[do, book, cancel], code_version=CODE)
+    return App([wf], actions=[do, book, cancel], code_version=CODE)
 
 
 def test_maintain_declares_an_args_scoped_effect_with_its_commit_time() -> None:
@@ -609,7 +609,7 @@ def test_maintain_inside_a_step_raises() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.step(decide, 1)
 
-    ep = Endpoint([wf], actions=[book, cancel], code_version=CODE)
+    ep = App([wf], actions=[book, cancel], code_version=CODE)
     res = invoke(ep, absent=[sealed_key("w", "c1", step_scope(decide, (1,)))])
     assert _error(res).type == "UsageError" and "inside a step" in _error(res).message
 
@@ -640,7 +640,7 @@ def test_permanent_exception_types() -> None:
     async def sell(args: Args, idempotency_key: str) -> None:
         raise SoldOut("none left")
 
-    ep = Endpoint([], actions=[sell], code_version=CODE)
+    ep = App([], actions=[sell], code_version=CODE)
     args = {"id": "k1", "n": 1}
     eid = effect_id("act.sell", effect_key(["id"], args), args)
     req = ActRequest(workflow="w", action="act.sell", effect_id=eid, idempotency_key=eid, args=args, attempt=1)
@@ -707,7 +707,7 @@ def test_sets_fail_the_run() -> None:
 
 
 def test_values_without_a_json_form_fail_the_run() -> None:
-    """NaN in a response would make the endpoint answer 500, which the runtime
+    """NaN in a response would fail in the worker, which the runtime
     retries forever (review issue 3)."""
 
     def output() -> Any:
@@ -773,7 +773,7 @@ SHIP_A = view("s.ship", key="id", row=ShipRef)
 SHIP_B = view("s.ship", key="id", row=ShipEta)
 
 
-def _shared_relation_endpoint() -> Endpoint:
+def _shared_relation_app() -> App:
     @action("ship.send", key=("id",))
     def send(args: Ship, idempotency_key: str) -> None: ...
 
@@ -785,11 +785,11 @@ def _shared_relation_endpoint() -> Endpoint:
     w1, w2 = Workflow("w1"), Workflow("w2")
     for w in (w1, w2):
         w.run(lambda ctx, inp: None)
-    return Endpoint([w1, w2], actions=[send], views=[SHIP_A, SHIP_B], code_version=CODE)
+    return App([w1, w2], actions=[send], views=[SHIP_A, SHIP_B], code_version=CODE)
 
 
 def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
-    ep = _shared_relation_endpoint()
+    ep = _shared_relation_app()
     eid = "a" * 32
     ref = row_key("s.ship", "s-1", "carrier_ref")
 
@@ -831,7 +831,7 @@ def test_a_relation_has_one_key_across_views() -> None:
     w = Workflow("w")
     w.run(lambda ctx, inp: None)
     with pytest.raises(UsageError, match="one key"):
-        Endpoint([w], views=[view("s.t", key="a", row=Thing), view("s.t", key="b", row=Flag)], code_version=CODE)
+        App([w], views=[view("s.t", key="a", row=Thing), view("s.t", key="b", row=Flag)], code_version=CODE)
 
 
 def test_view_row_must_be_a_model() -> None:
@@ -946,7 +946,7 @@ def test_a_value_budget_is_validated_when_declared() -> None:
 # --- steps and keyed calls ------------------------------------------------------------
 
 
-def _stepped(root: Any) -> tuple[Endpoint, Any]:
+def _stepped(root: Any) -> tuple[App, Any]:
     wf = Workflow("w")
 
     @wf.step
@@ -954,7 +954,7 @@ def _stepped(root: Any) -> tuple[Endpoint, Any]:
         return 2 * n
 
     wf.run(root)
-    return Endpoint([wf], code_version=CODE), double
+    return App([wf], code_version=CODE), double
 
 
 def test_step_runs_inline_as_a_scope() -> None:
@@ -1019,7 +1019,7 @@ def test_calls_and_approvals_in_a_step_are_its_own() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.all(ctx.step(check, 1), ctx.step(check, 2))
 
-    ep = Endpoint([wf], observables=[ask], code_version=CODE)
+    ep = App([wf], observables=[ask], code_version=CODE)
     scopes = [step_scope(check, (n,)) for n in (1, 2)]
     approvals = [approval_fingerprint("w", "c1", "ok", {"n": 0}, s) for s in scopes]
     res = invoke(ep, absent=[*(sealed_key("w", "c1", s) for s in scopes), *(result_key(fp) for fp in approvals)])
@@ -1092,10 +1092,10 @@ def test_child_retain_is_declared() -> None:
 # --- ctx.each ------------------------------------------------------------------------------
 
 
-def _looping(root: Any) -> Endpoint:
+def _looping(root: Any) -> App:
     wf = Workflow("w")
     wf.run(root)
-    return Endpoint([wf], views=[THINGS], code_version=CODE)
+    return App([wf], views=[THINGS], code_version=CODE)
 
 
 def test_each_empty() -> None:
@@ -1277,7 +1277,7 @@ def test_events_are_read_when_used() -> None:
 # --- ctx.loop ------------------------------------------------------------------------------
 
 
-def _paging(stop_at: int) -> Endpoint:
+def _paging(stop_at: int) -> App:
     async def root(ctx: Ctx, inp: Any) -> Any:
         pages = ctx.loop("pages", init=0)
         async for it in pages:
@@ -1496,7 +1496,7 @@ def test_each_and_end_inside_a_step_fail() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.step(loops if inp["x"] == 1 else keeps, 1)
 
-    ep = Endpoint([wf], code_version=CODE)
+    ep = App([wf], code_version=CODE)
     assert _error(invoke(ep, absent=[sealed_key("w", "c1", step_scope(loops, (1,)))])).type == "UsageError"
     res = invoke(ep, values={input_key("w", "c1"): {"x": 2}}, absent=[sealed_key("w", "c1", step_scope(keeps, (1,)))])
     assert _error(res).type == "UsageError"
@@ -1521,7 +1521,7 @@ def test_undo_declares_one_undo_at_a_time_newest_first() -> None:
 
     wf = Workflow("w")
     wf.run(root)
-    ep = Endpoint([wf], actions=[book, cancel], code_version=CODE)
+    ep = App([wf], actions=[book, cancel], code_version=CODE)
     k = "undoable:w/c1"
     assert invoke(ep, absent=[k]).output == "undone"
     entries = [
@@ -1545,7 +1545,7 @@ def test_undo_waits_for_what_the_case_has_in_flight() -> None:
 
     wf = Workflow("w")
     wf.run(root)
-    ep = Endpoint([wf], actions=[book, cancel], code_version=CODE)
+    ep = App([wf], actions=[book, cancel], code_version=CODE)
     k = "undoable:w/c1"
     x = "c" * 32
 
@@ -1574,7 +1574,7 @@ def test_undo_waits_for_what_the_case_has_in_flight() -> None:
 
     scope = step_scope(reserve, (1,))
     seal = {sealed_key("w", "c1", scope): {"status": "done", "output": 1, "input": {"args": [1]}}}
-    ep2 = Endpoint([stepped], actions=[book, cancel], code_version=CODE)
+    ep2 = App([stepped], actions=[book, cancel], code_version=CODE)
     waits = invoke(ep2, values={**seal, k: with_open("unsent", [scope])}, absent=[outcome_key(x)])
     assert waits.status == "pending" and outcome_key(x) in waits.suspended_on
     assert invoke(ep2, values={**seal, k: with_open("unsent", ["step:other"])}).output == "undone"
@@ -1584,7 +1584,7 @@ def test_undo_must_be_served() -> None:
     wf = Workflow("w")
     wf.run(lambda ctx, inp: None)
     with pytest.raises(UsageError, match="not served"):
-        Endpoint([wf], actions=[book], code_version=CODE)
+        App([wf], actions=[book], code_version=CODE)
     with pytest.raises(UsageError, match="undo_args= needs undo="):
         action("act.x", key=("id",), undo_args=lambda a, r: a)(do._fn)
 
@@ -1626,7 +1626,7 @@ async def place(args: Args, idempotency_key: str) -> Handle:
     raise NotImplementedError
 
 
-def act(ep: Endpoint, name: str, args: dict, replaces: Replaced | None = None) -> Ok | ActFailure:
+def act(ep: App, name: str, args: dict, replaces: Replaced | None = None) -> Ok | ActFailure:
     eid = effect_id(name, effect_key(["id"], args), args)
     req = ActRequest(
         workflow="w",
@@ -1642,7 +1642,7 @@ def act(ep: Endpoint, name: str, args: dict, replaces: Replaced | None = None) -
 
 def test_an_update_runs_with_update_args_of_the_prior_result() -> None:
     seen.clear()
-    ep = Endpoint([], actions=[place, rewrite, drop], code_version=CODE)
+    ep = App([], actions=[place, rewrite, drop], code_version=CODE)
     prior = Replaced(action="act.place", effect_id="a" * 32, result={"ref": "R-1"})
     out = act(ep, "act.rewrite", {"id": "k1", "n": 2}, prior)
     assert isinstance(out, Ok) and out.result == {"ref": "R-1"}
@@ -1651,7 +1651,7 @@ def test_an_update_runs_with_update_args_of_the_prior_result() -> None:
 
 def test_an_update_that_cannot_be_built_is_permanent_and_never_runs() -> None:
     seen.clear()
-    ep = Endpoint([], actions=[place, rewrite, drop], code_version=CODE)
+    ep = App([], actions=[place, rewrite, drop], code_version=CODE)
     no_handle = Replaced(action="act.place", effect_id="a" * 32, result=None)
     out = act(ep, "act.rewrite", {"id": "k1", "n": 2}, no_handle)
     assert isinstance(out, ActFailure) and out.error_class == "permanent"
@@ -1674,7 +1674,7 @@ def test_update_declarations_are_checked() -> None:
         raise NotImplementedError
 
     with pytest.raises(UsageError, match="return another type"):
-        Endpoint([], actions=[typed, retype, drop], code_version=CODE)
+        App([], actions=[typed, retype, drop], code_version=CODE)
 
 
 # --- changes= lint -----------------------------------------------------------------
@@ -1712,7 +1712,7 @@ def test_changes_lint() -> None:
             ctx.commit(refund_changes, RefundArgs(order_id="o1", cents=300))
         return "ok"
 
-    ep = Endpoint([wf], actions=[refund_changes], views=[PAYMENTS], code_version=CODE)
+    ep = App([wf], actions=[refund_changes], views=[PAYMENTS], code_version=CODE)
     paid = row_key("s.payments", "o1", "refunded_cents")
     res = invoke(ep, values={input_key("w", "c1"): {"in_step": False, "order": "o1"}, paid: 0})
     assert (
@@ -1779,7 +1779,7 @@ def _ship_effect(ship: Any, args: BaseModel) -> Any:
 
     wf = Workflow("w")
     wf.run(root)
-    res = invoke(Endpoint([wf], actions=[ship, recall], code_version=CODE))
+    res = invoke(App([wf], actions=[ship, recall], code_version=CODE))
     assert res.status == "done", res.error
     return res.effects[0]
 
@@ -1879,7 +1879,7 @@ def _payout_effect(args: Payout) -> Any:
 
     wf = Workflow("w")
     wf.run(root)
-    res = invoke(Endpoint([wf], actions=[payout, claw_back], code_version=CODE))
+    res = invoke(App([wf], actions=[payout, claw_back], code_version=CODE))
     assert res.status == "done", res.error
     return res.effects[0]
 
@@ -1899,7 +1899,7 @@ def test_a_budget_refusal_raises_budget_exceeded() -> None:
 
     wf = Workflow("w")
     wf.run(root)
-    ep = Endpoint([wf], actions=[payout, claw_back], code_version=CODE)
+    ep = App([wf], actions=[payout, claw_back], code_version=CODE)
     eid = _payout_effect(Payout(order_id="o1", customer_id="c7", cents=900)).effect_id
     res = invoke(ep, values={outcome_key(eid): outcome("failed", error="budget exceeded: customer")})
     assert res.status == "done" and res.output == {"budget": "customer", "failed": True}
@@ -2137,7 +2137,7 @@ def test_a_peek_of_a_field_an_action_changes_passes_the_lint() -> None:
         ctx.commit(refund_changes, RefundArgs(order_id="o1", cents=300 + (paid.refunded_cents if paid else 0)))
         return "ok"
 
-    ep = Endpoint([wf], actions=[refund_changes], views=[PAYMENTS], code_version=CODE)
+    ep = App([wf], actions=[refund_changes], views=[PAYMENTS], code_version=CODE)
     res = invoke(ep, values={row_key("s.payments", "o1", "refunded_cents"): 0})
     assert res.status == "done"
 

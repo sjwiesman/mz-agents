@@ -352,7 +352,7 @@ def test_result_survives_lost_act_response(sim: Simulation) -> None:
 
 
 @pytest.mark.parametrize("path, mode", [("invoke", "observable"), ("observe", "observable"), ("act", "idem")])
-def test_endpoint_refusals_park_until_restart(sim: Simulation, path: KindName, mode: str) -> None:
+def test_worker_refusals_park_until_restart(sim: Simulation, path: KindName, mode: str) -> None:
     """An item the worker refuses records nothing and is not retried until the runtime restarts."""
     case = f"refused-{path}"
     sim.fail_requests(path, refuse=True)

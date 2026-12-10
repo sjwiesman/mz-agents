@@ -48,7 +48,7 @@ async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
     return RefundReceipt(refund_id=r.id)
 ```
 
-The body is `fn(args, idempotency_key)`, sync or async. It runs in your endpoint only after the gate sends the effect. Pass `idempotency_key` to the target so the target can deduplicate repeats. It equals the effect ID. The return value is recorded with the confirmed effect, and awaiting the effect's handle returns it validated into the return annotation. It must be JSON-able.
+The body is `fn(args, idempotency_key)`, sync or async. It runs in a worker only after the gate sends the effect. Pass `idempotency_key` to the target so the target can deduplicate repeats. It equals the effect ID. The return value is recorded with the confirmed effect, and awaiting the effect's handle returns it validated into the return annotation. It must be JSON-able.
 
 Declare the effect from a body:
 
@@ -57,7 +57,7 @@ receipt = await ctx.maintain(refund, Refund(order_id=ev.order_id, amount_cents=r
 await ctx.commit(send_email, Email(case_id=ctx.case_id, purpose="refund", customer_id=t.customer_id, body=text))
 ```
 
-Pass every action to `Endpoint(actions=[...])`, including the undo and update actions.
+Pass every action to `App(actions=[...])`, including the undo and update actions.
 
 ## Choose the business key
 
@@ -192,7 +192,7 @@ An effect the case undid itself with `ctx.undo()` is not done again. Awaiting it
 
 ## Update a maintained effect in place
 
-`update=` names the action that changes a maintained effect to new arguments. It applies when a case maintains the same business key with other arguments than the confirmed effect. The update action is called with the new arguments, the new effect takes the key, and the old one is retired once the update confirms. `update=` needs `undo=`, and the endpoint must serve the update action.
+`update=` names the action that changes a maintained effect to new arguments. It applies when a case maintains the same business key with other arguments than the confirmed effect. The update action is called with the new arguments, the new effect takes the key, and the old one is retired once the update confirms. `update=` needs `undo=`, and the app must serve the update action.
 
 Most targets address what an effect made by the handle they returned: a comment ID, a message timestamp, a record ID. `update_args=` builds the update's arguments from the new arguments and what the replaced effect returned, as `undo_args=` does for the undo:
 
@@ -236,7 +236,7 @@ async def post_comment(args: BotComment, idempotency_key: str) -> Comment:
 
 A body that maintains `post_comment` with a different `body` edits the comment. Without `update=`, the engine undoes the old arguments and does the new ones: the comment is deleted and posted again.
 
-An update's result becomes the effect's result, so the next update and the eventual undo are built from the latest one. That is why an update action returns what the action it updates returns, and the endpoint refuses one that is annotated with another type. An edit that returns nothing from the target returns the handle it was given, as `edit_comment` does. Without `update_args=`, the update action takes the new arguments as they are.
+An update's result becomes the effect's result, so the next update and the eventual undo are built from the latest one. That is why an update action returns what the action it updates returns, and the app refuses one that is annotated with another type. An edit that returns nothing from the target returns the handle it was given, as `edit_comment` does. Without `update_args=`, the update action takes the new arguments as they are.
 
 If `update_args` raises, for example because the replaced effect returned no handle, the update fails without running and the replaced effect stays as it is.
 

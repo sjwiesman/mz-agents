@@ -40,7 +40,7 @@ that slept until each deadline in turn would make each later step wait for the
 one before it. See `examples/workflows/dunning` for a body that sleeps through a schedule
 whose steps do follow one another.
 
-Serve it with `mz-workflows serve examples.workflows.cloud_environments.app:ENDPOINT`.
+Serve it with `mz-workflows serve examples.workflows.cloud_environments.app:APP`.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, NotIdempotent, Retry, Workflow, action, view
+from mz_workflows import App, Ctx, Idempotent, NotIdempotent, Retry, Workflow, action, view
 
 Plan = Literal["trial_small", "trial_large", "paid"]
 
@@ -170,7 +170,7 @@ async def run_environment(ctx: Ctx, env: Environment) -> str:
     return ctx.end("wiped")
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[set_limits, change_limits, clear_limits, suspend, resume, wipe, send_email],
     views=[lifecycle],

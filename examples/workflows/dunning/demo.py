@@ -44,7 +44,7 @@ def pay(demo: Demo, invoice_id: str) -> None:
 
 async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
     app.SENT.clear()
-    async with running_demo("dunning", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
+    async with running_demo("dunning", app.APP, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         # The schedule holds production days (see SETUP). The demo waits for real time once, for the first
         # reminder, and otherwise moves due dates back rather than wait days. Each state it checks lasts until
         # it moves a date again, so a busy machine only makes the demo slower.

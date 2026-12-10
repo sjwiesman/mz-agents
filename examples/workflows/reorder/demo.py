@@ -96,7 +96,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     app.ORDERS.clear()
     app.CANCELLED.clear()
     settle = SETTLE.total_seconds() / time_scale
-    async with running_demo("reorder", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
+    async with running_demo("reorder", app.APP, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         demo.say("\n1. Mugs dip below their reorder point: one order, and it stands")
         ship(demo, "MUG", 30)
         demo.say("   the warehouse ships 30 mugs: 90 on hand, nothing on order, reorder point 100")

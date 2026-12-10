@@ -21,7 +21,7 @@ from tests.sdk import blender_app
 
 
 def _dispatcher() -> Dispatcher:
-    return Dispatcher(Registry([blender_app.ENDPOINT.manifest()]).pool_of)
+    return Dispatcher(Registry([blender_app.APP.manifest()]).pool_of)
 
 
 async def _status(url: str, **kw: object) -> int:
@@ -90,7 +90,7 @@ def test_a_worker_connects_serves_and_reconnects() -> None:
         d = _dispatcher()
         server = await listen(d, "127.0.0.1", 0, token="s3cret")
         url = f"ws://127.0.0.1:{port_of(server)}/connect"
-        worker = Worker(blender_app.ENDPOINT)
+        worker = Worker(blender_app.APP)
         running = asyncio.create_task(worker.run(url, token="s3cret", backoff=0.05))
         try:
             await asyncio.wait_for(connected(d), 5)

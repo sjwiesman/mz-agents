@@ -61,7 +61,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     DESK.reset()
     DESK.customers["cust-3"] = Customer(customer_id="cust-3", name=HOSTILE, tier="standard", email="sam@example.com")
     app.PROMPTS.clear()
-    async with running_demo("agent_helpdesk", app.ENDPOINT, SETUP, keep=keep, quiet=quiet) as demo:
+    async with running_demo("agent_helpdesk", app.APP, SETUP, keep=keep, quiet=quiet) as demo:
         print("\n1. An order two days late", flush=True)
         demo.sql("INSERT INTO logistics.shipments VALUES ('o-1', 'cust-1', 2, false)")
         await story.drive(demo, lambda: demo.client.outcome("late_order_support", "o-1"), what="o-1's outcome")

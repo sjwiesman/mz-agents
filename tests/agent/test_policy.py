@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from mz_workflows import Budget, Ctx, Endpoint, Rate, UsageError, Workflow, action, view
+from mz_workflows import App, Budget, Ctx, Rate, UsageError, Workflow, action, view
 from mz_workflows.agents import Commit, Policy, Read, model, run_agent, withdraw
 from mz_workflows.agents._policy import WITHDRAWN, WITHDRAWN_ANSWER
 from mz_workflows.agents.testing import Turn, recorded, scripted
@@ -76,7 +76,7 @@ async def ask(ctx: Ctx, request: Request) -> dict:
     return {"output": result.output, "messages": result.messages}
 
 
-ENDPOINT = Endpoint([wf], actions=[set_salary], observables=[LLM], views=[requests, pay, grants], code_version="t")
+APP = App([wf], actions=[set_salary], observables=[LLM], views=[requests, pay, grants], code_version="t")
 
 
 def play(moves: Any, *, granted: list[str], history: list[dict] | None = None) -> Any:
@@ -88,7 +88,7 @@ def play(moves: Any, *, granted: list[str], history: list[dict] | None = None) -
         pay: {"w-ana": Pay(salary=98000), "w-bo": Pay(salary=151000)},
         grants: {g: Grant(permission=g.split("|")[1]) for g in granted},
     }
-    return run_step(wf, request, rows=rows, answers={LLM: recorded(LLM)}, case_id="r-1", endpoint=ENDPOINT)
+    return run_step(wf, request, rows=rows, answers={LLM: recorded(LLM)}, case_id="r-1", app=APP)
 
 
 def reads_pay(turn: Turn) -> Any:

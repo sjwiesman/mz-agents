@@ -53,7 +53,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_workflows import Ctx, Endpoint, Idempotent, PermanentError, Retry, Workflow, action, observable, view
+from mz_workflows import App, Ctx, Idempotent, PermanentError, Retry, Workflow, action, observable, view
 from mz_workflows.agents import Maintain, Observe, Read, run_agent
 
 REFRESH = timedelta(seconds=15)  # How often the error rate is fetched again while an alert fires.
@@ -213,7 +213,7 @@ async def triage(ctx: Ctx, alert: Alert) -> Assessment:
     return result.output
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[page, repage, resolve],
     observables=[LLM, error_rate, recent_deploys, cloud_status],

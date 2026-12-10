@@ -36,7 +36,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import App, Ctx, Idempotent, Workflow, action, observable, view
 
 MAX_MOVES = 6  # Model turns per investigation, at most.
 
@@ -268,7 +268,7 @@ async def rescue(ctx: Ctx, late: LateOrder) -> str:
     return "reshipping"
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[reserve, release, book, cancel, note, edit_note, remove_note, send_email],
     observables=[track_parcel, stock_near, quote_shipping, next_move],

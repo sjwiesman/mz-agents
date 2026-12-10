@@ -16,7 +16,7 @@ Built only on the workflow primitives in `mz_workflows` (`ctx.rows`, `ctx.observ
         ])
         return result.output
 
-    ENDPOINT = Endpoint([wf], observables=[clerk, vendor_directory], actions=[hold, release, email], ...)
+    APP = App([wf], observables=[clerk, vendor_directory], actions=[hold, release, email], ...)
 
 An entry is one item of a model's tool list, named after what a call does on the ctx:
 
@@ -35,7 +35,7 @@ not conflict with itself. A loop that does not finish asks for nothing new: it r
 AgentTurnLimitError, a NoDecision, and left uncaught what the case last decided stands.
 
 `run_agent(tools=...)` registers nothing: the views, `@observable`s and actions its entries use are
-registered on the endpoint as always. A hand-written loop uses a `Toolbox` directly: `specs()`,
+registered on the app as always. A hand-written loop uses a `Toolbox` directly: `specs()`,
 `call()` for each tool call, and `await declare()` when the model is done.
 
 Model adapters and framework integrations live in submodules, each needing its own extra:

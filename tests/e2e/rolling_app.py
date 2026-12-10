@@ -1,4 +1,4 @@
-"""The endpoint `test_rolling_restart` serves from worker processes: each case observes, acts once, and
+"""The app `test_rolling_restart` serves from worker processes: each case observes, acts once, and
 ends. The action appends its order and idempotency key to the file named by `$ROLLING_LOG`."""
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ import os
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Workflow, action, observable
+from mz_workflows import App, Ctx, Workflow, action, observable
 
 
 class Note(BaseModel):
@@ -38,4 +38,4 @@ async def run(ctx: Ctx, inp: dict) -> int:
     return ctx.end(cents)
 
 
-ENDPOINT = Endpoint([wf], actions=[notify], observables=[price], code_version="rolling")
+APP = App([wf], actions=[notify], observables=[price], code_version="rolling")

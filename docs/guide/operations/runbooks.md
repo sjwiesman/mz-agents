@@ -266,7 +266,7 @@ Compare the hash prefix in the refusal with the hashes deployed:
 
 ### Do
 
-1. Deploy the code the worker runs: `mz-workflows deploy module:ENDPOINT`, from the same build. This adds it to the deployed set, or replaces the manifest deployed for its `code_version`.
+1. Deploy the code the worker runs: `mz-workflows deploy module:APP`, from the same build. This adds it to the deployed set, or replaces the manifest deployed for its `code_version`.
 2. Restart the runtime.
 3. Leave the worker alone. It is still retrying and is admitted on its next attempt, at most 30 seconds later.
 

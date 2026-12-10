@@ -35,7 +35,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import App, Ctx, Idempotent, Workflow, action, observable, view
 
 
 class Drop(BaseModel):
@@ -218,7 +218,7 @@ async def watch(ctx: Ctx, drop: Drop) -> str:
     return found.cause
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[open_task, edit_task, close_task, link_bug, unlink_bug, save_draft, edit_draft, discard_draft],
     observables=[usage_by_feature, recent_tickets, release_notes, diagnose],

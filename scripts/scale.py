@@ -11,7 +11,7 @@ park_seconds        from the wave's write until every case of it is parked and t
 cases_per_second    the wave's cases over park_seconds
 probe_ms            the median, over five, of starting a case that asks an observable and returns, to its result
 memory_mb           resident memory: the ddir server, or the Materialize container, and this process,
-                    which holds the runtime and the endpoint
+                    which holds the runtime and the worker
 idle_ticks          ddir only: ticks per second while nothing is written, which deadlines alone cause
 
 After the last wave every parked case is signalled in one write, and finish_seconds is the time until all

@@ -9,10 +9,10 @@ import pytest
 from pydantic import BaseModel, Field
 
 from mz_workflows import (
+    App,
     Budget,
     Ctx,
     Decision,
-    Endpoint,
     Idempotent,
     PermanentError,
     Rate,
@@ -179,7 +179,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Any:
     return {"output": result.output, "completed": result.completed, "turns": result.turns, "usage": result.usage}
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[hold, release, retitle, email, note, plain_note, flag, credit],
     observables=[LLM, directory, quote],
@@ -240,7 +240,7 @@ def play(moves: Any, *, received: int | None = 6, answers: dict | None = None, l
     }
     base = {LLM: llm or recorded(LLM), directory: recorded(directory)}
     return answering(
-        lambda given: run_step(wf, INVOICE, rows=rows, answers={**base, **given}, case_id="INV-2", endpoint=ENDPOINT),
+        lambda given: run_step(wf, INVOICE, rows=rows, answers={**base, **given}, case_id="INV-2", app=APP),
         answers,
     )
 
@@ -507,7 +507,7 @@ def play_after(first: Any, moves: Any, **kwargs: Any) -> Any:
     base = {LLM: recorded(LLM), directory: recorded(directory)}
     return answering(
         lambda given: run_step(
-            wf, INVOICE, rows=rows, answers={**base, **given}, case_id="INV-2", endpoint=ENDPOINT, standing=first
+            wf, INVOICE, rows=rows, answers={**base, **given}, case_id="INV-2", app=APP, standing=first
         ),
         kwargs.pop("answers", {}),
     )
@@ -694,7 +694,7 @@ async def hand_loop(ctx: Ctx, inv: Invoice) -> dict:
 
 
 def test_a_hand_written_loop_uses_specs_call_all_and_declare() -> None:
-    endpoint = Endpoint(
+    app = App(
         [by_hand],
         actions=[hold, release, retitle, email],
         observables=[directory],
@@ -702,7 +702,7 @@ def test_a_hand_written_loop_uses_specs_call_all_and_declare() -> None:
         code_version="t",
     )
     rows: dict = {invoices: {"INV-2": INVOICE}, receipts: {"PO-2": Receipt(received_qty=6)}}
-    run = run_step(by_hand, INVOICE, rows=rows, case_id="INV-2", endpoint=endpoint)
+    run = run_step(by_hand, INVOICE, rows=rows, case_id="INV-2", app=app)
     assert run.status == "done", run.error
     assert run.output["one"] == {
         "content": {"status": "queued", "note": run.output["one"]["content"]["note"]},

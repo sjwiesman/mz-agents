@@ -18,7 +18,7 @@ comparisons/
 ## Rules for every implementation
 
 - Write the code a competent user of that framework would write for production, using the framework's idiomatic features. Do not handicap a framework. Do not add infrastructure the framework does not provide (no hand-rolled schedulers, outbox tables or CDC consumers) unless the scenario cannot be done without it. If you add it, say so in NOTES.md, because that is a finding. S2c, S3c, S9 and S10 lift this rule for change data capture, for every framework, and count what it needs.
-- Keep each scenario in its own file. Include the registration and wiring a user would write (worker, service or endpoint setup), once per framework if it is shared.
+- Keep each scenario in its own file. Include the registration and wiring a user would write (worker, service or app setup), once per framework if it is shared.
 - Use only the public, documented API of the framework. If unsure of an API, check the framework's documentation or the installed package source.
 - Where a scenario needs a capability the framework lacks, implement the closest honest approximation and mark the gap with a short comment naming the missing guarantee.
 

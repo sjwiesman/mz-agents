@@ -9,7 +9,7 @@ helpdesk's MCP server (`get_customer`, `get_sla`) and two effects the body owns
 
 The MCP reads are `@observable`s that `McpServer.observables` declares from the
 server's tool listing when this module is imported, so the server must be up
-before the endpoint starts. Their answers are recorded per case by arguments: a
+before a worker imports the app. Their answers are recorded per case by arguments: a
 later run that asks the same thing reads the record and the server hears
 nothing. A read tool's version carries a digest of its MCP schemas, so a server
 that changes what a tool takes or returns gets asked again. The model sees the
@@ -38,7 +38,7 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 Serve it against a running helpdesk:
 
     uv run python -m examples.workflows.mcp_helpdesk.server &
-    HELPDESK_MCP_URL=http://127.0.0.1:8931/mcp uv run mz-workflows dev examples.workflows.mcp_helpdesk.app:ENDPOINT
+    HELPDESK_MCP_URL=http://127.0.0.1:8931/mcp uv run mz-workflows dev examples.workflows.mcp_helpdesk.app:APP
 
 The model is a deterministic stand-in, `stand_in`. For a real one, call a model
 SDK from `turn` instead, passing it SYSTEM and the menu.
@@ -56,8 +56,8 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from mz_workflows import (
+    App,
     Ctx,
-    Endpoint,
     Idempotent,
     NotIdempotent,
     OutcomeUnknownError,
@@ -276,7 +276,7 @@ async def handle(ctx: Ctx, order: LateOrder) -> str:
     return "gave up: too many model turns"
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[create_ticket, update_ticket, close_ticket, send_message],
     observables=[turn, *READS.values()],

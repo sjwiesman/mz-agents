@@ -72,7 +72,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     app.LEDGER.clear()
     app.CALLS.clear()
     settle = app.SETTLE.total_seconds() / time_scale
-    async with running_demo("ar_sync", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
+    async with running_demo("ar_sync", app.APP, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         demo.say("\n1. Two payments are posted, each in one transaction with its invoice applications")
         write(
             demo,

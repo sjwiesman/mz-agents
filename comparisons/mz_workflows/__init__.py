@@ -1,1 +1,1 @@
-"""The comparison scenarios written for mz-workflows. `endpoint.ENDPOINT` serves them all."""
+"""The comparison scenarios written for mz-workflows. `app.APP` serves them all."""

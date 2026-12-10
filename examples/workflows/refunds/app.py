@@ -11,7 +11,7 @@ return. The body then carries the remedy out and emails the customer. The
 refund, the reship and the email are decisions taken once, so each is
 committed, and the body returns `ctx.end(remedy)` to end the case.
 
-Serve it with `mz-workflows serve examples.workflows.refunds.app:ENDPOINT`.
+Serve it with `mz-workflows serve examples.workflows.refunds.app:APP`.
 
 Settle windows are a second or two so the demo runs quickly. Production values
 would be closer to 30 seconds (refunds) and 15 minutes (reships).
@@ -27,9 +27,9 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from mz_workflows import (
+    App,
     Ctx,
     EffectFailedError,
-    Endpoint,
     Idempotent,
     NotIdempotent,
     Retry,
@@ -320,7 +320,7 @@ async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
     return ctx.end(FraudVerdict(risk=risk, reason="; ".join(v.reason for v in votes)))
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf, fraud_review],
     actions=[refund, reship, send_email],
     observables=[track, classify, decide, risk_vote, write_reply],

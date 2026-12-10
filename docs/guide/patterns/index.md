@@ -177,6 +177,6 @@ def outcome_mail(ticket_id: str, t: Ticket, outcome: str, amount_cents: int = 0)
     )
 ```
 
-Each recipe ends with the `Endpoint` that serves it. In a real service you register every workflow, action, observable and view on one endpoint. An action named as another's `undo=` must be registered too. See [Programming](../programming/index.md) for how endpoints, deployment and the runtime fit together.
+Each recipe ends with the `App` that serves it. In a real service you register every workflow, action, observable and view on one app. An action named as another's `undo=` must be registered too. See [Programming](../programming/index.md) for how apps, deployment and the runtime fit together.
 
 The settle windows above are realistic production values. A settle window is how long an effect must stay declared before the gate sends it, so a decision that flips back and forth never reaches the target. Short windows make a demo snappy, and longer ones absorb more flapping. See [Effects](../concepts/effects.md).

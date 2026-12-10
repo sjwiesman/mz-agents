@@ -1,4 +1,4 @@
-"""What declarations put in the manifest, and the virtual workflows the endpoint derives."""
+"""What declarations put in the manifest, and the virtual workflows the app derives."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import Action, Budget, Ctx, Endpoint, Rate, UsageError, Workflow, action, observable, view
+from mz_workflows import Action, App, Budget, Ctx, Rate, UsageError, Workflow, action, observable, view
 from mz_workflows.protocol import InvokeRequest, InvokeResponse, Snapshot
 from mz_workflows.protocol.keys import input_key
 from mz_workflows.sdk.invoke import handle_invoke
@@ -49,11 +49,11 @@ def stay(ctx: Ctx, inp: dict) -> str:
     return "watching"
 
 
-ENDPOINT = Endpoint([wf, live], actions=[ping, pay], code_version="v")
+APP = App([wf, live], actions=[ping, pay], code_version="v")
 
 
 def test_budgets_in_the_manifest() -> None:
-    budgets = {a.name: a.budget("budget") for a in ENDPOINT.manifest().actions}
+    budgets = {a.name: a.budget("budget") for a in APP.manifest().actions}
     ping_budget, pay_budget = budgets["g.ping"], budgets["g.pay"]
     assert ping_budget is not None and pay_budget is not None
     assert (ping_budget.rate_count, ping_budget.rate_ms) == (2, 4000)
@@ -79,7 +79,7 @@ def test_several_named_partitioned_budgets_in_the_manifest() -> None:
     )
     def refund(args: Refund, idempotency_key: str) -> None: ...
 
-    (decl,) = Endpoint([], actions=[refund], code_version="v").manifest().actions
+    (decl,) = App([], actions=[refund], code_version="v").manifest().actions
     assert [b.name for b in decl.budgets] == ["global", "budget2", "budget3"]
     per_customer, budget3 = decl.budget("budget2"), decl.budget("budget3")
     assert per_customer is not None and budget3 is not None
@@ -106,7 +106,7 @@ def test_a_budget_per_field_must_be_an_args_field() -> None:
     def bad(args: Refund, idempotency_key: str) -> None: ...
 
     with pytest.raises(ValueError, match="per 'tenant'"):
-        Endpoint([], actions=[bad], code_version="v").manifest()
+        App([], actions=[bad], code_version="v").manifest()
 
 
 def test_a_manifest_with_the_single_budget_of_earlier_versions_still_parses() -> None:
@@ -125,7 +125,7 @@ def test_a_manifest_with_the_single_budget_of_earlier_versions_still_parses() ->
 
 
 def test_checks_are_virtual_workflows() -> None:
-    workflows = {w.name: w for w in ENDPOINT.manifest().workflows}
+    workflows = {w.name: w for w in APP.manifest().workflows}
     check = workflows["hold:g.pay"].check
     assert check is not None and check.kind == "hold"
 
@@ -145,7 +145,7 @@ def test_a_check_may_only_read() -> None:
 
     w = Workflow("w")
     w.run(lambda ctx, inp: None)
-    ep = Endpoint([w], actions=[do], observables=[judge], code_version="v")
+    ep = App([w], actions=[do], observables=[judge], code_version="v")
     req = InvokeRequest(
         invocation_id=str(uuid.uuid4()),
         code_version="v",
@@ -175,7 +175,7 @@ def test_a_check_may_not_wait_on_a_row() -> None:
 
     w = Workflow("w")
     w.run(lambda ctx, inp: None)
-    ep = Endpoint([w], actions=[do], views=[health], code_version="v")
+    ep = App([w], actions=[do], views=[health], code_version="v")
     req = InvokeRequest(
         invocation_id=str(uuid.uuid4()),
         code_version="v",
@@ -209,13 +209,13 @@ def test_two_bodies_rejected() -> None:
     w.run(lambda ctx, inp: None)
     w.run(lambda ctx, inp: None)
     with pytest.raises(UsageError, match="exactly one"):
-        Endpoint([w], code_version="v")
+        App([w], code_version="v")
     with pytest.raises(UsageError, match="exactly one"):
-        Endpoint([Workflow("none")], code_version="v")
+        App([Workflow("none")], code_version="v")
 
 
 def test_only_end_finishes_the_case() -> None:
-    def invoke(ep: Endpoint, workflow: str) -> InvokeResponse:
+    def invoke(ep: App, workflow: str) -> InvokeResponse:
         req = InvokeRequest(
             invocation_id=str(uuid.uuid4()),
             code_version="v",
@@ -232,11 +232,11 @@ def test_only_end_finishes_the_case() -> None:
         )
         return handle_invoke(ep, req, lambda keys: {})
 
-    res = invoke(ENDPOINT, "w")
+    res = invoke(APP, "w")
     assert res.status == "done" and res.finished
-    returned = invoke(ENDPOINT, "live")
+    returned = invoke(APP, "live")
     assert (returned.status, returned.output, returned.finished) == ("done", "watching", False)
-    assert invoke(ENDPOINT, "hold:g.pay").finished is False  # A check re-runs for as long as its case exists.
+    assert invoke(APP, "hold:g.pay").finished is False  # A check re-runs for as long as its case exists.
 
 
 class Row(BaseModel):

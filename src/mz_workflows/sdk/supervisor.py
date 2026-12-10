@@ -1,6 +1,6 @@
-"""A supervisor: worker processes serving one endpoint, each with its own connection to the runtime.
+"""A supervisor: worker processes serving one app, each with its own connection to the runtime.
 
-    supervise("app:ENDPOINT", runtime="wss://runtime.example.com:8766", workers=available_cpus())
+    supervise("app:APP", runtime="wss://runtime.example.com:8766", workers=available_cpus())
 
 The supervisor imports no user code and holds no connection. Each worker is a process started with
 `spawn` that imports the target and calls `serve`, so it dials the runtime on its own, and workers share
@@ -116,17 +116,17 @@ def _worker(options: _Options, index: int, parent: int) -> None:
         level=options.log_level.upper(), format=f"%(asctime)s %(levelname)s [worker {index}] %(message)s"
     )
     _watch_parent(parent)
-    from mz_workflows.sdk.endpoint import load_endpoint
+    from mz_workflows.sdk.app import load_app
     from mz_workflows.sdk.worker import serve
 
     try:
-        endpoint = load_endpoint(options.target)
+        app = load_app(options.target)
     except Exception:
         log.exception("could not load %s", options.target)
         sys.exit(EX_CONFIG)
-    log.info("serving %s at %s", [w.name for w in endpoint.workflows], endpoint.code_version)
+    log.info("serving %s at %s", [w.name for w in app.workflows], app.code_version)
     serve(
-        endpoint,
+        app,
         runtime=options.runtime,
         token=options.token,
         insecure=options.insecure,
@@ -249,7 +249,7 @@ def supervise(
     backoff_cap: float = 30.0,
     stable: float = 60.0,
 ) -> int:
-    """Runs `workers` worker processes serving the endpoint `target` (`module:ENDPOINT`) to the runtime at
+    """Runs `workers` worker processes serving the app `target` (`module:APP`) to the runtime at
     `runtime` until SIGTERM or SIGINT, and returns the exit status: 0 once they drained, or `EX_CONFIG`
     when a worker could not load the target. Each worker calls `serve` with `token`, `insecure`,
     `capacity` and `switch_interval`, and is named `host:pid/index` in its `Hello`. A worker that exits is

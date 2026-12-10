@@ -4,12 +4,12 @@ This page documents every `mz-workflows` command, for operators and for develope
 
 | Command | Does |
 |---|---|
-| [`manifest`](#mz-workflows-manifest) | Print the manifest of an endpoint as JSON. |
+| [`manifest`](#mz-workflows-manifest) | Print the manifest of an app as JSON. |
 | [`sql`](#mz-workflows-sql) | Print the engine SQL for a set of manifests. |
 | [`deploy`](#mz-workflows-deploy) | Create or update the engine in Materialize, adding code versions to those deployed. |
 | [`retire`](#mz-workflows-retire) | Remove a code version from those deployed. |
 | [`run`](#mz-workflows-run) | Run the runtime, which workers connect to. |
-| [`serve`](#mz-workflows-serve) | Connect a worker serving an endpoint to a runtime. |
+| [`serve`](#mz-workflows-serve) | Connect a worker serving an app to a runtime. |
 | [`dev`](#mz-workflows-dev) | Deploy, run the runtime and connect one worker to it in one process. |
 | [`why`](#mz-workflows-why) | Say where a case stands and what it waits for. |
 | [`decide`](#mz-workflows-decide) | Record the decision on an `unknown` effect. |
@@ -19,18 +19,18 @@ This page documents every `mz-workflows` command, for operators and for develope
 | [`export`](#mz-workflows-export) | Write an audit trail as JSON lines. |
 | [`reset`](#mz-workflows-reset) | Drop the engine schema and all its state. |
 
-`module:ENDPOINT` names an `Endpoint` object: the attribute `ENDPOINT` of the module `module`, imported with the working directory on the import path. A `TARGET` argument is either `module:ENDPOINT`, whose manifest is taken from the imported code, or the path of a manifest JSON file.
+`module:APP` names an `App` object: the attribute `APP` of the module `module`, imported with the working directory on the import path. A `TARGET` argument is either `module:APP`, whose manifest is taken from the imported code, or the path of a manifest JSON file.
 
 ## mz-workflows manifest
 
 ```
-mz-workflows manifest module:ENDPOINT [--out FILE]
+mz-workflows manifest module:APP [--out FILE]
 ```
 
-Prints the endpoint's manifest as JSON, or writes it to `FILE`, and connects to nothing. Use it to build the manifest where your code is, for example in CI, and deploy the file from a host that does not import the code.
+Prints the app's manifest as JSON, or writes it to `FILE`, and connects to nothing. Use it to build the manifest where your code is, for example in CI, and deploy the file from a host that does not import the code.
 
 ```
-mz-workflows manifest examples.workflows.refunds.app:ENDPOINT --out refunds.json
+mz-workflows manifest examples.workflows.refunds.app:APP --out refunds.json
 mz-workflows deploy refunds.json
 ```
 
@@ -53,7 +53,7 @@ Creates the engine schema and any missing tables, records the given manifests in
 The manifests deployed are the *deployed set*. A deploy adds the given code versions to it, and a manifest takes the place of the one already deployed for the same `code_version`. With `--replace`, the deployed set becomes exactly the given manifests. Restart the runtime afterwards: dropping the views ends its subscriptions, and it reads the deployed set when it starts. Prints the number of workflows, relations and views deployed and the code versions now deployed.
 
 ```
-mz-workflows deploy examples.workflows.refunds.app:ENDPOINT
+mz-workflows deploy examples.workflows.refunds.app:APP
 ```
 
 See [installing the engine](deploying.md#installing-the-engine).
@@ -93,11 +93,11 @@ Other settings need a [`RuntimeConfig`](setup.md#runtime-settings). [Connecting 
 ## mz-workflows serve
 
 ```
-mz-workflows serve module:ENDPOINT --runtime URL [--token TOKEN] [--insecure] [--workers auto|N]
+mz-workflows serve module:APP --runtime URL [--token TOKEN] [--insecure] [--workers auto|N]
                    [--switch-interval 0.00025] [--log-level info]
 ```
 
-Starts worker processes that each import the endpoint and connect to the runtime at `URL`, which is `ws://host:port` or `wss://host:port`. Each worker has its own connection. The command runs until it is stopped. A worker connects again with a backoff whenever it is refused or disconnected, so the workers can start before the runtime or before their code is deployed. A worker that exits is started again. On `SIGTERM` or `SIGINT` every worker drains: it answers the work it has, then exits, and the command exits after the last one.
+Starts worker processes that each import the app and connect to the runtime at `URL`, which is `ws://host:port` or `wss://host:port`. Each worker has its own connection. The command runs until it is stopped. A worker connects again with a backoff whenever it is refused or disconnected, so the workers can start before the runtime or before their code is deployed. A worker that exits is started again. On `SIGTERM` or `SIGINT` every worker drains: it answers the work it has, then exits, and the command exits after the last one.
 
 | Option | Meaning |
 |---|---|
@@ -109,21 +109,21 @@ Starts worker processes that each import the endpoint and connect to the runtime
 | `--log-level LEVEL` | Python log level. |
 
 ```
-mz-workflows serve examples.workflows.refunds.app:ENDPOINT --runtime ws://127.0.0.1:8766
+mz-workflows serve examples.workflows.refunds.app:APP --runtime ws://127.0.0.1:8766
 ```
 
-The command exits with status 78 if a worker cannot import the endpoint. See [running workers](deploying.md#running-workers).
+The command exits with status 78 if a worker cannot import the app. See [running workers](deploying.md#running-workers).
 
 ## mz-workflows dev
 
 ```
-mz-workflows dev module:ENDPOINT [--url URL] [--schema agents] [--port 0] [--log-level warning]
+mz-workflows dev module:APP [--url URL] [--schema agents] [--port 0] [--log-level warning]
 ```
 
-For development. Deploys the engine from the endpoint alone, replacing whatever was deployed, runs the runtime listening on a local port (a free one by default, or `--port`), and connects one worker to it, in one process. The two still talk over a WebSocket. Once it has started it prints the runtime's URL, `ws://127.0.0.1:PORT`, which further workers can connect to. `--url` falls back to a local Materialize on port 16875, and the command prints how to start one with Docker if none answers. The relations the workflows read must exist first.
+For development. Deploys the engine from the app alone, replacing whatever was deployed, runs the runtime listening on a local port (a free one by default, or `--port`), and connects one worker to it, in one process. The two still talk over a WebSocket. Once it has started it prints the runtime's URL, `ws://127.0.0.1:PORT`, which further workers can connect to. `--url` falls back to a local Materialize on port 16875, and the command prints how to start one with Docker if none answers. The relations the workflows read must exist first.
 
 ```
-mz-workflows dev examples.workflows.refunds.app:ENDPOINT
+mz-workflows dev examples.workflows.refunds.app:APP
 ```
 
 ## mz-workflows why
@@ -199,9 +199,9 @@ A stopped case never runs again under its ID. If its row leaves and comes back, 
 ## mz-workflows rollout
 
 ```
-mz-workflows rollout plan  [--url URL] [--schema agents] WORKFLOW --to VERSION [--endpoint module:ENDPOINT]
+mz-workflows rollout plan  [--url URL] [--schema agents] WORKFLOW --to VERSION [--app module:APP]
                         [--canary PERCENT] [--drain]
-mz-workflows rollout apply [--url URL] [--schema agents] WORKFLOW --to VERSION [--endpoint module:ENDPOINT]
+mz-workflows rollout apply [--url URL] [--schema agents] WORKFLOW --to VERSION [--app module:APP]
                         [--canary PERCENT] [--drain] [--force]
 ```
 
@@ -210,7 +210,7 @@ mz-workflows rollout apply [--url URL] [--schema agents] WORKFLOW --to VERSION [
 | Option | Meaning |
 |---|---|
 | `--to VERSION` | The code version to move to. Required. |
-| `--endpoint module:ENDPOINT` | The code of `VERSION`, imported to plan. It must be the build deployed as `VERSION`. Not needed when no case would move. |
+| `--app module:APP` | The code of `VERSION`, imported to plan. It must be the build deployed as `VERSION`. Not needed when no case would move. |
 | `--canary PERCENT` | Move only this percent of cases, picked by case ID. |
 | `--drain` | Cases that have already run keep their version. |
 | `--force` | `apply` only: skip the plan and apply even if it undoes confirmed work. |

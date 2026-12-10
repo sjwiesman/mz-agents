@@ -27,9 +27,9 @@ from hypothesis import HealthCheck, event, example, given, settings, strategies 
 from pydantic import BaseModel
 
 from mz_workflows import (
+    App,
     Ctx,
     EffectError,
-    Endpoint,
     Idempotent,
     Workflow,
     action,
@@ -137,8 +137,8 @@ async def run(ctx: Ctx, inp: dict) -> list:
     return out
 
 
-ENDPOINT = Endpoint([wf, kid], actions=[do], observables=[look, classify, say], views=[THINGS], code_version="prop")
-MANIFEST = ENDPOINT.manifest()
+APP = App([wf, kid], actions=[do], observables=[look, classify, say], views=[THINGS], code_version="prop")
+MANIFEST = APP.manifest()
 
 # --- strategies ------------------------------------------------------------------
 
@@ -220,8 +220,8 @@ def test_random_programs_are_deterministic_verified_and_convergent(program: list
     invocation = str(uuid.UUID(int=0))
     for n in range(1, 100):
         req = request(values, absent, invocation)
-        res = Invocation(ENDPOINT, req).attempt()
-        again = Invocation(ENDPOINT, req).attempt()
+        res = Invocation(APP, req).attempt()
+        again = Invocation(APP, req).attempt()
         if isinstance(res, Miss):
             assert res == again, "not deterministic"
             for key in res.keys:
@@ -268,7 +268,7 @@ def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
     def read_empty(ctx: Ctx, inp: Any) -> Any:
         return ctx.rows(THINGS, fields=("a",)).get("")
 
-    ep = Endpoint([w], views=[THINGS], code_version="v")
+    ep = App([w], views=[THINGS], code_version="v")
     req = InvokeRequest(
         invocation_id=str(uuid.UUID(int=0)),
         code_version="v",
@@ -296,7 +296,7 @@ def test_effect_keys_agree_with_verify(key_value: Any) -> None:
     def go(ctx: Ctx, inp: Any) -> None:
         ctx.commit(bump, {"k": key_value})
 
-    ep = Endpoint([w], actions=[bump], code_version="v")
+    ep = App([w], actions=[bump], code_version="v")
     req = InvokeRequest(
         invocation_id=str(uuid.UUID(int=0)),
         code_version="v",

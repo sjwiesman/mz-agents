@@ -34,7 +34,7 @@ person to make, not an edit. The body reads the period, and once it is closed it
 commits the posting and returns `ctx.end`: later corrections and reversals of
 that payment leave the accounting system alone.
 
-Serve it with `mz-workflows serve examples.workflows.ar_sync.app:ENDPOINT`.
+Serve it with `mz-workflows serve examples.workflows.ar_sync.app:APP`.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ from datetime import date, timedelta
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, Retry, Workflow, action, view
+from mz_workflows import App, Ctx, Idempotent, Retry, Workflow, action, view
 
 
 class Application(BaseModel):
@@ -130,7 +130,7 @@ async def sync(ctx: Ctx, p: Payment) -> str:
     return "posted"
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [ar_sync],
     actions=[post_payment, update_payment, void_payment],
     views=[payments, periods],

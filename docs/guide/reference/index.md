@@ -24,7 +24,7 @@ from mz_workflows.testing import Simulation, check_stable, run_step
 | [Declarations](declarations.md) | `Workflow`, `StepFn`, `view`, `View`, `action`, `Action`, `observable`, `Observable`, `Retry`, `Idempotent`, `NotIdempotent`, `Budget`, `Rate`, `Changes` |
 | [Ctx](ctx.md) | `Ctx` and every `ctx.*` method, `Pending`, `EffectHandle`, `Decision`, `ApprovalOutcome`, `Each`, `Loop`, `Iteration`, `Events`, `LogLevel`, `End` |
 | [Errors](errors.md) | The full exception hierarchy |
-| [Endpoint](endpoint.md) | `Endpoint`, `serve`, `Capacity`, what a worker is sent |
+| [App](app.md) | `App`, `serve`, `Capacity`, what a worker is sent |
 | [Client](client.md) | `Client`, `CaseHandle`, `CaseResult`, `CaseDescription`, `RunSummary`, `ApprovalRequest`, `RolloutPlan`, `RolloutRefused` |
 | [Testing](testing.md) | `Simulation`, `Table`, `ModelScript`, `ObservableScript`, `ActionScript`, `run_step`, `check_stable`, `StepRun`, `LocalWorld`, `LocalTable`, `LocalEffect`, `LocalRequest` |
 
@@ -58,9 +58,9 @@ CLI commands and operator procedures are in [Operations](../operations/index.md)
 | `Iteration` | class | [Ctx](ctx.md#iteration) |
 | `Events` | class | [Ctx](ctx.md#events) |
 | `LogLevel` | type alias | [Ctx](ctx.md#ctxlog) |
-| `Endpoint` | class | [Endpoint](endpoint.md#endpoint) |
-| `serve` | function | [Endpoint](endpoint.md#serve) |
-| `Capacity` | class | [Endpoint](endpoint.md#capacity) |
+| `App` | class | [App](app.md#app) |
+| `serve` | function | [App](app.md#serve) |
+| `Capacity` | class | [App](app.md#capacity) |
 | `MzWorkflowsError` | exception | [Errors](errors.md#mzagentserror) |
 | `UsageError` | exception | [Errors](errors.md#usageerror) |
 | `ObservableError` | exception | [Errors](errors.md#observableerror) |

@@ -114,7 +114,7 @@ All three established frameworks meet the scenario, at 3, with the same structur
 | DBOS | a patch, a recheck loop with a reconstructed deadline, and a poke function | rolling restart, then the poke | none |
 | mz-workflows | nothing, if the change keeps the identities of steps, effects, timers and approvals | `rollout plan`, then `rollout apply`, which refuses to undo committed work | `rollout plan` dry-runs every waiting case and writes nothing |
 
-The mz-workflows cost is the flip side. A reworded prompt re-asks the model for every moved case, and any that return a new amount open new approval requests. The plan shows that before it happens. A single endpoint redeployed with a new code version moves its cases without a plan or the guard.
+The mz-workflows cost is the flip side. A reworded prompt re-asks the model for every moved case, and any that return a new amount open new approval requests. The plan shows that before it happens. A single app redeployed with a new code version moves its cases without a plan or the guard.
 
 ### "Email exactly once"
 
@@ -138,7 +138,7 @@ These rows are scored apart from the scenarios. Each is scored on the same scale
 | | Temporal | Restate | DBOS | mz-workflows |
 |---|---|---|---|---|
 | Availability | 1. A replicated server cluster or Temporal Cloud, and any number of workers that pick up each other's tasks. | 2. A cluster with a replicated log and metadata store tolerates node failures, configured by the operator. | 2. Any number of executors on one Postgres. Another executor recovers a dead one's workflows automatically with DBOS Conductor, otherwise by restarting under its executor ID. | 5. One runtime per engine schema, with no failover. A restart recovers in-flight work. Several runtimes keep effects and seals correct but can invoke one case twice and call one model twice. |
-| Footprint | a server cluster with a database, and workers | one binary, and the services | a library on Postgres | a Materialize cluster, CDC per source, a runtime and endpoints |
+| Footprint | a server cluster with a database, and workers | one binary, and the services | a library on Postgres | a Materialize cluster, CDC per source, a runtime and workers |
 | Latency per awaited answer | a server round trip | a server round trip | a Postgres write and read | a pass through the dataflow, about 0.5 s on the emulator |
 | Maturity, ecosystem, UI | broad: many SDKs, a web UI, Cloud | growing | growing | Python SDK, CLI and SQL views |
 

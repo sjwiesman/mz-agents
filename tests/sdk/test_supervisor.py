@@ -85,14 +85,14 @@ async def _until(condition: Callable[[], bool], timeout: float = 60.0) -> None:
 
 def test_a_supervisor_restarts_a_killed_worker_and_drains_all_on_sigterm() -> None:
     async def scenario() -> None:
-        d = Dispatcher(Registry([blender_app.ENDPOINT.manifest()]).pool_of)
+        d = Dispatcher(Registry([blender_app.APP.manifest()]).pool_of)
         server = await listen(d, "127.0.0.1", 0)
         supervisor = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
             "mz_workflows.cli",
             "serve",
-            "tests.sdk.blender_app:ENDPOINT",
+            "tests.sdk.blender_app:APP",
             "--runtime",
             f"ws://127.0.0.1:{port_of(server)}",
             "--workers",

@@ -10,11 +10,11 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import (
+    App,
     Ctx,
     Decision,
     EffectFailedError,
     EffectUnknownError,
-    Endpoint,
     Idempotent,
     OutcomeUnknownError,
     PermanentError,
@@ -230,7 +230,7 @@ def test_answers_by_observable_and_approval() -> None:
     assert run_step(chat, ticket, answers={**answers, "refund": "rejected"}).output == "declined"
 
 
-def test_endpoint_lints_changes() -> None:
+def test_app_lints_changes() -> None:
     from mz_workflows import Changes
 
     @action(
@@ -250,8 +250,8 @@ def test_endpoint_lints_changes() -> None:
         if ctx.rows(payments)[t.order_id].refunded_cents == 0:
             ctx.commit(refund2, Refund(order_id=t.order_id, amount_cents=1))
 
-    endpoint = Endpoint([linted], actions=[refund2], views=[tickets, payments], code_version="t")
-    run = run_step(linted, Ticket(order_id="o-1"), rows=WORLD, endpoint=endpoint)
+    app = App([linted], actions=[refund2], views=[tickets, payments], code_version="t")
+    run = run_step(linted, Ticket(order_id="o-1"), rows=WORLD, app=app)
     assert run.status == "failed" and run.error is not None and "decide inside a step" in run.error
 
 

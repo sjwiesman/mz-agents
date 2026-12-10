@@ -28,7 +28,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, EffectError, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import App, Ctx, EffectError, Idempotent, Workflow, action, observable, view
 
 
 class Alert(BaseModel):
@@ -207,7 +207,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
     return ctx.end({"rebooked_to": to, "cost_cents": q.cost_cents})
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[rebook, notify],
     observables=[quote, plan_rebooking],

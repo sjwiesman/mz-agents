@@ -33,10 +33,10 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
     return result.output
 
 
-ENDPOINT = Endpoint([wf], observables=[clerk, vendor_directory], actions=[hold, release, email], ...)
+APP = App([wf], observables=[clerk, vendor_directory], actions=[hold, release, email], ...)
 ```
 
-`run_agent(tools=...)` registers nothing. The views, `@observable`s and actions its entries use are registered on the endpoint as always.
+`run_agent(tools=...)` registers nothing. The views, `@observable`s and actions its entries use are registered on the app as always.
 
 ## The entries
 
@@ -250,14 +250,14 @@ A failed `@observable` call tells the model only that the call failed. The obser
 clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 ```
 
-`model(name, ask, *, version)` is an `@observable` that asks a model for one turn. Register it with `Endpoint(observables=[...])`.
+`model(name, ask, *, version)` is an `@observable` that asks a model for one turn. Register it with `App(observables=[...])`.
 
 - The whole request is what an answer is recorded by: the instructions, the transcript, the tool specs and the output schema. Change one and the model is asked again, with no version bump.
 - `version` covers what the request does not hold. `anthropic(model, **settings)`, in the `anthropic` extra, digests the model ID and its settings into the version for you.
 - `ask` is any `(request) -> answer`, sync or async. For a test, pass a plain function. `mz_workflows.agents.testing.scripted` builds one from a script.
 - A refusal, or an answer cut off at `max_tokens`, is an error answer, and `run_agent` raises `ObservableError`.
 
-**Editing a description, the instructions, an entry list or the output model asks the model again.** They are all part of the request, so a recorded answer no longer matches. When this reaches a live case depends on its code version. Each case runs the version the workflow's rollout assigns it, and keeps it until a rollout moves it. Serve the new prompt as a new `code_version` beside the old one: `mz-workflows rollout plan` invokes it for each live case and counts the turns it would ask again as `observations asked again` (`calls_reasked`), and `rollout apply`, optionally with `--canary` or `--drain`, moves the cases. Replacing the only endpoint of a workflow and restarting the runtime moves every live case at once, with no plan. See [Deploying](../operations/deploying.md).
+**Editing a description, the instructions, an entry list or the output model asks the model again.** They are all part of the request, so a recorded answer no longer matches. When this reaches a live case depends on its code version. Each case runs the version the workflow's rollout assigns it, and keeps it until a rollout moves it. Serve the new prompt as a new `code_version` beside the old one: `mz-workflows rollout plan` invokes it for each live case and counts the turns it would ask again as `observations asked again` (`calls_reasked`), and `rollout apply`, optionally with `--canary` or `--drain`, moves the cases. Replacing the only app of a workflow and restarting the runtime moves every live case at once, with no plan. See [Deploying](../operations/deploying.md).
 
 ## `run_agent`
 

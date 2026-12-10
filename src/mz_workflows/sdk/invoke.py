@@ -61,13 +61,13 @@ from mz_workflows.sdk.jsonable import from_json, normalize_world, to_json
 from mz_workflows.tracing import span
 
 if TYPE_CHECKING:
-    from mz_workflows.sdk.endpoint import Endpoint
+    from mz_workflows.sdk.app import App
 
 log = logging.getLogger(__name__)
 
 
 class NotFound(LookupError):
-    """The request asked for something this endpoint does not have.
+    """The request asked for something this app does not have.
 
     Unknown workflow, observable or action: the item is refused `not_found`."""
 
@@ -102,7 +102,7 @@ def _input(ctx: Ctx, wf: Workflow) -> Any:
     return from_json(wf.input_type, val)
 
 
-def _lint_changes(endpoint: Endpoint, wf: Workflow, ctx: Ctx) -> None:
+def _lint_changes(app: App, wf: Workflow, ctx: Ctx) -> None:
     """Raises UsageError when a workflow body read a field that an effect it
     declares changes for the same row (`@action(changes=...)`). The body would
     see its own effect and decide again, so such a decision belongs in a step,
@@ -114,7 +114,7 @@ def _lint_changes(endpoint: Endpoint, wf: Workflow, ctx: Ctx) -> None:
     for e in ctx._round.effects.values():
         if e.scope is not None:
             continue
-        a = endpoint.action(e.action)
+        a = app.action(e.action)
         if a is None or not a.changes or not isinstance(e.args, dict):
             continue
         args = to_json(a.decode_args(e.args))  # Fields at their default are not in e.args.
@@ -154,15 +154,15 @@ class Invocation:
     or pending run reports the steps and iterations that ended in it (`scopes_done`). `workflow` runs in
     place of the workflow the request names, as `run_step` does to run one step alone.
 
-    Raises NotFound or VersionMismatch for a request this endpoint cannot serve."""
+    Raises NotFound or VersionMismatch for a request this app cannot serve."""
 
-    def __init__(self, endpoint: Endpoint, request: InvokeRequest, workflow: Workflow | None = None) -> None:
-        wf = workflow or endpoint.workflow(request.workflow)
+    def __init__(self, app: App, request: InvokeRequest, workflow: Workflow | None = None) -> None:
+        wf = workflow or app.workflow(request.workflow)
         if wf is None:
             raise NotFound(f"unknown workflow {request.workflow!r}")
-        if request.code_version != endpoint.code_version:
-            raise VersionMismatch(f"this endpoint serves {endpoint.code_version!r}, not {request.code_version!r}")
-        self.endpoint = endpoint
+        if request.code_version != app.code_version:
+            raise VersionMismatch(f"this app serves {app.code_version!r}, not {request.code_version!r}")
+        self.app = app
         self.workflow = wf
         self.attempts = 0
         self._request = request
@@ -198,7 +198,7 @@ class Invocation:
             self.attempts += 1
             try:
                 with span("body", workflow=request.workflow, case_id=request.case_id, attempt=self.attempts) as s:
-                    result = _invoke(self.endpoint, request, self.workflow)
+                    result = _invoke(self.app, request, self.workflow)
                     s.set_attribute("mz_workflows.status", "miss" if isinstance(result, Miss) else result.status)
                     return result
             except Unhold as e:
@@ -225,18 +225,18 @@ class Invocation:
 
 
 def handle_invoke(
-    endpoint: Endpoint,
+    app: App,
     request: InvokeRequest,
     fetch: Callable[[list[str]], Mapping[str, Any]],
     workflow: Workflow | None = None,
 ) -> InvokeResponse:
     """Runs an invocation to its answer, as `Invocation.run` does."""
-    return Invocation(endpoint, request, workflow).run(fetch)
+    return Invocation(app, request, workflow).run(fetch)
 
 
-def _invoke(endpoint: Endpoint, request: InvokeRequest, wf: Workflow) -> InvokeResponse | Miss:
+def _invoke(app: App, request: InvokeRequest, wf: Workflow) -> InvokeResponse | Miss:
     """One execution of `wf`'s body on `request`, as `Invocation.attempt` describes."""
-    ctx = Ctx(wf, request, endpoint.children_of(wf), endpoint.views, endpoint._actions)
+    ctx = Ctx(wf, request, app.children_of(wf), app.views, app._actions)
     status: RunStatus = "done"
     output, error, ended = None, None, False
     waits: list[str] = []
@@ -254,7 +254,7 @@ def _invoke(endpoint: Endpoint, request: InvokeRequest, wf: Workflow) -> InvokeR
         return _miss(ctx._round.deferred)
     if status != "failed":
         try:
-            _lint_changes(endpoint, wf, ctx)
+            _lint_changes(app, wf, ctx)
         except UsageError as e:
             status, error, output = "failed", _error(e), None
 
@@ -375,8 +375,8 @@ async def _call(fn: Any, *args: Any) -> Any:
     return result
 
 
-async def run_tool(endpoint: Endpoint, request: ObserveRequest) -> Ok | ObserveFailure:
-    observable = endpoint.observable(request.observable)
+async def run_tool(app: App, request: ObserveRequest) -> Ok | ObserveFailure:
+    observable = app.observable(request.observable)
     if observable is None or observable.version != request.version:
         raise NotFound(f"unknown observable {request.observable}@{request.version}")
     args = request.args if isinstance(request.args, list) else [request.args]
@@ -399,8 +399,8 @@ async def run_tool(endpoint: Endpoint, request: ObserveRequest) -> Ok | ObserveF
         return ObserveFailure(status="error", error_class="permanent", error=_error(e))
 
 
-async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
-    action = endpoint.action(request.action)
+async def run_act(app: App, request: ActRequest) -> Ok | ActFailure:
+    action = app.action(request.action)
     if action is None:
         raise NotFound(f"unknown action {request.action}")
     # The body has not run, so a decoding failure is permanent, never unknown.
@@ -408,7 +408,7 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
         if request.replaces is None:
             args = action.decode_args(request.args)
         else:
-            args = _update_args(endpoint, action, request.args, request.replaces)
+            args = _update_args(app, action, request.args, request.replaces)
     except Exception as e:  # noqa: BLE001
         return ActFailure(status="error", error_class="permanent", error=_error(e))
     try:
@@ -424,10 +424,10 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
         return Ok(status="ok", result=None)
 
 
-def _update_args(endpoint: Endpoint, update: Action[Any, Any], args: Any, replaces: Replaced) -> Any:
+def _update_args(app: App, update: Action[Any, Any], args: Any, replaces: Replaced) -> Any:
     """The args the update action `update` runs with, replacing the effect `replaces`: its action's
     `update_args` of the new args and the result the replaced effect confirmed with."""
-    original = endpoint.action(replaces.action)
+    original = app.action(replaces.action)
     if original is None:
         raise UsageError(f"unknown action {replaces.action}, whose effect the update replaces")
     if original.update is None or original.update.name != update.name:
@@ -468,27 +468,27 @@ def item_error(e: BaseException) -> pb.ItemError:
     return pb.ItemError(type=pb.ItemError.INTERNAL, message=f"{type(e).__name__}: {e}")
 
 
-def _check_version(endpoint: Endpoint, code_version: str) -> None:
-    if code_version and code_version != endpoint.code_version:
-        raise VersionMismatch(f"this endpoint serves {endpoint.code_version!r}, not {code_version!r}")
+def _check_version(app: App, code_version: str) -> None:
+    if code_version and code_version != app.code_version:
+        raise VersionMismatch(f"this app serves {app.code_version!r}, not {code_version!r}")
 
 
-async def observe_item(endpoint: Endpoint, message: pb.Observe) -> pb.ObserveResult:
+async def observe_item(app: App, message: pb.Observe) -> pb.ObserveResult:
     """Runs the observation `message` carries. An observable is repeatable, so a caller may cancel it."""
     try:
-        _check_version(endpoint, message.code_version)
-        return codec.observe_result(await run_tool(endpoint, codec.observe_request(message)))
+        _check_version(app, message.code_version)
+        return codec.observe_result(await run_tool(app, codec.observe_request(message)))
     except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
         return pb.ObserveResult(error=item_error(e))
 
 
-async def act_item(endpoint: Endpoint, message: pb.Act) -> pb.ActResult:
+async def act_item(app: App, message: pb.Act) -> pb.ActResult:
     """Runs the act `message` carries. An `error` means the body did not run."""
     try:
-        _check_version(endpoint, message.code_version)
+        _check_version(app, message.code_version)
         request = codec.act_request(message)
-        if endpoint.action(request.action) is None:
+        if app.action(request.action) is None:
             raise NotFound(f"unknown action {request.action}")
     except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
         return pb.ActResult(error=item_error(e))
-    return codec.act_result(await run_act(endpoint, request))
+    return codec.act_result(await run_act(app, request))

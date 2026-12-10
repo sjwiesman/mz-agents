@@ -53,7 +53,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import App, Ctx, Idempotent, Workflow, action, observable, view
 from mz_workflows.agents import Commit, Observe, Read, Refused, run_agent
 
 MAX_TURNS = 6
@@ -230,7 +230,7 @@ async def rescue(ctx: Ctx, late: LateOrder) -> Plan:
     return plan
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[reserve, release, book, cancel, send_email],
     observables=[LLM, track_parcel, stock_near, quote_shipping],

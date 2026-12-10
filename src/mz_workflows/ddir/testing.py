@@ -43,7 +43,7 @@ from mz_workflows.protocol.keys import row_id_text, stay_case_id
 from mz_workflows.protocol.models import ViewDecl
 from mz_workflows.runtime.dispatch import Kind
 from mz_workflows.runtime.local import Faults, KindName, Link, link
-from mz_workflows.sdk import Action, ApprovalClosedError, Endpoint, Observable, StepFn, View, Workflow
+from mz_workflows.sdk import Action, App, ApprovalClosedError, Observable, StepFn, View, Workflow
 from mz_workflows.sdk._scopes import step_scope
 from mz_workflows.sdk.jsonable import to_json
 from mz_workflows.sdk.timescale import scaled
@@ -101,14 +101,14 @@ class DdirSimulation:
         for a in actions:
             self._actions.setdefault(a.name, ActionScript(a))
         with scaled(self._factor):
-            self.endpoint = Endpoint(
+            self.app = App(
                 list(workflows),
                 actions=[a.with_body(self._actions[a.name]._run) for a in actions],
                 observables=[t.with_body(self._observables[t.name]._run) for t in observables],
                 views=views,
                 code_version="sim",
             )
-            manifest = self.endpoint.manifest()
+            manifest = self.app.manifest()
         self._views: dict[str, ViewDecl] = {}
         for v in manifest.views:
             prior = self._views.get(v.relation)
@@ -164,7 +164,7 @@ class DdirSimulation:
     async def _connect(self) -> None:
         with scaled(self._factor):
             for i in range(self._worker_count):
-                joined = await link(self.runtime.dispatcher, self.endpoint, faults=self._faults, name=f"sim-{i}")
+                joined = await link(self.runtime.dispatcher, self.app, faults=self._faults, name=f"sim-{i}")
                 if not joined.connected:
                     raise RuntimeError("the ddir runtime refused a worker")
                 self.workers.append(joined)

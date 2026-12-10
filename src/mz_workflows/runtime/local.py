@@ -1,9 +1,9 @@
 """Workers in the runtime's own process, connected over in-memory channels.
 
-Tests, the simulations and the example harness serve an Endpoint to a dispatcher without a socket: `link`
+Tests, the simulations and the example harness serve an App to a dispatcher without a socket: `link`
 joins a `Worker` to a `Dispatcher` with a `memory_pair`, and both ends run the code they run over a
 WebSocket. `Faults` fails chosen items on such a link, and `stub` connects a scripted worker with no
-Endpoint behind it, for tests of the runtime's failure handling.
+App behind it, for tests of the runtime's failure handling.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from mz_workflows.protocol import Manifest, wire
 from mz_workflows.protocol.session import Closed, MemoryChannel, memory_pair
 from mz_workflows.protocol.v2 import pb
 from mz_workflows.runtime.dispatch import Dispatcher, Kind
-from mz_workflows.sdk.endpoint import Endpoint
+from mz_workflows.sdk.app import App
 from mz_workflows.sdk.worker import Capacity, Worker
 
 KindName = Literal["invoke", "observe", "act"]
@@ -115,7 +115,7 @@ class Link:
 
     @property
     def code_version(self) -> str:
-        return self.worker.endpoint.code_version
+        return self.worker.app.code_version
 
     @property
     def connected(self) -> bool:
@@ -150,18 +150,18 @@ class Link:
 
 async def link(
     dispatcher: Dispatcher,
-    endpoint: Endpoint,
+    app: App,
     *,
     capacity: Capacity | None = None,
     name: str | None = None,
     faults: Faults | None = None,
 ) -> Link:
-    """Connects a new worker serving `endpoint` to `dispatcher` and returns once the dispatcher accepted
+    """Connects a new worker serving `app` to `dispatcher` and returns once the dispatcher accepted
     or refused it: `connected` tells which. The worker inherits the calling task's context."""
     worker_end, runtime_end = memory_pair()
     if faults is not None:
         faults.attach(runtime_end)
-    worker = Worker(endpoint, name=name) if capacity is None else Worker(endpoint, name=name, capacity=capacity)
+    worker = Worker(app, name=name) if capacity is None else Worker(app, name=name, capacity=capacity)
     joined = Link(worker, dispatcher, worker_end, runtime_end)
     joined.tasks = [
         asyncio.create_task(dispatcher.serve(runtime_end, peer="in-process"), name="link-runtime"),
@@ -172,16 +172,14 @@ async def link(
     return joined
 
 
-async def link_all(
-    dispatcher: Dispatcher, endpoints: Sequence[Endpoint], *, faults: Faults | None = None
-) -> list[Link]:
-    """One worker per endpoint, each connected to `dispatcher`."""
-    return [await link(dispatcher, e, faults=faults) for e in endpoints]
+async def link_all(dispatcher: Dispatcher, apps: Sequence[App], *, faults: Faults | None = None) -> list[Link]:
+    """One worker per app, each connected to `dispatcher`."""
+    return [await link(dispatcher, e, faults=faults) for e in apps]
 
 
 @dataclass(eq=False)
 class Stub:
-    """A scripted worker connected to a dispatcher: it serves a manifest with no Endpoint behind it.
+    """A scripted worker connected to a dispatcher: it serves a manifest with no App behind it.
     `connected` is whether the dispatcher accepted it, and `closed` the close it ended with, if it has."""
 
     worker_end: MemoryChannel

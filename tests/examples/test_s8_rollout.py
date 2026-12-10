@@ -90,7 +90,7 @@ def deploy_v2(sim: Simulation) -> None:
 
 def test_s8_rollout_moves_cases_started_beside_the_new_version() -> None:
     """Cases whose runs were recorded while both versions were served, as when the
-    previous version's endpoint keeps running beside the live one."""
+    previous version's app keeps running beside the live one."""
     with s8_sim() as sim:
         deploy_v2(sim)
         rolled_out(sim, waiting_cases(sim))

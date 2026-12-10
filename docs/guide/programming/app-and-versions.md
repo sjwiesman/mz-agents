@@ -1,15 +1,15 @@
-# The endpoint and code versions
+# The app and code versions
 
 This page shows how to serve your workflow code from a worker, name its code version, and change code under cases that are waiting. It is for developers shipping workflows. Running the engine, the runtime and deploys is covered in [Operations](../operations/index.md).
 
-Your code is listed in an **endpoint**: an `Endpoint` object that names the workflow bodies, action bodies and observable bodies of one code version. A **worker** is a process that serves the endpoint. It connects to the runtime, and never to Materialize. The **runtime** reads the engine's views, sends a worker each body or action to run, and writes the results back. See [How it works](../concepts/how-it-works.md).
+Your code is listed in an **app**: an `App` object that names the workflow bodies, action bodies and observable bodies of one code version. A **worker** is a process that serves the app. It connects to the runtime, and never to Materialize. The **runtime** reads the engine's views, sends a worker each body or action to run, and writes the results back. See [How it works](../concepts/how-it-works.md).
 
-## Build an endpoint
+## Build an app
 
 ```python
-from mz_workflows import Endpoint
+from mz_workflows import App
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf, fraud_review],
     actions=[refund, reverse, reship, send_email],
     observables=[track],
@@ -21,13 +21,13 @@ ENDPOINT = Endpoint(
 - Every action, observable and view a workflow uses must be listed. Undo actions must be listed too.
 - `code_version` names this version of the code. Every run records the code version it ran on, and a worker refuses work for any other version.
 
-`Endpoint` checks the declarations when you build it and raises `UsageError` if a workflow does not have exactly one body, two views key one relation differently, an undo action is not served, two workflows share a name, or an annotation cannot be resolved. Errors surface at startup, not on the first request.
+`App` checks the declarations when you build it and raises `UsageError` if a workflow does not have exactly one body, two views key one relation differently, an undo action is not served, two workflows share a name, or an annotation cannot be resolved. Errors surface at startup, not on the first request.
 
-`mz-workflows serve module:ENDPOINT --runtime ws://127.0.0.1:8766` connects a worker serving the endpoint to the runtime listening there, and serves until interrupted. It connects again with a backoff whenever the runtime is away or refuses it, so it can start before the runtime does. The runtime's bearer token comes from `$MZ_WORKFLOWS_TOKEN`, and a runtime on another machine must be reached with `wss://`. From Python, [`serve(endpoint, runtime=...)`](../reference/endpoint.md#serve) does the same. See [Operations](../operations/index.md) for deploying, running the runtime and connecting workers to it.
+`mz-workflows serve module:APP --runtime ws://127.0.0.1:8766` connects a worker serving the app to the runtime listening there, and serves until interrupted. It connects again with a backoff whenever the runtime is away or refuses it, so it can start before the runtime does. The runtime's bearer token comes from `$MZ_WORKFLOWS_TOKEN`, and a runtime on another machine must be reached with `wss://`. From Python, [`serve(app, runtime=...)`](../reference/app.md#serve) does the same. See [Operations](../operations/index.md) for deploying, running the runtime and connecting workers to it.
 
 ## What a worker serves
 
-A worker sends the endpoint's **manifest** when it connects: the declarations (workflows, views, actions, observables, and the derived check, handler and undo workflows), the `code_version`, and a `build` that identifies the code itself. The runtime then sends it three kinds of work:
+A worker sends the app's **manifest** when it connects: the declarations (workflows, views, actions, observables, and the derived check, handler and undo workflows), the `code_version`, and a `build` that identifies the code itself. The runtime then sends it three kinds of work:
 
 | Item | Purpose |
 |---|---|
@@ -39,15 +39,15 @@ The engine's tables and views are generated from the manifests of every code ver
 
 ## Deploy before you serve
 
-The runtime admits a worker only when its manifest is deployed. `mz-workflows deploy module:ENDPOINT` records the manifest in the engine and creates the engine's views, and the runtime loads what is deployed when it starts:
+The runtime admits a worker only when its manifest is deployed. `mz-workflows deploy module:APP` records the manifest in the engine and creates the engine's views, and the runtime loads what is deployed when it starts:
 
 ```
-mz-workflows deploy app:ENDPOINT
+mz-workflows deploy app:APP
 mz-workflows run
-mz-workflows serve app:ENDPOINT --runtime ws://127.0.0.1:8766
+mz-workflows serve app:APP --runtime ws://127.0.0.1:8766
 ```
 
-`build` covers the bodies: it is `$MZ_WORKFLOWS_BUILD` when set, and otherwise a digest of your package's source files. So after any change to the code, deploy again and restart the runtime, even when `code_version` stays the same. Until then a worker running the changed code is refused with `not deployed: deploy first`, and keeps retrying until the deploy admits it. In development, `mz-workflows dev module:ENDPOINT` does all three steps in one process.
+`build` covers the bodies: it is `$MZ_WORKFLOWS_BUILD` when set, and otherwise a digest of your package's source files. So after any change to the code, deploy again and restart the runtime, even when `code_version` stays the same. Until then a worker running the changed code is refused with `not deployed: deploy first`, and keeps retrying until the deploy admits it. In development, `mz-workflows dev module:APP` does all three steps in one process.
 
 ## Change code safely
 
@@ -62,16 +62,16 @@ That last point can reverse confirmed work. Preview a change before you move cas
 
 ```python
 with Client(url) as client:
-    plan = client.rollout("order_exception", "refunds-4", plan=True, endpoint="app_v4:ENDPOINT")
+    plan = client.rollout("order_exception", "refunds-4", plan=True, app="app_v4:APP")
     print(plan)
 ```
 
-`endpoint` is the new code: its `Endpoint` object, or where to import it from as `"module:attr"`. It must be the build deployed as that version. The plan runs the new bodies in the calling process for every case the rollout would move, with the reads its latest run recorded, and writes nothing. It reports per case what the new code withdraws, newly declares, asks again, and would undo.
+`app` is the new code: its `App` object, or where to import it from as `"module:attr"`. It must be the build deployed as that version. The plan runs the new bodies in the calling process for every case the rollout would move, with the reads its latest run recorded, and writes nothing. It reports per case what the new code withdraws, newly declares, asks again, and would undo.
 
 Applying a rollout refuses one that would undo a confirmed effect, raising `RolloutRefused` and writing nothing, unless you pass `force=True`:
 
 ```python
-client.rollout("order_exception", "refunds-4", endpoint="app_v4:ENDPOINT")
+client.rollout("order_exception", "refunds-4", app="app_v4:APP")
 ```
 
 `canary_percent=` moves only that share of cases, picked by case ID. `drain=True` leaves cases that have already run on the version they ran. See [`Client.rollout`](../reference/client.md#clientrollout) and, for the procedure, [Operations](../operations/index.md).
@@ -94,4 +94,4 @@ A `Simulation` can serve a second code version beside the first with `sim.deploy
 ## Related
 
 - [How it works](../concepts/how-it-works.md)
-- [Reference: `Endpoint`](../reference/endpoint.md), [`Client.rollout`](../reference/client.md#clientrollout)
+- [Reference: `App`](../reference/app.md), [`Client.rollout`](../reference/client.md#clientrollout)

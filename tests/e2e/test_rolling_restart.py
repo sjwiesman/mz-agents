@@ -51,7 +51,7 @@ def test_a_rolling_restart_of_workers_loses_no_case(tmp_path: Path, monkeypatch:
     log.touch()
     monkeypatch.setenv("ROLLING_LOG", str(log))
     monkeypatch.setenv("MZ_WORKFLOWS_BUILD", "rolling-test")  # The same build here and in the workers.
-    from tests.e2e.rolling_app import ENDPOINT
+    from tests.e2e.rolling_app import APP
 
     db = "e2e_rolling"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
@@ -59,7 +59,7 @@ def test_a_rolling_restart_of_workers_loses_no_case(tmp_path: Path, monkeypatch:
         admin.execute(f"CREATE DATABASE {ident(db)}")
     url = _url_for(db)
     with psycopg.connect(url, autocommit=True) as conn:
-        deploy(conn, [ENDPOINT.manifest()], replace=True)
+        deploy(conn, [APP.manifest()], replace=True)
     cases: list[str] = []
 
     async def scenario() -> None:
@@ -74,7 +74,7 @@ def test_a_rolling_restart_of_workers_loses_no_case(tmp_path: Path, monkeypatch:
                     "-m",
                     "mz_workflows.cli",
                     "serve",
-                    "tests.e2e.rolling_app:ENDPOINT",
+                    "tests.e2e.rolling_app:APP",
                     "--runtime",
                     f"ws://127.0.0.1:{runtime.port}",
                     "--workers",

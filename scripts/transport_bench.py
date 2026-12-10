@@ -36,7 +36,7 @@ def _serve_worker(url: str) -> None:
     from mz_workflows.sdk.worker import Worker
     from tests.sdk import blender_app
 
-    asyncio.run(Worker(blender_app.ENDPOINT).run(url, backoff=0.05))
+    asyncio.run(Worker(blender_app.APP).run(url, backoff=0.05))
 
 
 def _in_process(n: int) -> float:
@@ -48,7 +48,7 @@ def _in_process(n: int) -> float:
     data = _invoke()
 
     def one() -> bytes:
-        answer = Invocation(blender_app.ENDPOINT, codec.invoke_request(pb.Invoke.FromString(data))).attempt()
+        answer = Invocation(blender_app.APP, codec.invoke_request(pb.Invoke.FromString(data))).attempt()
         assert isinstance(answer, InvokeResponse)
         return codec.round_result(answer).SerializeToString()
 
@@ -68,7 +68,7 @@ async def _websocket(in_flights: list[int], n: int) -> dict[int, float]:
     from tests.sdk import blender_app
 
     pool = blender_app.CODE_VERSION
-    dispatcher = Dispatcher(Registry([blender_app.ENDPOINT.manifest()]).pool_of)
+    dispatcher = Dispatcher(Registry([blender_app.APP.manifest()]).pool_of)
     server = await listen(dispatcher, "127.0.0.1", 0)
     worker = mp.get_context("spawn").Process(
         target=_serve_worker, args=(f"ws://127.0.0.1:{port_of(server)}/connect",), daemon=True

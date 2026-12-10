@@ -4,7 +4,7 @@ This page shows how to test workflows at three grains: a step or body in memory 
 
 | Observable | Runs | Needs Materialize | Use it to |
 |---|---|---|---|
-| `run_step` | A step or a body, in memory, through the endpoint's own invoke handler | No | Unit test decisions, given rows and answers |
+| `run_step` | A step or a body, in memory, through the app's own invoke handler | No | Unit test decisions, given rows and answers |
 | `check_stable` | A body, repeatedly, letting each declared effect happen in memory | No | Catch a body that withdraws its own effect |
 | `Simulation` | The real engine and runtime against a scratch database, on a compressed clock | Yes | Test timing, the gate, undo, failures, interleavings and rollouts |
 
@@ -77,7 +77,7 @@ check_stable(
              decide: Remedy(kind="refund", amount_cents=4000, rationale="damaged"),
              write_reply: "Sorry about the lid."},
     apply={refund: refunded},
-    endpoint=ENDPOINT,
+    app=APP,
 )
 ```
 

@@ -40,7 +40,7 @@ from datetime import timedelta
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_workflows import Budget, Ctx, Endpoint, Idempotent, Rate, Workflow, action, view
+from mz_workflows import App, Budget, Ctx, Idempotent, Rate, Workflow, action, view
 from mz_workflows.agents import Commit, Policy, Read, run_agent
 
 MAX_HOPS = 6
@@ -168,7 +168,7 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
     return {"turns": len(turns.state)}
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[send, set_salary],
     observables=[LLM],

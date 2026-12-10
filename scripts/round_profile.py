@@ -7,14 +7,14 @@
     uv run python scripts/round_profile.py --out profile.json
     uv run python scripts/round_profile.py --scenarios --sql        # also time each SQL statement and commit
 
-Collects the runtime's `invoke`, `serve`, `fetch` and `record` spans and the endpoint's `body` spans with an
+Collects the runtime's `invoke`, `serve`, `fetch` and `record` spans and the worker's `body` spans with an
 in-memory OpenTelemetry exporter.
 
 The demos run on Materialize only (`MZ_URL`), one after another in this process. `--scenarios` runs each file
 of `tests/scenarios` under pytest, one file and one engine at a time, with this module as a pytest plugin that
 saves the spans: the same workloads on Materialize and on ddir (`$MZ_WORKFLOWS_DDIR_SERVER`).
 
-Both serve the endpoint in process, so an invocation's transport here is an in-memory connection plus the
+Both serve the app in process, so an invocation's transport here is an in-memory connection plus the
 codec both ways, not a network: `scripts/transport_bench.py` measures that. Per demo or scenario file, and in
 total:
 

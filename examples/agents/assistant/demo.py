@@ -30,7 +30,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     story.start()
     for record in (app.OUTBOX, app.ESCALATIONS, app.PROMPTS):
         record.clear()
-    async with running_demo("agent_assistant", app.ENDPOINT, SETUP, keep=keep, quiet=quiet) as demo:
+    async with running_demo("agent_assistant", app.APP, SETUP, keep=keep, quiet=quiet) as demo:
         demo.client.start("support_chat", "conv-1", {"customer_id": "cust-1", "name": "Dana"})
 
         async def say(text: str, turn: int) -> str:

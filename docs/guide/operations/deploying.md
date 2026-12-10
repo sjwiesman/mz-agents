@@ -5,7 +5,7 @@ This page covers installing the engine's SQL into Materialize, running the runti
 ## The order of a first deploy
 
 1. Create the relations your workflows read (see [source data](setup.md#source-data-and-cdc)).
-2. Deploy the engine from your endpoint's manifest.
+2. Deploy the engine from your app's manifest.
 3. Start the runtime.
 4. Start the workers.
 
@@ -13,18 +13,18 @@ This page covers installing the engine's SQL into Materialize, running the runti
 export MZ_URL=postgresql://agents_runtime@mz.example.com:6875/materialize
 export MZ_WORKFLOWS_TOKEN=...
 
-mz-workflows deploy examples.workflows.refunds.app:ENDPOINT
+mz-workflows deploy examples.workflows.refunds.app:APP
 mz-workflows run --listen 0.0.0.0:8766 --tls-cert runtime.crt --tls-key runtime.key
-mz-workflows serve examples.workflows.refunds.app:ENDPOINT --runtime wss://runtime.example.com:8766
+mz-workflows serve examples.workflows.refunds.app:APP --runtime wss://runtime.example.com:8766
 ```
 
 Only step 2 must come before step 3: a runtime refuses to start on a schema with no engine. Workers may start at any time. A worker that finds no runtime, or whose code is not deployed yet, keeps connecting again with a backoff until it is admitted.
 
 ## Installing the engine
 
-The engine is SQL generated from the *manifests* of your endpoints. A manifest is the JSON description of one code version: its `code_version` and `build`, its workflows, the relations they read, its actions with their settle windows, budgets and undos, its observables, and the derived check and undo workflows.
+The engine is SQL generated from the *manifests* of your apps. A manifest is the JSON description of one code version: its `code_version` and `build`, its workflows, the relations they read, its actions with their settle windows, budgets and undos, its observables, and the derived check and undo workflows.
 
-`mz-workflows deploy TARGET...` installs or updates the engine in the engine schema. Each `TARGET` is `module:ENDPOINT`, which imports your code and takes its manifest, or the path of a manifest JSON file.
+`mz-workflows deploy TARGET...` installs or updates the engine in the engine schema. Each `TARGET` is `module:APP`, which imports your code and takes its manifest, or the path of a manifest JSON file.
 
 - It creates the schema and every engine table that is missing. It never drops a table, so state survives every deploy.
 - It records the manifests in the engine. The manifests deployed now are the *deployed set*.
@@ -33,8 +33,8 @@ The engine is SQL generated from the *manifests* of your endpoints. A manifest i
 A deploy adds the code versions it is given to the deployed set, and a manifest takes the place of the one already deployed for the same `code_version`. So deploying a new version leaves the old one deployed beside it. With `--replace`, the deployed set becomes exactly the manifests given. The generated views cover the union of what the deployed manifests declare.
 
 ```
-mz-workflows deploy app_v3:ENDPOINT
-mz-workflows deploy --replace app_v3:ENDPOINT
+mz-workflows deploy app_v3:APP
+mz-workflows deploy --replace app_v3:APP
 ```
 
 The first adds `refunds-3` beside what is deployed. The second leaves `refunds-3` as the only version.
@@ -48,7 +48,7 @@ The deployed set is also what the runtime admits. A worker sends its manifest wh
 `mz-workflows manifest` writes a manifest to a file, so the host that deploys does not need to import your code:
 
 ```
-mz-workflows manifest app_v3:ENDPOINT --out refunds-3.json
+mz-workflows manifest app_v3:APP --out refunds-3.json
 mz-workflows deploy refunds-3.json
 ```
 
@@ -80,7 +80,7 @@ Workers need no restart. Their connections close with the runtime, and they conn
 mz-workflows run --listen 0.0.0.0:8766 --tls-cert runtime.crt --tls-key runtime.key
 ```
 
-The runtime takes no list of endpoints. It serves the deployed set, and listens for the workers of those versions. [Connecting workers to the runtime](setup.md#connecting-workers-to-the-runtime) covers `--listen`, the token and TLS.
+The runtime takes no list of apps. It serves the deployed set, and listens for the workers of those versions. [Connecting workers to the runtime](setup.md#connecting-workers-to-the-runtime) covers `--listen`, the token and TLS.
 
 On start the runtime:
 
@@ -95,10 +95,10 @@ Run it under a supervisor that guarantees [one runtime at a time](setup.md#one-r
 ## Running workers
 
 ```
-mz-workflows serve examples.workflows.refunds.app:ENDPOINT --runtime wss://runtime.example.com:8766
+mz-workflows serve examples.workflows.refunds.app:APP --runtime wss://runtime.example.com:8766
 ```
 
-`module:ENDPOINT` names a module importable from the working directory and the `Endpoint` object in it. The command starts worker processes, by default one per core. Each imports your code, connects to the runtime with its own connection, sends its manifest, and serves whatever the runtime sends it on that connection. It reads the token from `MZ_WORKFLOWS_TOKEN` or `--token`.
+`module:APP` names a module importable from the working directory and the `App` object in it. The command starts worker processes, by default one per core. Each imports your code, connects to the runtime with its own connection, sends its manifest, and serves whatever the runtime sends it on that connection. It reads the token from `MZ_WORKFLOWS_TOKEN` or `--token`.
 
 A worker is stateless and listens on no port, so there is nothing to put behind a load balancer and no health check route. Supervise the `serve` process instead; it supervises its workers:
 
@@ -106,11 +106,11 @@ A worker is stateless and listens on no port, so there is nothing to put behind 
 - **A worker that exits is started again.** Its connection's work goes to the other workers meanwhile, as when a worker dies (below). The delay before a restart doubles, up to 30 seconds, while a worker keeps exiting soon after it starts.
 - **`SIGTERM` drains.** Every worker tells the runtime to send it nothing new, answers the work it has, and exits; then `serve` exits. Give it time to finish before your supervisor kills it. A second `SIGTERM` kills the workers at once.
 - **A hung body ends its worker.** A body still running long after its deadline cannot be stopped from outside, so the worker closes its connection and exits with status 70, and `serve` starts it again.
-- **An endpoint that cannot be imported stops `serve`** with status 78, since starting the worker again would not help.
+- **An app that cannot be imported stops `serve`** with status 78, since starting the worker again would not help.
 
 ### Scaling
 
-All workers of one code version form a pool, and any of them can take any item of that version. The runtime schedules: each worker declares how many invocations, observations and actions it takes at once (see [worker settings](setup.md#endpoint-and-worker-settings)), and the runtime never sends a worker more than that. For more throughput, run `serve` on more hosts with the same code. Every connection is equal, whether its worker shares a host with others or not.
+All workers of one code version form a pool, and any of them can take any item of that version. The runtime schedules: each worker declares how many invocations, observations and actions it takes at once (see [worker settings](setup.md#app-and-worker-settings)), and the runtime never sends a worker more than that. For more throughput, run `serve` on more hosts with the same code. Every connection is equal, whether its worker shares a host with others or not.
 
 **One process per core.** Python runs one thread of a process at a time, so a worker runs workflow bodies one after another on one core. `serve --workers auto`, the default, starts one worker per core the process may use: the CPU affinity, capped by the cgroup v2 quota in `/sys/fs/cgroup/cpu.max`, rounded up. A container limited to 2 CPUs on a 64-core host starts 2 workers, not 64. Pass `--workers N` to choose the number yourself.
 
@@ -140,7 +140,7 @@ An observable's `version` is part of every recorded call's identity. When you ch
 
 ## Rolling out a new code version
 
-A code version is the `code_version` of an `Endpoint`. Each case is assigned a version by the `rollout` table, and every run records its version as one of its reads. Changing a workflow's rollout therefore re-runs each affected case on the other version, like any other change to something a run read.
+A code version is the `code_version` of an `App`. Each case is assigned a version by the `rollout` table, and every run records its version as one of its reads. Changing a workflow's rollout therefore re-runs each affected case on the other version, like any other change to something a run read.
 
 The engine keeps no history of a case to replay, so nothing about the old code is version-locked. The new code runs from the top against the same data and declares whatever it declares:
 
@@ -157,22 +157,22 @@ The first point can reverse confirmed work, so a rollout is previewed first.
 1. **Deploy the new version.** This adds it to the deployed set beside the old one.
 
    ```
-   mz-workflows deploy app_v3:ENDPOINT
+   mz-workflows deploy app_v3:APP
    ```
 
 2. **Restart the runtime.** It loads both versions. The old version's workers connect again and its cases carry on.
 3. **Start workers of the new version.**
 
    ```
-   mz-workflows serve app_v3:ENDPOINT --runtime wss://runtime.example.com:8766
+   mz-workflows serve app_v3:APP --runtime wss://runtime.example.com:8766
    ```
 
    No case runs on them yet: every case keeps the version its workflow's rollout assigns.
 
-4. **Plan.** The plan imports the new code and runs its bodies in the CLI's own process, for every case the rollout would move, with the reads its latest run recorded. It writes nothing and sends nothing to a worker. `--endpoint` is the import target of the new code, and it must be the build that is deployed as that version.
+4. **Plan.** The plan imports the new code and runs its bodies in the CLI's own process, for every case the rollout would move, with the reads its latest run recorded. It writes nothing and sends nothing to a worker. `--app` is the import target of the new code, and it must be the build that is deployed as that version.
 
    ```
-   mz-workflows rollout plan order_exception --to refunds-3 --endpoint app_v3:ENDPOINT
+   mz-workflows rollout plan order_exception --to refunds-3 --app app_v3:APP
    ```
 
    It reports, per case, what the new code withdraws, newly declares, asks again, and would undo. Read the count `confirmed effects undone` first. Each is a maintained effect in the world that the rollout would reverse.
@@ -182,7 +182,7 @@ The first point can reverse confirmed work, so a rollout is previewed first.
 5. **Apply, optionally to a canary first.**
 
    ```
-   mz-workflows rollout apply order_exception --to refunds-3 --endpoint app_v3:ENDPOINT --canary 10
+   mz-workflows rollout apply order_exception --to refunds-3 --app app_v3:APP --canary 10
    ```
 
    `--canary 10` moves 10 percent of cases, picked by case ID. Watch them with the [operator views](observability.md), then apply without `--canary` to move the rest. `apply` plans first and refuses, writing nothing, when the plan would undo a confirmed effect. `--force` applies anyway, without a plan.
@@ -191,16 +191,16 @@ The first point can reverse confirmed work, so a rollout is previewed first.
 
 With `--drain`, cases that have already run keep their version, and only new cases take the new one. Use it when you do not want live cases to re-execute at all. The old version's workers must then keep running until its cases end. A case that never ends, such as one per subscription, keeps the old version in service for as long as its row stays, so plan a rollout without `--drain` for those.
 
-From Python, `Client.rollout(workflow, to, plan=True, endpoint=...)` returns the same `RolloutPlan`, and `plan=False` applies it, raising `RolloutRefused` when it would undo confirmed work. `endpoint` is the `Endpoint` object of the new code, or its import target as `"module:attr"`.
+From Python, `Client.rollout(workflow, to, plan=True, app=...)` returns the same `RolloutPlan`, and `plan=False` applies it, raising `RolloutRefused` when it would undo confirmed work. `app` is the `App` object of the new code, or its import target as `"module:attr"`.
 
 ```python
 from mz_workflows.client import Client
 
 with Client(MZ_URL) as client:
-    plan = client.rollout("order_exception", "refunds-3", plan=True, endpoint="app_v3:ENDPOINT")
+    plan = client.rollout("order_exception", "refunds-3", plan=True, app="app_v3:APP")
     print(plan)
     if plan.confirmed_effects_undone == 0:
-        client.rollout("order_exception", "refunds-3", endpoint="app_v3:ENDPOINT")
+        client.rollout("order_exception", "refunds-3", app="app_v3:APP")
 ```
 
 ### Derived cases

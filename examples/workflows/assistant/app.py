@@ -20,7 +20,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable
+from mz_workflows import App, Ctx, Idempotent, Workflow, action, observable
 
 MAX_HOPS = 4  # Model decisions per user message, at most.
 
@@ -133,4 +133,4 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
     return ctx.end({"turns": len(said)})
 
 
-ENDPOINT = Endpoint([wf], actions=[send], observables=[search, decide], code_version="assistant-1")
+APP = App([wf], actions=[send], observables=[search, decide], code_version="assistant-1")

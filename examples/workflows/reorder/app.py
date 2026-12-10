@@ -45,7 +45,7 @@ from datetime import timedelta
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, Retry, Workflow, action, view
+from mz_workflows import App, Ctx, Idempotent, Retry, Workflow, action, view
 
 
 class Low(BaseModel):
@@ -188,7 +188,7 @@ async def reorder(ctx: Ctx, low: Low) -> str:
     return po_number
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[create_po, cancel_po],
     views=[below, positions, skus, suppliers, sales, policy],

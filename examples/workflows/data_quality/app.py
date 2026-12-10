@@ -26,7 +26,7 @@ from datetime import timedelta
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Workflow, action, view
+from mz_workflows import App, Ctx, Workflow, action, view
 
 
 class Failing(BaseModel):
@@ -85,4 +85,4 @@ async def track(ctx: Ctx, f: Failing) -> str:
     return rows
 
 
-ENDPOINT = Endpoint([wf], actions=[open_ticket, edit_ticket, close_ticket], views=[failing_checks], code_version="dq-1")
+APP = App([wf], actions=[open_ticket, edit_ticket, close_ticket], views=[failing_checks], code_version="dq-1")

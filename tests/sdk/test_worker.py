@@ -16,7 +16,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import (
-    Endpoint,
+    App,
     Idempotent,
     NotIdempotent,
     OutcomeUnknownError,
@@ -119,9 +119,9 @@ class Session:
 
 
 @asynccontextmanager
-async def connected(endpoint: Endpoint, **dispatcher: Any) -> AsyncGenerator[Session]:
-    d = Dispatcher(Registry([endpoint.manifest()]).pool_of, **dispatcher)
-    joined = await link(d, endpoint)
+async def connected(app: App, **dispatcher: Any) -> AsyncGenerator[Session]:
+    d = Dispatcher(Registry([app.manifest()]).pool_of, **dispatcher)
+    joined = await link(d, app)
     assert joined.connected
     try:
         yield Session(d, joined)
@@ -132,9 +132,9 @@ async def connected(endpoint: Endpoint, **dispatcher: Any) -> AsyncGenerator[Ses
         await d.close()
 
 
-def run[T](endpoint: Endpoint, scenario: Callable[[Session], Awaitable[T]], **dispatcher: Any) -> T:
+def run[T](app: App, scenario: Callable[[Session], Awaitable[T]], **dispatcher: Any) -> T:
     async def go() -> T:
-        async with connected(endpoint, **dispatcher) as s:
+        async with connected(app, **dispatcher) as s:
             return await scenario(s)
 
     return asyncio.run(go())
@@ -149,10 +149,10 @@ def sent(name: str, message: Any) -> Any:
 
 
 def test_a_worker_whose_manifest_is_not_deployed_is_refused() -> None:
-    other = Endpoint(blender_app.ENDPOINT.workflows, code_version="other")
+    other = App(blender_app.APP.workflows, code_version="other")
 
     async def scenario() -> None:
-        d = Dispatcher(Registry([blender_app.ENDPOINT.manifest()]).pool_of)
+        d = Dispatcher(Registry([blender_app.APP.manifest()]).pool_of)
         joined = await link(d, other)
         closed = await joined.worker_closed()
         assert not joined.connected and closed.code == 4404 and "not deployed" in closed.reason
@@ -164,7 +164,7 @@ def test_a_worker_whose_manifest_is_not_deployed_is_refused() -> None:
 
 def test_invoke_round_trip() -> None:
     fx = fixture("02-run1-pending-warm.json")
-    got = run(blender_app.ENDPOINT, lambda s: s.invoke(sent("02-run1-pending-warm.json", pb.Invoke)))
+    got = run(blender_app.APP, lambda s: s.invoke(sent("02-run1-pending-warm.json", pb.Invoke)))
     assert codec.invoke_response(got) == InvokeResponse.model_validate(fx["response"])
     assert got.timing.run_us > 0 and got.timing.wait_us == 0
 
@@ -194,10 +194,10 @@ def test_one_invoke_and_one_answer_per_invocation(name: str) -> None:
         (answer,) = s.bodies(s.seen, "round")
         assert (answer.timing.wait_us > 0) == bool(fetches) and answer.timing.run_us >= answer.timing.wait_us
 
-    run(blender_app.ENDPOINT, scenario)
+    run(blender_app.APP, scenario)
 
 
-def _reader(ran: list | None = None) -> tuple[Endpoint, Callable[[int], str]]:
+def _reader(ran: list | None = None) -> tuple[App, Callable[[int], str]]:
     """A workflow whose body reads row `n` only after rows 0 to n-1, each a miss of its own, up to the
     count its input names."""
 
@@ -213,7 +213,7 @@ def _reader(ran: list | None = None) -> tuple[Endpoint, Callable[[int], str]]:
             ran.append(1)
         return sum(ctx.rows(cells, fields=("v",)).get(str(i)).v for i in range(inp["n"]))
 
-    return Endpoint([wf], views=[cells], code_version="v"), lambda i: row_key("s.cells", str(i), "v")
+    return App([wf], views=[cells], code_version="v"), lambda i: row_key("s.cells", str(i), "v")
 
 
 def _reading(n: int) -> pb.Invoke:
@@ -224,7 +224,7 @@ def _reading(n: int) -> pb.Invoke:
 
 def test_a_missed_key_reruns_the_body_on_the_worker() -> None:
     ran: list = []
-    endpoint, cell = _reader(ran)
+    app, cell = _reader(ran)
 
     async def scenario(s: Session) -> None:
         res = await s.serve(_reading(3), {cell(i): str(i + 1) for i in range(3)})
@@ -233,13 +233,13 @@ def test_a_missed_key_reruns_the_body_on_the_worker() -> None:
         assert [list(f.keys) for f in s.bodies(s.seen, "fetch")] == [[cell(0)], [cell(1)], [cell(2)]]
         assert s.dispatcher.sent[Kind.INVOKE] == 1 and len(s.bodies(s.seen, "round")) == 1
 
-    run(endpoint, scenario)
+    run(app, scenario)
 
 
 def test_a_fetch_past_the_limit_restarts_the_invocation() -> None:
     """The runtime cancels an invocation whose read reached its limit, and the worker gives it up: its
     credit comes back, and a new Invoke that carries the learned keys runs to its answer."""
-    endpoint, cell = _reader()
+    app, cell = _reader()
     world = {cell(i): "1" for i in range(4)}
 
     async def scenario(s: Session) -> None:
@@ -259,29 +259,29 @@ def test_a_fetch_past_the_limit_restarts_the_invocation() -> None:
         assert (res.status, res.output) == ("done", 4)
         assert s.dispatcher.sent[Kind.INVOKE] == 2 and len(s.bodies(s.seen, "round")) == 2
 
-    run(endpoint, scenario)
+    run(app, scenario)
 
 
 def test_a_read_held_too_long_restarts_at_the_next_fetch() -> None:
-    endpoint, cell = _reader()
+    app, cell = _reader()
 
     async def scenario(s: Session) -> None:
         with pytest.raises(Restart) as restart:
             await s.serve(_reading(2), {}, max_hold=0.0)
         assert restart.value.learned == [cell(0)] and restart.value.fetches == 0
 
-    run(endpoint, scenario)
+    run(app, scenario)
 
 
 def test_a_read_held_too_long_counts_from_when_it_opened() -> None:
     """A read opened before the Invoke was sent counts its hold from when it opened."""
-    endpoint, _ = _reader()
+    app, _ = _reader()
 
     async def scenario(s: Session) -> None:
         with pytest.raises(Restart):
             await s.serve(_reading(2), {}, max_hold=60.0, opened=time.monotonic() - 61)
 
-    run(endpoint, scenario)
+    run(app, scenario)
 
 
 def test_values_larger_than_one_message_are_split() -> None:
@@ -311,14 +311,14 @@ def test_values_larger_than_one_message_are_split() -> None:
         values = s.bodies(s.told, "values")
         assert [(len(v.present), v.more) for v in values] == [(1, True), (1, True), (1, False)]
 
-    run(Endpoint([wf], views=[docs], code_version="v"), scenario)
+    run(App([wf], views=[docs], code_version="v"), scenario)
 
 
 def test_fetching_only_keys_already_sent_breaks_the_protocol() -> None:
     """Such a Fetch fails its own invocation and leaves the connection open."""
     from mz_workflows.runtime.local import stub
 
-    manifest = blender_app.ENDPOINT.manifest()
+    manifest = blender_app.APP.manifest()
 
     async def scenario() -> None:
         d = Dispatcher(Registry([manifest]).pool_of)
@@ -355,7 +355,7 @@ def test_each_refused_item_is_answered_alone() -> None:
         good = sent("02-run1-pending-warm.json", pb.Invoke)
         return await asyncio.gather(*(s.invoke(m) for m in (unknown, malformed, stale, good)), return_exceptions=True)
 
-    *refused, good = run(blender_app.ENDPOINT, scenario, headroom=4)  # Four invocations in flight at once.
+    *refused, good = run(blender_app.APP, scenario, headroom=4)  # Four invocations in flight at once.
     assert [r.type for r in refused if isinstance(r, Refused)] == ["not_found", "bad_request", "code_version"]
     assert codec.invoke_response(good) == InvokeResponse.model_validate(other["response"])
 
@@ -372,13 +372,13 @@ def test_observe() -> None:
             await s.observe(old)
         assert refused.value.type == "not_found"
 
-    run(blender_app.ENDPOINT, scenario)
+    run(blender_app.APP, scenario)
 
 
 def test_act() -> None:
     blender_app.SENT.clear()
     fx = fixture("07-act-email-ok.json")
-    got = run(blender_app.ENDPOINT, lambda s: s.act(sent("07-act-email-ok.json", pb.Act)))
+    got = run(blender_app.APP, lambda s: s.act(sent("07-act-email-ok.json", pb.Act)))
     assert codec.act_response(got).model_dump(mode="json") == fx["response"]
     assert [("email.send", fx["request"]["args"], fx["request"]["idempotency_key"])] == blender_app.SENT
 
@@ -386,7 +386,7 @@ def test_act() -> None:
 WRITES: list[str] = []
 
 
-def _failing_endpoint(exc: Exception, retryable: tuple[type[BaseException], ...] = ()) -> Endpoint:
+def _failing_app(exc: Exception, retryable: tuple[type[BaseException], ...] = ()) -> App:
     @action("a.idem", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)), retryable=retryable)
     def idem(args: dict, idempotency_key: str) -> None:
         WRITES.append(idempotency_key)  # The write happens, then the body raises.
@@ -403,7 +403,7 @@ def _failing_endpoint(exc: Exception, retryable: tuple[type[BaseException], ...]
 
     wf = Workflow("w")
     wf.run(lambda ctx, inp: None)
-    return Endpoint([wf], actions=[idem, once], observables=[flaky], code_version="v")
+    return App([wf], actions=[idem, once], observables=[flaky], code_version="v")
 
 
 def _act_message(name: str, args: Any) -> pb.Act:
@@ -432,14 +432,14 @@ def _observe_message(name: str, args: list, n: int = 0, deadline_ms: int = 0) ->
     )
 
 
-def _act(endpoint: Endpoint, name: str) -> str:
-    res = codec.act_response(run(endpoint, lambda s: s.act(_act_message(name, {"id": "1"}))))
+def _act(app: App, name: str) -> str:
+    res = codec.act_response(run(app, lambda s: s.act(_act_message(name, {"id": "1"}))))
     assert isinstance(res, ActFailure)
     return res.error_class
 
 
-def _observe(endpoint: Endpoint) -> str:
-    res = codec.observe_response(run(endpoint, lambda s: s.observe(_observe_message("t.flaky", ["x"]))))
+def _observe(app: App) -> str:
+    res = codec.observe_response(run(app, lambda s: s.observe(_observe_message("t.flaky", ["x"]))))
     assert isinstance(res, ObserveFailure)
     return res.error_class
 
@@ -456,18 +456,18 @@ def _observe(endpoint: Endpoint) -> str:
 )
 def test_failure_classes(exc: Exception, idempotent: str, not_idempotent: str, observable_class: str) -> None:
     """An exception the action does not classify may hide a write, so it is `unknown` for both classes."""
-    e = _failing_endpoint(exc)
+    e = _failing_app(exc)
     assert _act(e, "a.idem") == idempotent
     assert _act(e, "a.once") == not_idempotent
     assert _observe(e) == observable_class
 
 
 def test_a_listed_retryable_type_is_retryable() -> None:
-    e = _failing_endpoint(ConnectionRefusedError("x"), retryable=(ConnectionRefusedError,))
+    e = _failing_app(ConnectionRefusedError("x"), retryable=(ConnectionRefusedError,))
     assert _act(e, "a.idem") == "retryable"
     assert _act(e, "a.once") == "retryable"
     # An unlisted sibling stays unknown.
-    assert _act(_failing_endpoint(TimeoutError("x"), retryable=(ConnectionRefusedError,)), "a.idem") == "unknown"
+    assert _act(_failing_app(TimeoutError("x"), retryable=(ConnectionRefusedError,)), "a.idem") == "unknown"
 
 
 @pytest.mark.parametrize(
@@ -488,7 +488,7 @@ class Amount(BaseModel):
     n: int
 
 
-def _classifying_endpoint(calls: list, big: int = 0) -> Endpoint:
+def _classifying_app(calls: list, big: int = 0) -> App:
     @action("a.once", key=("id",), idempotency=NotIdempotent())
     def once(args: Amount, idempotency_key: str) -> object:
         calls.append(args)
@@ -505,29 +505,27 @@ def _classifying_endpoint(calls: list, big: int = 0) -> Endpoint:
 
     wf = Workflow("w")
     wf.run(lambda ctx, inp: None)
-    return Endpoint([wf], actions=[once], observables=[add, large], code_version="v")
+    return App([wf], actions=[once], observables=[add, large], code_version="v")
 
 
 def test_undecodable_action_args_are_permanent_and_never_run() -> None:
     calls: list = []
     message = _act_message("a.once", {"id": "1", "n": "not a number"})
-    res = codec.act_response(run(_classifying_endpoint(calls), lambda s: s.act(message)))
+    res = codec.act_response(run(_classifying_app(calls), lambda s: s.act(message)))
     assert isinstance(res, ActFailure) and res.error_class == "permanent" and calls == []
 
 
 def test_an_action_that_ran_is_ok_even_if_its_result_has_no_json_form() -> None:
     calls: list = []
     message = _act_message("a.once", {"id": "1", "n": 2})
-    res = codec.act_response(run(_classifying_endpoint(calls), lambda s: s.act(message)))
+    res = codec.act_response(run(_classifying_app(calls), lambda s: s.act(message)))
     assert res.status == "ok" and res.result is None and len(calls) == 1
 
 
 @pytest.mark.parametrize("args", [[1], [1, 2, 3], [1, "x"]])
 def test_bad_observable_arguments_are_permanent_and_never_run(args: list) -> None:
     calls: list = []
-    res = codec.observe_response(
-        run(_classifying_endpoint(calls), lambda s: s.observe(_observe_message("t.add", args)))
-    )
+    res = codec.observe_response(run(_classifying_app(calls), lambda s: s.observe(_observe_message("t.add", args))))
     assert isinstance(res, ObserveFailure) and res.error_class == "permanent" and calls == []
 
 
@@ -537,7 +535,7 @@ def test_an_unknown_action_is_refused_before_any_body_runs() -> None:
             await s.act(_act_message("a.nope", {"id": "1"}))
         return refused.value.type
 
-    assert run(_classifying_endpoint([]), scenario) == "not_found"
+    assert run(_classifying_app([]), scenario) == "not_found"
 
 
 def test_an_answer_too_large_for_the_runtime() -> None:
@@ -552,7 +550,7 @@ def test_an_answer_too_large_for_the_runtime() -> None:
             await s.observe(_observe_message("t.big", [200_000]))
         assert refused.value.type == "too_large"
 
-    run(_classifying_endpoint(calls, big=200_000), scenario, max_message_bytes=100_000)
+    run(_classifying_app(calls, big=200_000), scenario, max_message_bytes=100_000)
     assert len(calls) == 1
 
 
@@ -581,7 +579,7 @@ def test_sync_bodies_do_not_block_the_connection() -> None:
         release.set()
         assert (await slow).result == b'"x"'
 
-    run(Endpoint([wf], observables=[block, quick], code_version="v"), scenario)
+    run(App([wf], observables=[block, quick], code_version="v"), scenario)
 
 
 class Debit(BaseModel):
@@ -630,7 +628,7 @@ def test_numerics_round_trip_exactly_through_the_worker() -> None:
         (answer,) = s.bodies(s.seen, "round")
         return answer
 
-    got = run(Endpoint([wf], actions=[debit], views=[ledger], code_version="v"), scenario)
+    got = run(App([wf], actions=[debit], views=[ledger], code_version="v"), scenario)
     assert seen == [Decimal("12345678901234567.01")] * 2
     raw = got.SerializeToString()
     assert b'"balance":12345678901234567.01' in raw  # the output, as an exact number
@@ -639,7 +637,7 @@ def test_numerics_round_trip_exactly_through_the_worker() -> None:
     assert res.status == "done" and res.output == {"balance": Decimal("12345678901234567.01")}
 
 
-def _sleepy_endpoint(seconds: float) -> Endpoint:
+def _sleepy_app(seconds: float) -> App:
     @observable("t.sleep")
     def sleep(x: str) -> str:
         time.sleep(seconds)
@@ -657,7 +655,7 @@ def _sleepy_endpoint(seconds: float) -> Endpoint:
         time.sleep(seconds)
         return None
 
-    return Endpoint([wf], observables=[sleep, nap], code_version="v")
+    return App([wf], observables=[sleep, nap], code_version="v")
 
 
 def test_observations_run_concurrently() -> None:
@@ -669,7 +667,7 @@ def test_observations_run_concurrently() -> None:
         assert time.monotonic() - started < 1.0
         return [r.result for r in results]
 
-    assert run(_sleepy_endpoint(0.2), scenario) == [wire.dumps(str(i)).encode() for i in range(10)]
+    assert run(_sleepy_app(0.2), scenario) == [wire.dumps(str(i)).encode() for i in range(10)]
 
 
 def test_an_observation_past_its_deadline_is_lost() -> None:
@@ -679,7 +677,7 @@ def test_an_observation_past_its_deadline_is_lost() -> None:
             await s.observe(_observe_message("t.nap", ["x"], deadline_ms=100))
         assert time.monotonic() - started < 2
 
-    run(_sleepy_endpoint(5), scenario)
+    run(_sleepy_app(5), scenario)
 
 
 def _invoke_message(case: str, deadline_ms: int = 0) -> pb.Invoke:
@@ -705,7 +703,7 @@ def test_an_invocation_not_started_by_its_deadline_is_lost_and_never_runs() -> N
             await s.invoke(_invoke_message("b", deadline_ms=50))
         assert codec.invoke_response(await first).status == "done"
 
-    run(_sleepy_endpoint(0.3), scenario)
+    run(_sleepy_app(0.3), scenario)
 
 
 def test_invocations_keep_the_time_scale() -> None:
@@ -729,7 +727,7 @@ def test_invocations_keep_the_time_scale() -> None:
 
     async def go_scaled() -> list[int | None]:
         with scaled(1 / 3600):
-            async with connected(Endpoint([wf], code_version="v")) as s:
+            async with connected(App([wf], code_version="v")) as s:
                 return await scenario(s)
 
     assert asyncio.run(go_scaled()) == [1793905200000 + 1000] * 2
@@ -737,9 +735,9 @@ def test_invocations_keep_the_time_scale() -> None:
 
 def test_a_drained_worker_finishes_what_is_in_flight_and_closes() -> None:
     async def scenario() -> None:
-        endpoint = _sleepy_endpoint(0.2)
-        d = Dispatcher(Registry([endpoint.manifest()]).pool_of)
-        joined = await link(d, endpoint)
+        app = _sleepy_app(0.2)
+        d = Dispatcher(Registry([app.manifest()]).pool_of)
+        joined = await link(d, app)
         slow = d.send(d.try_lease("v", Kind.OBSERVE), _observe_message("t.nap", ["x"]))  # ty: ignore[invalid-argument-type]
         await asyncio.sleep(0.05)
         joined.worker.drain()
@@ -765,14 +763,14 @@ def test_a_hung_body_drains_the_worker() -> None:
 
     wf = Workflow("w")
     wf.run(lambda ctx, inp: None)
-    endpoint = Endpoint([wf], actions=[hang], code_version="v")
+    app = App([wf], actions=[hang], code_version="v")
     hung = asyncio.Event()
 
     async def scenario() -> None:
         from mz_workflows.protocol.session import memory_pair
 
-        d = Dispatcher(Registry([endpoint.manifest()]).pool_of)
-        worker = Worker(endpoint, capacity=Capacity(), grace=0.05, on_hung=hung.set)
+        d = Dispatcher(Registry([app.manifest()]).pool_of)
+        worker = Worker(app, capacity=Capacity(), grace=0.05, on_hung=hung.set)
         worker_end, runtime_end = memory_pair()
         tasks = [asyncio.create_task(d.serve(runtime_end)), asyncio.create_task(worker.serve(worker_end))]
         while not d.connected("v"):

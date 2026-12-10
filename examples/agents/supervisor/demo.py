@@ -116,7 +116,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     for record in (app.REFUNDS, app.LINKS, app.REPLIES, app.LOG, *app.PROMPTS.values()):
         record.clear()
     app.ERRORS.update({"cust-2": ["GET /dashboard 500", "GET /dashboard 500"]})
-    async with running_demo("agent_supervisor", app.ENDPOINT, SETUP, keep=keep, quiet=quiet) as demo:
+    async with running_demo("agent_supervisor", app.APP, SETUP, keep=keep, quiet=quiet) as demo:
         print("\n1. T-1: cust-1 was charged twice for October", flush=True)
         mark = marks()
         ticket(demo, "T-1", "cust-1", "Charged twice", "I was charged twice for October. Please fix.")

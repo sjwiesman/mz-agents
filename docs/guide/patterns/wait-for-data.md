@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, Retry, Workflow, action, view
+from mz_workflows import App, Ctx, Idempotent, Retry, Workflow, action, view
 from support.clients import carrier
 from support.common import DAY, Email, send_mail
 
@@ -71,7 +71,7 @@ async def follow_up(ctx: Ctx, c: ReshipCase) -> str:
     return ctx.end(purpose)
 
 
-ENDPOINT = Endpoint([wf], actions=[reship, send_mail], views=[shipments], code_version="reship-1")
+APP = App([wf], actions=[reship, send_mail], views=[shipments], code_version="reship-1")
 ```
 
 Start a case from your application with `client.start("reship_follow_up", ticket_id, ReshipCase(...))`.
@@ -99,7 +99,7 @@ The body returns `ctx.end(purpose)` once it has mailed, so the case ends and lat
 - **The race you do not have to write around.** In engines where the event source and the wait registration are two operations, a change that lands between "check" and "register" is seen only at the deadline. The usual fix is a second read after registering. Here there is nothing to fix, because a read is the subscription.
 - **A wait is reactive only while the case lives.** Once the case ends with `ctx.end`, later changes are not seen. If you must honour corrections for a while, keep the case live and end it later, for example with `ctx.sleep_until(...)` before `ctx.end`, and maintain what a correction should take back.
 - **States, not transitions.** A status that passes through `delivered` and moves on before a run reads it is never seen as delivered. If you must react to each status event, read a log with one row per event.
-- **Waiting costs no process.** A waiting case is a recorded run with its reads and a timer. No endpoint memory, poll or connection is held per case.
+- **Waiting costs no process.** A waiting case is a recorded run with its reads and a timer. No worker memory, poll or connection is held per case.
 - **A late delivery after the apology.** `rows.until` reads the row on every run. If the case is still live, a delivery after the deadline makes a later run return the row. The body above ends the case right after the apology, so it does not happen.
 
 ## See also

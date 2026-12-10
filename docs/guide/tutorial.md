@@ -34,7 +34,7 @@ The workflow asks a model through observables. In this tutorial each observable'
 Run every stage with the same command, and restart it after each change to `support/app.py`:
 
 ```
-uv run mz-workflows dev support.app:ENDPOINT
+uv run mz-workflows dev support.app:APP
 ```
 
 A small helper for the second terminal opens a ticket for an order of a given size:
@@ -58,7 +58,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Workflow, observable, view
+from mz_workflows import App, Ctx, Workflow, observable, view
 
 
 class Ticket(BaseModel):
@@ -121,7 +121,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     return remedy
 
 
-ENDPOINT = Endpoint([wf], observables=[decide], views=[tickets, orders, payments, policy], code_version="v1")
+APP = App([wf], observables=[decide], views=[tickets, orders, payments, policy], code_version="v1")
 ```
 
 `ctx.rows(view)` reads a view by key, like a dict:
@@ -303,7 +303,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     return ctx.end(remedy)
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[refund, reverse, send_email],
     observables=[decide],
@@ -407,7 +407,7 @@ A step decides once, so it may `ctx.commit` but not `ctx.maintain`: an effect th
 
 ### Draft the reply with a loop
 
-Replace the fixed reply text with a model draft, checked by a second model call, with up to three tries. Add two observables and two prompts, and add the observables to `Endpoint(observables=[decide, write_reply, review])`:
+Replace the fixed reply text with a model draft, checked by a second model call, with up to three tries. Add two observables and two prompts, and add the observables to `App(observables=[decide, write_reply, review])`:
 
 ```python
 class Review(BaseModel):

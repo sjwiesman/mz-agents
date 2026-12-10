@@ -46,7 +46,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 | [Child cases](child-cases.md) | Start or join another workflow's case, share it, retain its result |
 | [Timers and waiting on data](timers-and-waiting.md) | Sleep, wait for a row to satisfy a predicate, wait for an event, end a case at a time |
 | [Sagas and `ctx.undo()`](sagas.md) | Declare undo actions, unwind a sequence of bookings |
-| [The endpoint and code versions](endpoint-and-versions.md) | Serve your code, name a code version, roll out a change safely |
+| [The app and code versions](app-and-versions.md) | Serve your code, name a code version, roll out a change safely |
 | [Testing workflows](testing.md) | Unit test steps in memory, check stability, run the real engine, place a change at a chosen point of a case's life, test how a case ends |
 
 ## Rules every body keeps
