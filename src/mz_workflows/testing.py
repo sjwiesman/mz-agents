@@ -373,19 +373,23 @@ class Simulation:
             admin.execute(f"CREATE DATABASE {ident(self.db)}")
         self._base = base
         self.url = _url_for(base, self.db)
-        self.conn = psycopg.connect(self.url, autocommit=True)
-        exact_json(self.conn)
-        # One table per relation, with every column any view declares on it.
-        self._views: dict[str, ViewDecl] = {}
-        self._create_world(manifest.views)
-        deploy(self.conn, [manifest], replace=True)
-        self.conn.execute("SET search_path = agents, public")
-
         self._client: Client | None = None
+        self._tasks: list[asyncio.Task] = []
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
-        self._thread.start()
-        self._start_runtime()
+        try:
+            self.conn = psycopg.connect(self.url, autocommit=True)
+            exact_json(self.conn)
+            # One table per relation, with every column any view declares on it.
+            self._views: dict[str, ViewDecl] = {}
+            self._create_world(manifest.views)
+            deploy(self.conn, [manifest], replace=True)
+            self.conn.execute("SET search_path = agents, public")
+            self._thread.start()
+            self._start_runtime()
+        except BaseException:
+            self.close()  # A start that failed drops its database too.
+            raise
 
     def _start_runtime(self) -> None:
         self.runtimes = [
@@ -405,7 +409,7 @@ class Simulation:
             for _ in range(self._runtime_count)
         ]
         self.runtime = self.runtimes[0]
-        self._tasks: list[asyncio.Task] = asyncio.run_coroutine_threadsafe(self._spawn(), self._loop).result()
+        self._tasks = asyncio.run_coroutine_threadsafe(self._spawn(), self._loop).result()
         deadline = time.monotonic() + 30
 
         def wait(reached: Callable[[Runtime], bool], what: str) -> None:
@@ -997,16 +1001,23 @@ class Simulation:
         return [{"effect_id": r[0], "args": r[1], "status": r[2]} for r in rows]
 
     def close(self) -> None:
-        """Stops the runtime and drops the scratch database."""
-        # Let the runtime shut down (and close its connections) before stopping the loop.
-        asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
-        self._loop.call_soon_threadsafe(self._loop.stop)
-        self._thread.join(timeout=5)
-        if self._client is not None:
-            self._client.close()
-        self.conn.close()
-        with psycopg.connect(self._base, autocommit=True) as admin:
-            admin.execute(f"DROP DATABASE IF EXISTS {ident(self.db)} CASCADE")
+        """Stops the runtime and drops the scratch database. The database is dropped even when stopping the
+        runtime fails or times out, or the Simulation did not finish starting."""
+        try:
+            if self._thread.is_alive():
+                # Let the runtime shut down (and close its connections) before stopping the loop.
+                try:
+                    asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
+                finally:
+                    self._loop.call_soon_threadsafe(self._loop.stop)
+                    self._thread.join(timeout=5)
+            if self._client is not None:
+                self._client.close()
+            if (conn := getattr(self, "conn", None)) is not None:
+                conn.close()
+        finally:
+            with psycopg.connect(self._base, autocommit=True) as admin:
+                admin.execute(f"DROP DATABASE IF EXISTS {ident(self.db)} CASCADE")
 
     def __enter__(self) -> Simulation:
         return self
