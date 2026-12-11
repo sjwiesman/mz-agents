@@ -139,8 +139,10 @@ more would not help:
   A CPU-bound body runs at 2. The limit
   starts at the headroom and moves one step every 100 ms. Across all connections the
   runtime keeps at most its invoke cap in flight, since each invocation holds a read
-  transaction. A code version whose cases wait for an invocation and that has none in
-  flight is kept one credit of the cap; the rest go to the work that waited longest.
+  transaction. Each free credit goes to the oldest eligible request from a version
+  with no invocation in flight. If every eligible version already holds a credit,
+  the oldest eligible request wins. This also works when more versions wait than
+  there are credits.
 - **Observations and actions.** An observable or action whose item is answered
   `throttled` gets a limit across all connections: half of what it had in flight, at
   least 1. It is halved at most once every 2 s, grows by one every 2 s, and is lifted at
@@ -182,7 +184,8 @@ connection are not suspects.
 
 A body still running long after its deadline cannot be stopped from outside. The
 worker's watchdog then sends `Draining`, closes with `1001` and ends its process, for
-a supervisor to restart it.
+a supervisor to restart it. Synchronous observations continue to count while
+their threads run, even after a deadline answer or a reconnect.
 
 ## 3. Values and encoding
 
@@ -1066,7 +1069,9 @@ a restart extends neither. Once any attempt may have run, the final state is
 - **A late answer.** An `ok` that arrives after its attempt was given up as overdue
   confirms the effect, if it is still `attempting`.
 - **A result too large to send.** The body ran, so the worker answers `ok` with a
-  `null` result and a `warning`, never an error.
+  `null` result and a `warning`. For an oversized failure the worker keeps the
+  failure class and drops diagnostic details. If even the compact answer exceeds
+  the limit, the connection closes and the runtime handles a lost answer.
 
 ### 8.3 `Observe` and `ObserveResult`
 

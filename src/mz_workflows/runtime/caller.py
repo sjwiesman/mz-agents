@@ -25,7 +25,7 @@ import psycopg
 from mz_workflows.protocol import ObserveCall, ObserveRequest, Ok, wire
 from mz_workflows.protocol.v2.codec import observe_message, observe_response
 from mz_workflows.runtime.db import Pool, logical_now
-from mz_workflows.runtime.dispatch import POISON_LOSSES, Dispatcher, Kind, Lost, NotSent, Refused, Throttled
+from mz_workflows.runtime.dispatch import POISON_LOSSES, Dispatcher, Kind, Lease, Lost, NotSent, Refused, Throttled
 from mz_workflows.runtime.registry import Registry
 from mz_workflows.runtime.watch import Waiting
 
@@ -111,7 +111,7 @@ class Caller:
         for fingerprint in list(self._inline):
             self.release(fingerprint)
 
-    async def handle(self, row: tuple) -> None:
+    async def handle(self, row: tuple, lease: Lease | None = None) -> None:
         """Answers an `open_calls` row `(workflow, fingerprint, kind, request, code_version)`.
 
         A failed observation is recorded as the call's error, which expires after `error_retry`, so the call
@@ -127,15 +127,15 @@ class Caller:
                     del self._inline[row[1]]
             if answered:
                 return
-        await self._answer(row)
+        await self._answer(row, lease)
 
-    async def _answer(self, row: tuple) -> None:
+    async def _answer(self, row: tuple, lease: Lease | None = None) -> None:
         workflow, fingerprint, _kind, request_text, code_version = row
         request = wire.loads(request_text)
         for field in ("case", "scope"):
             request.pop(field, None)
         result, error, expires = await self._observe(
-            workflow, fingerprint, ObserveCall.model_validate(request), code_version
+            workflow, fingerprint, ObserveCall.model_validate(request), code_version, lease
         )
         if error is not None:
             expires = self.error_retry_ms
@@ -151,7 +151,12 @@ class Caller:
             self._attempts.popitem(last=False)
 
     async def _observe(
-        self, workflow: str, fingerprint: str, req: ObserveCall, code_version: str | None = None
+        self,
+        workflow: str,
+        fingerprint: str,
+        req: ObserveCall,
+        code_version: str | None = None,
+        lease: Lease | None = None,
     ) -> tuple[Any, str | None, int | None]:
         """Answers (result, error, ms until the answer expires or None), on a worker of the request's code
         version when that is deployed and declares the observable, else of the newest version that does.
@@ -170,9 +175,9 @@ class Caller:
             if used >= decl.retry.max_attempts:
                 self._attempts.pop(fingerprint, None)
                 return None, error, None
-            lease = self.dispatcher.try_lease(pool, Kind.OBSERVE, key=key, target=req.observable)
+            lease = lease or self.dispatcher.try_lease(pool, Kind.OBSERVE, key=key, target=req.observable)
             if lease is None:
-                raise Waiting(pool, self.dispatcher.waits_for(Kind.OBSERVE, req.observable))
+                raise Waiting(pool, Kind.OBSERVE, key=key, target=req.observable)
             message = observe_message(
                 ObserveRequest(
                     workflow=workflow,
@@ -186,7 +191,8 @@ class Caller:
                 deadline_ms=int(self.dispatcher.deadline * 1000),
             )
             try:
-                answer = await self.dispatcher.send(lease, message)
+                sending, lease = lease, None
+                answer = await self.dispatcher.send(sending, message)
             except NotSent:
                 continue
             except Throttled as t:

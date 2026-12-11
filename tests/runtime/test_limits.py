@@ -166,12 +166,16 @@ def test_a_throttled_answer_limits_its_target() -> None:
         a, b = d.try_lease(POOL, Kind.OBSERVE, target="model"), d.try_lease(POOL, Kind.OBSERVE, target="model")
         assert a is not None and b is not None
         assert d.try_lease(POOL, Kind.OBSERVE, target="model") is None
-        assert d.waits_for(Kind.OBSERVE, "model") == key and d.room(POOL, key) == 0
-        assert d.try_lease(POOL, Kind.OBSERVE, target="other") is not None  # Other targets are not held back.
-        heard: list[tuple] = []
-        d.listeners.append(lambda pool, kind, room: heard.append((pool, kind, room)))
+        other = d.try_lease(POOL, Kind.OBSERVE, target="other")
+        assert other is not None
+        waiting = asyncio.create_task(d.lease(POOL, Kind.OBSERVE, target="model"))
+        await asyncio.sleep(0)
+        assert not waiting.done()
         a.release()
-        assert (POOL, key, 1) in heard
+        got = await asyncio.wait_for(waiting, 1)
+        assert got is not None
+        for lease in (got, b, other):
+            lease.release()
         await d.close()
 
     asyncio.run(scenario())
@@ -198,35 +202,69 @@ def test_timings_move_a_connection_s_invoke_limit_on_each_tick() -> None:
     asyncio.run(scenario())
 
 
-def test_the_global_cap_keeps_one_for_each_waiting_pool_and_is_never_exceeded() -> None:
+def test_the_global_cap_gives_idle_pools_priority() -> None:
     async def scenario() -> None:
         d = Dispatcher(Registry([MANIFEST, B]).pool_of, limits={Kind.INVOKE: 3}, headroom=8, tick_interval=None)
-        waiting: dict[str, float] = {}
-        d.demands.append(lambda pool, kind: waiting.get(pool) if kind is Kind.INVOKE else None)
         await stub(d, MANIFEST, never)
         await stub(d, B, never)
-        held = [d.try_lease(POOL, Kind.INVOKE) for _ in range(3)]
-        assert all(held) and d.try_lease(POOL, Kind.INVOKE) is None and d.invokes() == 3
-        waiting["b"] = 1.0
-        assert d.try_lease("b", Kind.INVOKE) is None  # The cap is spent.
-        heard: list[tuple] = []
-        d.listeners.append(lambda pool, kind, room: heard.append((pool, kind, room)))
-        first = held.pop()
-        assert first is not None
+        first, second, third = (d.try_lease(POOL, Kind.INVOKE) for _ in range(3))
+        assert first and second and third
+        a = asyncio.create_task(d.lease(POOL, Kind.INVOKE))
+        b = asyncio.create_task(d.lease("b", Kind.INVOKE))
+        await asyncio.sleep(0)
         first.release()
-        assert heard[0] == ("b", Kind.INVOKE, 1)  # The waiting pool hears first.
-        assert d.room(POOL, Kind.INVOKE) == 0 and d.try_lease(POOL, Kind.INVOKE) is None  # Kept for b.
-        got = d.try_lease("b", Kind.INVOKE)
-        assert got is not None and d.invokes() == 3
-        # Once b holds one, the next credit goes to whoever waited longest.
-        waiting[POOL] = 0.5
-        heard.clear()
-        second = held.pop()
-        assert second is not None
+        assert d.try_lease(POOL, Kind.INVOKE) is None
+        got_b = await asyncio.wait_for(b, 1)
+        assert got_b and not a.done() and d.invokes() == 3
         second.release()
-        assert [pool for pool, kind, _ in heard if kind is Kind.INVOKE][:1] == [POOL]
-        assert d.try_lease(POOL, Kind.INVOKE) is not None and d.invokes() == 3
-        assert d.try_lease("b", Kind.INVOKE) is None
+        got_a = await asyncio.wait_for(a, 1)
+        assert got_a and d.invokes() == 3
+        for lease in (got_a, got_b, third):
+            lease.release()
+        await d.close()
+
+    asyncio.run(scenario())
+
+
+def test_one_invoke_credit_serves_two_waiting_pools_in_order() -> None:
+    async def scenario() -> None:
+        d = Dispatcher(Registry([MANIFEST, B]).pool_of, limits={Kind.INVOKE: 1}, tick_interval=None)
+        await stub(d, MANIFEST, never)
+        await stub(d, B, never)
+        held = d.try_lease(POOL, Kind.INVOKE)
+        assert held
+        offline, a, b = (asyncio.create_task(d.lease(pool, Kind.INVOKE)) for pool in ("offline", POOL, "b"))
+        await asyncio.sleep(0)
+        held.release()
+        first = await asyncio.wait_for(a, 1)
+        assert first and not b.done() and d.invokes() == 1
+        first.release()
+        second = await asyncio.wait_for(b, 1)
+        assert second and not offline.done() and d.invokes() == 1
+        second.release()
+        offline.cancel()
+        await asyncio.gather(offline, return_exceptions=True)
+        assert d.invokes() == 0
+        await d.close()
+
+    asyncio.run(scenario())
+
+
+def test_lifting_a_target_limit_when_all_workers_are_busy() -> None:
+    async def scenario() -> None:
+        d = Dispatcher(Registry([MANIFEST]).pool_of, limits={Kind.ACT: 2}, clock=lambda: 10.0, tick_interval=None)
+        await stub(d, MANIFEST, never, capacity=Capacity(act=1))
+        key = (Kind.ACT, "write")
+        held = d.try_lease(POOL, Kind.ACT, target="write")
+        assert held and d.targets.throttled(key, 0)
+        waiting = asyncio.create_task(d.lease(POOL, Kind.ACT, target="write"))
+        await asyncio.sleep(0)
+        d.tick()
+        assert d.targets.limit(key) is None and not waiting.done()
+        held.release()
+        got = await asyncio.wait_for(waiting, 1)
+        assert got
+        got.release()
         await d.close()
 
     asyncio.run(scenario())
@@ -243,5 +281,53 @@ def test_an_invoke_lease_goes_to_the_connection_with_most_room_under_its_limit()
         assert [lease.connection for lease in leases if lease] == [high, high, high]
         assert d.room(POOL, Kind.INVOKE) == 4
         await d.close()
+
+    asyncio.run(scenario())
+
+
+def test_replacing_a_row_as_its_lease_arrives_releases_the_credit() -> None:
+    from mz_workflows.ddir.engine import Mirror
+    from mz_workflows.runtime.dispatch import Lease
+    from mz_workflows.runtime.watch import Waiting, WorkQueue
+
+    async def scenario() -> None:
+        d = Dispatcher(Registry([MANIFEST, B]).pool_of, limits={Kind.INVOKE: 1}, tick_interval=None)
+        await stub(d, MANIFEST, never)
+        await stub(d, B, never)
+        held = d.try_lease(POOL, Kind.INVOKE)
+        assert held
+        mirror = Mirror("due", lambda key, pool: (key, pool))
+        ran = []
+
+        async def handle(row: tuple, lease: Lease | None = None) -> None:
+            if lease is None:
+                raise Waiting(row[1], Kind.INVOKE, key=row[0])
+            assert lease.pool == row[1]
+            ran.append(row)
+
+        async def now() -> int:
+            return mirror.frontier
+
+        q = WorkQueue("invoke", mirror, lambda r: r[0], handle, capacity=d, now=now, concurrency=1)
+        mirror._add("case", POOL, 0, 1)
+        mirror._advance(1)
+        queue = asyncio.create_task(q.run())
+        try:
+            async with asyncio.timeout(2):
+                while not q.waiting():
+                    await asyncio.sleep(0)
+                held.release()
+                assert d.invokes() == 1
+                mirror._add("case", POOL, 1, -1)
+                mirror._add("case", "b", 1, 1)
+                mirror._advance(2)
+                while not ran:
+                    await asyncio.sleep(0)
+            assert ran == [("case", "b")]
+            assert d.invokes() == 0 and not d.waiting()
+        finally:
+            queue.cancel()
+            await asyncio.gather(queue, return_exceptions=True)
+            await d.close()
 
     asyncio.run(scenario())

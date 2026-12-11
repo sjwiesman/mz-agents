@@ -538,6 +538,30 @@ def test_an_unknown_action_is_refused_before_any_body_runs() -> None:
     assert run(_classifying_app([]), scenario) == "not_found"
 
 
+@pytest.mark.parametrize(
+    "failure, expected",
+    [(RetryableError, "retryable"), (PermanentError, "permanent"), (OutcomeUnknownError, "unknown")],
+)
+def test_oversized_action_errors_keep_their_class(failure: type[Exception], expected: str) -> None:
+    async def scenario(s: Session) -> None:
+        acted = await s.act(_act_message("a.once", {"id": "1"}))
+        assert acted.HasField("failure")
+        assert s.seen[-1].ByteSize() <= 1024
+        response = codec.act_response(acted)
+        assert response.status == "error" and response.error_class == expected
+
+    run(_failing_app(failure("界" * 10000)), scenario, max_message_bytes=1024)
+
+
+def test_no_truthful_action_answer_fits() -> None:
+    async def scenario(s: Session) -> None:
+        with pytest.raises(Lost):
+            await s.act(_act_message("a.once", {"id": "1"}))
+        assert (await s.link.worker_closed()).code == 1009
+
+    run(_failing_app(OutcomeUnknownError("x")), scenario, max_message_bytes=1)
+
+
 def test_an_answer_too_large_for_the_runtime() -> None:
     """An action that ran is confirmed with a null result and a warning, never failed: failing it would
     send it again. An observation's answer is refused as too large."""
@@ -787,5 +811,47 @@ def test_a_hung_body_drains_the_worker() -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
         worker.close()
         await d.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("finish", [True, False])
+def test_timed_out_sync_observation_stays_on_the_watchdog(finish: bool) -> None:
+    release = threading.Event()
+    started = threading.Event()
+
+    @observable("t.block")
+    def block(x: str) -> str:
+        started.set()
+        release.wait(5)
+        return x
+
+    wf = Workflow("w")
+    wf.run(lambda ctx, inp: None)
+    app = App([wf], observables=[block], code_version="v")
+
+    async def scenario() -> None:
+        async with connected(app) as s:
+            worker = s.link.worker
+            hung = asyncio.Event()
+            worker.on_hung = hung.set
+            worker.grace = 0.25
+            try:
+                with pytest.raises(Lost, match="deadline"):
+                    await s.observe(_observe_message("t.block", ["x"], deadline_ms=100))
+                assert started.is_set() and worker._threads
+                if finish:
+                    release.set()
+                    async with asyncio.timeout(2):
+                        while worker._threads:
+                            await asyncio.sleep(0.01)
+                    assert not hung.is_set()
+                else:
+                    s.link.kill()
+                    await s.link.closed()
+                    await asyncio.wait_for(hung.wait(), 2)
+                assert len(s.bodies(s.seen, "observed")) == 1
+            finally:
+                release.set()
 
     asyncio.run(scenario())

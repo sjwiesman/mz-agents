@@ -9,6 +9,7 @@ import os
 import signal
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 import psycopg
@@ -53,13 +54,8 @@ def test_a_rolling_restart_of_workers_loses_no_case(tmp_path: Path, monkeypatch:
     monkeypatch.setenv("MZ_WORKFLOWS_BUILD", "rolling-test")  # The same build here and in the workers.
     from tests.e2e.rolling_app import APP
 
-    db = "e2e_rolling"
-    with psycopg.connect(MZ_URL, autocommit=True) as admin:
-        admin.execute(f"DROP DATABASE IF EXISTS {ident(db)} CASCADE")
-        admin.execute(f"CREATE DATABASE {ident(db)}")
+    db = f"e2e_rolling_{uuid.uuid4().hex}"
     url = _url_for(db)
-    with psycopg.connect(url, autocommit=True) as conn:
-        deploy(conn, [APP.manifest()], replace=True)
     cases: list[str] = []
 
     async def scenario() -> None:
@@ -121,7 +117,11 @@ def test_a_rolling_restart_of_workers_loses_no_case(tmp_path: Path, monkeypatch:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    with psycopg.connect(MZ_URL, autocommit=True) as admin:
+        admin.execute(f"CREATE DATABASE {ident(db)}")
     try:
+        with psycopg.connect(url, autocommit=True) as conn:
+            deploy(conn, [APP.manifest()], replace=True)
         asyncio.run(scenario())
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:

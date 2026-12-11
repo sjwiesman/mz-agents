@@ -125,20 +125,13 @@ def test_a_waiting_lease_is_served_in_arrival_order_and_times_out() -> None:
     asyncio.run(scenario())
 
 
-def test_listeners_hear_free_credit_and_pool_changes() -> None:
+def test_listeners_hear_pool_changes() -> None:
     async def scenario() -> None:
         d = dispatcher()
-        heard: list[tuple] = []
         pools: list[tuple] = []
-        d.listeners.append(lambda pool, kind, room: heard.append((pool, kind, room)))
         d.pool_listeners.append(lambda pool, connected: pools.append((pool, connected)))
         worker = await stub(d, MANIFEST, ok, capacity=Capacity(act=1))
-        assert pools == [(POOL, True)] and (POOL, Kind.ACT, 1) in heard
-        heard.clear()
-        lease = d.try_lease(POOL, Kind.ACT)
-        assert lease is not None
-        await d.send(lease, pb.Act())
-        assert (POOL, Kind.ACT, 1) in heard  # The answer gave the credit back.
+        assert pools == [(POOL, True)]
         worker.kill()
         await worker.ended()
         assert pools == [(POOL, True), (POOL, False)]

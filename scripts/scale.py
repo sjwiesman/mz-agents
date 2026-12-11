@@ -71,7 +71,7 @@ async def park(ctx: Ctx, inp: dict) -> str:
     cents = await ctx.observe(price, order.total)
     await ctx.commit(notify, Note(id=ctx.key))
     reply = await ctx.signal("go")
-    return f"{cents} {reply}"
+    return ctx.end(f"{cents} {reply}")
 
 
 # DBOS's benchmark workflow: no steps, nothing to read or call. Durable all the same: the start is
@@ -81,7 +81,7 @@ noop = Workflow("scale_noop")
 
 @noop.run
 async def nothing(ctx: Ctx, inp: dict) -> int:
-    return 1
+    return ctx.end(1)
 
 
 probe = Workflow("scale_probe")
@@ -89,7 +89,7 @@ probe = Workflow("scale_probe")
 
 @probe.run
 async def ping(ctx: Ctx, inp: dict) -> int:
-    return await ctx.observe(price, 1)
+    return ctx.end(await ctx.observe(price, 1))
 
 
 def rss_mb(pid: int) -> float:

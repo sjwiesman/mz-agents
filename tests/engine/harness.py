@@ -413,6 +413,8 @@ def outbox(
         "result": None if result is None else Jsonb(result),
         "compensates": eff.get("compensates"),
     }
+    if "code_version" in eff:
+        cols["code_version"] = eff["code_version"]
     if replaces is not None:
         cols["replaces"] = replaces
     if ended is not None:
@@ -506,8 +508,8 @@ def sweep(e: Engine, *stuck: tuple[dict, str]) -> list[dict]:
                 await effects.sweep()
                 for eff, state in stuck:
                     eff = {**eff, "workflow": WF, "compensates": None}
-                    if await effects._recover_one(eff, state, "gone"):
-                        await effects.execute(eff)
+                    if (attempt := await effects._recover_one(eff, state, "gone")) is not None:
+                        await effects.executions.run(attempt)
             finally:
                 await effects.close()
             return s.acts
@@ -533,7 +535,9 @@ def admit(e: Engine, *rows: tuple, owners: tuple[str, ...] = ()) -> list[dict]:
                 if first is None:
                     lease.release()
                     return
-                await runtimes[owner].execute(eff, first=first, lease=lease)
+                attempt = await runtimes[owner]._load(eff)
+                assert attempt is not None
+                await runtimes[owner].executions.run(attempt, lease)
 
             try:
                 await asyncio.gather(*(one(o, r) for o, r in zip(names, rows, strict=False)))

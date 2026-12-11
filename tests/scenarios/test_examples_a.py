@@ -436,12 +436,15 @@ def test_3_order_release_and_recall(sim: Any) -> None:
 
 
 def test_4_inventory_reorder(sim: Any) -> None:
+    # The settle window starts at the run that declares the order. Wait for that run before advancing.
     sim.cases(reorder).insert({"sku": "sku4", "on_hand": 10})
+    sim.settle()
     sim.advance(timedelta(minutes=10))
     assert [p.qty for p in applied(sim, create_po, sku="sku4")] == [90]
     sim.cases(reorder).delete("sku4")  # Restocked: the order stands.
     sim.settle()
     sim.cases(reorder).insert({"sku": "sku4", "on_hand": 20})  # A second dip orders again.
+    sim.settle()
     sim.advance(timedelta(minutes=10))
     assert [p.qty for p in applied(sim, create_po, sku="sku4")] == [90, 80]
     # A wobble: the row leaves before its order is sent. The settle window keeps the order back for five

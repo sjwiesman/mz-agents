@@ -22,10 +22,10 @@ import inspect
 import itertools
 import logging
 import time
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Hashable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any
 
 from google.protobuf.message import DecodeError, Message
 from pydantic import ValidationError
@@ -237,11 +237,8 @@ class Dispatcher:
     message came `timeout` seconds after it was sent; from then its credit is overdue, and its connection
     gets no more work of that kind until the terminal message arrives.
 
-    Each of `listeners` is called with `(pool, kind, room)` when credit of `kind` frees in `pool`, and each
-    of `pool_listeners` with `(pool, connected)` when a pool gains its first worker or loses its last. Work
-    that waits on a target's limit waits on `waits_for(kind, target)` in place of `kind`, and its listeners
-    are called with that. Each of `demands` is called with `(pool, kind)` and returns when the oldest work
-    still waiting for that began to wait (`time.monotonic()`), or None when none waits."""
+    Pool listeners hear when a pool gains its first worker or loses its last. Every queued
+    request keeps its target and suspect key until a lease can actually be granted."""
 
     def __init__(
         self,
@@ -273,13 +270,11 @@ class Dispatcher:
         self.max_keys = max_keys
         self.max_hold = max_hold
         self.pools: dict[str, list[Connection]] = {}
-        self.listeners: list[Callable[[str, Hashable, int], None]] = []
         self.pool_listeners: list[Callable[[str, bool], None]] = []
-        self.demands: list[Callable[[str, Hashable], float | None]] = []
         self.sent = dict.fromkeys(Kind, 0)  # Items handed to a connection, for tests and metrics.
         self._ids = itertools.count(1)
         self._names = itertools.count(1)
-        self._waiters: dict[tuple[str, Kind], deque[_Waiter]] = {}
+        self._waiters: dict[tuple[str, Kind], dict[_Waiter, None]] = {}
         self._losses: OrderedDict[Hashable, int] = OrderedDict()
         self._closing = False
         self._ticker: asyncio.Task | None = None
@@ -290,23 +285,12 @@ class Dispatcher:
         """Whether a worker of `pool` is connected and taking work."""
         return any(not c.closed and not c.draining for c in self.pools.get(pool, ()))
 
-    def room(self, pool: str, kind: Hashable) -> int:
-        """The credits free in `pool` for work that waits on `kind`: a `Kind`, or what `waits_for` returned.
-        Invoke credits are also bounded by what the global cap leaves `pool`."""
-        base, target = (kind, None) if isinstance(kind, Kind) else cast(tuple[Kind, str], kind)
-        room = sum(max(0, c.room(base)) for c in self.pools.get(pool, ()))
-        if base is Kind.INVOKE:
-            room = min(room, self._cap_room(pool))
-        if target is not None and (left := self.targets.room((base, target))) is not None:
-            room = min(room, left)
+    def room(self, pool: str, kind: Kind) -> int:
+        """Free credits, before target and suspect restrictions."""
+        room = sum(max(0, c.room(kind)) for c in self.pools.get(pool, ()))
+        if kind is Kind.INVOKE:
+            room = min(room, self.limits[kind] - self.invokes())
         return max(0, room)
-
-    def waits_for(self, kind: Kind, target: str | None) -> Hashable:
-        """What work of `kind` for `target` that got no lease waits on: `(kind, target)` while the target's
-        own limit is full, else `kind`."""
-        if target is not None and (left := self.targets.room((kind, target))) is not None and left <= 0:
-            return (kind, target)
-        return kind
 
     def waiting(self) -> bool:
         """Whether a `lease` call waits on a pool that has a connected worker."""
@@ -319,38 +303,16 @@ class Dispatcher:
         """The invoke leases out across all connections."""
         return sum(c.held[Kind.INVOKE] for conns in self.pools.values() for c in conns)
 
-    def _oldest(self, pool: str, kind: Kind) -> float | None:
-        """When the oldest work still waiting for a credit of `kind` in `pool` began to wait."""
-        times = [w.since for w in self._waiters.get((pool, kind), ()) if not w.future.done()]
-        for demand in self.demands:
-            if (since := demand(pool, kind)) is not None:
-                times.append(since)
-        return min(times, default=None)
-
-    def _cap_room(self, pool: str) -> int:
-        """The invoke credits the global cap leaves `pool`: what is not out, less one kept for each other
-        pool whose work waits for one and that holds none."""
-        kept = sum(
-            1
-            for other, conns in self.pools.items()
-            if other != pool
-            and not any(c.held[Kind.INVOKE] for c in conns)
-            and any(c.room(Kind.INVOKE) > 0 for c in conns)
-            and self._oldest(other, Kind.INVOKE) is not None
-        )
-        return self.limits[Kind.INVOKE] - self.invokes() - kept
-
-    # Leases.
-
     def try_lease(self, pool: str, kind: Kind, *, key: Hashable = None, target: str | None = None) -> Lease | None:
         """A lease on the connection of `pool` with the most room for `kind`, or None. Never waits. `key`
         names the item for the suspect rules: an item lost with its connection is sent next only to a
         connection with no act leased or in flight, and no act is leased there while it runs. `target` is
-        the observable or action an observe or act lease is for, and counts against that target's limit;
-        when there is no lease, the caller waits on `waits_for(kind, target)`."""
+        the observable or action and counts against its limit."""
+        if self._closing:
+            return None
         if kind is Kind.INVOKE:
             target = None
-            if self._cap_room(pool) <= 0:
+            if self.invokes() >= self.limits[kind]:
                 return None
         elif target is not None and (left := self.targets.room((kind, target))) is not None and left <= 0:
             return None
@@ -377,36 +339,31 @@ class Dispatcher:
         timeout: float | None = None,
         key: Hashable = None,
         target: str | None = None,
+        stop: asyncio.Future | None = None,
     ) -> Lease | None:
-        """A lease of `kind` in `pool`, waiting for one, in arrival order, for at most `timeout` seconds
-        (for ever when None). None when the time ran out. For background tasks: a queue handler raises
-        `Waiting` instead, so it holds no queue slot while it waits."""
+        """Wait for an eligible connection. Return unused credit if cancelled or stopped."""
+        if (stop is not None and stop.done()) or (timeout is not None and timeout <= 0):
+            return None
         got = self.try_lease(pool, kind, key=key, target=target)
         if got is not None:
             return got
-        fut: asyncio.Future = asyncio.get_running_loop().create_future()
-        waiters = self._waiters.setdefault((pool, kind), deque())
+        fut = asyncio.get_running_loop().create_future()
+        waiters = self._waiters.setdefault((pool, kind), {})
         entry = _Waiter(fut, key, target, time.monotonic())
-        waiters.append(entry)
+        waiters[entry] = None
         try:
-            return await asyncio.wait_for(asyncio.shield(fut), timeout)
-        except TimeoutError:
-            return self._abandon(fut)
-        except asyncio.CancelledError:
-            if (got := self._abandon(fut)) is not None:
-                got.release()
-            raise
+            if stop is None and timeout is None:
+                got = await fut
+            else:
+                pending = {fut} if stop is None else {fut, stop}
+                await asyncio.wait(pending, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+                if fut.done() and (stop is None or not stop.done()):
+                    got = fut.result()
+            return got
         finally:
-            if entry in waiters:
-                waiters.remove(entry)
-
-    @staticmethod
-    def _abandon(fut: asyncio.Future) -> Lease | None:
-        """Stops waiting on `fut`. Returns the lease it was already given, if any."""
-        if fut.done() and not fut.cancelled():
-            return fut.result()
-        fut.cancel()
-        return None
+            waiters.pop(entry, None)
+            if got is None and not fut.cancel() and not fut.cancelled():
+                fut.result().release()
 
     def _free(self, lease: Lease) -> None:
         conn = lease.connection
@@ -423,50 +380,65 @@ class Dispatcher:
                 queued, cpu, wait = lease._timing
                 held = int((now - lease._granted) * 1e6)
                 conn.invoke.record(now, queued, cpu, max(wait, held - cpu - queued))
-            self._notify_invokes()  # The global cap freed a credit for every pool.
+            self._notify_invokes()
         elif lease.target is not None and self.targets.limit((lease.kind, lease.target)) is not None:
-            for pool in list(self.pools):  # A target's limit spans pools.
+            for pool in self.pools:
                 self._notify(pool, lease.kind)
         elif not conn.closed:
             self._notify(conn.pool, lease.kind)
-        if not conn.closed and (lease.kind is Kind.ACT or lease._suspect):
-            # A suspect waits for a connection with no act, and an act for one with no suspect.
-            for kind in Kind:
-                if kind is not lease.kind:
-                    self._notify(conn.pool, kind)
+        if not conn.closed and lease.kind is Kind.ACT and not conn.held[Kind.ACT]:
+            self._notify_invokes()
+            self._notify(conn.pool, Kind.OBSERVE)
+        if lease._suspect and not conn.isolating:
+            self._notify(conn.pool, Kind.ACT)
 
     def _notify_invokes(self) -> None:
-        """Offers free invoke credit to every pool, the pool whose work has waited longest first."""
-        if len(self.pools) == 1:
-            self._notify(next(iter(self.pools)), Kind.INVOKE)
-            return
-        oldest = {pool: self._oldest(pool, Kind.INVOKE) for pool in self.pools}
-        for pool in sorted(oldest, key=lambda p: (oldest[p] is None, oldest[p] or 0.0)):
-            self._notify(pool, Kind.INVOKE)
+        """Allocate each free credit to one eligible pool. Give idle pools first choice."""
+        while self.invokes() < self.limits[Kind.INVOKE]:
+            choices = []
+            for pool, conns in self.pools.items():
+                waiters = self._waiters.get((pool, Kind.INVOKE))
+                if not waiters or not any(c.room(Kind.INVOKE) > 0 for c in conns):
+                    continue
+                busy = any(c.held[Kind.INVOKE] for c in conns)
+                for w in waiters:
+                    if w.future.done():
+                        continue
+                    if w.key in self._losses and not any(c.room(Kind.INVOKE, suspect=True) > 0 for c in conns):
+                        continue
+                    choices.append((busy, w.since, pool, w))
+                    break
+            if not choices:
+                return
+            _, _, pool, waiter = min(choices)
+            lease = self.try_lease(pool, Kind.INVOKE, key=waiter.key)
+            if lease is None:
+                return
+            del self._waiters[pool, Kind.INVOKE][waiter]
+            waiter.future.set_result(lease)
 
     def _notify(self, pool: str, kind: Kind) -> None:
-        waiters = self._waiters.get((pool, kind))
-        for w in list(waiters or ()):
-            assert waiters is not None
-            if w.future.done():
-                waiters.remove(w)
-                continue
-            got = self.try_lease(pool, kind, key=w.key, target=w.target)
-            if got is None:
-                if self.room(pool, kind) <= 0:
-                    break
-                continue  # Its target is full, or it is a suspect: a later waiter may fit.
-            waiters.remove(w)
-            w.future.set_result(got)
-        room = self.room(pool, kind)
-        if room <= 0:
+        """Give waiters real leases in arrival order, skipping temporarily blocked targets."""
+        if kind is Kind.INVOKE:
+            self._notify_invokes()
             return
-        for listener in self.listeners:
-            listener(pool, kind, room)
-        for limited in self.targets.limited():
-            if limited[0] is kind and (left := self.room(pool, limited)) > 0:
-                for listener in self.listeners:
-                    listener(pool, limited, left)
+        waiters = self._waiters.get((pool, kind))
+        if not waiters:
+            return
+        room = self.room(pool, kind)
+        granted = []
+        for w in waiters:
+            if room <= 0:
+                break
+            if w.future.done():
+                continue
+            lease = self.try_lease(pool, kind, key=w.key, target=w.target)
+            if lease is not None:
+                granted.append(w)
+                w.future.set_result(lease)
+                room -= 1
+        for w in granted:
+            del waiters[w]
 
     # Limits.
 
@@ -490,10 +462,7 @@ class Dispatcher:
                 log.info("%s %s: its throttle limit is lifted", kind.value, target)
             for pool in list(self.pools):
                 self._notify(pool, kind)
-                if limit is None and (room := self.room(pool, key)) > 0:
-                    for listener in self.listeners:
-                        listener(pool, key, room)
-        if rose or any(self._oldest(pool, Kind.INVOKE) is not None for pool in self.pools):
+        if rose:
             self._notify_invokes()
 
     async def _tick(self) -> None:
@@ -801,6 +770,7 @@ class Dispatcher:
                 item.future.set_exception(Lost(f"connection {conn.name} closed", closed=True))
             lease.release()
         self._pool_changed(conn.pool, was=was)
+        self._notify_invokes()
 
     async def close(self, code: int = 1012, reason: str = "the runtime is restarting") -> None:
         """Closes every connection. Items in flight are lost."""

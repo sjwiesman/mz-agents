@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import functools
 import inspect
 import logging
 import traceback
@@ -361,7 +360,10 @@ BODY_CONCURRENCY = 64
 _BODIES = ThreadPoolExecutor(max_workers=BODY_CONCURRENCY, thread_name_prefix="mz-workflows-body")
 
 
-async def _call(fn: Any, *args: Any) -> Any:
+_TrackBody = Callable[[asyncio.Future], None]
+
+
+async def _call(fn: Any, *args: Any, track: _TrackBody | None = None) -> Any:
     """Runs an observable or action body. A sync body runs in a worker thread, in the
     caller's context (the time scale is a context variable), so a blocking call
     in it cannot stall the worker's other items."""
@@ -369,13 +371,25 @@ async def _call(fn: Any, *args: Any) -> Any:
         return await fn(*args)
     ctx = contextvars.copy_context()
     loop = asyncio.get_running_loop()
-    result = await loop.run_in_executor(_BODIES, functools.partial(ctx.run, fn, *args))
+    job = _BODIES.submit(ctx.run, fn, *args)
+    future = asyncio.wrap_future(job, loop=loop)
+    if track is None:
+        result = await future
+    else:
+        # Cancelling the observation can stop queued work, but a running thread
+        # must stay visible to the watchdog until it actually finishes.
+        track(future)
+        try:
+            result = await asyncio.shield(future)
+        except asyncio.CancelledError:
+            job.cancel()
+            raise
     if inspect.isawaitable(result):
         result = await result
     return result
 
 
-async def run_tool(app: App, request: ObserveRequest) -> Ok | ObserveFailure:
+async def run_tool(app: App, request: ObserveRequest, *, track: _TrackBody | None = None) -> Ok | ObserveFailure:
     observable = app.observable(request.observable)
     if observable is None or observable.version != request.version:
         raise NotFound(f"unknown observable {request.observable}@{request.version}")
@@ -388,7 +402,7 @@ async def run_tool(app: App, request: ObserveRequest) -> Ok | ObserveFailure:
     except Exception as e:  # noqa: BLE001
         return ObserveFailure(status="error", error_class="permanent", error=_error(e))
     try:
-        result = await _call(observable._fn, *decoded)
+        result = await _call(observable._fn, *decoded, track=track)
     except PermanentError as e:
         return ObserveFailure(status="error", error_class="permanent", error=_error(e))
     except Exception as e:  # noqa: BLE001 - observables are repeatable, so anything else is retryable
@@ -473,11 +487,11 @@ def _check_version(app: App, code_version: str) -> None:
         raise VersionMismatch(f"this app serves {app.code_version!r}, not {code_version!r}")
 
 
-async def observe_item(app: App, message: pb.Observe) -> pb.ObserveResult:
+async def observe_item(app: App, message: pb.Observe, *, track: _TrackBody | None = None) -> pb.ObserveResult:
     """Runs the observation `message` carries. An observable is repeatable, so a caller may cancel it."""
     try:
         _check_version(app, message.code_version)
-        return codec.observe_result(await run_tool(app, codec.observe_request(message)))
+        return codec.observe_result(await run_tool(app, codec.observe_request(message), track=track))
     except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
         return pb.ObserveResult(error=item_error(e))
 

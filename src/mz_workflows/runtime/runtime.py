@@ -178,7 +178,12 @@ class Runtime:
                 eager_calls=cfg.eager_calls,
                 eager_seconds=cfg.eager_time.total_seconds(),
             )
-            due = Watcher(self.db, "due", "SELECT workflow, case_id, reason FROM due")
+            due = Watcher(
+                self.db,
+                "due",
+                "SELECT d.workflow, d.case_id, d.reason, a.version FROM due d "
+                "LEFT JOIN assigned_version a USING (workflow, case_id)",
+            )
             calls = Watcher(
                 self.db, "open_calls", "SELECT workflow, fingerprint, kind, request, code_version FROM open_calls"
             )

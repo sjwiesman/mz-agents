@@ -35,7 +35,7 @@ def test_an_answer_that_fails_verification_records_nothing(engine: Engine, ns: s
     async def run() -> None:
         async with serving(engine, answer, size=1) as s:
             with pytest.raises(ProtocolViolation, match="not in the snapshot"):
-                await Invoker(s.db, s.pool, s.registry, s.dispatcher).handle(("price_check", case, "new case"))
+                await Invoker(s.db, s.pool, s.registry, s.dispatcher).handle(("price_check", case, "new case", None))
 
     asyncio.run(run())
     assert engine.query("SELECT count(*) FROM runs WHERE case_id = %s", [case]) == [(0,)]
@@ -66,7 +66,7 @@ def test_an_invocation_that_fails_verification_fails_alone(engine: Engine, ns: s
         async with serving(engine, answer, size=len(cases), headroom=len(cases)) as s:
             invoker = Invoker(s.db, s.pool, s.registry, s.dispatcher)
             return await asyncio.gather(
-                *(invoker.handle(("price_check", c, "new case")) for c in cases), return_exceptions=True
+                *(invoker.handle(("price_check", c, "new case", None)) for c in cases), return_exceptions=True
             )
 
     outcomes = asyncio.run(run())
@@ -101,8 +101,8 @@ def test_a_peek_is_recorded_apart_and_warms_the_next_snapshot(engine: Engine, ns
     async def run() -> None:
         async with serving(engine, answer, size=1) as s:
             invoker = Invoker(s.db, s.pool, s.registry, s.dispatcher)
-            await invoker.handle(("price_check", case, "new case"))
-            await invoker.handle(("price_check", case, "again"))
+            await invoker.handle(("price_check", case, "new case", None))
+            await invoker.handle(("price_check", case, "again", None))
 
     asyncio.run(run())
     kinds = engine.query(

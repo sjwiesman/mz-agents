@@ -105,7 +105,7 @@ A worker is stateless and listens on no port, so there is nothing to put behind 
 - **Refused or disconnected, a worker retries.** A worker that cannot connect, is refused, or loses its connection connects again after a backoff that doubles up to 30 seconds. Start order does not matter.
 - **A worker that exits is started again.** Its connection's work goes to the other workers meanwhile, as when a worker dies (below). The delay before a restart doubles, up to 30 seconds, while a worker keeps exiting soon after it starts.
 - **`SIGTERM` drains.** Every worker tells the runtime to send it nothing new, answers the work it has, and exits; then `serve` exits. Give it time to finish before your supervisor kills it. A second `SIGTERM` kills the workers at once.
-- **A hung body ends its worker.** A body still running long after its deadline cannot be stopped from outside, so the worker closes its connection and exits with status 70, and `serve` starts it again.
+- **A hung body ends its worker.** A body still running long after its deadline cannot be stopped from outside, so the worker closes its connection and exits with status 70, and `serve` starts it again. A synchronous observation can keep running in its thread after a timeout. The watchdog tracks that thread across reconnects until it finishes.
 - **An app that cannot be imported stops `serve`** with status 78, since starting the worker again would not help.
 
 ### Scaling

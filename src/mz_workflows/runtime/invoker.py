@@ -2,7 +2,7 @@
 
 An invocation takes a lease on a worker of the case's code version before it holds anything else: with
 no worker free it leaves the queue (`Waiting`), holding no connection and no read transaction. The version
-is guessed first and checked against the case's assignment inside the read transaction.
+comes from the subscription and is checked against the case's assignment inside the read transaction.
 
 One invocation holds one read transaction open until its answer, and answers the worker's fetches inside
 it, so every value it sends was read at one `read_at`. Materialize does not let reads and writes share a
@@ -54,8 +54,8 @@ log = logging.getLogger("mz_workflows.runtime")
 
 TIMER = "timer:"  # The seal scope prefix of a deadline, followed by its timed read key.
 CONTINUED_MEMORY = 4096  # Cases run inline again remembered, so a stale `due` row for one is checked first.
-VERSION_MEMORY = 4096  # Cases whose code version is remembered as the next guess.
-REASSIGN_LIMIT = 3  # Guesses of a case's code version one handling makes before it gives up for now.
+
+REASSIGN_LIMIT = 3  # Bound retries if the assignment changes during the snapshot read.
 
 __all__ = ["Invoker", "ProtocolViolation", "current_text", "input_keys", "lookup"]
 
@@ -181,18 +181,17 @@ class Invoker:
         self.eager_seconds = eager_seconds
         self._cases: dict[tuple[str, str], tuple[asyncio.Lock, list[int]]] = {}  # Lock and handlers using it.
         self._continued: OrderedDict[tuple[str, str], None] = OrderedDict()
-        self._versions: OrderedDict[tuple[str, str], str] = OrderedDict()
-        self._single = registry.single_versions()
 
-    async def handle(self, row: tuple) -> None:
-        """Runs a `due` row `(workflow, case_id, reason)`. One case runs one invocation at a time in this
+    async def handle(self, row: tuple, lease: Lease | None = None) -> None:
+        """Runs a `due` row `(workflow, case_id, reason, assigned)`. One case runs one invocation at a time in this
         invoker. A row for a case another invocation was running, or that an invocation ran again inline,
         may predate those runs, so the case runs only if `due` still lists it.
 
         Raises Waiting, holding nothing, when no worker of the case's code version has a free invoke
         credit, and Park for a case lost with its worker `POISON_LOSSES` times in a row or assigned a
         version that is not deployed."""
-        workflow, case_id, reason = row
+        workflow, case_id, reason, assigned = row
+        version = lease.pool if lease is not None else self.registry.version_for(workflow, assigned)
         cell = (workflow, case_id)
         key = ("invoke", workflow, case_id)
         if self.dispatcher.poisoned(key):
@@ -205,10 +204,9 @@ class Invoker:
         try:
             async with lock:
                 for _ in range(REASSIGN_LIMIT):
-                    version = await self._guess(workflow, case_id)
-                    lease = self.dispatcher.try_lease(version, Kind.INVOKE, key=key)
+                    lease = lease or self.dispatcher.try_lease(version, Kind.INVOKE, key=key)
                     if lease is None:
-                        raise Waiting(version, Kind.INVOKE)
+                        raise Waiting(version, Kind.INVOKE, key=key)
                     try:
                         async with self.pool.connection() as conn:
                             if stale:
@@ -226,33 +224,17 @@ class Invoker:
                                     self._continued.popitem(last=False)
                             return
                     except _Reassigned as e:
-                        self._remember(cell, e.version)
+                        version = e.version
                     except NotSent:
                         pass  # Nothing reached the worker: take another lease, or wait for one.
                     finally:
                         lease.release()
+                        lease = None
                 raise RuntimeError(f"{workflow}/{case_id}: its code version assignment kept changing")
         finally:
             users[0] -= 1
             if users[0] == 0:
                 del self._cases[cell]
-
-    def _remember(self, cell: tuple[str, str], version: str) -> None:
-        self._versions[cell] = version
-        self._versions.move_to_end(cell)
-        while len(self._versions) > VERSION_MEMORY:
-            self._versions.popitem(last=False)
-
-    async def _guess(self, workflow: str, case_id: str) -> str:
-        """The code version the case probably runs: the one it last ran, else the only one deployed for
-        its workflow, else its assignment, read outside any transaction. `run` checks the guess."""
-        version = self._versions.get((workflow, case_id)) or self._single.get(workflow)
-        if version is not None and version in self.registry.versions:
-            return version
-        vkey = version_key(workflow, case_id)
-        async with self.pool.connection() as conn:
-            found = await current_text(conn, [vkey])
-        return self.registry.version_for(workflow, wire.loads(found[vkey]) if vkey in found else None)
 
     async def _fetch(self, conn: psycopg.AsyncConnection, snap: _Snapshot, keys: list[str]) -> None:
         """Adds the keys `snap` does not know yet, as present or absent."""
@@ -423,7 +405,6 @@ class Invoker:
                 code_version = self.registry.version_for(workflow, assigned)
                 if code_version != lease.pool:
                     raise _Reassigned(code_version)
-                self._remember((workflow, case_id), code_version)
                 manifest = self.registry.manifest(code_version)
 
                 limit = lease.connection.max_message_bytes - ENVELOPE_BYTES

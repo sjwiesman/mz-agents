@@ -122,11 +122,12 @@ class _Connection:
         self.pumping = False
         self.draining = False
         self.done = asyncio.Event()
+        self.close_reason = Closed(1000, "drained")
         self.io_cpu = time.thread_time()  # The I/O loop thread's CPU time when it last answered an invocation.
 
     # Answers.
 
-    def answer(self, request_id: int, field: str, result: Any) -> bytes:
+    def answer(self, request_id: int, field: str, result: Any) -> bytes | None:
         """The encoded answer to `request_id`, cut down when it is larger than the runtime accepts."""
         message = pb.WorkerMessage(id=request_id)
         getattr(message, field).CopyFrom(result)
@@ -138,20 +139,43 @@ class _Connection:
             # The body ran: failing now would make the runtime send again an action that happened.
             log.warning("an action succeeded but its result is too large to send; recording null (%s)", why)
             small = pb.ActResult(result=b"null", warning=f"result dropped: {why}")
+        elif field == "acted" and result.HasField("failure"):
+            # The body ran and may have written. Keep its classification even if
+            # the exception and traceback are too large to report.
+            small = pb.ActResult()
+            setattr(small.failure, "class", getattr(result.failure, "class"))
+            small.failure.error.type = result.failure.error.type[:64]
+            small.failure.error.message = f"diagnostics dropped: {why}"
         else:
             small = type(result)(error=pb.ItemError(type=pb.ItemError.TOO_LARGE, message=why))
         if result.HasField("timing"):
             small.timing.CopyFrom(result.timing)
         message = pb.WorkerMessage(id=request_id)
         getattr(message, field).CopyFrom(small)
+        if message.ByteSize() > self.limit:
+            compact = getattr(message, field)
+            compact.ClearField("timing")
+            if field == "acted" and compact.HasField("failure"):
+                compact.failure.error.type = "Error"
+                compact.failure.error.ClearField("message")
+            elif compact.HasField("error"):
+                compact.error.ClearField("message")
+            elif field == "acted":
+                compact.warning = "result dropped"
+        if message.ByteSize() > self.limit:
+            return None
         return message.SerializeToString()
 
-    def send(self, request_id: int, data: bytes) -> None:
+    def send(self, request_id: int, data: bytes | None) -> None:
         """Sends one item's terminal message. Runs on the I/O loop."""
         self.running.pop(request_id, None)
         self.tasks.pop(request_id, None)
         self.cancelled.discard(request_id)
         self.in_flight -= 1
+        if data is None:
+            self.close_reason = Closed(1009, "answer exceeds the negotiated limit")
+            self.done.set()
+            return
         try:
             self.channel.send(data)
         except Closed:
@@ -295,10 +319,16 @@ class _Connection:
 
     async def observe(self, request_id: int, message: pb.Observe) -> None:
         started = time.monotonic()
-        self.running[request_id] = _Running("observe", started, message.deadline_ms)
+        running = self.running[request_id] = _Running("observe", started, message.deadline_ms)
+
+        def track(body: asyncio.Future) -> None:
+            self.worker._threads[body] = running
+            body.add_done_callback(self.worker._finished)
+
         try:
             result = await asyncio.wait_for(
-                observe_item(self.worker.app, message), message.deadline_ms / 1000 if message.deadline_ms else None
+                observe_item(self.worker.app, message, track=track),
+                message.deadline_ms / 1000 if message.deadline_ms else None,
             )
         except TimeoutError:
             result = pb.ObserveResult(error=_deadline_error("not finished before its deadline"))
@@ -315,14 +345,6 @@ class _Connection:
         result = await act_item(self.worker.app, message)
         result.timing.run_us = int((time.monotonic() - started) * 1e6)
         self.send(request_id, self.answer(request_id, "acted", result))
-
-    def hung(self, grace: float) -> _Running | None:
-        """A body running past its deadline by more than `grace` seconds."""
-        now = time.monotonic()
-        for r in list(self.running.values()):
-            if r.deadline_ms and now - r.started > r.deadline_ms / 1000 + grace:
-                return r
-        return None
 
 
 class Worker:
@@ -355,6 +377,13 @@ class Worker:
         self._draining = False
         self._drained: asyncio.Event | None = None  # Set by `drain`, to cut short a wait between connections.
         self._acts: set[asyncio.Task] = set()
+        self._threads: dict[asyncio.Future, _Running] = {}
+        self._watchdog: asyncio.Task | None = None
+
+    def _finished(self, body: asyncio.Future) -> None:
+        del self._threads[body]
+        if not body.cancelled():
+            body.exception()  # Retrieve exceptions even if the observation already timed out.
 
     def hello(self) -> pb.WorkerMessage:
         manifest = self.app.manifest()
@@ -371,6 +400,8 @@ class Worker:
     def close(self) -> None:
         """Frees the worker's threads once it serves no connection. An invocation still running ends by
         itself."""
+        if self._watchdog is not None:
+            self._watchdog.cancel()
         self._body_thread.shutdown(wait=False, cancel_futures=True)
 
     def drain(self) -> None:
@@ -423,19 +454,20 @@ class Worker:
             conn.done.set()
         reader = asyncio.create_task(self._read(conn), name="worker-read")
         drained = asyncio.create_task(conn.done.wait(), name="worker-drained")
-        watchdog = asyncio.create_task(self._watch(conn), name="worker-watchdog")
+        if self._watchdog is None or self._watchdog.done():
+            self._watchdog = asyncio.create_task(self._watch(), name="worker-watchdog")
+        watchdog = self._watchdog
         try:
             done, _ = await asyncio.wait({reader, drained, watchdog}, return_when=asyncio.FIRST_COMPLETED)
             if reader in done:
                 return reader.result()
             if watchdog in done:
                 watchdog.result()
-                await channel.close(1001, "a body is hung")
-                return Closed(1001, "a body is hung")
-            await channel.close(1000, "drained")
-            return Closed(1000, "drained")
+                conn.close_reason = Closed(1001, "a body is hung")
+            await channel.close(conn.close_reason.code, conn.close_reason.reason)
+            return conn.close_reason
         finally:
-            for t in (reader, drained, watchdog):
+            for t in (reader, drained):
                 t.cancel()
             for t in list(conn.tasks.values()):
                 if t not in self._acts:
@@ -469,11 +501,17 @@ class Worker:
                 task = conn.tasks.get(msg.id)
                 conn.cancel_item(msg.id, None if task in self._acts else task)
 
-    async def _watch(self, conn: _Connection) -> None:
-        """Returns when a body is hung, after telling the runtime the worker is draining."""
+    async def _watch(self) -> None:
+        """Watch synchronous observations through cancellation and reconnects."""
         while True:
             await asyncio.sleep(min(1.0, max(self.grace / 4, 0.01)))
-            hung = conn.hung(self.grace)
+            conn = self._conn
+            running = list(conn.running.values()) if conn else []
+            running.extend(self._threads.values())
+            now = time.monotonic()
+            hung = next(
+                (r for r in running if r.deadline_ms and now - r.started > r.deadline_ms / 1000 + self.grace), None
+            )
             if hung is None:
                 continue
             log.error(
@@ -482,10 +520,13 @@ class Worker:
                 time.monotonic() - hung.started - hung.deadline_ms / 1000,
             )
             self._draining = True
-            try:
-                conn.channel.send(pb.WorkerMessage(draining=pb.Draining()).SerializeToString())
-            except Closed:
-                pass
+            if self._drained is not None:
+                self._drained.set()
+            if conn is not None:
+                try:
+                    conn.channel.send(pb.WorkerMessage(draining=pb.Draining()).SerializeToString())
+                except Closed:
+                    pass
             if self.on_hung is not None:
                 await asyncio.sleep(0)  # Let the writer take the message.
                 self.on_hung()

@@ -266,3 +266,27 @@ def test_a_resumed_attempt_goes_to_a_returning_worker_within_its_window() -> Non
         sim.start_workers()
         assert handle.result(WAIT).output == "shipped"
         assert len(calls) == 2 and calls[0] == calls[1]  # The same idempotency key.
+
+
+def test_rollout_moves_waiting_cases_off_an_offline_pool() -> None:
+    wf = Workflow("tr_move")
+
+    @wf.run
+    async def body(ctx: Ctx, inp: dict) -> str:
+        await ctx.approval("go", show={"case": ctx.key})
+        return ctx.end("done")
+
+    with Simulation(wf) as sim:
+        sim.deploy(wf, code_version="v2")
+        sim.start(wf, "ran", {})
+        eventually(sim.approvals, "the first case to run")
+        sim.stop_workers("sim")
+        sim.respond(sim.approvals()[0], "approved")
+        sim.start(wf, "new", {})
+        invoke = next(q for q in sim.runtime.queues if q.name == "invoke")
+        eventually(lambda: len(invoke.waiting()) == 2, "both cases to wait for sim")
+        sim.rollout(wf, "v2", force=True)
+        eventually(
+            lambda: sim._query("SELECT count(*) FROM latest WHERE code_version = 'v2'") == [(2,)],
+            "both cases to run on v2 without a sim worker",
+        )

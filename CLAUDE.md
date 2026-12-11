@@ -17,7 +17,7 @@ uv sync
 
 - Tests: `uv run pytest`. A single test: `uv run pytest tests/engine/test_gate.py::test_name`.
 - Tests that need Materialize use the `mz` fixture (`tests/conftest.py`) and skip when it is unreachable; set `MZ_REQUIRED=1` to make them fail instead. `MZ_URL` overrides the default `postgresql://materialize@localhost:16875/materialize`.
-- Run engine tests one file at a time; a full run piles up dataflows on the local Materialize. Do not start two test runs or demos against the same Materialize at once: they slow each other down until time-sensitive tests fail, and each run's first Materialize test drops the scratch databases (`sim_`, `wf_`, `cli_`, `e2e_`) it finds, another run's included. Local Materialize is ephemeral, so dropping scratch databases is fine. A test that makes a database drops it in a `finally` (`Simulation.close` does, even when its start or stop fails), and names it with one of those prefixes.
+- Run engine tests one file at a time; a full run piles up dataflows on the local Materialize. A test session never cleans up other runs. If a run is killed, clean up its leftover databases explicitly. A test that makes a database drops it in a `finally` (`Simulation.close` does, even when its start or stop fails).
 - Lint/format: `uv run ruff check .` and `uv run ruff format .` (config in `pyproject.toml`; `docs/` and `formal/` are excluded).
 - Before every commit, run `uv run ruff format .` and make sure `uv run ty check` passes with no errors.
 - Run an example: `uv run python -m examples.workflows.refunds.demo` (`--keep` keeps the scratch database). Demos double as tests in `tests/examples`.

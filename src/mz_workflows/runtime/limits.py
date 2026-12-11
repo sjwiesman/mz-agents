@@ -112,9 +112,6 @@ class TargetLimits[K: Hashable]:
         got = self._limits.get(key)
         return None if got is None else got.value
 
-    def limited(self) -> list[K]:
-        return list(self._limits)
-
     def room(self, key: K) -> int | None:
         """How many more items of `key` may be in flight, or None when it has no limit."""
         got = self._limits.get(key)
