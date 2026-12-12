@@ -312,27 +312,28 @@ Build paths as parsed segments or escape and check a slash boundary. Never prefi
 
 ### Protocol v2 extension
 
-Extend `mz-workflows.v2` in place, retaining identity version 1. A runtime and the workers it admits are built from the same release. There is no feature negotiation and no rendering for older workers.
+Change `mz-workflows.v2` in place. A runtime and the workers it admits are built from the same release, so messages, field numbers and key grammar change wherever the design needs them to. There is no feature negotiation, no rendering for older workers and no field kept for an earlier release.
 
-Use existing snapshot Fetch/Values with reserved **internal** key families. Add a separate parser in the v2 codec. Reserve a leading `@loop/` on the internal keys in the table below. Route these entries into a private invocation map before ordinary Snapshot validation. The public protocol key grammar stays unchanged. Exclude internal entries from user premises and from ordinary key APIs. Encode components with the existing escaping rules. The runtime binds each fetch to the invocation, actual case and pinned snapshot.
+Replay data travels in its own messages, never as snapshot keys. Add a `Lookup` request from worker to runtime and a `Found` answer, separate from `Fetch`/`Values`, each a `oneof` over the kinds below. Their answers go into a private invocation map and never become reads, premises or entries of `current`. The runtime binds each lookup to the invocation, actual case and pinned snapshot, and refuses one not authorized to it.
 
-| Key | Answer |
+| Lookup | Answer |
 | --- | --- |
-| `replay/<path-id>/<seed>` | Ordered used and candidate root descriptors, including dirty/forced flags, or absent for cold execution |
-| `block/<bid>` | Child descriptors and interval metadata, including nested roots when inspecting an old leaf |
-| `object/<oid>` | Typed immutable boundary, history chunk or map node |
-| `prompt/<descriptor-id>` | Verified old fingerprint for the exact logical request descriptor, if known |
-| `timer/<escaped-key>` | Stored absolute deadline as integer milliseconds, or absent |
-| `events/<stream-id>/<start>/<end>` | Contiguous payloads in [start, end) within the witnessed head, at most one page |
-| `slice/<oid>/<start>/<end>` | Ordered history records within an authorized immutable sequence, at most one page |
+| `Replay(path, seed)` | Ordered used and candidate root descriptors, including dirty/forced flags, or absent for cold execution |
+| `Block(bid)` | Child descriptors and interval metadata, including nested roots when inspecting an old leaf |
+| `Object(oid)` | Typed immutable boundary, history chunk or map node |
+| `Prompt(descriptor)` | Verified old fingerprint for the exact logical request descriptor, if known |
+| `Events(stream, start, end)` | Contiguous payloads in [start, end) within the witnessed head, at most one page |
+| `Slice(oid, start, end)` | Ordered history records within an authorized immutable sequence, at most one page |
+
+A timed wait's stored deadline stays an internal `@loop/timer/` snapshot key (change 2): it is a value of the pinned snapshot, fetched beside the timed key it belongs to.
 
 Issue descendants only from roots or objects authorized to this invocation, including caller-owned state handles. Bind descriptors to `read_at` in the runtime's sent-value ledger. Treat a missing replay entry as a miss only when there is no root. A missing child of a referenced root is corruption. Use the existing request ID, cancellation, total key budget, fetch budget and maximum hold rules. Never mix roots from two snapshots. A fetch learned during a restart is only a hint. Resolve the new authorized root before following any old child hint.
 
-To Invoke add `bytes loop_context = 13` containing the incarnation, manifest build and typed handle metadata for warm values. For fetched values use new `bytes loop_context = 5` on Values. Preserve field 4 for the existing `more` flag. Use a list of (snapshot key, typed path, object ID, codec) tuples for the metadata. Include each tuple in the same frame as its value. Encode a path as an array of keys or array indexes. Each typed path points at a null placeholder and cannot overlap another path. For ScopeDone referenced in `scope_outputs` omit the inline output, and reject collisions between inline and referenced outputs. A committed empty JSON value is still a value.
+Add a `loop_context` field to Invoke containing the incarnation, manifest build and typed handle metadata for warm values, and one to Values for fetched values. Use a list of (snapshot key, typed path, object ID, codec) tuples for the metadata. Include each tuple in the same frame as its value. Encode a path as an array of keys or array indexes. Each typed path points at a null placeholder and cannot overlap another path. For ScopeDone referenced in `scope_outputs` omit the inline output, and reject collisions between inline and referenced outputs. A committed empty JSON value is still a value.
 
 The runtime tracks accessible object IDs, seed/owner namespaces and which immutable edges it has returned. Validate every use without traversing the entire authorized prefix. Persist child headers for newly verified blocks and trust only previously verified descendants of a pinned authorized root. Require explicit per-attempt entries for all newly executed reads. Verify claims that depend on the response structurally. As in the current protocol, correctness of the workflow function itself assumes a trusted deployed build.
 
-Add `bytes replay = 17` to RoundResult, an optional versioned JSON envelope using `protocol.wire`. Add `bytes prompt_descriptor = 7` to Call. Set `args` to the compact envelope when this field is present. Keep Observe unchanged. Include an explicit field mask for typed output references in the replay envelope so existing JSON outputs stay unambiguous.
+Add a `replay` field to RoundResult, an optional versioned JSON envelope using `protocol.wire`, and a `prompt_descriptor` field to Call. Set `args` to the compact envelope when that field is present. Keep Observe unchanged. A scope output is either inline JSON or an object reference, as a `oneof`, so the two are never confused.
 
 ```text
 replay = {version: 1, objects: [{id, codec, data, edges}],
@@ -353,7 +354,7 @@ Extend `protocol/models.py`, `protocol/v2/codec.py`, `protocol/verify.py`, both 
 
 ### One authoritative scope output
 
-Use `scope_values` as a logical projection of the existing scope intent. Write `{input, output_oid}` in that intent. Store an ordinary output once as an object. A history-bearing state stores its scalar fields and typed handles. The projection derives index, stop and prev from the scope and value header. A sealed step or iteration names (run_id, scope). Keep the existing case seal, timer and reserved-case formats. Never write a second copy of a new iteration's output to `seals.output`.
+Use `scope_values` as a logical projection of the scope intent. Write `{input, output_oid}` in that intent. Store an ordinary output once as an object. A history-bearing state stores its scalar fields and typed handles. The projection derives index, stop and prev from the scope and value header. A sealed step or iteration names (run_id, scope). Seal, timer and reserved-case formats may change where replay needs them to. Never write a second copy of a new iteration's output to `seals.output`.
 
 1. Keep only scope metadata and the output reference in `seal_state` and `loop_seals` indexes. Pick the newest valid iteration per loop before resolving payloads. Use an indexed head for the previous run rather than sorting its history in the invoker.
 2. Use a compact comparison value for new checkpoint and seal reads. Store status, generation-qualified scope, index, input identity, output identity and stop. Do not use run ID alone as logical equality. A void or changed input must invalidate even with equal output. The current and recorded sides compare in the same representation.
@@ -515,7 +516,7 @@ Preserve the difference between the two sealed iterators.
 
 - For `ctx.loop`, a void in any iteration retires the whole generation. Maintain the first nonvoided generation and its head, including a stopped head. Restart an empty new generation from init. Keep prior generations available for ownership and audit. Do not probe one key for every old generation.
 - For event-backed `ctx.each`, index the first nonvoided generation per item, treating a missing seal at that generation as unsealed. Maintain the greatest index with an eligible nonvoided seal, exactly the winner of the existing descending search. Its predecessor path can cross generations. Resume after that winner with its actual scope as prev. An older void alone does not imply replaying an unaffected newer winner. Determine generations of newly visited items by indexed lookup.
-- Store stream identity and immutable ordinal prefix identity with the event loop seed. Maintain a separate `resume` witness for the selected winning scope, generation, chain and current head. Check input, init and stream identity. Use the stored item chain for the exact witnessed immutable prefix, then extend the chain only for new items. Keep the public `each_seed` and `each_chain` identities. If stream or prefix stability cannot be established, run the original full validation and raise the original input-change error on mismatch.
+- Store stream identity and immutable ordinal prefix identity with the event loop seed. Maintain a separate `resume` witness for the selected winning scope, generation, chain and current head, read through its own `resume:` key family. Check input, init and stream identity. Use the stored item chain for the exact witnessed immutable prefix, then extend the chain only for new items. `each_seed`, `each_chain` and the checkpoint key may change shape to carry what resume needs. If stream or prefix stability cannot be established, run the original full validation and raise the original input-change error on mismatch.
 - Reach the exact nonvoided predecessor chain the existing fallback would reach. At publication of each new winner derive membership from its prev, adding only that winner. Use persistent predecessor membership or an incremental relation with changed-path differences. Stop at voids as the existing recursion does. Keep the observed voided generation markers and the selected seal live under the original scope rules. A witness must change if the fallback would select a different generation or reach a different chain. Compare `held`, `via`, owned effects and children with explicit fallback on every generated undo trace. Never join all generations to one checkpoint.
 - Keep ordinary list loops on their existing full hash-chain and shrinking semantics. A shorter list can reach an earlier state. Never infer append-only behavior from Python type or observed growth.
 
