@@ -16,7 +16,7 @@ from typing import Annotated, Literal, TypeAliasType
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from mz_workflows.protocol.keys import InvalidKey, is_timed, parse_key, result_key
+from mz_workflows.protocol.keys import InvalidKey, deadline_of, is_timed, parse_key, result_key
 
 
 class _Model(BaseModel):
@@ -302,7 +302,8 @@ Scope = Annotated[str, Field(min_length=1, description="A step or iteration of t
 
 
 class Snapshot(_Model):
-    """What a case can see at `read_at`. `values` holds present keys, `absent` names keys known to be absent.
+    """What a case can see at `read_at`. `values` holds present keys, `absent` names keys known to be absent,
+    and the internal deadline keys (`keys.deadline_key`) of timed keys whose case recorded no deadline.
     A key in neither is unknown: the worker fetches it before the body that touches it runs again."""
 
     values: dict[str, JsonValue] = {}
@@ -314,8 +315,11 @@ class Snapshot(_Model):
         both = set(self.values) & set(self.absent)
         if both:
             raise ValueError(f"keys both present and absent: {sorted(both)}")
-        for k in [*self.values, *self.absent]:
+        for k in self.values:
             _check_key(k)
+        for k in self.absent:  # An internal deadline key here says the case recorded no deadline for it.
+            if deadline_of(k) is None:
+                _check_key(k)
         return self
 
     def knows(self, key: str) -> bool:

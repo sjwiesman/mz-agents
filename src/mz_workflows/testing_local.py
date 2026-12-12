@@ -37,6 +37,7 @@ from pydantic import BaseModel
 
 from mz_workflows.protocol.held import holds, moved
 from mz_workflows.protocol.keys import (
+    deadline_of,
     events_since_source,
     loop_of,
     outcome_key,
@@ -328,6 +329,9 @@ class _Memory:
         self.ran, self.read_values, self.failed = {}, {}, {}
 
     def value(self, key: str) -> Any:
+        timed = deadline_of(key)
+        if timed is not None:
+            return self.timers.get(timed, _ABSENT)
         p = parse_key(key)
         c = p.components
         if p.prefix == "row:":

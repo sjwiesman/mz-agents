@@ -53,11 +53,13 @@ let outbox = input "outbox" : ((int), (int, int, int, int, int, int, int, int));
 -- its sealed: key's value once voided, the scope with every scope enclosing it). The case seal's key is
 -- result:case:.
 let seal_values = input "seal_values" : ((int, int), (int, int, int, int, int, List(int)));
+-- (sealed: key, its value) of an iteration -> (its index, its loop's checkpoint: value naming it done, and
+-- naming it voided).
+let iteration_points = input "iteration_points" : ((int, int), (int, int, int));
 -- The seals granted before a restart, from the runtime's log: (workflow, case, scope) -> (run, at, then
 -- the columns of seal_values). The program keeps every seal it grants after that itself.
 let seals_restored = input "seals_restored" : ((int, int, int), (int, int, int, int, int, int, int, List(int)));
--- key -> (since, value): values the runtime keeps from rows only it writes, events:, events_since: and
--- checkpoint: keys.
+-- key -> (since, value): values the runtime keeps from rows only it writes, events: and events_since: keys.
 let values = input "values" : ((int), (int, int));
 -- run -> (result:case: key, value) of a run that failed.
 let failures = input "failures" : ((int), (int, int));
@@ -217,6 +219,15 @@ let iterations = seal_full | filter((_, (_, _, _, _, lp, _)) -> (lp, 0) ne);
 -- A loop one of whose iterations was voided is reached through its checkpoint no more.
 let loop_voided = iterations | join(voided, (k, (at, run, kk, v, lp, prev), ()) -> (k, (lp)))
                 | map(((wf, case, sc), (lp)) -> ((wf, case, lp), ())) | distinct;
+-- checkpoints: a loop's checkpoint: key -> (since, value): its sealed iteration of the greatest index, since
+-- that seal, voided once one of the loop's iterations was voided.
+let loop_heads = iterations | map(((wf, case, sc), (at, run, k, v, lp, prev)) -> ((k, v), (wf, case, lp, at)))
+               | join(iteration_points, ((k, v), (wf, case, lp, at), (idx, done, void)) ->
+                     ((wf, case, lp), (idx neg, at, done, void)))
+               | min;
+let voided_heads = loop_heads | join(loop_voided, (c, h, ()) -> (c, h));
+let checkpoints = ((loop_heads - voided_heads) | map(((wf, case, lp), (ni, at, done, void)) -> ((lp), (at, done))))
+                + (voided_heads | map(((wf, case, lp), (ni, at, done, void)) -> ((lp), (at, void))));
 let by_checkpoint_all = iterations | map(((wf, case, sc), (at, run, k, v, lp, prev)) -> ((wf, case, lp), (sc, run)));
 let by_checkpoint = by_checkpoint_all - (by_checkpoint_all | join(loop_voided, (k, v, ()) -> (k, v)));
 let seal_prev = seal_full | filter((_, (_, _, _, _, _, prev)) -> (prev, 0) ne)
@@ -480,6 +491,7 @@ let current_base = (world | map((k, (v)) -> (k, (0, v))))
                  + (live_step_seals | map((_, (at, run, k, v)) -> ((k), (at, v))))
                  + (step_seals | join(voided, (c, (at, run, k, v), ()) -> (c, (at, k)))
                                | join(seal_extra, (c, (at, k), (vv, chain)) -> ((k), (at, vv))))
+                 + checkpoints
                  + values;
 -- Races: a race: key takes the raced key's value if it appeared before the deadline, else the timeout
 -- value once the deadline passes. A late answer never replaces a timeout.

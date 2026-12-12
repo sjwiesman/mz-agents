@@ -37,7 +37,7 @@ from mz_workflows import (
     view,
 )
 from mz_workflows.protocol import InvokeRequest, InvokeResponse, Snapshot, verify_invoke
-from mz_workflows.protocol.keys import InvalidKey, after_key, input_key, parse_key, row_key
+from mz_workflows.protocol.keys import InvalidKey, after_key, deadline_of, input_key, parse_key, row_key
 from mz_workflows.sdk.errors import UsageError
 from mz_workflows.sdk.invoke import Invocation, Miss, handle_invoke
 from mz_workflows.sdk.jsonable import to_json
@@ -197,8 +197,9 @@ def value_for(key: str, data: st.DataObject) -> Any:
     return data.draw(pick)
 
 
-def request(values: dict, absent: list, invocation: str) -> InvokeRequest:
+def request(values: dict, absent: list, invocation: str, timers: dict[str, int] | None = None) -> InvokeRequest:
     return InvokeRequest(
+        timers=timers or {},
         invocation_id=invocation,
         code_version="prop",
         workflow="prop",
@@ -217,17 +218,21 @@ def request(values: dict, absent: list, invocation: str) -> InvokeRequest:
 def test_random_programs_are_deterministic_verified_and_convergent(program: list, data: st.DataObject) -> None:
     values: dict[str, Any] = {input_key("prop", "c-1"): {"ops": program}}
     absent: list[str] = []
+    timers: dict[str, int] = {}
     invocation = str(uuid.UUID(int=0))
     for n in range(1, 100):
-        req = request(values, absent, invocation)
+        req = request(values, absent, invocation, timers)
         res = Invocation(APP, req).attempt()
         again = Invocation(APP, req).attempt()
         if isinstance(res, Miss):
             assert res == again, "not deterministic"
             for key in res.keys:
-                assert matches("key", key), f"{key!r} is outside docs/keys.abnf"
+                timed = deadline_of(key)
+                assert matches("key", timed or key), f"{key!r} is outside docs/keys.abnf"
                 assert not req.snapshot.knows(key), f"missed {key!r}, which the snapshot holds"
-                if data.draw(st.booleans(), label=f"present {key}"):
+                if timed is not None and data.draw(st.booleans(), label=f"recorded {key}"):
+                    timers[timed] = T0 + data.draw(st.integers(-5000, 5000), label=f"deadline {key}")
+                elif timed is None and data.draw(st.booleans(), label=f"present {key}"):
                     values[key] = value_for(key, data)
                 else:
                     absent.append(key)

@@ -46,6 +46,7 @@ from mz_workflows.protocol import (
 )
 from mz_workflows.protocol.identity import commit_effect_id, obligation_id
 from mz_workflows.protocol.keys import (
+    deadline_key,
     obligation_key,
     outcome_key,
     race_key,
@@ -263,13 +264,14 @@ def build() -> dict[str, dict]:
         _invoke(
             "04-run3-pending-approval.json",
             "The decide answer landed. $300 is over the $200 limit, so the body asks a person, with a 4h timeout: "
-            "it reads only the race key, whose ref is the answer. The worker fetches the race key, which is absent.",
+            "it reads only the race key, whose ref is the answer. No run reached the race before, so the worker "
+            "fetches its recorded deadline and the race key in one fetch. Both are absent.",
             invocation="run-3",
             reason=f"read {result_key(DECIDE_FP)}",
             read_at=T0 + 4000,
             values=decided,
-            absent=[APPROVAL_RACE],
-            fetched=[[APPROVAL_RACE]],
+            absent=[APPROVAL_RACE, deadline_key(APPROVAL_RACE)],
+            fetched=[[deadline_key(APPROVAL_RACE), APPROVAL_RACE]],
             response=InvokeResponse(
                 status="pending",
                 reads=[

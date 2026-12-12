@@ -16,7 +16,7 @@ from mz_workflows.protocol.identity import (
     effect_id,
     effect_key,
 )
-from mz_workflows.protocol.keys import split_stay
+from mz_workflows.protocol.keys import is_timed, parse_key, split_stay
 from mz_workflows.protocol.models import InvokeRequest, InvokeResponse, Manifest, Read
 
 if TYPE_CHECKING:
@@ -60,6 +60,9 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest | SentInvoke, respo
     for r in response.reads:
         if not snap.knows(r.key) and (r.premise or (r.key, r.scope) not in held):
             problems.append(f"read {r.key} is not in the snapshot")
+        # A body reads only its own case's timers and races: their deadlines are the case's.
+        if is_timed(r.key) and parse_key(r.key).components[:2] != (request.workflow, request.case_id):
+            problems.append(f"read {r.key} is a timer of another case")
 
     # Observable answers are shared by every stay of a row: calls are scoped to the row key.
     row_case = split_stay(request.case_id)[0] if wf.cases is not None else request.case_id

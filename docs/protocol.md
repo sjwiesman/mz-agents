@@ -474,7 +474,7 @@ runtime passes a snapshot value on exactly as `current` holds it, without parsin
 | `reason` | Why the body is running, from `due.reason`. Exposed to user code as `ctx.reason`. |
 | `read_at` | The logical time of every value in `snapshot`. Becomes `ctx.now`. |
 | `snapshot` | What this case can see at `read_at`: values from `current`. |
-| `timers` | Deadlines this case already fixed in an earlier run, keyed by their timer, deadline or race key. Lets a named `sleep` or approval `timeout` keep its first deadline across re-runs (§6.3). |
+| `timers` | Deadlines this case already fixed in an earlier run, keyed by their timer, deadline or race key: those the previous run read, and those fetched since by their `@loop/timer/` key. Lets a named `sleep` or approval `timeout` keep its first deadline across re-runs (§6.3). |
 | `deadline_ms` | How long after the `Invoke` arrives the worker may still start an attempt of the body (§2.3). 0 for none. |
 | `held` | Peeks the case's latest run made that still hold, as `{key, scope, value, absent}`: that run was pending, and no premise of it made in `scope`, or a scope inside it, changed since, other than a key it waited on, the seal of a scope it ended, or a read in a scope sealed since. A peek of `key` made in exactly `scope` returns `value` (absent when `absent`) in place of the snapshot's, and the runtime records it with that value. Default empty (DD41). |
 
@@ -790,11 +790,14 @@ model holding exactly those fields.
 
 `ctx.sleep(duration, name=n)` reads `after:<wf>/<case>/<n>`:
 
-- If the key is in `request.timers`, the SDK uses that `fire_at`. Otherwise
-  `fire_at = read_at + duration_ms`. The first run that records the read fixes the
-  deadline as a timer seal, and the runtime passes it in `timers` on every later
-  run of the case, including runs after one that never reached the sleep. So a
-  re-run cannot push its own deadline back.
+- If the key is in `request.timers`, the SDK uses that `fire_at`. The runtime puts
+  there the deadlines of the timed keys the case's previous run read. For any other
+  timed key the worker fetches the internal key `@loop/timer/<timed key>`: present,
+  it is the recorded deadline in epoch milliseconds and joins `timers`; absent, no
+  run recorded one, and `fire_at = read_at + duration_ms`. The first run that
+  records the read fixes the deadline as a timer seal, so a re-run cannot push its
+  own deadline back, even after a run that never reached the sleep. An internal
+  key is never a read: it appears only in `Fetch`, `Values` and `absent`.
 - `ctx.sleep_until(t)` uses `t` and ignores `timers`. A run that records a
   different `t` replaces the timer seal, so the deadline moves with the data.
 

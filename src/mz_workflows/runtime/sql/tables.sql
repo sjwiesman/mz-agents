@@ -319,6 +319,7 @@ CREATE INDEX IF NOT EXISTS intents_run_id ON intents (run_id);
 CREATE INDEX IF NOT EXISTS intents_key ON intents (key);
 CREATE INDEX IF NOT EXISTS logs_case ON logs (workflow, case_id);
 CREATE INDEX IF NOT EXISTS declared_ref ON declared (ref);
+CREATE INDEX IF NOT EXISTS declared_case_ref ON declared (workflow, case_id, kind, ref);
 CREATE INDEX IF NOT EXISTS requests_fingerprint ON requests (fingerprint);
 CREATE INDEX IF NOT EXISTS outbox_effect_id ON outbox (effect_id);
 CREATE INDEX IF NOT EXISTS outbox_action_key ON outbox (action, key);

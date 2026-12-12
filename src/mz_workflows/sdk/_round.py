@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from mz_workflows.protocol.keys import race_key, sealed_key
+from mz_workflows.protocol.keys import deadline_key, race_key, sealed_key
 from mz_workflows.protocol.models import Approval, Call, Child, Effect, InvokeRequest, LogEntry, Read, ScopeDone
 from mz_workflows.sdk._scopes import common_scope
 from mz_workflows.sdk.errors import NeedKeys, Suspend, Unhold
@@ -41,7 +41,7 @@ class Round:
         self.read_at = request.read_at
         self._values = request.snapshot.values
         self._absent = set(request.snapshot.absent)
-        self._timers = request.timers  # When each timer and race reached before fires.
+        self._timers = request.timers  # When each timer and race reached before fires, as far as known.
         # The values the run before this one peeked, by (key, scope), where they hold: a peek there returns them.
         self._held = {(h.key, h.scope): (ABSENT if h.absent else h.value) for h in request.held}
         self._held_used: dict[str, Any] = {}  # Keys a peek answered from `_held`, with the value it returned.
@@ -145,8 +145,15 @@ class Round:
 
     def fire_at(self, key: str, after: timedelta) -> int:
         """When the timer or race `key` fires: `after` past the first round that reached it. The runtime
-        sends the instant it recorded then, so a re-run does not push the deadline back."""
-        return self._timers.get(key, self.read_at + ms(after))
+        sends the deadline it recorded then, so a re-run does not push it back: with the invocation when
+        the previous run read the key, else when the worker fetches its internal `deadline_key`. Raises
+        NeedKeys for that key while neither has said whether one was recorded, naming `key` too when the
+        snapshot does not know it, since every caller reads `key` next: one fetch answers both."""
+        if key in self._timers:
+            return self._timers[key]
+        if deadline_key(key) in self._absent:
+            return self.read_at + ms(after)
+        raise NeedKeys([deadline_key(key)] if self.knows(key) else [deadline_key(key), key])
 
     def timer_fired(self, key: str, *, after: timedelta | None = None, at: datetime | None = None) -> bool:
         """Whether the timer `key` fired, reading it. It fires at the aware datetime `at`, which moves

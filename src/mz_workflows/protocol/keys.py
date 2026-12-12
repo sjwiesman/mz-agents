@@ -238,6 +238,33 @@ def is_timed(key: str) -> bool:
     return key.startswith(TIMED_PREFIXES)
 
 
+INTERNAL = "@loop/"
+"""The prefix of the runtime's internal keys. A worker fetches one as any key, but it is never a key of
+the key grammar, a read or a premise: its value is routed to the invocation, not to the snapshot."""
+
+DEADLINE = INTERNAL + "timer/"
+
+
+def deadline_key(key: str) -> str:
+    """The internal key whose value is the deadline the case recorded for the timed key `key`, in epoch
+    milliseconds, absent while no run has reached it."""
+    if not is_timed(key):
+        raise InvalidKey(f"{key!r} is not an after: or race: key")
+    return DEADLINE + key
+
+
+def deadline_of(key: str) -> str | None:
+    """The timed key whose deadline the internal key `key` names, or None when `key` is not the deadline
+    key of a valid `after:` or `race:` key."""
+    if not key.startswith(DEADLINE):
+        return None
+    timed = key.removeprefix(DEADLINE)
+    try:
+        return timed if parse_key(timed).prefix in TIMED_PREFIXES else None
+    except InvalidKey:
+        return None
+
+
 # A case of a case relation is one stay of its row. The first stay's case ID is the row key, and stay n
 # after it is `<row key>~<n>`.
 STAY_SEPARATOR = "~"

@@ -29,7 +29,7 @@ from mz_workflows import (
     view,
 )
 from mz_workflows.protocol import ActFailure, InvokeResponse, ObserveFailure, wire
-from mz_workflows.protocol.keys import row_key
+from mz_workflows.protocol.keys import deadline_key, row_key
 from mz_workflows.protocol.v2 import codec, pb
 from mz_workflows.runtime.dispatch import (
     Dispatcher,
@@ -741,7 +741,7 @@ def test_invocations_keep_the_time_scale() -> None:
 
     def message(case: str) -> pb.Invoke:
         m = _invoke_message(case)
-        m.absent.append(f"after:w/{case}/nap")
+        m.absent.extend([f"after:w/{case}/nap", deadline_key(f"after:w/{case}/nap")])
         return m
 
     async def scenario(s: Session) -> list[int | None]:

@@ -26,7 +26,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import ValidationError
 
-from mz_workflows.protocol.keys import input_key, outcome_key, row_id_text, row_key
+from mz_workflows.protocol import wire
+from mz_workflows.protocol.keys import deadline_of, input_key, outcome_key, row_id_text, row_key
 from mz_workflows.protocol.models import (
     ActFailure,
     ActRequest,
@@ -168,17 +169,23 @@ class Invocation:
         values = request.snapshot.values
         self._values: LazyValues | dict[str, Any] = values if isinstance(values, LazyValues) else dict(values)
         self._absent = set(request.snapshot.absent)
+        self._timers = dict(request.timers)
         self._held = list(request.held)
 
     @property
     def request(self) -> InvokeRequest:
         """The request with the snapshot as it stands and the held peeks still in force."""
         snapshot = Snapshot.model_construct(values=self._values, absent=sorted(self._absent))
-        return self._request.model_copy(update={"snapshot": snapshot, "held": self._held})
+        return self._request.model_copy(update={"snapshot": snapshot, "timers": self._timers, "held": self._held})
 
     def add(self, present: Mapping[str, Any], absent: Iterable[str] = ()) -> None:
         """Adds fetched keys to the snapshot. `present` holds values as the request's snapshot holds them:
-        JSON text for a request decoded from a message, parsed values otherwise."""
+        JSON text for a request decoded from a message, parsed values otherwise. A deadline fetched by its
+        internal key goes to the invocation's timers, not to the snapshot."""
+        present = dict(present)
+        for k in [k for k in present if deadline_of(k) is not None]:
+            v = present.pop(k)
+            self._timers[deadline_of(k) or ""] = int(wire.loads(v) if isinstance(v, str | bytes) else v)
         if isinstance(self._values, LazyValues):
             self._values.add(present)
         else:
@@ -192,7 +199,11 @@ class Invocation:
         while True:
             values = self._values.fresh() if isinstance(self._values, LazyValues) else self._values
             request = self._request.model_copy(
-                update={"snapshot": Snapshot.model_construct(values=values, absent=self._absent), "held": self._held}
+                update={
+                    "snapshot": Snapshot.model_construct(values=values, absent=self._absent),
+                    "timers": self._timers,
+                    "held": self._held,
+                }
             )
             self.attempts += 1
             try:

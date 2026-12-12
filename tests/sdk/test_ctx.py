@@ -61,6 +61,7 @@ from mz_workflows.protocol.keys import (
     after_key,
     checkpoint_key,
     child_result_key,
+    deadline_of,
     decision_key,
     events_key,
     events_since_key,
@@ -178,6 +179,10 @@ def attempt(
             problems = verify_invoke(app.manifest(), invocation.request, res)
             assert problems == [], "every response must pass the runtime's checks"
             return res
+        unrecorded = [k for k in res.keys if deadline_of(k) is not None]  # A deadline not in `timers` is new.
+        if unrecorded:
+            invocation.add({}, unrecorded)
+            continue
         unsent = [k for k in res.keys if k.startswith(("outcome:", "released:", "obligation:"))]
         if not outcomes or not unsent:
             return res

@@ -13,6 +13,7 @@ from decimal import Decimal
 from typing import Any, NamedTuple
 
 from mz_workflows.protocol import wire
+from mz_workflows.protocol.keys import deadline_of
 from mz_workflows.protocol.models import (
     ActFailure,
     ActRequest,
@@ -127,8 +128,16 @@ class SentInvoke:
         return self
 
     def with_values(self, values: Mapping[str, str], absent: Iterable[str]) -> SentInvoke:
-        """This Invoke with the keys of one or more `Values` messages sent after it."""
-        return replace(self, values={**self.values, **values}, absent=self.absent | frozenset(absent))
+        """This Invoke with the keys of one or more `Values` messages sent after it. A deadline sent by its
+        internal key joins `timers`; an internal key sent absent stays in `absent`, which no read names."""
+        found = {deadline_of(k) or "": int(wire.loads(v)) for k, v in values.items() if deadline_of(k) is not None}
+        values = {k: v for k, v in values.items() if deadline_of(k) is None}
+        return replace(
+            self,
+            values={**self.values, **values},
+            absent=self.absent | frozenset(absent),
+            timers={**self.timers, **found},
+        )
 
     def message(self, deadline_ms: int = 0) -> pb.Invoke:
         m = pb.Invoke(

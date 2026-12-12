@@ -235,27 +235,34 @@ class Sealer:
         """The seals to write for step or iteration `scope`, as `(scope, run_id, output, input)`: `scope`
         when its recheck holds, then each sealable iteration whose `prev` is the one before it in the list.
         Empty when the recheck of `scope` fails. As in `_sealable`, the seal of `scope` names `run_id` when
-        that run is sealable, else the newest run that ended it with the same output and input."""
-        # Strictly after the `sealing` row was read, so it sees every invalidation committed before it.
-        cur = await conn.execute(
-            "SELECT scope, run_id, output::text, input::text, input ->> 'prev', "
-            "output IS NOT DISTINCT FROM %s::jsonb AND input IS NOT DISTINCT FROM %s::jsonb "
-            "FROM sealable WHERE workflow = %s AND case_id = %s AND scope NOT IN ('', 'wait') "
-            "ORDER BY run_id = %s DESC, at DESC",
-            [output, input, workflow, case_id, run_id],
-        )
-        rows = await cur.fetchall()
-        first = next(((s, r, o, i) for s, r, o, i, _, same in rows if s == scope and same), None)
-        if first is None:
-            return []
-        after: dict[str, tuple[str, str, str | None, str | None]] = {}
-        for s, r, o, i, prev, _ in rows:
-            if prev is not None:
-                after.setdefault(prev, (s, r, o, i))
-        chain = [first]
-        while chain[-1][0] in after and len(chain) <= len(rows):
-            chain.append(after[chain[-1][0]])
-        return chain
+        that run is sealable, else the newest run that ended it with the same output and input. Each link is one
+        indexed lookup: `scope` by `(workflow, case_id, scope)`, and each successor by `(workflow, case_id, prev)`,
+        all in one transaction."""
+        async with conn.transaction():
+            # Strictly after the `sealing` row was read, so it sees every invalidation committed before it.
+            cur = await conn.execute(
+                "SELECT scope, run_id, output::text, input::text FROM sealable "
+                "WHERE workflow = %s AND case_id = %s AND scope = %s "
+                "AND output IS NOT DISTINCT FROM %s::jsonb AND input IS NOT DISTINCT FROM %s::jsonb "
+                "ORDER BY run_id = %s DESC, at DESC LIMIT 1",
+                [workflow, case_id, scope, output, input, run_id],
+            )
+            first = await cur.fetchone()
+            if first is None:
+                return []
+            chain = [first]
+            seen = {first[0]}
+            while True:
+                cur = await conn.execute(
+                    "SELECT scope, run_id, output::text, input::text FROM sealable "
+                    "WHERE workflow = %s AND case_id = %s AND prev = %s ORDER BY run_id = %s DESC, at DESC LIMIT 1",
+                    [workflow, case_id, chain[-1][0], run_id],
+                )
+                after = await cur.fetchone()
+                if after is None or after[0] in seen:
+                    return chain
+                chain.append(after)
+                seen.add(after[0])
 
     async def recover(self) -> None:
         """Rechecks every reserved case, step and iteration seal, whichever runtime reserved it, and seals or

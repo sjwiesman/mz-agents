@@ -11,9 +11,10 @@
 -- iteration before it (`input ->> 'prev'`). Scope `wait`: a timed wait to
 -- accept as its case's decision, the latest run of a settled unfinished case,
 -- pending with `sleeps_until`, current, and not accepted yet. The Sealer
--- rechecks it and inserts its `accepted` row.
+-- rechecks it and inserts its `accepted` row. `prev` is an iteration's
+-- `input ->> 'prev'`, null for any other scope.
 CREATE VIEW sealable AS
-SELECT l.workflow, l.case_id, l.run_id, l.output, c.input, l.at, '' AS scope
+SELECT l.workflow, l.case_id, l.run_id, l.output, c.input, l.at, '' AS scope, NULL::text AS prev
 FROM latest l
 JOIN cases c ON c.workflow = l.workflow AND c.case_id = l.case_id
 WHERE l.status = 'done' AND l.finished
@@ -21,7 +22,7 @@ WHERE l.status = 'done' AND l.finished
   AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)
   AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = l.workflow AND u.case_id = l.case_id)
 UNION ALL
-SELECT l.workflow, l.case_id, l.run_id, d.val -> 'output', d.val -> 'input', l.at, d.scope
+SELECT l.workflow, l.case_id, l.run_id, d.val -> 'output', d.val -> 'input', l.at, d.scope, d.val -> 'input' ->> 'prev'
 FROM latest l
 JOIN intents d ON d.run_id = l.run_id AND d.kind = 'scope'
 WHERE l.status IN ('done', 'pending')
@@ -40,7 +41,7 @@ WHERE l.status IN ('done', 'pending')
                                       AND (rd.scope = s.scope
                                            OR substr(rd.scope, 1, length(s.scope) + 1) = s.scope || '/')))
 UNION ALL
-SELECT l.workflow, l.case_id, l.run_id, NULL::jsonb, NULL::jsonb, l.at, 'wait'
+SELECT l.workflow, l.case_id, l.run_id, NULL::jsonb, NULL::jsonb, l.at, 'wait', NULL::text
 FROM latest l
 WHERE l.status = 'pending' AND l.sleeps_until IS NOT NULL
   AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.case_id = l.case_id)
@@ -49,6 +50,8 @@ WHERE l.status = 'pending' AND l.sleeps_until IS NOT NULL
   AND NOT EXISTS (SELECT FROM accepted a WHERE a.run_id = l.run_id AND a.scope = '');
 
 CREATE INDEX sealable_run_id ON sealable (run_id);
+CREATE INDEX sealable_scope ON sealable (workflow, case_id, scope);
+CREATE INDEX sealable_prev ON sealable (workflow, case_id, prev);
 
 -- What the runtime's Sealer may try to seal: one sealable run per case and
 -- scope, the newest, while that seal has no reservation, and for an
@@ -64,7 +67,7 @@ WHERE NOT EXISTS (SELECT FROM seal_state x
   AND (s.scope = '' OR s.input ->> 'prev' IS NULL
        OR EXISTS (SELECT FROM seal_state p
                   WHERE p.workflow = s.workflow AND p.case_id = s.case_id
-                    AND p.scope = s.input ->> 'prev' AND p.state = 'sealed'))
+                    AND p.scope = s.prev AND p.state = 'sealed'))
 ORDER BY s.workflow, s.case_id, s.scope, s.at DESC, s.run_id;
 
 -- One row per case that needs a run, with one reason. An unsettled child case

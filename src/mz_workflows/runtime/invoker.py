@@ -21,7 +21,7 @@ import logging
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, LiteralString
 
@@ -29,7 +29,17 @@ import psycopg
 
 from mz_workflows.protocol import InvokeResponse, Manifest, verify_invoke, wire
 from mz_workflows.protocol.held import holds, moved
-from mz_workflows.protocol.keys import events_since_source, input_key, result_key, row_key, version_key
+from mz_workflows.protocol.keys import (
+    deadline_key,
+    deadline_of,
+    events_since_source,
+    input_key,
+    is_timed,
+    parse_key,
+    result_key,
+    row_key,
+    version_key,
+)
 from mz_workflows.protocol.models import Call, WorkflowDecl
 from mz_workflows.protocol.v2.codec import HeldPeek, SentInvoke, keys_fit
 from mz_workflows.runtime.caller import Caller
@@ -81,36 +91,76 @@ class _Snapshot:
     def fitting(self, required: Sequence[str], limit: int) -> dict[str, str]:
         """The present values an Invoke of `limit` bytes carries: all of them when they fit, else the
         `required` keys and as many others as fit. Raises Refused (`too_large`) when the required ones
-        alone do not fit."""
-        if sum(len(k) + 4 * len(v) + 8 for k, v in self.text.items()) <= limit:
-            return self.text
-        fit = keys_fit(self.text, required, limit)
+        alone do not fit. Internal deadline keys are never values: the Invoke carries them in `timers`.
+        The result is a new dictionary, which later fetches into the snapshot leave unchanged."""
+        text = {k: v for k, v in self.text.items() if deadline_of(k) is None}
+        if sum(len(k) + 4 * len(v) + 8 for k, v in text.items()) <= limit:
+            return text
+        fit = keys_fit(text, required, limit)
         if fit is None:
             raise Refused("too_large", f"the keys the body reads are over the {limit} bytes one message carries")
-        return {k: v for k, v in self.text.items() if k in fit}
+        return {k: v for k, v in text.items() if k in fit}
 
 
 LOOKUP_CHUNK = 1000  # Values in one `IN` list.
 
 
 async def lookup(
-    conn: psycopg.AsyncConnection, select: LiteralString, column: LiteralString, values: list[str]
+    conn: psycopg.AsyncConnection,
+    select: LiteralString,
+    column: LiteralString,
+    values: list[str],
+    where: LiteralString = "",
+    params: Sequence[Any] = (),
 ) -> list[tuple]:
-    """The rows of `select` whose `column` is one of `values`. A literal `IN` list is an index lookup
+    """The rows of `select` whose `column` is one of `values` and that satisfy `where` with `params`, a
+    conjunction of equalities that prefixes `column` in an index. A literal `IN` list is an index lookup
     where `= ANY(array)` would build a dataflow for each query."""
     rows: list[tuple] = []
     for i in range(0, len(values), LOOKUP_CHUNK):
         chunk = values[i : i + LOOKUP_CHUNK]
-        cur = await conn.execute(f"{select} WHERE {column} IN ({', '.join(['%s'] * len(chunk))})", chunk)
+        cond = f"{where} AND " if where else ""
+        cur = await conn.execute(
+            f"{select} WHERE {cond}{column} IN ({', '.join(['%s'] * len(chunk))})", [*params, *chunk]
+        )
         rows += await cur.fetchall()
     return rows
+
+
+def _own_deadlines(workflow: str, case_id: str, keys: Iterable[str]) -> None:
+    """Raises ProtocolViolation when `keys` names the deadline of another case than `workflow`/`case_id`."""
+    for k in keys:
+        timed = deadline_of(k)
+        if timed is not None and parse_key(timed).components[:2] != (workflow, case_id):
+            raise ProtocolViolation(f"{workflow}/{case_id}: fetched the deadline {k} of another case")
+
+
+async def deadlines(conn: psycopg.AsyncConnection, keys: list[str]) -> dict[str, str]:
+    """The deadline each internal deadline key of `keys` names, as JSON text, for those whose case recorded
+    one: one indexed lookup per case, by the exact `timer:` scope."""
+    by_case: dict[tuple[str, str], dict[str, str]] = {}
+    for k in keys:
+        timed = deadline_of(k)
+        assert timed is not None
+        parsed = parse_key(timed)
+        by_case.setdefault((parsed.components[0], parsed.components[1]), {})[TIMER + timed] = k
+    found: dict[str, str] = {}
+    for (workflow, case_id), scopes in by_case.items():
+        for scope, fire_at in await lookup(
+            conn, "SELECT scope, fire_at::text FROM timer_seals", "scope", sorted(scopes),
+            "workflow = %s AND case_id = %s", [workflow, case_id],
+        ):  # fmt: skip
+            found[scopes[scope]] = fire_at
+    return found
 
 
 async def current_text(conn: psycopg.AsyncConnection, keys: list[str]) -> dict[str, str]:
     """The present values of `keys` in `current`, as text. `current` holds only the keys live runs read
     of two kinds, so the others are read as `current` will hold them once a run reads them: a `row:` key
-    from `world_rows`, and an `events_since:` key sliced from its `events:` key."""
-    found: dict[str, str] = {}
+    from `world_rows`, and an `events_since:` key sliced from its `events:` key. An internal deadline key
+    (`deadline_key`) is the deadline its case recorded for the timed key, looked up by its exact seal."""
+    found: dict[str, str] = await deadlines(conn, [k for k in keys if deadline_of(k) is not None])
+    keys = [k for k in keys if deadline_of(k) is None]
     for k, v in await lookup(conn, "SELECT key, val::text FROM current", "key", keys):
         if v is not None:
             found[k] = v
@@ -138,6 +188,86 @@ def input_keys(wf: WorkflowDecl, case_id: str) -> list[str]:
     if wf.cases is not None:
         return [row_key(wf.cases.relation, case_id, c) for c in wf.cases.columns]
     return [input_key(wf.name, case_id)]
+
+
+@dataclass
+class _Previous:
+    """What an invocation needs of the case's newest run, without the values it recorded."""
+
+    run_id: str
+    version: int
+    status: str
+    suspended_on: list[str]
+    reads: list[str]  # Every key it read or peeked, in order.
+    peeks: bool  # Whether it peeked a key.
+    ready: dict[str, int]  # When each effect it declared is ready, by effect ID.
+    ended: list[str]  # The scopes that ended in it.
+
+
+async def _previous(conn: psycopg.AsyncConnection, workflow: str, case_id: str) -> _Previous | None:
+    """The case's newest run, or None for a new case. Reads no value the run recorded: neither the scope
+    outputs, nor the effect arguments, nor the values its reads saw."""
+    cur = await conn.execute(
+        "SELECT run_id, version, status, suspended_on::text FROM newest_runs WHERE workflow = %s AND case_id = %s",
+        [workflow, case_id],
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return None
+    run_id, version, status, suspended_on = row
+    prev = _Previous(run_id, version, status, wire.loads(suspended_on) if suspended_on else [], [], False, {}, [])
+    cur = await conn.execute("SELECT kind, key, ref, ready_at::text, scope FROM intents WHERE run_id = %s", [run_id])
+    for kind, key, ref, ready_at, scope in await cur.fetchall():
+        if kind in ("read", "peek"):
+            prev.reads.append(key)
+            prev.peeks = prev.peeks or kind == "peek"
+        elif kind == "effect" and ready_at is not None:
+            prev.ready[ref] = int(ready_at)
+        elif kind == "scope":
+            prev.ended.append(scope)
+    return prev
+
+
+async def _premises_and_peeks(
+    conn: psycopg.AsyncConnection, run_id: str
+) -> tuple[list[tuple[str, str | None, str | None]], list[tuple[str, str | None, str | None, str | None]]]:
+    """The run's premises as `(key, scope, value seen)` and its peeks as `(key, scope, value seen, first run)`,
+    values as text."""
+    cur = await conn.execute(
+        "SELECT kind, key, ref, val::text, scope FROM intents WHERE run_id = %s AND kind IN ('read', 'peek')", [run_id]
+    )
+    premises: list[tuple[str, str | None, str | None]] = []
+    peeks: list[tuple[str, str | None, str | None, str | None]] = []
+    for kind, key, ref, val, scope in await cur.fetchall():
+        if kind == "read":
+            premises.append((key, scope, val))
+        else:
+            peeks.append((key, scope, val, ref))
+    return premises, peeks
+
+
+def _enclosing(scopes: Iterable[str | None]) -> list[str]:
+    """Every scope among `scopes`, and every scope enclosing one, sorted. The body (None) is none."""
+    out: set[str] = set()
+    for scope in scopes:
+        if scope is not None:
+            parts = scope.split("/")
+            out.update("/".join(parts[: i + 1]) for i in range(len(parts)))
+    return sorted(out)
+
+
+async def _sealed_among(conn: psycopg.AsyncConnection, workflow: str, case_id: str, scopes: list[str]) -> set[str]:
+    """Which of `scopes` of the case are sealed, each looked up by its exact scope."""
+    found: set[str] = set()
+    for i in range(0, len(scopes), LOOKUP_CHUNK):
+        chunk = scopes[i : i + LOOKUP_CHUNK]
+        cur = await conn.execute(
+            "SELECT scope FROM seal_state WHERE workflow = %s AND case_id = %s AND state = 'sealed' "
+            f"AND scope IN ({', '.join(['%s'] * len(chunk))})",
+            [workflow, case_id, *chunk],
+        )
+        found.update(r[0] for r in await cur.fetchall())
+    return found
 
 
 class Invoker:
@@ -316,11 +446,12 @@ class Invoker:
 
         The warm snapshot holds the case's input keys, every key the previous run of the case read or peeked
         and the case's `version:` key, which picks the code version and is recorded as a read, so a rollout that
-        assigns the case another version rolls the run back. The case's timer seals are
-        passed as `timers`, so a re-run cannot move a deadline an earlier run fixed, even after a run that
-        never reached it. The previous run's peeks that hold (`protocol.held`) are passed as `held`, so a
-        peek made again in the same scope sees the value that run saw and a model request built from it is
-        the one already answered. The worker fetches the keys the body reads that the snapshot lacks, and
+        assigns the case another version rolls the run back. The deadlines the case recorded for the timed
+        keys the previous run read are passed as `timers`, and the worker fetches the deadline of any other
+        by its internal `deadline_key`, so a re-run cannot move a deadline an earlier run fixed, even after a
+        run that never reached it. The previous run's peeks that hold (`protocol.held`) are passed as `held`,
+        so a peek made again in the same scope sees the value that run saw and a model request built from it
+        is the one already answered. The worker fetches the keys the body reads that the snapshot lacks, and
         they are read in the same transaction. A transaction that answered `max_fetches` fetches or was held
         `max_hold` seconds is not continued: the invocation is cancelled and sent again, with a new
         invocation ID, at a fresh `read_at` with every key learned so far. A snapshot larger than one message
@@ -340,66 +471,41 @@ class Invoker:
             if restart is not None:
                 await restart.given_up()  # After the read closed: the lease sends again once it returns.
                 restart = None
+                _own_deadlines(workflow, case_id, learned)  # The keys of a Fetch the restart left unanswered.
             async with conn.transaction():
                 opened = time.monotonic()
                 read_at = await self.db.now(conn)
-                cur = await conn.execute(
-                    "SELECT run_id, version, status, suspended_on::text FROM runs WHERE workflow = %s AND case_id = %s "
-                    "ORDER BY version DESC, run_id DESC LIMIT 1",
-                    [workflow, case_id],
-                )
-                prev = await cur.fetchone()
-                prev_reads: list[str] = []
-                prev_ready: dict[str, int] = {}
-                premises: list[tuple[str, str | None, str | None]] = []
-                peeks: list[tuple[str, str | None, str | None, str | None]] = []
-                ended: list[str] = []
-                if prev is not None:
-                    cur = await conn.execute(
-                        "SELECT kind, key, ref, ready_at::text, val::text, scope FROM intents WHERE run_id = %s",
-                        [prev[0]],
-                    )
-                    for kind, key, ref, ready_at, val, scope in await cur.fetchall():
-                        if kind in ("read", "peek"):
-                            prev_reads.append(key)
-                            if kind == "read":
-                                premises.append((key, scope, val))
-                            else:
-                                peeks.append((key, scope, val, ref))
-                        elif kind == "effect" and ready_at is not None:
-                            prev_ready[ref] = int(ready_at)
-                        elif kind == "scope":
-                            ended.append(scope)
-                cur = await conn.execute(
-                    "SELECT scope, state, fire_at::text FROM seal_state WHERE workflow = %s AND case_id = %s",
-                    [workflow, case_id],
-                )
-                timers: dict[str, int] = {}
-                sealed: set[str] = set()
-                for scope, state, fire_at in await cur.fetchall():
-                    if scope.startswith(TIMER):
-                        timers[scope.removeprefix(TIMER)] = int(fire_at)
-                    elif state == "sealed":
-                        sealed.add(scope)
-                version = (prev[1] if prev else 0) + 1
+                prev = await _previous(conn, workflow, case_id)
+                version = (prev.version if prev else 0) + 1
 
                 snap = _Snapshot()
                 vkey = version_key(workflow, case_id)
-                await self._fetch(conn, snap, [*input_keys(wf, case_id), *prev_reads, *learned, vkey])
+                # The deadlines the previous run read go with the invocation; the worker fetches any other.
+                hints = [
+                    deadline_key(k)
+                    for k in (prev.reads if prev else ())
+                    if is_timed(k) and parse_key(k).components[:2] == (workflow, case_id)
+                ]
+                await self._fetch(
+                    conn, snap, [*input_keys(wf, case_id), *(prev.reads if prev else ()), *hints, *learned, vkey]
+                )
+                timers = {deadline_of(k) or "": int(v) for k, v in snap.text.items() if deadline_of(k) is not None}
                 held: dict[tuple[str, str | None], tuple[str | None, str]] = {}  # (key, scope) -> (val, first run)
-                if prev is not None:
+                if prev is not None and prev.status == "pending" and prev.peeks:
+                    premises, peeks = await _premises_and_peeks(conn, prev.run_id)
+                    sealed = await _sealed_among(conn, workflow, case_id, _enclosing(s for _, s, _ in premises))
                     moves = moved(
                         workflow=workflow,
                         case_id=case_id,
-                        status=prev[2],
-                        suspended_on=wire.loads(prev[3]) if prev[3] else [],
-                        ended=ended,
+                        status=prev.status,
+                        suspended_on=prev.suspended_on,
+                        ended=prev.ended,
                         premises=premises,
                         now={k: snap.text.get(k) for k, _, _ in premises},
                         sealed=sealed.__contains__,
                     )
                     held = {
-                        (key, scope): (val, ref or prev[0]) for key, scope, val, ref in peeks if holds(scope, moves)
+                        (key, scope): (val, ref or prev.run_id) for key, scope, val, ref in peeks if holds(scope, moves)
                     }
                 assigned = wire.loads(snap.text[vkey]) if vkey in snap.text else None
                 code_version = self.registry.version_for(workflow, assigned)
@@ -422,6 +528,7 @@ class Invoker:
                 )
 
                 async def fetch(keys: list[str], snap: _Snapshot = snap) -> dict[str, str]:
+                    _own_deadlines(workflow, case_id, keys)
                     await self._fetch(conn, snap, keys)
                     return {k: snap.text[k] for k in keys if k in snap.text}
 
@@ -465,8 +572,9 @@ class Invoker:
             try:
                 with span("record"):
                     await self._record(
-                        conn, manifest, req, res, snap, version, prev_ready, existing, timers, held, [vkey]
-                    )
+                        conn, manifest, req, res, snap, version, prev.ready if prev else {}, existing, held,
+                        [vkey],
+                    )  # fmt: skip
             except BaseException:
                 if caller is not None:
                     for c in calls:
@@ -493,7 +601,6 @@ class Invoker:
         version: int,
         prev_ready: dict[str, int],
         existing: dict[str, Any],
-        timers: dict[str, int],
         held: dict[tuple[str, str | None], tuple[str | None, str]],
         extra_reads: Sequence[str] = (),
     ) -> None:
@@ -565,15 +672,26 @@ class Invoker:
             }
             if existing.get(a.fingerprint) != request:
                 new_requests.append((a.fingerprint, "person", request))
-        # One invocation per case at a time, so the case's `declared` rows read here are all there are.
-        cur = await conn.execute(
-            "SELECT kind, ref FROM declared WHERE workflow = %s AND case_id = %s", [req.workflow, req.case_id]
+        declared = list(
+            dict.fromkeys(
+                [("effect", e.effect_id) for e in res.effects]
+                + [("child", f"{c.workflow}/{c.case_id}") for c in res.children]
+            )
         )
-        known = {(kind, ref) for kind, ref in await cur.fetchall()}
-        declared = [("effect", e.effect_id) for e in res.effects] + [
-            ("child", f"{c.workflow}/{c.case_id}") for c in res.children
-        ]
-        declared = [d for d in dict.fromkeys(declared) if d not in known]
+        if declared:
+            # One invocation per case at a time, so the case's `declared` rows read here are all there are.
+            known: set[tuple[str, str]] = set()
+            for kind in sorted({k for k, _ in declared}):
+                refs = sorted({r for k, r in declared if k == kind})
+                rows_known = await lookup(
+                    conn, "SELECT ref FROM declared", "ref", refs, "workflow = %s AND case_id = %s AND kind = %s",
+                    [req.workflow, req.case_id, kind],
+                )  # fmt: skip
+                known |= {(kind, ref) for (ref,) in rows_known}
+            declared = [d for d in declared if d not in known]
+        # A deadline is fixed when a run first records it: the deadlines recorded for the timers this run read.
+        timed = [deadline_key(r.key) for r in res.reads if r.fire_at is not None]
+        recorded = {deadline_of(k) or "": int(v) for k, v in (await deadlines(conn, timed)).items()}
         at = str(await logical_now(conn))
         async with conn.transaction():
             await conn.execute(
@@ -631,7 +749,7 @@ class Invoker:
                 )
             # A deadline is fixed when a run first records it. `sleep_until` computes its own, so a run that
             # records a different one replaces it.
-            moved = [r for r in res.reads if r.fire_at is not None and timers.get(r.key) != r.fire_at]
+            moved = [r for r in res.reads if r.fire_at is not None and recorded.get(r.key) != r.fire_at]
             if moved:
                 values = ", ".join(
                     ["(%s, %s, %s, %s, 'sealed', %s, %s::text::mz_timestamp, %s::text::mz_timestamp)"] * len(moved)

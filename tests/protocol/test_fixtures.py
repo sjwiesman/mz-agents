@@ -151,11 +151,19 @@ TRIAGE, APPROVAL, EMAIL, REFUND = (
 
 
 # One row per check in verify_invoke.
+def foreign_timer(docs: dict) -> None:
+    """A read of another case's timer, which the snapshot holds."""
+    key = "after:order_exception/case-9/nap"
+    docs["request"]["snapshot"].setdefault("absent", []).append(key)
+    docs["response"]["reads"].append({"key": key, "fire_at": docs["request"]["read_at"] + 1000})
+
+
 CHECKS = [
     (TRIAGE, put("request", "workflow", value="nope"), "is not in the manifest"),
     (TRIAGE, put("request", "code_version", value="old"), "code_version"),
     (TRIAGE, put("response", "reads", 0, value={"key": "row:support.orders/o-9/total_cents"}), "not in the snapshot"),
     (TRIAGE, tool_call("other.observable", "1"), "does not use observable"),
+    (TRIAGE, foreign_timer, "a timer of another case"),
     (TRIAGE, tool_call("carrier.track", "999"), "observable version"),
     (TRIAGE, put("response", "calls", 0, "request", "args", value=[]), "call fingerprint"),
     (APPROVAL, put("response", "approvals", 0, "material", value={"amount": 1}), "approval"),

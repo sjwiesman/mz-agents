@@ -46,7 +46,7 @@ from mz_workflows.ddir.server import DdirServer
 from mz_workflows.ddir.store import AUTO_UNDO, Request, Run, Store, Wal
 from mz_workflows.protocol import InvokeResponse, Manifest, Replaced, verify_invoke, wire
 from mz_workflows.protocol.held import holds, moved
-from mz_workflows.protocol.keys import events_since_source
+from mz_workflows.protocol.keys import deadline_of, events_since_source
 from mz_workflows.protocol.models import BUDGET_EXCEEDED, ObserveCall
 from mz_workflows.protocol.v2.codec import HeldPeek, SentInvoke
 from mz_workflows.runtime.caller import Caller
@@ -123,6 +123,9 @@ class Invoker:
         `events:` key, as `current` will hold it."""
         names = self.engine.names
         wanted = list(dict.fromkeys(k for k in keys if k not in snapshot))
+        for k in [k for k in wanted if deadline_of(k) is not None]:  # The store sent every recorded deadline.
+            snapshot[k] = None
+        wanted = [k for k in wanted if deadline_of(k) is None]
         sliced = []
         with span("fetch", keys=len(wanted)):
             values = await self.engine.read([names.name(k) for k in wanted], frontier)
@@ -502,13 +505,15 @@ class Effects:
 
 
 class Seals:
-    """Follows the seals the program grants: logs each one as it appears, ahead of any later write, and
-    writes the `checkpoint:` value an iteration's seal moves, and the rows `push` gives it for other grants."""
+    """Follows the seals the program grants: logs each one as it appears, ahead of any later write, and puts
+    the log on disk at once, so a grant is durable without waiting for another write. Writes the rows `push`
+    gives it for other grants."""
 
     def __init__(self, engine: Engine, store: Store) -> None:
         self.engine = engine
         self.store = store
         self._rows: list = []
+        self._granted = False  # A grant was logged since the log was last committed here.
         self._more = asyncio.Event()
 
     def appeared(self, row: tuple, present: bool) -> None:
@@ -516,6 +521,7 @@ class Seals:
         returns, so it is logged before the runtime writes anything after seeing it."""
         if present:
             self._rows += self.store.granted_seal(*row)
+            self._granted = True
             self._more.set()
 
     def push(self, rows: list) -> None:
@@ -525,15 +531,18 @@ class Seals:
             self._more.set()
 
     def busy(self) -> bool:
-        return bool(self._rows)
+        return bool(self._rows) or self._granted
 
     async def run(self) -> None:
         while True:
             await self._more.wait()
             self._more.clear()
             rows, self._rows = self._rows, []
+            granted, self._granted = self._granted, False
             if rows:
-                await self.engine.write(rows)
+                await self.engine.write(rows)  # Commits the log before it sends.
+            elif granted and self.store.wal is not None:
+                self.store.wal.commit()  # One fsync for every grant of the ticks since the last.
 
 
 @dataclass
@@ -760,7 +769,7 @@ class DdirRuntime:
     def _workflows(self) -> list[str]:
         return sorted({w.name for m in self.registry.manifests for w in m.workflows})
 
-    _DERIVED_FROM = ("cases", "orphans", "voided", "undoable", "undo_open")
+    _DERIVED_FROM = ("cases", "orphans", "undoable", "undo_open")
 
     def _derived_versions(self) -> tuple[int, ...]:
         assert self.engine is not None
@@ -779,7 +788,6 @@ class DdirRuntime:
             rows = self.store.derived_rows(
                 [r for r in m["cases"].snapshot()],
                 dict(m["orphans"].snapshot()),
-                set(m["voided"].snapshot()),
                 m["undoable"].snapshot(),
                 m["undo_open"].snapshot(),
             )
