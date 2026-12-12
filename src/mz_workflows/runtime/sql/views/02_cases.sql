@@ -250,19 +250,34 @@ LEFT JOIN (SELECT DISTINCT t.workflow, t.case_id, t.loop
 -- Indexed so `reached` and `current` share one dataflow of it.
 CREATE INDEX loop_seals_key ON loop_seals (key);
 
--- The sealed steps and iterations each case reaches, each with the run that
--- sealed it. A scope is reached when an owning run read its `sealed:` key,
--- when it is an iteration of a loop whose `checkpoint:` key an owning run read
+-- The `sealed:` and `checkpoint:` keys each case's owning runs read: the
+-- roots of what the case reaches. `held` when only held runs read the key.
+-- `reach_roots` drops `held`, so a run's held flag changing leaves the reach
+-- computed from the roots as it was.
+CREATE VIEW owner_keys AS
+SELECT o.workflow, o.case_id, i.key, bool_and(o.held) AS held
+FROM owning_runs o
+JOIN intents i ON i.run_id = o.run_id AND i.kind = 'read'
+              AND (i.key LIKE 'sealed:%' OR i.key LIKE 'checkpoint:%')
+GROUP BY o.workflow, o.case_id, i.key;
+
+CREATE INDEX owner_keys_key ON owner_keys (workflow, case_id, key);
+
+CREATE VIEW reach_roots AS
+SELECT DISTINCT workflow, case_id, key FROM owner_keys;
+
+-- The sealed steps and iterations each case reaches from each root, each with
+-- the run that sealed it. A scope is reached when its root is its `sealed:`
+-- key, when it is an iteration of a loop whose root is its `checkpoint:` key
 -- and none of whose iterations was voided, when the run that sealed a reached
 -- scope read the key of a scope under it, or when it is the iteration before a
 -- reached iteration (the `prev` its seal names). A voided seal is never
--- reached. A scope only held runs reach is `held`. `via` is the scope whose
--- key the owning run read, or the iteration itself for a checkpoint. An
--- iteration reached through its checkpoint is not `chained`: its loop's
--- iterations are all reached directly, so following `prev` from each would
--- only add a row per pair of iterations. The explicit `LIKE` keeps every other
--- read out of its arrangements.
-CREATE VIEW reached AS
+-- reached. `via` is the scope whose key the owning run read, or the iteration
+-- itself for a checkpoint. An iteration reached through its checkpoint is not
+-- `chained`: its loop's iterations are all reached directly, so following
+-- `prev` from each would only add a row per pair of iterations. The explicit
+-- `LIKE` keeps every other read out of its arrangements.
+CREATE VIEW reach_paths AS
 WITH MUTUALLY RECURSIVE
     seal (workflow text, case_id text, scope text, run_id text, prev text, key text) AS (
         SELECT s.workflow, s.case_id, s.scope, s.run_id, s.input ->> 'prev',
@@ -272,35 +287,48 @@ WITH MUTUALLY RECURSIVE
           AND NOT EXISTS (SELECT FROM voided v
                           WHERE v.workflow = s.workflow AND v.case_id = s.case_id AND v.scope = s.scope)
     ),
-    reach (workflow text, case_id text, scope text, run_id text, held bool, via text, chained bool) AS (
-        SELECT s.workflow, s.case_id, s.scope, s.run_id, o.held, s.scope, true
+    reach (workflow text, case_id text, scope text, run_id text, root text, via text, chained bool) AS (
+        SELECT s.workflow, s.case_id, s.scope, s.run_id, s.key, s.scope, true
         FROM seal s
-        JOIN owning_runs o ON o.workflow = s.workflow AND o.case_id = s.case_id
-        JOIN intents i ON i.run_id = o.run_id AND i.kind = 'read' AND i.key LIKE 'sealed:%' AND i.key = s.key
+        JOIN reach_roots k ON k.workflow = s.workflow AND k.case_id = s.case_id AND k.key = s.key
         UNION
-        SELECT l.workflow, l.case_id, l.scope, l.run_id, c.held, l.scope, false
+        SELECT l.workflow, l.case_id, l.scope, l.run_id, l.key, l.scope, false
         FROM loop_seals l
-        JOIN (SELECT DISTINCT o.workflow, o.case_id, o.held, i.key
-              FROM owning_runs o
-              JOIN intents i ON i.run_id = o.run_id AND i.kind = 'read' AND i.key LIKE 'checkpoint:%') c
-          ON c.workflow = l.workflow AND c.case_id = l.case_id AND c.key = l.key
+        JOIN reach_roots k ON k.workflow = l.workflow AND k.case_id = l.case_id AND k.key = l.key
         WHERE NOT l.loop_voided
         UNION
-        SELECT t.workflow, t.case_id, t.scope, t.run_id, r.held, r.via, true
+        SELECT t.workflow, t.case_id, t.scope, t.run_id, r.root, r.via, true
         FROM reach r
         JOIN intents i ON i.run_id = r.run_id AND i.kind = 'read' AND i.key LIKE 'sealed:%'
         JOIN scope_prefixes u ON u.scope = i.scope AND u.ancestor = r.scope AND u.scope <> u.ancestor
         JOIN seal t ON t.workflow = r.workflow AND t.case_id = r.case_id AND t.key = i.key
         UNION
-        SELECT t.workflow, t.case_id, t.scope, t.run_id, r.held, r.via, true
+        SELECT t.workflow, t.case_id, t.scope, t.run_id, r.root, r.via, true
         FROM reach r
         JOIN seal p ON p.workflow = r.workflow AND p.case_id = r.case_id AND p.scope = r.scope
         JOIN seal t ON t.workflow = r.workflow AND t.case_id = r.case_id AND t.scope = p.prev
         WHERE r.chained
     )
-SELECT DISTINCT ON (workflow, case_id, scope) workflow, case_id, scope, run_id, held, via
-FROM reach
-ORDER BY workflow, case_id, scope, held, via;
+SELECT workflow, case_id, scope, run_id, root, via FROM reach;
+
+-- Indexed so `reached` and `reached_membership` share one dataflow of it.
+CREATE INDEX reach_paths_root ON reach_paths (workflow, case_id, root);
+
+-- The sealed steps and iterations each case reaches, each with the run that
+-- sealed it, whatever owning run reaches it.
+CREATE VIEW reached_membership AS
+SELECT DISTINCT workflow, case_id, scope, run_id FROM reach_paths;
+
+CREATE INDEX reached_membership_run ON reached_membership (run_id);
+
+-- The sealed steps and iterations each case reaches, with the run that sealed
+-- each. A scope only held runs reach is `held`; `via` is the first of the
+-- scopes it is reached through.
+CREATE VIEW reached AS
+SELECT DISTINCT ON (p.workflow, p.case_id, p.scope) p.workflow, p.case_id, p.scope, p.run_id, k.held, p.via
+FROM reach_paths p
+JOIN owner_keys k ON k.workflow = p.workflow AND k.case_id = p.case_id AND k.key = p.root
+ORDER BY p.workflow, p.case_id, p.scope, k.held, p.via;
 
 -- Indexed so the views that read it share one dataflow of it.
 CREATE INDEX reached_case ON reached (workflow, case_id);
@@ -481,7 +509,7 @@ WHERE ((i.kind = 'read'
                     AND s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%')
 UNION ALL
 SELECT i.*, r.workflow, r.case_id, 0, true
-FROM reached r
+FROM reached_membership r
 JOIN cases c ON c.workflow = r.workflow AND c.case_id = r.case_id
 JOIN intents i ON i.run_id = r.run_id AND i.kind = 'effect'
 JOIN scope_prefixes p ON p.scope = i.scope AND p.ancestor = r.scope;

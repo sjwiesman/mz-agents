@@ -205,7 +205,8 @@ let voided_under = seal_runs | join(undone_in, ((run, sc), (wf, case), ()) -> ((
                  | join(seal_extra, ((wf, case, sc), (), (vv, chain)) -> ((wf, case, sc), (chain)))
                  | flatmap(((wf, case, sc), (chain)) -> ((wf, case), chain) cap_list map (((wf, case), a) -> ((wf, case, a), ())));
 -- reached: the sealed steps and iterations each case reaches, with the run that sealed each and whether
--- only held runs reach it. A scope is reached when an owning run read its sealed: key, when it is an
+-- only held runs reach it. The reach carries the root key it starts from, and held joins it last, from
+-- owner_keys. A scope is reached when an owning run read its sealed: key, when it is an
 -- iteration of a loop whose checkpoint: key an owning run read, when the run that sealed a reached scope
 -- read the key of a scope under it, or when it is the iteration before a reached one (`chained` only:
 -- the iterations of a loop reached through its checkpoint are each reached directly).
@@ -213,8 +214,6 @@ let voided = voided_under | join(step_seals | map((k, _) -> (k, ())), (k, (), ()
 output "voided" = voided;
 let live_step_seals = step_seals - (step_seals | join(voided, (k, v, ()) -> (k, v)));
 let seal_by_key = live_step_seals | map(((wf, case, sc), (at, run, k, v)) -> ((wf, case, k), (sc, run)));
-let owning_reads = reads | map(((run, key, sc), _) -> ((run), (key))) | distinct
-                 | join(owning, ((run), (key), (wf, case, ver, held)) -> ((wf, case, key), (held)));
 let iterations = seal_full | filter((_, (_, _, _, _, lp, _)) -> (lp, 0) ne);
 -- A loop one of whose iterations was voided is reached through its checkpoint no more.
 let loop_voided = iterations | join(voided, (k, (at, run, kk, v, lp, prev), ()) -> (k, (lp)))
@@ -232,25 +231,38 @@ let by_checkpoint_all = iterations | map(((wf, case, sc), (at, run, k, v, lp, pr
 let by_checkpoint = by_checkpoint_all - (by_checkpoint_all | join(loop_voided, (k, v, ()) -> (k, v)));
 let seal_prev = seal_full | filter((_, (_, _, _, _, _, prev)) -> (prev, 0) ne)
               | map(((wf, case, sc), (at, run, k, v, lp, prev)) -> ((wf, case, prev), (sc)));
-let reach_base = (owning_reads | join(seal_by_key, ((wf, case, k), (held), (sc, run)) ->
-                     ((wf, case, sc), (run, held, sc, 1))))
-               + (owning_reads | join(by_checkpoint, ((wf, case, lp), (held), (sc, run)) ->
-                     ((wf, case, sc), (run, held, sc, 0))));
+-- owner_keys: (workflow, case, key) -> held, each sealed: or checkpoint: key the case's owning runs read
+-- that names a live seal or a loop, held when only held runs read it. reach_roots drops held, so a run's
+-- held flag changing leaves the reach as it was.
+let root_keys = ((seal_by_key | map((k, _) -> (k, ()))) + (by_checkpoint | map((k, _) -> (k, ())))) | distinct;
+let owner_keys = reads | map(((run, key, sc), _) -> ((run), (key))) | distinct
+               | join(owning, ((run), (key), (wf, case, ver, held)) -> ((wf, case, key), (held)))
+               | join(root_keys, (k, (held), ()) -> (k, (held)))
+               | min;
+let reach_roots = owner_keys | map((k, (held)) -> (k, ()));
+-- reach: (workflow, case, scope) -> (sealing run, root key, via, chained).
+let reach_base = (reach_roots | join(seal_by_key, ((wf, case, k), (), (sc, run)) ->
+                     ((wf, case, sc), (run, k, sc, 1))))
+               + (reach_roots | join(by_checkpoint, ((wf, case, lp), (), (sc, run)) ->
+                     ((wf, case, sc), (run, lp, sc, 0))));
 let prev_of = seal_full | map(((wf, case, sc), (at, run, k, v, lp, prev)) -> ((wf, case, sc), (prev)))
             | filter((_, (prev)) -> (prev, 0) ne);
 let seal_at = live_step_seals | map((c, (at, run, k, v)) -> (c, (run)));
 reaching: {
-    let from = reach | map(((wf, case, sc), (run, held, via, ch)) -> ((run, sc), (wf, case, held, via)));
-    let under = from | join(read_in, ((run, sc), (wf, case, held, via), (key, rsc)) ->
-                    ((wf, case, key), (held, via)));
-    let nested = under | join(seal_by_key, ((wf, case, k), (held, via), (sc, run)) -> ((wf, case, sc), (run, held, via, 1)));
+    let from = reach | map(((wf, case, sc), (run, root, via, ch)) -> ((run, sc), (wf, case, root, via)));
+    let under = from | join(read_in, ((run, sc), (wf, case, root, via), (key, rsc)) ->
+                    ((wf, case, key), (root, via)));
+    let nested = under | join(seal_by_key, ((wf, case, k), (root, via), (sc, run)) -> ((wf, case, sc), (run, root, via, 1)));
     let back = reach | filter((_, (_, _, _, ch)) -> (ch, 1) eq)
-             | join(prev_of, ((wf, case, sc), (run, held, via, ch), (prev)) -> ((wf, case, prev), (held, via)))
-             | join(seal_at, (k, (held, via), (run)) -> (k, (run, held, via, 1)));
+             | join(prev_of, ((wf, case, sc), (run, root, via, ch), (prev)) -> ((wf, case, prev), (root, via)))
+             | join(seal_at, (k, (root, via), (run)) -> (k, (run, root, via, 1)));
     set reach = (reach_base + nested + back) | distinct;
 }
 -- (workflow, case, scope) -> (sealing run, held, via)
-let reached = reaching::reach | map((k, (run, held, via, ch)) -> (k, (held, via, run))) | min
+let reached = reaching::reach
+            | map(((wf, case, sc), (run, root, via, ch)) -> ((wf, case, root), (sc, run, via)))
+            | join(owner_keys, ((wf, case, root), (sc, run, via), (held)) -> ((wf, case, sc), (held, via, run)))
+            | min
             | map((k, (held, via, run)) -> (k, (run, held, via)));
 
 -- Declarations each case owns: its owning runs' declarations outside sealed steps, and the declarations

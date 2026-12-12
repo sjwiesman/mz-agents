@@ -51,6 +51,21 @@ async def nest_body(ctx: Ctx, inp: dict) -> int:
     return loop.state
 
 
+holder = Workflow("rewrites.holder")
+
+
+@holder.run
+async def holder_body(ctx: Ctx, inp: dict) -> int:
+    note = ctx.rows(notes, fields=("text",)).get(ctx.key)
+    if note is not None and note.text == "wait":  # A wait on a person, which is never accepted as a timed wait.
+        await ctx.approval("hold", show={"case": ctx.key})
+    loop = ctx.each("ship", ctx.rows(items)[inp["list"]].names, init=0)
+    async for it in loop:
+        await ctx.maintain(ship, Ship(order=it.item))
+        it.state += 1
+    return loop.state
+
+
 OLD: dict[LiteralString, LiteralString] = {
     "owning_runs": """
         SELECT n.workflow, n.case_id, r.run_id, r.version, NOT (r.run_id = n.run_id AND n.status <> 'failed') AS held
@@ -252,6 +267,7 @@ def sim() -> Iterator[Simulation]:
         flaky,
         looper,
         nest,
+        holder,
         actions=[send, ship, recall],
         observables=[ask],
         views=[notes, items],
@@ -285,6 +301,13 @@ def sim() -> Iterator[Simulation]:
         s.table(items).update("nested", names=["n-a1"])
         s.settle()
         s.table(items).update("flat", names=["a1", "b1", "c1"])
+        s.settle()
+        # The holder's next run waits before its loop: only its held base run reaches the iterations.
+        s.table(items).insert({"id": "held", "names": ["h-1", "h-2"]})
+        s.table(notes).insert(Note(id="h", text="go"))
+        s.start(holder, "h", {"list": "held"})
+        s.settle()
+        s.table(notes).update("h", text="wait")
         s.settle()
         for run_id, case, version, status, supplies in SYNTHETIC:
             s._sql(
@@ -330,6 +353,11 @@ def test_the_workload_voids_and_nests_scopes(sim: Simulation) -> None:
     assert sim._query("SELECT count(*) FROM voided")[0][0] > 0
     nested = sim._query("SELECT count(*) FROM seal_state WHERE state = 'sealed' AND scope LIKE 'each:%%/%%'")
     assert nested[0][0] > 0
+
+
+def test_the_workload_reaches_scopes_held_and_not(sim: Simulation) -> None:
+    held = {h for (h,) in sim._query("SELECT DISTINCT held FROM reached")}
+    assert held == {True, False}
 
 
 def test_synthetic_histories_go_stale_as_expected(sim: Simulation) -> None:
