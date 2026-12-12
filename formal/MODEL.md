@@ -538,7 +538,7 @@ For each rule: what implements it, and what in today's code changes. `views/` is
   1. `_record` inserts one `declared` row per effect intent and per child intent, in the transaction that records the run. It is one `INSERT ... SELECT` over the run's intents.
   2. `effect_declarers` in `views/02_cases.sql` reads the effect rows of `declared` in place of the runs. The `undo:` arm and the archiving guards read it as before.
   3. `Invoker.run` reads no agenda view in its read transaction (DD17). No change.
-  4. `Invoker.run` finds the moved premises of the case's latest run (`protocol/held.py`, `moved`) from its recorded premises, `suspended_on` and ended scopes, the warm snapshot and `seal_state`, and passes the peeks that hold (`holds`) as `InvokeRequest.held`. `_record` writes a held peek with the value held and `ref` naming the run that first saw it (DD41).
+  4. `Invoker.run` finds the moved premises of the case's latest run (`protocol/held.py`, `moved`) from its recorded premises, `suspended_on` and ended scopes, the warm snapshot and `seal_state`, and passes the peeks that hold (`holds`) as `InvokeRequest.held`. `_record` writes a held peek with the value held and `ref` naming the run that first saw it (DD41). Only a pending latest run that peeked can hold a peek, so only then does `Invoker.run` read the premises' values, and it reads `seal_state` only at the scopes that enclose a premise. It reads the latest run from `newest_runs` and the deadlines from `timer_seals`. None of these narrowings changes what it reads at the scopes and keys the rule names.
 
 ### K2 Validate
 

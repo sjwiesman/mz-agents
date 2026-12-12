@@ -110,6 +110,25 @@ ORDER BY workflow, case_id, scope, state = 'sealed' DESC, at DESC, CASE state WH
          run_id DESC;
 
 CREATE INDEX seal_state_case ON seal_state (workflow, case_id);
+CREATE INDEX seal_state_scope ON seal_state (workflow, case_id, scope);
+
+-- The deadline of each timer and race a case reached, by its seal scope
+-- `timer:<key>`: the invoker sends them with every invocation, and reads
+-- them apart from the case's step and iteration seals.
+CREATE VIEW timer_seals AS
+SELECT workflow, case_id, scope, fire_at
+FROM seal_state
+WHERE scope LIKE 'timer:%';
+
+CREATE INDEX timer_seals_case ON timer_seals (workflow, case_id);
+
+-- The newest run of each case, alive or not: the run the invoker continues.
+CREATE VIEW newest_runs AS
+SELECT DISTINCT ON (workflow, case_id) workflow, case_id, run_id, version, status, suspended_on
+FROM runs
+ORDER BY workflow, case_id, version DESC, run_id DESC;
+
+CREATE INDEX newest_runs_case ON newest_runs (workflow, case_id);
 
 -- A case is finished once its case seal is sealed: it never runs again, its
 -- reads stop counting, and it exists whatever its sources say. The seal holds

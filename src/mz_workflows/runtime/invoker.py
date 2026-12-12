@@ -21,7 +21,7 @@ import logging
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, LiteralString
 
@@ -138,6 +138,86 @@ def input_keys(wf: WorkflowDecl, case_id: str) -> list[str]:
     if wf.cases is not None:
         return [row_key(wf.cases.relation, case_id, c) for c in wf.cases.columns]
     return [input_key(wf.name, case_id)]
+
+
+@dataclass
+class _Previous:
+    """What an invocation needs of the case's newest run, without the values it recorded."""
+
+    run_id: str
+    version: int
+    status: str
+    suspended_on: list[str]
+    reads: list[str]  # Every key it read or peeked, in order.
+    peeks: bool  # Whether it peeked a key.
+    ready: dict[str, int]  # When each effect it declared is ready, by effect ID.
+    ended: list[str]  # The scopes that ended in it.
+
+
+async def _previous(conn: psycopg.AsyncConnection, workflow: str, case_id: str) -> _Previous | None:
+    """The case's newest run, or None for a new case. Reads no value the run recorded: neither the scope
+    outputs, nor the effect arguments, nor the values its reads saw."""
+    cur = await conn.execute(
+        "SELECT run_id, version, status, suspended_on::text FROM newest_runs WHERE workflow = %s AND case_id = %s",
+        [workflow, case_id],
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return None
+    run_id, version, status, suspended_on = row
+    prev = _Previous(run_id, version, status, wire.loads(suspended_on) if suspended_on else [], [], False, {}, [])
+    cur = await conn.execute("SELECT kind, key, ref, ready_at::text, scope FROM intents WHERE run_id = %s", [run_id])
+    for kind, key, ref, ready_at, scope in await cur.fetchall():
+        if kind in ("read", "peek"):
+            prev.reads.append(key)
+            prev.peeks = prev.peeks or kind == "peek"
+        elif kind == "effect" and ready_at is not None:
+            prev.ready[ref] = int(ready_at)
+        elif kind == "scope":
+            prev.ended.append(scope)
+    return prev
+
+
+async def _premises_and_peeks(
+    conn: psycopg.AsyncConnection, run_id: str
+) -> tuple[list[tuple[str, str | None, str | None]], list[tuple[str, str | None, str | None, str | None]]]:
+    """The run's premises as `(key, scope, value seen)` and its peeks as `(key, scope, value seen, first run)`,
+    values as text."""
+    cur = await conn.execute(
+        "SELECT kind, key, ref, val::text, scope FROM intents WHERE run_id = %s AND kind IN ('read', 'peek')", [run_id]
+    )
+    premises: list[tuple[str, str | None, str | None]] = []
+    peeks: list[tuple[str, str | None, str | None, str | None]] = []
+    for kind, key, ref, val, scope in await cur.fetchall():
+        if kind == "read":
+            premises.append((key, scope, val))
+        else:
+            peeks.append((key, scope, val, ref))
+    return premises, peeks
+
+
+def _enclosing(scopes: Iterable[str | None]) -> list[str]:
+    """Every scope among `scopes`, and every scope enclosing one, sorted. The body (None) is none."""
+    out: set[str] = set()
+    for scope in scopes:
+        if scope is not None:
+            parts = scope.split("/")
+            out.update("/".join(parts[: i + 1]) for i in range(len(parts)))
+    return sorted(out)
+
+
+async def _sealed_among(conn: psycopg.AsyncConnection, workflow: str, case_id: str, scopes: list[str]) -> set[str]:
+    """Which of `scopes` of the case are sealed, each looked up by its exact scope."""
+    found: set[str] = set()
+    for i in range(0, len(scopes), LOOKUP_CHUNK):
+        chunk = scopes[i : i + LOOKUP_CHUNK]
+        cur = await conn.execute(
+            "SELECT scope FROM seal_state WHERE workflow = %s AND case_id = %s AND state = 'sealed' "
+            f"AND scope IN ({', '.join(['%s'] * len(chunk))})",
+            [workflow, case_id, *chunk],
+        )
+        found.update(r[0] for r in await cur.fetchall())
+    return found
 
 
 class Invoker:
@@ -343,63 +423,33 @@ class Invoker:
             async with conn.transaction():
                 opened = time.monotonic()
                 read_at = await self.db.now(conn)
+                prev = await _previous(conn, workflow, case_id)
                 cur = await conn.execute(
-                    "SELECT run_id, version, status, suspended_on::text FROM runs WHERE workflow = %s AND case_id = %s "
-                    "ORDER BY version DESC, run_id DESC LIMIT 1",
+                    "SELECT scope, fire_at::text FROM timer_seals WHERE workflow = %s AND case_id = %s",
                     [workflow, case_id],
                 )
-                prev = await cur.fetchone()
-                prev_reads: list[str] = []
-                prev_ready: dict[str, int] = {}
-                premises: list[tuple[str, str | None, str | None]] = []
-                peeks: list[tuple[str, str | None, str | None, str | None]] = []
-                ended: list[str] = []
-                if prev is not None:
-                    cur = await conn.execute(
-                        "SELECT kind, key, ref, ready_at::text, val::text, scope FROM intents WHERE run_id = %s",
-                        [prev[0]],
-                    )
-                    for kind, key, ref, ready_at, val, scope in await cur.fetchall():
-                        if kind in ("read", "peek"):
-                            prev_reads.append(key)
-                            if kind == "read":
-                                premises.append((key, scope, val))
-                            else:
-                                peeks.append((key, scope, val, ref))
-                        elif kind == "effect" and ready_at is not None:
-                            prev_ready[ref] = int(ready_at)
-                        elif kind == "scope":
-                            ended.append(scope)
-                cur = await conn.execute(
-                    "SELECT scope, state, fire_at::text FROM seal_state WHERE workflow = %s AND case_id = %s",
-                    [workflow, case_id],
-                )
-                timers: dict[str, int] = {}
-                sealed: set[str] = set()
-                for scope, state, fire_at in await cur.fetchall():
-                    if scope.startswith(TIMER):
-                        timers[scope.removeprefix(TIMER)] = int(fire_at)
-                    elif state == "sealed":
-                        sealed.add(scope)
-                version = (prev[1] if prev else 0) + 1
+                timers = {scope.removeprefix(TIMER): int(fire_at) for scope, fire_at in await cur.fetchall()}
+                version = (prev.version if prev else 0) + 1
 
                 snap = _Snapshot()
                 vkey = version_key(workflow, case_id)
-                await self._fetch(conn, snap, [*input_keys(wf, case_id), *prev_reads, *learned, vkey])
+                await self._fetch(conn, snap, [*input_keys(wf, case_id), *(prev.reads if prev else ()), *learned, vkey])
                 held: dict[tuple[str, str | None], tuple[str | None, str]] = {}  # (key, scope) -> (val, first run)
-                if prev is not None:
+                if prev is not None and prev.status == "pending" and prev.peeks:
+                    premises, peeks = await _premises_and_peeks(conn, prev.run_id)
+                    sealed = await _sealed_among(conn, workflow, case_id, _enclosing(s for _, s, _ in premises))
                     moves = moved(
                         workflow=workflow,
                         case_id=case_id,
-                        status=prev[2],
-                        suspended_on=wire.loads(prev[3]) if prev[3] else [],
-                        ended=ended,
+                        status=prev.status,
+                        suspended_on=prev.suspended_on,
+                        ended=prev.ended,
                         premises=premises,
                         now={k: snap.text.get(k) for k, _, _ in premises},
                         sealed=sealed.__contains__,
                     )
                     held = {
-                        (key, scope): (val, ref or prev[0]) for key, scope, val, ref in peeks if holds(scope, moves)
+                        (key, scope): (val, ref or prev.run_id) for key, scope, val, ref in peeks if holds(scope, moves)
                     }
                 assigned = wire.loads(snap.text[vkey]) if vkey in snap.text else None
                 code_version = self.registry.version_for(workflow, assigned)
@@ -465,8 +515,9 @@ class Invoker:
             try:
                 with span("record"):
                     await self._record(
-                        conn, manifest, req, res, snap, version, prev_ready, existing, timers, held, [vkey]
-                    )
+                        conn, manifest, req, res, snap, version, prev.ready if prev else {}, existing, timers, held,
+                        [vkey],
+                    )  # fmt: skip
             except BaseException:
                 if caller is not None:
                     for c in calls:
@@ -565,15 +616,20 @@ class Invoker:
             }
             if existing.get(a.fingerprint) != request:
                 new_requests.append((a.fingerprint, "person", request))
-        # One invocation per case at a time, so the case's `declared` rows read here are all there are.
-        cur = await conn.execute(
-            "SELECT kind, ref FROM declared WHERE workflow = %s AND case_id = %s", [req.workflow, req.case_id]
+        declared = list(
+            dict.fromkeys(
+                [("effect", e.effect_id) for e in res.effects]
+                + [("child", f"{c.workflow}/{c.case_id}") for c in res.children]
+            )
         )
-        known = {(kind, ref) for kind, ref in await cur.fetchall()}
-        declared = [("effect", e.effect_id) for e in res.effects] + [
-            ("child", f"{c.workflow}/{c.case_id}") for c in res.children
-        ]
-        declared = [d for d in dict.fromkeys(declared) if d not in known]
+        if declared:
+            # One invocation per case at a time, so the case's `declared` rows read here are all there are.
+            # A ref other cases declared too comes back with their rows, which are not this case's.
+            rows_known = await lookup(
+                conn, "SELECT workflow, case_id, kind, ref FROM declared", "ref", sorted({r for _, r in declared})
+            )
+            known = {(kind, ref) for w, c, kind, ref in rows_known if (w, c) == (req.workflow, req.case_id)}
+            declared = [d for d in declared if d not in known]
         at = str(await logical_now(conn))
         async with conn.transaction():
             await conn.execute(

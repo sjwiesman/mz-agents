@@ -103,6 +103,7 @@ class Store:
         self.names: Names = engine.names
         self.runs: dict[str, Run] = {}
         self.by_case: dict[tuple[str, str], list[Run]] = defaultdict(list)
+        self._newest: dict[tuple[str, str], Run] = {}  # case -> its run with the greatest (version, run_id)
         self.requests: dict[str, Request] = {}  # Newest per fingerprint.
         self.results: dict[str, list[tuple[Any, str | None, int, int | None]]] = defaultdict(list)
         self.outbox: dict[str, list[dict]] = defaultdict(list)
@@ -126,6 +127,10 @@ class Store:
         self.effect_spend: dict[tuple[str, str], tuple[str, int]] = {}  # (effect, budget) -> (part, value * 1000)
         self.pauses: set[tuple[str | None, str]] = set()
         self.voided: set[tuple[str, str, str]] = set()  # Seals an automatic undo voided, as the engine reports them.
+        # (workflow, case, loop) -> (index, seal) of its newest sealed iteration, and the loops with a voided one.
+        self._loop_heads: dict[tuple[str, str, str], tuple[int, dict]] = {}
+        self._loops: dict[tuple[str, str], set[str]] = defaultdict(set)  # case -> its loops with a sealed iteration
+        self._voided_loops: set[tuple[str, str, str]] = set()
         self.undo_actions: dict[str, str] = {}  # action -> its undo action
         self.resolutions: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
         self.decisions: dict[str, dict[str, Any]] = {}  # effect ID -> its decision's `decision:` value.
@@ -167,8 +172,7 @@ class Store:
     # Lookups.
 
     def newest(self, workflow: str, case_id: str) -> Run | None:
-        runs = self.by_case.get((workflow, case_id))
-        return max(runs, key=lambda r: (r.version, r.run_id)) if runs else None
+        return self._newest.get((workflow, case_id))
 
     def timers(self, workflow: str, case_id: str) -> dict[str, int]:
         """The case's deadlines by their timed read key."""
@@ -187,6 +191,9 @@ class Store:
         self._log("record_run", run=run, new_requests=new_requests, timers=timers)
         self.runs[run.run_id] = run
         self.by_case[(run.workflow, run.case_id)].append(run)
+        top = self._newest.get((run.workflow, run.case_id))
+        if top is None or (run.version, run.run_id) > (top.version, top.run_id):
+            self._newest[(run.workflow, run.case_id)] = run
         rn, wf, case = self._n(run.run_id), self._n(run.workflow), self._n(run.case_id)
         at = self._stamp()
         rows: list[Row] = [
@@ -476,7 +483,10 @@ class Store:
             self.wal.append({"op": "record_seal", "at": at, "args": {**args, "output": output, "input": input}})
         self.seals[(workflow, case_id, scope)] = {"run_id": run_id, "output": output, "input": input, "at": at}
         iteration = loop_of(scope) if scope != CASE_SCOPE else None
-        return [] if iteration is None else self._checkpoint(workflow, case_id, iteration[0])
+        if iteration is None:
+            return []
+        self._head(workflow, case_id, iteration, self.seals[(workflow, case_id, scope)])
+        return self._checkpoint(workflow, case_id, iteration[0])
 
     def record_seal(self, workflow: str, case_id: str, scope: str, run_id: str, output: Any, input: Any) -> list[Row]:
         """A seal granted before a restart, as its log record restores it: its `seals_restored` row and, for an
@@ -487,25 +497,23 @@ class Store:
         rows: list[Row] = [("seals_restored", key, (self._n(run_id), self._stamp(), *cols), 1)]
         iteration = loop_of(scope) if scope != CASE_SCOPE else None
         if iteration is not None:
+            self._head(workflow, case_id, iteration, self.seals[(workflow, case_id, scope)])
             rows += self._checkpoint(workflow, case_id, iteration[0])
         return rows
+
+    def _head(self, workflow: str, case_id: str, iteration: tuple[str, int], row: dict) -> None:
+        """Notes a sealed iteration: it is its loop's head when its index is the greatest sealed so far."""
+        loop, idx = iteration
+        self._loops[(workflow, case_id)].add(loop)
+        head = self._loop_heads.get((workflow, case_id, loop))
+        if head is None or idx >= head[0]:
+            self._loop_heads[(workflow, case_id, loop)] = (idx, row)
 
     def _checkpoint(self, workflow: str, case_id: str, loop: str) -> list[Row]:
         """The `checkpoint:` value of a loop: its newest sealed iteration, `voided` once an automatic undo
         voided one of its iterations."""
-
-        def in_loop(wf: str, case: str, sc: str) -> bool:
-            return wf == workflow and case == case_id and sc != CASE_SCOPE and (loop_of(sc) or ("",))[0] == loop
-
-        idx, row = max(
-            (
-                (it[1], row)
-                for (wf, case, sc), row in self.seals.items()
-                if in_loop(wf, case, sc) and (it := loop_of(sc)) is not None
-            ),
-            key=lambda x: x[0],
-        )
-        status = "voided" if any(in_loop(*v) for v in self.voided) else "done"
+        idx, row = self._loop_heads[(workflow, case_id, loop)]
+        status = "voided" if (workflow, case_id, loop) in self._voided_loops else "done"
         point = {"status": status, "index": idx, "output": row["output"], "input": row["input"]}
         return self._set_value(checkpoint_key(workflow, case_id, loop), self.engine.epoch_at(row["at"]), point)
 
@@ -659,11 +667,13 @@ class Store:
         if voided != self.voided:
             changed = voided ^ self.voided
             self.voided = set(voided)
+            self._voided_loops = {
+                (wf, case, it[0])
+                for wf, case, sc in self.voided
+                if sc != CASE_SCOPE and (it := loop_of(sc)) is not None
+            }
             for wf, case in {(wf, case) for wf, case, _ in changed}:
-                loops = {
-                    it[0] for (w, c, sc) in self.seals if w == wf and c == case and (it := loop_of(sc)) is not None
-                }
-                for loop in loops:
+                for loop in sorted(self._loops.get((wf, case), ())):
                     rows += self._checkpoint(wf, case, loop)
         return _consolidate(rows)
 
