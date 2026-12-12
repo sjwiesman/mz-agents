@@ -11,11 +11,12 @@ import pytest
 
 from mz_workflows.client import Client
 from mz_workflows.protocol.keys import (
+    EVENT_PAGE,
     after_key,
     checkpoint_key,
     child_result_key,
-    events_key,
-    events_since_key,
+    event_count_key,
+    event_page_key,
     input_key,
     outcome_key,
     race_key,
@@ -39,6 +40,7 @@ from tests.engine.harness import (
     manifest,
     outbox,
     payment,
+    publish,
     refund,
     seal_case,
     set_payment,
@@ -106,25 +108,35 @@ def test_started_case_input_key(engine: Engine, ns: str, value: object) -> None:
 
 
 def test_start_and_send_write_facts(engine: Engine, ns: str) -> None:
-    """Start, send and stop are rows of one `facts` table, stamped with logical times in write order. A
-    case's events are its `events:` key, and a stop removes the case whatever else names it."""
+    """Start and stop are rows of one `facts` table, stamped with logical times in write order, and a stop
+    removes the case whatever else names it. A sent event waits in `event_inbox` until it is published, and
+    a case's published events are its `event_page:` keys, in position order."""
     case = f"{ns}-p"
+    key = event_page_key("price_check", case, "poke", 0)
     with Client(engine.url, engine.schema) as client:
         client.start("price_check", case, {"sku": "A1"})
         client.send("price_check", case, "poke", {"n": 1})
         client.send("price_check", case, "poke", {"n": 2})
-        assert engine.current(events_key("price_check", case, "poke")) == [{"n": 1}, {"n": 2}]
+        assert engine.current(key) is ABSENT
+        publish(engine, "price_check", case, "poke")
+        assert engine.current(key) == [{"n": 1}, {"n": 2}]
+        client.send("price_check", case, "poke", {"n": 3})
+        publish(engine, "price_check", case, "poke")
+        publish(engine, "price_check", case, "poke")
+        assert engine.current(key) == [{"n": 1}, {"n": 2}, {"n": 3}]
         client.stop("price_check", case)
     rows = engine.query(
-        "SELECT kind, name, payload, at::text::bigint FROM facts WHERE case_id = %s ORDER BY at, kind", [case]
+        "SELECT kind, payload, at::text::bigint FROM facts WHERE case_id = %s ORDER BY at, kind", [case]
     )
-    assert [r[:3] for r in rows] == [
-        ("start", None, {"sku": "A1"}),
-        ("event", "poke", {"n": 1}),
-        ("event", "poke", {"n": 2}),
-        ("stop", None, None),
-    ]
-    assert [r[3] for r in rows] == sorted(r[3] for r in rows)
+    assert [r[:2] for r in rows] == [("start", {"sku": "A1"}), ("stop", None)]
+    assert rows[0][2] <= rows[1][2]
+    positions = engine.query(
+        "SELECT p.n, i.payload, p.at::text::bigint FROM event_positions p "
+        "JOIN event_inbox i USING (producer, seq) WHERE p.case_id = %s ORDER BY p.n",
+        [case],
+    )
+    assert [r[:2] for r in positions] == [(1, {"n": 1}), (2, {"n": 2}), (3, {"n": 3})]
+    assert [r[2] for r in positions] == sorted(r[2] for r in positions)
     assert engine.query("SELECT 1 FROM cases WHERE case_id = %s", [case]) == []
     tables = {
         n
@@ -134,7 +146,8 @@ def test_start_and_send_write_facts(engine: Engine, ns: str) -> None:
             [engine.schema],
         )
     }
-    assert "facts" in tables and not tables & {"started", "events", "cancels"}
+    assert {"facts", "event_inbox", "event_positions"} <= tables
+    assert not tables & {"started", "events", "cancels"}
 
 
 def test_a_new_case_is_due_once(engine: Engine, ns: str) -> None:
@@ -557,31 +570,35 @@ def test_a_loop_checkpoint_reaches_every_sealed_iteration(engine: Engine, ns: st
     assert engine.query("SELECT count(*) FROM owned WHERE case_id = %s AND kind = 'effect'", [case]) == [(2,)]
 
 
-def test_events_since_is_the_tail_a_run_read(engine: Engine, ns: str) -> None:
+def test_events_are_a_count_and_pages(engine: Engine, ns: str) -> None:
+    """A stream's published events are its count and its pages of EVENT_PAGE events. A new event changes the
+    count and the last page alone, so a run that read an earlier page is not due."""
     case = f"{ns}-e"
     engine.execute(
         "INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
         [case],
     )
-    for text in ("a", "b", "c"):
-        engine.execute(
-            "INSERT INTO facts (workflow, case_id, kind, name, payload, at) "
-            "VALUES ('price_check', %s, 'event', 'msg', %s, now())",
-            [case, f'"{text}"'],
-        )
-    tail = events_since_key("price_check", case, "msg", 1)
-    assert engine.current(tail) is ABSENT  # No run read it yet: the runtime slices it from `events:`.
-    assert engine.current(events_key("price_check", case, "msg")) == ["a", "b", "c"]
-    engine.record_run(f"{ns}-e1", case, workflow="price_check", reads={tail: ["b", "c"]})
-    assert engine.current(tail) == ["b", "c"]
-    assert engine.due(case) == {}
-    engine.execute(
-        "INSERT INTO facts (workflow, case_id, kind, name, payload, at) "
-        "VALUES ('price_check', %s, 'event', 'msg', '\"d\"', now())",
-        [case],
+    count, page0, page1 = (
+        event_count_key("price_check", case, "msg"),
+        event_page_key("price_check", case, "msg", 0),
+        event_page_key("price_check", case, "msg", 1),
     )
-    assert engine.current(tail) == ["b", "c", "d"]
-    assert engine.due(case) == {case: f"read {tail}"}
+    assert engine.current(count) is ABSENT
+    with Client(engine.url, engine.schema) as client:
+        for i in range(EVENT_PAGE + 1):
+            client.send("price_check", case, "msg", i)
+    publish(engine, "price_check", case, "msg")
+    assert engine.current(count) == EVENT_PAGE + 1
+    assert engine.current(page0) == list(range(EVENT_PAGE))
+    assert engine.current(page1) == [EVENT_PAGE]
+    engine.record_run(f"{ns}-e1", case, workflow="price_check", reads={page0: list(range(EVENT_PAGE))})
+    assert engine.due(case) == {}
+    with Client(engine.url, engine.schema) as client:
+        client.send("price_check", case, "msg", "late")
+    publish(engine, "price_check", case, "msg")
+    assert engine.current(page1) == [EVENT_PAGE, "late"]
+    assert engine.current(count) == EVENT_PAGE + 2
+    assert engine.due(case) == {}
 
 
 def test_one_version_recorded_twice_resolves_to_the_larger_run_id(engine: Engine, ns: str) -> None:

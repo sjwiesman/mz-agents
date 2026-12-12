@@ -53,7 +53,7 @@ The handle of a case, however it was started. Making a handle writes nothing. **
 def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None
 ```
 
-Sends an event named `name` to a case. `payload` is any JSON-able value. Bodies read it with `ctx.events(name)`, and a body that reads events of that name re-runs. `ctx.signal(name)` waits for the first one.
+Sends an event named `name` to a case. `payload` is any JSON-able value. It returns once the event is stored. The runtime then publishes it at the end of the case's events of that name, and from then on bodies read it with `ctx.events(name)`, and a body that reads events of that name re-runs. `ctx.signal(name)` waits for the first one. Events one client sends are published in the order it sent them.
 
 #### `Client.stop`
 

@@ -185,8 +185,12 @@ class Materialize:
     def signal(self, ids: list[str]) -> None:
         for chunk in range(0, len(ids), 1000):
             part = ids[chunk : chunk + 1000]
-            values = ", ".join(["('scale_parked', %s, 'event', 'go', '\"ok\"'::jsonb, now())"] * len(part))
-            self.sim._sql(f"INSERT INTO facts (workflow, case_id, kind, name, payload, at) VALUES {values}", part)
+            values = ", ".join(["('scale_parked', %s, 'go', %s, 1, '\"ok\"'::jsonb, now())"] * len(part))
+            params = [v for case in part for v in (case, f"scale:{case}")]
+            self.sim._sql(
+                f"INSERT INTO event_inbox (workflow, case_id, name, producer, seq, payload, at) VALUES {values}",
+                params,
+            )
 
     def done(self) -> int:
         return self.sim._query("SELECT count(*) FROM finished WHERE workflow = 'scale_parked'")[0][0]

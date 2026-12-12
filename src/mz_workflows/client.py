@@ -16,7 +16,9 @@ Every write is visible to the runtime as soon as Materialize ingests it. Only
 from __future__ import annotations
 
 import asyncio
+import itertools
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -401,6 +403,7 @@ class Client:
         self.conn = psycopg.Connection[DictRow].connect(url, autocommit=True, row_factory=dict_row)
         exact_json(self.conn)
         self.conn.execute(f"SET search_path = {ident(schema)}")
+        self._producer, self._sent = uuid.uuid4().hex, itertools.count(1)
 
     def close(self) -> None:
         self.conn.close()
@@ -496,12 +499,22 @@ class Client:
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
         """Sends an event named `name` to a case. `payload` is any JSON-able value.
-        Bodies read it with `ctx.events(name)`, and a body that reads events of
-        that name re-runs."""
+        It returns once the event is stored. The runtime then publishes it at the end
+        of the case's events of that name, and from then on bodies read it with
+        `ctx.events(name)`, and a body that reads events of that name re-runs. Events
+        one client sends are published in the order it sent them."""
         self.conn.execute(
-            "INSERT INTO facts (workflow, case_id, kind, name, payload, at) VALUES (%s, %s, 'event', "
-            "%s, %s::jsonb, %s::text::mz_timestamp)",
-            [name_of(workflow), case_id, name, wire.dumps(to_json(payload)), self._now()],
+            "INSERT INTO event_inbox (workflow, case_id, name, producer, seq, payload, at) VALUES "
+            "(%s, %s, %s, %s, %s, %s::jsonb, %s::text::mz_timestamp)",
+            [
+                name_of(workflow),
+                case_id,
+                name,
+                self._producer,
+                next(self._sent),
+                wire.dumps(to_json(payload)),
+                self._now(),
+            ],
         )
 
     def result(self, workflow: Workflow | str, case_id: str) -> CaseResult | None:
@@ -1107,11 +1120,11 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
                 name = name[len(scope) + 1 :]
             when = "" if fire_at is None else f" at {_iso(fire_at)}"
             return f"timer {name}{when}"
-        if key.startswith("events:"):
+        if key.startswith("event_count:"):
             return f"event {parse_key(key).components[-1]!r}"
-        if key.startswith("events_since:"):
-            name, start = parse_key(key).components[2:]
-            return f"event {name!r} after the first {start}"
+        if key.startswith("event_page:"):
+            name, page = parse_key(key).components[2:]
+            return f"event {name!r}" if page == "0" else f"event {name!r} page {page}"
         if key.startswith("checkpoint:"):
             kind, _, name = parse_key(key).components[2].partition(":")
             return f"the newest iteration of {unescape(name.split('~', 1)[0])!r}"

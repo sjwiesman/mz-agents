@@ -26,6 +26,7 @@ from mz_workflows.runtime.db import Database, Pool
 from mz_workflows.runtime.deploy import deploy
 from mz_workflows.runtime.dispatch import Dispatcher, Kind
 from mz_workflows.runtime.effects import Effects, _effect
+from mz_workflows.runtime.events import EventPublisher
 from mz_workflows.runtime.local import stub
 from mz_workflows.runtime.registry import Registry
 from mz_workflows.runtime.sealer import Sealer
@@ -557,6 +558,19 @@ def seal_case(e: Engine, case: str, workflow: str = "order_exception") -> None:
         pool = Pool(Database(e.url, e.schema), size=2)
         try:
             await Sealer(pool, "test").handle_case((workflow, case))
+        finally:
+            await pool.close()
+
+    asyncio.run(run())
+
+
+def publish(e: Engine, workflow: str, case: str, name: str) -> None:
+    """Publishes the sent events of one stream, as the runtime's publish queue does."""
+
+    async def run() -> None:
+        pool = Pool(Database(e.url, e.schema), size=2)
+        try:
+            await EventPublisher(pool).handle((workflow, case, name))
         finally:
             await pool.close()
 

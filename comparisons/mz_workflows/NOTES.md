@@ -62,7 +62,7 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 
 - **Difficulty:** 2
 - **How it works:** `ctx.each("turns", ctx.events("message"), init=[])` runs each user message as one iteration: the agent loop of up to eight model turns, `lookup_order` as a read of `support.orders` restricted to the customer, `track_shipment` as an `@observable`, and the reply mail keyed by (conversation, `reply:<index>`). Each iteration runs inline as a sealed scope of the conversation's case and is fixed once it ends, with the history so far as its state. Each reply is committed. The body ends the case on a `closed` event, or after 30 days without a new message: it sleeps under a timer named for the number of replies, so each reply starts a new one.
-- **Gaps and workarounds:** A run reads the loop's checkpoint and only the messages after the newest sealed turn (`events_since:`), so the intent rows per message stay flat and no run reads the whole conversation (`tests/examples/test_cost.py`). Each iteration's seal holds the history as its state, so storage still grows with the square of the conversation's length. Each model or observable hop is at least one engine cycle, which is slow for interactive chat.
+- **Gaps and workarounds:** A run reads the loop's checkpoint and only the pages of messages after the newest sealed turn (`event_page:`), so the intent rows per message stay flat and no run reads the whole conversation (`tests/examples/test_cost.py`). Each iteration's seal holds the history as its state, so storage still grows with the square of the conversation's length. Each model or observable hop is at least one engine cycle, which is slow for interactive chat.
 
 ## S6. Paginated accumulation
 

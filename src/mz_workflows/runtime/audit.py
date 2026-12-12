@@ -31,7 +31,7 @@ from psycopg import sql
 
 from mz_workflows.protocol import wire
 from mz_workflows.runtime.db import exact_json
-from mz_workflows.runtime.deploy import DEFAULT_SCHEMA
+from mz_workflows.runtime.deploy import DEFAULT_SCHEMA, check_format
 
 TABLES = ("runs", "intents", "outbox", "seals", "decisions")
 UNARCHIVED = ("decisions",)  # Never archived: an operator's decision is kept as long as the engine.
@@ -96,8 +96,9 @@ def _where(schema: str, table: str, since: int) -> sql.Composable:
 def export(conn: psycopg.Connection, out: IO[str], since: int, schema: str = DEFAULT_SCHEMA) -> int:
     """Writes every run, intent, outbox row and seal stamped at or after `since` (epoch ms) to `out`, as
     JSON lines in the module's format, and returns how many lines it wrote. An intent is written when its
-    run is."""
+    run is. Raises EngineFormatError when the engine's tables are in another format than this code's."""
     exact_json(conn)
+    check_format(conn, schema)
     written = 0
     for table in TABLES:
         seen: set[str] = set()

@@ -332,7 +332,7 @@ def test_each_settles_iterations(sim: Simulation) -> None:
         "WHERE r.workflow = 'chat' AND r.case_id = 'e1' AND i.kind = 'read' "
         "AND i.scope LIKE 'each:turns:%%'"
     )
-    assert reads and not [k for (k,) in reads if k.startswith("events:")]
+    assert reads and not [k for (k,) in reads if k.startswith(("event_count:", "event_page:"))]
 
 
 def test_iteration_waiting_outside_its_loop_wakes(sim: Simulation) -> None:

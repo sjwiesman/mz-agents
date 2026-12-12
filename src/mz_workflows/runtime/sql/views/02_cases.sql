@@ -66,6 +66,13 @@ SELECT DISTINCT ON (workflow, row_key) workflow, row_key, n,
 FROM stay_heads
 ORDER BY workflow, row_key, n DESC;
 
+-- The streams with an event sent and not yet published, which the runtime
+-- publishes next.
+CREATE VIEW unpublished_events AS
+SELECT DISTINCT i.workflow, i.case_id, i.name
+FROM event_inbox i
+WHERE NOT EXISTS (SELECT FROM event_positions p WHERE p.producer = i.producer AND p.seq = i.seq);
+
 -- The events the runtime writes next: a row with no open stay arrives as its
 -- next stay, an open stay whose row is gone leaves, a stay that left departs
 -- once its grace has passed, and one whose row is back before that comes

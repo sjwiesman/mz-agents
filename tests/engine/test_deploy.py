@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import io
 from datetime import timedelta
 
 import pytest
 
 from mz_workflows.protocol import Manifest, manifest_hash
-from mz_workflows.runtime.deploy import RetireRefused, deploy, deployed, maintain, retire
+from mz_workflows.runtime.audit import export
+from mz_workflows.runtime.deploy import (
+    ENGINE_FORMAT,
+    EngineFormatError,
+    RetireRefused,
+    check_format,
+    deploy,
+    deployed,
+    maintain,
+    retire,
+)
 from mz_workflows.runtime.schema import SchemaError
 from tests.engine.harness import (
     SETUP,
@@ -109,3 +120,29 @@ def test_eligible_carries_the_code_version_of_the_declaring_run(engine: Engine, 
     engine.wait_for(lambda: admissible(engine, eid))
     assert engine.query("SELECT code_version FROM eligible WHERE effect_id = %s", [eid]) == [(served,)]
     assert eligible_row(engine, eid)[-1] == served
+
+
+def test_an_engine_in_another_format_is_refused(mz: str) -> None:
+    """The first deploy records the tables' format. Deploy, the deployed set (which run, maintain and retire
+    read) and export refuse an engine in another format, and an engine with a set but no format is format
+    1, deployed before formats were recorded."""
+    with fresh_deployed([version("v1")], SETUP) as e:
+        assert e.query("SELECT format FROM engine_format") == [(ENGINE_FORMAT,)]
+        deploy(e.conn, [version("v2")], e.schema)
+        assert e.query("SELECT count(*) FROM engine_format") == [(1,)]
+        check_format(e.conn, e.schema)
+
+        e.execute("INSERT INTO engine_format (format, at) VALUES (%s, now())", [ENGINE_FORMAT + 1])
+        for refused in (
+            lambda: deploy(e.conn, [version("v3")], e.schema),
+            lambda: deployed(e.conn, e.schema),
+            lambda: maintain(e.conn, e.schema),
+            lambda: export(e.conn, io.StringIO(), 0, e.schema),
+        ):
+            with pytest.raises(EngineFormatError, match=f"format {ENGINE_FORMAT + 1}"):
+                refused()
+        assert "v3" not in versions(e)
+
+        e.execute("DELETE FROM engine_format")
+        with pytest.raises(EngineFormatError, match="format 1"):
+            deployed(e.conn, e.schema)

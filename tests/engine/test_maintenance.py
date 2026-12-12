@@ -26,7 +26,7 @@ def observed(e: Engine, ns: str) -> list[list[tuple]]:
     are excluded: retention deletes them, and nothing reads them again."""
     like = f"%{ns}-%"
     views = [
-        "SELECT key, val::text FROM current WHERE key LIKE %s AND key NOT LIKE 'events:%%'",
+        "SELECT key, val::text FROM current WHERE key LIKE %s AND key NOT LIKE 'event%%'",
         "SELECT workflow, case_id, reason FROM due WHERE case_id LIKE %s",
         "SELECT workflow, case_id, fingerprint FROM approvals WHERE case_id LIKE %s",
         "SELECT workflow, case_id, status, output::text FROM case_results WHERE case_id LIKE %s",
@@ -187,7 +187,7 @@ def hot(e: Engine, case: str) -> list[int]:
 
 def test_archive_moves_a_settled_case(engine: Engine, ns: str) -> None:
     """A sealed case whose effects are settled moves to the archive once the retention period has passed:
-    runs, intents and seals, with its calls, logs and facts deleted. Its reads were deleted before, once
+    runs, intents and seals, with its calls, logs, facts and events deleted. Its reads were deleted before, once
     its effects were claimed. Its confirmed effect keeps its key as
     one retired outbox row, is no orphan, and its outcome stays readable."""
     e = engine
@@ -207,7 +207,13 @@ def test_archive_moves_a_settled_case(engine: Engine, ns: str) -> None:
         [f"{ns}-r1", PRICE, case],
     )
     e.execute(
-        f"INSERT INTO facts (workflow, case_id, kind, name, payload, at) VALUES (%s, %s, 'event', 'n', '{{}}', {OLD})",
+        f"INSERT INTO event_inbox (workflow, case_id, name, producer, seq, payload, at) "
+        f"VALUES (%s, %s, 'n', 'p', 1, '{{}}', {OLD})",
+        [PRICE, case],
+    )
+    e.execute(
+        f"INSERT INTO event_positions (workflow, case_id, name, producer, seq, n, at) "
+        f"VALUES (%s, %s, 'n', 'p', 1, 1, {OLD})",
         [PRICE, case],
     )
     outcome = e.current(outcome_key(eff["effect_id"]))
@@ -224,7 +230,15 @@ def test_archive_moves_a_settled_case(engine: Engine, ns: str) -> None:
             ("outbox", "effect_id", eff["effect_id"]),
         )
     ] == [1, 1, 1, 2]
-    assert e.query("SELECT count(*) FROM facts WHERE case_id = %s", [case]) == [(0,)]
+    assert (
+        e.query(
+            "SELECT count(*) FROM facts WHERE case_id = %s UNION ALL "
+            "SELECT count(*) FROM event_inbox WHERE case_id = %s UNION ALL "
+            "SELECT count(*) FROM event_positions WHERE case_id = %s",
+            [case, case, case],
+        )
+        == [(0,)] * 3
+    )
     assert e.query(
         "SELECT count(*) FROM requests WHERE fingerprint = %s UNION ALL "
         "SELECT count(*) FROM results WHERE fingerprint = %s UNION ALL "

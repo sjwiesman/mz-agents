@@ -60,6 +60,10 @@ class Round:
         self.pending: list[Pending[Any]] = []  # Every Pending created, to find those never awaited.
         self.loops: set[tuple[str, str]] = set()  # The (kind, name) of every ctx.each and ctx.loop reached.
         self.firsts: set[str] = set()  # The scope of every ctx.first run.
+        # The ctx.fold transitions running, outermost first, as (fold name, transition index), and the folds
+        # reached, by (scope, the transitions they run in, name). A fold is no scope: it changes neither.
+        self.replay: list[tuple[str, int]] = []
+        self.folds: set[tuple[str | None, tuple[tuple[str, int], ...], str]] = set()
         self.input_json: Any = None  # The body's input, which seeds its loops.
 
         # The step or iteration the body is in, as a scope path, and the ones it is nested in.

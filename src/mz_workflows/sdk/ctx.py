@@ -55,6 +55,7 @@ from mz_workflows.protocol.models import (
     ObserveCall,
     Spend,
 )
+from mz_workflows.sdk._fold import Transition, _Fold, transition_id
 from mz_workflows.sdk._loops import Each, Events, Loop
 from mz_workflows.sdk._pending import (
     EffectHandle,
@@ -201,6 +202,7 @@ class Rows(Generic[M]):
         them changes, and the predicate sees a row holding just those. The row
         is read on every run, so a later run returns it as soon as the
         predicate holds, even after a timeout returned None."""
+        self._ctx._not_in_fold("wait for a row")
         self._ctx._no_check("wait")
         return _Until(self._ctx, self._view, key, self._fields, predicate, timeout, name)
 
@@ -264,7 +266,7 @@ class Ctx:
         if workflow.cases is not None:
             self.key, self.stay = split_stay(request.case_id)
         self.reason: str = request.reason
-        self.now: datetime = datetime.fromtimestamp(request.read_at / 1000, tz=UTC)
+        self._now: datetime = datetime.fromtimestamp(request.read_at / 1000, tz=UTC)
         self._allowed_children = set(allowed_children)
         self._round = Round(request, workflow.name)
 
@@ -330,7 +332,9 @@ class Ctx:
         as a read-only sequence that is empty if there are none. A new event
         re-runs the body, which sees the whole sequence again: derive state from
         all of it rather than "the latest" one. The events are read when the
-        sequence is first used. Events are sent with `Client.send`.
+        sequence is first used, and only as much as that use needs: `len` and a
+        truth test read the count alone. Events are sent with `Client.send`, and
+        a body sees one once the runtime has published it.
 
             if ctx.events("closed"):
                 return ctx.end("closed")
@@ -338,6 +342,7 @@ class Ctx:
         `ctx.each` over it reads only the events its sealed iterations have
         not consumed, so a run of a long conversation reads no more than a run
         of a short one."""
+        self._not_in_fold("read events")
         return Events(self._round, name)
 
     def observe(
@@ -471,6 +476,7 @@ class Ctx:
         other workflow of the app), or awaiting raises UsageError. It also
         raises UsageError if one run starts the same child twice with different
         input."""
+        self._not_in_fold("start a child")
         self._no_check("start a child")
         name = workflow if isinstance(workflow, str) else workflow.name
         return _Child(self, name, row_id_text(key), input, output, timeout, retain)
@@ -512,6 +518,7 @@ class Ctx:
         calls `ctx.each` inside a step, an iteration, a check or a handler.
         `items` and every state must be JSON-able, and a state that is a model or
         dataclass is validated back into the type of `init`."""
+        self._not_in_fold("run ctx.each")
         self._claim("each", name)
         return Each(self._round, name, items, init)
 
@@ -547,8 +554,54 @@ class Ctx:
         `ctx.loop` inside a step, an iteration, a check or a handler. Every
         state must be JSON-able, and a state that is a model or dataclass is
         validated back into the type of `init`."""
+        self._not_in_fold("run ctx.loop")
         self._claim("loop", name)
         return Loop(self._round, name, init)
+
+    def fold(self, name: str, *, init: S, step: Transition[S, Any], inputs: Any = None) -> Pending[S]:
+        """Folds a state through `step`, a pure transition. Await it for the state of the transition that
+        returned Stop.
+
+            async def review(r: ReplayCtx, i: int, state: Review, invoice_id: str) -> Continue[Review] | Stop[Review]:
+                if i == 0:
+                    cents = r.rows(invoices, fields=("cents",))[invoice_id].cents
+                    return Continue(Review(cents=cents))
+                return Stop(replace(state, pay=state.cents < 5000))
+
+            decision = await ctx.fold("review", init=Review(), inputs=invoice_id, step=review)
+            if decision.pay:
+                ctx.commit(pay, Payment(invoice_id=invoice_id, cents=decision.cents))
+
+        Transition i runs as `await step(r, i, state, inputs)`, with the state transition i - 1 returned
+        (`init` for the first), and returns `Continue(state)` to go on or `Stop(state)` to end. Its reads,
+        observations and approvals belong to the code that awaits the fold, in its step or iteration if it
+        is in one: a fold is no scope, and is not sealed. A changed read re-runs the body as always, and the
+        fold with it.
+
+        `step` is an async function defined at module level, or a static method, and is a function of its
+        arguments and what it reads through `r` (a ReplayCtx): pass what it needs in `inputs`, never by
+        capture. Every state and `inputs` must be JSON-able; each transition gets its own copy, validated
+        back into the type of `init` when that is a model or dataclass. A transition declares nothing, and
+        the body's `Ctx` refuses, while one runs, anything `r` does not offer. Folds nest: `r.fold` runs one
+        inside a transition. Raises UsageError when `step` is a lambda, closure or bound method, a
+        transition returns anything but Continue or Stop, or one place reaches one name twice in a run."""
+        self._no_check("fold")
+        if not self.workflow.seals:
+            raise UsageError("ctx.fold runs in a workflow body, a step or an iteration, not in a handler")
+        transition_id(step)
+        rnd = self._round
+        place = (rnd.scope, tuple(rnd.replay), name)
+        if place in rnd.folds:
+            raise UsageError(f"ctx.fold({name!r}) reached twice in one place in one run; give each fold its own name")
+        rnd.folds.add(place)
+        return _Fold(self, name, init, step, inputs)
+
+    @property
+    def now(self) -> datetime:
+        """The snapshot's time, an aware UTC datetime. Use it instead of the wall clock: it is the same on
+        every replay of one round. A ctx.fold transition cannot read it: pass the time in `inputs`."""
+        self._not_in_fold("read the clock")
+        return self._now
 
     def step(self, step: StepFn[T], *args: Any, key: Any = None, timeout: timedelta | None = None) -> Pending[T]:
         """Runs `step` (a `@wf.step` of this workflow) on `args`. Await it for
@@ -578,6 +631,7 @@ class Ctx:
         raises ChildTimeoutError once the step has waited past the deadline,
         which is fixed when the step first waits. Raises UsageError if `step`
         belongs to another workflow or takes another number of args."""
+        self._not_in_fold("run a step")
         self._no_check("run a step")
         return _Step(self, step, args, key, timeout)
 
@@ -631,6 +685,7 @@ class Ctx:
         wins. A wait that raises while no earlier one has resolved makes the
         await raise it, and nothing is sealed. `name` must be unique within
         the step or iteration the body is in, or awaiting raises UsageError."""
+        self._not_in_fold("wait on the first of several")
         self._no_check("wait on the first of several")
         if not waits:
             raise UsageError("ctx.first needs at least one wait")
@@ -645,6 +700,7 @@ class Ctx:
 
         Await it to wait, or read its `fired` to go on either way: the body runs
         again when it fires."""
+        self._not_in_fold("sleep")
         self._no_check("sleep")
         return Timer(self, name, None, duration)
 
@@ -661,6 +717,7 @@ class Ctx:
         case's decision until the earliest of them, so either way a deadline
         moved out withdraws what it guarded (see `Timer.fired` for how the two
         forms differ)."""
+        self._not_in_fold("sleep")
         self._no_check("sleep")
         return Timer(self, name, when, None)
 
@@ -684,6 +741,7 @@ class Ctx:
         The undo's args are `undo_args(args, result)`, by default the effect's
         own args. Raises UsageError if the app does not serve the undone
         action."""
+        self._not_in_fold("undo")
         self._no_check("undo")
         return _Undo(self)
 
@@ -700,6 +758,7 @@ class Ctx:
                 return "closed without reply"
 
         Use `events` to see every event of a name."""
+        self._not_in_fold("wait for an event")
         self._no_check("wait")
         return _Signal(self, name, timeout)
 
@@ -766,6 +825,7 @@ class Ctx:
         another action or business key, an EffectUnknownError, an
         EffectAbandonedError or an EffectSupersededError: only an operator's
         decision reissues an effect that may have written."""
+        self._not_in_fold("declare an effect")
         self._no_check("declare an effect")
         _check_on_unknown(action, on_unknown)
         if action.undo is None:
@@ -853,6 +913,7 @@ class Ctx:
         to an object, if `once_per` is not one of the three, or if `reissue`
         is not the error of a `failed` effect of this action and business
         key."""
+        self._not_in_fold("declare an effect")
         self._no_check("declare an effect")
         _check_on_unknown(action, on_unknown)
         _check_once_per(action, once_per)
@@ -910,6 +971,7 @@ class Ctx:
 
         Reading it re-runs the body when the decision or an effect's state changes. Such a run
         replays recorded answers and decides the same, so it settles after one more run."""
+        self._not_in_fold("read what stands")
         self._no_check("read what stands")
         val = self._round.probe([standing_key(self.workflow.name, self.case_id)])[0]
         if val is ABSENT:
@@ -954,6 +1016,7 @@ class Ctx:
         the next issue. An `unknown` effect taken as `done` is `EffectOutcome("unknown", result=...)`,
         and an abandoned one carries EffectAbandonedError. Raises UsageError as the declaration would
         for its `reissue`, and without `once_per` for an action with no `undo=`."""
+        self._not_in_fold("read an outcome")
         _, args_json = self._effect_args(action, args)
         key = effect_key(action.key, args_json)
         if once_per is None:
@@ -981,6 +1044,7 @@ class Ctx:
         An effect counts as declared when the run declares its action and business key, with any
         args: a change of args is an update, not a retraction. While the body waits, here on the
         approval, the run is pending and everything that stands is held as it is."""
+        self._not_in_fold("read what stands")
         declared = {(e.action, e.key) for e in self._round.effects.values() if e.compensates is None}
         standing = self.standing().effects
         return tuple(e for e in standing if e.mode == "maintain" and (e.action, e.key) not in declared)
@@ -996,6 +1060,7 @@ class Ctx:
         left to the run's own declaration. One that failed or was undone is not kept: it never runs
         again under its ID, and declaring it again would only hide that. Raises UsageError inside a
         step or an iteration: what stands is the body's."""
+        self._not_in_fold("declare an effect")
         self._no_check("declare an effect")
         if self._round.scope is not None:
             raise UsageError("ctx.keep runs only in a workflow body: a step or an iteration has nothing standing")
@@ -1044,6 +1109,7 @@ class Ctx:
         current outcome, and the body re-runs when something it read changes.
 
         Raises UsageError inside a step, an iteration, a check or an undo."""
+        self._not_in_fold("end the case")
         if self._round.scope is not None or not self.workflow.seals:
             raise UsageError("ctx.end runs only in a workflow body, not in a step, an iteration, a check or an undo")
         return End(value)
@@ -1103,6 +1169,14 @@ class Ctx:
     def _no_check(self, what: str) -> None:
         if self.workflow.is_check:
             raise UsageError(f"a check may only read; it cannot {what}")
+
+    def _not_in_fold(self, what: str) -> None:
+        if self._round.replay:
+            name, index = self._round.replay[-1]
+            raise UsageError(
+                f"transition {index} of ctx.fold({name!r}) cannot {what}: a transition reads, observes, asks "
+                f"for approval and folds. Return what it decided as state, and act on it where the fold is awaited"
+            )
 
     def _claim(self, kind: str, name: str) -> None:
         """Checks that a `ctx.each` or `ctx.loop` named `name` may start here, once per run."""

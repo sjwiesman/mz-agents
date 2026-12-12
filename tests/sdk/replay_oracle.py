@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from mz_workflows.protocol.keys import events_since_source, input_key, result_key
+from mz_workflows.protocol.keys import EVENT_PAGE, event_count_key, event_page_key, input_key, result_key
 from mz_workflows.protocol.models import Call, Held, InvokeRequest, InvokeResponse, Snapshot
 from mz_workflows.protocol.verify import verify_invoke
 from mz_workflows.sdk.app import App
@@ -25,20 +25,29 @@ _ABSENT = object()
 
 @dataclass
 class World:
-    """Key values at one instant. A key not in `values` is absent, except that an `events_since:` key is
-    derived from its `events:` key as the engine derives it: the tail, absent when empty."""
+    """Key values at one instant. A key not in `values` is absent. `events` maps a stream (workflow,
+    case_id, name) to its published payloads, which are its `event_count:` and `event_page:` keys as the
+    engine pages them."""
 
     values: dict[str, Any] = field(default_factory=dict)
+    events: dict[tuple[str, str, str], list[Any]] = field(default_factory=dict)
+
+    def all(self) -> dict[str, Any]:
+        """Every present key, the event keys included."""
+        out = dict(self.values)
+        for (wf, case, name), payloads in self.events.items():
+            if payloads:
+                out[event_count_key(wf, case, name)] = len(payloads)
+            for page in range(0, len(payloads), EVENT_PAGE):
+                out[event_page_key(wf, case, name, page // EVENT_PAGE)] = payloads[page : page + EVENT_PAGE]
+        return out
 
     def get(self, key: str) -> Any:
-        if key.startswith("events_since:"):
-            source, start = events_since_source(key)
-            tail = list(self.values.get(source) or [])[start:]
-            return tail or _ABSENT
-        return self.values.get(key, _ABSENT)
+        return self.all().get(key, _ABSENT)
 
     def fetch(self, keys: Sequence[str]) -> dict[str, Any]:
-        return {k: v for k in keys if (v := self.get(k)) is not _ABSENT}
+        present = self.all()
+        return {k: present[k] for k in keys if k in present}
 
 
 @dataclass
@@ -80,10 +89,10 @@ def request(
 ) -> InvokeRequest:
     """An invocation of `workflow` for `case_id`. Its snapshot holds the case input from `world`, or with
     `prefill` every key of `world`, and absent keys are learned by fetching."""
-    values = dict(world.values) if prefill else {}
+    values = world.all() if prefill else {}
     key = input_key(workflow, case_id)
-    if key in world.values:
-        values[key] = world.values[key]
+    if (v := world.get(key)) is not _ABSENT:
+        values[key] = v
     return InvokeRequest(
         invocation_id=str(uuid.uuid4()),
         code_version=app.code_version,

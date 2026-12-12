@@ -32,8 +32,8 @@ from mz_workflows.protocol.keys import (
     checkpoint_key,
     child_result_key,
     decision_key,
-    events_key,
-    events_since_key,
+    event_count_key,
+    event_page_key,
     input_key,
     outcome_key,
     race_key,
@@ -166,14 +166,14 @@ KEYS = [
     ("race", ["order_exception", "case-3", f"confirm:{FP}"]),
     ("outcome", [FP]),
     ("decision", [FP]),
-    ("events", ["assistant", "conv-1", "message"]),
+    ("event_count", ["assistant", "conv-1", "message"]),
     ("version", ["order_exception", "case-3"]),
     ("undoable", ["trip", "t-1"]),
     ("standing", ["invoice_review", "INV-2"]),
     ("sealed", ["order_exception", "case-3", SCOPE]),
     ("sealed", ["assistant", "conv-1", f"each:turns~1:4/step:look:{'o%2F3'}"]),
     ("checkpoint", ["s6_statement", "cust-1:2026-10", "loop:pages"]),
-    ("events_since", ["assistant", "conv-1", "message", "12"]),
+    ("event_page", ["assistant", "conv-1", "message", "12"]),
 ]
 BUILDERS: dict[str, Callable[..., str]] = {
     "row": row_key,
@@ -184,13 +184,13 @@ BUILDERS: dict[str, Callable[..., str]] = {
     "race": race_key,
     "outcome": outcome_key,
     "decision": decision_key,
-    "events": events_key,
+    "event_count": event_count_key,
     "version": version_key,
     "undoable": undoable_key,
     "standing": standing_key,
     "sealed": sealed_key,
     "checkpoint": checkpoint_key,
-    "events_since": events_since_key,
+    "event_page": event_page_key,
 }
 
 INVALID_KEYS = [
@@ -217,8 +217,9 @@ INVALID_KEYS = [
     "sealed:w/c",
     "sealed:w/c/step:a/b",
     "checkpoint:w/c",
-    "events_since:w/c/n",
-    "events_since:w/c/n/x",
+    "event_page:w/c/n",
+    "event_page:w/c/n/x",
+    "events:w/c/n",
 ]
 
 # SQL ::text renderings of key column values, the row-id component of a row key.

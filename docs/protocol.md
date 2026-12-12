@@ -552,7 +552,7 @@ its children end the same way. A `stop` fact leaves a sealed case unchanged.
 | `error` | `{type, message, traceback}` for `failed`: `RoundResult.failure` on the wire. `RoundResult.error` is an item error instead: the invocation was refused or lost, and no other field is set (§9). |
 | `timing` | What the worker measured for the item: time queued, CPU time, time waiting for fetched values, and time from start to answer (§5.3). For logs and scheduling, never recorded with the run. |
 | `logs` | `ctx.log` entries. They are those of the attempt that answered, so an attempt that ended on a missing key logs nothing and each emission logs once. |
-| `suspended_on` | (`pending` only, at least one) The keys whose values made the body wait, each also in `reads`: the awaited `result:`, `outcome:`, `result:case:`, `events:`, `input:` or `after:` key, the `race:` key of a wait with a timeout, every awaited key of a `ctx.all`, and the `row:` keys of a `ctx.rows(view)[key]` or `rows.until`. A `row:` key of `rows.until` may be present: the body waits for the row to change. Operators read it as what the case waits on (`CaseHandle.describe`). |
+| `suspended_on` | (`pending` only, at least one) The keys whose values made the body wait, each also in `reads`: the awaited `result:`, `outcome:`, `result:case:`, `event_page:`, `input:` or `after:` key, the `race:` key of a wait with a timeout, every awaited key of a `ctx.all`, and the `row:` keys of a `ctx.rows(view)[key]` or `rows.until`. A `row:` key of `rows.until` may be present: the body waits for the row to change. Operators read it as what the case waits on (`CaseHandle.describe`). |
 | `sleeps_until` | (`pending` only) Set exactly when the run is a timed wait: every key of `suspended_on` is an `after:` key whose read's `fire_at` is above the request's `read_at`. Its value is the least of those `fire_at`. The runtime recomputes it and refuses a response whose value differs, in either direction, and records it in `runs.sleeps_until`. The engine accepts such a run as the case's decision until that deadline: what it declared stands, and what earlier runs declared that it did not reach is withdrawn. Every other pending run holds what earlier runs declared. |
 
 ### 5.3 Fetching keys
@@ -691,11 +691,11 @@ iteration it is nested in, so a component of a segment is escaped (§6.1):
   `each_seed`. Over a plain sequence, the loop reads the seals of its items from
   the last down to the first that is sealed, and fails with
   `StepInputChangedError` when that seal's `chain` differs. Over `ctx.events`,
-  it reads the loop's `checkpoint:` key instead, then the
-  `events_since:<wf>/<case>/<name>/<n>` key for the events after the `n`
-  iterations sealed, and fails with `StepInputChangedError` when the
-  checkpoint's `seed` differs. Once the checkpoint is `voided`, it reads the
-  `events:` key and the seals as over a plain sequence.
+  it reads the loop's `checkpoint:` key instead, then the stream's
+  `event_count:` key and the `event_page:` keys that hold the events after the
+  `n` iterations sealed, and fails with `StepInputChangedError` when the
+  checkpoint's `seed` differs. Once the checkpoint is `voided`, it reads every
+  page and the seals as over a plain sequence.
 - **First of several.** `ctx.first` resolves its waits in its scope, in
   argument order, and ends the scope with the first that resolves: `output`
   `{"index", "value"}` and `input` null. Once sealed, a run answers from the
@@ -764,8 +764,8 @@ live runs read with the inverse replacements.
 | `released:<effect_id>` | `{"by": "undo" \| "update" \| "decision"}`: the engine compensated the effect by an undo case or an update, or it is `unknown` and an operator chose `reissue` | The engine released nothing | `ctx.maintain` and `ctx.commit` in the body, to name the next issue (§7.3) |
 | `decision:<effect_id>` | `{"choice": "done" \| "reissue" \| "abandon", "result": <json or null>, "decided_by": <text>, "note": <text or null>}`: an operator's decision on an `unknown` effect | No decision | `ctx.maintain`, `ctx.commit` and their awaits, `ctx.outcome`, `EffectHandle.outcome` |
 | `obligation:<obligation>` | `[{"issue": <int>, "effect_id": <fp>, "args": <json>, "effect_issue": <int>}, ...]`: the effects `commitments` records for a commit obligation, oldest issue first (§7.3) | None recorded | `ctx.commit`, `ctx.outcome(once_per=)` |
-| `events:<wf>/<case>/<name>` | Array of payloads, oldest first. It appears with the first event, so a race on it is decided by the first event | No events | `ctx.events`, `ctx.signal` |
-| `events_since:<wf>/<case>/<name>/<n>` | The payloads of `events:<wf>/<case>/<name>` after the first `n`, oldest first. `current` holds the keys live runs read, and the runtime slices any other from the `events:` key | Fewer than `n + 1` events | `ctx.each` over `ctx.events` |
+| `event_count:<wf>/<case>/<name>` | The number of published events of the stream, an integer. The runtime publishes an event after `Client.send` stores it, at the end of its stream | No event published | `ctx.events` |
+| `event_page:<wf>/<case>/<name>/<p>` | The payloads of the published events at positions `32p` up to `32p + 32`, counted from 0, oldest first. A page changes only by growing at its end, until it holds 32. It appears with its first event, so a race on page 0 is decided by the first event published | None of those events published | `ctx.events`, `ctx.signal` (page 0) |
 | `version:<wf>/<case>` | The assigned code version (§4.3) | No rollout row assigns the case | runtime only |
 | `standing:<wf>/<case>` | `{"output": <json>, "effects": [...]}`: the output of the case's newest done run, and the effects that run declared outside steps and iterations, compensating effects left out, ordered by action, key and effect ID. Each effect is the object the run declared (`action`, `key`, `args`, `issue`, `spend`, `compensates`, which is null, `mode`, `commit_after_ms`, `commit_at_ms`) with `effect_id` and `state`. `state` is `confirmed`, `failed`, `unknown` or `compensated`, and null until the effect has one of those: a state on the way there is not reported, because a run that read it would be rolled back by its own effect's admission. Once `state` is set, `args` are the args the effect was sent with | The case is not live, or has no done run | `ctx.standing`, `ctx.retracting`, `ctx.keep` |
 | `undoable:<wf>/<case>` | `{"open": [...], "undoable": [...]}`. `open`: `{"effect_id", "state", "scopes"}` for each effect the case owns that compensates nothing and has no final state, with the scopes it was declared in, and `state` one of `unsent` (no outbox row, or a reservation the gate may still release), `in_flight` (an `attempting` row) or `unknown`. `undoable`: `{"effect_id", "action", "args", "result"}`, newest confirmed first: the confirmed effects whose action declares `undo`, owned by the case, those of the steps and iterations it still reaches included. Compensating and committed effects are in neither | Both lists empty | `ctx.undo` |
@@ -1187,7 +1187,7 @@ These go into `docs/sql-deltas.md`.
 | # | Change | Reason |
 |---|---|---|
 | S2 | `row:case/<wf>\|<case>/input` becomes `input:<wf>/<case>` | Uniform key grammar |
-| S3 | `row:event_log/…/events` becomes `events:<wf>/<case>/<name>` | Uniform key grammar |
+| S3 | `row:event_log/…/events` becomes `event_count:<wf>/<case>/<name>` and `event_page:<wf>/<case>/<name>/<p>` | Uniform key grammar, and a new event changes two keys of bounded size |
 | S4 | `valid_responses` loses the "later call with the same name" rule. Approval identity carries the material fields instead. | §7.2 |
 | S5 | Every generated ID component goes through the escaping expression | §6.1 |
 | S6 | Timer, deadline and race keys are `<wf>/<case>/<name>`, one per case | §6.3 |

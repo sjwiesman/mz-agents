@@ -637,13 +637,13 @@
       "key": "decision:0123456789abcdef0123456789abcdef"
     },
     {
-      "kind": "events",
+      "kind": "event_count",
       "components": [
         "assistant",
         "conv-1",
         "message"
       ],
-      "key": "events:assistant/conv-1/message"
+      "key": "event_count:assistant/conv-1/message"
     },
     {
       "kind": "version",
@@ -697,14 +697,14 @@
       "key": "checkpoint:s6_statement/cust-1:2026-10/loop:pages"
     },
     {
-      "kind": "events_since",
+      "kind": "event_page",
       "components": [
         "assistant",
         "conv-1",
         "message",
         "12"
       ],
-      "key": "events_since:assistant/conv-1/message/12"
+      "key": "event_page:assistant/conv-1/message/12"
     }
   ],
   "invalid_keys": [
@@ -731,8 +731,9 @@
     "sealed:w/c",
     "sealed:w/c/step:a/b",
     "checkpoint:w/c",
-    "events_since:w/c/n",
-    "events_since:w/c/n/x"
+    "event_page:w/c/n",
+    "event_page:w/c/n/x",
+    "events:w/c/n"
   ],
   "row_id_text": [
     {

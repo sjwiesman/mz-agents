@@ -23,8 +23,8 @@ PREFIXES = (
     "decision:",
     "released:",
     "obligation:",
-    "events:",
-    "events_since:",
+    "event_count:",
+    "event_page:",
     "version:",
     "undoable:",
     "standing:",
@@ -44,8 +44,8 @@ _ARITY = {
     "decision:": 1,
     "released:": 1,
     "obligation:": 1,
-    "events:": 3,
-    "events_since:": 4,
+    "event_count:": 3,
+    "event_page:": 4,
     "version:": 2,
     "undoable:": 2,
     "standing:": 2,
@@ -155,22 +155,20 @@ def obligation_key(obligation: str) -> str:
     return _build("obligation:", obligation)
 
 
-def events_key(workflow: str, case_id: str, name: str) -> str:
-    return _build("events:", workflow, case_id, name)
+# The number of events one `event_page:` key holds. The engine SQL pages with the same number.
+EVENT_PAGE = 32
 
 
-def events_since_key(workflow: str, case_id: str, name: str, start: int) -> str:
-    """The key of the events `name` sent to the case after the first `start`, oldest first."""
-    return _build("events_since:", workflow, case_id, name, str(start))
+def event_count_key(workflow: str, case_id: str, name: str) -> str:
+    """The number of published events `name` of the case. Absent while none is published."""
+    return _build("event_count:", workflow, case_id, name)
 
 
-def events_since_source(key: str) -> tuple[str, int]:
-    """The `events:` key an `events_since:` key is a tail of, and how many events the tail skips.
-    Raises InvalidKey for any other key."""
-    p = parse_key(key)
-    if p.prefix != "events_since:":
-        raise InvalidKey(f"{key!r} is not an events_since: key")
-    return events_key(*p.components[:3]), int(p.components[3])
+def event_page_key(workflow: str, case_id: str, name: str, page: int) -> str:
+    """The payloads of the published events `name` of the case at positions `page * EVENT_PAGE` up to
+    `(page + 1) * EVENT_PAGE`, counted from 0, oldest first. Absent while none of them is published. A
+    page changes only while it has fewer than `EVENT_PAGE` events, and only by growing at its end."""
+    return _build("event_page:", workflow, case_id, name, str(page))
 
 
 def version_key(workflow: str, case_id: str) -> str:
@@ -228,8 +226,8 @@ def parse_key(key: str) -> ParsedKey:
                     raise InvalidKey(f"{key!r}: component {p!r} is empty, or has a raw '|' or a bad escape")
             if prefix in _FINGERPRINT_PREFIXES and _FINGERPRINT.fullmatch(parts[0]) is None:
                 raise InvalidKey(f"{key!r}: {prefix} takes a fingerprint (32 lowercase hex digits)")
-            if prefix == "events_since:" and not (parts[3].isascii() and parts[3].isdigit()):
-                raise InvalidKey(f"{key!r}: events_since: ends with a count of events")
+            if prefix == "event_page:" and not (parts[3].isascii() and parts[3].isdigit()):
+                raise InvalidKey(f"{key!r}: event_page: ends with a page number")
             return ParsedKey(prefix, tuple(unescape(p) for p in parts))
     raise InvalidKey(f"{key!r} has no known prefix")
 

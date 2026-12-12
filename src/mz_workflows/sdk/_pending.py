@@ -21,7 +21,7 @@ from mz_workflows.protocol.keys import (
     child_result_key,
     confirm_race_name,
     decision_key,
-    events_key,
+    event_page_key,
     loop_of,
     outcome_key,
     parse_key,
@@ -470,7 +470,7 @@ class _Signal(Pending[Any]):
 
     def _resolve(self) -> Any:
         ctx, rnd = self._ctx, self._round
-        key = events_key(ctx.workflow.name, ctx.case_id, self.name)
+        key = event_page_key(ctx.workflow.name, ctx.case_id, self.name, 0)
         val = rnd.await_key(key, timeout=self.timeout, race=rnd.scoped(f"signal:{self.name}"))
         if val is TIMED_OUT:
             raise SignalTimeoutError(self.name, self.timeout)

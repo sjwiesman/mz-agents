@@ -87,17 +87,44 @@ CREATE TABLE IF NOT EXISTS results (
 
 -- What applications and operators tell a case, stamped with logical times:
 --   start   the case exists, with `payload` as its input (SQL NULL for none)
---   event   an event `name` with `payload`, read through `events:<wf>/<case>/<name>`
 --   stop    the case ends as if its row left, unless it already ended with
 --           `ctx.end`: the effects it and the children only it reaches
 --           declared and did not commit are orphans
--- `name` is set on events only.
+-- `name` is unused.
 CREATE TABLE IF NOT EXISTS facts (
     workflow text,
     case_id  text,
-    kind     text,              -- start | event | stop
+    kind     text,              -- start | stop
     name     text,
     payload  jsonb,
+    at       mz_timestamp
+);
+
+-- Events sent to a case, as their senders wrote them. An event is identified
+-- by (producer, seq): `producer` names one sender and `seq` counts its events
+-- from 1, so a sender's events are ordered by `seq`. `at` is when it was sent.
+-- No body reads this table: an event is read once it is published.
+CREATE TABLE IF NOT EXISTS event_inbox (
+    workflow text,
+    case_id  text,
+    name     text,
+    producer text,
+    seq      bigint,
+    payload  jsonb,
+    at       mz_timestamp
+);
+
+-- The published events, written by the runtime alone. `n` is the event's
+-- position in the stream (workflow, case_id, name), counted from 1 with no
+-- gaps, and `at` is when it was published. A stream only grows at its end, and
+-- its positions are stamped in the order they were written.
+CREATE TABLE IF NOT EXISTS event_positions (
+    workflow text,
+    case_id  text,
+    name     text,
+    producer text,
+    seq      bigint,
+    n        bigint,
     at       mz_timestamp
 );
 
@@ -313,6 +340,13 @@ CREATE TABLE IF NOT EXISTS deployed_sets (
     at     mz_timestamp
 );
 
+-- The format of this engine's tables, written by the first deploy. Code reads
+-- an engine only in its own format (ENGINE_FORMAT in runtime/deploy.py).
+CREATE TABLE IF NOT EXISTS engine_format (
+    format int,
+    at     mz_timestamp
+);
+
 CREATE INDEX IF NOT EXISTS runs_run_id ON runs (run_id);
 CREATE INDEX IF NOT EXISTS runs_case ON runs (workflow, case_id);
 CREATE INDEX IF NOT EXISTS intents_run_id ON intents (run_id);
@@ -322,3 +356,5 @@ CREATE INDEX IF NOT EXISTS declared_ref ON declared (ref);
 CREATE INDEX IF NOT EXISTS requests_fingerprint ON requests (fingerprint);
 CREATE INDEX IF NOT EXISTS outbox_effect_id ON outbox (effect_id);
 CREATE INDEX IF NOT EXISTS outbox_action_key ON outbox (action, key);
+CREATE INDEX IF NOT EXISTS event_inbox_stream ON event_inbox (workflow, case_id, name);
+CREATE INDEX IF NOT EXISTS event_positions_stream ON event_positions (workflow, case_id, name);

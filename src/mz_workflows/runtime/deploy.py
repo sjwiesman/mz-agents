@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 
 import psycopg
+from psycopg import sql
 
 from mz_workflows.protocol import Manifest, manifest_hash
 from mz_workflows.runtime.registry import Deployed
@@ -23,6 +24,11 @@ from mz_workflows.runtime.schema import DEFAULT_RETENTION, EngineSchema, SchemaE
 from mz_workflows.runtime.sqltext import ident, statements
 
 DEFAULT_SCHEMA = "agents"  # "mz_" schema prefixes are reserved
+
+# The format of the engine's tables. A change to what the tables hold, or to how a row is read, that this
+# code cannot read in an engine deployed before it takes the next number. An engine deployed before the
+# format was recorded is format 1.
+ENGINE_FORMAT = 2
 
 
 def _execute_all(conn: psycopg.Connection, sql: str) -> None:
@@ -70,11 +76,34 @@ def _stored(conn: psycopg.Connection) -> list[Deployed]:
     return sorted(found, key=lambda d: (d.at, d.manifest.code_version))
 
 
+def _format(conn: psycopg.Connection, schema: str) -> int | None:
+    """The format the tables in `schema` record, 1 for an engine deployed before formats were recorded, or
+    None for an engine with nothing deployed."""
+    s = sql.Identifier(schema)
+    try:
+        row = conn.execute(sql.SQL("SELECT max(format) FROM {}.engine_format").format(s)).fetchone()
+    except psycopg.errors.UndefinedTable:
+        row = None
+    if row is not None and row[0] is not None:
+        return int(row[0])
+    return 1 if conn.execute(sql.SQL("SELECT 1 FROM {}.deployed_sets LIMIT 1").format(s)).fetchone() else None
+
+
+def check_format(conn: psycopg.Connection, schema: str = DEFAULT_SCHEMA) -> None:
+    """Raises EngineFormatError when the engine in `schema` has tables in another format than this code's,
+    and lets UndefinedTable propagate when no engine is deployed there."""
+    found = _format(conn, schema)
+    if found is not None and found != ENGINE_FORMAT:
+        raise EngineFormatError(schema, found)
+
+
 def deployed(conn: psycopg.Connection, schema: str = DEFAULT_SCHEMA) -> list[Deployed]:
     """The deployed set of the engine in `schema`, oldest first. Raises NotDeployed when no engine is
-    deployed there. `conn` must be in autocommit mode, and is left with `search_path` set to `schema`."""
+    deployed there, and EngineFormatError when its tables are in another format than this code's. `conn`
+    must be in autocommit mode, and is left with `search_path` set to `schema`."""
     use_schema(conn, schema)
     try:
+        check_format(conn, schema)
         return _stored(conn)
     except psycopg.errors.UndefinedTable:
         raise NotDeployed(f"no engine is deployed in schema {schema}: run `mz-workflows deploy` first") from None
@@ -82,6 +111,18 @@ def deployed(conn: psycopg.Connection, schema: str = DEFAULT_SCHEMA) -> list[Dep
 
 class NotDeployed(RuntimeError):
     """The schema holds no engine."""
+
+
+class EngineFormatError(RuntimeError):
+    """The engine's tables are in a format this code does not read."""
+
+    def __init__(self, schema: str, found: int) -> None:
+        self.schema, self.found = schema, found
+        super().__init__(
+            f"the engine in schema {schema} has tables in format {found}, and this code reads format "
+            f"{ENGINE_FORMAT}: export what you need to keep (`mz-workflows export`, with code of format {found}), "
+            f"then `mz-workflows reset` and deploy again"
+        )
 
 
 class RetireRefused(RuntimeError):
@@ -112,6 +153,10 @@ def _install(conn: psycopg.Connection, schema: str, prior: list[Deployed], now: 
                 "VALUES (%s, %s, %s, %s::text::mz_timestamp)",
                 [d.hash, d.manifest.code_version, d.manifest.model_dump_json(by_alias=True), str(at)],
             )
+    if _format(conn, schema) is None:
+        conn.execute(
+            "INSERT INTO engine_format (format, at) VALUES (%s, %s::text::mz_timestamp)", [ENGINE_FORMAT, str(at)]
+        )
     if {d.hash for d in prior} != {d.hash for d in now} or last is None or last[0] is None:
         conn.execute(
             "INSERT INTO deployed_sets (hashes, at) VALUES (%s::jsonb, %s::text::mz_timestamp)",
@@ -134,11 +179,13 @@ def deploy(
 
     The deployed set becomes the current set plus `manifests`, a manifest taking the place of the one
     deployed for its code version. With `replace` it becomes exactly `manifests`. Raises SchemaError,
-    writing nothing, when the set's manifests cannot be deployed together. `conn` must be in autocommit
+    writing nothing, when the set's manifests cannot be deployed together, and EngineFormatError when the
+    engine's tables are in another format than this code's. `conn` must be in autocommit
     mode, and is left with `search_path` set to `schema`."""
     conn.execute(f"CREATE SCHEMA IF NOT EXISTS {ident(schema)}")
     use_schema(conn, schema)
     _execute_all(conn, tables_sql())
+    check_format(conn, schema)
     prior = _stored(conn)
     given = {m.code_version: m for m in manifests}
     if len(given) != len(manifests):

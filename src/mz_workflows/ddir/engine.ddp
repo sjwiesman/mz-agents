@@ -56,7 +56,7 @@ let seal_values = input "seal_values" : ((int, int), (int, int, int, int, int, L
 -- The seals granted before a restart, from the runtime's log: (workflow, case, scope) -> (run, at, then
 -- the columns of seal_values). The program keeps every seal it grants after that itself.
 let seals_restored = input "seals_restored" : ((int, int, int), (int, int, int, int, int, int, int, List(int)));
--- key -> (since, value): values the runtime keeps from rows only it writes, events:, events_since: and
+-- key -> (since, value): values the runtime keeps from rows only it writes, event_count:, event_page: and
 -- checkpoint: keys.
 let values = input "values" : ((int), (int, int));
 -- run -> (result:case: key, value) of a run that failed.

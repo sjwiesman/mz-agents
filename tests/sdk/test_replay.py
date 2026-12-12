@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from mz_workflows import App, Ctx, Workflow, observable, view
 from mz_workflows.agents import Read, model, run_agent
 from mz_workflows.agents.testing import Turn, scripted
-from mz_workflows.protocol.keys import events_key, input_key, row_key
+from mz_workflows.protocol.keys import input_key, row_key
 from mz_workflows.protocol.models import Call
 
 from .replay_oracle import World, answer_calls, cold_trace
@@ -133,7 +133,7 @@ def test_paging_loop_reads_one_checkpoint() -> None:
 
 
 def test_events_loop_decides_the_same_on_any_snapshot() -> None:
-    world = World({input_key("chat", "c"): {}, events_key("chat", "c", "message"): [{"text": "ab"}, {"text": "cde"}]})
+    world = World({input_key("chat", "c"): {}}, {("chat", "c", "message"): [{"text": "ab"}, {"text": "cde"}]})
     lazy = cold_trace(APP, "chat", "c", world)
     warm = cold_trace(APP, "chat", "c", world, prefill=True)
     assert lazy.normalized == warm.normalized

@@ -49,7 +49,10 @@ WHERE NOT EXISTS (SELECT FROM requests c WHERE c.fingerprint = r.fingerprint);
 DELETE FROM logs WHERE (workflow, case_id) IN (
     SELECT workflow, case_id FROM finished WHERE at < now() - /*@RETENTION@*/);
 
-DELETE FROM facts WHERE kind = 'event' AND (workflow, case_id) IN (
+DELETE FROM event_inbox WHERE (workflow, case_id) IN (
+    SELECT workflow, case_id FROM finished WHERE at < now() - /*@RETENTION@*/);
+
+DELETE FROM event_positions WHERE (workflow, case_id) IN (
     SELECT workflow, case_id FROM finished WHERE at < now() - /*@RETENTION@*/);
 
 -- Archiving. A case is archived once it ended over the retention period ago
@@ -138,7 +141,9 @@ WHERE NOT EXISTS (SELECT FROM requests c WHERE c.fingerprint = r.fingerprint);
 
 DELETE FROM logs WHERE (workflow, case_id) IN (SELECT workflow, case_id FROM archiving_cases);
 
-DELETE FROM facts WHERE kind = 'event' AND (workflow, case_id) IN (SELECT workflow, case_id FROM archiving_cases);
+DELETE FROM event_inbox WHERE (workflow, case_id) IN (SELECT workflow, case_id FROM archiving_cases);
+
+DELETE FROM event_positions WHERE (workflow, case_id) IN (SELECT workflow, case_id FROM archiving_cases);
 
 -- The effects to compact, each with its state and its newest outbox row's
 -- time: those archived cases declared that no other case's runs declare and

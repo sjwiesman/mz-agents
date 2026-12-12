@@ -3,6 +3,7 @@ them to the runtime from an `App`. Workflow code imports these names from `mz_wo
 re-exports `__all__`.
 """
 
+from mz_workflows.sdk._fold import Continue, ReplayCtx, Stop
 from mz_workflows.sdk._loops import Each, Events, Iteration, Loop
 from mz_workflows.sdk._pending import (
     ApprovalOutcome,
@@ -86,6 +87,9 @@ __all__ = [
     "Loop",
     "Events",
     "Iteration",
+    "Continue",
+    "Stop",
+    "ReplayCtx",
     "ApprovalOutcome",
     "LogLevel",
     "EffectHandle",

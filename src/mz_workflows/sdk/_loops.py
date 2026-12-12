@@ -11,9 +11,10 @@ from mz_workflows.protocol.identity import (
     each_seed,
 )
 from mz_workflows.protocol.keys import (
+    EVENT_PAGE,
     checkpoint_key,
-    events_key,
-    events_since_key,
+    event_count_key,
+    event_page_key,
     sealed_key,
 )
 from mz_workflows.protocol.models import ScopeDone
@@ -64,28 +65,39 @@ def _decode_like(example: Any, value: Any) -> Any:
 class Events(Sequence[Any]):
     """The events of one name sent to a case.
 
-    The payloads of the events of one name sent to the case, oldest first, as
-    `ctx.events` returns them. The events are read when the sequence is first
-    used, as a read of the code that called `ctx.events`. `ctx.each` over it
-    reads only the events its sealed iterations have not consumed."""
+    The payloads of the published events of one name sent to the case, oldest
+    first, as `ctx.events` returns them. They are read when the sequence is first
+    used, as reads of the code that called `ctx.events`: its length reads the
+    count alone, an index reads the count and the page that holds it, and
+    iterating reads every page. `ctx.each` over it reads only the pages its
+    sealed iterations have not consumed."""
 
     def __init__(self, rnd: Round, name: str) -> None:
         self._round, self.name, self._scope = rnd, name, rnd.scope
-        self._items: list[Any] | None = None
+        self._count: int | None = None
+        self._pages: dict[int, list[Any]] = {}
 
-    def _load(self) -> list[Any]:
-        if self._items is None:
-            val = self._round.get(events_key(self._round.workflow, self._round.case_id, self.name), scope=self._scope)
-            self._items = [] if val is ABSENT else list(val)
-        return self._items
+    def _len(self) -> int:
+        if self._count is None:
+            rnd = self._round
+            val = rnd.get(event_count_key(rnd.workflow, rnd.case_id, self.name), scope=self._scope)
+            self._count = 0 if val is ABSENT else int(val)
+        return self._count
+
+    def _page(self, page: int) -> list[Any]:
+        if page not in self._pages:
+            rnd = self._round
+            val = rnd.get(event_page_key(rnd.workflow, rnd.case_id, self.name, page), scope=self._scope)
+            self._pages[page] = [] if val is ABSENT else list(val)
+        return self._pages[page]
 
     def tail(self, start: int) -> list[Any]:
-        """The events after the first `start`, read as `events_since:` without reading the others."""
-        if self._items is not None:
-            return self._items[start:]
-        rnd = self._round
-        val = rnd.get(events_since_key(rnd.workflow, rnd.case_id, self.name, start), scope=self._scope)
-        return [] if val is ABSENT else list(val)
+        """The events after the first `start`, read from the pages that hold them alone."""
+        n = self._len()
+        out: list[Any] = []
+        for page in range(start // EVENT_PAGE, -(-n // EVENT_PAGE)):
+            out += self._page(page)
+        return out[start % EVENT_PAGE :] if start < n else []
 
     @overload
     def __getitem__(self, i: int) -> Any: ...
@@ -93,23 +105,29 @@ class Events(Sequence[Any]):
     def __getitem__(self, i: slice) -> list[Any]: ...
 
     def __getitem__(self, i: int | slice) -> Any:
-        return self._load()[i]
+        n = self._len()
+        if isinstance(i, slice):
+            return [self[j] for j in range(*i.indices(n))]
+        j = i + n if i < 0 else i
+        if not 0 <= j < n:
+            raise IndexError(f"events {self.name!r}: index {i} out of range for {n} events")
+        return self._page(j // EVENT_PAGE)[j % EVENT_PAGE]
 
     def __len__(self) -> int:
-        return len(self._load())
+        return self._len()
 
     def __iter__(self) -> Iterator[Any]:
-        return iter(self._load())
+        return iter(self.tail(0))
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, Events):
-            other = other._load()
-        return self._load() == other
+            other = other.tail(0)
+        return self.tail(0) == other
 
     __hash__ = None  # type: ignore[assignment]
 
     def __repr__(self) -> str:
-        return f"Events({self.name!r}, {self._load()!r})"
+        return f"Events({self.name!r}, {self.tail(0)!r})"
 
 
 class Each(Generic[T, S]):

@@ -713,3 +713,36 @@ ever ran or every row of the user relations.
 - **Recovery.** A runtime at start releases an `admitted` reservation another
   runtime left, in that owner's name, and `eligible` offers the effect again.
   It resumes `attempting` effects in the background, beside admission.
+
+### D25. Narrow reads, published and paged events, and the engine format (done)
+
+- **Narrow invoker reads.** The invoker reads a case's previous run from
+  `newest_runs`, its timers from `timer_seals`, and `seal_state` only at the
+  scopes that enclose the run's peeks, through `seal_state_scope`. It reads
+  the held state of a pending run only when that run peeked. `_record`
+  looks up the declarations it needs by ref. What it reads at those scopes
+  and keys is unchanged, so no rule changes (`formal/MODEL.md`, K1).
+- **Events are published.** Events leave `facts` for two tables.
+  `event_inbox` holds what senders write, each event identified by
+  `(producer, seq)`. `event_positions` is written by the runtime alone: each
+  event's position in its stream and the time it was published. The view
+  `unpublished_events` feeds the runtime's `EventPublisher`, which assigns the
+  next positions of a stream in one `INSERT ... SELECT`. Materialize runs it
+  atomically, so several runtimes never give two events one position.
+  A stream is read as its `event_count:` key and its `event_page:` keys, each
+  page 32 events in position order, and a page's `since` is its first
+  publication. A new event changes the count and the last page alone, where
+  the `events:` key it replaces re-aggregated the whole stream and each
+  `events_since:` key a run read re-sliced it. Before, a sender stamped an event with its
+  own read of the clock and the view ordered by that stamp. Two senders could
+  commit out of stamp order, so a stream could gain an event before one a body
+  had already read, and events with one stamp had no order. An event stamped
+  before a deadline could also arrive after a body saw the race time out
+  (`formal/MODEL.md`, DD42).
+- **Maintenance.** The retention and archive arms delete both tables' rows of
+  a case where they deleted its event facts.
+- **Engine format.** `engine_format` records the format of the tables,
+  written by the first deploy. Deploy, `deployed` (which the runtime,
+  maintenance and retire read) and export refuse an engine in another format.
+  An engine with a deployed set and no format row is format 1. Events moving
+  out of `facts` is format 2.

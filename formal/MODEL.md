@@ -44,10 +44,10 @@ The model guarantees its properties under these assumptions.
 |---|---|
 | H1 | Materialize is strictly serializable for the runtime's statements. A read transaction reads every key at one timestamp. Every connection sets `transaction_isolation = 'strict serializable'` and the runtime refuses to start otherwise. |
 | H2 | At most one runtime process runs against an engine schema. A restarted runtime starts after the one before it has stopped. |
-| H3 | A body is a function of its snapshot, `ctx.now` and the code version. It does no I/O outside `ctx`. |
+| H3 | A body is a function of its snapshot, `ctx.now` and the code version. It does no I/O outside `ctx`. A `ctx.fold` transition is a function of its index, its incoming state, its inputs and what it reads, at the code version: it reads neither `ctx.now` nor anything outside its `ReplayCtx` (DD43). |
 | H4 | A tool may be called more than once. |
 | H5 | An action body classifies the outcome of a request honestly: `ok` means the write happened, `retryable` and `permanent` mean that this request did not write, `unknown` means either. A type the author lists in `retryable=` or `permanent=` of the action is the author's promise that an exception of that type means no request was sent, or that the request did not write: it is answered as that refusal. An exception the body does not classify and the author does not list is `unknown` (DD27, DD31). A lost response, where no answer reaches the runtime, also means either. A refusal says nothing about an earlier request for the same effect: a target, or a gateway in front of it, may refuse a request for an effect it already wrote. The target of an action with a window deduplicates by idempotency key, and replays the first result, for at least `ttl` plus one request timeout. |
-| H6 | Rows of one table that a view orders by `at` carry stamps in commit order. This holds because one runtime writes them and a write commits after every time already read. |
+| H6 | Rows of one table that a view orders by `at` carry stamps in commit order. This holds because one runtime writes them and a write commits after every time already read. Events are such rows once published: their senders do not write them (DD42). |
 | H7 | No undo case, check case or descendant of one declares an effect that can be an orphan, and child nesting is acyclic. `cases` fails with an error at a recursion limit otherwise. |
 | H8 | For liveness only: every runtime loop that has work takes its next step, a dead runtime restarts, a worker of every deployed code version is eventually connected with free capacity and answers, and inputs change finitely often. |
 | H9 | An `unknown` effect is reissued only on an operator's decision to reissue it. An effect has at most one decision, written while the effect is `unknown`, and the decision is never taken back. The SDK enforces the first: the one path to that reissue is `ctx.maintain` or `ctx.commit` applying the decision it read, and `reissue=` refuses the errors of an `unknown` effect. `Client.decide` enforces the second (DD28). |
@@ -491,6 +491,10 @@ Why not resume at `p`'s `read_at` for every read. The awaited key was absent the
 
 What it gives up. A run's reads are no longer all of one instant: a held peek is older than the premises read beside it, and a peek and a premise derived from one source row may disagree within the run. This is the lag DD39 already accepts, between a run and the present, seen inside the run. After a long wait the held value is as old as the wait. No rule reads a peek, so no validity, acceptance, ownership or gate rule changes, and every property of section 5 holds unchanged (`PeekAwait`). The property the rule adds is **PeekHoldsOnContinue**, an action property: a run of P begun while the peek of the newest run of P holds, peeking where it peeked, sees the value it saw. A peek in the body holds while that run is continued (`PeekAwait`), a peek in S while y, the read inside S, did not move, whatever x did (`PeekStepAwait`). `Mut_PH` reads q afresh in every run and `Mut_PS` holds a peek in S by the body's rule, and each violates it. The Lean statements are `holdsOf_outside` and `continue_holds_peeks`.
 
+**DD42. An event is read once the runtime publishes it.** A sender writes an event to an inbox, stamped by its own read of the clock, and no body reads the inbox. Two senders can commit out of the order of their stamps, so an inbox ordered by stamp could gain an event before one a body already read (H6 fails), and an event stamped before a deadline could arrive after a body saw the timeout of a race on it. The runtime publishes the events of a stream: it appends each to the end of the stream, at the next position, stamped with the clock at publication. A body reads the published stream in position order, and a race on it is won by an event published before the deadline. Two properties follow. `PrefixStable`: a published prefix never changes, so a run that read the first n events of a stream reads the same n events at any later instant. `RaceFinal`: once a body saw a race time out, no later publication wins it. One sender's events are published in the order it sent them. Nothing is promised about two senders beyond a total order the runtime fixes. `formal/spec/Publication.tla` checks both properties and liveness, every sent event is published. Two mutations show they are not vacuous: `Mut_PubOrder` makes an event visible from its submission, in stamp order, which is how events were read before, and breaks `PrefixStable`. `Mut_PubStamp` publishes in order but keeps the sender's stamp, and breaks `RaceFinal`. The Lean statements are `publish_prefix` and `late_publish_loses`.
+
+**DD43. A fold is code in the scope that awaits it.** `ctx.fold` runs a transition function from an initial state until one returns `Stop`. A transition reads, observes, asks for approval and folds, in the scope of the code that awaits the fold, and declares nothing. A fold is no scope: it adds nothing to `scopes_done`, no seal and no generation, so no rule of this model sees it, and a run with a fold records what the same code written in the body records. What the engine model needs of it is H3, restated for transitions. Reuse of recorded transitions is the worker's business: `reuseFold_eq_coldFold` shows that a fold that reuses records whose results equal the transition's on their incoming state gives what the cold fold gives, for any prefix of reused transitions, any mix with recomputed ones, and records reused again once a recomputed transition reaches their state. `nested_fold_same_step` carries the result into nested folds.
+
 ## 7. Open questions
 
 None.
@@ -623,6 +627,7 @@ For each rule: what implements it, and what in today's code changes. `views/` is
 ### K8 Time
 
 - **Changes.** `Database.connect` in `rt/db.py` sets `transaction_isolation = 'strict serializable'`, and the client does the same.
+- **Events (DD42).** `Client.send` writes `event_inbox`. The runtime's `EventPublisher`, fed by the view `unpublished_events`, writes `event_positions` in one `INSERT ... SELECT`, which Materialize runs atomically: the next positions of the stream, stamped with the clock of the write. `current_base` builds a stream's `event_count:` key and its `event_page:` keys of 32 events from `event_positions` in position order, and a page's `since` is the stamp of its first event, so a race on page 0, as `ctx.signal` makes, compares the first publication with the deadline. In ddir the store is the single writer: it appends an event to its stream and stamps it when it records it.
 
 ### Maintenance and recovery
 
@@ -1089,15 +1094,27 @@ cd formal/spec && ./mk.sh && ./check.sh
 
 A `Mut_` config, a `Sleep_Witness` config and `Peek_Lag` report `VIOLATED`, which is the wanted result, and `check.sh` marks each line `ok` when the verdict is the wanted one and `UNEXPECTED` otherwise.
 
+### TLA+: `formal/spec/Publication.tla`
+
+Event publication (DD42), apart from `Model.tla`, whose world abstracts a stream as a key that flips. Two senders each send two events, stamped by a clock that may lag the logical one. The runtime publishes the oldest unpublished event of a sender at the end of the stream, a fair step. The logical clock ticks to 3, and a race on the stream has its deadline at 2. A config names this module on a line `\* MODULE Publication`, which `check.sh` reads.
+
+| Config | Checks | Expected | States | Depth |
+|---|---|---|---|---|
+| `Publication` | `TypeOK`, `OncePublished`, `ProducerOrder`, `RaceFinal`, `PrefixStable`, `AllPublished` | holds | 72,630 | 13 |
+| `Mut_PubOrder` | `PrefixStable`, with events visible from their submission in stamp order | violated | 38 | 4 |
+| `Mut_PubStamp` | `RaceFinal`, with publication in order but the sender's stamp kept | violated | 672 | 7 |
+
 ### Lean: `formal/lean/Model.lean`
 
-Lean 4.31.0, core only. `./check.sh` in `formal/lean` compiles the five record files to `.build/` and checks `Model.lean` against them. `./check.sh axioms` prints `#print axioms` for every theorem. 135 theorems, no `sorry`. Axioms: `propext`, `Quot.sound` and `Classical.choice`, the three of Lean core, and no other.
+Lean 4.31.0, core only. `./check.sh` in `formal/lean` compiles the five record files to `.build/` and checks `Model.lean` against them. `./check.sh axioms` prints `#print axioms` for every theorem. 140 theorems, no `sorry`. Axioms: `propext`, `Quot.sound` and `Classical.choice`, the three of Lean core, and no other.
 
 | Theorem | Statement |
 |---|---|
 | `levels_nest`, `decided_iff` | The levels nest. `decided` is "settled, and the latest run is accepted, done or a timed wait, did not fail and is not rolled back". |
 | `sealed_accepted`, `sealed_done`, `sealed_owning`, `sealed_owns` | The sealed run is done and accepted: a finished case needs a done run. A finished case's owning run is its sealed run, and it owns what that run names. |
 | `sealed_effect_not_orphan` | No effect of a sealed run is an orphan. |
+| `reuseStep_eq`, `reuseFold_eq_coldFold`, `nested_fold_same_step` | A fold that reuses valid records of its transitions equals the cold fold, and a transition that runs a nested fold reused or cold is one function (DD43). |
+| `publish_prefix`, `late_publish_loses` | Publication appends, so a published stream is a prefix of every later one (`PrefixStable`). An event published at or after a race's deadline, stamped with the clock, leaves the race's outcome as it was (`RaceFinal`, DD42). |
 | `finished_exists`, `finished_decided`, `stopped_not_base` | A finished case exists whatever its parent declares or records (DD16) and whether or not it was stopped, and is decided. A case that departed or was stopped and did not finish is no root (E2). |
 | `record_sealed`, `late_record_invisible`, `record_world` | A record accepts nothing: it moves no base and writes no seal. Recording a run for a finished case changes nothing the engine reads. |
 | `unaccepted_orphans_nothing` | No effect becomes an orphan when any case records a run without acceptance. |

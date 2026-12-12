@@ -12,7 +12,7 @@
 
 key              = row-key / input-key / result-key / child-result-key
                  / after-key / race-key / outcome-key / decision-key / released-key / obligation-key
-                 / events-key / events-since-key / version-key / undoable-key
+                 / event-count-key / event-page-key / version-key / undoable-key
                  / standing-key
                  / sealed-key / checkpoint-key
 
@@ -42,12 +42,12 @@ obligation-key   = %s"obligation:" fingerprint
 ; replaced by an update, or reissued by an operator's decision.
 released-key     = %s"released:" fingerprint
 
-; Events sent to a case.
-events-key       = %s"events:" workflow "/" case-id "/" name
+; The number of published events of a name sent to a case.
+event-count-key  = %s"event_count:" workflow "/" case-id "/" name
 
-; The events of a name sent to a case after the first `count`.
-events-since-key = %s"events_since:" workflow "/" case-id "/" name "/" count
-count            = 1*( %x30-39 )
+; The published events of a name at positions page * 32 up to (page + 1) * 32.
+event-page-key   = %s"event_page:" workflow "/" case-id "/" name "/" page
+page             = 1*( %x30-39 )
 
 ; The code version a rollout assigns a case.
 version-key      = %s"version:" workflow "/" case-id

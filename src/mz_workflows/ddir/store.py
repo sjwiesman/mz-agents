@@ -23,12 +23,12 @@ from mz_workflows.ddir.engine import CASE_SCOPE, Engine
 from mz_workflows.protocol import wire
 from mz_workflows.protocol.identity import commit_effect_id
 from mz_workflows.protocol.keys import (
+    EVENT_PAGE,
     checkpoint_key,
     child_result_key,
     decision_key,
-    events_key,
-    events_since_key,
-    events_since_source,
+    event_count_key,
+    event_page_key,
     input_key,
     loop_of,
     obligation_key,
@@ -122,7 +122,6 @@ class Store:
         self.responses: dict[str, list[dict]] = defaultdict(list)
         self.world: dict[str, dict[str, dict]] = defaultdict(dict)  # relation -> row id -> row
         self.events: dict[tuple[str, str, str], list[tuple[Any, int]]] = defaultdict(list)  # (payload, at)
-        self._tails: dict[str, set[int]] = defaultdict(set)  # events: key -> the starts of its events_since: keys
         self._values: dict[str, tuple[int, int]] = {}  # key -> (since, value) fed to `values`
         self.effect_spend: dict[tuple[str, str], tuple[str, int]] = {}  # (effect, budget) -> (part, value * 1000)
         self.pauses: set[tuple[str | None, str]] = set()
@@ -273,12 +272,6 @@ class Store:
         if run.status == "done" and run.finished:
             cols = self._seal_values(run.workflow, run.case_id, CASE_SCOPE, run.output, run.input)
             rows.append(("seal_values", (rn, self._n(CASE_SCOPE)), cols, 1))
-        for r in run.reads:
-            if r["key"].startswith("events_since:"):
-                source, start = events_since_source(r["key"])
-                if start not in self._tails[source]:
-                    self._tails[source].add(start)
-                    rows += self._tail_values(source)
         if run.status == "failed":
             failed = {"status": "failed", "output": None, "error": run.error, "input": run.input}
             rows.append(("failures", (rn,), (self._n(child_result_key(run.workflow, run.case_id)), self._v(failed)), 1))
@@ -530,24 +523,18 @@ class Store:
         return _consolidate(rows)
 
     def record_event(self, workflow: str, case_id: str, name: str, payload: Any) -> list[Row]:
-        """An event sent to a case: its `events:` key holds every payload in order, appeared with the first,
-        and each `events_since:` key a run read holds those after its start."""
+        """An event sent to a case, published at the end of its stream as the store records it: the
+        stream's `event_count:` key and the `event_page:` key of its last page change. A page appeared with
+        its first event."""
         self._log("record_event", workflow=workflow, case_id=case_id, name=name, payload=payload)
         stream = self.events[(workflow, case_id, name)]
         stream.append((payload, self._now()))
-        source = events_key(workflow, case_id, name)
-        since = self.engine.epoch_at(stream[0][1])
-        return self._set_value(source, since, [p for p, _ in stream]) + self._tail_values(source)
-
-    def _tail_values(self, source: str) -> list[Row]:
-        """The `events_since:` values of every tail of `source` a run read."""
-        wf, case, name = _stream(source)
-        payloads = [p for p, _ in self.events.get((wf, case, name), [])]
-        rows: list[Row] = []
-        for start in sorted(self._tails[source]):
-            rest = payloads[start:]
-            rows += self._set_value(events_since_key(wf, case, name, start), 0, rest or None)
-        return rows
+        page = (len(stream) - 1) // EVENT_PAGE
+        held = stream[page * EVENT_PAGE :]
+        since = self.engine.epoch_at(held[0][1])
+        return self._set_value(event_count_key(workflow, case_id, name), 0, len(stream)) + self._set_value(
+            event_page_key(workflow, case_id, name, page), since, [p for p, _ in held]
+        )
 
     def replay(self, records: list[dict]) -> list[Row]:
         """Applies logged writes again, each at the logical time it was made, and returns the engine rows that
@@ -808,11 +795,6 @@ def _hashable(v: Any) -> Any:
 
 def wire_value(text: str | None) -> Any:
     return None if text is None else wire.loads(text)
-
-
-def _stream(source: str) -> tuple[str, str, str]:
-    wf, case, name = parse_key(source).components
-    return wf, case, name
 
 
 class Wal:

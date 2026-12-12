@@ -37,7 +37,7 @@ from pydantic import BaseModel
 
 from mz_workflows.protocol.held import holds, moved
 from mz_workflows.protocol.keys import (
-    events_since_source,
+    EVENT_PAGE,
     loop_of,
     outcome_key,
     parse_key,
@@ -57,6 +57,7 @@ from mz_workflows.protocol.models import (
     Snapshot,
 )
 from mz_workflows.protocol.verify import verify_invoke
+from mz_workflows.sdk._fold import CHECK_FOLDS
 from mz_workflows.sdk._pending import Decision
 from mz_workflows.sdk.app import App
 from mz_workflows.sdk.declarations import Action, Observable, StepFn, View, Workflow
@@ -351,14 +352,12 @@ class _Memory:
                 return won
             fire = self.timers.get(key)
             return {"timed_out": True} if fire is not None and fire <= self.now else _ABSENT
-        if p.prefix == "events:":
-            if (c[0], c[1]) == self.root and self.events.get(c[2]):
-                return self.events[c[2]]
-            return _ABSENT
-        if p.prefix == "events_since:":
-            source, start = events_since_source(key)
-            events = self.value(source)
-            return _ABSENT if events is _ABSENT or not events[start:] else events[start:]
+        if p.prefix in ("event_count:", "event_page:"):
+            events = self.events.get(c[2], []) if (c[0], c[1]) == self.root else []
+            if p.prefix == "event_count:":
+                return len(events) if events else _ABSENT
+            page = int(c[3])
+            return events[page * EVENT_PAGE : (page + 1) * EVENT_PAGE] or _ABSENT
         if p.prefix == "checkpoint:":
             return self.checkpoint(c[0], c[1], c[2])
         if p.prefix == "undoable:":
@@ -606,7 +605,11 @@ class _Memory:
         )
         stand_in = self.stand_ins.get(case)
         invocation = Invocation(self.app, request, stand_in)
-        res = invocation.run(self.fetch, max_fetches=MAX_FETCHES)
+        token = CHECK_FOLDS.set(True)  # Every ctx.fold transition runs twice, and must agree with itself.
+        try:
+            res = invocation.run(self.fetch, max_fetches=MAX_FETCHES)
+        finally:
+            CHECK_FOLDS.reset(token)
         if check and stand_in is None:
             problems = verify_invoke(self.app.manifest(), invocation.request, res)
             if problems:
@@ -1042,7 +1045,7 @@ def check_stable(
                         for k, v in mem.read_values[cell].items()
                         if k in values.get(cell, {}) and values[cell][k] != v
                     ]
-                    world_keys = [k for k in changed if k.startswith(("row:", "events:"))]
+                    world_keys = [k for k in changed if k.startswith(("row:", "event_count:", "event_page:"))]
                     raise AssertionError(
                         f"check_stable: once {', '.join(happened)} happened, {label} no longer declares "
                         f"{_describe(mem, d, known)}. It read {world_keys or changed or 'nothing'} "

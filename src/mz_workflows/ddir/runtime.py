@@ -46,7 +46,6 @@ from mz_workflows.ddir.server import DdirServer
 from mz_workflows.ddir.store import AUTO_UNDO, Request, Run, Store, Wal
 from mz_workflows.protocol import InvokeResponse, Manifest, Replaced, verify_invoke, wire
 from mz_workflows.protocol.held import holds, moved
-from mz_workflows.protocol.keys import events_since_source
 from mz_workflows.protocol.models import BUDGET_EXCEEDED, ObserveCall
 from mz_workflows.protocol.v2.codec import HeldPeek, SentInvoke
 from mz_workflows.runtime.caller import Caller
@@ -118,26 +117,13 @@ class Invoker:
                         s.set_attribute("mz_workflows.invokes", 1)
 
     async def _read(self, snapshot: dict[str, str | None], frontier: int, keys: list[str]) -> None:
-        """Adds the keys `snapshot` does not know yet, as their text or None when absent, as of `frontier`.
-        `current` holds an `events_since:` key only once a run read it, so one it lacks is sliced from its
-        `events:` key, as `current` will hold it."""
+        """Adds the keys `snapshot` does not know yet, as their text or None when absent, as of `frontier`."""
         names = self.engine.names
         wanted = list(dict.fromkeys(k for k in keys if k not in snapshot))
-        sliced = []
         with span("fetch", keys=len(wanted)):
             values = await self.engine.read([names.name(k) for k in wanted], frontier)
         for k, v in zip(wanted, values, strict=True):
-            if v != NULL:
-                snapshot[k] = names.wire(v)
-            elif k.startswith("events_since:"):
-                sliced.append(k)
-            else:
-                snapshot[k] = None
-        sources = [events_since_source(k) for k in sliced]
-        found = await self.engine.read([names.name(source) for source, _ in sources], frontier)
-        for k, (_, start), events in zip(sliced, sources, found, strict=True):
-            rest = [] if events == NULL else wire.loads(names.wire(events))[start:]
-            snapshot[k] = wire.dumps(rest) if rest else None
+            snapshot[k] = None if v == NULL else names.wire(v)
 
     async def run(self, lease: Lease, workflow: str, case_id: str, reason: str) -> InvokeResponse:
         """Runs the case to a recorded run on the worker `lease` names, keeping the lease, and returns the

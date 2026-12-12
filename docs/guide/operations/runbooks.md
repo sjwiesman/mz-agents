@@ -115,7 +115,7 @@ Then read the first line's status and follow the table.
 | `waiting`, `waits on a decision for effect ...` | An `unknown` effect needs an operator, at a `ctx.maintain` or `ctx.commit` or at a saga's `ctx.undo()`. | [Unknown effects](unknown-effects.md). In a saga, `ctx.undo()` leaves the effect in place whatever you decide: after `done`, reverse the write at the target by hand if the saga is unwinding. See [unknown effects in a saga](unknown-effects.md#unknown-effects-in-a-saga). |
 | `waiting`, `waits on result:...` | An observation has no answer. | `SELECT * FROM agents.open_calls`. If the call stays open, the observable, or the model behind it, is failing. Check the runtime log for its errors. |
 | `waiting`, `waits on after:...` | A timer. | It fires on its own at the time shown. |
-| `waiting`, `waits on events:...` | An event the application has not sent. | Check the application. |
+| `waiting`, `waits on event_page:...` | An event the application has not sent, or one the runtime has not published yet. | Check the application, then that the runtime is running. |
 | `waiting`, `effect ...: <why>` | An effect waits at the gate. A saga's `ctx.undo()` also waits here, for the effects its run declared, before it undoes anything. | See [effects waiting at the gate](#effects-waiting-at-the-gate). |
 | `failed` | The newest run raised. | Read `error`. The case runs again when something it read changes. Fix the data or the code. |
 | `live` | Its newest run returned without `ctx.end`. The case is live by design and runs again when something it read changes. | Nothing. Read `output` for its current outcome. A case that should end needs `ctx.end` in its body, a cases view its row leaves, or a [stop](#stopping-a-case). |

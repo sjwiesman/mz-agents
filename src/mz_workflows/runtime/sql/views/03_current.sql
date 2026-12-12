@@ -200,34 +200,27 @@ FROM (SELECT DISTINCT ON (c.workflow, c.case_id) c.workflow, c.case_id, r.live A
       ORDER BY c.workflow, c.case_id, e.workflow) y;
 
 -- Every key's recorded value, except race: keys. `since` is when the value
--- appeared, and is NULL for values with no such time. An `events:` key appeared
--- with its first event, so a race on it is won by the first event alone. Only a value with a `since`
--- before the deadline can win a race in `current`. The after: arm is a temporal
--- filter on the read's fire_at.
+-- appeared, and is NULL for values with no such time. A stream's published
+-- events are its `event_count:` key and its `event_page:` keys, page p holding
+-- the positions 32p + 1 to 32p + 32 in order (EVENT_PAGE in protocol/keys.py),
+-- so a new event changes the count and the last page alone. A page appeared
+-- when its first event was published, so a race on page 0 is won by the first
+-- event alone, and an event published after the deadline never wins it. Only
+-- a value with a `since` before the deadline can win a race in `current`. The
+-- after: arm is a temporal filter on the read's fire_at.
 CREATE VIEW current_base AS
-WITH events AS (
-    SELECT 'events:' || ESC(workflow) || '/' || ESC(case_id) || '/' || ESC(name) AS key,
-           jsonb_agg(payload ORDER BY at) AS val, min(at) AS since
-    FROM facts
-    WHERE kind = 'event'
-    GROUP BY workflow, case_id, name
-)
           SELECT w.key, w.val, NULL::mz_timestamp AS since
           FROM world w
-UNION ALL SELECT key, val, since
-          FROM events
--- `events_since:<wf>/<case>/<name>/<n>`, the events after the first n, for the
--- keys live runs read: the runtime slices a key no run read yet from its
--- `events:` key, and this arm keeps it current. An empty tail is absent.
-UNION ALL SELECT t.key, jsonb_agg(e.value ORDER BY e.n), NULL::mz_timestamp
-          FROM (SELECT DISTINCT key, m[1] AS events, m[2]::int AS skip
-                FROM (SELECT key, regexp_match(key, '^events_since:(.*)/([0-9]+)$') AS m
-                      FROM live_intents
-                      WHERE kind = 'read' AND key LIKE 'events_since:%') r) t
-          JOIN events v ON v.key = 'events:' || t.events,
-               jsonb_array_elements(v.val) WITH ORDINALITY AS e(value, n)
-          WHERE e.n > t.skip
-          GROUP BY t.key
+UNION ALL SELECT 'event_count:' || ESC(workflow) || '/' || ESC(case_id) || '/' || ESC(name),
+                 count(*)::text::jsonb, NULL::mz_timestamp
+          FROM event_positions
+          GROUP BY workflow, case_id, name
+UNION ALL SELECT 'event_page:' || ESC(p.workflow) || '/' || ESC(p.case_id) || '/' || ESC(p.name) || '/'
+                   || ((p.n - 1) / 32)::text,
+                 jsonb_agg(i.payload ORDER BY p.n), min(p.at)
+          FROM event_positions p
+          JOIN event_inbox i ON i.producer = p.producer AND i.seq = p.seq
+          GROUP BY p.workflow, p.case_id, p.name, (p.n - 1) / 32
 -- `checkpoint:<wf>/<case>/<loop>`: the newest sealed iteration of a loop,
 -- `{status, index, output, input}`, with status `voided` once an automatic
 -- undo voided one of its iterations.

@@ -191,7 +191,8 @@ def value_for(key: str, data: st.DataObject) -> Any:
         "released:": st.sampled_from([{"by": "undo"}, {"by": "update"}, {"by": "decision"}]),
         "obligation:": st.just([]),
         "after:": st.just({"fired_at": 1}),
-        "events:": st.lists(st.integers(0, 3), max_size=3),
+        "event_count:": st.integers(1, 3),
+        "event_page:": st.lists(st.integers(0, 3), min_size=1, max_size=3),
         "result:case:": st.just({"status": "done", "output": {"verdict": "ok"}, "error": None, "input": {"q": 1}}),
     }[prefix]
     return data.draw(pick)

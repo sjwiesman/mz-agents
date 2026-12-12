@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import itertools
 import os
 import re
 import threading
@@ -359,6 +360,7 @@ class Simulation:
         self._stopped: set[str] = set()  # Code versions whose workers stay away.
         self.workers: list[Link] = []
         self._lock = threading.Lock()
+        self._sent = itertools.count(1)
         self._observables: dict[str, ObservableScript] = {}
         self._actions: dict[str, ActionScript] = {}
         self._faults = Faults()
@@ -821,12 +823,21 @@ class Simulation:
         return self.client.describe(workflow, case_id)
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
-        """Sends an event to a case (as Client.send)."""
+        """Sends an event to a case (as Client.send) and returns once the runtime has published it, so every
+        run that starts after `send` returns sees it. Raises TimeoutError when it is not published within
+        30 seconds (real time)."""
+        seq = next(self._sent)
         self._sql(
-            "INSERT INTO facts (workflow, case_id, kind, name, payload, at) VALUES (%s, %s, 'event', %s, %s, "
-            "%s::text::mz_timestamp)",
-            [name_of(workflow), case_id, name, Jsonb(to_json(payload)), str(self._now())],
+            "INSERT INTO event_inbox (workflow, case_id, name, producer, seq, payload, at) VALUES "
+            "(%s, %s, %s, 'simulation', %s, %s, %s::text::mz_timestamp)",
+            [name_of(workflow), case_id, name, seq, Jsonb(to_json(payload)), str(self._now())],
         )
+        deadline = time.monotonic() + 30
+        while not self._query("SELECT 1 FROM event_positions WHERE producer = 'simulation' AND seq = %s", [seq]):
+            self._raise_if_dead()
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"event {seq} sent to {name_of(workflow)}/{case_id} was never published")
+            time.sleep(0.02)
 
     def observable(self, observable: Observable) -> ObservableScript:
         """The script of a served observable."""

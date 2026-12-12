@@ -86,14 +86,14 @@ Every read is recorded with the value seen. The engine compares recorded reads w
 
 ## Read events
 
-Events are messages your application sends to one case with `Client.send(workflow, case_id, name, payload)`. `ctx.events(name)` returns every payload of that name, oldest first, as a read-only sequence.
+Events are messages your application sends to one case with `Client.send(workflow, case_id, name, payload)`. `send` returns once the event is stored, and the runtime then publishes it at the end of the case's events of that name, a moment later. `ctx.events(name)` returns every published payload of that name, oldest first, as a read-only sequence. Events one client sends are published in the order it sent them, and once a body has seen an event, every later run sees it at the same place.
 
 ```python
 if ctx.events("closed"):
     return ctx.end("closed")
 ```
 
-A new event re-runs the body, which sees the whole sequence again. Derive state from all of it, not from "the latest" event. To process each event once, iterate with [`ctx.each`](loops.md), which reads only the events its fixed iterations have not consumed. To wait for the first event of a name, use [`ctx.signal`](timers-and-waiting.md#wait-for-an-event).
+The events are read as the body uses them: `len` and a truth test read only how many there are, and an index reads only the stored page of 32 events that holds it. A new event re-runs the body, which sees the whole sequence again. Derive state from all of it, not from "the latest" event. To process each event once, iterate with [`ctx.each`](loops.md), which reads only the events its fixed iterations have not consumed. To wait for the first event of a name, use [`ctx.signal`](timers-and-waiting.md#wait-for-an-event).
 
 ## Errors
 

@@ -213,7 +213,7 @@ Runs workflows on the real engine and runtime, for tests. It creates a scratch d
 
 **Raises** `ValueError` for a `time_scale` that is not positive.
 
-Writes (`table`, `cases`, `start`, `send`, `stop`, `respond`) return at once. Call `settle` or `advance` before asserting on what the workflows did.
+Writes (`table`, `cases`, `start`, `stop`, `respond`) return at once. `send` returns once the runtime has published the event, so every run that starts afterwards sees it. Call `settle` or `advance` before asserting on what the workflows did.
 
 **Time.** Materialize's clock cannot be stopped, so time is compressed: every duration the SDK uses (settle windows, sleeps, timeouts, `expire_after`, budget windows, `retain`) is divided by `time_scale`. Absolute times are not scaled: `ctx.sleep_until` waits for the real wall-clock time. Deadlines fire up to about a second of real time late, so a scale that makes the durations a test cares about shorter than a second makes the test flaky.
 
@@ -225,7 +225,7 @@ Writes (`table`, `cases`, `start`, `send`, `stop`, `respond`) return at once. Ca
 | `cases(workflow) -> Table` | The case relation of `workflow`. Inserting a row starts a case, deleting it ends the case (after the workflow's `grace`) unless it ended with `ctx.end`, and inserting it again later starts a new case. Raises `ValueError` if the workflow has none |
 | `start(workflow, case_id, input=None) -> CaseHandle` | As `Client.start`. The handle's `result(timeout)` settles while it waits |
 | `case(workflow, case_id) -> CaseHandle` | As `Client.case` |
-| `send(workflow, case_id, name, payload=None)` | As `Client.send` |
+| `send(workflow, case_id, name, payload=None)` | As `Client.send`, and waits until the event is published |
 | `stop(workflow, key)` | Stops a case, however it was started, as `Client.stop`: for a workflow with a case relation, the newest stay of the row `key` |
 
 #### Scripts

@@ -272,9 +272,7 @@ def test_handle_send_and_stop(sim: Simulation) -> None:
     handle.stop()
     sim.advance(timedelta(hours=1))
     assert sim.result(napper, "h-5") is None
-    assert sim._query("SELECT name, payload FROM facts WHERE case_id = 'h-5' AND kind = 'event'") == [
-        ("poke", {"n": 1})
-    ]
+    assert sim._query("SELECT name, payload FROM event_inbox WHERE case_id = 'h-5'") == [("poke", {"n": 1})]
 
 
 def asked(sim: Simulation, case_id: str) -> list:

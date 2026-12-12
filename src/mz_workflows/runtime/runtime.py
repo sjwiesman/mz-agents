@@ -1,12 +1,15 @@
-"""The runtime: a listener workers connect to, six subscription loops, an effect sweep and a maintenance
+"""The runtime: a listener workers connect to, seven subscription loops, an effect sweep and a maintenance
 timer.
 
-    due          -> Invoker     (run a case's body)
-    open_calls   -> Caller      (answer an observation)
-    eligible     -> Effects     (admit and execute an effect)
-    sealing      -> Sealer      (seal a case, step or iteration whose run still holds, or accept a timed wait)
-    stay_changes -> StayWriter  (record a row of a case relation arriving, leaving, coming back or departing)
-    commit_due   -> CommitWriter (record a conversion, or a maintained effect whose commit time passed)
+    due                -> Invoker        (run a case's body)
+    open_calls         -> Caller         (answer an observation)
+    eligible           -> Effects        (admit and execute an effect)
+    sealing            -> Sealer         (seal a case, step or iteration whose run still holds, or accept a
+                                          timed wait)
+    stay_changes       -> StayWriter     (record a row of a case relation arriving, leaving, coming back or
+                                          departing)
+    unpublished_events -> EventPublisher (give sent events their positions in their stream)
+    commit_due         -> CommitWriter   (record a conversion, or a maintained effect whose commit time passed)
 
 The Invoker also answers, through the Caller, the new calls a run waits on, and
 runs the case again without waiting for `open_calls` and `due`.
@@ -37,6 +40,7 @@ from mz_workflows.runtime.db import Database, Pool, logical_now
 from mz_workflows.runtime.deploy import DEFAULT_SCHEMA, deployed
 from mz_workflows.runtime.dispatch import MAX_MESSAGE_BYTES, Dispatcher, Kind
 from mz_workflows.runtime.effects import Effects
+from mz_workflows.runtime.events import EventPublisher
 from mz_workflows.runtime.invoker import Invoker
 from mz_workflows.runtime.listener import listen, port_of
 from mz_workflows.runtime.registry import Registry
@@ -195,6 +199,10 @@ class Runtime:
             sealing = Watcher(self.db, "sealing", "SELECT DISTINCT workflow, case_id FROM sealing")
             stays = Watcher(self.db, "stay_changes", "SELECT workflow, row_key, n, event FROM stay_changes")
             stay_writer = StayWriter(self.pool)
+            unpublished = Watcher(
+                self.db, "unpublished_events", "SELECT workflow, case_id, name FROM unpublished_events"
+            )
+            publisher = EventPublisher(self.pool)
             commits = Watcher(self.db, "commit_due", "SELECT effect_id, action, key, obligation, issue FROM commit_due")
             commit_writer = CommitWriter(self.pool, effects.keys)
             queues = [
@@ -245,6 +253,15 @@ class Runtime:
                     db=self.db,
                     concurrency=cfg.seal_concurrency,
                 ),
+                # One task per stream.
+                WorkQueue(
+                    "publish",
+                    unpublished,
+                    lambda r: r,
+                    publisher.handle,
+                    db=self.db,
+                    concurrency=cfg.seal_concurrency,
+                ),
                 WorkQueue(
                     "commit",
                     commits,
@@ -254,7 +271,7 @@ class Runtime:
                     concurrency=cfg.seal_concurrency,
                 ),
             ]
-            watchers = (due, calls, eligible, sealing, stays, commits)
+            watchers = (due, calls, eligible, sealing, stays, unpublished, commits)
             self.queues, self.watchers = queues, watchers
             tasks += [asyncio.create_task(w.run(), name=f"watch:{w.name}") for w in watchers]
             tasks += [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in queues]

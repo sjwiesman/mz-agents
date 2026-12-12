@@ -58,12 +58,13 @@ from mz_workflows.protocol.identity import (
     obligation_id,
 )
 from mz_workflows.protocol.keys import (
+    EVENT_PAGE,
     after_key,
     checkpoint_key,
     child_result_key,
     decision_key,
-    events_key,
-    events_since_key,
+    event_count_key,
+    event_page_key,
     input_key,
     obligation_key,
     outcome_key,
@@ -354,14 +355,21 @@ def test_bool_keys_render_like_sql_text() -> None:
     assert miss(ep) == [row_key("s.flags", "true", "note")]
 
 
+def _events(name: str, payloads: list[Any]) -> dict[str, Any]:
+    """The `event_count:` and `event_page:` values of case c1's stream `name` holding `payloads`."""
+    out: dict[str, Any] = {event_count_key("w", "c1", name): len(payloads)} if payloads else {}
+    for start in range(0, len(payloads), EVENT_PAGE):
+        out[event_page_key("w", "c1", name, start // EVENT_PAGE)] = payloads[start : start + EVENT_PAGE]
+    return out
+
+
 def test_events_default_to_empty() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         return ctx.events("ping")
 
     ep = build(root)
-    k = events_key("w", "c1", "ping")
-    assert invoke(ep, absent=[k]).output == []
-    assert invoke(ep, values={k: [1, 2]}).output == [1, 2]
+    assert invoke(ep, absent=[event_count_key("w", "c1", "ping")]).output == []
+    assert invoke(ep, values=_events("ping", [1, 2])).output == [1, 2]
 
 
 # --- time ------------------------------------------------------------------------------
@@ -1181,7 +1189,7 @@ def test_each_tags_reads_with_their_iteration() -> None:
     values = {
         row_key("s.things", "outer", "a"): 0,
         row_key("s.things", "outer", "b"): 0,
-        events_key("w", "c1", "msg"): ["k1", "k2"],
+        **_events("msg", ["k1", "k2"]),
         row_key("s.things", "k2", "a"): 4,
         k0: {"status": "done", "output": 3, "input": {"chain": _chain("k1"), "prev": None}},
     }
@@ -1190,7 +1198,7 @@ def test_each_tags_reads_with_their_iteration() -> None:
     scopes = {r.key: r.scope for r in res.reads}
     assert scopes[row_key("s.things", "k2", "a")] == scopes[k1] == "each:turns:1"
     assert scopes[k0] == "each:turns:0"
-    assert scopes[row_key("s.things", "outer", "a")] is None and scopes[events_key("w", "c1", "msg")] is None
+    assert scopes[row_key("s.things", "outer", "a")] is None and scopes[event_count_key("w", "c1", "msg")] is None
     assert [e.msg for e in res.logs] == ["turn", "after the loop"]
 
 
@@ -1215,7 +1223,7 @@ def test_each_name_reached_twice_fails() -> None:
 
 
 def test_each_over_events_reads_the_newest_checkpoint_and_the_events_tail() -> None:
-    """Over `ctx.events`, a run reads the loop's checkpoint and only the
+    """Over `ctx.events`, a run reads the loop's checkpoint, the count, and only the pages that hold the
     events after the newest sealed iteration, never the whole list."""
 
     async def root(ctx: Ctx, inp: Any) -> Any:
@@ -1225,30 +1233,54 @@ def test_each_over_events_reads_the_newest_checkpoint_and_the_events_tail() -> N
         return loop.state
 
     ep = _looping(root)
-    cp, tail0, tail1 = (
+    cp, count, page0 = (
         checkpoint_key("w", "c1", "each:turns"),
-        events_since_key("w", "c1", "msg", 0),
-        events_since_key("w", "c1", "msg", 1),
+        event_count_key("w", "c1", "msg"),
+        event_page_key("w", "c1", "msg", 0),
     )
     assert miss(ep) == [cp]
-    assert miss(ep, absent=[cp]) == [tail0]
-    res = invoke(ep, absent=[cp], values={tail0: ["a", "bb"]})
+    assert miss(ep, absent=[cp]) == [count]
+    res = invoke(ep, absent=[cp], values=_events("msg", ["a", "bb"]))
     assert (res.status, res.output) == ("done", 5)
     d0, d1 = res.scopes_done
     assert d0.input == {"chain": _chain("a"), "prev": None, "seed": _chain()}
     assert d1.input == {"chain": _chain("a", "bb"), "prev": "each:turns:0", "seed": _chain()}
     assert isinstance(d0.input, dict)
     sealed = {"status": "done", "index": 0, "output": 1, "input": d0.input}
-    res = invoke(ep, values={cp: sealed, tail1: ["bb", "ccc"]})
+    res = invoke(ep, values={cp: sealed, **_events("msg", ["a", "bb", "ccc"])})
     assert (res.status, res.output) == ("done", 14)
     assert [d.input for d in res.scopes_done] == [
         d1.input,
         {"chain": _chain("a", "bb", "ccc"), "prev": "each:turns:1", "seed": _chain()},
     ]
     scopes = {r.key: r.scope for r in res.reads}
-    assert scopes == {input_key("w", "c1"): None, cp: "each:turns:1", tail1: None}
-    res = invoke(ep, values={cp: {**sealed, "input": {**d0.input, "seed": "other"}}, tail1: []})
+    assert scopes == {input_key("w", "c1"): None, cp: "each:turns:1", count: None, page0: None}
+    res = invoke(ep, values={cp: {**sealed, "input": {**d0.input, "seed": "other"}}, **_events("msg", ["a"])})
     assert res.status == "failed" and _error(res).type == "StepInputChangedError"
+
+
+def test_each_over_events_reads_only_the_pages_after_its_checkpoint() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        loop = ctx.each("turns", ctx.events("msg"), init=0)
+        async for it in loop:
+            it.state += it.item
+        return loop.state
+
+    payloads = list(range(EVENT_PAGE + 8))
+    cp = checkpoint_key("w", "c1", "each:turns")
+    last = EVENT_PAGE + 3
+    sealed = {
+        "status": "done",
+        "index": last,
+        "output": sum(payloads[: last + 1]),
+        "input": {"seed": _chain(), "chain": "c"},
+    }
+    values = {cp: sealed, **_events("msg", payloads)}
+    del values[event_page_key("w", "c1", "msg", 0)]
+    res = invoke(_looping(root), values=values)
+    assert (res.status, res.output) == ("done", sum(payloads))
+    assert event_page_key("w", "c1", "msg", 1) in keys(res)
+    assert event_page_key("w", "c1", "msg", 0) not in keys(res)
 
 
 def test_each_over_events_falls_back_to_every_event_when_an_iteration_was_voided() -> None:
@@ -1258,9 +1290,10 @@ def test_each_over_events_falls_back_to_every_event_when_an_iteration_was_voided
             it.state += 1
         return loop.state
 
-    cp, ev = checkpoint_key("w", "c1", "each:turns"), events_key("w", "c1", "msg")
+    cp = checkpoint_key("w", "c1", "each:turns")
     voided = {"status": "voided", "index": 0, "output": 1, "input": {}}
-    assert miss(_looping(root), values={cp: voided, ev: ["a"]}) == [sealed_key("w", "c1", "each:turns:0")]
+    values = {cp: voided, **_events("msg", ["a"])}
+    assert miss(_looping(root), values=values) == [sealed_key("w", "c1", "each:turns:0")]
 
 
 def test_events_are_read_when_used() -> None:
@@ -1269,9 +1302,19 @@ def test_events_are_read_when_used() -> None:
         pings = ctx.events("ping")
         return [len(pings), pings == ["p"], list(pings), pings]
 
-    res = invoke(_looping(root), values={events_key("w", "c1", "ping"): ["p"]})
+    res = invoke(_looping(root), values=_events("ping", ["p"]))
     assert (res.status, res.output) == ("done", [1, True, ["p"], ["p"]])
-    assert keys(res) == [input_key("w", "c1"), events_key("w", "c1", "ping")]
+    assert keys(res) == [input_key("w", "c1"), event_count_key("w", "c1", "ping"), event_page_key("w", "c1", "ping", 0)]
+
+
+def test_the_length_of_events_reads_the_count_alone() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return [len(ctx.events("ping")), bool(ctx.events("none")), ctx.events("ping")[-1]]
+
+    none = event_count_key("w", "c1", "none")
+    res = invoke(_looping(root), values=_events("ping", list(range(EVENT_PAGE + 1))), absent=[none])
+    assert res.output == [EVENT_PAGE + 1, False, EVENT_PAGE]
+    assert event_page_key("w", "c1", "ping", 0) not in keys(res)
 
 
 # --- ctx.loop ------------------------------------------------------------------------------
@@ -1434,14 +1477,14 @@ def test_signal_returns_the_first_payload_or_times_out() -> None:
     ep = build(root)
     race = race_key("w", "c1", "signal:go")
     pending = invoke(ep, absent=[race])
-    assert pending.status == "pending" and pending.reads[-1].ref == events_key("w", "c1", "go")
+    assert pending.status == "pending" and pending.reads[-1].ref == event_page_key("w", "c1", "go", 0)
     assert invoke(ep, values={race: ["a", "b"]}).output == "a"
     assert _error(invoke(ep, values={race: {"timed_out": True}})).type == "SignalTimeoutError"
 
     async def untimed(ctx: Ctx, inp: Any) -> Any:
         return await ctx.signal("go")
 
-    k = events_key("w", "c1", "go")
+    k = event_page_key("w", "c1", "go", 0)
     assert invoke(build(untimed), absent=[k]).status == "pending"
     assert invoke(build(untimed), values={k: [3]}).output == 3
 

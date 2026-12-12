@@ -217,12 +217,16 @@ cases does not change the rows fetched per turn.
 
 ### Phase 2: Stable event order and paged reads (B)
 
-- Formal: make H6 hold for events through runtime publication. Add publication as a fair loop
-  and the late-event rule next to DD38. Add `PrefixStable` to `MODEL.md`, `Model.tla` and
-  `Model.lean`, with `Publication.cfg` and a `Mut_Publication` that orders by submit time.
-- Tables `event_inbox` and `event_positions`. A publisher loop in `runtime/runtime.py` assigns
-  ordinals under the single writer. Add the `publishing_cases` gate and an `unpublished_events`
-  view. `Client.send` and `testing.py` supply event IDs and per-producer sequence numbers.
+- Formal: make H6 hold for events through runtime publication (DD42 in `MODEL.md`). The
+  separate module `formal/spec/Publication.tla` checks `PrefixStable`, `RaceFinal`, per-sender
+  order and liveness, with configs `Publication`, `Mut_PubOrder` (visible at submission, ordered
+  by stamp) and `Mut_PubStamp` (the sender's stamp kept). The Lean statements are
+  `publish_prefix` and `late_publish_loses`. `check.sh` runs a config on the module that a
+  `\* MODULE` line names.
+- Tables `event_inbox` and `event_positions`, the view `unpublished_events`, and the runtime's
+  `EventPublisher` (`runtime/events.py`). The publisher assigns positions in one atomic
+  `INSERT ... SELECT`, so several runtimes are safe too. `Client.send` and `testing.py` write
+  `(producer, seq)`. Done as part 2a, with `events:` keys reading position order.
 - Replace `events:` and `events_since:` with a `stream_head` count witness and page keys. Remove
   both `jsonb_agg` arms. `Each` fetches bounded pages of 32. `ctx.events` loads the whole stream
   only when a body indexes it, slices it or takes its length.
@@ -239,7 +243,9 @@ bytes and interned text grow at most 2.2× per doubling.
   the outer `Ctx` cannot bypass them. Add a `Pending` subclass in `sdk/_pending.py` that drives
   each transition with `drive`.
 - Callback identity: module-level functions only. Reject lambdas, closures and bound methods.
-  Include the callback in the manifest build.
+  Include the callback in the manifest build. The build digest already covers the app's
+  top-level package. Phase 5 refuses reuse for a callback outside it, because only reuse
+  depends on it.
 - Every transition runs on every attempt. Reads are recorded exactly as a cold body records them.
   No storage or protocol change.
 - `testing_local.py` support, `UsageError` tests, nesting inside a body, step, sealed iteration

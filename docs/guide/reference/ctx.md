@@ -503,6 +503,16 @@ async for it in pages:
 return pages.state.total_cents
 ```
 
+### `ctx.fold`
+
+```python
+def fold(self, name: str, *, init: S, step: Transition[S, Any], inputs: Any = None) -> Pending[S]
+```
+
+Folds a state through `step` and returns the state of the transition that returned `Stop`. Transition i runs as `await step(r, i, state, inputs)` with the state transition i - 1 returned (`init` for the first) and returns `Continue(state)` or `Stop(state)`. Its reads, observations and approvals belong to the code that awaits the fold: a fold is no scope and is not sealed. `r` is a [`ReplayCtx`](#replayctx-continue-and-stop). See [Loops](../programming/loops.md#ctxfold-a-state-folded-through-a-pure-transition).
+
+**Raises** `UsageError` when `step` is a lambda, a closure, a bound method or not async, a transition returns anything but `Continue` or `Stop`, one place reaches one name twice in a run, or the fold runs in a check or a handler.
+
 ### `ctx.first`
 
 ```python
@@ -698,7 +708,33 @@ class Events(Sequence[Any]):
     def tail(self, start: int) -> list[Any]
 ```
 
-The payloads of the events of one name, oldest first, as `ctx.events` returns them. It supports `len`, indexing, slicing, iteration and equality with a list. `tail(start)` returns the events after the first `start` without reading the others.
+The payloads of the published events of one name, oldest first, as `ctx.events` returns them. It supports `len`, indexing, slicing, iteration and equality with a list. `len` reads the count alone, an index reads the page of 32 events that holds it, and `tail(start)` returns the events after the first `start`, reading only the pages that hold them.
+
+### `ReplayCtx`, `Continue` and `Stop`
+
+```python
+class ReplayCtx:
+    workflow: Workflow
+    key: str
+    stay: int
+    case_id: str
+    def rows(self, view: View[M], *, fields: Sequence[str] | None = None) -> Rows[M]
+    def observe(self, observable: Observable[..., T], /, *args: Any, timeout: timedelta | None = None, **kwargs: Any) -> Pending[T]
+    def approval(self, name: str, *, show: Any, timeout: timedelta | None = None) -> Pending[Decision]
+    def all(self, *items: Pending[Any] | None) -> Pending[tuple[Any, ...]]
+    def fold(self, name: str, *, init: S, step: Transition[S, Any], inputs: Any = None) -> Pending[S]
+    def log(self, msg: str, **fields: Any) -> None
+
+@dataclass(frozen=True)
+class Continue(Generic[S]):
+    state: S
+
+@dataclass(frozen=True)
+class Stop(Generic[S]):
+    state: S
+```
+
+What a `ctx.fold` transition receives and returns. Each method behaves as on `Ctx`. While a transition runs, the body's `Ctx` raises `UsageError` for anything `ReplayCtx` does not offer, `ctx.now` included.
 
 ### `End`
 

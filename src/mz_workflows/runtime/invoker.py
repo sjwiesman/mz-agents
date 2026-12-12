@@ -29,7 +29,7 @@ import psycopg
 
 from mz_workflows.protocol import InvokeResponse, Manifest, verify_invoke, wire
 from mz_workflows.protocol.held import holds, moved
-from mz_workflows.protocol.keys import events_since_source, input_key, result_key, row_key, version_key
+from mz_workflows.protocol.keys import input_key, result_key, row_key, version_key
 from mz_workflows.protocol.models import Call, WorkflowDecl
 from mz_workflows.protocol.v2.codec import HeldPeek, SentInvoke, keys_fit
 from mz_workflows.runtime.caller import Caller
@@ -107,9 +107,8 @@ async def lookup(
 
 
 async def current_text(conn: psycopg.AsyncConnection, keys: list[str]) -> dict[str, str]:
-    """The present values of `keys` in `current`, as text. `current` holds only the keys live runs read
-    of two kinds, so the others are read as `current` will hold them once a run reads them: a `row:` key
-    from `world_rows`, and an `events_since:` key sliced from its `events:` key."""
+    """The present values of `keys` in `current`, as text. `current` holds only the `row:` keys live runs
+    read, so another `row:` key is read from `world_rows`, as `current` will hold it once a run reads it."""
     found: dict[str, str] = {}
     for k, v in await lookup(conn, "SELECT key, val::text FROM current", "key", keys):
         if v is not None:
@@ -119,16 +118,6 @@ async def current_text(conn: psycopg.AsyncConnection, keys: list[str]) -> dict[s
         for k, v in await lookup(conn, "SELECT key, val::text FROM world_rows", "key", rows):
             if v is not None:
                 found[k] = v
-    tails = {k: events_since_source(k) for k in keys if k not in found and k.startswith("events_since:")}
-    if tails:
-        rows = await lookup(
-            conn, "SELECT key, val::text FROM current", "key", sorted({source for source, _ in tails.values()})
-        )
-        events = {k: wire.loads(v) for k, v in rows if v is not None}
-        for k, (source, start) in tails.items():
-            rest = events.get(source, [])[start:]
-            if rest:
-                found[k] = wire.dumps(rest)
     return found
 
 

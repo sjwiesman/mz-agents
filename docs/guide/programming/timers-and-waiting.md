@@ -74,7 +74,7 @@ The row is read on every run, so a later run returns the row as soon as the pred
 
 ## Wait for an event
 
-Your application sends events with `Client.send(workflow, case_id, name, payload)`. `ctx.signal(name, *, timeout=None)` waits for the first event of that name and returns its payload.
+Your application sends events with `Client.send(workflow, case_id, name, payload)`. `ctx.signal(name, *, timeout=None)` waits for the first event of that name and returns its payload. An event counts from when the runtime publishes it, a moment after `send` returns: one published after the deadline does not win, even if it was sent before.
 
 ```python
 try:

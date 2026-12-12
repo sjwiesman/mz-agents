@@ -33,7 +33,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from mz_workflows.protocol import Manifest
-from mz_workflows.runtime.deploy import DEFAULT_SCHEMA
+from mz_workflows.runtime.deploy import DEFAULT_SCHEMA, EngineFormatError
 
 TOKEN_ENV = "MZ_WORKFLOWS_TOKEN"
 DEFAULT_LISTEN = "127.0.0.1:8766"
@@ -509,7 +509,10 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(fn=cmd_dev)
 
     args = parser.parse_args(argv)
-    args.fn(args)
+    try:
+        args.fn(args)
+    except EngineFormatError as e:
+        sys.exit(f"error: {e}")
 
 
 if __name__ == "__main__":

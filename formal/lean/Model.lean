@@ -2005,4 +2005,113 @@ theorem cases_converges {C E : Type} (I : Recursion.Inst C E) (depth : C → Nat
       ∀ s, Recursion.IsFix I s → s = Recursion.iter I (2 * D + 3) :=
   Recursion.converges_of_derived_clean I depth D der hdepth hD hh hu hclosed hclean
 
+/-! Event publication (PrefixStable, RaceFinal). The runtime publishes an event by appending it
+to its stream, stamped with the logical clock at publication. -/
+
+/-- A published event: its stamp, the logical time of its publication. -/
+structure Pub where
+  id : Nat
+  stamp : Nat
+deriving DecidableEq
+
+/-- Publication appends: the stream before it is a prefix of the stream after it. -/
+def publish (stream : List Pub) (e : Pub) : List Pub := stream ++ [e]
+
+theorem publish_prefix (stream : List Pub) (e : Pub) : stream <+: publish stream e :=
+  ⟨[e], rfl⟩
+
+/-- A race on a stream is won by an event stamped before the deadline. -/
+def wins (deadline : Nat) (stream : List Pub) : Bool := stream.any (·.stamp < deadline)
+
+/-- RaceFinal. Once the clock reached the deadline, an event published then, stamped with the
+clock, does not win a race the stream had not won: a timeout stays a timeout. -/
+theorem late_publish_loses (deadline now : Nat) (stream : List Pub) (e : Pub)
+    (hnow : deadline ≤ now) (hat : e.stamp = now) :
+    wins deadline (publish stream e) = wins deadline stream := by
+  simp [wins, publish, List.any_append, hat, Nat.not_lt.mpr hnow]
+
+/-! Fold reuse. Under H3 a transition is a function of its index, its incoming state and what it reads,
+and within one snapshot the reads are fixed, so a transition is a function `step i s`. A record of
+transition `i` keeps the incoming state and the result it gave. A record is *valid* when its result is
+what `step` gives on its incoming state, which a worker establishes by comparing the record's reads with
+the snapshot. Reusing valid records, and running `step` wherever no record matches the state, gives
+what running every transition gives. -/
+
+/-- What a transition returns. -/
+inductive FoldRes (S : Type) where
+  | cont : S → FoldRes S
+  | stop : S → FoldRes S
+
+/-- A recorded transition: its incoming state and its result. -/
+structure FoldRec (S : Type) where
+  inp : S
+  out : FoldRes S
+
+/-- The cold fold: every transition runs, from index `i` and state `s`, for at most `fuel` transitions. -/
+def coldFold {S : Type} (step : Nat → S → FoldRes S) : Nat → Nat → S → Option S
+  | 0, _, _ => none
+  | fuel + 1, i, s =>
+    match step i s with
+    | .stop t => some t
+    | .cont t => coldFold step fuel (i + 1) t
+
+/-- One transition with records: the record of index `i` when its incoming state is `s`, else `step`. -/
+def reuseStep {S : Type} [DecidableEq S] (step : Nat → S → FoldRes S) (recs : Nat → Option (FoldRec S))
+    (i : Nat) (s : S) : FoldRes S :=
+  match recs i with
+  | some r => if r.inp = s then r.out else step i s
+  | none => step i s
+
+/-- The fold with records: a record whose incoming state matches is reused, any other transition runs.
+After a transition that ran, records are reused again once the state matches theirs. -/
+def reuseFold {S : Type} [DecidableEq S] (step : Nat → S → FoldRes S) (recs : Nat → Option (FoldRec S)) :
+    Nat → Nat → S → Option S
+  | 0, _, _ => none
+  | fuel + 1, i, s =>
+    match reuseStep step recs i s with
+    | .stop t => some t
+    | .cont t => reuseFold step recs fuel (i + 1) t
+
+/-- A valid record gives what the transition gives on its incoming state. -/
+def RecsValid {S : Type} (step : Nat → S → FoldRes S) (recs : Nat → Option (FoldRec S)) : Prop :=
+  ∀ i r, recs i = some r → r.out = step i r.inp
+
+theorem reuseStep_eq {S : Type} [DecidableEq S] (step : Nat → S → FoldRes S)
+    (recs : Nat → Option (FoldRec S)) (h : RecsValid step recs) (i : Nat) (s : S) :
+    reuseStep step recs i s = step i s := by
+  unfold reuseStep
+  cases hr : recs i with
+  | none => rfl
+  | some r =>
+    simp only
+    split
+    · next he => rw [h i r hr, he]
+    · rfl
+
+/-- A fold with valid records equals the cold fold. With no records this is the empty prefix, with one
+the reuse of one transition, and since validity is per record it holds for any prefix, any mix of
+reused and recomputed transitions, and for records that match again after a recomputed transition
+reaches their state (equal-state cutoff). -/
+theorem reuseFold_eq_coldFold {S : Type} [DecidableEq S] (step : Nat → S → FoldRes S)
+    (recs : Nat → Option (FoldRec S)) (h : RecsValid step recs) :
+    ∀ fuel i s, reuseFold step recs fuel i s = coldFold step fuel i s := by
+  intro fuel
+  induction fuel with
+  | zero => intro i s; rfl
+  | succ n ih =>
+    intro i s
+    simp only [reuseFold, coldFold, reuseStep_eq step recs h i s]
+    cases step i s with
+    | stop t => rfl
+    | cont t => exact ih (i + 1) t
+
+/-- Nested folds. A transition that runs a fold inside it is the same function of its arguments whether
+the inner fold reuses valid records or runs cold, so the outer fold's records stay valid for it. -/
+theorem nested_fold_same_step {S : Type} (outer inner : Nat → S → FoldRes S)
+    (hsame : ∀ i s, inner i s = outer i s) (recs : Nat → Option (FoldRec S)) :
+    RecsValid outer recs → RecsValid inner recs := by
+  intro h i r hr
+  rw [hsame]
+  exact h i r hr
+
 end MzAgents.Model
