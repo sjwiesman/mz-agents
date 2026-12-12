@@ -163,15 +163,25 @@ ORDER BY r.workflow, r.case_id, r.version DESC, r.run_id DESC;
 -- included. A done newest run, and a timed wait once accepted, withdraws what
 -- it omits. `held` marks every run but a newest run that did not fail: what
 -- only held runs declare or reach is held, owned but not to be admitted.
+-- The older runs join `open_windows`, the version each case not done owns
+-- runs from, so a new pending run on the same base changes only the rows of
+-- the runs it replaces as newest. A run ID names one run: the invoker mints
+-- each as a UUID.
+CREATE VIEW open_windows AS
+SELECT n.workflow, n.case_id, coalesce(b.version, 0) AS since
+FROM newest_runs n
+LEFT JOIN base_runs b ON b.workflow = n.workflow AND b.case_id = n.case_id
+WHERE n.status <> 'done';
+
 CREATE VIEW owning_runs AS
-SELECT n.workflow, n.case_id, r.run_id, r.version, NOT (r.run_id = n.run_id AND n.status <> 'failed') AS held
-FROM (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, run_id, status, version
-      FROM runs
-      ORDER BY workflow, case_id, version DESC, run_id DESC) n
-JOIN runs r ON r.workflow = n.workflow AND r.case_id = n.case_id
-LEFT JOIN base_runs d ON d.workflow = n.workflow AND d.case_id = n.case_id
-WHERE r.run_id = n.run_id
-   OR (n.status <> 'done' AND r.version >= coalesce(d.version, 0));
+SELECT workflow, case_id, run_id, version, status = 'failed' AS held
+FROM newest_runs
+UNION ALL
+SELECT r.workflow, r.case_id, r.run_id, r.version, true
+FROM runs r
+JOIN open_windows w ON w.workflow = r.workflow AND w.case_id = r.case_id
+WHERE r.version >= w.since
+  AND NOT EXISTS (SELECT FROM newest_runs n WHERE n.run_id = r.run_id);
 
 -- Indexed so the views that read it share one dataflow of it.
 CREATE INDEX owning_runs_case ON owning_runs (workflow, case_id);
@@ -419,13 +429,11 @@ SELECT * FROM anc;
 
 -- The newest run of each live case, whatever its status.
 CREATE VIEW latest AS
-SELECT r.*
-FROM (
-    SELECT DISTINCT ON (workflow, case_id) *
-    FROM runs
-    ORDER BY workflow, case_id, version DESC, run_id DESC
-) r
-JOIN cases c USING (workflow, case_id);
+SELECT r.workflow, r.case_id, r.run_id, r.version, r.status, r.finished, r.output, r.error, r.reason, r.suspended_on,
+       r.read_at, r.at, r.code_version, r.sleeps_until
+FROM newest_runs n
+JOIN runs r ON r.run_id = n.run_id
+JOIN cases c ON c.workflow = n.workflow AND c.case_id = n.case_id;
 
 -- The declarations of live cases: what each live case owns.
 CREATE VIEW owned AS

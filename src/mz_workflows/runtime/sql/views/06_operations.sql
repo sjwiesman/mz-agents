@@ -144,30 +144,38 @@ WHERE NOT answered;
 -- base run that declares an effect or child, or reads a step or iteration's
 -- seal or a loop's checkpoint, that no newer run does: `declarations` holds it. It keeps a run that sealed a step or iteration:
 -- what the scope declared, and the seals it read, are that run's intents.
+-- A run supplies the declarations and reaches it records; `last_suppliers`
+-- holds each run that has one no run of a greater version of its case has.
+-- Runs of one version that share one are all last suppliers of it.
+CREATE VIEW supplied AS
+SELECT r.workflow, r.case_id, r.run_id, r.version, i.kind, i.key
+FROM runs r
+JOIN intents i ON i.run_id = r.run_id
+WHERE i.kind IN ('effect', 'child')
+   OR (i.kind = 'read' AND (i.key LIKE 'sealed:%' OR i.key LIKE 'checkpoint:%'));
+
+CREATE VIEW last_suppliers AS
+SELECT DISTINCT s.run_id
+FROM supplied s
+JOIN (SELECT workflow, case_id, kind, key, max(version) AS version
+      FROM supplied
+      GROUP BY workflow, case_id, kind, key) m
+  ON m.workflow = s.workflow AND m.case_id = s.case_id AND m.kind = s.kind AND m.key = s.key
+ AND m.version = s.version;
+
+-- Each condition compares the run with its case's newest run, newest done
+-- run and base run, so none searches the case's other runs.
 CREATE VIEW stale_runs AS
 SELECT r.run_id
 FROM runs r
-WHERE EXISTS (SELECT FROM runs n
-              WHERE n.workflow = r.workflow AND n.case_id = r.case_id
-                AND n.version > r.version)
-  AND (r.status <> 'done' OR EXISTS (
-          SELECT FROM runs n
-          WHERE n.workflow = r.workflow AND n.case_id = r.case_id
-            AND n.version > r.version AND n.status = 'done'))
-  AND (EXISTS (SELECT FROM runs n
-               WHERE n.workflow = r.workflow AND n.case_id = r.case_id
-                 AND n.version > r.version
-                 AND (n.status = 'done' OR n.run_id IN (SELECT run_id FROM accepted WHERE scope = '')))
-       OR (NOT EXISTS (
-              SELECT FROM intents i
-              WHERE i.run_id = r.run_id
-                AND (i.kind IN ('effect', 'child')
-                     OR (i.kind = 'read' AND (i.key LIKE 'sealed:%' OR i.key LIKE 'checkpoint:%')))
-                AND NOT EXISTS (SELECT FROM runs n
-                                JOIN intents j ON j.run_id = n.run_id
-                                WHERE n.workflow = r.workflow AND n.case_id = r.case_id
-                                  AND n.version > r.version AND j.kind = i.kind AND j.key = i.key))
-           AND NOT EXISTS (SELECT FROM base_runs b WHERE b.run_id = r.run_id)))
+JOIN newest_runs n ON n.workflow = r.workflow AND n.case_id = r.case_id
+LEFT JOIN latest_done d ON d.workflow = r.workflow AND d.case_id = r.case_id
+LEFT JOIN base_runs b ON b.workflow = r.workflow AND b.case_id = r.case_id
+WHERE r.version < n.version
+  AND (r.status <> 'done' OR r.version < d.version)
+  AND (r.version < b.version
+       OR (r.run_id IS DISTINCT FROM b.run_id
+           AND NOT EXISTS (SELECT FROM last_suppliers l WHERE l.run_id = r.run_id)))
   AND NOT EXISTS (SELECT FROM seal_state s
                   WHERE s.run_id = r.run_id AND s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%');
 
