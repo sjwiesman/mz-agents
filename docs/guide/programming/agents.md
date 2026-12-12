@@ -18,6 +18,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
     contact = await ctx.observe(vendor_directory, inv.vendor_id)
     result = await run_agent(
         ctx, clerk, f"Review invoice={ctx.key} billed_qty={inv.qty}",
+        name="review",
         instructions=SYSTEM,
         output=Verdict,
         tools=[
@@ -47,7 +48,7 @@ APP = App([wf], observables=[clerk, vendor_directory], actions=[hold, release, e
 | an `@observable`, or `Observe(observable, ...)` | the `@observable`'s arguments | `await ctx.observe`, at once | the recorded answer |
 | `Maintain(action, ...)` | the fields you did not bind | records the request | that it is queued |
 | `Commit(action, ...)` | the fields you did not bind | records the request | that it is queued |
-| `async def f(ctx, *, ...)` | its keyword arguments | runs it, at once | what it returns |
+| `Function(f, bind=..., state=...)`, or a bare `f` | its keyword arguments | runs it, at once | the result it returns |
 
 `Commit` takes `once_per=` as `ctx.commit` does: `"row"` (the default), `"case"` or `"key"`.
 
@@ -115,7 +116,7 @@ What keeps a maintained effect standing is the replay. The body runs from the to
 `result.effects` holds the handles of what was declared. Do not await them to find out what happened. Read `confirmed` on each, and return:
 
 ```python
-result = await run_agent(ctx, planner, brief, output=Itinerary, tools=[
+result = await run_agent(ctx, planner, brief, name="plan", output=Itinerary, tools=[
     Maintain(book_flight, bind={"trip_id": ctx.key}),
     Maintain(book_hotel, bind={"trip_id": ctx.key}),
 ])
@@ -206,14 +207,14 @@ can.guard(set_salary, lambda change: can.permit(change.requested_by, DOMAIN, "Mo
 The view can be as involved as SQL allows. In [`agents/hr`](../../../examples/agents/hr/demo.py) a `WITH MUTUALLY RECURSIVE` view closes an organization tree, and the access list joins it with role assignments, security groups and domain policies: a manager may view the pay of the workers in their organization and every organization under it.
 
 - **`permit=` on a `Read`** needs the grant before the row is read. Without it the model is told `missing`, as for a row that is not there, and the row is not a dependency of the run.
-- **`check=can.check(...)` on `Maintain` and `Commit`** needs the grant when the model asks. Without it the model is told it is not permitted. It is an ordinary `check=`, which gets the `ctx` and so may read.
+- **`check=can.check(...)` on `Maintain` and `Commit`** needs the grant when the model asks. Without it the model is told it is not permitted. It is an ordinary `check=`, which gets the turn's `ReplayCtx` and so may read.
 - **`Policy.guard(action, ...)`** needs the grant again when the effect would be sent. It is the action's [`hold_while`](actions.md#hold-effects-while-a-check-fails) check, so it applies to every effect of the action, whoever declared it, and fails closed.
 
 A grant is read like any row, so the policy is live:
 
 - A body that read or asked under a grant runs again when the grant goes. A request waiting for approval leaves the reviewers' queue, and the model is told it is not permitted.
 - An effect that waits at the gate is held when its grant goes, and sent if the grant returns. This covers what a re-run cannot: a finished turn of a conversation does not run again.
-- **In a conversation, what was read under a grant is not shown once the grant goes.** `run_agent` checks, for the messages it is given, each tool result that was read under a grant. One whose grant has gone is withdrawn from what the model is shown, and so is everything after it that the model wrote or a tool told it, in later exchanges too: its text and the inputs of its tool calls become a marker, its thinking blocks are dropped, and every later tool result becomes a marker, read under a grant or not, since a function entry may return what it was called with. A person's own messages stay, and every tool call keeps its result. Without this a model could repeat a salary from its own transcript after the manager lost access to it.
+- **In a conversation, what was read under a grant is not shown once the grant goes.** `run_agent` checks, for the messages it is given, each grant a tool result was read under, once per grant however many results name it, and copies the transcript only when one has gone. A result whose grant has gone is withdrawn from what the model is shown, and so is everything after it that the model wrote or a tool told it, in later exchanges too: its text and the inputs of its tool calls become a marker, its thinking blocks are dropped, and every later tool result becomes a marker, read under a grant or not, since a function entry may return what it was called with. A person's own messages stay, and every tool call keeps its result. Without this a model could repeat a salary from its own transcript after the manager lost access to it.
 - The withdrawal is conservative: it also withdraws answers that did not use the read. And it changes only what the model is shown from now on. What the model already said to a person, and effects already sent, are not taken back.
 
 What it cannot do:
@@ -226,17 +227,34 @@ What it cannot do:
 ## A function as an entry
 
 ```python
-async def quote(ctx: Ctx, *, warehouse: str) -> str:
+async def quote(r: ReplayCtx, bound: dict, state: None, *, warehouse: str) -> tuple[str, None]:
     """Quote shipping from one of our warehouses to this order's address."""
     if warehouse not in WAREHOUSES:
         raise Refused(f"{warehouse} is not one of our warehouses")
-    order = ctx.rows(orders, fields=("ship_zip",))[order_id]
-    return f"service={(await ctx.observe(quote_shipping, warehouse, order.ship_zip))['service']}"
+    order = r.rows(orders, fields=("ship_zip",))[bound["order_id"]]
+    return f"service={(await r.observe(quote_shipping, warehouse, order.ship_zip))['service']}", state
+
+Function(quote, bind={"order_id": order_id})
 ```
 
-A function over `ctx` is the escape hatch: two reads merged into one answer, a result shaped by code, a rule checked before a call. Its arguments are the parameters after `ctx`. Raise `Refused` to tell the model why a call was not made.
+A function entry is the escape hatch: two reads merged into one answer, a result shaped by code, a rule checked before a call, another agent asked. It is called as `f(r, bound, state, **arguments)` and returns `(result, state)`:
 
-It gets the real `ctx`. An effect it declares is declared at once, not when the loop ends, so deciding before maintaining is yours to keep. For a rule on an effect entry, `check=` is simpler: `Maintain(pay, ..., check=lambda ctx, a: "Refused: not the invoiced amount." if a.amount != owed else None)`.
+- `r` is the turn's [`ReplayCtx`](../reference/ctx.md#replayctx-continue-and-stop). It reads, observes and asks for approval. It declares nothing: what a model asks to do is an effect entry.
+- `bound` is `bind=`: what the case decides, such as the order it quotes for. The model supplies the keyword-only parameters.
+- `state` is what the last call returned, `state=` for the first: what the function learns across the loop. Keep it JSON-able.
+
+A turn whose request, reads and tool states are those an earlier run recorded is not run again, so a function must depend only on its arguments, what it reads through `r`, `bound` and `state`. Never let it change a value it closes over. Raise `Refused` to tell the model why a call was not made.
+
+A `check=` that takes three arguments, `(r, args, states)`, is given every function entry's state by name. In [`agents/supervisor`](../../../examples/agents/supervisor/app.py) the refund check reads the findings `hand_off` keeps:
+
+```python
+def only_found(r: ReplayCtx, refund: Refund, states: dict) -> str | None:
+    if [refund.invoice_id, refund.amount_cents] in states.get("hand_off", []):
+        return None
+    return "Refused: refund only an overcharge the billing specialist found."
+```
+
+For a rule on one effect entry alone, a two-argument `check=` is simpler: `Maintain(pay, ..., check=lambda r, a: "Refused: not the invoiced amount." if a.amount != owed else None)`.
 
 ## What the model can get wrong
 
@@ -262,25 +280,28 @@ clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 ## `run_agent`
 
 ```python
-result = await run_agent(ctx, model, input, tools=[...], instructions=None, output=None,
+result = await run_agent(ctx, model, input, name="...", tools=[...], instructions=None, output=None,
                          max_turns=8, on_limit=...)
 ```
 
 | Field | Is |
 |---|---|
 | `result.output` | the validated `output=` instance, or the model's final text |
-| `result.messages` | the transcript. Pass it back as `input`, with a new message, to continue |
+| `result.history` | the transcript, a [`History`](loops.md#history-a-long-sequence-stored-once). Pass it back as `input`, with a new message appended, to continue |
 | `result.effects` | the handles of the effects declared. Read `confirmed` on them: [do not await them](#act-on-an-effects-outcome) |
 | `result.usage` | token counts summed over the turns |
 | `result.completed` | False when the loop reached `max_turns` |
 
 `input` should hold only what the decision depends on. It is the first thing every turn's request contains.
 
+`name` names the loop: its turns are the transitions of [`ctx.fold(name)`](loops.md#ctxfold-a-state-folded-through-a-pure-transition), so it must be unique where the loop is awaited. Each run reuses every turn an earlier run of the case recorded whose request, tool reads and tool states still hold. A run after a new model answer runs the turn the answer completes and the one that asks next, and a changed row runs the turns from the first that read it. A turn that asks a person for approval always runs. The entries are part of what a turn is recorded by, with the values their functions capture; an entry setting that is not data, a declaration or a function, such as an open client, makes every turn run.
+
 Where it may be called:
 
 - **A workflow body:** any entry.
 - **A step:** every entry but `Maintain`: `ctx.maintain` raises `UsageError` in a step, which decides once. Give the step `output=Plan` and maintain from the plan in the body.
-- **An iteration of `ctx.each`:** any entry, as `ctx.maintain` allows there. One call per user message, with the earlier messages as input, is a conversation.
+- **An iteration of `ctx.each`:** any entry, as `ctx.maintain` allows there. One call per user message, with the earlier history as input, is a conversation.
+- **A function entry of another agent:** pass it the `r` it is given. Its entries may read and observe, and it declares nothing.
 
 ### When the model does not finish
 

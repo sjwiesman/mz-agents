@@ -335,3 +335,49 @@ additions.
 - Incremental claims for the LangChain and OpenAI Agents adapters.
 - Memory arrangement gates and ddir benchmark gates (finding 6). Report these numbers, but do not
   gate on them.
+
+## As built
+
+What each phase built where it differs from the plan above. Measurements are in `docs/plans/data/`.
+
+- **Phases 2 and 3** were committed together.
+- **Phase 4.**
+  - Objects are fetched through an `object:<oid>` key family that a worker reads without recording a
+    read, not through a separate fetch message.
+  - Outputs, seals and scope outputs stay inline JSON that may hold `{"$ref": oid}` references to
+    objects. There is no `output_oid` on every seal, and `request_parts` is not built: a `History` in
+    a call's arguments is already a reference, so the fingerprint covers the history's content ID,
+    and the runtime expands it into a list only to send it to the observable.
+  - `case_instances` is not built. ddir keeps every object, as it keeps every run: it has no
+    maintenance.
+- **Phase 5.**
+  - A transition record holds its step, code version, incoming state ID, inputs ID, returned state,
+    stop flag, forced flag, every key it read with scope and value ID, and the records of folds nested
+    in it. The seed is these fields compared one by one, not a single hash.
+  - Records are a `History` per fold, named in a run's `folds` and stored in `run_folds`. A run
+    that reuses a prefix shares it with the previous run's history (`History.take`), so it stores and
+    sends only the records it built.
+  - The runtime sends the record histories' objects in the warm snapshot. A `History` loads its root
+    lazily, so a reused state that is a `History` costs nothing to carry forward.
+  - Record verification lives in `protocol/verify.py` (`verify_records`), not `runtime/replay.py`, so
+    the runtime, ddir, rollout and `testing_local` all check it. Continuity between records needs no
+    check: a worker reuses a record only when its incoming state ID is the state it holds.
+  - Case incarnation is not part of the seed: a record is valid whenever its reads, inputs and
+    incoming state hold, whatever run of the case built it.
+  - A fold that waits keeps the records of the transitions before the one that waits, so the run
+    after the answer reuses them. A record also holds what its transition logged, which reuse logs
+    again, so a run's logs are a cold run's.
+- **Phase 6.**
+  - `run_agent` is `ctx.fold(name)` over `AgentState` (history, toolbox state, usage, turns, answer).
+    The toolbox's requests, refusals and function-entry states are JSON in that state, so a reused
+    turn brings them. Declaring, the limit and final validation happen after the fold, in the caller.
+  - The seed describes every entry by its settings, with each function's code digest and captured
+    values (`agents/_describe.py`). A setting it cannot describe gives a fresh seed, so every turn
+    runs: correct, not incremental. This is the one conservative path, kept because closures over
+    case values (`Policy.check(lambda ...)`) are the documented style.
+  - `Function(fn, bind=, state=)` is `fn(r, bound, state, **args) -> (result, state)`. A `check=` with
+    three parameters is given every function entry's state; the supervisor's refund rule uses it.
+  - The grant-tag index is a fold per tree of the input history, named by the tree's ID: unchanged
+    trees reuse their tags, and each message is scanned again only when its tree merges.
+  - Inside a transition, `Commit`'s "already sent" shortcut is not taken (`ctx.outcome` is not on
+    `ReplayCtx`), so a model asking again for a sent commit with approval asks the person again.

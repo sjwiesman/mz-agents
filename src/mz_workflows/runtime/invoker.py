@@ -29,7 +29,7 @@ import psycopg
 
 from mz_workflows.protocol import InvokeResponse, Manifest, verify_invoke, wire
 from mz_workflows.protocol.held import holds, moved
-from mz_workflows.protocol.keys import input_key, result_key, row_key, version_key
+from mz_workflows.protocol.keys import input_key, object_key, result_key, row_key, version_key
 from mz_workflows.protocol.models import Call, WorkflowDecl
 from mz_workflows.protocol.v2.codec import HeldPeek, SentInvoke, keys_fit
 from mz_workflows.runtime.caller import Caller
@@ -45,6 +45,14 @@ from mz_workflows.runtime.dispatch import (
     Refused,
     Restart,
     serve_invocation,
+)
+from mz_workflows.runtime.objects import (
+    object_texts,
+    record_folds,
+    record_objects,
+    record_roots,
+    record_trees,
+    unstored,
 )
 from mz_workflows.runtime.registry import Registry
 from mz_workflows.runtime.watch import Park, Waiting
@@ -108,8 +116,14 @@ async def lookup(
 
 async def current_text(conn: psycopg.AsyncConnection, keys: list[str]) -> dict[str, str]:
     """The present values of `keys` in `current`, as text. `current` holds only the `row:` keys live runs
-    read, so another `row:` key is read from `world_rows`, as `current` will hold it once a run reads it."""
+    read, so another `row:` key is read from `world_rows`, as `current` will hold it once a run reads it.
+    An `object:` key is read from `objects`, exactly as it was stored."""
     found: dict[str, str] = {}
+    objects = {k: k.removeprefix("object:") for k in keys if k.startswith("object:")}
+    if objects:
+        bodies = await object_texts(conn, sorted(objects.values()))
+        found.update({k: bodies[oid] for k, oid in objects.items() if oid in bodies})
+        keys = [k for k in keys if k not in objects]
     for k, v in await lookup(conn, "SELECT key, val::text FROM current", "key", keys):
         if v is not None:
             found[k] = v
@@ -141,6 +155,7 @@ class _Previous:
     peeks: bool  # Whether it peeked a key.
     ready: dict[str, int]  # When each effect it declared is ready, by effect ID.
     ended: list[str]  # The scopes that ended in it.
+    folds: dict[str, str] = field(default_factory=dict)  # The root of each fold's records, by fold.
 
 
 async def _previous(conn: psycopg.AsyncConnection, workflow: str, case_id: str) -> _Previous | None:
@@ -164,6 +179,8 @@ async def _previous(conn: psycopg.AsyncConnection, workflow: str, case_id: str) 
             prev.ready[ref] = int(ready_at)
         elif kind == "scope":
             prev.ended.append(scope)
+    cur = await conn.execute("SELECT fold, oid FROM run_folds WHERE run_id = %s", [run_id])
+    prev.folds = dict(await cur.fetchall())
     return prev
 
 
@@ -445,6 +462,10 @@ class Invoker:
                 if code_version != lease.pool:
                     raise _Reassigned(code_version)
                 manifest = self.registry.manifest(code_version)
+                folds = prev.folds if prev is not None else {}
+                if folds:
+                    trees = await record_trees(conn, sorted(set(folds.values())))
+                    snap.text.update({object_key(oid): body for oid, body in trees.items()})
 
                 limit = lease.connection.max_message_bytes - ENVELOPE_BYTES
                 sending = SentInvoke(
@@ -458,6 +479,7 @@ class Invoker:
                     absent=frozenset(snap.absent),
                     timers=timers,
                     held=tuple(HeldPeek(k, sc, v) for (k, sc), (v, _) in held.items()),
+                    folds={fold: wire.dumps({"$ref": oid}) for fold, oid in folds.items()},
                 )
 
                 async def fetch(keys: list[str], snap: _Snapshot = snap) -> dict[str, str]:
@@ -619,6 +641,7 @@ class Invoker:
             )
             known = {(kind, ref) for w, c, kind, ref in rows_known if (w, c) == (req.workflow, req.case_id)}
             declared = [d for d in declared if d not in known]
+        new_objects = await unstored(conn, res)
         at = str(await logical_now(conn))
         async with conn.transaction():
             await conn.execute(
@@ -697,6 +720,11 @@ class Invoker:
                     f"INSERT INTO requests (workflow, fingerprint, kind, request, at, code_version) VALUES {values}",
                     params,
                 )
+                for fp, _, request in new_requests:
+                    await record_roots(conn, fp, request)
+            if res.status != "failed":
+                await record_objects(conn, run_id, res, new_objects, at)
+                await record_folds(conn, run_id, res)
         log.debug("%s/%s v%d: %s", req.workflow, req.case_id, version, res.status)
 
 

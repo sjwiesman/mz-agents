@@ -236,6 +236,7 @@ async def plan(ctx: Ctx, t: Trip) -> Itinerary | None:
         ctx,
         LLM,
         brief(ctx.key, t),
+        name="plan",
         instructions=SYSTEM,
         output=Itinerary,
         max_turns=MAX_TURNS,

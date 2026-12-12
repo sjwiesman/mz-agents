@@ -40,7 +40,7 @@ from datetime import timedelta
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_workflows import App, Budget, Ctx, Idempotent, Rate, Workflow, action, view
+from mz_workflows import App, Budget, Ctx, History, Idempotent, Rate, Workflow, action, view
 from mz_workflows.agents import Commit, Policy, Read, run_agent
 
 MAX_HOPS = 6
@@ -130,12 +130,13 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
         f"You are an HR assistant helping {user}. Find a worker before you look up or change anything "
         f"about them. Share only what the tools return. If a lookup finds no row, say you cannot share it."
     )
-    turns = ctx.each("turns", ctx.events("message"), init=[])
+    turns = ctx.each("turns", ctx.events("message"), init=History())
     async for turn in turns:
         result = await run_agent(
             ctx,
             LLM,
-            [*turn.state, {"role": "user", "content": turn.item["text"]}],
+            turn.state.append({"role": "user", "content": turn.item["text"]}),
+            name="hr",
             instructions=instructions,
             max_turns=MAX_HOPS,
             on_limit=SORRY,
@@ -164,7 +165,7 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
         )
         ctx.commit(send, Message(conversation=ctx.key, turn=turn.index, text=result.output))
         cut_off = [] if result.completed else [{"role": "assistant", "content": result.output}]
-        turn.state = [*result.messages, *cut_off]
+        turn.state = result.history.extend(cut_off)
     return {"turns": len(turns.state)}
 
 

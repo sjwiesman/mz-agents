@@ -16,6 +16,7 @@ from mz_workflows import (
     Idempotent,
     PermanentError,
     Rate,
+    ReplayCtx,
     UsageError,
     Workflow,
     action,
@@ -25,6 +26,7 @@ from mz_workflows import (
 from mz_workflows.agents import (
     Approval,
     Commit,
+    Function,
     Maintain,
     Observe,
     Peek,
@@ -164,7 +166,7 @@ wf = Workflow("review", cases=invoices, grace=timedelta(0))
 
 @wf.step
 async def decided_once(ctx: Ctx, inv: Invoice) -> Any:
-    return (await run_agent(ctx, LLM, "decide", tools=ENTRIES[0](ctx, inv), **OPTIONS)).output
+    return (await run_agent(ctx, LLM, "decide", name="agent", tools=ENTRIES[0](ctx, inv), **OPTIONS)).output
 
 
 @wf.run
@@ -175,7 +177,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Any:
             return await ctx.step(decided_once, inv)
         finally:
             OPTIONS["in_step"] = True
-    result = await run_agent(ctx, LLM, f"invoice={ctx.key}", tools=ENTRIES[0](ctx, inv), **OPTIONS)
+    result = await run_agent(ctx, LLM, f"invoice={ctx.key}", name="agent", tools=ENTRIES[0](ctx, inv), **OPTIONS)
     return {"output": result.output, "completed": result.completed, "turns": result.turns, "usage": result.usage}
 
 
@@ -302,7 +304,8 @@ def test_specs_hide_what_the_case_binds() -> None:
         (lambda: Commit(note, bind={"invoice_id": "i"}), "key fields \\['topic'\\] are not bound"),
         (lambda: Toolbox([directory, Observe(directory)]), "two entries are named"),
         (lambda: Observe(directory, bind={"zone": 1}), "not parameters of the observable"),
-        (lambda: Toolbox([lambda ctx: None]), "no description"),
+        (lambda: Toolbox([lambda r, bound, state: None]), "no description"),
+        (lambda: Toolbox([lambda ctx: None]), "fn\\(r, bound, state"),
     ],
 )
 def test_author_mistakes_are_usage_errors(build: Any, match: str) -> None:
@@ -615,7 +618,7 @@ def test_a_large_integer_from_the_model_does_not_break_the_next_request() -> Non
 
     run = play(big)
     assert run.status == "done", run.error
-    assert ASKED[-1]["messages"][1]["content"][0]["input"]["region"] == str(2**70)
+    assert ASKED[-1]["messages"][1]["content"][0]["input"]["region"] == 2**70
 
 
 def test_maintain_is_refused_in_a_step_and_commit_is_not() -> None:
@@ -629,12 +632,12 @@ def test_maintain_is_refused_in_a_step_and_commit_is_not() -> None:
 
 
 def test_function_entries_and_checks_refuse() -> None:
-    async def check_vendor(ctx: Ctx, *, vendor_id: str, strict: bool = False) -> str:
+    async def check_vendor(r: ReplayCtx, bound: dict, state: Any, *, vendor_id: str, strict: bool = False) -> Any:
         """The vendor's contact, with the goods received so far."""
         if vendor_id != "V-1":
             raise Refused("you may only check this invoice's vendor")
-        got = ctx.rows(receipts).get("PO-2")
-        return f"contact={await ctx.observe(directory, vendor_id)} received={got.received_qty if got else 0}"
+        got = r.rows(receipts).get("PO-2")
+        return f"contact={await r.observe(directory, vendor_id)} received={got.received_qty if got else 0}", state
 
     ENTRIES[0] = lambda ctx, inv: [
         check_vendor,
@@ -719,25 +722,23 @@ def test_an_agent_inside_another_that_does_not_finish_decides_nothing_for_the_ru
     """A turn limit is a NoDecision wherever it is raised: from another agent's function entry it
     goes through that agent's loop and out of the body, unless the inner agent names a fallback."""
 
-    async def specialist(ctx: Ctx, *, question: str) -> str:
+    async def specialist(r: ReplayCtx, bound: dict, state: Any, *, question: str) -> Any:
         """Ask the specialist."""
-        inner = await run_agent(ctx, LLM, f"specialist: {question}", tools=[directory], max_turns=1, **INNER)
-        return str(inner.output)
+        inner = await run_agent(
+            r, LLM, f"specialist: {question}", name="specialist", tools=[directory], max_turns=1, **bound
+        )
+        return str(inner.output), state
 
     def both(turn: Turn) -> Any:
         if str(turn.brief).startswith("specialist"):
             return [("directory", {"vendor_id": "V-1"})]  # Never answers.
         return [("specialist", {"question": "why?"})] if turn.number == 0 else f"told: {turn.seen['specialist']}"
 
-    ENTRIES[0] = lambda ctx, inv: [specialist]
-    INNER.clear()
+    ENTRIES[0] = lambda ctx, inv: [Function(specialist)]
     undecided = play(both)
     assert undecided.status == "done" and undecided.output is None and undecided.effects == []
-    INNER.update(on_limit="no finding")
+    ENTRIES[0] = lambda ctx, inv: [Function(specialist, bind={"on_limit": "no finding"})]
     assert play(both).output["output"] == "told: no finding"
-
-
-INNER: dict[str, Any] = {}
 
 
 def test_model_versions_and_error_answers() -> None:
@@ -958,9 +959,9 @@ def test_an_edit_to_a_key_the_model_chose_records_under_the_new_key() -> None:
 
 
 def test_annotated_constraints_reach_the_schema_and_the_validation() -> None:
-    async def refund_some(ctx: Ctx, *, cents: Annotated[int, Field(gt=0)]) -> str:
+    async def refund_some(r: ReplayCtx, bound: dict, state: Any, *, cents: Annotated[int, Field(gt=0)]) -> Any:
         """Refund some cents."""
-        return f"refunded {cents}"
+        return f"refunded {cents}", state
 
     specs = {s["name"]: s for s in Toolbox([refund_some, quote]).specs()}
     assert specs["refund_some"]["input_schema"]["properties"]["cents"]["exclusiveMinimum"] == 0
@@ -1068,3 +1069,37 @@ def test_one_view_as_a_read_and_a_peek_follows_the_read_fields_only() -> None:
     asked = len(ASKED)
     again = play(reads, llm=llm)  # A later run with the same rows: replayed, nothing asked again.
     assert again.output == run.output and len(ASKED) == asked
+
+
+async def learn(r: ReplayCtx, bound: dict, state: list[str], *, topic: str) -> Any:
+    """Look a topic up, so a note about it may be written."""
+    return f"learned {topic}", [*state, topic]
+
+
+def learned_only(r: Any, n: Note, states: dict[str, Any]) -> str | None:
+    return None if n.topic in states.get("learn", []) else "Refused: learn the topic first."
+
+
+def test_a_check_reads_a_function_entrys_state_on_every_run() -> None:
+    """The note check allows only a topic `learn` returned in its state. A note asked before learning is
+    refused, one asked after is recorded, and a later run that reuses those turns decides the same."""
+    ENTRIES[0] = lambda ctx, inv: [
+        Function(learn, state=[]),
+        Commit(note, bind={"invoice_id": ctx.key}, model_chooses_key=("topic",), check=learned_only),
+    ]
+    told: list[Any] = []
+
+    def moves(turn: Turn) -> Any:
+        if turn.number == 0:
+            return [("note", {"topic": "qty", "text": "too early"})]
+        if turn.number == 1:
+            told.append(turn.request["messages"][-1]["content"][0])
+            return [("learn", {"topic": "qty"})]
+        if turn.number == 2:
+            return [("note", {"topic": "qty", "text": "short"})]
+        return "done"
+
+    run = play(moves)
+    assert run.status == "done", run.error
+    assert told[0]["is_error"] and told[0]["content"] == "Refused: learn the topic first."
+    assert [(e.args.topic, e.args.text) for e in run.effects] == [("qty", "short")]

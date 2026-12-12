@@ -8,7 +8,8 @@ Built only on the workflow primitives in `mz_workflows` (`ctx.rows`, `ctx.observ
 
     @wf.run
     async def review(ctx: Ctx, inv: Invoice) -> Verdict:
-        result = await run_agent(ctx, clerk, brief(ctx.key, inv), instructions=SYSTEM, output=Verdict, tools=[
+        result = await run_agent(ctx, clerk, brief(ctx.key, inv), name="review", instructions=SYSTEM,
+                                 output=Verdict, tools=[
             Read(purchase_orders, fields=("qty", "unit_cents"), description="The purchase order."),
             vendor_directory,
             Maintain(hold, bind={"invoice_id": ctx.key}),
@@ -27,11 +28,15 @@ An entry is one item of a model's tool list, named after what a call does on the
 - An `@observable`, or `Observe(observable)`, observes an outside service, recorded like the model.
 - `Maintain(action)` and `Commit(action)` ask for an effect. `bind=` fixes the fields the case
   decides, such as the business key, and the model never sees them.
-- A function over `ctx` is the escape hatch: `async def check_vendor(ctx, *, vendor_id: str) -> str`.
+- `Function(fn, bind=..., state=...)`, or a bare function, is the escape hatch:
+  `async def check_vendor(r, bound, state, *, vendor_id: str) -> tuple[str, Any]`. It reads and observes
+  through `r`, a `ReplayCtx`, and keeps what it learns in `state`.
 
 The model's effect requests are recorded and declared when the loop ends, the last request for each
 business key. So nothing is sent while the model is still deciding, and a model that asks twice does
-not conflict with itself. A loop that does not finish asks for nothing new: it raises
+not conflict with itself. The model's turns are a `ctx.fold`: a run reuses every turn an earlier run
+recorded whose request, reads and tool states still hold, so each new answer or changed row costs the
+turns from the first it changes. A loop that does not finish asks for nothing new: it raises
 AgentTurnLimitError, a NoDecision, and left uncaught what the case last decided stands.
 
 `run_agent(tools=...)` registers nothing: the views, `@observable`s and actions its entries use are
@@ -44,7 +49,7 @@ Model adapters and framework integrations live in submodules, each needing its o
 (`mz-workflows[mcp]`).
 """
 
-from mz_workflows.agents._entries import Approval, Commit, Maintain, Observe, Peek, Read, Refused
+from mz_workflows.agents._entries import Approval, Commit, Function, Maintain, Observe, Peek, Read, Refused
 from mz_workflows.agents._loop import AgentResult, AgentTurnLimitError, model, run_agent
 from mz_workflows.agents._policy import Policy, withdraw
 from mz_workflows.agents._toolbox import Toolbox, tool_result
@@ -54,6 +59,7 @@ __all__ = [
     "AgentTurnLimitError",
     "Approval",
     "Commit",
+    "Function",
     "Maintain",
     "Observe",
     "Peek",

@@ -130,6 +130,25 @@ def test_maintenance_changes_nothing_observable(engine: Engine, ns: str, arm: Ca
     assert observed(engine, ns) == before
 
 
+def test_maintenance_deletes_only_objects_no_kept_owner_reaches(engine: Engine, ns: str) -> None:
+    """Run t1 is superseded and deleted; t3 is kept. An object only t1 roots goes, as does one nothing
+    roots; one t3 roots stays, with what it reaches; one a request roots stays."""
+    stale_runs(engine, ns)
+    oid = {n: f"{ns}-{n}" for n in ("t1", "kept", "under", "loose", "asked")}
+    for o in oid.values():
+        engine.execute("INSERT INTO objects (oid, body) VALUES (%s, '[]')", [o])
+    engine.execute("INSERT INTO object_edges (parent, child) VALUES (%s, %s)", [oid["kept"], oid["under"]])
+    for owner, o in [(f"{ns}-t1", "t1"), (f"{ns}-t3", "kept")]:
+        engine.execute("INSERT INTO object_roots (owner, oid) VALUES (%s, %s)", [owner, oid[o]])
+    call(engine, f"{ns}-c", hexid(f"{ns}-asked"))
+    engine.execute("INSERT INTO object_roots (owner, oid) VALUES (%s, %s)", [hexid(f"{ns}-asked"), oid["asked"]])
+    before = observed(engine, ns)
+    maintain(engine.conn, engine.schema)
+    left = {o for (o,) in engine.query("SELECT oid FROM objects WHERE oid LIKE %s", [f"{ns}-%"])}
+    assert left == {oid["kept"], oid["under"], oid["asked"]}
+    assert observed(engine, ns) == before
+
+
 PRICE = "price_check"
 
 

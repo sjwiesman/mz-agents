@@ -173,6 +173,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
         ctx,
         LLM,
         brief(ctx.key, inv),
+        name="review",
         instructions=SYSTEM,
         output=Verdict,
         tools=[

@@ -412,7 +412,7 @@ plan, and the body reserves stock and books the shipment from the plan.
   can take them back.
 - `Read(orders, where={...}, fields=...)`: the parcel's scan mentions another
   customer's order, and a model that asks for it is told there is no such row.
-- A function over `ctx` as an entry, refusing a warehouse that is not ours.
+- A function entry with a bound order, refusing a warehouse that is not ours.
 - `on_limit=`: an investigation that does not finish returns a fallback plan
   and declares nothing.
 

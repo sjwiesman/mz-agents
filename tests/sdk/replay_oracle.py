@@ -13,8 +13,16 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from mz_workflows.protocol.keys import EVENT_PAGE, event_count_key, event_page_key, input_key, result_key
+from mz_workflows.protocol.keys import (
+    EVENT_PAGE,
+    event_count_key,
+    event_page_key,
+    input_key,
+    object_key,
+    result_key,
+)
 from mz_workflows.protocol.models import Call, Held, InvokeRequest, InvokeResponse, Snapshot
+from mz_workflows.protocol.objects import expand
 from mz_workflows.protocol.verify import verify_invoke
 from mz_workflows.sdk.app import App
 from mz_workflows.sdk.invoke import Invocation, Miss
@@ -31,10 +39,12 @@ class World:
 
     values: dict[str, Any] = field(default_factory=dict)
     events: dict[tuple[str, str, str], list[Any]] = field(default_factory=dict)
+    objects: dict[str, Any] = field(default_factory=dict)  # Stored objects by ID, served as `object:` keys.
 
     def all(self) -> dict[str, Any]:
-        """Every present key, the event keys included."""
+        """Every present key, the event and object keys included."""
         out = dict(self.values)
+        out.update({object_key(oid): obj for oid, obj in self.objects.items()})
         for (wf, case, name), payloads in self.events.items():
             if payloads:
                 out[event_count_key(wf, case, name)] = len(payloads)
@@ -65,8 +75,11 @@ def _sorted(items: list[dict[str, Any]], *by: str) -> list[dict[str, Any]]:
 
 def normalize(res: InvokeResponse) -> dict[str, Any]:
     """`res` with the order of reads, calls, approvals and children made irrelevant. Effects and logs keep
-    their order: a later declaration of a key replaces an earlier one, and logs are a sequence."""
+    their order: a later declaration of a key replaces an earlier one, and logs are a sequence. Fold
+    records are left out, with the objects only they reach: they are what the next run may reuse, and no
+    rule of the engine reads them."""
     doc = res.model_dump(mode="json")
+    del doc["folds"], doc["objects"]
     doc["reads"] = _sorted(doc["reads"], "key", "scope", "premise")
     doc["calls"] = _sorted(doc["calls"], "fingerprint")
     doc["approvals"] = _sorted(doc["approvals"], "fingerprint")
@@ -86,6 +99,7 @@ def request(
     read_at: int = T0,
     timers: Mapping[str, int] | None = None,
     held: Sequence[Held] = (),
+    folds: Mapping[str, Any] | None = None,
 ) -> InvokeRequest:
     """An invocation of `workflow` for `case_id`. Its snapshot holds the case input from `world`, or with
     `prefill` every key of `world`, and absent keys are learned by fetching."""
@@ -103,6 +117,7 @@ def request(
         snapshot=Snapshot(values=values, absent=[]),
         timers=dict(timers or {}),
         held=list(held),
+        folds=dict(folds or {}),
     )
 
 
@@ -116,10 +131,15 @@ def cold_trace(
     read_at: int = T0,
     timers: Mapping[str, int] | None = None,
     held: Sequence[Held] = (),
+    folds: Mapping[str, Any] | None = None,
     max_fetches: int = 64,
 ) -> Trace:
-    """Runs one invocation to its answer against `world` and checks it with the runtime's `verify_invoke`."""
-    first = request(app, workflow, case_id, world, prefill=prefill, read_at=read_at, timers=timers, held=held)
+    """Runs one invocation to its answer against `world` and checks it with the runtime's `verify_invoke`.
+    With `folds`, the fold records of an earlier run, whose objects `world` must hold, the run may reuse
+    them."""
+    first = request(
+        app, workflow, case_id, world, prefill=prefill, read_at=read_at, timers=timers, held=held, folds=folds
+    )
     inv = Invocation(app, first)
     for _ in range(max_fetches + 1):
         res = inv.attempt()
@@ -142,11 +162,15 @@ def answer_calls(
     max_rounds: int = 1_000,
 ) -> Trace:
     """Runs the body, answers every call it asks for with `answer(call)` as a result, and runs it again,
-    until a run asks for no call. Returns the last trace."""
+    until a run asks for no call. Returns the last trace. The objects each run stores join `world`, and
+    `answer` is given a call's arguments with every object reference expanded, as an observable is."""
     for _ in range(max_rounds):
         trace = cold_trace(app, workflow, case_id, world)
+        world.objects.update(trace.response.objects)
         if not trace.response.calls:
             return trace
         for call in trace.response.calls:
-            world.values[result_key(call.fingerprint)] = {"result": answer(call), "error": None}
+            args = expand(call.request.args, world.objects.__getitem__)
+            given = call.model_copy(update={"request": call.request.model_copy(update={"args": args})})
+            world.values[result_key(call.fingerprint)] = {"result": answer(given), "error": None}
     raise AssertionError(f"{workflow}/{case_id}: still calling after {max_rounds} rounds")

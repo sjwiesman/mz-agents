@@ -57,6 +57,7 @@ from mz_workflows.sdk.errors import (
     StepInputChangedError,
     UsageError,
 )
+from mz_workflows.sdk.history import History
 from mz_workflows.sdk.worker import Capacity, Worker, serve
 
 __all__ = [
@@ -90,6 +91,7 @@ __all__ = [
     "Continue",
     "Stop",
     "ReplayCtx",
+    "History",
     "ApprovalOutcome",
     "LogLevel",
     "EffectHandle",

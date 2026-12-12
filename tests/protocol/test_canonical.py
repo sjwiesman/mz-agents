@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from mz_workflows.protocol.canonical import CanonicalizationError, canonical, identity_hash
+from mz_workflows.protocol.canonical import EncodingError, canonical, identity_hash
 
 
 @pytest.mark.parametrize(
@@ -35,30 +35,44 @@ def test_numbers(value: float, expected: str) -> None:
 
 def test_structure_and_sorting() -> None:
     assert canonical({"b": [1, True, None], "a": "x"}) == '{"a":"x","b":[1,true,null]}'
-    # UTF-16 code unit order: U+1F600 (surrogate D83D) sorts before U+FB33.
-    assert canonical({"דּ": 1, "\U0001f600": 2}) == '{"\U0001f600":2,"דּ":1}'
+    # UTF-8 byte order: U+FB33 (EF AC B3) sorts before U+1F600 (F0 9F 98 80).
+    assert canonical({"\U0001f600": 2, "\ufb33": 1}) == '{"\ufb33":1,"\U0001f600":2}'
 
 
 def test_string_escapes() -> None:
     assert canonical('a"b\\c\n\u0001\u007f€') == '"a\\"b\\\\c\\n\\u0001\u007f€"'
 
 
-@pytest.mark.parametrize(
-    "bad", [Decimal("0.10000000000000000001"), float("nan"), float("inf"), 2**53 + 1, {1: "x"}, {1, 2}]
-)
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), Decimal("NaN"), {1: "x"}, {1, 2}])
 def test_rejects(bad: object) -> None:
-    with pytest.raises(CanonicalizationError):
+    with pytest.raises(EncodingError):
         canonical(bad)
 
 
 @pytest.mark.parametrize(
-    "tag, doc, jcs",
+    "value, expected",
     [
-        ("call", {}, '["call",1,{}]'),
-        ("effect", {}, '["effect",1,{}]'),
-        ("effect", {"b": [1.5, None], "a": "\u00e9"}, '["effect",1,{"a":"\u00e9","b":[1.5,null]}]'),
+        (2**53 + 1, "9007199254740993"),
+        (10**21, "1000000000000000000000"),
+        (Decimal("0.10000000000000000001"), "0.10000000000000000001"),
+        (Decimal("3.00"), "3"),
     ],
 )
-def test_identity_hash_is_sha256_of_tagged_jcs(tag: str, doc: object, jcs: str) -> None:
-    """An oracle independent of canonical(): the JCS text is written by hand."""
-    assert identity_hash(tag, doc) == hashlib.sha256(jcs.encode()).hexdigest()[:32]
+def test_numbers_are_exact(value: object, expected: str) -> None:
+    assert canonical(value) == expected
+
+
+@pytest.mark.parametrize(
+    "tag, doc, encoding",
+    [
+        ("call", {}, b"A\x03S\x04callI+\x012O\x00"),
+        (
+            "effect",
+            {"b": [1.5, None], "a": "\u00e9"},
+            b"A\x03S\x06effectI+\x012O\x02\x01aS\x02\xc3\xa9\x01bA\x02D+\x0215\x01N",
+        ),
+    ],
+)
+def test_identity_hash_is_sha256_of_the_tagged_encoding(tag: str, doc: object, encoding: bytes) -> None:
+    """An oracle independent of encode(): the encoding is written by hand."""
+    assert identity_hash(tag, doc) == hashlib.sha256(b"mzid" + encoding).hexdigest()[:32]

@@ -107,6 +107,18 @@
       "canonical": "-1152921504606847000"
     },
     {
+      "value": 9007199254740993,
+      "canonical": "9007199254740993"
+    },
+    {
+      "value": 1152921504606846976,
+      "canonical": "1152921504606846976"
+    },
+    {
+      "value": 1000000000000000000000,
+      "canonical": "1000000000000000000000"
+    },
+    {
       "value": [],
       "canonical": "[]"
     },
@@ -140,7 +152,7 @@
         "דּ": 1,
         "😀": 2
       },
-      "canonical": "{\"😀\":2,\"דּ\":1}"
+      "canonical": "{\"דּ\":1,\"😀\":2}"
     },
     {
       "value": {
@@ -159,18 +171,6 @@
   ],
   "not_canonical": [
     {
-      "description": "integer that is not a double",
-      "json": "9007199254740993"
-    },
-    {
-      "description": "2**60 written out exactly (JCS writes that double as 1152921504606847000)",
-      "json": "1152921504606846976"
-    },
-    {
-      "description": "10**21 as an integer (JCS writes that double as 1e+21)",
-      "json": "1000000000000000000000"
-    },
-    {
       "description": "NaN",
       "json": "NaN"
     },
@@ -179,23 +179,78 @@
       "json": "Infinity"
     }
   ],
+  "object_encoding": [
+    {
+      "value": null,
+      "encoding": "4e",
+      "oid": "f865c431c8a110b2c4b89c1e05826d0511d1902631348f478d80eaf34129ed99"
+    },
+    {
+      "value": true,
+      "encoding": "54",
+      "oid": "0111a0ed0bcdb8b64546cbd4ed5c4e63d9359ee3266ab648bcecbd11a1759e13"
+    },
+    {
+      "value": 0,
+      "encoding": "492b0130",
+      "oid": "9596a389994dbd8cd8184a5e4e54ebff9b11e2b2dc53463a1ab89248395a874f"
+    },
+    {
+      "value": -7,
+      "encoding": "492d0137",
+      "oid": "63e0975b26287661616d96659d46101263a77fdcbb9476a2491e5f9529ea7e4a"
+    },
+    {
+      "value": 18446744073709551616,
+      "encoding": "492b143138343436373434303733373039353531363136",
+      "oid": "d1f9491334f5e9d3f35e7626cc1cc11c09fd50192445cbe92d037b16760fe875"
+    },
+    {
+      "value": 1.5,
+      "encoding": "442b02313501",
+      "oid": "ed8262c5f3a5164f31b6534c3638f5d5e687f7b4ce6499998929201f35bb3174"
+    },
+    {
+      "value": "é",
+      "encoding": "5302c3a9",
+      "oid": "c5c60b3b59739b0b1aa2192b10bd19372e606453bfb72dd91f30a7c2bc783272"
+    },
+    {
+      "value": [
+        1,
+        "a"
+      ],
+      "encoding": "4102492b0131530161",
+      "oid": "611ca986bb95681dfcce4dbf3fb701b80d7641ec334e08e6f60b317317110dae"
+    },
+    {
+      "value": {
+        "b": 1,
+        "a": [
+          null
+        ]
+      },
+      "encoding": "4f02016141014e0162492b0131",
+      "oid": "c098afc5dae37804be6afe0482bd1290affad073cac21e31de16dd44c3866d37"
+    }
+  ],
   "identity_hash": [
     {
       "tag": "call",
       "doc": {},
-      "hash": "6000f0734f0772727286593d18a84c6f"
+      "hash": "dbfea0b8db63c252d4644630765604f1"
     },
     {
       "tag": "effect",
       "doc": {},
-      "hash": "a48047395c14f651ddb7b4a3f1620f96"
+      "hash": "984251f6779663b4a10e30e8db3c3d31"
     },
     {
       "tag": "approval",
       "doc": {
         "material": null
       },
-      "hash": "1efd52a7f8f97240b80cd6a9b62dc63f"
+      "hash": "4d63413f9d0eb053a67e84c7b4ec1262"
     },
     {
       "tag": "call",
@@ -206,7 +261,7 @@
           "kind": "observe"
         }
       },
-      "hash": "a704536fa55f21172d90df135c195a58"
+      "hash": "201b291bf4e9567c3cdcd2d1c244e4ef"
     }
   ],
   "observe_call_fingerprint": [
@@ -223,7 +278,7 @@
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "92be1d033446b573731acc920ad25b9b"
+      "fingerprint": "417e7ac079abd5ab4a150c8a053f254b"
     },
     {
       "workflow": "order_exception",
@@ -238,7 +293,7 @@
         ],
         "expire_after_ms": 600000
       },
-      "fingerprint": "92be1d033446b573731acc920ad25b9b"
+      "fingerprint": "417e7ac079abd5ab4a150c8a053f254b"
     },
     {
       "workflow": "order_exception",
@@ -253,7 +308,7 @@
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "75a3d61658c4db948af53153d509983b"
+      "fingerprint": "1db35a8e9bc9b1642cc3f654e2dc22a4"
     },
     {
       "workflow": "rebooking",
@@ -269,7 +324,7 @@
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "96806cf979a26ef943e4c07995b91eac"
+      "fingerprint": "012c2cfdc91a537b5a4c6c22afbcc9cd"
     },
     {
       "workflow": "order_exception",
@@ -284,7 +339,7 @@
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "c7dd6e16650f4c918aa97fe68cdd9688"
+      "fingerprint": "9295b417461d36c5116ccfe2488efb83"
     },
     {
       "workflow": "order_exception",
@@ -299,7 +354,7 @@
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "dd3427aa849080cabb45a61152bc17b2"
+      "fingerprint": "aec416f75579b6adae12d143078735dc"
     },
     {
       "workflow": "order_exception",
@@ -314,7 +369,7 @@
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "ca150756bfdde7bff95a77e47aaf5ecd"
+      "fingerprint": "681da608de7f9f3ee31df81e3686ae1a"
     },
     {
       "workflow": "assistant",
@@ -333,13 +388,13 @@
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "4581d099508d711571e79d62b2338a2f"
+      "fingerprint": "7124f70fb75f931241151982cef9f6de"
     }
   ],
   "step_args_hash": [
     {
       "args": [],
-      "hash": "fbabee69eb7dd35d"
+      "hash": "dafad80c7a799087"
     },
     {
       "args": [
@@ -348,7 +403,7 @@
           "body": "My blender arrived broken"
         }
       ],
-      "hash": "e1476587c646319d"
+      "hash": "3c3560a33c4a6fa4"
     },
     {
       "args": [
@@ -356,7 +411,7 @@
         "two",
         null
       ],
-      "hash": "5d07e8deaec2f287"
+      "hash": "ee94f57db98ace1d"
     }
   ],
   "each_chain": [
@@ -371,10 +426,10 @@
           "text": "where is o-3?"
         }
       ],
-      "seed": "7c3d3473379a68b0ba9d4fe5a322d18b",
+      "seed": "95b262f957d55ffdfbd333f9acdf1424",
       "chains": [
-        "803022c0d93d5aceade512d7784108df",
-        "cae841c80f7ab13f6e5257f44196786e"
+        "4d8bf48aac4b51afb7e6985d284849ce",
+        "198cd9a4de3a0b2ff4da0315e86cc633"
       ]
     },
     {
@@ -383,9 +438,9 @@
       "items": [
         "a"
       ],
-      "seed": "08c78f27a96ea2c9ea209c7a83ec9014",
+      "seed": "cd486a478b7fc52d404e2ee38dfb3821",
       "chains": [
-        "0018cbce3cb243d21cffeb16d6e91553"
+        "2c7815293b6454adee1e04938cfbaab1"
       ]
     }
   ],
@@ -399,7 +454,7 @@
         "amount_cents": 30000
       },
       "scope": null,
-      "fingerprint": "88a972618d707bc553d96905ab836bdc"
+      "fingerprint": "d66295c10b8d189bf36ff82160c40daf"
     },
     {
       "workflow": "order_exception",
@@ -410,7 +465,7 @@
         "kind": "refund"
       },
       "scope": null,
-      "fingerprint": "88a972618d707bc553d96905ab836bdc"
+      "fingerprint": "d66295c10b8d189bf36ff82160c40daf"
     },
     {
       "workflow": "order_exception",
@@ -421,7 +476,7 @@
         "amount_cents": 30001
       },
       "scope": null,
-      "fingerprint": "df535eca45162454f546d5d62f58b811"
+      "fingerprint": "fc413d40c65696b6de7ece87bf555c8b"
     },
     {
       "workflow": "order_exception",
@@ -432,7 +487,7 @@
         "amount_cents": 30000
       },
       "scope": null,
-      "fingerprint": "51788d6eb5410d1f98669b31523a677a"
+      "fingerprint": "92b09ad8d90aeeb6b48a727765c80d12"
     },
     {
       "workflow": "w",
@@ -440,7 +495,7 @@
       "name": "n",
       "material": null,
       "scope": null,
-      "fingerprint": "0c5480e8a55a11217c4879a709a3fdac"
+      "fingerprint": "d395ea6b7452045f39c5fb2f8864afc9"
     },
     {
       "workflow": "order_exception",
@@ -451,7 +506,7 @@
         "amount_cents": 30000
       },
       "scope": "step:choose:9f86d081884c7d65",
-      "fingerprint": "97df207536f224d7912cae7420551aa2"
+      "fingerprint": "be54a2b8c6715e3c3d39f8797127385c"
     }
   ],
   "effect": [
@@ -467,7 +522,7 @@
       "issue": 0,
       "compensates": null,
       "key": "[\"o-3\"]",
-      "effect_id": "eed3f699a57e1fc2e9483d19c8611951"
+      "effect_id": "9ddbec1a136c79af4c8b28a4e804ccf8"
     },
     {
       "action": "payments.refund",
@@ -481,7 +536,7 @@
       "issue": 0,
       "compensates": null,
       "key": "[\"o-3\"]",
-      "effect_id": "eed3f699a57e1fc2e9483d19c8611951"
+      "effect_id": "9ddbec1a136c79af4c8b28a4e804ccf8"
     },
     {
       "action": "payments.refund",
@@ -495,7 +550,7 @@
       "issue": 1,
       "compensates": null,
       "key": "[\"o-3\"]",
-      "effect_id": "1c317c28252a4a449c4d57ac333229ac"
+      "effect_id": "5c0b49cfed09927f9053ff204f630d22"
     },
     {
       "action": "email.send",
@@ -512,7 +567,7 @@
       "issue": 0,
       "compensates": null,
       "key": "[\"case-3\",\"resolution\"]",
-      "effect_id": "5caf2bd76730e29d9c841557701a1e74"
+      "effect_id": "7d7de200409a56a59b52b1b2df700def"
     },
     {
       "action": "ledger.post",
@@ -529,7 +584,7 @@
       "issue": 0,
       "compensates": null,
       "key": "[42,\"2026-11-05\"]",
-      "effect_id": "2fbf1d5b01e584fcfdf820feac431166"
+      "effect_id": "7da85cb0d0fb282cbdd4ff83aabaaa3d"
     },
     {
       "action": "payments.reverse",
@@ -542,7 +597,7 @@
       "issue": 0,
       "compensates": "0123456789abcdef0123456789abcdef",
       "key": "[\"o-3\",\"0123456789abcdef0123456789abcdef\"]",
-      "effect_id": "1ff632441f181bdcfefe5d0cbb4ed295"
+      "effect_id": "955e041cf60ff9b29acca3f52840cae8"
     }
   ],
   "keys": [
@@ -705,6 +760,13 @@
         "12"
       ],
       "key": "event_page:assistant/conv-1/message/12"
+    },
+    {
+      "kind": "object",
+      "components": [
+        "000000000000000000000000000000000000000000000000000000000000000a"
+      ],
+      "key": "object:000000000000000000000000000000000000000000000000000000000000000a"
     }
   ],
   "invalid_keys": [
@@ -733,7 +795,9 @@
     "checkpoint:w/c",
     "event_page:w/c/n",
     "event_page:w/c/n/x",
-    "events:w/c/n"
+    "events:w/c/n",
+    "object:abc",
+    "object:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
   ],
   "row_id_text": [
     {

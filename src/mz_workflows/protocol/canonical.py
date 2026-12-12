@@ -1,4 +1,4 @@
-"""Canonical JSON (RFC 8785, JCS) and the identity hash `H` that every fingerprint and effect ID is built on."""
+"""Canonical JSON text, and the identity hash `H` that every fingerprint and effect ID is built on."""
 
 from __future__ import annotations
 
@@ -8,114 +8,79 @@ import math
 from decimal import Decimal
 from typing import Any
 
+from mz_workflows.protocol.objects import EncodingError, encode
+
 # The protocol version a worker and the runtime negotiate as a WebSocket subprotocol.
 PROTOCOL_VERSION = 2
 SUBPROTOCOL = f"mz-workflows.v{PROTOCOL_VERSION}"
 # The version every identity hash is computed under. It changes only when an identity's definition does.
-IDENTITY_VERSION = 1
-
-# JCS numbers are IEEE doubles. Integers beyond this cannot be represented exactly.
-_MAX_SAFE_INT = 2**53 - 1
+IDENTITY_VERSION = 2
+_IDENTITY_PREFIX = b"mzid"
 
 
-class CanonicalizationError(TypeError):
-    """A value has no canonical JSON form (NaN, an inexact number, non-str keys, ...)."""
-
-
-def _number(x: float) -> str:
-    """Serializes a finite float as ECMAScript Number.prototype.toString does. Raises CanonicalizationError
-    for NaN and the infinities."""
-    if math.isnan(x) or math.isinf(x):
-        raise CanonicalizationError(f"{x!r} has no JSON form")
-    if x == 0:
-        return "0"  # Also -0.0.
-    sign = "-" if x < 0 else ""
-    # repr gives the shortest digits that round-trip, which is what ES uses too.
-    mantissa, _, exp = repr(abs(x)).partition("e")
-    whole, _, frac = mantissa.partition(".")
-    raw = whole + frac
-    leading = len(raw) - len(raw.lstrip("0"))
-    digits = raw.strip("0")
-    # value = 0.<digits> * 10**n
-    n = len(whole) + (int(exp) if exp else 0) - leading
-    k = len(digits)
+def _number(value: int | float | Decimal) -> str:
+    """The exact text of a number, laid out as ECMAScript lays out a double: plain digits while the
+    decimal point falls within 21 places left or 6 right of the digits, an exponent otherwise. Every
+    digit of the value is kept, so the text is exact for any integer and any decimal, and `3`, `3.0`
+    and `Decimal("3.00")` all write `3`."""
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise EncodingError(f"{value!r} has no JSON form")
+        value = Decimal(repr(value))
+    if not value.is_finite():
+        raise EncodingError(f"{value} has no JSON form")
+    if value == 0:
+        return "0"
+    sign, digit_tuple, exponent = value.normalize().as_tuple()
+    assert isinstance(exponent, int)  # Finite.
+    digits = "".join(map(str, digit_tuple))
+    k, n = len(digits), len(digits) + exponent  # value = 0.<digits> * 10**n
     if k <= n <= 21:
-        s = digits + "0" * (n - k)
+        text = digits + "0" * (n - k)
     elif 0 < n <= 21:
-        s = digits[:n] + "." + digits[n:]
+        text = digits[:n] + "." + digits[n:]
     elif -6 < n <= 0:
-        s = "0." + "0" * -n + digits
+        text = "0." + "0" * -n + digits
     else:
         e = n - 1
-        s = digits[0] + ("." + digits[1:] if k > 1 else "") + "e" + ("+" if e >= 0 else "-") + str(abs(e))
-    return sign + s
-
-
-def _key_order(key: str) -> bytes:
-    # JCS sorts object members by their UTF-16 code units.
-    return key.encode("utf-16-be", "surrogatepass")
+        text = digits[0] + ("." + digits[1:] if k > 1 else "") + "e" + ("+" if e >= 0 else "-") + str(abs(e))
+    return ("-" if sign else "") + text
 
 
 def canonical(value: Any) -> str:
-    """Returns the JCS serialization of a JSON-compatible Python value.
+    """The canonical JSON text of a JSON value: object members sorted by the UTF-8 bytes of their keys,
+    no insignificant whitespace, and numbers written exactly as `_number` does. Two values have one
+    canonical text exactly when they are equal as JSON with numbers compared exactly.
 
-    Accepts None, bool, int, float, Decimal, str, list, tuple and dict with str keys. Raises
-    CanonicalizationError for anything else, including NaN, the infinities and numbers JCS cannot carry.
-
-    JCS numbers are doubles. An integer beyond 2**53 - 1 is accepted only when its decimal text is exactly
-    how JCS writes some double: 2**53 (`9007199254740992`) and 1152921504606847000 (the double 2**60) are.
-    2**60 written out exactly (`1152921504606846976`) and 10**21 (JCS: `1e+21`) are not. So canonical()
-    accepts its own output, and distinct integers never share a canonical form.
-
-    A Decimal is a JSON number as wire.loads parsed it. JCS reads every number as a double, so a Decimal is
-    accepted exactly when it equals the shortest text of its nearest double (`0.7`, `12.50`), and is hashed
-    as that double. One that a double cannot carry (`0.10000000000000000001`) is refused. The SDK turns user
-    Decimals into strings before hashing (to_identity_json), so this only ever sees numbers parsed off the
-    wire.
-    """
+    Accepts None, bool, int, float, Decimal, str, list, tuple and dict with str keys. Raises EncodingError
+    for anything else, and for NaN and the infinities."""
     if value is None:
         return "null"
     if value is True:
         return "true"
     if value is False:
         return "false"
-    if isinstance(value, int):
-        if abs(value) <= _MAX_SAFE_INT:
-            return str(value)
-        text = str(value)
-        try:
-            as_double = _number(float(value))
-        except OverflowError:
-            as_double = None
-        if as_double != text:
-            raise CanonicalizationError(f"integer {value} is not written as JCS writes any double")
-        return text
-    if isinstance(value, float):
+    if isinstance(value, int | float | Decimal):
         return _number(value)
-    if isinstance(value, Decimal):
-        if not value.is_finite():
-            raise CanonicalizationError(f"{value} has no JSON form")
-        as_double = float(value)
-        if math.isinf(as_double) or Decimal(repr(as_double)) != value:
-            raise CanonicalizationError(f"number {value} is not exactly a double")
-        return _number(as_double)
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list | tuple):
         return "[" + ",".join(canonical(v) for v in value) + "]"
     if isinstance(value, dict):
         for k in value:
             if not isinstance(k, str):
-                raise CanonicalizationError(f"object key {k!r} is not a string")
-        items = sorted(value.items(), key=lambda kv: _key_order(kv[0]))
+                raise EncodingError(f"object key {k!r} is not a string")
+        items = sorted(value.items(), key=lambda kv: kv[0].encode("utf-8"))
         return "{" + ",".join(json.dumps(k, ensure_ascii=False) + ":" + canonical(v) for k, v in items) + "}"
-    raise CanonicalizationError(f"{type(value).__name__} has no canonical JSON form")
+    raise EncodingError(f"{type(value).__name__} has no canonical JSON form")
 
 
 def identity_hash(tag: str, doc: Any) -> str:
-    """`H(tag, doc)`: the first 32 lowercase hex characters of sha256(JCS([tag, IDENTITY_VERSION, doc])).
+    """`H(tag, doc)`: the first 32 lowercase hex characters of sha256("mzid" + encode([tag,
+    IDENTITY_VERSION, doc])), with `encode` the exact object encoding (`protocol.objects`).
 
     `tag` separates the identity families ("call", "approval", "effect"), so equal documents under different
-    tags never collide. Raises CanonicalizationError when `doc` has no canonical form."""
-    data = canonical([tag, IDENTITY_VERSION, doc]).encode("utf-8")
-    return hashlib.sha256(data).hexdigest()[:32]
+    tags never collide. Raises EncodingError when `doc` has no encoding."""
+    return hashlib.sha256(_IDENTITY_PREFIX + encode([tag, IDENTITY_VERSION, doc])).hexdigest()[:32]

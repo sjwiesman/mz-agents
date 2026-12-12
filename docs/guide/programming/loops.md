@@ -97,6 +97,44 @@ A transition is a function of its arguments and what it reads through `r`:
 - Each transition gets its own copy of the state and of `inputs`. A state that is a pydantic model or a dataclass is validated back into the type of `init`.
 - Under `mz_workflows.testing_local` every transition runs twice, and a transition that returns something else the second time fails the run with `UsageError`. Set `MZ_WORKFLOWS_CHECK_FOLDS=1` on a worker to do the same there.
 
+### What runs again
+
+Each run of the case keeps a record of every transition: the state it started from, `inputs`, the code version, every key it read with the value it saw, and the state it returned. The next run uses a record in place of running the transition when all of that still holds, and reports the record's reads as the transition would. So when one row changes, only the transitions that read it run again, and the ones after them only if the state they start from changed:
+
+```python
+async def positives(r: ReplayCtx, i: int, state: int, ids: list[str]) -> Continue[int] | Stop[int]:
+    if i == len(ids):
+        return Stop(state)
+    row = r.rows(things, fields=("a",)).get(ids[i])
+    return Continue(state + (1 if row and row.a > 0 else 0))
+```
+
+Over 13 rows, changing row 7 from 1 to 2 runs transition 7 alone: it returns the count it returned before, so transitions 8 to 13 match their records. Changing it to 0 runs transitions 7 to 13. A run decides exactly what it would decide if it ran every transition.
+
+A transition that peeks or asks for an approval always runs. Folds nested in a transition keep records too, so a transition that runs again reuses the inner transitions that still hold.
+
+## `History`: a long sequence stored once
+
+A state that grows by appending, such as a conversation, is copied into every run's record and every request that carries it when it is a list. A `History` is an immutable sequence stored as shared pieces: each run stores only what it added, and a request names it by ID.
+
+```python
+from mz_workflows import History
+
+@chat.run
+async def converse(ctx: Ctx, _: None) -> int:
+    turns = ctx.each("turns", ctx.events("message"), init=History())
+    async for t in turns:
+        asked = t.state.append({"role": "user", "content": t.item})
+        answer = await ctx.observe(reply, asked)
+        t.state = asked.append({"role": "assistant", "content": answer})
+    return len(turns.state)
+```
+
+- `append` and `extend` return a new `History` and leave the old one as it was. `tail(n)` reads the last `n` values without loading the rest. `materialize()` returns every value as a list. A `History` is also a sequence: index it, slice it, take its length.
+- An observable that takes a `History` receives a plain list of its values.
+- Two histories with the same values have the same ID, however they were built, so an observation asked with equal histories is asked once.
+- Store a `History` as a loop state, a fold state, a step's output or an argument. Maintenance deletes its pieces once no kept run reaches them.
+
 ## Which to use
 
 | You have | Use |

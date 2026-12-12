@@ -271,3 +271,26 @@ JOIN outbox o ON o.effect_id = s.effect_id AND o.code_version IS NOT NULL
 WHERE s.state IN ('admitted', 'attempting')
 UNION ALL
 SELECT c.code_version, 'call', c.fingerprint FROM open_calls c;
+
+-- The owners whose object roots maintenance keeps: every run and archived run,
+-- every run a seal or archived seal names (a seal serves its run's scope
+-- outputs after the run itself is deleted), and every request.
+CREATE VIEW kept_object_owners AS
+SELECT run_id AS owner FROM runs
+UNION SELECT run_id FROM archive_runs
+UNION SELECT run_id FROM seals WHERE run_id IS NOT NULL
+UNION SELECT run_id FROM archive_seals WHERE run_id IS NOT NULL
+UNION SELECT fingerprint FROM requests;
+
+-- Objects maintenance may delete: those no root of a kept owner reaches
+-- through `object_edges`.
+CREATE VIEW stale_objects AS
+WITH MUTUALLY RECURSIVE
+    reach (oid text) AS (
+        SELECT r.oid FROM object_roots r JOIN kept_object_owners k ON k.owner = r.owner
+        UNION
+        SELECT e.child FROM object_edges e JOIN reach p ON p.oid = e.parent
+    )
+SELECT DISTINCT o.oid
+FROM objects o
+WHERE NOT EXISTS (SELECT FROM reach r WHERE r.oid = o.oid);

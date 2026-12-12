@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from mz_workflows.protocol.canonical import CanonicalizationError, canonical, identity_hash
+from mz_workflows.protocol.canonical import EncodingError, canonical, identity_hash
 from mz_workflows.protocol.identity import (
     approval_fingerprint,
     call_fingerprint,
@@ -19,6 +19,7 @@ from mz_workflows.protocol.identity import (
 )
 from mz_workflows.protocol.keys import InvalidKey, escape, parse_key, row_id_text, unescape
 from mz_workflows.protocol.models import ObserveCall
+from mz_workflows.protocol.objects import encode, object_id
 from tests.protocol import vectors as builder
 from tests.protocol.abnf import matches
 
@@ -34,16 +35,21 @@ def test_vectors_file_is_current() -> None:
 @pytest.mark.parametrize("v", V["canonical_json"], ids=lambda v: v["canonical"][:40])
 def test_canonical_json(v: dict) -> None:
     assert canonical(v["value"]) == v["canonical"]
-    # JCS numbers are doubles: a large one may render without a fraction or
-    # exponent ("123456789012345680000"), which parses as an integer.
+    # A float with no fraction renders as an integer ("123456789012345680000").
     parsed = json.loads(v["canonical"], parse_int=float if isinstance(v["value"], float) else int)
     assert parsed == v["value"]
 
 
 @pytest.mark.parametrize("v", V["not_canonical"], ids=lambda v: v["description"])
 def test_not_canonical(v: dict) -> None:
-    with pytest.raises(CanonicalizationError):
+    with pytest.raises(EncodingError):
         canonical(json.loads(v["json"]))
+
+
+@pytest.mark.parametrize("v", V["object_encoding"], ids=lambda v: v["oid"][:16])
+def test_object_encoding(v: dict) -> None:
+    assert encode(v["value"]).hex() == v["encoding"]
+    assert object_id(v["value"]) == v["oid"]
 
 
 @pytest.mark.parametrize("v", V["identity_hash"], ids=lambda v: v["hash"])

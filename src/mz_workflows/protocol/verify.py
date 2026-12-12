@@ -6,8 +6,10 @@ is a protocol error: the runtime records nothing for the invocation and alerts.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from mz_workflows.protocol import wire
+from mz_workflows.protocol.held import inside
 from mz_workflows.protocol.identity import (
     approval_fingerprint,
     budget_part,
@@ -17,7 +19,10 @@ from mz_workflows.protocol.identity import (
     effect_key,
 )
 from mz_workflows.protocol.keys import split_stay
-from mz_workflows.protocol.models import InvokeRequest, InvokeResponse, Manifest, Read
+from mz_workflows.protocol.models import InvokeRequest, InvokeResponse, Manifest, Read, Snapshot
+from mz_workflows.protocol.objects import from_wire, object_id
+
+_UNSENT = object()
 
 if TYPE_CHECKING:
     from mz_workflows.protocol.v2.codec import SentInvoke
@@ -127,4 +132,76 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest | SentInvoke, respo
         if c.workflow not in wf.uses.children:
             problems.append(f"child {c.workflow}/{c.case_id}: workflow does not use child {c.workflow!r}")
 
+    problems += verify_records(request, response)
+    return problems
+
+
+_RECORD = {"step", "build", "in", "inputs", "out", "stop", "forced", "reads", "folds", "logs"}
+
+
+def _sent(request: InvokeRequest | SentInvoke, key: str) -> Any:
+    """The value of `key` the request carried, in wire form, or _UNSENT."""
+    snap = request.snapshot
+    if isinstance(snap, Snapshot):
+        if key in snap.values:
+            return snap.values[key]
+        return None if key in snap.absent else _UNSENT
+    return wire.loads(snap.values[key]) if key in snap.values else None if key in snap.absent else _UNSENT
+
+
+def fresh_records(response: InvokeResponse) -> list[Any]:
+    """The transition records the run built: the leaves of its folds' records it reports as objects. A
+    record it reused is stored already, and is not among them."""
+    objects, out = response.objects, []
+    todo = [r.get("$ref") for r in response.folds.values() if isinstance(r, dict)]
+    seen: set[str] = set()
+    while todo:
+        oid = todo.pop()
+        if not isinstance(oid, str) or oid in seen or oid not in objects:
+            continue
+        seen.add(oid)
+        obj: Any = objects[oid]
+        if not isinstance(obj, list) or not obj:
+            continue
+        if obj[0] == "leaf" and len(obj) == 2:
+            out.append(obj[1])
+        elif obj[0] in ("history", "node"):
+            todo += [r.get("$ref") for r in (obj[2] if obj[0] == "history" else obj[1:]) if isinstance(r, dict)]
+    return out
+
+
+def verify_records(request: InvokeRequest | SentInvoke, response: InvokeResponse) -> list[str]:
+    """Checks every transition record the run built against what it was sent and what it reports: each
+    names the request's code version, and each key it read is a read of the run, in the same scope, whose
+    value as sent has the content ID the record holds (None when sent absent). A record that holds this
+    is one a later run may reuse in place of its transition."""
+    problems: list[str] = []
+    for fold, ref in response.folds.items():
+        if not (isinstance(ref, dict) and set(ref) == {"$ref"} and isinstance(ref["$ref"], str)):
+            problems.append(f"fold {fold}: records are not a reference: {ref!r}")
+    reads = {r.key: r for r in response.reads}
+    for rec in fresh_records(response):
+        if not isinstance(rec, dict) or set(rec) != _RECORD or not isinstance(rec["reads"], list):
+            problems.append(f"transition record has fields {sorted(rec) if isinstance(rec, dict) else rec!r}")
+            continue
+        if rec["build"] != request.code_version:
+            problems.append(f"transition record of {rec['step']}: build {rec['build']!r} != {request.code_version!r}")
+        for entry in rec["reads"]:
+            if not (isinstance(entry, list) and len(entry) == 5 and isinstance(entry[0], str)):
+                problems.append(
+                    f"transition record of {rec['step']}: read {entry!r} is not [key, scope, fire_at, ref, id]"
+                )
+                continue
+            key, scope, _, _, digest = entry
+            read, sent = reads.get(key), _sent(request, key)
+            if read is None:
+                problems.append(f"transition record of {rec['step']}: read {key} is not a read of the run")
+            elif sent is _UNSENT:
+                problems.append(f"transition record of {rec['step']}: read {key} is not in the snapshot")
+            elif digest != (None if sent is None else object_id(from_wire(sent))):
+                problems.append(f"transition record of {rec['step']}: read {key} does not hold the value sent")
+            elif not inside(scope, read.scope):
+                problems.append(
+                    f"transition record of {rec['step']}: read {key} in scope {scope!r}, run reads it in {read.scope!r}"
+                )
     return problems

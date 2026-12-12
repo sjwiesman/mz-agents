@@ -35,6 +35,7 @@ from mz_workflows.protocol.keys import (
     event_count_key,
     event_page_key,
     input_key,
+    object_key,
     outcome_key,
     race_key,
     result_key,
@@ -45,6 +46,7 @@ from mz_workflows.protocol.keys import (
     version_key,
 )
 from mz_workflows.protocol.models import ObserveCall
+from mz_workflows.protocol.objects import encode, object_id
 
 OUT = Path(__file__).resolve().parents[2] / "docs" / "conformance" / "vectors.json"
 FP = "0123456789abcdef0123456789abcdef"
@@ -77,7 +79,10 @@ CANONICAL = [
     -5e-324,
     1.7976931348623157e308,
     2**53,
-    -1152921504606847000,  # integers beyond 2**53 written as JCS writes a double
+    -1152921504606847000,
+    2**53 + 1,  # integers of any size are exact
+    2**60,
+    10**21,
     [],
     {},
     [1, [2, [3]]],
@@ -88,15 +93,12 @@ CANONICAL = [
 
 # Values with no canonical form: an implementation must refuse them.
 NOT_CANONICAL = [
-    {"description": "integer that is not a double", "json": "9007199254740993"},
-    {
-        "description": "2**60 written out exactly (JCS writes that double as 1152921504606847000)",
-        "json": "1152921504606846976",
-    },
-    {"description": "10**21 as an integer (JCS writes that double as 1e+21)", "json": "1000000000000000000000"},
     {"description": "NaN", "json": "NaN"},
     {"description": "Infinity", "json": "Infinity"},
 ]
+
+# Values and their exact object encodings (protocol.objects), as hex, with their object IDs.
+OBJECTS: list[Any] = [None, True, 0, -7, 2**64, 1.5, "é", [1, "a"], {"b": 1, "a": [None]}]
 
 HASH = [
     ("call", {}),
@@ -174,6 +176,7 @@ KEYS = [
     ("sealed", ["assistant", "conv-1", f"each:turns~1:4/step:look:{'o%2F3'}"]),
     ("checkpoint", ["s6_statement", "cust-1:2026-10", "loop:pages"]),
     ("event_page", ["assistant", "conv-1", "message", "12"]),
+    ("object", ["0" * 63 + "a"]),
 ]
 BUILDERS: dict[str, Callable[..., str]] = {
     "row": row_key,
@@ -191,6 +194,7 @@ BUILDERS: dict[str, Callable[..., str]] = {
     "sealed": sealed_key,
     "checkpoint": checkpoint_key,
     "event_page": event_page_key,
+    "object": object_key,
 }
 
 INVALID_KEYS = [
@@ -220,6 +224,8 @@ INVALID_KEYS = [
     "event_page:w/c/n",
     "event_page:w/c/n/x",
     "events:w/c/n",
+    "object:abc",
+    "object:" + "A" * 64,
 ]
 
 # SQL ::text renderings of key column values, the row-id component of a row key.
@@ -247,6 +253,7 @@ def build() -> dict[str, Any]:
         "protocol": 2,
         "canonical_json": [{"value": v, "canonical": canonical(v)} for v in CANONICAL],
         "not_canonical": NOT_CANONICAL,
+        "object_encoding": [{"value": v, "encoding": encode(v).hex(), "oid": object_id(v)} for v in OBJECTS],
         "identity_hash": [{"tag": t, "doc": d, "hash": identity_hash(t, d)} for t, d in HASH],
         "observe_call_fingerprint": [
             {

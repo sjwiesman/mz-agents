@@ -271,3 +271,13 @@ DELETE FROM deployed_sets WHERE (hashes, at) IN (
 
 DELETE FROM deployed_manifests WHERE (hash, at) IN (
     SELECT hash, at FROM stale_deployed_manifests WHERE at < now() - /*@RETENTION@*/);
+
+-- Objects: the roots of owners no longer kept, then every object no kept root
+-- reaches, with its edges. An object a run reports is written with the run that
+-- roots it, so it is reachable from the moment it is visible.
+DELETE FROM run_folds WHERE run_id NOT IN (SELECT owner FROM kept_object_owners);
+DELETE FROM object_roots WHERE owner NOT IN (SELECT owner FROM kept_object_owners);
+
+DELETE FROM object_edges WHERE parent IN (SELECT oid FROM stale_objects);
+
+DELETE FROM objects WHERE oid IN (SELECT oid FROM stale_objects);

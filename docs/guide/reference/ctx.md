@@ -509,7 +509,7 @@ return pages.state.total_cents
 def fold(self, name: str, *, init: S, step: Transition[S, Any], inputs: Any = None) -> Pending[S]
 ```
 
-Folds a state through `step` and returns the state of the transition that returned `Stop`. Transition i runs as `await step(r, i, state, inputs)` with the state transition i - 1 returned (`init` for the first) and returns `Continue(state)` or `Stop(state)`. Its reads, observations and approvals belong to the code that awaits the fold: a fold is no scope and is not sealed. `r` is a [`ReplayCtx`](#replayctx-continue-and-stop). See [Loops](../programming/loops.md#ctxfold-a-state-folded-through-a-pure-transition).
+Folds a state through `step` and returns the state of the transition that returned `Stop`. Transition i runs as `await step(r, i, state, inputs)` with the state transition i - 1 returned (`init` for the first) and returns `Continue(state)` or `Stop(state)`. Its reads, observations and approvals belong to the code that awaits the fold: a fold is no scope and is not sealed. `r` is a [`ReplayCtx`](#replayctx-continue-and-stop). A transition whose record from the case's latest run still holds (same incoming state, `inputs`, code version and read values) is not run again; one that peeked or asked for an approval always runs. See [Loops](../programming/loops.md#ctxfold-a-state-folded-through-a-pure-transition).
 
 **Raises** `UsageError` when `step` is a lambda, a closure, a bound method or not async, a transition returns anything but `Continue` or `Stop`, one place reaches one name twice in a run, or the fold runs in a check or a handler.
 
@@ -718,9 +718,10 @@ class ReplayCtx:
     key: str
     stay: int
     case_id: str
+    views: tuple[View[Any], ...]
     def rows(self, view: View[M], *, fields: Sequence[str] | None = None) -> Rows[M]
     def observe(self, observable: Observable[..., T], /, *args: Any, timeout: timedelta | None = None, **kwargs: Any) -> Pending[T]
-    def approval(self, name: str, *, show: Any, timeout: timedelta | None = None) -> Pending[Decision]
+    def approval(self, name: str, *, show: Any, material: Sequence[str] | None = None, queue: str = "default", timeout: timedelta | None = None) -> PendingApproval
     def all(self, *items: Pending[Any] | None) -> Pending[tuple[Any, ...]]
     def fold(self, name: str, *, init: S, step: Transition[S, Any], inputs: Any = None) -> Pending[S]
     def log(self, msg: str, **fields: Any) -> None
@@ -735,6 +736,21 @@ class Stop(Generic[S]):
 ```
 
 What a `ctx.fold` transition receives and returns. Each method behaves as on `Ctx`. While a transition runs, the body's `Ctx` raises `UsageError` for anything `ReplayCtx` does not offer, `ctx.now` included.
+
+### `History`
+
+```python
+class History(Sequence[Any]):
+    def __init__(self, values: Iterable[Any] = ()) -> None
+    def append(self, value: Any) -> History
+    def extend(self, values: Iterable[Any]) -> History
+    def take(self, n: int) -> History
+    def tail(self, n: int) -> list[Any]
+    def materialize(self) -> list[Any]
+    oid: str
+```
+
+An immutable sequence of JSON-able values, stored as content-addressed pieces that histories grown from one another share. `append`, `extend` and `take` return a new `History`. `oid` is a content ID: equal values give equal IDs. A workflow stores a `History` by reference, a run stores only the pieces it built, and an observable receives a `History` argument as a list. See [Loops](../programming/loops.md#history-a-long-sequence-stored-once).
 
 ### `End`
 

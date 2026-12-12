@@ -23,7 +23,9 @@ This is LangChain's "subagents as tools" shape of a supervisor
   tool, its customer bound. Neither can act: they report, and the supervisor
   holds the effect entries.
 - `Commit(refund, check=...)`. The supervisor chooses the invoice and amount,
-  and the check refuses any refund a billing finding of this run did not name.
+  and the check refuses any refund a billing finding of this run did not name. The
+  findings are `hand_off`'s state, which the check is given, so a turn the run
+  reuses brings the findings it made with it.
   A supervisor cannot be talked into a refund its specialist did not find.
 - `Maintain(link_incident)`. A ticket stays linked to an incident while the
   technical finding names one. The model chooses the incident, which is part
@@ -54,14 +56,15 @@ Settle windows are a second.
 
 from __future__ import annotations
 
+import hashlib
 from datetime import timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_workflows import App, Ctx, Idempotent, Workflow, action, observable, view
-from mz_workflows.agents import Commit, Maintain, Observe, Read, run_agent
+from mz_workflows import App, Ctx, Idempotent, ReplayCtx, Workflow, action, observable, view
+from mz_workflows.agents import Commit, Function, Maintain, Observe, Read, run_agent
 
 SPECIALIST_TURNS = 4
 
@@ -231,73 +234,81 @@ def brief(ticket_id: str, t: Ticket) -> str:
     return f"ticket={ticket_id}\nsubject: {t.subject}\n\n{t.body}"
 
 
+async def hand_off(
+    r: ReplayCtx, bound: dict[str, Any], found: list[Any], *, specialist: Specialist, question: str
+) -> Any:
+    """Hand a question about this ticket's customer to a specialist and get their finding back.
+    billing: charges, invoices, refunds. technical: errors and outages."""
+    finding: BillingFinding | TechFinding
+    asked = hashlib.sha256(question.encode()).hexdigest()[:12]  # Two hand-offs in one turn are two loops.
+    if specialist == "billing":
+        result = await run_agent(
+            r,
+            BILLING_LLM,
+            question,
+            name=f"billing:{asked}",
+            instructions=BILLING,
+            output=BillingFinding,
+            max_turns=SPECIALIST_TURNS,
+            on_limit=BILLING_GAVE_UP,  # Without it the whole case would decide nothing.
+            tools=[
+                Read(
+                    statements,
+                    key=bound["customer_id"],
+                    fields=("invoices",),
+                    missing={"invoices": []},
+                    name="statement",
+                    description="This customer's invoices: period, amount in cents and status.",
+                )
+            ],
+        )
+        finding = result.output
+        if finding.kind == "double_charge":
+            # What the refund check reads: the state is the findings so far, kept with the turn.
+            found = [*found, [finding.invoice_id, finding.refund_cents]]
+    else:
+        result = await run_agent(
+            r,
+            TECHNICAL_LLM,
+            question,
+            name=f"technical:{asked}",
+            instructions=TECHNICAL,
+            output=TechFinding,
+            max_turns=SPECIALIST_TURNS,
+            on_limit=TECH_GAVE_UP,
+            tools=[
+                Read(
+                    region_status,
+                    key=bound["region"],
+                    fields=("status", "incident_id", "title"),
+                    description="The service status of this customer's region, with any open incident.",
+                ),
+                Observe(error_log, bind={"customer_id": bound["customer_id"]}),
+            ],
+        )
+        finding = result.output
+    return {"specialist": specialist, **finding.model_dump()}, found
+
+
+def only_found(ctx: Any, r: Refund, states: dict[str, Any]) -> str | None:
+    """Refuses a refund no billing finding of this run named, for that amount."""
+    if [r.invoice_id, r.amount_cents] in (states.get("hand_off") or []):
+        return None
+    return "Refused: refund only an overcharge the billing specialist found, for the amount it found."
+
+
 @wf.run
 async def handle(ctx: Ctx, t: Ticket) -> Resolution:
     region = ctx.rows(accounts, fields=("region",))[t.customer_id].region
-    found: set[tuple[str | None, int | None]] = set()  # (invoice, cents) the billing specialist named, this run
-
-    async def hand_off(ctx: Ctx, *, specialist: Specialist, question: str) -> dict[str, Any]:
-        """Hand a question about this ticket's customer to a specialist and get their finding back.
-        billing: charges, invoices, refunds. technical: errors and outages."""
-        finding: BillingFinding | TechFinding
-        if specialist == "billing":
-            result = await run_agent(
-                ctx,
-                BILLING_LLM,
-                question,
-                instructions=BILLING,
-                output=BillingFinding,
-                max_turns=SPECIALIST_TURNS,
-                on_limit=BILLING_GAVE_UP,  # Without it the whole case would decide nothing.
-                tools=[
-                    Read(
-                        statements,
-                        key=t.customer_id,
-                        fields=("invoices",),
-                        missing={"invoices": []},
-                        name="statement",
-                        description="This customer's invoices: period, amount in cents and status.",
-                    )
-                ],
-            )
-            finding = result.output
-            if finding.kind == "double_charge":
-                found.add((finding.invoice_id, finding.refund_cents))
-        else:
-            result = await run_agent(
-                ctx,
-                TECHNICAL_LLM,
-                question,
-                instructions=TECHNICAL,
-                output=TechFinding,
-                max_turns=SPECIALIST_TURNS,
-                on_limit=TECH_GAVE_UP,
-                tools=[
-                    Read(
-                        region_status,
-                        key=region,
-                        fields=("status", "incident_id", "title"),
-                        description="The service status of this customer's region, with any open incident.",
-                    ),
-                    Observe(error_log, bind={"customer_id": t.customer_id}),
-                ],
-            )
-            finding = result.output
-        return {"specialist": specialist, **finding.model_dump()}
-
-    def only_found(ctx: Ctx, r: Refund) -> str | None:
-        if (r.invoice_id, r.amount_cents) in found:
-            return None
-        return "Refused: refund only an overcharge the billing specialist found, for the amount it found."
-
     result = await run_agent(
         ctx,
         SUPERVISOR_LLM,
         brief(ctx.key, t),
+        name="supervisor",
         instructions=SUPERVISOR,
         output=Resolution,
         tools=[
-            hand_off,
+            Function(hand_off, bind={"customer_id": t.customer_id, "region": region}, state=[]),
             Commit(refund, bind={"ticket_id": ctx.key, "customer_id": t.customer_id}, check=only_found),
             Maintain(link_incident, bind={"ticket_id": ctx.key}),
             Commit(reply, bind={"ticket_id": ctx.key, "customer_id": t.customer_id}, name="reply_to_customer"),

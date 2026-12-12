@@ -17,6 +17,7 @@ from typing import Annotated, Literal, TypeAliasType
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from mz_workflows.protocol.keys import InvalidKey, is_timed, parse_key, result_key
+from mz_workflows.protocol.objects import from_wire, object_id
 
 
 class _Model(BaseModel):
@@ -353,6 +354,8 @@ class InvokeRequest(_Model):
     snapshot: Snapshot
     timers: dict[str, Ms] = {}
     held: list[Held] = []
+    # The transition records of each `ctx.fold` of the case's latest run, by fold, as History references.
+    folds: dict[str, JsonValue] = {}
 
     @model_validator(mode="after")
     def _timer_keys(self) -> InvokeRequest:
@@ -525,6 +528,9 @@ class InvokeResponse(_Model):
     suspended_on: list[str] = []
     scopes_done: list[ScopeDone] = []
     sleeps_until: Ms | None = None
+    objects: dict[str, JsonValue] = {}
+    # The transition records of each `ctx.fold` the run reached, by fold, as History references.
+    folds: dict[str, JsonValue] = {}
 
     @model_validator(mode="after")
     def _shape_matches_status(self) -> InvokeResponse:
@@ -537,6 +543,8 @@ class InvokeResponse(_Model):
             "children": self.children,
             "logs": self.logs,
             "scopes_done": self.scopes_done,
+            "objects": self.objects,
+            "folds": self.folds,
         }
         if self.finished and s != "done":
             raise ValueError(f"{s}: finished is only allowed with done")
@@ -549,9 +557,13 @@ class InvokeResponse(_Model):
         if self.sleeps_until is not None and s != "pending":
             raise ValueError(f"{s}: sleeps_until is only allowed with pending")
         if s == "failed":
-            extra = [n for n in ("calls", "approvals", "effects", "children", "scopes_done") if emissions[n]]
+            kinds = ("calls", "approvals", "effects", "children", "scopes_done", "objects", "folds")
+            extra = [n for n in kinds if emissions[n]]
             if extra:
                 raise ValueError(f"failed: only reads and logs count, found {extra}")
+        for oid, obj in self.objects.items():
+            if object_id(from_wire(obj)) != oid:
+                raise ValueError(f"object {oid} is not the content ID of its value")
 
         read_keys = [r.key for r in self.reads if r.premise]
         _unique(read_keys, "read")

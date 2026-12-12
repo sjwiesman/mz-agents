@@ -100,6 +100,7 @@ message Invoke {
   map<string, uint64> timers = 10;
   uint32 deadline_ms = 11;         // 0: none.
   repeated Held held = 12;
+  repeated Entry folds = 13;       // The latest run's transition records, by fold: History references (JSON).
 }
 
 message Read {
@@ -210,6 +211,8 @@ message RoundResult {              // The answer to an Invoke: the run's result,
   optional uint64 sleeps_until = 14;
   ItemError error = 15;            // The item was not run to a result. No other field but `timing` is set.
   Timing timing = 16;
+  repeated Entry objects = 17;     // Objects the run built, keyed by object ID; values are JSON (§3.4).
+  repeated Entry folds = 18;       // Transition records of each fold reached, by fold: History references (JSON).
 }
 
 message Observe {

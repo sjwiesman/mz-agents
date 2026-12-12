@@ -28,7 +28,7 @@ DEFAULT_SCHEMA = "agents"  # "mz_" schema prefixes are reserved
 # The format of the engine's tables. A change to what the tables hold, or to how a row is read, that this
 # code cannot read in an engine deployed before it takes the next number. An engine deployed before the
 # format was recorded is format 1.
-ENGINE_FORMAT = 2
+ENGINE_FORMAT = 4
 
 
 def _execute_all(conn: psycopg.Connection, sql: str) -> None:

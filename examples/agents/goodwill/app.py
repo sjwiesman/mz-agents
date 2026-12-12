@@ -194,6 +194,7 @@ async def handle(ctx: Ctx, t: Ticket) -> Outcome:
         ctx,
         LLM,
         json.dumps({"ticket": ctx.key, "complaint": t.complaint}),
+        name="goodwill",
         instructions=SYSTEM,
         output=Decision,
         tools=[

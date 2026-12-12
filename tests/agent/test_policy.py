@@ -63,6 +63,7 @@ async def ask(ctx: Ctx, request: Request) -> dict:
         ctx,
         LLM,
         [*request.history, {"role": "user", "content": "go"}],
+        name="agent",
         tools=[
             Read(pay, fields=("salary",), permit=lambda worker: CAN.permit(request.user, "View", worker)),
             Commit(
@@ -73,7 +74,7 @@ async def ask(ctx: Ctx, request: Request) -> dict:
             ),
         ],
     )
-    return {"output": result.output, "messages": result.messages}
+    return {"output": result.output, "messages": result.history.materialize()}
 
 
 APP = App([wf], actions=[set_salary], observables=[LLM], views=[requests, pay, grants], code_version="t")
@@ -256,3 +257,25 @@ def test_an_untagged_function_result_after_a_withdrawn_read_is_withdrawn() -> No
         "content": WITHDRAWN,
         "withdrawn": True,
     }
+
+
+def test_policy_entries_describe_so_their_turns_can_be_reused() -> None:
+    """Every entry the body builds describes into the loop's seed, capturing the user its checks close
+    over: another user is another seed, and the same user the same one."""
+    from mz_workflows.agents import Toolbox
+
+    def entries(user: str) -> Toolbox:
+        return Toolbox(
+            [
+                Read(pay, fields=("salary",), permit=lambda worker: CAN.permit(user, "View", worker)),
+                Commit(
+                    set_salary,
+                    bind={"by": user},
+                    model_chooses_key=("worker",),
+                    check=CAN.check(lambda c: CAN.permit(user, "Modify", c.worker)),
+                ),
+            ]
+        )
+
+    assert entries("maria").describe() == entries("maria").describe()
+    assert entries("maria").describe() != entries("ana").describe()

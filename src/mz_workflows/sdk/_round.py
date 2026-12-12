@@ -10,11 +10,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from mz_workflows.protocol.keys import race_key, sealed_key
+from mz_workflows.protocol.keys import object_key, race_key, sealed_key
 from mz_workflows.protocol.models import Approval, Call, Child, Effect, InvokeRequest, LogEntry, Read, ScopeDone
+from mz_workflows.protocol.objects import from_wire, object_id
 from mz_workflows.sdk._scopes import common_scope
 from mz_workflows.sdk.errors import NeedKeys, Suspend, Unhold
 from mz_workflows.sdk.timescale import ms, ms_of
@@ -24,6 +26,19 @@ if TYPE_CHECKING:
 
 # A key the snapshot knows has no value: a row that does not exist, a call not yet answered.
 ABSENT = object()
+
+
+@dataclass
+class TransitionLog:
+    """What one running `ctx.fold` transition read, nested transitions included: each key with the scope,
+    `fire_at` and `ref` of its first read, the records of the folds nested in it by fold, and whether it did
+    anything a record cannot replay (`forced`): a peek or an approval."""
+
+    reads: dict[str, tuple[str | None, int | None, str | None]] = field(default_factory=dict)
+    folds: dict[str, Any] = field(default_factory=dict)
+    forced: bool = False
+
+
 # What Round.await_key returns when the awaited key's timeout passed first.
 TIMED_OUT = object()
 
@@ -65,6 +80,13 @@ class Round:
         self.replay: list[tuple[str, int]] = []
         self.folds: set[tuple[str | None, tuple[tuple[str, int], ...], str]] = set()
         self.input_json: Any = None  # The body's input, which seeds its loops.
+        self.code_version = request.code_version
+        # The transition records of the case's latest run, by fold, as the runtime sent them; the logs of the
+        # transitions running, outermost first; and the records of each fold this run reached.
+        self.fold_records_in: dict[str, Any] = dict(request.folds)
+        self.fold_logs: list[TransitionLog] = []
+        self.fold_records: dict[str, Any] = {}  # Fold -> History of its records.
+        self._digests: dict[str, str | None] = {}
 
         # The step or iteration the body is in, as a scope path, and the ones it is nested in.
         self.scope: str | None = None
@@ -92,6 +114,27 @@ class Round:
             raise NeedKeys([key])
         return self._values.get(key, ABSENT)
 
+    def object(self, oid: str) -> Any:
+        """The object with ID `oid`, in wire form, read without recording a read: an object never changes.
+        Raises NeedKeys while the snapshot does not know it, and ValueError when it is known absent."""
+        val = self.peek(object_key(oid))
+        if val is ABSENT:
+            raise ValueError(f"object {oid} is not stored")
+        return val
+
+    def digest(self, key: str) -> str | None:
+        """The content ID of `key`'s value in the snapshot, None when it is absent. Raises NeedKeys while
+        the snapshot does not know it."""
+        if key not in self._digests:
+            val = self.peek(key)
+            self._digests[key] = None if val is ABSENT else object_id(from_wire(val))
+        return self._digests[key]
+
+    def force_folds(self) -> None:
+        """Marks every running transition as one no record can replay."""
+        for log in self.fold_logs:
+            log.forced = True
+
     def get(self, key: str, *, fire_at: int | None = None, ref: str | None = None, scope: Any = ABSENT) -> Any:
         """The value of `key` (or ABSENT), recorded as a read of `scope`, by default the scope the body
         is in. `fire_at` and `ref` describe a timer or race key to the runtime. Raises NeedKeys if the
@@ -105,6 +148,7 @@ class Round:
         that is no premise of the run, unless the run also reads it. A peek in a scope where the run
         before this one peeked the key, and that peek holds, returns the value that run saw
         (`InvokeRequest.held`). Raises NeedKeys naming every other key the snapshot does not know."""
+        self.force_folds()
         held = {k: self._held[(k, self.scope)] for k in keys if k not in self.reads and (k, self.scope) in self._held}
         unknown = [k for k in keys if k not in held and not self.knows(k)]
         if unknown:
@@ -135,6 +179,8 @@ class Round:
     def _note(self, key: str, fire_at: int | None, ref: str | None, scope: str | None) -> None:
         """Records a read of `key` in `scope`. A key read in several scopes is recorded in the innermost
         scope that contains them all."""
+        for log in self.fold_logs:
+            log.reads.setdefault(key, (scope, fire_at, ref))
         prior = self.reads.get(key)
         if prior is None:
             if key in self._held_used and self._held_used[key] != self._values.get(key, ABSENT):

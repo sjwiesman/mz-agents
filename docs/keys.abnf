@@ -14,7 +14,7 @@ key              = row-key / input-key / result-key / child-result-key
                  / after-key / race-key / outcome-key / decision-key / released-key / obligation-key
                  / event-count-key / event-page-key / version-key / undoable-key
                  / standing-key
-                 / sealed-key / checkpoint-key
+                 / sealed-key / checkpoint-key / object-key
 
 ; One field of one row of a relation a workflow declares.
 row-key          = %s"row:" relation "/" row-id "/" field
@@ -65,6 +65,9 @@ sealed-key       = %s"sealed:" workflow "/" case-id "/" scope
 ; The newest sealed iteration of a loop. The loop is an iteration's scope
 ; without its index, such as "loop:pages", as one component.
 checkpoint-key   = %s"checkpoint:" workflow "/" case-id "/" loop
+
+; An immutable object by its content ID (protocol §3.4): 64 lowercase hex digits.
+object-key       = %s"object:" 64hex
 
 ; A relation as the manifest names it (for example "support.orders").
 relation         = component

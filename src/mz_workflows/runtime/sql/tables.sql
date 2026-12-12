@@ -128,6 +128,39 @@ CREATE TABLE IF NOT EXISTS event_positions (
     at       mz_timestamp
 );
 
+-- Immutable objects by content ID (protocol §3.4), as runs report them: the
+-- nodes and roots of the Histories workflows store. `body` is the object's
+-- exact JSON text, references in wire form. An ID has one body, so a row
+-- written twice is the same row.
+CREATE TABLE IF NOT EXISTS objects (
+    oid  text,
+    body text,
+    at   mz_timestamp
+);
+
+-- The references of each object, for maintenance: an object is kept while a
+-- kept owner reaches it.
+CREATE TABLE IF NOT EXISTS object_edges (
+    parent text,
+    child  text
+);
+
+-- The objects a run or a request references directly: `owner` is a run ID or
+-- a request fingerprint.
+CREATE TABLE IF NOT EXISTS object_roots (
+    owner text,
+    oid   text
+);
+
+-- The transition records of each `ctx.fold` a run reached: `oid` is the root
+-- of a History of them. The next run of the case is sent its newest run's, and
+-- may reuse them. Rooted in `object_roots` under the run.
+CREATE TABLE IF NOT EXISTS run_folds (
+    run_id text,
+    fold   text,
+    oid    text
+);
+
 -- The stays of the rows of case relations, one row per event, written by the
 -- runtime from `stay_changes`: `arrive` when a row enters its relation (stay
 -- n, numbered from 0 per row), `leave` when it leaves, `back` when it returns
@@ -357,4 +390,6 @@ CREATE INDEX IF NOT EXISTS requests_fingerprint ON requests (fingerprint);
 CREATE INDEX IF NOT EXISTS outbox_effect_id ON outbox (effect_id);
 CREATE INDEX IF NOT EXISTS outbox_action_key ON outbox (action, key);
 CREATE INDEX IF NOT EXISTS event_inbox_stream ON event_inbox (workflow, case_id, name);
+CREATE INDEX IF NOT EXISTS objects_oid ON objects (oid);
+CREATE INDEX IF NOT EXISTS run_folds_run ON run_folds (run_id);
 CREATE INDEX IF NOT EXISTS event_positions_stream ON event_positions (workflow, case_id, name);

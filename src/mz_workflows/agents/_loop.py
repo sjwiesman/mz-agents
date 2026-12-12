@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import inspect
 import json
+import uuid
 from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 from pydantic import TypeAdapter, ValidationError
 
-from mz_workflows.agents._entries import _UNSET, _errors
-from mz_workflows.agents._policy import withdraw
+from mz_workflows.agents._describe import Opaque
+from mz_workflows.agents._entries import _UNSET, Maintain, _errors
+from mz_workflows.agents._policy import withdrawn
 from mz_workflows.agents._toolbox import Toolbox, as_text, tool_result
+from mz_workflows.sdk._fold import Continue, ReplayCtx, Stop
 from mz_workflows.sdk._pending import EffectHandle
 from mz_workflows.sdk.declarations import Observable, Retry, observable
 from mz_workflows.sdk.errors import NoDecision, PermanentError, UsageError
+from mz_workflows.sdk.history import History
 from mz_workflows.sdk.jsonable import json_schema, to_json
 
 if TYPE_CHECKING:
@@ -24,7 +29,6 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 FINAL = "final_result"  # The tool a model calls with its answer when `output=` is set.
-_MAX_SAFE = 2**53  # Beyond it an integer has no canonical JSON form, and a request holding one cannot be hashed.
 
 
 class AgentTurnLimitError(NoDecision):
@@ -40,7 +44,8 @@ class AgentResult(Generic[T]):
 
     output     the validated `output=` instance, or the model's final text. When the loop reached
                `max_turns`: `on_limit`'s value.
-    messages   the transcript. Pass it back as `input` to continue the conversation.
+    history    the transcript, a History of messages. Pass it back as `input` to continue the
+               conversation: it is stored once, however long it grows.
     effects    the handles of the effects declared, in the order the model asked for them. To act
                on their outcomes, read `confirmed` on them and return: do not await them, or
                an effect that replaces another is never sent.
@@ -50,11 +55,30 @@ class AgentResult(Generic[T]):
     """
 
     output: T
-    messages: list[dict[str, Any]]
+    history: History
     effects: list[EffectHandle[Any]] = field(default_factory=list)
     usage: dict[str, int] = field(default_factory=dict)
     turns: int = 0
     completed: bool = True
+
+
+@dataclass
+class AgentState:
+    """The state of a `run_agent` fold after a turn: the transcript, what the toolbox gathered, the usage
+    summed, the turns taken, and, once the model finished, its answer as JSON."""
+
+    history: History
+    kit: dict[str, Any]
+    usage: dict[str, int] = field(default_factory=dict)
+    turns: int = 0
+    done: bool = False
+    value: Any = None
+
+
+# The live objects of each `run_agent` running, by name: what its transitions use and its seed names.
+_LIVE: ContextVar[dict[str, tuple[Toolbox, Observable[..., Any], TypeAdapter[Any] | None]] | None] = ContextVar(
+    "agents_live", default=None
+)
 
 
 def model(
@@ -106,24 +130,12 @@ def model(
     )(turn)
 
 
-def _safe(value: Any) -> Any:
-    """`value` with every integer that has no canonical JSON form as text. A model may write one
-    in a tool call, and the next request would then fail to hash on every run."""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int) and abs(value) > _MAX_SAFE:
-        return str(value)
-    if isinstance(value, dict):
-        return {k: _safe(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_safe(v) for v in value]
-    return value
-
-
-def _messages(input: Any) -> list[dict[str, Any]]:
+def _history(input: Any) -> History:
+    if isinstance(input, History):
+        return input
     if isinstance(input, list) and input and all(isinstance(m, dict) and "role" in m for m in input):
-        return list(input)
-    return [{"role": "user", "content": as_text(to_json(input))}]
+        return History(input)
+    return History([{"role": "user", "content": as_text(to_json(input))}])
 
 
 def _final_spec(output: Any) -> tuple[dict[str, Any], bool]:
@@ -142,10 +154,11 @@ def _final_spec(output: Any) -> tuple[dict[str, Any], bool]:
 
 
 async def run_agent(
-    ctx: Ctx,
+    ctx: Ctx | ReplayCtx,
     model: Observable[[dict[str, Any]], dict[str, Any]],
     input: Any,
     *,
+    name: str,
     tools: Toolbox | Sequence[Any],
     instructions: str | None = None,
     output: Any = None,
@@ -155,7 +168,7 @@ async def run_agent(
     """Lets a model work with a list of entries until it answers, then declares the effects it
     asked for. Returns an AgentResult.
 
-        result = await run_agent(ctx, clerk, brief(inv), instructions=SYSTEM, output=Verdict, tools=[
+        result = await run_agent(ctx, clerk, brief(inv), name="review", instructions=SYSTEM, output=Verdict, tools=[
             Read(purchase_orders, fields=("qty",), description="A purchase order."),
             vendor_directory,
             Maintain(hold, bind={"invoice_id": ctx.key}),
@@ -163,13 +176,12 @@ async def run_agent(
         ])
         return result.output
 
-    model         a `model`. Every turn is a recorded call of it, so a later run of the body
-                  replays the loop from recorded answers and asks the model only from the first
-                  turn whose request changed.
-    input         what the model is asked: text, a JSON-able value, or the messages of an earlier
-                  result to continue. Keep it to what the decision depends on.
+    model         a `model`. Every turn is a recorded call of it.
+    input         what the model is asked: text, a JSON-able value, or the `history` of an earlier
+                  result (or a list of messages) to continue. Keep it to what the decision depends on.
+    name          the loop's name, unique where it is awaited: its turns are a `ctx.fold` of that name.
     tools         entries, or a Toolbox: `Read`, `Observe` or a bare `@observable`, `Maintain`, `Commit`,
-                  or a function over `ctx`.
+                  or a function entry.
     instructions  the system prompt.
     output        the type of the answer. The model finishes by calling `final_result` with it.
                   Without it the answer is the text of the first turn that calls no tool.
@@ -180,8 +192,15 @@ async def run_agent(
                   entries' `retract=` guards. Without it the loop raises AgentTurnLimitError,
                   a NoDecision: left uncaught, what the case last decided stands.
 
+    The turns are the transitions of `ctx.fold(name)`. A run reuses each turn whose request, tool
+    reads and tool states are those an earlier run of the case recorded, so a run after a new answer or
+    a changed row runs only the turns from the first that changed. A turn that asks a person for
+    approval always runs. Entries are described into the fold's seed, functions with the values they
+    capture; an entry whose settings cannot be described makes every turn run.
+
     Reads and `@observable` calls happen as the model makes them. `Maintain` and `Commit` calls are
-    recorded and declared when the loop ends, so nothing is sent while the model is deciding.
+    recorded and declared when the loop ends, so nothing is sent while the model is deciding. Called
+    with a `ReplayCtx`, inside another fold's transition, its toolbox may only read and observe.
     Raises ObservableError when the model observable's answer is an error, and UsageError when a `Maintain`
     entry's effect is declared inside a step."""
     kit = tools if isinstance(tools, Toolbox) else Toolbox(tools)
@@ -195,55 +214,96 @@ async def run_agent(
         specs.append(spec)
         final = TypeAdapter(output)
     # What earlier turns read under a grant that has gone is not shown to the model again.
-    messages = withdraw(ctx, _messages(input))
-    usage: dict[str, int] = {}
-
-    async def done(value: Any, turns: int) -> AgentResult[Any]:
-        return AgentResult(value, messages, await kit.declare(ctx), usage, turns)
-
-    for turn in range(1, max_turns + 1):
-        request = {
-            "instructions": instructions,
-            "messages": messages,
-            "tools": specs,
-            "output": None if final is None else FINAL,
-        }
-        answer = await ctx.observe(model, request)
-        content = _safe(answer.get("content") or [])
-        for k, v in (answer.get("usage") or {}).items():
-            if isinstance(v, int) and not isinstance(v, bool):
-                usage[k] = usage.get(k, 0) + v
-        messages = [*messages, {"role": "assistant", "content": content}]
-        calls = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
-        if not calls:
-            if final is None:
-                text = "".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
-                return await done(text, turn)
-            messages.append({"role": "user", "content": f"Finish by calling {FINAL} with your answer."})
-            continue
-        answers = [c for c in calls if final is not None and c.get("name") == FINAL]
-        others = [c for c in calls if c not in answers]
-        ran = iter(await kit.call_all(ctx, [(c.get("name", ""), c.get("input")) for c in others]))
-        results: list[dict[str, Any]] = []
-        value: Any = _UNSET
-        for c in calls:
-            if c in answers:
-                assert final is not None
-                try:
-                    given = c.get("input")
-                    value = final.validate_python(given.get("value") if wrapped and isinstance(given, dict) else given)
-                    out = {"content": "Recorded.", "is_error": False}
-                except ValidationError as e:
-                    out = {"content": f"The answer is not valid: {_errors(e)}", "is_error": True}
-            else:
-                out = next(ran)
-            block = tool_result(c.get("id"), out)
-            results.append(block)
-        messages = [*messages, {"role": "user", "content": results}]
-        if value is not _UNSET:
-            return await done(value, turn)
+    history = await withdrawn(ctx, _history(input), name=name)
+    try:
+        entries: Any = kit.describe()
+    except Opaque:
+        entries = {"opaque": uuid.uuid4().hex}  # Never equal to an earlier run's: every turn runs.
+    seed = {
+        "agent": name,
+        "model": [model.name, model.version],
+        "instructions": instructions,
+        "specs": specs,
+        "output": None if final is None else FINAL,
+        "wrapped": wrapped,
+        "max_turns": max_turns,
+        "entries": entries,
+    }
+    token = _LIVE.set({**(_LIVE.get() or {}), name: (kit, model, final)})
+    try:
+        state = await ctx.fold(name, init=AgentState(history, kit.state()), inputs=seed, step=_turn)
+    finally:
+        _LIVE.reset(token)
+    kit.load(state.kit)
+    if state.done:
+        value = state.value if final is None else final.validate_python(state.value)
+        return AgentResult(value, state.history, await _declare(kit, ctx), state.usage, state.turns)
     if on_limit is _UNSET:
         raise AgentTurnLimitError(f"the model did not finish in {max_turns} turns")
     kit.discard()
-    await kit.declare(ctx)
-    return AgentResult(on_limit, messages, [], usage, max_turns, completed=False)
+    await _declare(kit, ctx)
+    return AgentResult(on_limit, state.history, [], state.usage, max_turns, completed=False)
+
+
+async def _declare(kit: Toolbox, ctx: Ctx | ReplayCtx) -> list[EffectHandle[Any]]:
+    """Declares what the model asked for. In a transition only a toolbox with nothing to declare may end."""
+    if isinstance(ctx, ReplayCtx):
+        if kit.requests or any(isinstance(e, Maintain) and e.retract is not None for e in kit.entries.values()):
+            raise UsageError(
+                "run_agent in a ctx.fold transition declares nothing: offer its model Read, Observe and function "
+                "entries, and declare effects where the fold is awaited"
+            )
+        return []
+    return await kit.declare(ctx)
+
+
+async def _turn(
+    r: ReplayCtx, i: int, state: AgentState, seed: dict[str, Any]
+) -> Continue[AgentState] | Stop[AgentState]:
+    """One model turn of `run_agent`: ask the model, run the tools it calls, and record what they told it."""
+    if i >= seed["max_turns"]:
+        return Stop(state)
+    live = _LIVE.get()
+    assert live is not None, "a run_agent turn runs only inside run_agent"
+    kit, model, final = live[seed["agent"]]
+    kit.load(state.kit)
+    request = {"instructions": seed["instructions"], "messages": state.history, "tools": seed["specs"],
+               "output": seed["output"]}  # fmt: skip
+    answer = await r.observe(model, request)
+    content = answer.get("content") or []
+    usage = dict(state.usage)
+    for k, v in (answer.get("usage") or {}).items():
+        if isinstance(v, int) and not isinstance(v, bool):
+            usage[k] = usage.get(k, 0) + v
+    history = state.history.append({"role": "assistant", "content": content})
+    turns = i + 1
+    calls = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
+    if not calls:
+        if final is None:
+            text = "".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+            return Stop(AgentState(history, kit.state(), usage, turns, True, text))
+        history = history.append({"role": "user", "content": f"Finish by calling {FINAL} with your answer."})
+        return Continue(AgentState(history, kit.state(), usage, turns))
+    answers = [c for c in calls if final is not None and c.get("name") == FINAL]
+    others = [c for c in calls if c not in answers]
+    ran = iter(await kit.call_all(r, [(c.get("name", ""), c.get("input")) for c in others]))
+    results: list[dict[str, Any]] = []
+    value: Any = _UNSET
+    for c in calls:
+        if c in answers:
+            assert final is not None
+            try:
+                given = c.get("input")
+                value = final.validate_python(
+                    given.get("value") if seed["wrapped"] and isinstance(given, dict) else given
+                )
+                out = {"content": "Recorded.", "is_error": False}
+            except ValidationError as e:
+                out = {"content": f"The answer is not valid: {_errors(e)}", "is_error": True}
+        else:
+            out = next(ran)
+        results.append(tool_result(c.get("id"), out))
+    history = history.append({"role": "user", "content": results})
+    if value is not _UNSET:
+        return Stop(AgentState(history, kit.state(), usage, turns, True, to_json(value)))
+    return Continue(AgentState(history, kit.state(), usage, turns))

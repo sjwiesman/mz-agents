@@ -55,7 +55,7 @@ from mz_workflows.protocol.models import (
     ObserveCall,
     Spend,
 )
-from mz_workflows.sdk._fold import Transition, _Fold, transition_id
+from mz_workflows.sdk._fold import Transition, _Fold, fold_id, transition_id
 from mz_workflows.sdk._loops import Each, Events, Loop
 from mz_workflows.sdk._pending import (
     EffectHandle,
@@ -594,7 +594,7 @@ class Ctx:
         if place in rnd.folds:
             raise UsageError(f"ctx.fold({name!r}) reached twice in one place in one run; give each fold its own name")
         rnd.folds.add(place)
-        return _Fold(self, name, init, step, inputs)
+        return _Fold(self, name, init, step, inputs, fold_id(*place))
 
     @property
     def now(self) -> datetime:

@@ -746,3 +746,31 @@ ever ran or every row of the user relations.
   maintenance and retire read) and export refuse an engine in another format.
   An engine with a deployed set and no format row is format 1. Events moving
   out of `facts` is format 2.
+
+### D26. Objects and their maintenance (done)
+
+- **Tables.** `objects (oid, body, at)` holds immutable values by content ID:
+  the pieces of a `History`, written once with the run that first reports
+  them. `object_edges (parent, child)` holds each object's references, and
+  `object_roots (owner, oid)` the objects a run or a request references
+  directly. Before, a growing list was written inline into every run's
+  output, every scope's output and every request that carried it, so a
+  conversation of n messages stored O(n²) bytes.
+- **Reads.** An `object:<oid>` key reads `objects`. Its value never changes,
+  so a worker reads it without recording a read.
+- **Maintenance.** `kept_object_owners` is every run, archived run, seal's run
+  and request. Maintenance deletes the roots of owners no longer kept, then
+  every object in `stale_objects`, the recursive view of objects no kept root
+  reaches, with its edges (`formal/MODEL.md`, M4 and DD44).
+- **Engine format.** Objects are format 3.
+
+### D27. Fold records (done)
+
+- **Table.** `run_folds (run_id, fold, oid)` names the root of a `History` of
+  the transition records of each `ctx.fold` a run reached. The runtime sends
+  the case's newest run's with the next invocation, with the objects of those
+  histories in the snapshot, and the worker reuses a record whose reads still
+  hold in place of its transition (`formal/MODEL.md`, DD43). The records are
+  rooted under the run in `object_roots`.
+- **Maintenance.** A run's `run_folds` rows go when the run is no longer kept.
+- **Engine format.** Fold records are format 4.

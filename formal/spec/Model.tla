@@ -196,6 +196,7 @@ CONSTANTS
 \* "L2":  an undo needs every asker decided, not only standing
 \* "L3":  an undo needs every asker decided, not only with its latest run accepted
 \* "M2":  maintenance keeps the run a scope acceptance names
+\* "M4":  maintenance keeps the objects of the run a scope acceptance names
 \* "K":   the key is a lock: no effect is admissible while another blocks it
 \* "FK":  a failed effect keeps its key against every effect but its reissue
 \*        and the version an operator's resolution names
@@ -515,7 +516,7 @@ Timer2Key(c) ==
 \* The seal of step S is the acceptance of a run's execution of S. Its output
 \* is the output that run recorded for S.
 SSealRun == IF UseStep /\ sseal # 0 /\ ~runs["P"][sseal].gone THEN sseal ELSE 0
-SSealOut == IF SSealRun = 0 THEN "-" ELSE runs["P"][SSealRun].y
+SSealOut == IF SSealRun = 0 THEN "-" ELSE IF runs["P"][SSealRun].lost THEN "lost" ELSE runs["P"][SSealRun].y
 \* The value the sealed execution of S peeked, read with the seal.
 SSealPk == IF SSealRun = 0 THEN "-" ELSE runs["P"][SSealRun].pk
 
@@ -1191,7 +1192,7 @@ Record(c) ==
            r == [v |-> t.v, ss |-> t.ss, y |-> t.y, ai |-> t.ai, oc |-> t.oc, d |-> t.d,
                  ro |-> t.ro, fl |-> t.fl, ul |-> t.ul, uo |-> t.uo,
                  ra |-> t.ra, dl |-> t.dl, tk |-> t.tk, t2 |-> t.t2, rw |-> t.rw, pk |-> t.pk, ob |-> t.ob,
-                 gone |-> FALSE, late |-> FALSE]
+                 gone |-> FALSE, late |-> FALSE, lost |-> FALSE]
            late == Finished(c) \/ (HasStep(c) /\ SSealRun # 0 /\ Sout(c, r) # SSealOut)
        IN  /\ runs' = [runs EXCEPT ![c] = Append(@, [r EXCEPT !.late = late])]
            /\ decl' = decl \cup {<<e, c>> : e \in Names(c, r)}
@@ -1244,6 +1245,24 @@ Write(c, s) ==
 Maintain(c, i) ==
     /\ up /\ Stale(c, i)
     /\ runs' = [runs EXCEPT ![c][i].gone = TRUE]
+    /\ UNCHANGED <<world, base, sseal, decl, outbox, res, stopped, up, memory, applied, sent,
+                   dirty, bad, counts>>
+    /\ UNCHANGED timer
+    /\ Hist
+
+\* A step output is stored as an object, shared by every run that recorded the
+\* same output. Maintenance deletes the object of an output no kept run holds,
+\* and every run that held it loses it (`lost`). The run a scope acceptance
+\* names is kept (M2), and so are its objects (M4).
+ObjectKept(v) ==
+    \E c \in Cases : \E i \in 1..Len(runs[c]) :
+        /\ ~runs[c][i].gone /\ runs[c][i].y = v
+        /\ On("M4") \/ ~(c = "P" /\ i = sseal)
+MaintainObject(v) ==
+    /\ up /\ UseStep /\ v # "-" /\ ~ObjectKept(v)
+    /\ \E c \in Cases : \E i \in 1..Len(runs[c]) : runs[c][i].y = v /\ ~runs[c][i].lost
+    /\ runs' = [c \in Cases |-> [i \in 1..Len(runs[c]) |->
+                    IF runs[c][i].y = v THEN [runs[c][i] EXCEPT !.lost = TRUE] ELSE runs[c][i]]]
     /\ UNCHANGED <<world, base, sseal, decl, outbox, res, stopped, up, memory, applied, sent,
                    dirty, bad, counts>>
     /\ UNCHANGED timer
@@ -1368,6 +1387,7 @@ Next ==
     \/ \E c \in Cases : Stop(c)
     \/ \E e \in Effects : CommitDue(e) \/ Convert(e)
     \/ \E c \in Cases : InvokerStep(c) \/ SettlerStep(c) \/ (\E i \in 1..Len(runs[c]) : Maintain(c, i))
+    \/ \E c \in Cases : \E i \in DOMAIN runs[c] : MaintainObject(runs[c][i].y)
 
 Spec == Init /\ [][Next]_vars
 

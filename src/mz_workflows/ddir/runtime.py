@@ -36,6 +36,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -46,7 +47,9 @@ from mz_workflows.ddir.server import DdirServer
 from mz_workflows.ddir.store import AUTO_UNDO, Request, Run, Store, Wal
 from mz_workflows.protocol import InvokeResponse, Manifest, Replaced, verify_invoke, wire
 from mz_workflows.protocol.held import holds, moved
+from mz_workflows.protocol.keys import object_key
 from mz_workflows.protocol.models import BUDGET_EXCEEDED, ObserveCall
+from mz_workflows.protocol.objects import refs
 from mz_workflows.protocol.v2.codec import HeldPeek, SentInvoke
 from mz_workflows.runtime.caller import Caller
 from mz_workflows.runtime.dispatch import (
@@ -120,10 +123,28 @@ class Invoker:
         """Adds the keys `snapshot` does not know yet, as their text or None when absent, as of `frontier`."""
         names = self.engine.names
         wanted = list(dict.fromkeys(k for k in keys if k not in snapshot))
+        for k in [k for k in wanted if k.startswith("object:")]:
+            snapshot[k] = self.store.objects.get(k.removeprefix("object:"))
+        wanted = [k for k in wanted if k not in snapshot]
         with span("fetch", keys=len(wanted)):
             values = await self.engine.read([names.name(k) for k in wanted], frontier)
         for k, v in zip(wanted, values, strict=True):
             snapshot[k] = None if v == NULL else names.wire(v)
+
+    def _record_trees(self, roots: Iterable[str]) -> list[str]:
+        """The `object:` keys of every object of the Histories rooted at `roots`: roots, nodes and leaves,
+        without what the leaves reference."""
+        out: dict[str, None] = {}
+        todo = list(roots)
+        while todo:
+            oid = todo.pop()
+            if object_key(oid) in out or (body := self.store.objects.get(oid)) is None:
+                continue
+            out[object_key(oid)] = None
+            obj = wire.loads(body)
+            if isinstance(obj, list) and obj and obj[0] in ("history", "node"):
+                todo += sorted(refs(obj))
+        return list(out)
 
     async def run(self, lease: Lease, workflow: str, case_id: str, reason: str) -> InvokeResponse:
         """Runs the case to a recorded run on the worker `lease` names, keeping the lease, and returns the
@@ -145,7 +166,8 @@ class Invoker:
             read_at = self.engine.ms(frontier - 1)
             snapshot: dict[str, str | None] = {}
             keys = input_keys(wf, case_id)
-            await self._read(snapshot, frontier, [*keys, *prev_reads])
+            folds = prev.folds if prev is not None else {}
+            await self._read(snapshot, frontier, [*keys, *prev_reads, *self._record_trees(folds.values())])
             if prev is not None:
                 moves = moved(
                     workflow=workflow,
@@ -173,6 +195,7 @@ class Invoker:
                 absent=frozenset(k for k, v in snapshot.items() if v is None),
                 timers=timers,
                 held=tuple(HeldPeek(k, sc, v) for (k, sc), (v, _) in held.items()),
+                folds={fold: wire.dumps({"$ref": oid}) for fold, oid in folds.items()},
             )
 
             async def fetch(fetched: list[str]) -> dict[str, str]:
@@ -230,6 +253,7 @@ class Invoker:
             logs=[e.model_dump(mode="json") for e in res.logs],
             sleeps_until=res.sleeps_until,
             suspended_on=list(res.suspended_on),
+            folds={fold: str(ref["$ref"]) for fold, ref in res.folds.items() if isinstance(ref, dict)},
         )
         for r in res.reads:
             kept = None if r.premise else held.get((r.key, r.scope))
@@ -279,6 +303,8 @@ class Invoker:
             )
         for d in res.scopes_done:
             run.scopes.append({"scope": d.scope, "output": d.output, "input": d.input})
+        if new := {oid: wire.dumps(v) for oid, v in res.objects.items() if oid not in self.store.objects}:
+            self.store.record_objects(new)
         requests: list[Request] = []
         at = self.engine.write_time()
         for c in res.calls:
@@ -312,6 +338,9 @@ class DdirCaller(Caller):
         super().__init__(None, registry, dispatcher, error_retry=error_retry)
         self.engine = engine
         self.store = store
+
+    async def read_objects(self, oids: list[str]) -> dict[str, Any]:
+        return {oid: wire.loads(self.store.objects[oid]) for oid in oids if oid in self.store.objects}
 
     async def _answer(self, row: tuple, lease: Lease | None = None) -> None:
         workflow, fingerprint = row

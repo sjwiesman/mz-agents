@@ -15,6 +15,7 @@ cursor_commit the same, committing one action per page.
 events        `size` events sent one at a time to a `ctx.each` with fixed-size state, settled after each.
 conversation  `size` messages of 256 characters to a chat whose state is the whole message list and whose
               model is asked with the whole history. The model answers 256 characters.
+history       the conversation with a `History` as its state and its model's argument.
 agent         one `run_agent` decision of `size` tool hops (a row read each), then a final answer.
 fanout        `size` unrelated cases, each paged ten times with a commit per page, then one measured case
               of ten pages. Growth here is cost that unrelated history adds to a fixed case.
@@ -31,8 +32,10 @@ sql_rows       Materialize: rows the runtime's own queries returned (fetchone, f
                `sql_bytes` their JSON size, by statement in `sql`. Subscriptions are not counted.
 table_bytes    Materialize: COPY text size of each engine table at the end, and `intent_rows`.
 interned_bytes ddir: the text of every value the engine interned.
+transitions    `ctx.fold` transitions run in workers, every attempt counted.
 
-`--mode incremental` is reserved for loops that reuse recorded work, and refuses to run until they exist.
+`--mode incremental` lets a fold reuse the transition records of the case's latest run, as workers do.
+`--mode cold` turns that off, so every transition runs on every attempt; it changes nothing else.
 """
 
 from __future__ import annotations
@@ -59,13 +62,16 @@ from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from mz_workflows import Ctx, NotIdempotent, Workflow, action, observable, view
+from mz_workflows import Continue, Ctx, NotIdempotent, ReplayCtx, Stop, Workflow, action, observable, view
 from mz_workflows.agents import Read, model, run_agent
 from mz_workflows.agents.testing import Turn, scripted
-from mz_workflows.protocol import identity
-from mz_workflows.protocol.canonical import IDENTITY_VERSION, canonical
+from mz_workflows.protocol import identity, objects
+from mz_workflows.protocol.canonical import IDENTITY_VERSION
 from mz_workflows.protocol.session import MemoryChannel
 from mz_workflows.runtime.sqltext import ident
+from mz_workflows.sdk import history
+from mz_workflows.sdk._fold import _Fold
+from mz_workflows.sdk.history import History
 from mz_workflows.sdk.invoke import Invocation
 
 PAD = "x" * 64
@@ -104,6 +110,16 @@ async def next_page(n: int) -> int:
 @observable("bench.chat", version="1")
 async def chat_model(history: list[dict[str, str]]) -> str:
     return "a" * TEXT
+
+
+@observable("bench.chat_history", version="1")
+async def chat_history_model(history: list[dict[str, str]]) -> str:
+    return "a" * TEXT
+
+
+@observable("bench.fold_model", version="1")
+async def fold_model(history: list[dict[str, Any]]) -> int:
+    return len(history)
 
 
 @action("bench.note", key=("case", "page"), idempotency=NotIdempotent())
@@ -169,6 +185,37 @@ async def converse(ctx: Ctx, _: dict) -> int:
     return len(turns.state)
 
 
+history_wf = Workflow("bench_history")
+
+
+@history_wf.run
+async def converse_history(ctx: Ctx, _: dict) -> int:
+    turns = ctx.each("turns", ctx.events("message"), init=History())
+    async for turn in turns:
+        asked = turn.state.append({"role": "user", "content": turn.item})
+        reply = await ctx.observe(chat_history_model, asked)
+        turn.state = asked.append({"role": "assistant", "content": reply})
+    return len(turns.state)
+
+
+fold_wf = Workflow("bench_fold")
+
+
+async def hop(r: ReplayCtx, i: int, state: History, hops: int) -> Continue[History] | Stop[History]:
+    """One hop of an agent written as a fold: ask the model with the history so far, read the item it
+    names, and add both to the history."""
+    if i == hops:
+        return Stop(state)
+    reply = await r.observe(fold_model, state)
+    item = r.rows(items, fields=("v",)).get(f"i{i}")
+    return Continue(state.append({"reply": reply, "v": item.v if item else None}))
+
+
+@fold_wf.run
+async def fold_agent(ctx: Ctx, inp: dict) -> int:
+    return len(await ctx.fold("agent", init=History(), inputs=inp["hops"], step=hop))
+
+
 agent_wf = Workflow("bench_agent")
 
 
@@ -176,12 +223,12 @@ agent_wf = Workflow("bench_agent")
 async def decide(ctx: Ctx, inp: dict) -> str:
     tools = [Read(items, fields=("v",), name="lookup")]
     hops = inp["hops"]
-    return ctx.end((await run_agent(ctx, agent_model, str(hops), tools=tools, max_turns=hops + 2)).output)
+    return ctx.end((await run_agent(ctx, agent_model, str(hops), name="agent", tools=tools, max_turns=hops + 2)).output)
 
 
-WORKFLOWS = [cursor_wf, events_wf, chat_wf, agent_wf]
+WORKFLOWS = [cursor_wf, events_wf, chat_wf, history_wf, fold_wf, agent_wf]
 ACTIONS = [note]
-OBSERVABLES = [next_page, chat_model, agent_model]
+OBSERVABLES = [next_page, chat_model, chat_history_model, fold_model, agent_model]
 VIEWS = [items]
 
 
@@ -198,11 +245,13 @@ class Meter:
     hashes: int = 0
     call_hashes: int = 0
     hashed_bytes: int = 0
+    transitions: int = 0
     sql: dict[str, list[int]] = field(default_factory=lambda: defaultdict(lambda: [0, 0, 0]))
 
     def reset(self) -> None:
         with self.lock:
             self.wire_bytes = self.attempts = self.hashes = self.call_hashes = self.hashed_bytes = 0
+            self.transitions = 0
             self.sql = defaultdict(lambda: [0, 0, 0])
 
     def snapshot(self) -> dict[str, Any]:
@@ -214,6 +263,7 @@ class Meter:
                 "hashes": self.hashes,
                 "call_hashes": self.call_hashes,
                 "hashed_bytes": self.hashed_bytes,
+                "transitions": self.transitions,
                 "sql_rows": sum(v["rows"] for v in sql.values()),
                 "sql_bytes": sum(v["bytes"] for v in sql.values()),
                 "sql": sql,
@@ -234,7 +284,18 @@ def _row_bytes(rows: list[Any]) -> int:
     return sum(len(json.dumps(r, default=str)) for r in rows)
 
 
-def install_meters() -> None:
+def install_meters(mode: str) -> None:
+    run = _Fold._run
+
+    def counted_run(self: _Fold, index: int, state: Any) -> Any:
+        with METER.lock:
+            METER.transitions += 1
+        return run(self, index, state)
+
+    _Fold._run = counted_run  # type: ignore[method-assign]
+    if mode == "cold":
+        _Fold._reuse = lambda *_: None  # ty: ignore[invalid-assignment]
+
     send = MemoryChannel.send
 
     def counted_send(self: MemoryChannel, data: bytes) -> None:
@@ -260,7 +321,7 @@ def install_meters() -> None:
 
     def counted_hash(tag: str, doc: Any) -> str:
         out = hash_(tag, doc)
-        size = len(canonical([tag, IDENTITY_VERSION, doc]).encode())
+        size = len(objects.encode([tag, IDENTITY_VERSION, doc]))
         with METER.lock:
             METER.hashes += 1
             METER.hashed_bytes += size
@@ -268,6 +329,18 @@ def install_meters() -> None:
         return out
 
     identity.identity_hash = counted_hash  # ty: ignore[invalid-assignment]
+
+    object_id = objects.object_id
+
+    def counted_object_id(value: Any) -> str:
+        out = object_id(value)
+        with METER.lock:
+            METER.hashes += 1
+            METER.hashed_bytes += len(objects.encode(value))
+        return out
+
+    objects.object_id = counted_object_id  # ty: ignore[invalid-assignment]
+    history.object_id = counted_object_id  # ty: ignore[invalid-assignment]
 
     for name in ("fetchone", "fetchmany", "fetchall"):
         original = getattr(psycopg.AsyncCursor, name)
@@ -364,6 +437,32 @@ def run_conversation(sim: Any, size: int) -> dict[str, Any]:
     return {"model_calls": calls}
 
 
+def run_history(sim: Any, size: int) -> dict[str, Any]:
+    sim.start(history_wf, "c", {})
+    sim.settle()
+    for i in range(size):
+        sim.send(history_wf, "c", "message", f"{i:06d}".ljust(TEXT, "m"))
+        sim.settle()
+    calls = sim.observable(chat_history_model).calls()
+    _check(len(calls) == size, f"the model was asked {len(calls)} times for {size} messages")
+    _check(len(calls[-1][0]) == 2 * size - 1, "the model was not given the whole history")
+    _check(sim.output(history_wf, "c") == 2 * size, "the history does not hold every message")
+    return {"model_calls": len(calls)}
+
+
+def run_fold_agent(sim: Any, size: int) -> dict[str, Any]:
+    table = sim.table(items)
+    for i in range(size):
+        table.insert(Item(item_id=f"i{i}", v=i))
+    sim.start(fold_wf, "c", {"hops": size})
+    sim.settle(timeout=_timeout(size))
+    calls = sim.observable(fold_model).calls()
+    _check(sim.output(fold_wf, "c") == size, f"the fold decided {sim.output(fold_wf, 'c')!r}")
+    _check(len(calls) == size, f"the model was asked {len(calls)} times for {size} hops")
+    _check(len(calls[-1][0]) == size - 1, "the model was not given the whole history")
+    return {"model_calls": len(calls)}
+
+
 def run_agent_series(sim: Any, size: int) -> dict[str, Any]:
     table = sim.table(items)
     for i in range(size):
@@ -392,6 +491,8 @@ SERIES: dict[str, Callable[[Any, int], dict[str, Any]]] = {
     "cursor_commit": lambda sim, size: run_cursor(sim, size, commit=True),
     "events": run_events,
     "conversation": run_conversation,
+    "history": run_history,
+    "fold_agent": run_fold_agent,
     "agent": run_agent_series,
     "fanout": run_fanout,
 }
@@ -432,8 +533,8 @@ def measure(engine: str, series: str, size: int, repeat: int, settings: dict[str
     return row
 
 
-GROWTH = ["wire_bytes", "attempts", "call_hashes", "hashed_bytes", "sql_rows", "sql_bytes", "table_bytes_total",
-          "interned_bytes", "seconds"]  # fmt: skip
+GROWTH = ["wire_bytes", "attempts", "transitions", "call_hashes", "hashed_bytes", "sql_rows", "sql_bytes",
+          "table_bytes_total", "interned_bytes", "seconds"]  # fmt: skip
 
 
 def summarize(rows: list[dict[str, Any]]) -> None:
@@ -470,8 +571,6 @@ def main() -> None:
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    if args.mode == "incremental":
-        parser.error("--mode incremental needs loops that reuse recorded work, which this build does not have")
     series = args.series.split(",")
     unknown = [s for s in series if s not in SERIES]
     if unknown:
@@ -484,7 +583,7 @@ def main() -> None:
         "python": platform.python_version(),
         "materialize_url": os.environ.get("MZ_URL", "default") if args.engine == "materialize" else None,
     }
-    install_meters()
+    install_meters(args.mode)
     rows: list[dict[str, Any]] = []
     out = args.output.open("a") if args.output else None
     try:

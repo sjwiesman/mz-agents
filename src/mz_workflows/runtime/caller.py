@@ -23,9 +23,11 @@ from typing import Any
 import psycopg
 
 from mz_workflows.protocol import ObserveCall, ObserveRequest, Ok, wire
+from mz_workflows.protocol.objects import closure, expand, refs
 from mz_workflows.protocol.v2.codec import observe_message, observe_response
 from mz_workflows.runtime.db import Pool, logical_now
 from mz_workflows.runtime.dispatch import POISON_LOSSES, Dispatcher, Kind, Lease, Lost, NotSent, Refused, Throttled
+from mz_workflows.runtime.objects import read_objects
 from mz_workflows.runtime.registry import Registry
 from mz_workflows.runtime.watch import Waiting
 
@@ -144,6 +146,20 @@ class Caller:
         async with self.pool.connection() as conn:
             await record_result(conn, fingerprint, result, error, expires)
 
+    async def read_objects(self, oids: list[str]) -> dict[str, Any]:
+        """The stored objects of `oids`, in wire form, by ID. An ID with no object is left out."""
+        assert self.pool is not None
+        async with self.pool.connection() as conn:
+            return await read_objects(conn, oids)
+
+    async def _expanded(self, args: Any) -> Any:
+        """`args` with every History reference in it as the list of the history's values: an observable
+        is given values, never references."""
+        if not refs(args):
+            return args
+        objects = await closure(args, self.read_objects)
+        return expand(args, objects.__getitem__)
+
     def _used(self, fingerprint: str, attempts: int, error: str) -> None:
         self._attempts[fingerprint] = (attempts, error)
         self._attempts.move_to_end(fingerprint)
@@ -178,12 +194,13 @@ class Caller:
             lease = lease or self.dispatcher.try_lease(pool, Kind.OBSERVE, key=key, target=req.observable)
             if lease is None:
                 raise Waiting(pool, Kind.OBSERVE, key=key, target=req.observable)
+            args = await self._expanded(req.args)
             message = observe_message(
                 ObserveRequest(
                     workflow=workflow,
                     observable=req.observable,
                     version=req.version,
-                    args=req.args,
+                    args=args,
                     fingerprint=fingerprint,
                     attempt=used + 1,
                 ),

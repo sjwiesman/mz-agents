@@ -42,7 +42,7 @@ from datetime import timedelta
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_workflows import App, Ctx, Idempotent, Workflow, action, observable, view
+from mz_workflows import App, Ctx, History, Idempotent, Workflow, action, observable, view
 from mz_workflows.agents import Commit, Read, run_agent
 
 MAX_HOPS = 4  # Model turns per user message, at most.
@@ -131,12 +131,13 @@ GOODBYES = ("bye", "thanks, bye")
 @wf.run
 async def converse(ctx: Ctx, convo: Conversation) -> dict:
     instructions = f"You help {convo.name} with their orders. Look an order up before you talk about it."
-    turns = ctx.each("turns", ctx.events("message"), init=[])
+    turns = ctx.each("turns", ctx.events("message"), init=History())
     async for turn in turns:
         result = await run_agent(
             ctx,
             LLM,
-            [*turn.state, {"role": "user", "content": turn.item["text"]}],
+            turn.state.append({"role": "user", "content": turn.item["text"]}),
+            name="assistant",
             instructions=instructions,
             max_turns=MAX_HOPS,
             on_limit=SORRY,
@@ -155,7 +156,7 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
         ctx.commit(send, Message(conversation=ctx.key, turn=turn.index, text=result.output))
         # A turn cut off at the limit ends on tool results: the reply that was sent closes it.
         cut_off = [] if result.completed else [{"role": "assistant", "content": result.output}]
-        turn.state = [*result.messages, *cut_off]
+        turn.state = result.history.extend(cut_off)
     # The loop's state holds the conversation. Reading every event instead would cost each run all of it.
     said = [m["content"] for m in turns.state if m["role"] == "user" and isinstance(m["content"], str)]
     if not said or said[-1].strip().lower() not in GOODBYES:

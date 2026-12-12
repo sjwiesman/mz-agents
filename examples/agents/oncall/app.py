@@ -200,6 +200,7 @@ async def triage(ctx: Ctx, alert: Alert) -> Assessment:
         ctx,
         LLM,
         f"alert={ctx.key} service={alert.service} region={alert.region} signal={alert.signal}",
+        name="oncall",
         instructions=SYSTEM,
         output=Assessment,
         tools=[

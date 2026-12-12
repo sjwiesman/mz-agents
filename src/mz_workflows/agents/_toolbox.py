@@ -6,7 +6,7 @@ import json
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from mz_workflows.agents._entries import Approval, Entry, Maintain, ModelError, Request, entry_of
+from mz_workflows.agents._entries import Approval, Entry, Maintain, ModelError, Request, _Effect, entry_of
 from mz_workflows.agents._policy import Guarded
 from mz_workflows.protocol import wire
 from mz_workflows.sdk._pending import EffectHandle
@@ -14,6 +14,7 @@ from mz_workflows.sdk.errors import NeedKeys, Suspend, UsageError
 from mz_workflows.sdk.jsonable import to_json
 
 if TYPE_CHECKING:
+    from mz_workflows.sdk._fold import ReplayCtx
     from mz_workflows.sdk.ctx import Ctx
 
 
@@ -69,6 +70,30 @@ class Toolbox:
             self.entries[entry.name] = entry
         self._requests: dict[tuple[str, str], Request] = {}
         self._refused: dict[str, int] = {}  # Approval name -> how often a person turned it down this invocation.
+        self.states: dict[str, Any] = {}  # Function entry name -> the state its last call returned, as JSON.
+
+    def describe(self) -> Any:
+        """What the entries are, as JSON, in order. Raises Opaque when one cannot be described."""
+        return [e.describe() for e in self.entries.values()]
+
+    def state(self) -> dict[str, Any]:
+        """What the toolbox has gathered, as JSON: the requests, the approvals turned down and the
+        function entries' states. `load` restores it."""
+        return {
+            "requests": [[r.entry.name, to_json(r.args), r.key] for r in self._requests.values()],
+            "refused": dict(self._refused),
+            "states": dict(self.states),
+        }
+
+    def load(self, state: dict[str, Any]) -> None:
+        """Restores what `state` says the toolbox had gathered, in place of what it holds."""
+        self._requests = {}
+        for name, args, key in state.get("requests") or []:
+            entry = self.entries[name]
+            assert isinstance(entry, _Effect)
+            self._requests[(entry.action.name, key)] = Request(entry, entry._args_type.model_validate(args), key)
+        self._refused = dict(state.get("refused") or {})
+        self.states = dict(state.get("states") or {})
 
     def specs(self) -> list[dict[str, Any]]:
         """The tool specs, `{"name", "description", "input_schema"}` each, in entry order, with each
@@ -81,7 +106,7 @@ class Toolbox:
         """The effects the model has asked for so far, in the order `declare` declares them."""
         return list(self._requests.values())
 
-    async def call(self, ctx: Ctx, name: str, arguments: Any) -> dict[str, Any]:
+    async def call(self, ctx: Ctx | ReplayCtx, name: str, arguments: Any) -> dict[str, Any]:
         """Runs one tool call a model made. Returns `{"content": ..., "is_error": bool}`, with
         `"permit"` when the content was read under a `Policy` grant.
 
@@ -99,7 +124,7 @@ class Toolbox:
         except ModelError as e:
             return {"content": str(e), "is_error": True}
 
-    async def call_all(self, ctx: Ctx, calls: Sequence[tuple[str, Any]]) -> list[dict[str, Any]]:
+    async def call_all(self, ctx: Ctx | ReplayCtx, calls: Sequence[tuple[str, Any]]) -> list[dict[str, Any]]:
         """Runs the calls of one model turn, `(name, arguments)` each, and returns their results in
         order. Every call is looked up even after one waits, so the reads, `@observable` calls and
         approvals of a turn are asked for together, in one pass through the engine."""
@@ -137,8 +162,10 @@ class Toolbox:
 
         A `Maintain` entry's effect is declared with `ctx.maintain`, which raises UsageError in a
         step: a step decides once, so its effect could not follow the model's later decisions."""
-        handles = [r.entry.declare(ctx, r.args) for r in self._requests.values()]
         guards = [e for e in self.entries.values() if isinstance(e, Maintain) and e.retract is not None]
+        if not self._requests and not guards:
+            return []  # Nothing to declare: a toolbox of reads may end in a `ctx.fold` transition.
+        handles = [r.entry.declare(ctx, r.args) for r in self._requests.values()]
         if not guards:
             return handles
         asked: list[tuple[Any, Any]] = []

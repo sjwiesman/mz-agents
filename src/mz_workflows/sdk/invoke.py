@@ -56,6 +56,7 @@ from mz_workflows.sdk.errors import (
     Unhold,
     UsageError,
 )
+from mz_workflows.sdk.history import SPACE, ObjectSpace
 from mz_workflows.sdk.jsonable import from_json, normalize_world, to_json
 from mz_workflows.tracing import span
 
@@ -236,6 +237,16 @@ def handle_invoke(
 def _invoke(app: App, request: InvokeRequest, wf: Workflow) -> InvokeResponse | Miss:
     """One execution of `wf`'s body on `request`, as `Invocation.attempt` describes."""
     ctx = Ctx(wf, request, app.children_of(wf), app.views, app._actions)
+    objects = ObjectSpace(ctx._round.object)
+    token = SPACE.set(objects)
+    try:
+        return _attempt(app, wf, ctx, objects)
+    finally:
+        SPACE.reset(token)
+
+
+def _attempt(app: App, wf: Workflow, ctx: Ctx, objects: ObjectSpace) -> InvokeResponse | Miss:
+    """Runs the body in `ctx`, its Histories stored to and read from `objects`."""
     status: RunStatus = "done"
     output, error, ended = None, None, False
     waits: list[str] = []
@@ -257,7 +268,7 @@ def _invoke(app: App, request: InvokeRequest, wf: Workflow) -> InvokeResponse | 
         except UsageError as e:
             status, error, output = "failed", _error(e), None
 
-    return _invoke_response(ctx, status, output, error, waits, ended)
+    return _invoke_response(ctx, status, output, error, waits, ended, objects)
 
 
 def _decide(ctx: Ctx, wf: Workflow) -> tuple[Any, bool]:
@@ -330,6 +341,7 @@ def _invoke_response(
     error: ErrorInfo | None,
     waits: list[str],
     ended: bool,
+    objects: ObjectSpace,
 ) -> InvokeResponse:
     """Failed runs publish only reads and logs; other runs publish their emissions. A pending run that
     waits only on timers not yet due is a timed wait and says until when (`sleeps_until`)."""
@@ -338,6 +350,7 @@ def _invoke_response(
     suspended_on = list(dict.fromkeys(waits))  # Every wait reads the keys it waits on.
     if status == "failed":
         return InvokeResponse(status="failed", reads=reads, error=error, logs=rnd.logs)
+    folds = {fid: objects.store(records) for fid, records in rnd.fold_records.items()}
     return InvokeResponse(
         status=status,
         reads=reads,
@@ -351,6 +364,8 @@ def _invoke_response(
         suspended_on=suspended_on if status == "pending" else [],
         scopes_done=list(rnd.scopes_done.values()),
         sleeps_until=sleeps_until(status, suspended_on, reads, rnd.read_at),
+        objects=objects.out,
+        folds=folds,
     )
 
 

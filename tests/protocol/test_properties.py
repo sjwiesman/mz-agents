@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import json
 import random
+from decimal import Decimal
 
-import pytest
 from hypothesis import given, strategies as st
 
 from mz_workflows.protocol import wire
-from mz_workflows.protocol.canonical import CanonicalizationError, canonical, identity_hash
+from mz_workflows.protocol.canonical import canonical, identity_hash
 from mz_workflows.protocol.keys import after_key, escape, input_key, parse_key, row_key, unescape
 from tests.protocol.abnf import matches
 
@@ -48,13 +48,9 @@ def test_canonical_json_accepts_its_own_output_at_2_pow_53() -> None:
 
 
 @given(st.integers(-(2**80), 2**80) | st.floats(allow_nan=False, allow_infinity=False).map(int))
-def test_large_integers_are_canonical_only_as_jcs_writes_them(n: int) -> None:
-    try:
-        text = canonical(n)
-    except CanonicalizationError:
-        assert abs(n) > SAFE_INT and canonical(float(n)) != str(n)
-    else:
-        assert text == str(n) == canonical(float(n))
+def test_every_integer_is_canonical_as_its_digits(n: int) -> None:
+    assert canonical(n) == str(n)
+    assert identity_hash("t", n) != identity_hash("t", n + 1)
 
 
 @given(st.floats(allow_nan=False, allow_infinity=False))
@@ -114,6 +110,12 @@ def test_a_float_parsed_as_decimal_hashes_like_the_float(x: float) -> None:
     assert identity_hash("t", {"temperature": parsed}) == identity_hash("t", {"temperature": x})
 
 
-def test_a_decimal_no_double_carries_has_no_canonical_form() -> None:
-    with pytest.raises(CanonicalizationError):
-        canonical(wire.loads("0.10000000000000000001"))
+def test_a_decimal_no_double_carries_keeps_every_digit() -> None:
+    exact = wire.loads("0.10000000000000000001")
+    assert canonical(exact) == "0.10000000000000000001"
+    assert identity_hash("t", exact) != identity_hash("t", wire.loads("0.1"))
+
+
+@given(st.decimals(allow_nan=False, allow_infinity=False))
+def test_equal_numbers_share_one_canonical_form(d: Decimal) -> None:
+    assert canonical(d) == canonical(d.normalize()) == canonical(wire.loads(canonical(d)))

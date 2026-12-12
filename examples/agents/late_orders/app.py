@@ -25,8 +25,9 @@ What the step's entries show:
   model supplies an order ID, and may read this customer's orders only. A
   parcel's last scan may mention another customer's order, and a model that
   looks it up is told "no such row".
-- `quote`, a function over `ctx`: the escape hatch. It reads the order's zip,
-  calls the quoting tool, and refuses a warehouse that is not one of ours.
+- `Function(quote, bind=...)`: the escape hatch. It reads the order's zip
+  through the turn's `ReplayCtx`, calls the quoting tool, and refuses a
+  warehouse that is not one of ours. The order it quotes for is bound.
 - `Commit(send_email, ...)`. Allowed in a step. The model writes the text,
   which is `detail=` on the action: when a second investigation words the
   email differently, it is the email that was already sent.
@@ -48,13 +49,13 @@ Settle windows are a second.
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_workflows import App, Ctx, Idempotent, Workflow, action, observable, view
-from mz_workflows.agents import Commit, Observe, Read, Refused, run_agent
+from mz_workflows import App, Ctx, Idempotent, ReplayCtx, Workflow, action, observable, view
+from mz_workflows.agents import Commit, Function, Observe, Read, Refused, run_agent
 
 MAX_TURNS = 6
 WAREHOUSES = ("WH-DEN", "WH-SLC")
@@ -181,23 +182,25 @@ async def send_email(args: Email, idempotency_key: str) -> None:
     EMAILS.append(args.model_dump())
 
 
+async def quote(r: ReplayCtx, bound: dict[str, Any], state: None, *, warehouse: str) -> tuple[str, None]:
+    """Quote shipping from one of our warehouses to this order's address."""
+    if warehouse not in WAREHOUSES:
+        raise Refused(f"{warehouse} is not one of our warehouses: {', '.join(WAREHOUSES)}")
+    order = r.rows(orders, fields=("ship_zip",))[bound["order_id"]]
+    return f"service={(await r.observe(quote_shipping, warehouse, order.ship_zip))['service']}", state
+
+
 @wf.step
 async def investigate(ctx: Ctx, order_id: str, delay: str) -> Plan:
     """The model's investigation of one delay. Fixed once it returns a plan."""
     late = ctx.rows(late_orders)[order_id]
     shipment = ctx.rows(shipments, fields=("carrier", "tracking_no"))[order_id]
 
-    async def quote(ctx: Ctx, *, warehouse: str) -> str:
-        """Quote shipping from one of our warehouses to this order's address."""
-        if warehouse not in WAREHOUSES:
-            raise Refused(f"{warehouse} is not one of our warehouses: {', '.join(WAREHOUSES)}")
-        order = ctx.rows(orders, fields=("ship_zip",))[order_id]
-        return f"service={(await ctx.observe(quote_shipping, warehouse, order.ship_zip))['service']}"
-
     result = await run_agent(
         ctx,
         LLM,
         f"order={order_id} delay={delay}",
+        name="investigate",
         instructions=SYSTEM,
         output=Plan,
         max_turns=MAX_TURNS,
@@ -212,7 +215,7 @@ async def investigate(ctx: Ctx, order_id: str, delay: str) -> Plan:
                 description="One of this customer's orders: its SKU and the zip code it ships to.",
             ),
             stock_near,
-            quote,
+            Function(quote, bind={"order_id": order_id}),
             Commit(send_email, bind={"order_id": order_id, "customer_id": late.customer_id}, name="email_customer"),
         ],
     )

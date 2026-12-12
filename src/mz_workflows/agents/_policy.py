@@ -6,8 +6,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from mz_workflows.sdk._fold import Continue, ReplayCtx, Stop
 from mz_workflows.sdk.declarations import Action, View
 from mz_workflows.sdk.errors import UsageError
+from mz_workflows.sdk.history import History, space
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.ctx import Ctx
@@ -23,7 +25,7 @@ class Permit:
     view: View[Any]
     key: str
 
-    def granted(self, ctx: Ctx) -> bool:
+    def granted(self, ctx: Ctx | ReplayCtx) -> bool:
         """Whether the grant holds now. It is a read: the body runs again when the grant appears
         or goes, and so does a gate check that asked."""
         if not self.key:
@@ -64,6 +66,10 @@ class Policy:
             raise UsageError(f"Policy takes a view, one row per grant, not {grants!r}")
         self.grants, self.sep = grants, sep
 
+    def __describe__(self) -> dict[str, Any]:
+        """What the policy is, for an agent's seed: its view and separator."""
+        return {"grants": self.grants.relation, "sep": self.sep}
+
     def permit(self, *parts: Any) -> Permit:
         """The grant these parts name: the row whose key is the parts joined with `sep`. A part that
         holds `sep` names no grant: a model that supplies one part must not be able to write another."""
@@ -101,7 +107,7 @@ class Guarded:
     permit: Permit
 
 
-def withdraw(ctx: Ctx, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def withdraw(ctx: Ctx | ReplayCtx, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`messages` as a model may be shown them now. A tool result read under a grant that no longer
     holds is withdrawn, and so is everything the model wrote or a tool told it after that message,
     across later messages from a person too, since any of it may repeat what was withdrawn:
@@ -141,6 +147,41 @@ def withdraw(ctx: Ctx, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 m = {**m, "content": [w for b in content or [] if (w := _withdrawn_block(b)) is not None]}
         out.append(m)
     return out
+
+
+async def withdrawn(ctx: Ctx | ReplayCtx, history: History, *, name: str) -> History:
+    """`history` as `withdraw` would leave it. Each grant a message was read under is checked once,
+    whatever number of messages name it, and the history is copied only when a grant has gone.
+
+    The grants each tree of the history names are gathered by a `ctx.fold` named after `name` and the
+    tree's ID, so a run reuses what an earlier run gathered for every tree the history still holds: as
+    a conversation grows, each message is read again only when the tree that holds it is merged into a
+    larger one, a logarithmic number of times in all."""
+    tags: dict[str, dict[str, str]] = {}
+    space().store(history)  # A history built in this run: its trees are loaded by ID below.
+    for oid, size in history.trees():
+        found = await ctx.fold(f"{name}:grants:{oid}", init=[], inputs=[oid, size], step=_tree_grants)
+        for tag in found:
+            tags.setdefault(f"{tag['view']}|{tag['key']}", tag)
+    views = {v.relation: v for v in ctx.views}
+    for tag in tags.values():
+        view = views.get(tag["view"])
+        if view is None or not Permit(view, tag["key"]).granted(ctx):  # Unknown policy: closed.
+            return History(withdraw(ctx, history.materialize()))
+    return history
+
+
+async def _tree_grants(r: ReplayCtx, i: int, state: list[Any], tree: list[Any]) -> Continue[Any] | Stop[Any]:
+    """The grants the messages of one tree of a history were read under, in order of first use."""
+    out: list[Any] = []
+    for m in History.tree(tree[0], tree[1], space().load):
+        content = m.get("content") if isinstance(m, dict) else None
+        if isinstance(content, list):
+            for b in content:
+                tag = b.get("permit") if isinstance(b, dict) and not b.get("withdrawn") else None
+                if isinstance(tag, dict) and tag not in out:
+                    out.append(tag)
+    return Stop(out)
 
 
 def _withdrawn_block(b: Any) -> Any:

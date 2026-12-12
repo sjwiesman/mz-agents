@@ -1,8 +1,9 @@
 """Converts Python values to and from JSON.
 
-Two encodings: `to_json` for values that are stored (exact Decimals kept), and
-`to_identity_json` for documents that are hashed into an identity (Decimals as
-strings). Both refuse sets, whose order differs between processes.
+Two encodings: `to_json` for values that are stored, and `to_identity_json` for
+documents that are hashed into an identity, which leaves out fields at their
+defaults. Both keep Decimals exact and refuse sets, whose order differs between
+processes.
 """
 
 from __future__ import annotations
@@ -19,7 +20,9 @@ from typing import Any
 from pydantic import BaseModel, TypeAdapter
 from pydantic_core import to_jsonable_python
 
+from mz_workflows.protocol.objects import Ref, history_values, ref_of
 from mz_workflows.sdk.errors import UsageError
+from mz_workflows.sdk.history import History, space
 
 
 def to_json(value: Any, *, allow_sets: bool = False) -> Any:
@@ -45,9 +48,7 @@ def to_json(value: Any, *, allow_sets: bool = False) -> Any:
 
 def to_identity_json(value: Any, *, keep: Sequence[str] = ()) -> Any:
     """Python value -> JSON, for documents hashed into an identity: observable args,
-    approval material, action args, step args. A
-    Decimal becomes a string, since canonical JSON (JCS) can only hash numbers
-    as doubles, which would lose digits.
+    approval material, action args, step args. A Decimal stays an exact number.
 
     A pydantic model or dataclass field equal to its declared default is left
     out, at any depth, so adding a field with a default to a model leaves the
@@ -55,15 +56,17 @@ def to_identity_json(value: Any, *, keep: Sequence[str] = ()) -> Any:
     named in `keep` stay even at their default: an action's key fields, which
     its key is read from."""
     _reject_sets(value)
-    out = to_jsonable_python(_without_defaults(value))
+    out = _value(_without_defaults(value))
     if keep and isinstance(out, dict):
-        full = to_jsonable_python(value)
+        full = _value(value)
         if isinstance(full, dict):
             out.update({k: full[k] for k in keep if k in full and k not in out})
     return out
 
 
 def _without_defaults(v: Any) -> Any:
+    if isinstance(v, History | Ref):
+        return v
     if isinstance(v, BaseModel):
         return _without_defaults(v.model_dump(mode="python", by_alias=True, exclude_defaults=True))
     if dataclasses.is_dataclass(v) and not isinstance(v, type):
@@ -88,7 +91,11 @@ def _is_sequence(v: Any) -> bool:
     return isinstance(v, Sequence) and not isinstance(v, (str, bytes, bytearray))
 
 
-def _value(v: Any) -> Any:
+def _value(v: Any) -> Any:  # noqa: C901 - one branch per kind of value
+    if isinstance(v, History):
+        return space().store(v)
+    if isinstance(v, Ref):
+        return {"$ref": v.oid}
     if isinstance(v, Decimal):
         if not v.is_finite():
             raise UsageError(f"value has no JSON form (NaN or Infinity): {v}")
@@ -98,6 +105,8 @@ def _value(v: Any) -> Any:
     if v is None or isinstance(v, (str, bool, int, float)):
         return v
     if isinstance(v, Mapping):
+        if ref_of(v) is not None:
+            raise UsageError(f'{v!r} has the form of an object reference: a mapping whose only key is "$ref"')
         return {_json_key(k): _value(x) for k, x in v.items()}
     if _is_sequence(v):
         return [_value(x) for x in v]
@@ -114,7 +123,7 @@ def _reject_sets(value: Any) -> None:
             f"sets are not allowed in workflow values (their order is not deterministic); "
             f"use a list or sorted(...) instead: {value!r}"
         )
-    if isinstance(value, (str, bytes, int, float, bool)) or value is None:
+    if isinstance(value, (str, bytes, int, float, bool, History, Ref)) or value is None:
         return
     for child in _children(value):
         _reject_sets(child)
@@ -149,10 +158,28 @@ def _adapter(tp: Any) -> TypeAdapter:
 
 
 def from_json(tp: Any, value: Any) -> Any:
-    """JSON -> the annotated type, or the raw value when there is no annotation."""
+    """JSON -> the annotated type, or the raw value when there is no annotation. A reference to a History
+    becomes a History where the type asks for one, and the list of its values everywhere else."""
     if tp is None or tp is Any or tp is inspect.Parameter.empty:
-        return value
-    return _adapter(tp).validate_python(value)
+        return _lists(value)
+    if tp is History:
+        return _adapter(tp).validate_python(value)
+    return _adapter(tp).validate_python(value if _is_model_type(tp) else _lists(value))
+
+
+def _is_model_type(tp: Any) -> bool:
+    return fields_of(tp) is not None
+
+
+def _lists(value: Any) -> Any:
+    """`value` with every History reference in it as the list of the history's values."""
+    if isinstance(value, dict):
+        if (oid := ref_of(value)) is not None:
+            return [_lists(v) for v in history_values(oid, space().load)]
+        return {k: _lists(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_lists(v) for v in value]
+    return value
 
 
 def fields_of(tp: Any) -> tuple[str, ...] | None:

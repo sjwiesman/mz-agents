@@ -83,6 +83,7 @@ class Run:
     logs: list[Any] = field(default_factory=list)
     sleeps_until: int | None = None  # A timed wait: the least deadline of the timers it waits on.
     suspended_on: list[str] = field(default_factory=list)  # A pending run: the keys it waits on.
+    folds: dict[str, str] = field(default_factory=dict)  # The root of each fold's records, by fold.
 
 
 @dataclass
@@ -105,6 +106,7 @@ class Store:
         self.by_case: dict[tuple[str, str], list[Run]] = defaultdict(list)
         self._newest: dict[tuple[str, str], Run] = {}  # case -> its run with the greatest (version, run_id)
         self.requests: dict[str, Request] = {}  # Newest per fingerprint.
+        self.objects: dict[str, str] = {}  # Object ID -> its exact JSON text.
         self.results: dict[str, list[tuple[Any, str | None, int, int | None]]] = defaultdict(list)
         self.outbox: dict[str, list[dict]] = defaultdict(list)
         self.seals: dict[tuple[str, str, str], dict] = {}  # Sealed rows, timers included.
@@ -183,6 +185,14 @@ class Store:
         return None if run is None else run.input
 
     # Writes.
+
+    def record_objects(self, objects: dict[str, str]) -> list[Row]:
+        """Stores immutable objects by ID, as exact JSON text. No view reads them: a run fetches them
+        by ID, and an ID has one body."""
+        self._log("record_objects", objects=objects)
+        for oid, body in objects.items():
+            self.objects.setdefault(oid, body)
+        return []
 
     def record_run(self, run: Run, new_requests: list[Request], timers: dict[str, int]) -> list[Row]:
         """A run, its intents, the requests it makes for the first time or again, and the deadlines it

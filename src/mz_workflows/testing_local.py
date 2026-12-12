@@ -56,6 +56,7 @@ from mz_workflows.protocol.models import (
     LogEntry,
     Snapshot,
 )
+from mz_workflows.protocol.objects import expand
 from mz_workflows.protocol.verify import verify_invoke
 from mz_workflows.sdk._fold import CHECK_FOLDS
 from mz_workflows.sdk._pending import Decision
@@ -324,6 +325,7 @@ class _Memory:
         self.peeked: dict[tuple[str, str], dict[tuple[str, str | None], Any]] = {}
         self.masked: set[str] = set()  # Keys `fetch` serves absent, for `probe_peeks`.
         self.standing: dict[tuple[str, str], Any] = {}  # standing: values, from each case's standing run.
+        self.objects: dict[str, Any] = {}  # Every object a run built, by ID, in wire form.
 
     def new_pass(self) -> None:
         self.ran, self.read_values, self.failed = {}, {}, {}
@@ -352,6 +354,8 @@ class _Memory:
                 return won
             fire = self.timers.get(key)
             return {"timed_out": True} if fire is not None and fire <= self.now else _ABSENT
+        if p.prefix == "object:":
+            return self.objects.get(c[0], _ABSENT)
         if p.prefix in ("event_count:", "event_page:"):
             events = self.events.get(c[2], []) if (c[0], c[1]) == self.root else []
             if p.prefix == "event_count:":
@@ -448,6 +452,7 @@ class _Memory:
                 if r.ref is not None:
                     self.races[r.key] = r.ref
             self.warm[case] = [r.key for r in res.reads]
+            self.objects.update(res.objects)
             self.last[case] = res  # What the case owns now, for `undoable:` in the next invocation.
             for c in res.calls:
                 self.calls.setdefault(c.fingerprint, c)
@@ -602,6 +607,7 @@ class _Memory:
             read_at=self.now,
             snapshot=Snapshot(values=values, absent=sorted(absent)),
             held=list(held),
+            folds=self.last[case].folds if case in self.last else {},
         )
         stand_in = self.stand_ins.get(case)
         invocation = Invocation(self.app, request, stand_in)
@@ -676,10 +682,15 @@ class _Memory:
             return _NONE
         ans = self.answers[req.observable]
         if _is_answer_fn(ans):
-            ans = ans(*(req.args if isinstance(req.args, list) else [req.args]))
+            args = self.expand(req.args)
+            ans = ans(*(args if isinstance(args, list) else [args]))
         if isinstance(ans, Exception):
             return {"result": None, "error": str(ans)}
         return {"result": to_json(ans), "error": None}
+
+    def expand(self, value: Any) -> Any:
+        """`value` with every History reference in it as the list of the history's values."""
+        return expand(value, self.objects.__getitem__)
 
     @staticmethod
     def decision(ans: Any) -> dict[str, Any]:
@@ -796,7 +807,7 @@ class _Memory:
         out = []
         for (wf, case), res in self.reached(root):
             for c in res.calls:
-                out.append(LocalRequest("observe", c.request.observable, wf, case, c.request.args))
+                out.append(LocalRequest("observe", c.request.observable, wf, case, self.expand(c.request.args)))
             for a in res.approvals:
                 if result_key(a.fingerprint) not in self.results:
                     out.append(LocalRequest("person", a.name, wf, case, a.show))
@@ -808,7 +819,7 @@ class _Memory:
         status = res.status
         return StepRun(
             status=status,
-            output=res.output,  # type: ignore[arg-type]
+            output=self.expand(res.output),
             error=None if err is None else f"{err.type}: {err.message}",
             effects=self.effects(case),
             requests=self.requests(case),

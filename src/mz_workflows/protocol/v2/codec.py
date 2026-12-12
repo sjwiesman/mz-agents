@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, NamedTuple
 
@@ -117,6 +117,7 @@ class SentInvoke:
     absent: frozenset[str]
     timers: Mapping[str, int]
     held: tuple[HeldPeek, ...] = ()
+    folds: Mapping[str, str] = field(default_factory=dict)  # Fold -> its records' History reference, as JSON.
 
     def knows(self, key: str) -> bool:
         return key in self.values or key in self.absent
@@ -150,6 +151,7 @@ class SentInvoke:
                 held.scope = h.scope
             if h.text is not None:
                 held.value = h.text.encode("utf-8")
+        m.folds.extend([pb.Entry(key=k, value=v.encode("utf-8")) for k, v in self.folds.items()])
         return m
 
 
@@ -166,6 +168,7 @@ def sent_invoke(request: InvokeRequest) -> SentInvoke:
         absent=frozenset(request.snapshot.absent),
         timers=dict(request.timers),
         held=tuple(HeldPeek(h.key, h.scope, None if h.absent else wire.dumps(h.value)) for h in request.held),
+        folds={k: wire.dumps(v) for k, v in request.folds.items()},
     )
 
 
@@ -190,6 +193,7 @@ def invoke_request(m: pb.Invoke) -> InvokeRequest:
             )
             for h in m.held
         ],
+        folds={e.key: loads(e.value) for e in m.folds},
     )
 
 
@@ -274,6 +278,10 @@ def round_result(res: InvokeResponse) -> pb.RoundResult:
             done.input = dumps(d.input)
     if res.sleeps_until is not None:
         m.sleeps_until = res.sleeps_until
+    for oid, obj in res.objects.items():
+        m.objects.add(key=oid, value=dumps(obj))
+    for fold, ref in res.folds.items():
+        m.folds.add(key=fold, value=dumps(ref))
     return m
 
 
@@ -372,6 +380,8 @@ def invoke_response(m: pb.RoundResult) -> InvokeResponse:
                 for d in m.scopes_done
             ],
             "sleeps_until": _opt(m, "sleeps_until"),
+            "objects": {e.key: loads(e.value) for e in m.objects},
+            "folds": {e.key: loads(e.value) for e in m.folds},
         }
     )
 

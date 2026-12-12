@@ -3,7 +3,6 @@
 from mz_workflows.protocol.canonical import (
     PROTOCOL_VERSION,
     SUBPROTOCOL,
-    CanonicalizationError,
     canonical,
     identity_hash,
 )
@@ -53,6 +52,7 @@ from mz_workflows.protocol.models import (
     WorkflowUses,
     manifest_hash,
 )
+from mz_workflows.protocol.objects import EncodingError
 from mz_workflows.protocol.verify import verify_invoke
 
 __all__ = [
@@ -64,11 +64,11 @@ __all__ = [
     "Approval",
     "BudgetDecl",
     "Call",
-    "CanonicalizationError",
     "CasesDecl",
     "CheckDecl",
     "Child",
     "Effect",
+    "EncodingError",
     "ErrorInfo",
     "Idempotent",
     "InvalidKey",

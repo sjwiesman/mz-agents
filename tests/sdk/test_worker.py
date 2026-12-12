@@ -656,7 +656,7 @@ def test_numerics_round_trip_exactly_through_the_worker() -> None:
     assert seen == [Decimal("12345678901234567.01")] * 2
     raw = got.SerializeToString()
     assert b'"balance":12345678901234567.01' in raw  # the output, as an exact number
-    assert b'"amount":"12345678901234566.91"' in raw  # the effect's args, every digit kept
+    assert b'"amount":12345678901234566.91' in raw  # the effect's args, an exact number
     res = codec.invoke_response(got)
     assert res.status == "done" and res.output == {"balance": Decimal("12345678901234567.01")}
 

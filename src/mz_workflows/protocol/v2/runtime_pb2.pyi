@@ -124,7 +124,7 @@ class Held(_message.Message):
     def __init__(self, key: _Optional[str] = ..., scope: _Optional[str] = ..., value: _Optional[bytes] = ...) -> None: ...
 
 class Invoke(_message.Message):
-    __slots__ = ("invocation_id", "code_version", "workflow", "case_id", "reason", "values", "absent", "read_at", "timers", "deadline_ms", "held")
+    __slots__ = ("invocation_id", "code_version", "workflow", "case_id", "reason", "values", "absent", "read_at", "timers", "deadline_ms", "held", "folds")
     class TimersEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -143,6 +143,7 @@ class Invoke(_message.Message):
     TIMERS_FIELD_NUMBER: _ClassVar[int]
     DEADLINE_MS_FIELD_NUMBER: _ClassVar[int]
     HELD_FIELD_NUMBER: _ClassVar[int]
+    FOLDS_FIELD_NUMBER: _ClassVar[int]
     invocation_id: str
     code_version: str
     workflow: str
@@ -154,7 +155,8 @@ class Invoke(_message.Message):
     timers: _containers.ScalarMap[str, int]
     deadline_ms: int
     held: _containers.RepeatedCompositeFieldContainer[Held]
-    def __init__(self, invocation_id: _Optional[str] = ..., code_version: _Optional[str] = ..., workflow: _Optional[str] = ..., case_id: _Optional[str] = ..., reason: _Optional[str] = ..., values: _Optional[_Iterable[_Union[Entry, _Mapping]]] = ..., absent: _Optional[_Iterable[str]] = ..., read_at: _Optional[int] = ..., timers: _Optional[_Mapping[str, int]] = ..., deadline_ms: _Optional[int] = ..., held: _Optional[_Iterable[_Union[Held, _Mapping]]] = ...) -> None: ...
+    folds: _containers.RepeatedCompositeFieldContainer[Entry]
+    def __init__(self, invocation_id: _Optional[str] = ..., code_version: _Optional[str] = ..., workflow: _Optional[str] = ..., case_id: _Optional[str] = ..., reason: _Optional[str] = ..., values: _Optional[_Iterable[_Union[Entry, _Mapping]]] = ..., absent: _Optional[_Iterable[str]] = ..., read_at: _Optional[int] = ..., timers: _Optional[_Mapping[str, int]] = ..., deadline_ms: _Optional[int] = ..., held: _Optional[_Iterable[_Union[Held, _Mapping]]] = ..., folds: _Optional[_Iterable[_Union[Entry, _Mapping]]] = ...) -> None: ...
 
 class Read(_message.Message):
     __slots__ = ("key", "fire_at", "ref", "scope", "peek")
@@ -305,7 +307,7 @@ class LogEntry(_message.Message):
     def __init__(self, level: _Optional[_Union[LogEntry.Level, str]] = ..., msg: _Optional[str] = ..., fields: _Optional[bytes] = ...) -> None: ...
 
 class RoundResult(_message.Message):
-    __slots__ = ("status", "reads", "calls", "approvals", "effects", "children", "output", "finished", "failure", "logs", "suspended_on", "scopes_done", "sleeps_until", "error", "timing")
+    __slots__ = ("status", "reads", "calls", "approvals", "effects", "children", "output", "finished", "failure", "logs", "suspended_on", "scopes_done", "sleeps_until", "error", "timing", "objects", "folds")
     class Status(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         UNSET: _ClassVar[RoundResult.Status]
@@ -331,6 +333,8 @@ class RoundResult(_message.Message):
     SLEEPS_UNTIL_FIELD_NUMBER: _ClassVar[int]
     ERROR_FIELD_NUMBER: _ClassVar[int]
     TIMING_FIELD_NUMBER: _ClassVar[int]
+    OBJECTS_FIELD_NUMBER: _ClassVar[int]
+    FOLDS_FIELD_NUMBER: _ClassVar[int]
     status: RoundResult.Status
     reads: _containers.RepeatedCompositeFieldContainer[Read]
     calls: _containers.RepeatedCompositeFieldContainer[Call]
@@ -346,7 +350,9 @@ class RoundResult(_message.Message):
     sleeps_until: int
     error: ItemError
     timing: Timing
-    def __init__(self, status: _Optional[_Union[RoundResult.Status, str]] = ..., reads: _Optional[_Iterable[_Union[Read, _Mapping]]] = ..., calls: _Optional[_Iterable[_Union[Call, _Mapping]]] = ..., approvals: _Optional[_Iterable[_Union[Approval, _Mapping]]] = ..., effects: _Optional[_Iterable[_Union[Effect, _Mapping]]] = ..., children: _Optional[_Iterable[_Union[Child, _Mapping]]] = ..., output: _Optional[bytes] = ..., finished: _Optional[bool] = ..., failure: _Optional[_Union[ErrorInfo, _Mapping]] = ..., logs: _Optional[_Iterable[_Union[LogEntry, _Mapping]]] = ..., suspended_on: _Optional[_Iterable[str]] = ..., scopes_done: _Optional[_Iterable[_Union[ScopeDone, _Mapping]]] = ..., sleeps_until: _Optional[int] = ..., error: _Optional[_Union[ItemError, _Mapping]] = ..., timing: _Optional[_Union[Timing, _Mapping]] = ...) -> None: ...
+    objects: _containers.RepeatedCompositeFieldContainer[Entry]
+    folds: _containers.RepeatedCompositeFieldContainer[Entry]
+    def __init__(self, status: _Optional[_Union[RoundResult.Status, str]] = ..., reads: _Optional[_Iterable[_Union[Read, _Mapping]]] = ..., calls: _Optional[_Iterable[_Union[Call, _Mapping]]] = ..., approvals: _Optional[_Iterable[_Union[Approval, _Mapping]]] = ..., effects: _Optional[_Iterable[_Union[Effect, _Mapping]]] = ..., children: _Optional[_Iterable[_Union[Child, _Mapping]]] = ..., output: _Optional[bytes] = ..., finished: _Optional[bool] = ..., failure: _Optional[_Union[ErrorInfo, _Mapping]] = ..., logs: _Optional[_Iterable[_Union[LogEntry, _Mapping]]] = ..., suspended_on: _Optional[_Iterable[str]] = ..., scopes_done: _Optional[_Iterable[_Union[ScopeDone, _Mapping]]] = ..., sleeps_until: _Optional[int] = ..., error: _Optional[_Union[ItemError, _Mapping]] = ..., timing: _Optional[_Union[Timing, _Mapping]] = ..., objects: _Optional[_Iterable[_Union[Entry, _Mapping]]] = ..., folds: _Optional[_Iterable[_Union[Entry, _Mapping]]] = ...) -> None: ...
 
 class Observe(_message.Message):
     __slots__ = ("workflow", "observable", "version", "args", "fingerprint", "attempt", "code_version", "deadline_ms")

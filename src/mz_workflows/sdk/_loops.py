@@ -25,6 +25,7 @@ from mz_workflows.sdk.errors import (
     StepInputChangedError,
     UsageError,
 )
+from mz_workflows.sdk.history import History
 from mz_workflows.sdk.jsonable import fields_of, from_json, to_json
 
 if TYPE_CHECKING:
@@ -56,10 +57,10 @@ class Iteration(Generic[T, S]):
 
 
 def _decode_like(example: Any, value: Any) -> Any:
-    """`value` validated into the type of `example` when that is a model or
-    dataclass, else as JSON."""
+    """`value` validated into the type of `example` when that is a model, a
+    dataclass or a History, else as JSON with every History in it as a list."""
     tp = type(example)
-    return from_json(tp, value) if fields_of(tp) is not None else value
+    return from_json(tp, value) if tp is History or fields_of(tp) is not None else from_json(None, value)
 
 
 class Events(Sequence[Any]):

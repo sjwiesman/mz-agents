@@ -30,6 +30,7 @@ PREFIXES = (
     "standing:",
     "sealed:",
     "checkpoint:",
+    "object:",
 )
 
 # The number of components each prefix takes.
@@ -51,6 +52,7 @@ _ARITY = {
     "standing:": 2,
     "sealed:": 3,
     "checkpoint:": 3,
+    "object:": 1,
 }
 
 # Keys whose reads carry `fire_at`. `race:` reads also carry `ref`.
@@ -196,6 +198,12 @@ def checkpoint_key(workflow: str, case_id: str, loop: str) -> str:
     return _build("checkpoint:", workflow, case_id, loop)
 
 
+def object_key(oid: str) -> str:
+    """The key of an immutable object by its ID. Reading it is no premise: its value never changes."""
+    return _build("object:", oid)
+
+
+_OID = re.compile(r"[0-9a-f]{64}")
 _ITERATION = re.compile(r"((?:loop|each):[^/]*):([0-9]+)")
 
 
@@ -226,6 +234,8 @@ def parse_key(key: str) -> ParsedKey:
                     raise InvalidKey(f"{key!r}: component {p!r} is empty, or has a raw '|' or a bad escape")
             if prefix in _FINGERPRINT_PREFIXES and _FINGERPRINT.fullmatch(parts[0]) is None:
                 raise InvalidKey(f"{key!r}: {prefix} takes a fingerprint (32 lowercase hex digits)")
+            if prefix == "object:" and _OID.fullmatch(parts[0]) is None:
+                raise InvalidKey(f"{key!r}: object: takes an object ID (64 lowercase hex digits)")
             if prefix == "event_page:" and not (parts[3].isascii() and parts[3].isdigit()):
                 raise InvalidKey(f"{key!r}: event_page: ends with a page number")
             return ParsedKey(prefix, tuple(unescape(p) for p in parts))

@@ -1,4 +1,4 @@
-"""The entries of a model's tool list: `Read`, `Observe`, `Maintain`, `Commit` and plain functions."""
+"""The entries of a model's tool list: `Read`, `Observe`, `Maintain`, `Commit` and functions."""
 
 from __future__ import annotations
 
@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, create_model
 
+from mz_workflows.agents._describe import describe
 from mz_workflows.agents._policy import Guarded, Permit
+from mz_workflows.sdk._fold import ReplayCtx
 from mz_workflows.sdk.declarations import Action, Observable, View
 from mz_workflows.sdk.errors import ObservableError, UsageError
 from mz_workflows.sdk.jsonable import json_schema, to_json
@@ -111,12 +113,18 @@ class Entry:
     def input_schema(self) -> dict[str, Any]:
         raise NotImplementedError
 
-    async def run(self, kit: Toolbox, ctx: Ctx, arguments: Any) -> Any:
+    async def run(self, kit: Toolbox, ctx: Any, arguments: Any) -> Any:
         """What the model is told. Raises ModelError for what the model can correct."""
         raise NotImplementedError
 
     def spec(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "input_schema": self.input_schema()}
+
+    def describe(self) -> Any:
+        """What the entry is, as JSON: its kind and every setting it was built with, functions included
+        with the values they capture. Raises Opaque when a setting cannot be described."""
+        settings = {k: {"unset": True} if v is _UNSET else v for k, v in vars(self).items() if not k.startswith("_")}
+        return {"kind": type(self).__qualname__, "settings": describe(settings)}
 
 
 class _RowEntry(Entry):
@@ -175,7 +183,7 @@ class _RowEntry(Entry):
             "additionalProperties": False,
         }
 
-    async def run(self, kit: Toolbox, ctx: Ctx, arguments: Any) -> Any:
+    async def run(self, kit: Toolbox, ctx: Any, arguments: Any) -> Any:
         key = self.key
         if not self._bound:
             column = self.view.key
@@ -316,7 +324,7 @@ class Observe(Entry):
             return self._schema
         return _object_schema(self._model)
 
-    async def run(self, kit: Toolbox, ctx: Ctx, arguments: Any) -> Any:
+    async def run(self, kit: Toolbox, ctx: Any, arguments: Any) -> Any:
         if self._mcp is not None:
             if not isinstance(arguments, dict):
                 raise ModelError("arguments must be an object")
@@ -362,7 +370,7 @@ class _Effect(Entry):
         bind: Mapping[str, Any] | None,
         model_chooses_key: Sequence[str],
         approval: Approval | str | None,
-        check: Callable[[Ctx, Any], str | None] | None,
+        check: Callable[..., str | None] | None,
         name: str | None,
         description: str | None,
     ) -> None:
@@ -423,13 +431,13 @@ class _Effect(Entry):
         dumped = to_json(args)
         return json.dumps([dumped[k] for k in self.action.key], sort_keys=True, default=str)
 
-    async def run(self, kit: Toolbox, ctx: Ctx, arguments: Any) -> Any:
+    async def run(self, kit: Toolbox, ctx: Any, arguments: Any) -> Any:
         try:
             chosen = self._model.model_validate(arguments)
         except ValidationError as e:
             raise ModelError(_errors(e)) from e
         args = self._full({f: getattr(chosen, f) for f in self.chosen})
-        if self.check is not None and (refusal := self.check(ctx, args)):
+        if refusal := self._refusal(kit, ctx, args):
             raise ModelError(refusal)
         used: Any = None
         ask = self.approval
@@ -457,7 +465,7 @@ class _Effect(Entry):
         show["chosen_by_model"] = sorted(self.chosen)
         return show
 
-    async def _approved(self, kit: Toolbox, ctx: Ctx, ask: Approval, args: Any) -> tuple[Any, Any]:
+    async def _approved(self, kit: Toolbox, ctx: Any, ask: Approval, args: Any) -> tuple[Any, Any]:
         """Asks a person. Returns the args to use, and what a reviewer's edit changed them to. An edit
         is validated as the model's request is: its fields, then `check=`.
 
@@ -500,7 +508,7 @@ class _Effect(Entry):
             if edited is None or moved:
                 raise ModelError("the edit changed a field the case fixes")
             revised = self._full({f: edited.get(f, dumped.get(f)) for f in self.chosen})
-            if self.check is not None and (refusal := self.check(ctx, revised)):
+            if refusal := self._refusal(kit, ctx, revised):
                 raise ModelError(refusal)
         except ModelError as e:
             ctx.log(f"{self.name}: a reviewer's edit was refused", level="warning", reason=str(e), fields=moved)
@@ -508,10 +516,19 @@ class _Effect(Entry):
         kit._refused[base] = refused
         return revised, {f: to_json(revised)[f] for f in self.chosen}
 
+    def _refusal(self, kit: Toolbox, ctx: Any, args: Any) -> str | None:
+        """What `check=` says of `args`: `check(ctx, args)`, or `check(ctx, args, states)` for a check
+        that takes the state of every function entry, by name."""
+        if self.check is None:
+            return None
+        if len(inspect.signature(self.check).parameters) >= 3:
+            return self.check(ctx, args, dict(kit.states))
+        return self.check(ctx, args)
+
     def declare(self, ctx: Ctx, args: Any) -> Any:
         raise NotImplementedError
 
-    def _settled(self, ctx: Ctx, args: Any) -> bool:
+    def _settled(self, ctx: Any, args: Any) -> bool:
         """Whether the effect these args ask for can no longer be sent for this case."""
         return False
 
@@ -555,7 +572,7 @@ class Maintain(_Effect):
         bind: Mapping[str, Any] | None = None,
         model_chooses_key: Sequence[str] = (),
         approval: Approval | str | None = None,
-        check: Callable[[Ctx, Any], str | None] | None = None,
+        check: Callable[..., str | None] | None = None,
         retract: Approval | str | Callable[[Any], bool] | None = None,
         commit_after: timedelta | None = None,
         commit_at: datetime | None = None,
@@ -607,7 +624,7 @@ class Commit(_Effect):
         bind: Mapping[str, Any] | None = None,
         model_chooses_key: Sequence[str] = (),
         approval: Approval | str | None = None,
-        check: Callable[[Ctx, Any], str | None] | None = None,
+        check: Callable[..., str | None] | None = None,
         name: str | None = None,
         description: str | None = None,
         once_per: Literal["row", "case", "key"] = "row",
@@ -628,34 +645,63 @@ class Commit(_Effect):
     def declare(self, ctx: Ctx, args: Any) -> Any:
         return ctx.commit(self.action, args, once_per=self.once_per)
 
-    def _settled(self, ctx: Ctx, args: Any) -> bool:
+    def _settled(self, ctx: Any, args: Any) -> bool:
         # A committed effect is sent once for its obligation, whatever its args. Reading this re-runs
-        # the body when the effect confirms: a replay that asks the model nothing.
+        # the body when the effect confirms: a replay that asks the model nothing. A `ctx.fold`
+        # transition, such as a `run_agent` turn, cannot read an outcome, and asks.
+        if isinstance(ctx, ReplayCtx):
+            return False
         return ctx.outcome(self.action, args, once_per=self.once_per) is not None
 
 
 class Function(Entry):
-    """A plain function over `ctx` as an entry: `async def f(ctx, *, po_id: str) -> str`.
+    """A function as an entry, with explicit state:
 
-    Its name is the function's, its description the docstring, its arguments the parameters after
-    `ctx`. It is the escape hatch for what the other entries cannot say: two reads merged into one
-    answer, a result shaped by code. It gets the real `ctx`, so an effect it declares is declared
-    at once, not when the loop ends. Raise `Refused` to tell the model the call was not made."""
+        async def quote(r: ReplayCtx, bound: dict, state: Any, *, warehouse: str) -> tuple[str, Any]:
+            '''Quote shipping from one of our warehouses to this order's address.'''
+            order = r.rows(orders, fields=("ship_zip",))[bound["order_id"]]
+            return f"service={(await r.observe(quote_shipping, warehouse, order.ship_zip))['service']}", state
 
-    def __init__(self, fn: Callable[..., Any], *, name: str | None = None, description: str | None = None) -> None:
+        Function(quote, bind={"order_id": order_id})
+
+    It is called as `fn(r, bound, state, **arguments)` and returns `(result, state)`. `r` is the
+    `ReplayCtx` of the `run_agent` turn (the body's `Ctx` in a hand-written loop over a `Toolbox`): it
+    reads, observes and asks for approval, and declares nothing. `bound` is `bind`, and `state` what
+    the last call returned, `state=` for the first. The model supplies the keyword-only parameters, and
+    is told the result. A turn whose reads, model answer and tool states are those it recorded is not
+    run again, so pass what the function depends on in `bind` and keep what it learns in `state`, both
+    JSON-able: never a value it changes by reference. A `check=` that takes three arguments is given
+    every function entry's state, by name.
+
+    Its name is the function's, its description the docstring. Raise `Refused` to tell the model the
+    call was not made. A bare function in a tool list is `Function(fn)`."""
+
+    def __init__(
+        self,
+        fn: Callable[..., Any],
+        *,
+        bind: Mapping[str, Any] | None = None,
+        state: Any = None,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> None:
         what = f"function entry {getattr(fn, '__qualname__', fn)!r}"
         params = list(inspect.signature(fn).parameters.values())
-        if not params:
-            raise UsageError(f"{what}: its first parameter must be the ctx")
+        positional = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+        if len(positional) != 3 or any(p.kind is p.VAR_POSITIONAL for p in params):
+            raise UsageError(
+                f"{what}: a function entry is `fn(r, bound, state, *, ...)`, with the model's arguments "
+                f"keyword-only after the three positional ones, and returns (result, state)"
+            )
         try:
             hints = typing.get_type_hints(fn, include_extras=True)
         except Exception as e:
             raise UsageError(f"{what}: cannot resolve its annotations ({e})") from e
-        self.fn = fn
+        self.fn, self.bind, self.state = fn, dict(bind or {}), to_json(state)
         self._named(name, getattr(fn, "__name__", type(fn).__name__), description or inspect.getdoc(fn), what)
         fields = {
             p.name: (hints.get(p.name, Any), ... if p.default is inspect.Parameter.empty else p.default)
-            for p in params[1:]
+            for p in params[3:]
         }
         self._model = _args_model(f"{self.name}_args", fields)
         self._chosen = list(fields)
@@ -663,13 +709,14 @@ class Function(Entry):
     def input_schema(self) -> dict[str, Any]:
         return _object_schema(self._model)
 
-    async def run(self, kit: Toolbox, ctx: Ctx, arguments: Any) -> Any:
+    async def run(self, kit: Toolbox, ctx: Any, arguments: Any) -> Any:
         try:
             chosen = self._model.model_validate(arguments)
         except ValidationError as e:
             raise ModelError(_errors(e)) from e
+        state = kit.states.get(self.name, self.state)
         try:
-            out = self.fn(ctx, **{f: getattr(chosen, f) for f in self._chosen})
+            out = self.fn(ctx, dict(self.bind), state, **{f: getattr(chosen, f) for f in self._chosen})
             if inspect.isawaitable(out):
                 out = await out
         except Refused as e:
@@ -677,7 +724,10 @@ class Function(Entry):
         except ObservableError as e:
             ctx.log(f"{self.name} failed", level="warning", error=str(e))
             raise ModelError("the call failed") from e
-        return to_json(out, allow_sets=True)
+        if not (isinstance(out, tuple) and len(out) == 2):
+            raise UsageError(f"function entry {self.name!r} returned {type(out).__name__}; it returns (result, state)")
+        result, kit.states[self.name] = out[0], to_json(out[1])
+        return to_json(result, allow_sets=True)
 
 
 def entry_of(item: Any) -> Entry:
@@ -699,5 +749,5 @@ def entry_of(item: Any) -> Entry:
     if callable(item):
         return Function(item)
     raise UsageError(
-        f"{item!r} is not an entry: pass Read, Observe, Maintain, Commit, an @observable or a function over ctx"
+        f"{item!r} is not an entry: pass Read, Observe, Maintain, Commit, an @observable or a function entry"
     )

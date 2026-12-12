@@ -234,34 +234,49 @@ worker fetches it (§5.3).
 - Durations are integer milliseconds and are named `*_ms`.
 - `ctx.now` is `read_at` converted to an aware UTC `datetime`.
 
-### 3.4 Canonical JSON and hashing
+### 3.4 Canonical JSON, objects and hashing
 
-Identity-bearing documents (§7) are hashed over their **canonical JSON**:
-RFC 8785 (JCS). Keys are sorted, there is no insignificant whitespace, and strings
-are UTF-8. Because JCS normalizes numbers as IEEE doubles, the SDK encodes
-`Decimal` values **as strings** before hashing. Floats are allowed (for example a
-observable argument `0.7`). A reader that parses numbers as decimals (§3.1) hashes a
-parsed number as the double it denotes, so `0.7` gives the same identity either
-way; a number no double can carry exactly (`0.10000000000000000001`) has no
-canonical form.
+Every number is an **exact decimal**. `3`, `3.0` and `3.00` are one value, an
+integer of any size is exact, and a decimal keeps every digit. A float is the
+decimal its shortest round-tripping text denotes, so `0.7` gives the same
+identity whether a reader parsed it as a double or as a decimal (§3.1).
 
-A value with no canonical form is refused, and the run fails (§9):
+**Object encoding.** `encode(value)` is a byte string, injective on JSON values
+compared this way (`protocol/objects.py`):
+
+| Value | Encoding |
+| --- | --- |
+| null, true, false | `N`, `T`, `F` |
+| integral number | `I`, sign (`+` or `-`), varint length, its digits |
+| other number | `D`, sign, varint length, its digits with no leading or trailing zero, varint count of digits after the point |
+| string | `S`, varint length, its UTF-8 bytes |
+| array | `A`, varint count, each item |
+| object | `O`, varint count, then each member as varint key length, key bytes, value, sorted by the key's UTF-8 bytes |
+| object reference | `R`, the 32 bytes of the referenced object's ID |
+
+Varints are unsigned LEB128. An object's ID is
+`hex(sha256("mzobj" + [1] + encode(value)))`, 64 hex characters, where `1` is
+the object version.
+
+**Canonical JSON** is the text form of the same equality, used for business keys
+and budget partitions (§7.3): members sorted by the UTF-8 bytes of their keys, no
+insignificant whitespace, strings as JSON writes them, and each number with every
+digit, laid out as ECMAScript lays out a double: plain while the decimal point is
+within 21 places left or 6 places right of the digits, with an exponent
+otherwise (`1e-7`, `1e+21`).
+
+A value with no encoding is refused, and the run fails (§9):
 
 - NaN and the infinities;
-- an integer beyond 2^53 − 1 whose decimal text is not exactly how JCS writes some
-  double. 2^53 (`9007199254740992`) and `1152921504606847000` (the double 2^60)
-  are canonical. `1152921504606846976` (2^60 written out exactly) and
-  `1000000000000000000000` (JCS writes that double as `1e+21`) are not. With this
-  rule an implementation accepts its own output, and distinct integers never
-  share a canonical form;
+- an object key that is not a string;
 - in the Python SDK, sets, whose iteration order differs between processes.
 
 Absolute times given to the SDK (`ctx.sleep_until`) must carry a timezone, so a
 deadline does not depend on the host.
 
 `H(tag, doc)` = the first 32 hex characters of
-`sha256(JCS([tag, 1, doc]))`. Here `tag` names the kind of identity, so two kinds
-of identity can never collide, and `1` is the protocol version.
+`sha256("mzid" + encode([tag, 2, doc]))`. Here `tag` names the kind of identity,
+so two kinds of identity can never collide, and `2` is the identity version.
 
 ## 4. The manifest
 
@@ -870,8 +885,8 @@ The answer value at `result:<fp>` is
 ### 7.3 Effects
 
 ```
-key       = JCS([args[f] for f in action.key])        -- the business key, as text
-key       = JCS([args[f] for f in action.key] + [compensates])   -- a compensating effect's key
+key       = canonical([args[f] for f in action.key])        -- the business key, as text
+key       = canonical([args[f] for f in action.key] + [compensates])   -- a compensating effect's key
 effect_id = H("effect", {"action": action, "key": key, "args": identity, "issue": issue})
                                                        -- a maintained or compensating effect
 identity  = args without the fields in action.detail  -- the effect carries them; they are no part of its ID
