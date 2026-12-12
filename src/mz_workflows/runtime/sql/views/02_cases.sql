@@ -186,6 +186,27 @@ WHERE r.version >= w.since
 -- Indexed so the views that read it share one dataflow of it.
 CREATE INDEX owning_runs_case ON owning_runs (workflow, case_id);
 
+-- Each step and iteration scope a run or seal names, with itself and every
+-- scope it is nested in (`a/b/c` is under `a/b` and `a`), by scope name. The
+-- views below find what lies in a scope by joining it here rather than by
+-- matching prefixes across a case's rows. A scope name recurs in every run
+-- that reaches it, so a new run adds rows only for a scope never named.
+CREATE VIEW scope_prefixes AS
+WITH MUTUALLY RECURSIVE
+    p (scope text, ancestor text) AS (
+        SELECT scope, scope
+        FROM (SELECT scope FROM intents WHERE scope IS NOT NULL
+              UNION
+              SELECT scope FROM seal_state WHERE scope <> '' AND scope NOT LIKE 'timer:%') n
+        UNION
+        SELECT scope, regexp_replace(ancestor, '/[^/]*$', '')
+        FROM p
+        WHERE ancestor LIKE '%/%'
+    )
+SELECT scope, ancestor FROM p;
+
+CREATE INDEX scope_prefixes_scope ON scope_prefixes (scope);
+
 -- Step and iteration seals an automatic undo voided: the scope, or a sealed
 -- scope under it, declared in the run that sealed it an effect that an
 -- `undo:` case compensated. A voided seal stays, so the scope
@@ -196,9 +217,9 @@ CREATE VIEW voided AS
 SELECT DISTINCT s.workflow, s.case_id, s.scope
 FROM seal_state s
 JOIN seal_state t ON t.workflow = s.workflow AND t.case_id = s.case_id AND t.state = 'sealed'
-                 AND (t.scope = s.scope OR substr(t.scope, 1, length(s.scope) + 1) = s.scope || '/')
+JOIN scope_prefixes ts ON ts.scope = t.scope AND ts.ancestor = s.scope
 JOIN intents i ON i.run_id = t.run_id AND i.kind = 'effect'
-              AND (i.scope = t.scope OR substr(i.scope, 1, length(t.scope) + 1) = t.scope || '/')
+JOIN scope_prefixes it ON it.scope = i.scope AND it.ancestor = t.scope
 JOIN effect_state c ON c.effect_id = i.ref AND c.state = 'compensated'
 JOIN effect_state u ON u.compensates = c.effect_id AND u.state = 'confirmed'
 WHERE s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
@@ -268,7 +289,7 @@ WITH MUTUALLY RECURSIVE
         SELECT t.workflow, t.case_id, t.scope, t.run_id, r.held, r.via, true
         FROM reach r
         JOIN intents i ON i.run_id = r.run_id AND i.kind = 'read' AND i.key LIKE 'sealed:%'
-                      AND substr(i.scope, 1, length(r.scope) + 1) = r.scope || '/'
+        JOIN scope_prefixes u ON u.scope = i.scope AND u.ancestor = r.scope AND u.scope <> u.ancestor
         JOIN seal t ON t.workflow = r.workflow AND t.case_id = r.case_id AND t.key = i.key
         UNION
         SELECT t.workflow, t.case_id, t.scope, t.run_id, r.held, r.via, true
@@ -296,15 +317,15 @@ FROM (
     SELECT o.workflow, o.case_id, i.run_id, i.kind, i.key, i.ref, i.val, o.held, NULL::text AS via, o.version
     FROM owning_runs o
     JOIN intents i ON i.run_id = o.run_id AND i.kind IN ('effect', 'child')
-    WHERE NOT EXISTS (SELECT FROM seal_state s
-                      WHERE s.workflow = o.workflow AND s.case_id = o.case_id AND s.state = 'sealed'
-                        AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
-                        AND (i.scope = s.scope OR substr(i.scope, 1, length(s.scope) + 1) = s.scope || '/'))
+    WHERE NOT EXISTS (SELECT FROM scope_prefixes p
+                      JOIN seal_state s ON s.scope = p.ancestor
+                      WHERE p.scope = i.scope AND s.workflow = o.workflow AND s.case_id = o.case_id
+                        AND s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%')
     UNION ALL
     SELECT r.workflow, r.case_id, i.run_id, i.kind, i.key, i.ref, i.val, r.held, r.via, 0
     FROM reached r
     JOIN intents i ON i.run_id = r.run_id AND i.kind IN ('effect', 'child')
-                  AND (i.scope = r.scope OR substr(i.scope, 1, length(r.scope) + 1) = r.scope || '/')
+    JOIN scope_prefixes p ON p.scope = i.scope AND p.ancestor = r.scope
 ) x
 ORDER BY workflow, case_id, kind, key, held, version DESC, run_id DESC;
 
@@ -454,16 +475,16 @@ JOIN latest l USING (run_id)
 WHERE ((i.kind = 'read'
         AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.case_id = l.case_id))
        OR (i.kind <> 'read' AND l.status IN ('done', 'pending')))
-  AND NOT EXISTS (SELECT FROM seal_state s
-                  WHERE s.workflow = l.workflow AND s.case_id = l.case_id AND s.state = 'sealed'
-                    AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
-                    AND (i.scope = s.scope OR substr(i.scope, 1, length(s.scope) + 1) = s.scope || '/'))
+  AND NOT EXISTS (SELECT FROM scope_prefixes p
+                  JOIN seal_state s ON s.scope = p.ancestor
+                  WHERE p.scope = i.scope AND s.workflow = l.workflow AND s.case_id = l.case_id
+                    AND s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%')
 UNION ALL
 SELECT i.*, r.workflow, r.case_id, 0, true
 FROM reached r
 JOIN cases c ON c.workflow = r.workflow AND c.case_id = r.case_id
 JOIN intents i ON i.run_id = r.run_id AND i.kind = 'effect'
-              AND (i.scope = r.scope OR substr(i.scope, 1, length(r.scope) + 1) = r.scope || '/');
+JOIN scope_prefixes p ON p.scope = i.scope AND p.ancestor = r.scope;
 
 CREATE VIEW latest_results AS
 SELECT DISTINCT ON (fingerprint) *

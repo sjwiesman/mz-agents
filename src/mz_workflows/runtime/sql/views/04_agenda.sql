@@ -32,14 +32,14 @@ WHERE l.status IN ('done', 'pending')
                   WHERE x.workflow = l.workflow AND x.case_id = l.case_id AND x.scope = d.scope
                     AND x.state = 'sealed')
   AND NOT EXISTS (SELECT FROM intents rd
+                  JOIN scope_prefixes u ON u.scope = rd.scope AND u.ancestor = d.scope
                   LEFT JOIN current cur ON cur.key = rd.key
-                  WHERE rd.run_id = l.run_id AND rd.kind = 'read' AND rd.scope IS NOT NULL
-                    AND (rd.scope = d.scope OR substr(rd.scope, 1, length(d.scope) + 1) = d.scope || '/')
+                  WHERE rd.run_id = l.run_id AND rd.kind = 'read'
                     AND cur.val IS DISTINCT FROM rd.val
-                    AND NOT EXISTS (SELECT FROM seal_state s
-                                    WHERE s.workflow = l.workflow AND s.case_id = l.case_id AND s.state = 'sealed'
-                                      AND (rd.scope = s.scope
-                                           OR substr(rd.scope, 1, length(s.scope) + 1) = s.scope || '/')))
+                    AND NOT EXISTS (SELECT FROM scope_prefixes p
+                                    JOIN seal_state s ON s.scope = p.ancestor
+                                    WHERE p.scope = rd.scope AND s.workflow = l.workflow AND s.case_id = l.case_id
+                                      AND s.state = 'sealed'))
 UNION ALL
 SELECT l.workflow, l.case_id, l.run_id, NULL::jsonb, NULL::jsonb, l.at, 'wait', NULL::text
 FROM latest l
