@@ -6,6 +6,7 @@
 #   ./check.sh               every config
 #   ./check.sh Tree Full     Tree.cfg and Full.cfg
 #
+# A config runs on Model.tla unless a line `\* MODULE <name>` names another module.
 # A config whose name starts with Mut_ switches one rule off, and one whose
 # name contains _Witness, or Peek_Lag, checks a property that is false of
 # the model. Both are expected to be violated. The last column says whether the verdict is
@@ -38,13 +39,14 @@ run() {
     n=$1
     log=out/$n.log
     meta=states/$n
+    module=$(sed -n 's/^\\\* MODULE \(.*\)/\1/p' "$n.cfg" | head -1)
     rm -rf "$meta"
     mkdir -p "$meta/tmp"
     start=$(date +%s)
     # Each run gets its own java.io.tmpdir: TLC copies the standard modules
     # there, and runs that share one directory fail to parse.
     "$JAVA" -XX:+UseParallelGC "-Xmx${HEAP:-8g}" "-Djava.io.tmpdir=$meta/tmp" -cp "$JAR" tlc2.TLC -deadlock \
-        -workers "${WORKERS:-4}" -config "$n.cfg" -metadir "$meta" Model.tla > "$log" 2>&1
+        -workers "${WORKERS:-4}" -config "$n.cfg" -metadir "$meta" "${module:-Model}.tla" > "$log" 2>&1
     secs=$(( $(date +%s) - start ))
     if grep -q "No error has been found" "$log"; then verdict="holds"
     elif grep -q "Invariant .* is violated" "$log"; then verdict="VIOLATED $(sed -n 's/.*Invariant \(.*\) is violated.*/\1/p' "$log" | head -1)"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Checks the Lean files. The five record files are checked alone and compiled
+# Checks the Lean files. The six record files are checked alone and compiled
 # to .build/, and Model.lean is checked against them. Silent on success.
 #
 #   ./check.sh           check
@@ -7,7 +7,7 @@
 #                        depends on, and the distinct axioms on the last line
 cd "$(dirname "$0")" || exit 1
 mkdir -p .build
-for f in Kernel Ownership Undo Conflict Recursion; do
+for f in Kernel Ownership Undo Conflict Recursion Replay; do
     lean -o ".build/$f.olean" "$f.lean" || exit 1
 done
 if [ "$1" != axioms ]; then

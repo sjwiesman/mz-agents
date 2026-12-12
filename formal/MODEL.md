@@ -491,6 +491,10 @@ Why not resume at `p`'s `read_at` for every read. The awaited key was absent the
 
 What it gives up. A run's reads are no longer all of one instant: a held peek is older than the premises read beside it, and a peek and a premise derived from one source row may disagree within the run. This is the lag DD39 already accepts, between a run and the present, seen inside the run. After a long wait the held value is as old as the wait. No rule reads a peek, so no validity, acceptance, ownership or gate rule changes, and every property of section 5 holds unchanged (`PeekAwait`). The property the rule adds is **PeekHoldsOnContinue**, an action property: a run of P begun while the peek of the newest run of P holds, peeking where it peeked, sees the value it saw. A peek in the body holds while that run is continued (`PeekAwait`), a peek in S while y, the read inside S, did not move, whatever x did (`PeekStepAwait`). `Mut_PH` reads q afresh in every run and `Mut_PS` holds a peek in S by the body's rule, and each violates it. The Lean statements are `holdsOf_outside` and `continue_holds_peeks`.
 
+**DD42. A recorded transition is reused only while its witnesses hold.** A reactive loop (`ctx.loop(..., transition=...)`) is a sequence of transitions, each a deterministic function of its index, its input state and the values of the keys it reads. A completed transition is recorded as a leaf: its position, input state, every key it read with the value it saw (absence included, and the keys read by loops nested in it), its output state, and whether it stopped or must run on every execution (a peek or an approval: it is forced). A later run of the case reuses the leaf at its position when its input is the current state exactly and every recorded value is still current, and runs the transition otherwise. A forced leaf always runs. Reuse is a cache: a recorded run is valid exactly while every leaf it uses holds, so a write that lands between a worker's read and the record leaves a run that fails its recheck (K7), and nothing is admitted from it. A leaf owns nothing: only the run's decision, admitted by the gate, declares an effect, and only a seal makes a decision final. Maintenance keeps every leaf the latest run or a retained seal reaches. `Replay.tla` checks these rules on a loop of four transitions over two keys and a nested key, with writes, reuse, recording, the gate, a seal, a dropped loop and maintenance. `Replay.lean` proves that the incremental evaluation equals the cold one, for any recorded leaves the transition recorded under some world (`incr_eq_cold`).
+
+**DD43. A published event keeps its position.** Producers submit events to a case's stream, and the runtime, the single writer of positions, publishes each producer's events in the order it sent them, at the end of the stream. Concurrent producers are linearized in either order, and the choice is kept. Once a snapshot holds positions [0, n), every later snapshot holds the same events there. Recovery after an uncertain commit reads the published stream and publishes only what is missing, so an event has one position. A race on the stream compares the acceptance time of the event at position 0 with the deadline, strictly. The timeout closes only when nothing accepted is still unpublished (the `publishing_cases` barrier), so an event accepted before the deadline is never published after the race closed on the timeout, and the race outcome is recorded once. `Publication.tla` checks these rules.
+
 ## 7. Open questions
 
 None.
@@ -1089,9 +1093,26 @@ cd formal/spec && ./mk.sh && ./check.sh
 
 A `Mut_` config, a `Sleep_Witness` config and `Peek_Lag` report `VIOLATED`, which is the wanted result, and `check.sh` marks each line `ok` when the verdict is the wanted one and `UNEXPECTED` otherwise.
 
+### TLA+: `formal/spec/Replay.tla` and `formal/spec/Publication.tla`
+
+Two modules beside `Model.tla`. A config names its module with a `\* MODULE` line. `Replay.cfg` and `Publication.cfg` check every property below with fairness on the worker, the record, the gate and publication; each mutation switches one rule off and must be violated.
+
+| Config | Rule switched off | Property violated |
+|---|---|---|
+| `Mut_ReplayAbsent` | an absent value is recorded as a dependency (DD42) | `ReplayEquivalence` |
+| `Mut_ReplayCutoff` | reuse compares the whole input state, not its visible part | `CutoffSound` |
+| `Mut_ReplayChild` | a leaf's validity includes the keys its nested loop read | `NoStaleGate` |
+| `Mut_ReplayEarly` | a transition's proposal is sent only from an admitted decision | `ProposalsArePrivate` |
+| `Mut_ReplaySealRoot` | maintenance keeps the leaves a seal reaches | `SealedKept` |
+| `Mut_ReplayLiveRoot` | maintenance keeps the leaves the latest run reaches after a seal | `PruneInvisible` |
+| `Mut_ReplayForced` | a forced leaf runs again; it is not invalid (forced leaves dirty forever) | `Progress` |
+| `Mut_PublicationOrder` | an event is published at the end of the stream (DD43) | `PrefixStable` |
+| `Mut_PublicationBarrier` | the timeout waits for accepted events to be published | `RaceAgrees` |
+| `Mut_PublicationOnce` | recovery publishes only events without a position | `OncePublished` |
+
 ### Lean: `formal/lean/Model.lean`
 
-Lean 4.31.0, core only. `./check.sh` in `formal/lean` compiles the five record files to `.build/` and checks `Model.lean` against them. `./check.sh axioms` prints `#print axioms` for every theorem. 135 theorems, no `sorry`. Axioms: `propext`, `Quot.sound` and `Classical.choice`, the three of Lean core, and no other.
+Lean 4.31.0, core only. `./check.sh` in `formal/lean` compiles the six record files to `.build/` and checks `Model.lean` against them. `Replay.lean` proves DD42: one-step reuse (`reuse_eq`), that an absent read is a dependency (`absent_read_is_a_dependency`), equal-state cutoff (`pick_eq`), the empty prefix (`incr_empty`), concatenation (`cold_cons`), nested expansion (`holds_append`), unreachable deletion (`prune_invisible`) and, by induction, `incr_eq_cold`: reusing recorded leaves that still hold gives exactly the cold evaluation. `./check.sh axioms` prints `#print axioms` for every theorem. 135 theorems, no `sorry`. Axioms: `propext`, `Quot.sound` and `Classical.choice`, the three of Lean core, and no other.
 
 | Theorem | Statement |
 |---|---|
