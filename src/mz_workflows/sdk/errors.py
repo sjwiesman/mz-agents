@@ -235,7 +235,7 @@ class Interrupt(BaseException):
 class NeedKeys(Interrupt):
     """The run stopped because it needs data it does not have yet.
 
-    The body touched keys missing from the snapshot (status `needs`)."""
+    The body touched keys missing from the snapshot. The worker fetches them and runs the body again."""
 
     def __init__(self, keys: list[str]) -> None:
         super().__init__(f"needs {keys}")

@@ -6,7 +6,8 @@
 -- its (action, key). Several emitters of one version share it. An effect's ID
 -- leaves its action's detail fields out, so emitters of one version may carry
 -- different detail: the version takes the args of the emitter whose settle
--- window ends first, the least by text among equals.
+-- window ends first, the least by text among equals. `code_version` is that of
+-- the newest valid run that declares it: the version whose action body runs it.
 -- A compensated or ended effect is no version: it never runs again under its ID.
 CREATE VIEW versions AS
 SELECT i.ref AS effect_id,
@@ -16,8 +17,10 @@ SELECT i.ref AS effect_id,
        min(i.ready_at) AS ready_at,
        min(i.workflow) AS workflow,
        count(*) AS emitters,
-       min(i.val ->> 'compensates') AS compensates
+       min(i.val ->> 'compensates') AS compensates,
+       jsonb_agg(r.code_version ORDER BY r.at DESC, r.code_version) ->> 0 AS code_version
 FROM valid_intents i
+LEFT JOIN runs r ON r.run_id = i.run_id
 WHERE i.kind = 'effect'
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref AND s.state = 'compensated')
   AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = i.ref)
@@ -267,7 +270,7 @@ FROM undo_held;
 -- after writing its reservation, so it must not exclude an effect for its own
 -- reservation.
 CREATE VIEW admissible AS
-SELECT c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates
+SELECT c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates, c.code_version
 FROM candidates c
 WHERE mz_now() >= c.ready_at
   AND NOT EXISTS (SELECT FROM update_admitted x WHERE x.replaces = c.compensates)
@@ -283,7 +286,7 @@ CREATE INDEX admissible_effect_id ON admissible (effect_id);
 -- reads this view after writing its reservation, so the view must not
 -- exclude an effect for its own reservation.
 CREATE VIEW refusable AS
-SELECT c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates, min(o.budget) AS budget
+SELECT c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates, min(o.budget) AS budget, c.code_version
 FROM candidates c
 JOIN over_budget o ON o.effect_id = c.effect_id AND o.on_exceed = 'fail'
 WHERE mz_now() >= c.ready_at
@@ -291,7 +294,7 @@ WHERE mz_now() >= c.ready_at
   AND NOT EXISTS (SELECT FROM gate_blocks b WHERE b.effect_id = c.effect_id)
   AND NOT EXISTS (SELECT FROM undo_held b WHERE b.effect_id = c.effect_id)
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = c.effect_id AND s.state NOT IN ('released', 'admitted'))
-GROUP BY c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates;
+GROUP BY c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates, c.code_version;
 
 CREATE INDEX refusable_effect_id ON refusable (effect_id);
 
@@ -299,14 +302,15 @@ CREATE INDEX refusable_effect_id ON refusable (effect_id);
 -- (or only released), and its key unclaimed, or claimed only by an `unknown`
 -- effect that yields it to this reissue. An ended case's effect frees its key
 -- but is never admitted again.
--- A row whose `refuse` names a budget is one to refuse instead.
+-- A row whose `refuse` names a budget is one to refuse instead. `code_version`
+-- is the version whose workers the act is sent to.
 CREATE VIEW eligible AS
-SELECT a.effect_id, a.action, a.key, a.args, a.workflow, a.compensates, NULL::text AS refuse
+SELECT a.effect_id, a.action, a.key, a.args, a.workflow, a.compensates, NULL::text AS refuse, a.code_version
 FROM admissible a
 WHERE NOT EXISTS (SELECT FROM claimed_against k WHERE k.effect_id = a.effect_id)
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = a.effect_id AND s.state <> 'released')
 UNION ALL
-SELECT r.effect_id, r.action, r.key, r.args, r.workflow, r.compensates, r.budget
+SELECT r.effect_id, r.action, r.key, r.args, r.workflow, r.compensates, r.budget, r.code_version
 FROM refusable r
 WHERE NOT EXISTS (SELECT FROM claimed_against k WHERE k.effect_id = r.effect_id);
 

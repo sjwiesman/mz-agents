@@ -39,7 +39,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # The compariso
 from comparisons.common.services import Invoice, InvoicePage, Remedy, Ticket
 from comparisons.mz_workflows import s1_refund as s1, s6_statement as s6
 from mz_workflows.runtime.deploy import deploy, engine_views
-from mz_workflows.runtime.schema import EngineSchema
 from mz_workflows.runtime.sqltext import ident
 from mz_workflows.testing import Simulation
 
@@ -128,10 +127,9 @@ def hydration(sim: Simulation) -> tuple[float, float]:
     Returns the seconds the redeploy's DDL took, and the seconds from then until
     every index in the engine schema is hydrated."""
     asyncio.run_coroutine_threadsafe(sim._stop(), sim._loop).result(timeout=30)
-    engine = EngineSchema.from_manifests([sim.endpoint.manifest()])
     began = time.monotonic()
     with sim._lock:
-        deploy(sim.conn, engine)
+        deploy(sim.conn, [sim.app.manifest()], replace=True)
         sim.conn.execute("SET search_path = agents, public")
     start = time.monotonic()
     while True:

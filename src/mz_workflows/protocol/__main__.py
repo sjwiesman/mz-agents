@@ -1,4 +1,5 @@
-"""`python -m mz_workflows.protocol` prints the JSON Schema of every protocol message."""
+"""`python -m mz_workflows.protocol` prints the JSON Schema of the manifest and of the models the messages
+carry. The messages themselves are defined in `proto/mz_workflows/runtime/v2/runtime.proto`."""
 
 from __future__ import annotations
 
@@ -9,13 +10,9 @@ from pydantic.json_schema import models_json_schema
 from mz_workflows.protocol.models import (
     ActFailure,
     ActRequest,
-    BatchResults,
-    HttpError,
-    InvokeBatch,
     InvokeRequest,
     InvokeResponse,
     Manifest,
-    ObserveBatch,
     ObserveFailure,
     ObserveRequest,
     Ok,
@@ -25,19 +22,17 @@ from mz_workflows.protocol.models import (
 def schema() -> dict:
     models = [
         Manifest,
-        InvokeBatch,
         InvokeRequest,
         InvokeResponse,
-        ObserveBatch,
         ObserveRequest,
-        BatchResults,
         ActRequest,
         Ok,
         ObserveFailure,
         ActFailure,
-        HttpError,
     ]
-    _, top = models_json_schema([(m, "validation") for m in models], title="mz-workflows protocol v1", by_alias=True)
+    _, top = models_json_schema(
+        [(m, "validation") for m in models], title="mz-workflows protocol v2 models", by_alias=True
+    )
     return top
 
 

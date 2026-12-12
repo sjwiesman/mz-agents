@@ -34,6 +34,7 @@ from mz_workflows import (
     view,
 )
 from mz_workflows.protocol.identity import effect_key
+from mz_workflows.runtime.local import KindName
 from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -301,13 +302,13 @@ def test_action_outcomes(sim: Simulation, mode: str, outcomes: list[str], attemp
 @pytest.mark.parametrize(
     "case, mode, fault, calls_made, final",
     [
-        ("lost-request", "idem", {"status": 503}, 1, "confirmed"),
+        ("lost-request", "idem", {}, 1, "confirmed"),
         ("lost-response", "idem", {"timeout": True, "after_running": True}, 2, "confirmed"),
-        ("ran-then-503", "once", {"status": 503, "after_running": True}, 1, "unknown"),
+        ("ran-then-503", "once", {"after_running": True}, 1, "unknown"),
         ("timed-out", "once", {"timeout": True}, 0, "unknown"),
         # A lost response is no answer, so it does not use up max_attempts=1: only the window bounds it.
         ("lost-single", "single", {"timeout": True, "after_running": True}, 2, "confirmed"),
-        ("503-single", "single", {"status": 503, "after_running": True, "times": 2}, 3, "confirmed"),
+        ("503-single", "single", {"after_running": True, "times": 2}, 3, "confirmed"),
     ],
 )
 def test_act_transport_faults_are_unknown(
@@ -315,7 +316,7 @@ def test_act_transport_faults_are_unknown(
 ) -> None:
     """A 5xx or timeout on /act may or may not have run the body: an idempotent
     action is retried with the same key, any other is final `unknown`."""
-    sim.fail_requests("/act", **fault)
+    sim.fail_requests("act", **fault)
     start(sim, case, mode)
     sim.settle()
     assert len(calls(sim, ACTIONS[mode], case)) == calls_made
@@ -343,18 +344,18 @@ def test_commit_returns_result(sim: Simulation) -> None:
 
 def test_result_survives_lost_act_response(sim: Simulation) -> None:
     """The body ran but its answer was lost: the retry's result is recorded."""
-    sim.fail_requests("/act", status=503, after_running=True)
+    sim.fail_requests("act", after_running=True)
     sim.start(reships, "c2", {})
     sim.settle()
     assert sim.outcome(reships, "c2") == "TRK-1"
     assert len([a for a in sim.action(reship).calls() if a.order_id == "c2"]) == 2
 
 
-@pytest.mark.parametrize("path, mode", [("/invoke", "observable"), ("/observe", "observable"), ("/act", "idem")])
-def test_endpoint_refusals_park_until_restart(sim: Simulation, path: str, mode: str) -> None:
-    """A 4xx records nothing and is not retried until the runtime restarts."""
-    case = f"refused-{path.strip('/')}"
-    sim.fail_requests(path, status=401)
+@pytest.mark.parametrize("path, mode", [("invoke", "observable"), ("observe", "observable"), ("act", "idem")])
+def test_worker_refusals_park_until_restart(sim: Simulation, path: KindName, mode: str) -> None:
+    """An item the worker refuses records nothing and is not retried until the runtime restarts."""
+    case = f"refused-{path}"
+    sim.fail_requests(path, refuse=True)
     start(sim, case, mode)
     sim.settle()
     assert sim.outcome(wf, case) is None
@@ -420,8 +421,8 @@ def test_sweep_recovers_stuck_effects_without_a_restart(sim: Simulation) -> None
 
 
 def test_observable_transport_faults_are_retried(sim: Simulation) -> None:
-    sim.fail_requests("/observe", status=503)
-    sim.fail_requests("/invoke", status=503)
+    sim.fail_requests("observe")
+    sim.fail_requests("invoke")
     start(sim, "observable-503", "observable")
     sim.settle()
     assert output(sim, "observable-503") == "answer for observable-503"

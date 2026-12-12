@@ -52,7 +52,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import BaseTool, tool as lc_tool
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import App, Ctx, Idempotent, Workflow, action, observable, view
 from mz_workflows.agents.langchain import chat_model, model, run_agent
 
 SYSTEM = (
@@ -233,7 +233,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
     return state["structured_response"]
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[hold, release, email],
     observables=[LLM, vendor_directory],

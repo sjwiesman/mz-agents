@@ -55,7 +55,7 @@ from agents import (
 from openai.types.responses import ResponseFunctionToolCall, ResponseOutputMessage, ResponseOutputText
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, NotIdempotent, Workflow, action, observable, view
+from mz_workflows import App, Ctx, Idempotent, NotIdempotent, Workflow, action, observable, view
 from mz_workflows.agents.openai_agents import model, run_agent
 
 SETTLE = timedelta(seconds=1)
@@ -372,7 +372,7 @@ async def handle(ctx: Ctx, inv: Invoice) -> Outcome:
     return Outcome(decision=out.decision, reason=out.reason, agent=result.last_agent.name)
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[hold, release_hold, pay, cancel_payment, send_email, callback],
     observables=[LLM, registry_status],

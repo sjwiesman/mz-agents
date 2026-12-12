@@ -84,7 +84,7 @@ Never decide from the engine's side alone. The engine already told you it does n
 1. **Search by idempotency key.** The engine passes the effect ID as the idempotency key of every request for the effect. If the target records idempotency keys, as most payment APIs do, look the effect ID up there. A hit means the write happened.
 2. **Search by business key and arguments.** For the refund example, the business key is the order ID. Look for a refund on order `o-9` for the amount in `args`, made around the effect's `at`.
 3. **Read the error.** `error` often says what went wrong: a timeout, a connection reset, a bug in the action. A `NameError` or `KeyError` raised before any network call strongly suggests no request was sent. A timeout says nothing either way.
-4. **Check the action's logs** on the endpoint, if it logs requests.
+4. **Check the action's logs** on the workers, if it logs requests.
 
 Record what you found in the decision's `note`. It is the audit trail of your decision.
 

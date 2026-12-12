@@ -8,8 +8,13 @@ and no other effect, and no other runtime, reserves or holds its key. Otherwise 
 nothing, which ends this runtime's reservation. Of two runtimes that reserve one key, the later one to commit
 sees the other's reservation, so at most one goes on, and both may release and retry. A reservation that
 stands calls the action, writing `attempting` before every attempt and a final state after. The window
-between the recheck and the `/act` call is the point of no return. An effect that compensates another
-confirms in one transaction with the other's `compensated` row, which frees the other's key.
+between the recheck and handing the act to a worker is the point of no return. An effect that compensates
+another confirms in one transaction with the other's `compensated` row, which frees the other's key.
+
+An act runs on a worker of the code version of the newest valid run that declared it, which the first
+`attempting` row records. Admission takes a lease on such a worker before it reserves anything: with none
+free the effect waits, holding no outbox row and no lock. An effect with no `attempting` row therefore
+never becomes `unknown` for want of a worker.
 """
 
 from __future__ import annotations
@@ -22,16 +27,17 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from typing import Any, LiteralString
 
-import httpx
 import psycopg
 
-from mz_workflows.protocol import ActRequest, Ok, Replaced, budget_part, wire
-from mz_workflows.protocol.canonical import PROTOCOL_VERSION
+from mz_workflows.protocol import Replaced, budget_part, wire
 from mz_workflows.protocol.identity import commit_effect_id
-from mz_workflows.protocol.models import BUDGET_EXCEEDED, ActionDecl, Idempotent
+from mz_workflows.protocol.models import BUDGET_EXCEEDED, ActionDecl
 from mz_workflows.runtime.db import Pool, logical_now
-from mz_workflows.runtime.endpoints import Registry
-from mz_workflows.runtime.tracing import span
+from mz_workflows.runtime.dispatch import Dispatcher, Kind, Lease
+from mz_workflows.runtime.execution import Attempt, Executions
+from mz_workflows.runtime.registry import Registry
+from mz_workflows.runtime.watch import Waiting
+from mz_workflows.tracing import span
 
 log = logging.getLogger("mz_workflows.runtime")
 
@@ -99,16 +105,18 @@ async def _outbox(
     at: int | None = None,
     replaces: str | None = None,
     ended: list[str] | None = None,
+    code_version: str | None = None,
 ) -> int:
     """Writes one outbox row stamped `at`, by default the logical time now, and returns the stamp. Pass `at`
     inside a write transaction, which cannot read the time. `replaces` and `ended` go on the first
-    `attempting` row of an admission only."""
+    `attempting` row of an admission only. `code_version`, on an `attempting` row, is the version whose
+    workers the attempt is sent to."""
     if at is None:
         at = await logical_now(conn)
     await conn.execute(
         "INSERT INTO outbox (workflow, effect_id, action, key, args, state, error, result, compensates, owner, at, "
-        "replaces, ended) "
-        "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s, %s, %s::text::mz_timestamp, %s, %s::jsonb)",
+        "replaces, ended, code_version) "
+        "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s, %s, %s::text::mz_timestamp, %s, %s::jsonb, %s)",
         [
             eff["workflow"],
             eff["effect_id"],
@@ -123,6 +131,7 @@ async def _outbox(
             str(at),
             replaces,
             None if not ended else wire.dumps(ended),
+            code_version,
         ],
     )
     return at
@@ -165,23 +174,16 @@ async def _confirm(conn: psycopg.AsyncConnection, eff: dict, result: Any, owner:
 CONTENTION_BACKOFF = 0.5
 CONTENTION_CAP = 8.0
 
-# After a lost response an effect is sent again no sooner than LOST_BACKOFF seconds (or its Retry backoff, if
-# longer), doubling with each lost response in a row up to LOST_BACKOFF_CAP, so an endpoint that is down is not
-# called in a tight loop for the whole idempotency window.
-LOST_BACKOFF = 0.5
-LOST_BACKOFF_CAP = 30.0
-
 # Each query is a lookup in one index, which Materialize answers without building a dataflow.
 _ADMISSIBLE_SQL = "SELECT 1 FROM admissible WHERE effect_id = %s"
 _REFUSABLE_SQL = "SELECT budget FROM refusable WHERE effect_id = %s"
 _HOLDERS_SQL = "SELECT effect_id, owner, state FROM key_holders WHERE action = %s AND key = %s"
 _ELIGIBLE_SQL = (
-    "SELECT effect_id, action, key, args::text, workflow, compensates, refuse FROM eligible "
+    "SELECT effect_id, action, key, args::text, workflow, compensates, refuse, code_version FROM eligible "
     "WHERE action = %s AND key = %s"
 )
-_ATTEMPTS_SQL = "SELECT at::text, replaces FROM outbox WHERE effect_id = %s AND state = 'attempting'"
+_ATTEMPTS_SQL = "SELECT at::text, replaces, code_version FROM outbox WHERE effect_id = %s AND state = 'attempting'"
 _UPDATES_SQL = "SELECT replaces, update FROM updates WHERE effect_id = %s ORDER BY replaces LIMIT 1"
-_UPDATE_ACTION_SQL = "SELECT update FROM update_actions WHERE action = %s"
 _PRIOR_RESULT_SQL = "SELECT result::text FROM effect_state WHERE effect_id = %s AND state = 'confirmed'"
 _ENDED_SQL = "SELECT effect_id FROM ended_now WHERE action = %s AND key = %s"
 _COMMITS_SQL = (
@@ -204,7 +206,8 @@ async def _is_final(conn: psycopg.AsyncConnection, effect_id: str) -> bool:
 
 
 def _effect(row: tuple) -> dict:
-    effect_id, action, key, args_text, workflow, compensates, *refuse = row
+    """An effect from a row `(effect_id, action, key, args, workflow, compensates[, refuse[, code_version]])`."""
+    effect_id, action, key, args_text, workflow, compensates, *more = row
     return {
         "effect_id": effect_id,
         "action": action,
@@ -212,7 +215,8 @@ def _effect(row: tuple) -> dict:
         "args": wire.loads(args_text),
         "workflow": workflow,
         "compensates": compensates,
-        "refuse": refuse[0] if refuse else None,
+        "refuse": more[0] if more else None,
+        "code_version": more[1] if len(more) > 1 else None,
     }
 
 
@@ -233,39 +237,69 @@ class Effects:
     """Admits, executes and recovers effects. `owner` names this runtime on every outbox row it writes.
     Recovery and the sweep work on at most `concurrency` effects at once."""
 
-    def __init__(self, pool: Pool, registry: Registry, owner: str, *, concurrency: int = 32) -> None:
+    def __init__(
+        self, pool: Pool, registry: Registry, dispatcher: Dispatcher, owner: str, *, concurrency: int = 32
+    ) -> None:
         self.pool = pool
         self.concurrency = concurrency
         self.registry = registry
+        self.dispatcher = dispatcher
         self.owner = owner
         self._budget_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
-        self._live: set[str] = set()  # Effects a task of this runtime is admitting or executing.
+        self.executions = Executions(dispatcher, self)
         self._contended: dict[tuple[str, str], int] = {}  # Consecutive contended reservations per key.
         self.keys = KeyLocks()
 
-    async def handle(self, row: tuple) -> None:
+    def busy(self) -> bool:
+        return self.executions.busy()
+
+    async def close(self) -> None:
+        await self.executions.close()
+
+    async def handle(self, row: tuple, lease: Lease | None = None) -> None:
         """Admits and executes, or refuses, the effect `eligible` now offers for the (action, key) of `row`, a
-        row `(effect_id, action, key, args, workflow, compensates, refuse)` of `eligible`.
+        row `(effect_id, action, key, args, workflow, compensates, refuse, code_version)` of `eligible`.
 
         The row is read again from `eligible` first, so a row that waited for a slot runs the version the
-        gate offers now, or nothing. Returns once the effect is released or has reached a final outbox
-        state. Raises when the action is not in the registry or the database fails. The outbox then shows
-        how far it got, and recovery picks up an `admitted` or `attempting` effect."""
+        gate offers now, or nothing. Returns once the effect is refused or released, has reached a final
+        outbox state, or its first attempt had no final answer: its later attempts go on in a task of
+        this runtime. Raises Waiting, with nothing reserved, when no worker of the effect's code version has
+        a free act credit, and raises when the action is not deployed or the database fails. The outbox
+        then shows how far it got, and recovery picks up an `admitted` or `attempting` effect."""
         _, action, key, *_ = row
         async with self.pool.connection() as conn:
             cur = await conn.execute(_ELIGIBLE_SQL, [action, key])
             fresh = min(await cur.fetchall(), default=None)
-        if fresh is None or fresh[0] in self._live:
+        if fresh is None or fresh[0] in self.executions.live:
             return
-        self._live.add(fresh[0])
-        try:
-            eff = _effect(fresh)
-            if eff["refuse"] is not None:
+        eff = _effect(fresh)
+        if eff["refuse"] is not None:
+            self.executions.live.add(fresh[0])
+            try:
                 await self._refuse(eff)
-            else:
-                await self._admit(eff)
+            finally:
+                self.executions.live.discard(fresh[0])
+            return
+        _, pool = self.registry.action(eff["action"], eff["code_version"])
+        if lease is not None and (lease.pool != pool or not lease.alive):
+            lease.release()
+            lease = None
+        if lease is None:
+            lease = self.dispatcher.try_lease(pool, Kind.ACT, target=action)
+        if lease is None:
+            raise Waiting(pool, Kind.ACT, target=action)
+        self.executions.live.add(fresh[0])
+        attempt = None
+        try:
+            first = await self._admit(eff, lease)
+            if first is not None:
+                attempt = await self._load(eff)
         finally:
-            self._live.discard(fresh[0])
+            if attempt is None:
+                self.executions.live.discard(fresh[0])
+                lease.release()
+        if attempt is not None:
+            await self.executions.admit(attempt, lease)
 
     @contextlib.asynccontextmanager
     async def _budget_lock(self, decl: ActionDecl, eff: dict) -> AsyncGenerator[None]:
@@ -295,11 +329,13 @@ class Effects:
                 await _outbox(conn, eff, "failed", self.owner, error=f"{BUDGET_EXCEEDED}{budget}")
         log.info("effect %s %s refused: over budget %s", eff["action"], eff["key"], budget)
 
-    async def _admit(self, eff: dict) -> None:
-        """Reserves `eff`, rechecks it on the same connection, and executes it or releases the reservation.
+    async def _admit(self, eff: dict, lease: Lease) -> int | None:
+        """Reserves `eff`, rechecks it on the same connection, and writes its first `attempting` row or
+        releases the reservation. Returns that row's stamp, or None when the reservation did not stand.
         From the reservation to the first `attempting` row it holds the lock of its key and, for an undo, of
         its target's key. When a valid run declares it with mode commit it is recorded in `commitments`
-        before the first `attempting` row."""
+        before the first `attempting` row. Just before that row, a `lease` whose connection closed releases
+        the reservation and raises Waiting: nothing was sent, and the effect waits for a worker again."""
         keys = [(eff["action"], eff["key"])]
         if eff.get("compensates"):
             async with self.pool.connection() as conn:
@@ -318,6 +354,9 @@ class Effects:
                     backoff = min(CONTENTION_BACKOFF * 2 ** (n - 1), CONTENTION_CAP)
             else:
                 self._contended.pop(k, None)
+            if adm.stands and not lease.alive:
+                await _outbox(conn, eff, "released", self.owner)
+                raise Waiting(lease.pool, Kind.ACT, target=eff["action"])
             if adm.stands:
                 log.info("effect %s %s admitted", eff["action"], eff["key"])
                 if adm.commits:
@@ -326,15 +365,19 @@ class Effects:
                         COMMITMENT_SQL, [*(adm.commitment or (eff["effect_id"], None, None, None)), str(at)]
                     )
                 if adm.update is not None:
-                    eff = {**eff, "replaces": adm.update[0]}
-                first = await _outbox(
-                    conn, eff, "attempting", self.owner, replaces=eff.get("replaces"), ended=adm.ended
+                    eff["replaces"] = adm.update[0]
+                return await _outbox(
+                    conn,
+                    eff,
+                    "attempting",
+                    self.owner,
+                    replaces=eff.get("replaces"),
+                    ended=adm.ended,
+                    code_version=lease.pool,
                 )
-        if not adm.stands:
-            if backoff:
-                await asyncio.sleep(random.uniform(0, backoff))
-            return
-        await self.execute(eff, first=first)
+        if backoff:
+            await asyncio.sleep(random.uniform(0, backoff))
+        return None
 
     async def _reserve(self, conn: psycopg.AsyncConnection, eff: dict) -> Admission:
         """Writes the `admitted` reservation of `eff` and rechecks it, releasing it when it does not stand.
@@ -385,119 +428,50 @@ class Effects:
             None if commit is None else commitment(eff["effect_id"], commit[0], commit[1]),
         )
 
-    async def execute(self, eff: dict, *, first: int | None = None) -> None:
-        """Calls the action for an admitted effect until it reaches a final outbox state.
+    async def attempting_at(self, eff: dict) -> int | None:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT mz_now()::text::bigint FROM effect_state WHERE effect_id = %s AND state = 'attempting'",
+                [eff["effect_id"]],
+            )
+            row = await cur.fetchone()
+            return int(row[0]) if row else None
 
-        `ok` becomes `confirmed`, recording the body's result, and marks the effect it compensates, if any,
-        `compensated`. `retryable` is retried, `permanent` is not. An outcome that is `unknown`, a transport
-        error, or an `attempting` row already in the outbox, means the body may have run: from then on the
-        effect is sent again only when the action is idempotent and the logical time is within `ttl_ms` of
-        the effect's first `attempting` row. An answer (`retryable` or `unknown`) is sent again only while
-        the effect has fewer `attempting` rows than `retry.max_attempts`. A lost response (a transport error,
-        a timeout or a 5xx of the endpoint, or an `attempting` row left by a restart) is no answer, so it
-        does not read `retry.max_attempts`: only the window bounds sending it again, at least LOST_BACKOFF
-        seconds apart. Attempts count every `attempting` row of the effect, so neither the window nor
-        `retry.max_attempts` restarts when another runtime or a restart resumes the effect.
-        The final state is `unknown` once the body may have run, else `failed`. An endpoint refusal (4xx)
-        records nothing past `attempting` and raises EndpointError: the body did not run, and recovery
-        resumes the effect like any other `attempting` one. Each outbox write takes a connection of its own,
-        so none is held while the action runs; `attempting` is committed before the request is sent.
+    async def record(self, eff: dict, state: str, *, result: Any = None, error: str | None = None) -> None:
+        async with self.pool.connection() as conn:
+            if state == "confirmed":
+                await _confirm(conn, eff, result, self.owner)
+            else:
+                version = eff["code_version"] if state == "attempting" else None
+                await _outbox(conn, eff, state, self.owner, error=error, code_version=version)
 
-        An effect whose admission replaced another (`replaces` on its first `attempting` row) calls the
-        action's update with its args and the replaced effect's confirmed result instead, and its
-        confirmation compensates the replaced one. `first` is
-        the stamp of the first `attempting` row when the admission just wrote it, and that attempt is the one
-        this call makes first."""
-        decl, client = self.registry.action(eff["action"])
-        idempotent = isinstance(decl.idempotency, Idempotent)
+    async def _load(self, eff: dict) -> Attempt | None:
+        """Reconstruct the same request for admission, recovery and the sweep."""
         async with self.pool.connection() as conn:
             if await _is_final(conn, eff["effect_id"]):
-                return  # Nothing moves a final effect but an operator's decision, and that declares another.
+                return None
             cur = await conn.execute(_ATTEMPTS_SQL, [eff["effect_id"]])
-            rows = sorted((int(at), replaces) for at, replaces in await cur.fetchall())
-            update = prior = None
-            replaces = rows[0][1] if rows else None
+            rows = sorted(await cur.fetchall(), key=lambda r: int(r[0]))
+            if not rows:
+                return None
+            stamp, replaces, _ = rows[0]
+            version = next((v for _, _, v in rows if v is not None), eff.get("code_version"))
+            decl, pool = self.registry.action(eff["action"], version)
+            eff = {**eff, "code_version": pool}
+            replaced = None
             if replaces is not None:
-                cur = await conn.execute(_UPDATE_ACTION_SQL, [eff["action"]])
-                update = await cur.fetchone()
+                if decl.update is None:
+                    raise LookupError(f"missing update action for {decl.name} at {pool}")
                 cur = await conn.execute(_PRIOR_RESULT_SQL, [replaces])
                 prior = await cur.fetchone()
-        called = eff["action"]
-        replaced = None
-        if replaces is not None and update is not None:
-            eff = {**eff, "replaces": replaces}
-            called = update[0]
-            _, client = self.registry.action(called)
-            result = None if prior is None or prior[0] is None else wire.loads(prior[0])
-            replaced = Replaced(action=eff["action"], effect_id=replaces, result=result)
-        fresh = first is not None
-        made = [at for at, _ in rows]
-        if fresh:
-            made = [at for at in made if at != first]
-            first = min([first, *made])
-        else:
-            first = min(made, default=None)
-        attempt = len(made)
-        uncertain = attempt > 0
-        lost = attempt > 0  # The last attempt's answer never reached the runtime.
-        lost_in_a_row = 0
-        last, error = ("unknown", "runtime restarted mid-attempt") if attempt else (None, None)
-        while True:
-            if last is not None:
-                retry = lost or (last != "permanent" and attempt < decl.retry.max_attempts)
-                if retry and uncertain:
-                    assert first is not None  # An earlier attempt was made, so `made` was not empty.
-                    async with self.pool.connection() as conn:
-                        retry = idempotent and await logical_now(conn) - first < decl.idempotency.ttl_ms
-                if not retry:
-                    final = "unknown" if uncertain else "failed"
-                    async with self.pool.connection() as conn:
-                        await _outbox(conn, eff, final, self.owner, error=error)
-                    log.warning("effect %s %s %s: %s", eff["action"], eff["key"], final, error)
-                    return
-            attempt += 1
-            if fresh:
-                fresh = False  # The admission wrote this attempt's row.
-            else:
-                async with self.pool.connection() as conn:
-                    at = await _outbox(conn, eff, "attempting", self.owner)
-                first = at if first is None else first
-            with span("act", action=eff["action"], key=eff["key"], effect_id=eff["effect_id"], attempt=attempt) as s:
-                try:
-                    res = await client.act(
-                        ActRequest(
-                            protocol=PROTOCOL_VERSION,
-                            workflow=eff["workflow"],
-                            action=called,
-                            effect_id=eff["effect_id"],
-                            idempotency_key=eff["effect_id"],
-                            args=eff["args"],
-                            attempt=attempt,
-                            replaces=replaced,
-                        )
-                    )
-                    if isinstance(res, Ok):
-                        s.set_attribute("mz_workflows.outcome", "ok")
-                        async with self.pool.connection() as conn:
-                            await _confirm(conn, eff, res.result, self.owner)
-                        log.info("effect %s %s confirmed", eff["action"], eff["key"])
-                        return
-                    last, error, lost = res.error_class, f"{res.error.type}: {res.error.message}", False
-                except httpx.HTTPError as e:
-                    last, error, lost = "unknown", f"{type(e).__name__}: {e}", True  # Sent or not: we cannot tell.
-                s.set_attribute("mz_workflows.outcome", "lost" if lost else last)
-            uncertain = uncertain or last == "unknown"
-            if lost:
-                lost_in_a_row += 1
-                floor = max(decl.retry.backoff_ms / 1000, LOST_BACKOFF)
-                await asyncio.sleep(min(floor * 2 ** (lost_in_a_row - 1), LOST_BACKOFF_CAP))
-                continue
-            lost_in_a_row = 0
-            if last != "permanent" and attempt < decl.retry.max_attempts:
-                await asyncio.sleep(decl.retry.backoff_ms / 1000 * 2 ** (attempt - 1))
+                result = None if prior is None or prior[0] is None else wire.loads(prior[0])
+                replaced = Replaced(action=decl.name, effect_id=replaces, result=result)
+                eff.update(replaces=replaces, via=decl.update)
+            return Attempt(eff, decl, int(stamp), len(rows), replaced)
 
     async def recover(self) -> None:
-        """Finishes effects a previous runtime left mid-flight. Call once at start, before admitting.
+        """Finishes effects a previous runtime left mid-flight. Call once at start; it may run beside
+        admission, as the sweep does.
 
         Every `admitted` or `attempting` effect is adopted, whichever runtime wrote it: a starting runtime
         assumes the runtimes before it have stopped. A failure on one effect is logged and does not stop the
@@ -517,51 +491,40 @@ class Effects:
         )
 
     async def _adopt(self, query: LiteralString) -> None:
-        """Recovers the effects `query` returns, at most `concurrency` at once."""
+        """Recovers the effects `query` returns, at most `concurrency` at once. An effect that waits for a
+        worker does so outside that limit, so effects no worker serves do not hold back the others."""
         async with self.pool.connection() as conn:
             cur = await conn.execute(query)
             rows = await cur.fetchall()
         gate = asyncio.Semaphore(self.concurrency)
 
         async def one(eff: dict, state: str, owner: str | None) -> None:
-            async with gate:
-                try:
-                    await self._recover_one(eff, state, owner)
-                except Exception:  # one effect must not stop the others
-                    log.exception(
-                        "could not recover effect %s %s; resumable_effects will show it", eff["action"], eff["key"]
-                    )
-                finally:
-                    self._live.discard(eff["effect_id"])
+            try:
+                async with gate:
+                    attempt = await self._recover_one(eff, state, owner)
+                if attempt is not None:
+                    await self.executions.run(attempt)
+            except Exception:  # one effect must not stop the others
+                log.exception(
+                    "could not recover effect %s %s; resumable_effects will show it", eff["action"], eff["key"]
+                )
+            finally:
+                self.executions.live.discard(eff["effect_id"])
 
         adopted = []
         for *row, state, owner in rows:
             eff = _effect(tuple(row))
-            if eff["effect_id"] in self._live:
+            if eff["effect_id"] in self.executions.live:
                 continue
-            self._live.add(eff["effect_id"])
+            self.executions.live.add(eff["effect_id"])
             adopted.append(one(eff, state, owner))
         await asyncio.gather(*adopted)
 
-    async def _recover_one(self, eff: dict, state: str, owner: str | None) -> None:
-        """An `admitted` reservation is released in its owner's name and the effect reserved and rechecked
-        afresh. An `attempting` effect may have run: an idempotent one is resumed with the same idempotency
-        key, within its window, and any other goes to `unknown` for an operator. An effect whose state is
-        final (`confirmed`, `failed`, `unknown`, `compensated`) is left as it is, whoever passes it."""
-        action, key = eff["action"], eff["key"]
-        async with self.pool.connection() as conn:
-            if await _is_final(conn, eff["effect_id"]):
-                return
+    async def _recover_one(self, eff: dict, state: str, owner: str | None) -> Attempt | None:
+        """Release an abandoned reservation or resume the recorded attempt as uncertain."""
         if state == "admitted":
             async with self.pool.connection() as conn:
-                await _outbox(conn, eff, "released", owner)
-            await self._admit(eff)
-            return
-        decl, _ = self.registry.action(action)
-        if isinstance(decl.idempotency, Idempotent):
-            log.info("recovering %s %s: retrying with the same idempotency key", action, key)
-            await self.execute(eff)
-        else:
-            async with self.pool.connection() as conn:
-                await _outbox(conn, eff, "unknown", self.owner, error="runtime restarted mid-attempt")
-            log.warning("effect %s %s unknown: runtime restarted mid-attempt", action, key)
+                if not await _is_final(conn, eff["effect_id"]):
+                    await _outbox(conn, eff, "released", owner)
+            return None
+        return await self._load(eff)

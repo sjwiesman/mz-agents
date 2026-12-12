@@ -15,8 +15,9 @@ Inspection mirrors `Client`: `result`, `approvals` and `respond` take and
 return the same types.
 
 A Simulation runs the real engine on Materialize (a scratch database per
-Simulation) and the real runtime, with the workflows served in-process and
-observables and actions scripted. Unlike an in-memory model of the engine, it
+Simulation) and the real runtime, with the workflows served by workers in this
+process, connected to the runtime over in-memory sessions, and observables and
+actions scripted. Unlike an in-memory model of the engine, it
 cannot drift from production semantics.
 
 Time is compressed instead of faked: Materialize's clock cannot be stopped, so
@@ -33,18 +34,15 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import json
 import os
 import re
 import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Literal, LiteralString, overload
 
-import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
@@ -67,15 +65,16 @@ from mz_workflows.protocol.keys import row_id_text
 from mz_workflows.protocol.models import ViewDecl
 from mz_workflows.runtime.db import exact_json
 from mz_workflows.runtime.deploy import deploy, maintain
-from mz_workflows.runtime.endpoints import EndpointClient
+from mz_workflows.runtime.dispatch import Kind
+from mz_workflows.runtime.local import Faults, KindName, Link, link
 from mz_workflows.runtime.rollout import RolloutPlan
 from mz_workflows.runtime.runtime import Runtime, RuntimeConfig
-from mz_workflows.runtime.schema import DEFAULT_RETENTION, EngineSchema
+from mz_workflows.runtime.schema import DEFAULT_RETENTION
 from mz_workflows.runtime.sqltext import ident, relation
 from mz_workflows.sdk import (
     Action,
+    App,
     ApprovalClosedError,
-    Endpoint,
     Observable,
     OutcomeUnknownError,
     PermanentError,
@@ -292,55 +291,11 @@ def _raise(error: Exception) -> Callable[[Any, str], Any]:
     return body
 
 
-@dataclass
-class _Fault:
-    path: str
-    status: int | None
-    timeout: bool
-    after_running: bool
-    times: int
-
-
-class _FaultTransport(httpx.AsyncBaseTransport):
-    """Forwards to the ASGI app of the endpoint the request's host names, except
-    for requests a pending fault matches."""
-
-    def __init__(self) -> None:
-        self.inners: dict[str, httpx.AsyncBaseTransport] = {}
-        self.faults: list[_Fault] = []
-        self.batches: list[tuple[str, int]] = []  # (path, items) of every batch sent.
-        self._lock = threading.Lock()
-
-    def _take(self, path: str) -> _Fault | None:
-        with self._lock:
-            for f in self.faults:
-                if f.path == path and f.times > 0:
-                    f.times -= 1
-                    return f
-        return None
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        inner = self.inners[request.url.host]
-        if request.url.path in ("/invoke", "/observe"):
-            with self._lock:
-                self.batches.append((request.url.path, len(json.loads(request.content)["requests"])))
-        fault = self._take(request.url.path)
-        if fault is None:
-            return await inner.handle_async_request(request)
-        if fault.after_running:
-            await (await inner.handle_async_request(request)).aread()
-        if fault.timeout:
-            raise httpx.ReadTimeout("injected timeout", request=request)
-        return httpx.Response(
-            fault.status or 503, json={"error": {"type": "Injected", "message": "injected"}}, request=request
-        )
-
-
 class Simulation:
     """Runs workflows on the real engine and runtime, for tests. See the module
     docstring for an example.
 
-    Serves `workflows` with `actions`, `observables` and `views`, as an Endpoint does.
+    Serves `workflows` with `actions`, `observables` and `views`, as an App does.
     Action and observable bodies are replaced by scripts (`sim.action`, `sim.observable`).
     `url` is the Materialize to use (default: $MZ_URL, else a local one). The
     Simulation creates a scratch database there with the world relations and the
@@ -363,14 +318,14 @@ class Simulation:
     `maintenance_every` runs the engine's maintenance on that schedule (real
     time, not scaled), and `maintain` runs it once. By default maintenance does
     not run. It archives a settled case `retention` (real time) after it sealed, or once its
-    retained result expired (scaled, as `ctx.child(retain=)` is). `max_rounds`
-    bounds the rounds of one invocation, and `eager_calls` the calls it
+    retained result expired (scaled, as `ctx.child(retain=)` is). `max_fetches`
+    bounds the fetches of one invocation's read, and `eager_calls` the calls it
     answers inline, as in RuntimeConfig, as do `invoke_concurrency` and
-    `call_concurrency`. `invoke_batch` and `observe_batch` are the most items one
-    batch to the endpoint carries, as in EndpointClient; `batches` lists the
-    batches sent. `runtimes` runs
+    `call_concurrency`. `runtimes` runs
     that many runtimes against the one engine, each with its own owner, as
-    during a rolling deploy.
+    during a rolling deploy. `workers` connects that many workers of each code
+    version to each runtime; `workers` lists the connections, and
+    `stop_workers` and `start_workers` take them away and bring them back.
     """
 
     def __init__(
@@ -383,13 +338,12 @@ class Simulation:
         time_scale: float = 600.0,
         maintenance_every: timedelta | None = None,
         retention: timedelta = DEFAULT_RETENTION,
-        max_rounds: int = 8,
+        max_fetches: int = 8,
         runtimes: int = 1,
         eager_calls: int = 4,
         invoke_concurrency: int = 16,
         call_concurrency: int = 128,
-        invoke_batch: int = 16,
-        observe_batch: int = 64,
+        workers: int = 1,
     ) -> None:
         if time_scale <= 0:
             raise ValueError(f"time_scale must be positive, not {time_scale}")
@@ -397,19 +351,21 @@ class Simulation:
         self._factor = 1 / time_scale
         self._maintenance_every = maintenance_every
         self._retention = retention
-        self._max_rounds = max_rounds
+        self._max_fetches = max_fetches
         self._eager_calls = eager_calls
         self._invoke_concurrency, self._call_concurrency = invoke_concurrency, call_concurrency
-        self._invoke_batch, self._observe_batch = invoke_batch, observe_batch
         self._runtime_count = runtimes
+        self._worker_count = workers
+        self._stopped: set[str] = set()  # Code versions whose workers stay away.
+        self.workers: list[Link] = []
         self._lock = threading.Lock()
         self._observables: dict[str, ObservableScript] = {}
         self._actions: dict[str, ActionScript] = {}
-        self._transport = _FaultTransport()
-        self._endpoints: dict[str, Endpoint] = {}  # By host.
-        self.endpoint = self._serve(workflows, actions, observables, views, "sim")
+        self._faults = Faults()
+        self._apps: dict[str, App] = {}  # By code version.
+        self.app = self._serve(workflows, actions, observables, views, "sim")
         with scaled(self._factor):
-            manifest = self.endpoint.manifest()
+            manifest = self.app.manifest()
 
         base = url or os.environ.get("MZ_URL", DEFAULT_URL)
         self.db = f"sim_{uuid.uuid4().hex[:10]}"
@@ -417,19 +373,23 @@ class Simulation:
             admin.execute(f"CREATE DATABASE {ident(self.db)}")
         self._base = base
         self.url = _url_for(base, self.db)
-        self.conn = psycopg.connect(self.url, autocommit=True)
-        exact_json(self.conn)
-        # One table per relation, with every column any view declares on it.
-        self._views: dict[str, ViewDecl] = {}
-        self._create_world(manifest.views)
-        deploy(self.conn, EngineSchema.from_manifests([manifest]))
-        self.conn.execute("SET search_path = agents, public")
-
         self._client: Client | None = None
+        self._tasks: list[asyncio.Task] = []
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
-        self._thread.start()
-        self._start_runtime()
+        try:
+            self.conn = psycopg.connect(self.url, autocommit=True)
+            exact_json(self.conn)
+            # One table per relation, with every column any view declares on it.
+            self._views: dict[str, ViewDecl] = {}
+            self._create_world(manifest.views)
+            deploy(self.conn, [manifest], replace=True)
+            self.conn.execute("SET search_path = agents, public")
+            self._thread.start()
+            self._start_runtime()
+        except BaseException:
+            self.close()  # A start that failed drops its database too.
+            raise
 
     def _start_runtime(self) -> None:
         self.runtimes = [
@@ -438,33 +398,86 @@ class Simulation:
                     url=self.url,
                     maintenance_every=self._maintenance_every,
                     retention=self._retention,
-                    max_rounds=self._max_rounds,
+                    max_fetches=self._max_fetches,
                     eager_calls=self._eager_calls,
                     invoke_concurrency=self._invoke_concurrency,
                     call_concurrency=self._call_concurrency,
                     sweep=timedelta(minutes=1) / self.time_scale,
                     error_retry=timedelta(minutes=5) / self.time_scale,
-                    endpoints=[
-                        EndpointClient(
-                            f"http://{host}",
-                            transport=self._transport,
-                            invoke_batch=self._invoke_batch,
-                            observe_batch=self._observe_batch,
-                        )
-                        for host in self._endpoints
-                    ],
                 )
             )
             for _ in range(self._runtime_count)
         ]
         self.runtime = self.runtimes[0]
-        self._tasks: list[asyncio.Task] = asyncio.run_coroutine_threadsafe(self._spawn(), self._loop).result()
+        self._tasks = asyncio.run_coroutine_threadsafe(self._spawn(), self._loop).result()
         deadline = time.monotonic() + 30
-        while not all(r.started.is_set() for r in self.runtimes):
-            self._raise_if_dead()
-            if time.monotonic() > deadline:
-                raise TimeoutError("the runtime did not start")
-            time.sleep(0.05)
+
+        def wait(reached: Callable[[Runtime], bool], what: str) -> None:
+            while not all(reached(r) for r in self.runtimes):
+                self._raise_if_dead()
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"the runtime did not {what}")
+                time.sleep(0.02)
+
+        wait(lambda r: r.listening.is_set(), "load its deployed set")
+        self.workers = []
+        asyncio.run_coroutine_threadsafe(self._connect(None), self._loop).result(timeout=30)
+        wait(lambda r: r.started.is_set(), "start")
+
+    async def _connect(self, code_version: str | None) -> None:
+        """Connects `workers` workers of each app, or of the one at `code_version`, to every runtime."""
+        with scaled(self._factor):
+            for r in self.runtimes:
+                for e in self._apps.values():
+                    if e.code_version in self._stopped or code_version not in (None, e.code_version):
+                        continue
+                    for i in range(self._worker_count):
+                        joined = await link(r.dispatcher, e, faults=self._faults, name=f"{e.code_version}-{i}")
+                        if not joined.connected:
+                            raise RuntimeError(f"the runtime refused a worker of {e.code_version}")
+                        self.workers.append(joined)
+
+    def stop_workers(self, code_version: str | None = None, *, drain: bool = False) -> None:
+        """Disconnects every worker, or those of `code_version`, and keeps their code versions' workers
+        away across a restart until `start_workers`. By default they go as a crashed process does: what
+        they were running gets no answer. With `drain` they answer what they have first. Work for a
+        version with no worker waits."""
+        self._stopped |= set(self._apps) if code_version is None else {code_version}
+
+        async def stop() -> None:
+            gone = [w for w in self.workers if code_version is None or w.code_version == code_version]
+            for w in gone:
+                if drain:
+                    await w.stop()
+                else:
+                    w.kill()
+                await w.closed()
+                w.worker.close()
+                self.workers.remove(w)
+
+        asyncio.run_coroutine_threadsafe(stop(), self._loop).result(timeout=60)
+
+    def start_workers(self, code_version: str | None = None) -> None:
+        """Connects fresh workers of every code version, or of `code_version`, to every runtime."""
+        if code_version is None:
+            self._stopped.clear()
+        else:
+            self._stopped.discard(code_version)
+        asyncio.run_coroutine_threadsafe(self._connect(code_version), self._loop).result(timeout=30)
+
+    def kill_worker(self, worker: Link) -> None:
+        """Disconnects one of `workers` as a crash does: what it was running gets no answer."""
+
+        async def kill() -> None:
+            worker.kill()
+            await worker.closed()
+            self.workers.remove(worker)
+
+        asyncio.run_coroutine_threadsafe(kill(), self._loop).result(timeout=30)
+
+    def sent(self, kind: KindName) -> int:
+        """How many items of `kind` (`invoke`, `observe`, `act`) the running runtimes handed to workers."""
+        return sum(r.dispatcher.sent[Kind(kind)] for r in self.runtimes)
 
     def _serve(
         self,
@@ -473,10 +486,9 @@ class Simulation:
         observables: Sequence[Observable],
         views: Sequence[View],
         code_version: str,
-    ) -> Endpoint:
-        """An endpoint of `workflows` at `code_version`, routed by the transport.
-        Its observables and actions are copies whose bodies are the scripts, which
-        every code version shares by name."""
+    ) -> App:
+        """An app of `workflows` at `code_version`. Its observables and actions are copies whose
+        bodies are the scripts, which every code version shares by name."""
         for t in observables:
             self._observables.setdefault(t.name, ObservableScript(t))
         for a in actions:
@@ -484,17 +496,15 @@ class Simulation:
         observable_copies = [t.with_body(self._observables[t.name]._run) for t in observables]
         action_copies = [a.with_body(self._actions[a.name]._run) for a in actions]
         with scaled(self._factor):
-            endpoint = Endpoint(
+            app = App(
                 list(workflows),
                 actions=action_copies,
                 observables=observable_copies,
                 views=views,
                 code_version=code_version,
             )
-        host = "sim" if not self._endpoints else f"sim-{code_version}"
-        self._endpoints[host] = endpoint
-        self._transport.inners[host] = httpx.ASGITransport(app=endpoint.app())
-        return endpoint
+        self._apps[code_version] = app
+        return app
 
     def deploy(
         self,
@@ -505,9 +515,9 @@ class Simulation:
         views: Sequence[View] = (),
         replace: bool = False,
     ) -> None:
-        """Serves `workflows` at `code_version` beside the code already served, as
-        a second endpoint process would, then redeploys the engine and restarts
-        the runtime. Its actions and observables share the scripts of those already
+        """Deploys `workflows` at `code_version` beside the code already deployed
+        and connects workers serving it, as a second set of worker processes
+        would be, then restarts the runtime. Its actions and observables share the scripts of those already
         served under the same name. The first code version is "sim".
 
         While two versions serve a workflow, its cases run the version its
@@ -518,27 +528,41 @@ class Simulation:
             sim.deploy(v2.wf, code_version="v2", actions=[refund], views=[orders])
             sim.rollout(wf, "v2")  # Every open case re-runs on v2.
 
-        With `replace`, the new code replaces every version served, as a single
-        endpoint redeployed with a new code version. Every open case then
-        re-runs on it.
+        With `replace`, the new code replaces every version deployed, as
+        `mz-workflows deploy --replace` does. Every open case then re-runs on it.
 
         Raises ValueError for a code version already served."""
-        if any(e.code_version == code_version for e in self._endpoints.values()):
+        if code_version in self._apps:
             raise ValueError(f"code version {code_version!r} is already served")
         asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
         if replace:
-            self._endpoints.clear()
-            self._transport.inners.clear()
-        endpoint = self._serve(workflows, actions, observables, views, code_version)
+            self._apps.clear()
+        app = self._serve(workflows, actions, observables, views, code_version)
         if replace:
-            self.endpoint = endpoint
+            self.app = app
         with scaled(self._factor):
-            manifests = [e.manifest() for e in self._endpoints.values()]
+            manifest = app.manifest()
         with self._lock:
-            self._create_world(manifests[-1].views)
-            deploy(self.conn, EngineSchema.from_manifests(manifests))
+            self._create_world(manifest.views)
+            deploy(self.conn, [manifest], replace=replace)
             self.conn.execute("SET search_path = agents, public")
         self._start_runtime()
+
+    def retire(self, code_version: str, *, force: bool = False) -> dict[str, int]:
+        """Removes `code_version` from the deployed set, as `mz-workflows retire` does, disconnects its
+        workers and restarts the runtime. Raises RetireRefused while something names the version,
+        unless `force`."""
+        from mz_workflows.runtime.deploy import retire
+
+        with self._lock:
+            try:
+                uses = retire(self.conn, code_version, force=force)
+            finally:
+                self.conn.execute("SET search_path = agents, public")
+        asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
+        self._apps.pop(code_version, None)
+        self._start_runtime()
+        return uses
 
     async def _spawn(self) -> list[asyncio.Task]:
         return [asyncio.create_task(self._run_scaled(r)) for r in self.runtimes]
@@ -552,6 +576,11 @@ class Simulation:
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        for w in self.workers:
+            w.kill()
+            await w.closed()
+            w.worker.close()
+        self.workers = []
 
     async def _run_scaled(self, runtime: Runtime) -> None:
         with scaled(self._factor):
@@ -609,7 +638,7 @@ class Simulation:
         force: bool = False,
     ) -> RolloutPlan | None:
         """Moves the open cases of `workflow` to the code version `to` that this
-        Simulation serves, as `Client.rollout` does with its endpoint. Settle
+        Simulation serves, as `Client.rollout` does with its App. Settle
         afterwards to let the moved cases re-run.
 
             print(sim.rollout(wf, "v2", plan=True))  # What would change, nothing written
@@ -618,24 +647,18 @@ class Simulation:
         from mz_workflows.runtime.db import Database
         from mz_workflows.runtime.rollout import apply_rollout, plan_rollout
 
-        hosts = [h for h, e in self._endpoints.items() if e.code_version == to]
-        if not hosts:
+        app = self._apps.get(to)
+        if app is None:
             raise ValueError(f"this Simulation serves no code version {to!r}")
 
         async def run() -> RolloutPlan | None:
             with scaled(self._factor):
-                endpoint = EndpointClient(
-                    f"http://{hosts[0]}",
-                    transport=self._transport,
-                    invoke_batch=self._invoke_batch,
-                    observe_batch=self._observe_batch,
-                )
                 conn = await Database(self.url, "agents").connect()
                 try:
                     if plan:
                         return await plan_rollout(
                             conn,
-                            endpoint,
+                            app,
                             name_of(workflow),
                             to,
                             canary_percent=canary_percent,
@@ -643,7 +666,7 @@ class Simulation:
                         )
                     return await apply_rollout(
                         conn,
-                        endpoint,
+                        app,
                         name_of(workflow),
                         to,
                         canary_percent=canary_percent,
@@ -652,7 +675,6 @@ class Simulation:
                     )
                 finally:
                     await conn.close()
-                    await endpoint.close()
 
         return asyncio.run_coroutine_threadsafe(run(), self._loop).result(timeout=300)
 
@@ -664,24 +686,24 @@ class Simulation:
         asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
         self._start_runtime()
 
-    def batches(self, path: str) -> list[int]:
-        """The number of items in each batch the runtime sent to `path` (`/invoke` or `/observe`), oldest first."""
-        with self._transport._lock:
-            return [n for p, n in self._transport.batches if p == path]
-
     def fail_requests(
-        self, path: str, *, status: int = 503, timeout: bool = False, after_running: bool = False, times: int = 1
+        self,
+        kind: KindName,
+        *,
+        refuse: bool = False,
+        timeout: bool = False,
+        after_running: bool = False,
+        times: int = 1,
     ) -> None:
-        """Makes the next `times` runtime requests to `path` (`/invoke`, `/observe`,
-        `/act`) fail: with HTTP `status`, or with a timeout when `timeout` is set.
-        A request to `/invoke` or `/observe` is a batch, and every item in it fails.
-        With `after_running`, the endpoint handles the request first and only the
-        response is lost, so an action body runs and the runtime cannot tell.
+        """Makes the next `times` items of `kind` (`invoke`, `observe`, `act`) the runtime sends fail: the
+        worker answers that it failed the item, or with `timeout` that the item passed its deadline, and
+        the runtime has no answer from the body either way. With `refuse` the worker refuses the item as
+        one it does not serve, which parks the work. With `after_running`, the worker runs the item first
+        and only its answer is lost, so an action body runs and the runtime cannot tell.
 
-            sim.fail_requests("/act", after_running=True)  # the refund happens, the answer is lost
+            sim.fail_requests("act", after_running=True)  # the refund happens, the answer is lost
         """
-        with self._transport._lock:
-            self._transport.faults.append(_Fault(path, status, timeout, after_running, times))
+        self._faults.fail(kind, refuse=refuse, timeout=timeout, after_running=after_running, times=times)
 
     def _create_world(self, views: Sequence[ViewDecl]) -> None:
         """Creates the table of each relation not created yet, and adds the
@@ -717,10 +739,8 @@ class Simulation:
 
     def maintain(self) -> None:
         """Runs the engine's maintenance once, with the Simulation's `retention`."""
-        with scaled(self._factor):
-            engine = EngineSchema.from_manifests([e.manifest() for e in self._endpoints.values()])
         with self._lock:
-            maintain(self.conn, engine, retention=self._retention)
+            maintain(self.conn, retention=self._retention)
             self.conn.execute("SET search_path = agents, public")
 
     def table(self, view: View) -> Table:
@@ -981,16 +1001,23 @@ class Simulation:
         return [{"effect_id": r[0], "args": r[1], "status": r[2]} for r in rows]
 
     def close(self) -> None:
-        """Stops the runtime and drops the scratch database."""
-        # Let the runtime shut down (and close its connections) before stopping the loop.
-        asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
-        self._loop.call_soon_threadsafe(self._loop.stop)
-        self._thread.join(timeout=5)
-        if self._client is not None:
-            self._client.close()
-        self.conn.close()
-        with psycopg.connect(self._base, autocommit=True) as admin:
-            admin.execute(f"DROP DATABASE IF EXISTS {ident(self.db)} CASCADE")
+        """Stops the runtime and drops the scratch database. The database is dropped even when stopping the
+        runtime fails or times out, or the Simulation did not finish starting."""
+        try:
+            if self._thread.is_alive():
+                # Let the runtime shut down (and close its connections) before stopping the loop.
+                try:
+                    asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
+                finally:
+                    self._loop.call_soon_threadsafe(self._loop.stop)
+                    self._thread.join(timeout=5)
+            if self._client is not None:
+                self._client.close()
+            if (conn := getattr(self, "conn", None)) is not None:
+                conn.close()
+        finally:
+            with psycopg.connect(self._base, autocommit=True) as admin:
+                admin.execute(f"DROP DATABASE IF EXISTS {ident(self.db)} CASCADE")
 
     def __enter__(self) -> Simulation:
         return self

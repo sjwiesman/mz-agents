@@ -18,39 +18,46 @@ This page describes the processes of a deployment, the tables and views the engi
                           │ runtime (one per engine schema)          │
                           │   Invoker  Caller  gate  Sealer  stays   │
                           │   sweep    maintenance                   │
-                          └───┬───────────┬──────────┬───────────────┘
-                 POST /invoke │ POST /observe│          │ POST /act
-                          ┌───▼───────────▼──────────▼───────────────┐
-                          │ endpoints (stateless HTTP, one per code  │
-                          │ version): workflow, observable and action code │
+                          │   listens for workers (WebSocket)        │
+                          └───▲──────────────────────────────────────┘
+                     workers  │ Invoke, Observe, Act and their answers,
+                     dial     │ on one connection per worker
+                          ┌───┴──────────────────────────────────────┐
+                          │ workers (stateless, a pool per code      │
+                          │ version): workflow, observable and       │
+                          │ action code                              │
                           └──────────────────────────────────────────┘
 ```
 
 **Materialize** holds every row the engine writes, plus the relations your workflows read, which arrive from your source systems by change data capture (CDC). The engine is a set of tables and SQL views in one schema, `agents` by default, called the *engine schema*. The views decide everything. Materialize keeps them up to date incrementally: when a row changes, only the work that the change affects is redone.
 
-**The runtime** is a Python process, started with `mz-workflows run`. It is the only process besides clients that connects to Materialize. It subscribes to five views, reads a few others at a point in time, and inserts rows. It decides nothing that a view does not decide first. Run exactly one runtime per engine schema (see [one runtime at a time](setup.md#one-runtime-at-a-time)).
+**The runtime** is a Python process, started with `mz-workflows run`. It is the only process besides clients that connects to Materialize. It subscribes to five views, reads a few others at a point in time, and inserts rows. It decides nothing that a view does not decide first. It also listens for workers, and hands them the bodies and actions to run. Run exactly one runtime per engine schema (see [one runtime at a time](setup.md#one-runtime-at-a-time)).
 
-**Endpoints** host your code behind HTTP, started with `mz-workflows serve`. An endpoint holds no state between requests and never connects to Materialize. Each serves one code version of a set of workflows, with their observables and actions. One runtime can talk to many endpoints, for example the current version and a new one during a rollout.
+**Workers** host your code, started with `mz-workflows serve`, which runs one worker process per core, each with its own connection. A worker serves an `App`, the object that lists one code version of a set of workflows with their observables and actions. It dials the runtime, holds no state between items, and never connects to Materialize. One runtime serves many workers: several of one code version for throughput, and those of the current version and a new one during a rollout.
 
 **Clients** are your applications and operators. They talk to Materialize with SQL, usually through `mz_workflows.client.Client` or the CLI. Every client write is one inserted row, which the runtime sees as soon as Materialize ingests it.
 
-**Models** are called from observables, so they run in the endpoint, with the endpoint's credentials. The runtime calls the observable through `POST /observe` and records each answer, so a body that runs again reads the recorded answer instead of calling the model again.
+**Models** are called from observables, so they run in the worker, with the worker's credentials. The runtime sends the observable to a worker as an `Observe` item and records each answer, so a body that runs again reads the recorded answer instead of calling the model again.
 
-For development, `mz-workflows dev` runs one endpoint and the runtime in one process. They still talk HTTP.
+For development, `mz-workflows dev` runs the runtime and one worker in one process. They still talk over a WebSocket, on a local port.
 
-## The endpoint protocol
+## The worker connection
 
-The runtime calls endpoints over HTTP. You do not call these routes yourself, but you see them in logs and load balancer configuration.
+The runtime listens on a WebSocket at `/connect`, and each worker dials it and keeps one connection open. A worker needs no inbound port and no address the runtime can reach. You do not send these messages yourself, but you see their names in logs and traces.
 
-| Route | Purpose |
-|---|---|
-| `GET /manifest` | Returns the endpoint's declarations: workflows, the relations they read, actions, observables, and its code version. |
-| `POST /invoke` | Runs one round of one case's body against a snapshot of values. |
-| `POST /observe` | Runs an observable body. |
-| `POST /act` | Runs an action body: the request that changes an external system. |
-| `GET /healthz` | Answers liveness. Use it for health checks. |
+| Message | Direction | Purpose |
+|---|---|---|
+| `Hello` | worker to runtime | The first message: the worker's manifest (its declarations, code version and build) and how many items of each kind it takes at once. |
+| `Welcome` | runtime to worker | Admits the worker. The runtime admits only a worker whose manifest is in the [deployed set](deploying.md#installing-the-engine), and closes the connection of any other with the reason `not deployed`. |
+| `Invoke` | runtime to worker | Runs one case's body against a snapshot of values. |
+| `Fetch`, `Values` | worker to runtime, and back | Asks for keys the body read that the snapshot lacks, and answers with their values at the same `read_at`. |
+| `Observe` | runtime to worker | Runs an observable body. |
+| `Act` | runtime to worker | Runs an action body: the request that changes an external system. |
+| `Draining` | worker to runtime | The worker is stopping: it takes no new items and answers the ones it has. |
 
-Every route but `/healthz` requires the header `Mz-Agents-Protocol: 1`. When the environment variable `MZ_WORKFLOWS_SECRET` is set, every route but `/healthz` also requires `Authorization: Bearer <secret>`, and the runtime and CLI send it. An endpoint refuses an invocation for a code version it does not serve.
+Each `Invoke`, `Observe` and `Act` is one *item*, answered by one result message. Items share the connection and are answered in any order. The workers of one code version form a *pool*, and an item goes to the connection of its pool with the most free capacity. The runtime takes a place on a worker before it does anything else for an item, so with no worker of a code version connected it reads nothing, reserves nothing and sends nothing for that version: the work waits.
+
+The connection is authenticated by a shared bearer token and encrypted with TLS outside the local machine. [Connecting workers to the runtime](setup.md#connecting-workers-to-the-runtime) explains both. `docs/protocol.md` in the repository specifies the messages in full.
 
 ## The tables
 
@@ -151,7 +158,7 @@ The runtime runs five subscription loops, an effect sweep and a maintenance time
 
 | Loop | Watches | Does |
 |---|---|---|
-| Invoker | `due` | Runs a due case's body on its endpoint and records the run. |
+| Invoker | `due` | Runs a due case's body on a worker of its code version and records the run. |
 | Caller | `open_calls` | Answers an observation and records the result. |
 | Gate | `eligible` | Admits and sends an effect and records outbox rows. |
 | Sealer | `sealing` | Rechecks a run and writes the seal of its case, step or iteration. |
@@ -160,11 +167,11 @@ The runtime runs five subscription loops, an effect sweep and a maintenance time
 | Sweep | `attempting` effects this process is not working on | Passes each to the gate. Runs at start and every `RuntimeConfig.sweep`. |
 | Maintenance | a timer | Deletes stale rows and archives ended cases every `RuntimeConfig.maintenance_every`. |
 
-**Watching.** Each loop holds a `SUBSCRIBE` on its view and keeps the view's rows in memory. A work queue hands each row to a handler, at most one in flight per row key, with bounded concurrency per loop (`RuntimeConfig.invoke_concurrency`, `call_concurrency`, `effect_concurrency`, `seal_concurrency`) and backoff on failure. Requests to an endpoint's `/invoke` and `/observe` are coalesced into batches; see [batching](setup.md#batching). Every handler takes its decision from a fresh read of its own, so a stale row in memory never causes a wrong write.
+**Watching.** Each loop holds a `SUBSCRIBE` on its view and keeps the view's rows in memory. A work queue hands each row to a handler, at most one in flight per row key, with bounded concurrency per loop (`RuntimeConfig.invoke_concurrency`, `call_concurrency`, `effect_concurrency`, `seal_concurrency`) and backoff on failure. A handler whose work goes to a worker first takes a place on a connected worker of the right code version, and leaves the queue to wait when none is free. Every handler takes its decision from a fresh read of its own, so a stale row in memory never causes a wrong write.
 
-**Invoking.** For a due case, the Invoker opens a read transaction and fixes a logical time `read_at`. It sends the body a snapshot of the keys it expects the body to read. If the body touches a key not in the snapshot, the endpoint answers `needs`, and the Invoker reads the missing keys at the same `read_at` and invokes again. When the body returns, waits or fails, the Invoker records the run, its reads and its declarations in one write transaction. If the run waits only on observations it asked for the first time, the Invoker answers them at once and runs the case again, up to `RuntimeConfig.eager_calls` calls and `eager_time` per invocation.
+**Invoking.** For a due case, the Invoker opens a read transaction and fixes a logical time `read_at`. It sends the body a snapshot of the keys it expects the body to read. If the body touches a key not in the snapshot, the worker asks for it with `Fetch`, the Invoker reads it in the same transaction, at the same `read_at`, and answers with `Values`, and the worker runs the body again from the top. When the body returns, waits or fails, the Invoker records the run, its reads and its declarations in one write transaction. If the run waits only on observations it asked for the first time, the Invoker answers them at once and runs the case again, up to `RuntimeConfig.eager_calls` calls and `eager_time` per invocation.
 
-**The gate** has one handler per action and business key. It reserves the key with an `admitted` row and rechecks in one read: whether the effect is admissible, who holds its key, the effect it updates, the ended effects of its key, and whether a valid run commits it. If the recheck passes it records the commitment, then writes `attempting` with what it read, or `released` if it does not. Then it calls `POST /act` and writes the answer: `confirmed`, `failed` or `unknown`, or nothing for a lost response. An `attempting` effect that this process is not already sending is *uncertain*: a request may have reached the target. It is sent again if its [idempotency window](../concepts/effects.md) is still open, and marked `unknown` if the window has closed.
+**The gate** has one handler per action and business key. It first takes a place on a worker of the effect's code version, so nothing is reserved for an effect no worker can run. It reserves the key with an `admitted` row and rechecks in one read: whether the effect is admissible, who holds its key, the effect it updates, the ended effects of its key, and whether a valid run commits it. If the recheck passes it records the commitment, then writes `attempting` with what it read, or `released` if it does not. Then it sends `Act` to the worker and writes the answer: `confirmed`, `failed` or `unknown`, or nothing for a lost response, which includes a worker that died with the action in flight. An `attempting` effect that this process is not already sending is *uncertain*: a request may have reached the target. It is sent again if its [idempotency window](../concepts/effects.md) is still open, and marked `unknown` if the window has closed.
 
 **Sealing.** The Sealer handles one case and scope at a time. It writes a `reserved` seal, rechecks that the run still holds, then writes `sealed` or `released`. A sealed case seal ends the case: what its ending run declared stays (commits only), and what a child of it maintains stays while the child's newest done run declares it. A sealed step or iteration keeps its result. See [acceptance and seals](../concepts/acceptance-and-seals.md).
 
@@ -180,10 +187,10 @@ The guide describes the execution model in `formal/MODEL.md`. The engine differs
 - **The undo wait covers orphans only.** An undo case's undo waits while an asker of its effect is not decided (`undo_waits`). An undo a case asks for with `ctx.undo()` is not checked against the model's `asked_undo` rule (K4.3).
 - **Connections do not ask for strict serializability.** The runtime and `Client` rely on Materialize's defaults: they do not set `transaction_isolation = 'strict serializable'`, and the runtime does not refuse to start without it (K8).
 - **`Client.resolve_conflict` checks nothing.** It inserts the operator's choice as given. The model accepts a key whose holder is `failed` and refuses one whose holder is `unknown` (DD24).
-- **A start recovers before the loops.** A starting runtime adopts the effects left `admitted` or `attempting` and the seals left `reserved` before it starts its loops. The model has no recovery pass: the loops alone pick the work up (K5.7, K7).
+- **A start has a recovery pass.** A starting runtime adopts the seals left `reserved` before it starts its loops, and the effects left `admitted` or `attempting` beside them. The model has no recovery pass: the loops alone pick the work up (K5.7, K7).
 - **The runtime keeps no set of fresh effects.** An effect this process is sending is tracked by the task sending it, not by a set the gate's `attempt` reads (K5.4).
 - **No `issue:` key.** The SDK finds the next issue of an effect the engine undid by reading `outcome:` keys. The model serves it as `issue:<workflow>/<case>/<effect_id>` (DD30).
 
 ## Code versions
 
-Each endpoint serves one code version, named by its `Endpoint(code_version=...)`. The `rollout` table says which version each workflow runs, optionally with a canary share. Every run records which version it ran on as a read, so changing the rollout re-runs the moved cases on the other version. See [rolling out code](deploying.md#rolling-out-a-new-code-version).
+Each worker serves one code version, named by its `App(code_version=...)`, and the engine records which versions are deployed. The `rollout` table says which version each workflow runs, optionally with a canary share. Every run records which version it ran on as a read, so changing the rollout re-runs the moved cases on the other version. See [rolling out code](deploying.md#rolling-out-a-new-code-version).

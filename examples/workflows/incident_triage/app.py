@@ -37,7 +37,7 @@ from typing import Any, Literal
 import psycopg
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, PermanentError, Workflow, action, observable, view
+from mz_workflows import App, Ctx, Idempotent, PermanentError, Workflow, action, observable, view
 from mz_workflows.runtime.sqltext import trusted
 
 MAX_STEPS = 8  # Model moves per investigation, at most.
@@ -200,7 +200,7 @@ async def triage(ctx: Ctx, inc: Incident) -> str:
     return summary
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[post_status, page, resolve_page],
     observables=[run_query, next_query],

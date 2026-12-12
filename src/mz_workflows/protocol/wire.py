@@ -3,7 +3,7 @@
 Materialize's `numeric` is arbitrary precision, so a JSON number with a fraction
 or an exponent is parsed as a `Decimal`, never as a float, and written back with
 its exact text. Every place that moves values between Materialize, the runtime
-and the endpoint uses these two functions instead of `json.loads`/`json.dumps`.
+and the workers use these two functions instead of `json.loads`/`json.dumps`.
 """
 
 from __future__ import annotations

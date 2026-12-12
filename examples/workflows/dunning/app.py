@@ -34,7 +34,7 @@ The schedule is the `billing.dunning_policy` row, intervals finance can edit.
 schedule moves the deadlines; a re-run never re-sends a reminder already sent,
 because a commit is never sent twice for its (action, business key).
 
-Serve it with `mz-workflows serve examples.workflows.dunning.app:ENDPOINT`.
+Serve it with `mz-workflows serve examples.workflows.dunning.app:APP`.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ from datetime import datetime, timedelta
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Idempotent, NotIdempotent, Retry, Workflow, action, view
+from mz_workflows import App, Ctx, Idempotent, NotIdempotent, Retry, Workflow, action, view
 
 
 class Invoice(BaseModel):
@@ -121,7 +121,7 @@ async def dun(ctx: Ctx, inv: Invoice) -> str:
     return "suspended"
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[send_reminder, suspend, reinstate],
     views=[unpaid, policy],

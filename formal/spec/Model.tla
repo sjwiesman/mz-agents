@@ -89,7 +89,7 @@
 (* The deadline of P's timer is Dl0 or Dl1 by x, of C's DlC, of timer2 Dl2. A  *)
 (* timer key is present exactly when the latest run of the case read it and   *)
 (* `now` has reached that run's deadline, as `current` serves an `after:` key. *)
-(* An absent timer ends the round pending. With RaceP the wait also ends when  *)
+(* An absent timer ends the run pending. With RaceP the wait also ends when    *)
 (* the input w is "1": w stands for a `race:` key. With FiredForm the body     *)
 (* reads the timer with `fired` and returns plainly when it has not fired.     *)
 (*                                                                             *)

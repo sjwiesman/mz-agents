@@ -17,7 +17,7 @@ business key, a settle window and an idempotency key.
         customer = await ctx.observe(READS["get_customer"], {"customer_id": order.customer_id})
         ctx.maintain(create_ticket, Ticket(order_id=ctx.key, ...))
 
-    ENDPOINT = Endpoint([wf], actions=[create_ticket], observables=[*READS.values()], ...)
+    APP = App([wf], actions=[create_ticket], observables=[*READS.values()], ...)
 
 Each call opens a client of its own, so nothing is held between calls. A stdio
 server is started as a subprocess for each call.
@@ -80,7 +80,7 @@ class McpServer:
         argument, the MCP arguments object, and returns what `call` returns. Its
         version is `version` plus a digest of the tool's input and output schemas, so
         recorded answers stop being reused when the server changes what a tool takes
-        or gives. Pass every one to `Endpoint(observables=...)`."""
+        or gives. Pass every one to `App(observables=...)`."""
 
         async def listing() -> list[types.Tool]:
             async with mcp.Client(self.server) as client:

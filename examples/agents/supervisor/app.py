@@ -60,7 +60,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import App, Ctx, Idempotent, Workflow, action, observable, view
 from mz_workflows.agents import Commit, Maintain, Observe, Read, run_agent
 
 SPECIALIST_TURNS = 4
@@ -306,7 +306,7 @@ async def handle(ctx: Ctx, t: Ticket) -> Resolution:
     return result.output
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[refund, link_incident, unlink_incident, reply],
     observables=[SUPERVISOR_LLM, BILLING_LLM, TECHNICAL_LLM, error_log],

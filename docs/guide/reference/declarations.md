@@ -1,6 +1,6 @@
 # Declarations
 
-This page is the reference for everything you declare at module level: workflows, steps, views, actions, observables and their policies. Declaring runs no workflow code. An [`Endpoint`](endpoint.md) collects the declarations into the manifest the engine is deployed from.
+This page is the reference for everything you declare at module level: workflows, steps, views, actions, observables and their policies. Declaring runs no workflow code. An [`App`](app.md) collects the declarations into the manifest the engine is deployed from.
 
 For how-tos, see [Workflows and cases](../programming/workflows-and-cases.md), [Reading data](../programming/reading-data.md), [Declaring effects](../programming/actions.md) and [Observables](../programming/observables.md).
 
@@ -24,10 +24,10 @@ Cases come from a relation (`cases=`, a view keyed by the row key: one case for 
 
 | Parameter | Meaning |
 |---|---|
-| `name` | A stable name, unique within the endpoint. It appears in every key of the workflow's cases |
+| `name` | A stable name, unique within the app. It appears in every key of the workflow's cases |
 | `cases` | A [view](#view-function) keyed by the row key column. Each stay of a row is a case, and the row is its input. Without it, cases come from `Client.start` or from a parent's `ctx.child`, and live until `ctx.end` or `Client.stop` |
 | `grace` | How long a row may be gone from `cases` before its case ends. A row back within it resumes the same case, and nothing is undone. Required with `cases`, and `timedelta(0)` ends the case at once. Needs `cases` |
-| `children` | The workflows this one may start with `ctx.child`, as names or `Workflow` objects. `None`, the default, allows every other workflow the endpoint serves. `()` allows none |
+| `children` | The workflows this one may start with `ctx.child`, as names or `Workflow` objects. `None`, the default, allows every other workflow the app serves. `()` allows none |
 
 Raises `UsageError` if `cases` is given without `grace`, if `grace` is given without `cases`, or if `grace` is negative.
 
@@ -49,7 +49,7 @@ def run(self, fn: Callable[[Ctx, Any], Any]) -> Callable[[Ctx, Any], Any]
 
 Decorator. Declares the body, `async def body(ctx, input) -> output`. The annotation of `input` is the type the case input is validated into. With `cases=` and no annotation, the input is the view's row model. Its return value is the case's current outcome, and `ctx.end(value)` ends the case with `value` as its result. Both must be JSON-able. Returns `fn` unchanged.
 
-A workflow has exactly one body. `Endpoint` raises `UsageError` for none or more than one.
+A workflow has exactly one body. `App` raises `UsageError` for none or more than one.
 
 ```python
 @wf.run
@@ -103,7 +103,7 @@ Declares a relation that workflows read with `ctx.rows` and `rows.until`.
 
 Returns a [`View`](#view-class). Raises `UsageError` if `key` is not a column name or `row` is not a pydantic model with at least one field.
 
-Declare views once, at module level, and register them with `Endpoint(views=[...])`. Several views may read one relation with different models, but a relation has one key: an endpoint that sees two keys for one relation raises `UsageError`.
+Declare views once, at module level, and register them with `App(views=[...])`. Several views may read one relation with different models, but a relation has one key: an app that sees two keys for one relation raises `UsageError`.
 
 ```python
 orders = view("support.orders", key="order_id", row=Order)
@@ -147,11 +147,11 @@ def action(
 ) -> Callable[[Callable[[A, str], R | Awaitable[R]]], Action[A, R]]
 ```
 
-Declares an action: a side effect a body asks for with `ctx.maintain` or `ctx.commit`. The decorated body is `fn(args, idempotency_key)`, sync or async. It runs in the endpoint once the gate admits an effect. `idempotency_key` equals the effect ID. Pass it to the target so the target can deduplicate repeats. The body's return value is recorded with the confirmed effect, and awaiting the effect returns it validated into the body's return annotation. It must be JSON-able.
+Declares an action: a side effect a body asks for with `ctx.maintain` or `ctx.commit`. The decorated body is `fn(args, idempotency_key)`, sync or async. It runs in a worker once the gate admits an effect. `idempotency_key` equals the effect ID. Pass it to the target so the target can deduplicate repeats. The body's return value is recorded with the confirmed effect, and awaiting the effect returns it validated into the body's return annotation. It must be JSON-able.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `name` | required | A stable name, unique within the endpoint |
+| `name` | required | A stable name, unique within the app |
 | `key` | required | The argument fields that name the business object. The gate locks on (action, business key). Every listed field must be present in the args |
 | `args` | the annotation of the body's first parameter | The args type, a pydantic model or dataclass |
 | `settle` | `timedelta(0)` | The settle window: how long an effect must stay declared before the gate sends it |
@@ -161,9 +161,9 @@ Declares an action: a side effect a body asks for with `ctx.maintain` or `ctx.co
 | `permanent` | `()` | Exception types that mean "this request did not write, and retrying cannot fix it". The effect fails at once |
 | `retryable` | `()` | Exception types that mean "this request did not write, and trying again may work", like `RetryableError`. List a transport error only when the target cannot have received the request. No type may equal or subclass one in `permanent`: `@action` raises `UsageError` |
 | `on_conflict` | `"hold"` | When cases want different versions of one business key: `"hold"` waits for an operator to choose with `Client.resolve_conflict`. `"first"` sends the version whose settle window ended first, and the others are superseded |
-| `undo` | `None` | The action that reverses a confirmed effect of this one. The endpoint must serve it too. `ctx.maintain` needs it. The engine declares it for a maintained effect the case stops declaring, or whose case ends because its row left or it was stopped, and `ctx.undo()` declares it too |
+| `undo` | `None` | The action that reverses a confirmed effect of this one. The app must serve it too. `ctx.maintain` needs it. The engine declares it for a maintained effect the case stops declaring, or whose case ends because its row left or it was stopped, and `ctx.undo()` declares it too |
 | `undo_args` | the effect's own args | `(args, result) -> undo args`, built from the effect's args and what its body returned. Needs `undo` |
-| `update` | `None` | The action that changes a maintained effect to new args in place, called with the new args when a case maintains the same business key with other args. Without it, the old args are undone and the new ones done. Needs `undo`. The endpoint must serve it too |
+| `update` | `None` | The action that changes a maintained effect to new args in place, called with the new args when a case maintains the same business key with other args. Without it, the old args are undone and the new ones done. Needs `undo`. The app must serve it too |
 | `changes` | `()` | The view fields this action's effects change, as [`Changes`](#changes). Metadata for a lint |
 
 **How the body's outcome is classified:**
@@ -263,7 +263,7 @@ Declares an observable: an external read a body makes with `ctx.observe`. The bo
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `name` | required | A stable name, unique within the endpoint |
+| `name` | required | A stable name, unique within the app |
 | `version` | `"1"` | Part of every call's identity. Bump it when the body's behavior changes, so answers recorded by the old version stop being reused |
 | `retry` | `Retry()`, one attempt | Bounds the attempts of one call |
 
@@ -372,7 +372,7 @@ What counts: an effect spends from the moment the gate admits it, for each windo
 
 Who goes first: when several effects compete for the room left in one partition, the gate admits them in the order their settle windows ended, then by effect ID. A refused effect does not hold room for the effects behind it.
 
-Raises `UsageError` when exactly one of `value` and `value_limit` is given, when neither `rate` nor `value` is given, for an `on_exceed` other than `"wait"` or `"fail"`, for a string `per`, and for two budgets of one action with the same name. A `per` field that is not an argument field fails when the endpoint builds its manifest. `ctx.maintain` and `ctx.commit` raise `UsageError` when `value` returns NaN or an infinity.
+Raises `UsageError` when exactly one of `value` and `value_limit` is given, when neither `rate` nor `value` is given, for an `on_exceed` other than `"wait"` or `"fail"`, for a string `per`, and for two budgets of one action with the same name. A `per` field that is not an argument field fails when the app builds its manifest. `ctx.maintain` and `ctx.commit` raise `UsageError` when `value` returns NaN or an infinity.
 
 ## `Rate`
 

@@ -31,7 +31,7 @@
     },
     "ActRequest": {
       "additionalProperties": false,
-      "description": "One attempt of an admitted effect. The idempotency key is the effect ID.",
+      "description": "One attempt of an admitted effect. The idempotency key is the effect ID. For an update, `action`\nis the update action, `args` the new effect's declared args, and `replaces` the effect it replaces.",
       "properties": {
         "action": {
           "minLength": 1,
@@ -56,10 +56,16 @@
           "title": "Idempotency Key",
           "type": "string"
         },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
+        "replaces": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Replaced"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "workflow": {
           "minLength": 1,
@@ -68,7 +74,6 @@
         }
       },
       "required": [
-        "protocol",
         "workflow",
         "action",
         "effect_id",
@@ -247,91 +252,6 @@
         "material"
       ],
       "title": "Approval",
-      "type": "object"
-    },
-    "BatchItem": {
-      "additionalProperties": false,
-      "description": "One item's answer: exactly one of `response` (an InvokeResponse, or an observable's Ok or ObserveFailure) and\n`error`.",
-      "properties": {
-        "error": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/BatchItemError"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "response": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Response"
-        }
-      },
-      "title": "BatchItem",
-      "type": "object"
-    },
-    "BatchItemError": {
-      "additionalProperties": false,
-      "description": "Why one item of a batch has no response. `bad_request`, `not_found` and `code_version` are the\nrefusals a lone request would get as 400, 404 and 409. `internal` is a failure of the endpoint, not of\nthe body, and `deadline` an item not answered by the batch's deadline.",
-      "properties": {
-        "message": {
-          "default": "",
-          "title": "Message",
-          "type": "string"
-        },
-        "type": {
-          "enum": [
-            "bad_request",
-            "not_found",
-            "code_version",
-            "internal",
-            "deadline"
-          ],
-          "title": "Type",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type"
-      ],
-      "title": "BatchItemError",
-      "type": "object"
-    },
-    "BatchResults": {
-      "additionalProperties": false,
-      "description": "The body of a 200 answer to a batch: one item per request, in the requests' order.",
-      "properties": {
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
-        },
-        "results": {
-          "items": {
-            "$ref": "#/$defs/BatchItem"
-          },
-          "title": "Results",
-          "type": "array"
-        }
-      },
-      "required": [
-        "protocol",
-        "results"
-      ],
-      "title": "BatchResults",
       "type": "object"
     },
     "BudgetDecl": {
@@ -780,62 +700,6 @@
       "title": "Held",
       "type": "object"
     },
-    "HttpError": {
-      "additionalProperties": false,
-      "properties": {
-        "error": {
-          "$ref": "#/$defs/HttpErrorInfo"
-        }
-      },
-      "required": [
-        "error"
-      ],
-      "title": "HttpError",
-      "type": "object"
-    },
-    "HttpErrorInfo": {
-      "additionalProperties": false,
-      "description": "The body of a non-2xx endpoint response. `supported` lists the accepted protocol versions on a\n`protocol_version` error.",
-      "properties": {
-        "message": {
-          "default": "",
-          "title": "Message",
-          "type": "string"
-        },
-        "supported": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "integer"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Supported"
-        },
-        "type": {
-          "enum": [
-            "protocol_version",
-            "bad_request",
-            "not_found",
-            "code_version",
-            "unauthorized",
-            "too_large"
-          ],
-          "title": "Type",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type"
-      ],
-      "title": "HttpErrorInfo",
-      "type": "object"
-    },
     "Idempotent": {
       "additionalProperties": false,
       "properties": {
@@ -856,46 +720,6 @@
         "ttl_ms"
       ],
       "title": "Idempotent",
-      "type": "object"
-    },
-    "InvokeBatch": {
-      "additionalProperties": false,
-      "description": "The body of `POST /invoke`: invocations of distinct cases, answered in order. Items whose run has not\nstarted `deadline_ms` after the batch arrived are answered `deadline`.",
-      "properties": {
-        "deadline_ms": {
-          "anyOf": [
-            {
-              "description": "Milliseconds, or an mz_timestamp in epoch ms",
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Deadline Ms"
-        },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
-        },
-        "requests": {
-          "items": {
-            "$ref": "#/$defs/InvokeRequest"
-          },
-          "maxItems": 256,
-          "minItems": 1,
-          "title": "Requests",
-          "type": "array"
-        }
-      },
-      "required": [
-        "protocol",
-        "requests"
-      ],
-      "title": "InvokeBatch",
       "type": "object"
     },
     "InvokeRequest": {
@@ -924,11 +748,6 @@
           "title": "Invocation Id",
           "type": "string"
         },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
-        },
         "read_at": {
           "description": "Milliseconds, or an mz_timestamp in epoch ms",
           "minimum": 0,
@@ -938,11 +757,6 @@
         "reason": {
           "title": "Reason",
           "type": "string"
-        },
-        "round": {
-          "minimum": 1,
-          "title": "Round",
-          "type": "integer"
         },
         "snapshot": {
           "$ref": "#/$defs/Snapshot"
@@ -964,9 +778,7 @@
         }
       },
       "required": [
-        "protocol",
         "invocation_id",
-        "round",
         "code_version",
         "workflow",
         "case_id",
@@ -979,7 +791,7 @@
     },
     "InvokeResponse": {
       "additionalProperties": false,
-      "description": "The result of one round of one invocation.\n\n`needs` carries only `missing`, the keys to fetch at the same `read_at` before the next round. `pending`,\n`done` and `failed` are recorded as a run. `output` and `finished` go with `done` only, `error` with\n`failed` only, and a failed run records only its reads and logs. Every emitted call or approval must\nbe awaited through a `result:<fingerprint>` read or race ref. `suspended_on` goes with `pending` only\nand names at least one key: the keys read whose values made the body wait, each of them read. Most\nare absent keys whose appearance resumes it. A `row:` key there may be present, when the body waits\nfor a row to change (`rows.until`).\n\n`sleeps_until` goes with `pending` only, and is set exactly when the run is a timed wait: every key of\n`suspended_on` is an `after:` key whose read's `fire_at` is above the request's `read_at`. It is the\nleast of those `fire_at`. The engine accepts such a run as the case's decision until its deadline.\n`verify_invoke` recomputes it.",
+      "description": "The result of one invocation, recorded as a run.\n\n`output` and `finished` go with `done` only, `error` with `failed` only, and a failed run records only\nits reads and logs. Every emitted call or approval must be awaited through a `result:<fingerprint>` read\nor race ref. `suspended_on` goes with `pending` only and names at least one key: the keys read whose\nvalues made the body wait, each of them read. Most are absent keys whose appearance resumes it. A `row:`\nkey there may be present, when the body waits for a row to change (`rows.until`).\n\n`sleeps_until` goes with `pending` only, and is set exactly when the run is a timed wait: every key of\n`suspended_on` is an `after:` key whose read's `fire_at` is above the request's `read_at`. It is the\nleast of those `fire_at`. The engine accepts such a run as the case's decision until its deadline.\n`verify_invoke` recomputes it.",
       "properties": {
         "approvals": {
           "default": [],
@@ -1037,22 +849,9 @@
           "title": "Logs",
           "type": "array"
         },
-        "missing": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "title": "Missing",
-          "type": "array"
-        },
         "output": {
           "$ref": "#/$defs/JsonValue",
           "default": null
-        },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
         },
         "reads": {
           "default": [],
@@ -1086,7 +885,6 @@
         },
         "status": {
           "enum": [
-            "needs",
             "pending",
             "done",
             "failed"
@@ -1104,7 +902,6 @@
         }
       },
       "required": [
-        "protocol",
         "status"
       ],
       "title": "InvokeResponse",
@@ -1185,6 +982,12 @@
           "title": "Actions",
           "type": "array"
         },
+        "build": {
+          "description": "Identifies the code of this build: bodies included, which the declarations leave out",
+          "minLength": 1,
+          "title": "Build",
+          "type": "string"
+        },
         "code_version": {
           "minLength": 1,
           "title": "Code Version",
@@ -1199,7 +1002,7 @@
           "type": "array"
         },
         "protocol": {
-          "const": 1,
+          "const": 2,
           "title": "Protocol",
           "type": "integer"
         },
@@ -1227,6 +1030,7 @@
         "protocol",
         "sdk",
         "code_version",
+        "build",
         "workflows"
       ],
       "title": "Manifest",
@@ -1289,46 +1093,6 @@
         "version"
       ],
       "title": "ObservableDecl",
-      "type": "object"
-    },
-    "ObserveBatch": {
-      "additionalProperties": false,
-      "description": "The body of `POST /observe`: calls with distinct fingerprints, run concurrently and answered in order.\nA call still running `deadline_ms` after the batch arrived is cancelled and answered `deadline`.",
-      "properties": {
-        "deadline_ms": {
-          "anyOf": [
-            {
-              "description": "Milliseconds, or an mz_timestamp in epoch ms",
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Deadline Ms"
-        },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
-        },
-        "requests": {
-          "items": {
-            "$ref": "#/$defs/ObserveRequest"
-          },
-          "maxItems": 256,
-          "minItems": 1,
-          "title": "Requests",
-          "type": "array"
-        }
-      },
-      "required": [
-        "protocol",
-        "requests"
-      ],
-      "title": "ObserveBatch",
       "type": "object"
     },
     "ObserveCall": {
@@ -1425,11 +1189,6 @@
           "title": "Observable",
           "type": "string"
         },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
-        },
         "version": {
           "minLength": 1,
           "title": "Version",
@@ -1442,7 +1201,6 @@
         }
       },
       "required": [
-        "protocol",
         "workflow",
         "observable",
         "version",
@@ -1535,6 +1293,32 @@
       "title": "Read",
       "type": "object"
     },
+    "Replaced": {
+      "additionalProperties": false,
+      "description": "The effect an update replaces: its action, its ID, and what its body returned when it confirmed.",
+      "properties": {
+        "action": {
+          "minLength": 1,
+          "title": "Action",
+          "type": "string"
+        },
+        "effect_id": {
+          "pattern": "^[0-9a-f]{32}$",
+          "title": "Effect Id",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "required": [
+        "action",
+        "effect_id",
+        "result"
+      ],
+      "title": "Replaced",
+      "type": "object"
+    },
     "RetryPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -1603,7 +1387,7 @@
     },
     "Snapshot": {
       "additionalProperties": false,
-      "description": "What a case can see at `read_at`. `values` holds present keys, `absent` names keys known to be absent.\nA key in neither is unknown, and a body that touches it answers `needs`.",
+      "description": "What a case can see at `read_at`. `values` holds present keys, `absent` names keys known to be absent.\nA key in neither is unknown: the worker fetches it before the body that touches it runs again.",
       "properties": {
         "absent": {
           "default": [],
@@ -1805,5 +1589,5 @@
       "type": "object"
     }
   },
-  "title": "mz-workflows protocol v1"
+  "title": "mz-workflows protocol v2 models"
 }

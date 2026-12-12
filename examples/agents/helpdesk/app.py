@@ -50,7 +50,7 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 Serve it against a running helpdesk:
 
     uv run python -m examples.workflows.mcp_helpdesk.server &
-    HELPDESK_MCP_URL=http://127.0.0.1:8931/mcp uv run mz-workflows dev examples.agents.helpdesk.app:ENDPOINT
+    HELPDESK_MCP_URL=http://127.0.0.1:8931/mcp uv run mz-workflows dev examples.agents.helpdesk.app:APP
 
 Settle windows are a second so the demo runs quickly.
 """
@@ -66,9 +66,9 @@ from pydantic import BaseModel, Field
 
 from examples.models import model
 from mz_workflows import (
+    App,
     Budget,
     Ctx,
-    Endpoint,
     Idempotent,
     NotIdempotent,
     OutcomeUnknownError,
@@ -227,7 +227,7 @@ async def handle(ctx: Ctx, order: LateOrder) -> str:
     return ctx.keep().output or "no decision yet"
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[create_ticket, update_ticket, close_ticket, send_message],
     observables=[LLM, *READS.values()],

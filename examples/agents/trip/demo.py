@@ -80,7 +80,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     for record in (app.BOOKED, app.LOG, app.MAILS, app.PROMPTS):
         record.clear()
     fares = {"TP-101": 42000, "TP-105": 69000}
-    async with running_demo("agent_trip", app.ENDPOINT, SETUP, keep=keep, quiet=quiet) as demo:
+    async with running_demo("agent_trip", app.APP, SETUP, keep=keep, quiet=quiet) as demo:
         print("\n1. Ana plans T-1: Boston to Lisbon, Dec 10 to 14, fares up to $600", flush=True)
         demo.sql(
             "INSERT INTO travel.trips VALUES "

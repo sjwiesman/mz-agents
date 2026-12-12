@@ -18,6 +18,7 @@ import pytest
 from mz_workflows import Ctx, ObservableError, PermanentError, Retry, RetryableError, Workflow, observable
 from mz_workflows.runtime import caller as caller_module
 from mz_workflows.runtime.caller import Caller
+from mz_workflows.runtime.dispatch import Lease
 from mz_workflows.runtime.invoker import Invoker
 from mz_workflows.testing import Simulation
 
@@ -84,11 +85,11 @@ def answered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     seen: list[str] = []
     real = Caller._answer
 
-    async def spy(self: Caller, row: tuple) -> None:
+    async def spy(self: Caller, row: tuple, lease: Lease | None = None) -> None:
         task = asyncio.current_task()
         assert task is not None
         seen.append(task.get_name())
-        await real(self, row)
+        await real(self, row, lease)
 
     monkeypatch.setattr(Caller, "_answer", spy)
     return seen
@@ -153,7 +154,7 @@ def test_a_failed_inline_call_is_an_error_result(eager: Simulation, plain: Simul
 def test_a_timed_out_inline_call_is_retried(eager: Simulation, answered: list[str]) -> None:
     """An observe request that times out is retried per the observable's Retry policy,
     inline as through `open_calls`, and its answer is recorded once."""
-    eager.fail_requests("/observe", timeout=True)
+    eager.fail_requests("observe", timeout=True)
     assert eager.start(chain, "slow", {"q": "slow"}).result(WAIT).output == {
         "found": "<slow>",
         "again": "<<slow>!>",

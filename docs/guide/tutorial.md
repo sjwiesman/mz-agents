@@ -34,7 +34,7 @@ The workflow asks a model through observables. In this tutorial each observable'
 Run every stage with the same command, and restart it after each change to `support/app.py`:
 
 ```
-uv run mz-workflows dev support.app:ENDPOINT
+uv run mz-workflows dev support.app:APP
 ```
 
 A small helper for the second terminal opens a ticket for an order of a given size:
@@ -58,7 +58,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Workflow, observable, view
+from mz_workflows import App, Ctx, Workflow, observable, view
 
 
 class Ticket(BaseModel):
@@ -121,7 +121,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     return remedy
 
 
-ENDPOINT = Endpoint([wf], observables=[decide], views=[tickets, orders, payments, policy], code_version="v1")
+APP = App([wf], observables=[decide], views=[tickets, orders, payments, policy], code_version="v1")
 ```
 
 `ctx.rows(view)` reads a view by key, like a dict:
@@ -144,7 +144,7 @@ psql "$MZ_URL" -c "SELECT case_id, output, ended FROM agents.case_outputs"
 
 The case's current outcome is a `refund` remedy for 4000 cents, and `ended` is false. Returning a value does not end a case: the value is what the case currently decides, and the body runs again whenever something it read changes. A case ends when its row leaves the view, when it is stopped, or when the body returns `ctx.end(value)`, which stage 3 adds. So `agents.case_results`, which lists how cases ended, has no row for it yet.
 
-Behind that outcome are two runs. The first run read the chargeback flag and the order, called `decide`, and stopped there, because the answer did not exist yet. The runtime called the observable on your endpoint and recorded the answer. The second run executed the body from the top again, found the answer, and returned the remedy. A run never resumes in the middle. It always starts at the first line, and anything already answered is read back. [Runs and reads](concepts/runs-and-reads.md) explains this.
+Behind that outcome are two runs. The first run read the chargeback flag and the order, called `decide`, and stopped there, because the answer did not exist yet. The runtime had the worker run the observable and recorded the answer. The second run executed the body from the top again, found the answer, and returned the remedy. A run never resumes in the middle. It always starts at the first line, and anything already answered is read back. [Runs and reads](concepts/runs-and-reads.md) explains this.
 
 An observation is identified by the observable, its version and its arguments. A later run that builds the same prompt gets the recorded answer, and one that builds a different prompt asks again. Put in a prompt only what the answer should depend on, and bump the observable's `version` when the model behind it changes.
 
@@ -303,7 +303,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     return ctx.end(remedy)
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[refund, reverse, send_email],
     observables=[decide],
@@ -407,7 +407,7 @@ A step decides once, so it may `ctx.commit` but not `ctx.maintain`: an effect th
 
 ### Draft the reply with a loop
 
-Replace the fixed reply text with a model draft, checked by a second model call, with up to three tries. Add two observables and two prompts, and add the observables to `Endpoint(observables=[decide, write_reply, review])`:
+Replace the fixed reply text with a model draft, checked by a second model call, with up to three tries. Add two observables and two prompts, and add the observables to `App(observables=[decide, write_reply, review])`:
 
 ```python
 class Review(BaseModel):

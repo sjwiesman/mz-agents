@@ -10,7 +10,7 @@ from mz_workflows.testing import Simulation, check_stable, run_step
 
 ## In memory
 
-`run_step` and `check_stable` run a body exactly as the endpoint runs it, with keys answered from memory instead of the engine. They need no Materialize. They do not model durations passing, the gate, or any write: an effect happens as soon as it is answered, and `now` does not move: a timer whose deadline is at or before `now` fires, and a later one never does.
+`run_step` and `check_stable` run a body exactly as a worker runs it, with keys answered from memory instead of the engine. They need no Materialize. They do not model durations passing, the gate, or any write: an effect happens as soon as it is answered, and `now` does not move: a timer whose deadline is at or before `now` fires, and a later one never does.
 
 ### `run_step`
 
@@ -22,7 +22,7 @@ def run_step(
     answers: Mapping[Any, Any] = {},
     now: datetime | None = None,
     events: Mapping[str, Sequence[Any]] = {},
-    endpoint: Endpoint | None = None,
+    app: App | None = None,
     case_id: str = "case",
     standing: StepRun | None = None,
 ) -> StepRun
@@ -38,7 +38,7 @@ Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in 
 | `answers` | Answers to what the code waits on, by key. See below |
 | `now` | `ctx.now`. Default: the wall clock |
 | `events` | Event payloads by name, for `ctx.events` and `ctx.signal` |
-| `endpoint` | The endpoint that serves the code, for its views, `changes=` lint, `undo=` and children. Default: the one `Endpoint` at module level in the body's module that serves the workflow, else one built from that module's declarations |
+| `app` | The `App` of the code, for its views, `changes=` lint, `undo=` and children. Default: the one `App` at module level in the body's module that serves the workflow, else one built from that module's declarations |
 | `case_id` | The case ID |
 | `standing` | An earlier done run of the case, as `run_step` returned it: what `ctx.standing()` reads, and what a pending run holds (`StepRun.holds`). Default: nothing stands |
 
@@ -49,11 +49,11 @@ Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in 
 | An observation | The `Observable` or its name | The result, or a callable taking the args |
 | An approval | Its name | A `Decision`, or `"approved"`, `"rejected"` or `"edited"` |
 | An awaited effect | The `Action` or its name | The action's result |
-| A child | The `Workflow` or its name | The child's output. Without an answer, a child the endpoint serves runs in memory |
+| A child | The `Workflow` or its name | The child's output. Without an answer, a child the app serves runs in memory |
 
 An answer that is an exception is an error result: the observation raises, or the effect fails. An `OutcomeUnknownError` answer leaves the effect `unknown`. What no answer covers stays unanswered, and the run is `"pending"` there. Steps and iterations run inline, and one that ends is sealed at once.
 
-**Raises** `TypeError` for something other than a `Workflow` or a step, `RuntimeError` when the code reads more than 64 rounds of keys or nests children deeper than 16, and `AssertionError` when a pending run awaits an effect whose business key a standing effect of its case holds with other args: the engine would hold the standing one while the run waits, and never send the awaited one. `check_stable` fails the same way.
+**Raises** `TypeError` for something other than a `Workflow` or a step, `RuntimeError` when the code fetches keys more than 64 times in one run or nests children deeper than 16, and `AssertionError` when a pending run awaits an effect whose business key a standing effect of its case holds with other args: the engine would hold the standing one while the run waits, and never send the awaited one. `check_stable` fails the same way.
 
 ```python
 run = run_step(triage, ticket, rows={orders: {"o-1": order}},
@@ -72,7 +72,7 @@ def check_stable(
     apply: Mapping[Action[Any, Any] | str, Callable[[LocalWorld, Any], Any]] = {},
     *,
     events: Mapping[str, Sequence[Any]] = {},
-    endpoint: Endpoint | None = None,
+    app: App | None = None,
     case_id: str = "case",
     now: datetime | None = None,
 ) -> StepRun
@@ -87,7 +87,7 @@ Checks that the effects a body declares do not change its mind once they happen.
 ```python
 check_stable(wf, ticket, world={orders: {...}, payments: {...}}, answers={...},
              apply={refund: lambda w, r: w.table(payments).update(r.order_id, refunded_cents=r.amount_cents)},
-             endpoint=ENDPOINT)
+             app=APP)
 ```
 
 ### `StepRun`
@@ -126,7 +126,7 @@ class LocalEffect:
     compensates: str | None = None
 ```
 
-An effect a run declared. `args` are decoded into the action's args type when the endpoint serves the action, else JSON. `key` is the business key text. `workflow` and `case_id` name the case that declared it.
+An effect a run declared. `args` are decoded into the action's args type when the app serves the action, else JSON. `key` is the business key text. `workflow` and `case_id` name the case that declared it.
 
 ### `LocalRequest`
 
@@ -187,24 +187,29 @@ class Simulation:
         time_scale: float = 600.0,
         maintenance_every: timedelta | None = None,
         retention: timedelta = timedelta(days=7),
-        max_rounds: int = 8,
+        max_fetches: int = 8,
         runtimes: int = 1,
         eager_calls: int = 4,
+        invoke_concurrency: int = 16,
+        call_concurrency: int = 128,
+        workers: int = 1,
     ) -> None
 ```
 
-Runs workflows on the real engine and runtime, for tests. It creates a scratch database on the Materialize at `url` (default `$MZ_URL`, else `DEFAULT_URL`, a local one), creates a table for every relation the views and case relations declare (the key column as text, every other column as jsonb), deploys the engine, serves the workflows in-process, and starts the runtime. Action and observable bodies are replaced by scripts. Use it as a context manager. `close()` stops the runtime and drops the database.
+Runs workflows on the real engine and runtime, for tests. It creates a scratch database on the Materialize at `url` (default `$MZ_URL`, else `DEFAULT_URL`, a local one), creates a table for every relation the views and case relations declare (the key column as text, every other column as jsonb), deploys the engine, starts the runtime, and connects in-process workers serving the workflows to it. Action and observable bodies are replaced by scripts. Use it as a context manager. `close()` stops the runtime and drops the database.
 
 | Parameter | Meaning |
 |---|---|
-| `workflows`, `actions`, `observables`, `views` | What to serve, as for `Endpoint`. The first code version is `"sim"` |
+| `workflows`, `actions`, `observables`, `views` | What to serve, as for `App`. The first code version is `"sim"` |
 | `url` | The Materialize to use |
 | `time_scale` | How many times faster than real time durations pass. At 600, ten minutes take one second |
 | `maintenance_every` | Runs maintenance on this real-time schedule. Default: never. `maintain()` runs it once |
 | `retention` | Real time after which maintenance archives a case that ended by `ctx.end`, by its row leaving or by `stop` |
-| `max_rounds` | The rounds of one invocation, as in the runtime's configuration |
+| `max_fetches` | The fetches one invocation's read answers before it restarts, as in the runtime's configuration |
 | `runtimes` | Run this many runtimes against one engine |
 | `eager_calls` | The calls one invocation answers inline, as in the runtime's configuration |
+| `invoke_concurrency`, `call_concurrency` | As in the runtime's configuration |
+| `workers` | Connect this many workers of each code version to each runtime |
 
 **Raises** `ValueError` for a `time_scale` that is not positive.
 
@@ -236,8 +241,8 @@ Writes (`table`, `cases`, `start`, `send`, `stop`, `respond`) return at once. Ca
 |---|---|
 | `settle(timeout=timedelta(seconds=30))` | Waits until the runtime has nothing left to do: no case due, no call open, no effect eligible or in flight, no case waiting to be sealed. Effects still in their settle window and timers not yet due wait for `advance`. Raises `TimeoutError` after `timeout` of real time, and re-raises the runtime's error if it crashed. Raises `AssertionError` when the engine has notices (`notices()`): a commit declared again with other args, which usually means a cases view whose rows never leave |
 | `advance(by)` | Lets `by` pass, scaled by `time_scale`, then settles |
-| `restart()` | Stops the runtime and starts a new one on the same database, as after a crash or a deploy. Work in flight is abandoned and recovered by the ordinary loops |
-| `fail_requests(path, *, status=503, timeout=False, after_running=False, times=1)` | Makes the next `times` runtime requests to `path` (`"/invoke"`, `"/observe"`, `"/act"`) fail with HTTP `status`, or with a timeout when `timeout` is set. With `after_running`, the endpoint handles the request first and only the response is lost, so an action body runs and the runtime cannot tell |
+| `restart()` | Stops the runtime and starts a new one on the same database, as after a crash or a deploy, and connects the workers to it. Work in flight is abandoned and recovered as a production runtime recovers it |
+| `fail_requests(kind, *, refuse=False, timeout=False, after_running=False, times=1)` | Makes the next `times` items of `kind` (`"invoke"`, `"observe"`, `"act"`) the runtime sends fail. By default the worker answers that it failed the item, and with `timeout` that the item passed its deadline: either way the body did not run and the runtime has no answer from it. With `refuse`, the worker refuses the item as one it does not serve, which parks that work until the runtime restarts. With `after_running`, the worker runs the item first and only its answer is lost, so an action body runs and the runtime cannot tell |
 | `maintain()` | Runs the engine's maintenance once, with the simulation's `retention` |
 
 #### Inspecting
@@ -255,12 +260,25 @@ Writes (`table`, `cases`, `start`, `send`, `stop`, `respond`) return at once. Ca
 | `effects(action) -> list[dict]` | Every effect of `action` ever declared, as `{"effect_id", "args", "status"}`. `status` is `"emitted"` (wanted, not yet admitted), `"dropped"` (not wanted, never admitted), or the effect's state: `"admitted"`, `"attempting"`, `"confirmed"`, `"failed"`, `"unknown"` or `"compensated"` |
 | `client` | A `Client` on the simulation's database, for `pause`, `resume` and `resolve_conflict` |
 
+#### Workers
+
+| Member | Meaning |
+|---|---|
+| `workers` | The connected workers, a list. Each has a `code_version` |
+| `stop_workers(code_version=None, *, drain=False)` | Disconnects every worker, or those of `code_version`, and keeps them away across a `restart` until `start_workers`. By default they go as a crashed process does: what they were running gets no answer. With `drain`, they answer what they have first. Work for a version with no worker waits |
+| `start_workers(code_version=None)` | Connects fresh workers of every code version, or of `code_version` |
+| `kill_worker(worker)` | Disconnects one of `workers` as a crash does: what it was running gets no answer |
+| `sent(kind) -> int` | How many items of `kind` (`"invoke"`, `"observe"`, `"act"`) the running runtimes handed to workers |
+
+`settle` does not wait for work whose code version has no worker connected, so a test can stop the workers, change data, settle, and assert that `sent` did not move.
+
 #### Code versions
 
 | Method | Meaning |
 |---|---|
-| `deploy(*workflows, code_version, actions=(), observables=(), views=(), replace=False)` | Serves `workflows` at `code_version` beside the code already served, redeploys the engine and restarts the runtime. Actions and observables share the scripts of those served under the same name. A workflow served by one version stays pinned to it until a rollout moves it. With `replace`, the new code replaces every served version, and every open case re-runs on it. Raises `ValueError` for a version already served |
-| `rollout(workflow, to, *, plan=False, canary_percent=0, drain=False, force=False) -> RolloutPlan \| None` | As `Client.rollout`, against the endpoint this simulation serves at `to`. Raises `ValueError` if it serves no such version. Settle afterwards |
+| `deploy(*workflows, code_version, actions=(), observables=(), views=(), replace=False)` | Deploys `workflows` at `code_version` beside the code already deployed, restarts the runtime and connects workers serving the new version. Actions and observables share the scripts of those served under the same name. A workflow served by one version stays pinned to it until a rollout moves it. With `replace`, the new code replaces every deployed version, as `mz-workflows deploy --replace` does, and every open case re-runs on it. Raises `ValueError` for a version already served |
+| `retire(code_version, *, force=False) -> dict[str, int]` | Removes `code_version` from the deployed set, as `mz-workflows retire` does, disconnects its workers and restarts the runtime. Returns what still named the version, counted by kind. Raises `RetireRefused` (`mz_workflows.runtime.deploy`) while a rollout, an open case, an effect in flight or an open call names it, unless `force` |
+| `rollout(workflow, to, *, plan=False, canary_percent=0, drain=False, force=False) -> RolloutPlan \| None` | As `Client.rollout`, against the app this simulation serves at `to`. Raises `ValueError` if it serves no such version. Settle afterwards |
 
 ### `Table`
 

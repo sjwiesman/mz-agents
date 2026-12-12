@@ -12,7 +12,7 @@ from mz_workflows.testing_local import run_step
 
 
 def ask(request: dict[str, Any]) -> list[dict[str, Any]]:
-    """Answers a model turn with the stand-in, as the endpoint's observable body would."""
+    """Answers a model turn with the stand-in, as the app's observable body would."""
     return asyncio.run(app.LLM(request))
 
 

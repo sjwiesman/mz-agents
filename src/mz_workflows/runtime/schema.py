@@ -33,7 +33,7 @@ from importlib import resources
 from typing import Any
 
 from mz_workflows.protocol.keys import escape
-from mz_workflows.protocol.models import Manifest, WorkflowDecl
+from mz_workflows.protocol.models import ActionDecl, Manifest, WorkflowDecl
 from mz_workflows.runtime.sqltext import column, esc, ident, lit, relation
 
 DEFAULT_RETENTION = timedelta(days=7)
@@ -47,6 +47,15 @@ class SchemaError(ValueError):
 
 def _sql_file(name: str) -> str:
     return resources.files("mz_workflows.runtime").joinpath("sql", name).read_text()
+
+
+def tables_sql() -> str:
+    """The engine's tables, which no manifest changes."""
+    return _sql_file("tables.sql")
+
+
+# What the generated SQL holds one row per action for, so every manifest of a set must agree on it.
+_ENGINE_VISIBLE = ("budgets", "on_conflict", "settle_ms", "undo", "update", "detail")
 
 
 def _views_template() -> str:
@@ -79,10 +88,13 @@ class EngineSchema:
 
         A workflow declared by several manifests must declare the same case source in each.
         Relations merge: their keys must agree, and their columns are the union. Raises SchemaError
-        otherwise. Beyond that, the first manifest's declaration of a workflow is kept, and the last
-        manifest's budget and conflict policy for an action win.
+        otherwise. An action declared by several manifests must declare the same budgets, conflict
+        policy, settle window, undo, update and detail fields in each: the engine holds one of each per
+        action. Retry and idempotency may differ by version. Beyond that, the first manifest's declaration
+        of a workflow is kept.
         """
         workflows: dict[str, WorkflowDecl] = {}
+        actions: dict[str, tuple[ActionDecl, str]] = {}
         relations: dict[str, Relation] = {}
 
         def add_relation(name: str, key: str, columns: list[str], by: str) -> None:
@@ -108,6 +120,14 @@ class EngineSchema:
                     add_relation(wf.cases.relation, wf.cases.key, wf.cases.columns, f"{wf.name}@{m.code_version}")
             for v in m.views:
                 add_relation(v.relation, v.key, v.columns, f"views@{m.code_version}")
+            for a in m.actions:
+                first, by = actions.setdefault(a.name, (a, m.code_version))
+                differ = [f for f in _ENGINE_VISIBLE if getattr(first, f) != getattr(a, f)]
+                if differ:
+                    raise SchemaError(
+                        f"action {a.name}: code versions {by} and {m.code_version} declare different "
+                        f"{', '.join(differ)}. Give the changed action a new name, or retire {by} first"
+                    )
         return cls(workflows, relations, tuple(manifests))
 
     def _workflows(self) -> str:
@@ -281,7 +301,7 @@ class EngineSchema:
         return [self.workflows[n] for n in sorted(self.workflows)]
 
     def tables_sql(self) -> str:
-        return _sql_file("tables.sql")
+        return tables_sql()
 
     def views_sql(self) -> str:
         """The views template with every marker filled and every ESC() expanded."""

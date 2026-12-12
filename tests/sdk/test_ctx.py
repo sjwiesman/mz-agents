@@ -1,4 +1,4 @@
-"""ctx semantics, one behavior per test, through handle_invoke."""
+"""ctx semantics, one behavior per test, through one attempt of an Invocation."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import (
+    App,
     Budget,
     BudgetExceededError,
     Changes,
@@ -24,7 +25,6 @@ from mz_workflows import (
     EffectTimeoutError,
     EffectUndoneError,
     EffectUnknownError,
-    Endpoint,
     Idempotent,
     MzWorkflowsError,
     Rate,
@@ -75,7 +75,7 @@ from mz_workflows.protocol.keys import (
 )
 from mz_workflows.protocol.models import Held
 from mz_workflows.sdk._scopes import step_scope
-from mz_workflows.sdk.invoke import handle_invoke, run_act
+from mz_workflows.sdk.invoke import Invocation, Miss, run_act
 
 
 def row_commit_id(action: str, key: str, workflow: str, row: str, issue: int = 0) -> str:
@@ -132,8 +132,8 @@ def asked(prompt: str) -> ObserveCall:
     return ObserveCall(kind="observe", observable="t.ask", version="1", args=[prompt])
 
 
-def build(root: Any) -> Endpoint:
-    """An endpoint serving workflow `w` (started cases, two views, `root` as its
+def build(root: Any) -> App:
+    """An app serving workflow `w` (started cases, two views, `root` as its
     body) and child-only workflow `kid`."""
     wf = Workflow("w")
     wf.run(root)
@@ -144,11 +144,11 @@ def build(root: Any) -> Endpoint:
     async def only(ctx: Ctx, inp: Any) -> Any:
         return inp
 
-    return Endpoint([wf, kid], actions=[do, done], observables=[look, ask], views=[THINGS, FLAGS], code_version=CODE)
+    return App([wf, kid], actions=[do, done], observables=[look, ask], views=[THINGS, FLAGS], code_version=CODE)
 
 
-def invoke(
-    endpoint: Endpoint,
+def attempt(
+    app: App,
     *,
     values: dict | None = None,
     absent: Sequence[str] = (),
@@ -156,32 +156,46 @@ def invoke(
     read_at: int = T0,
     outcomes: bool = True,
     held: Sequence[Held] = (),
-) -> InvokeResponse:
-    """One invocation of workflow "w". With `outcomes`, an `outcome:`, `released:` or `obligation:` key the test
-    does not give is absent, as for an effect never sent: the round that asks for it is answered and the body
-    invoked again."""
-    values = {input_key("w", "c1"): {"x": 1}, **(values or {})}
-    absent = list(absent)
+) -> InvokeResponse | Miss:
+    """One attempt of an invocation of workflow "w" on the snapshot given. With `outcomes`, an `outcome:`,
+    `released:` or `obligation:` key the test does not give is absent, as for an effect never sent: an
+    attempt that misses one is given it as absent and the body runs again."""
+    req = InvokeRequest(
+        invocation_id=str(uuid.uuid4()),
+        code_version=CODE,
+        workflow="w",
+        case_id="c1",
+        reason="test",
+        read_at=read_at,
+        snapshot=Snapshot(values={input_key("w", "c1"): {"x": 1}, **(values or {})}, absent=list(absent)),
+        timers=timers or {},
+        held=list(held),
+    )
+    invocation = Invocation(app, req)
     while True:
-        req = InvokeRequest(
-            protocol=1,
-            invocation_id=str(uuid.uuid4()),
-            round=1,
-            code_version=CODE,
-            workflow="w",
-            case_id="c1",
-            reason="test",
-            read_at=read_at,
-            snapshot=Snapshot(values=values, absent=absent),
-            timers=timers or {},
-            held=list(held),
-        )
-        res = handle_invoke(endpoint, req)
-        assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
-        unsent = [k for k in res.missing if k.startswith(("outcome:", "released:", "obligation:"))]
-        if res.status != "needs" or not outcomes or not unsent:
+        res = invocation.attempt()
+        if not isinstance(res, Miss):
+            problems = verify_invoke(app.manifest(), invocation.request, res)
+            assert problems == [], "every response must pass the runtime's checks"
             return res
-        absent += unsent
+        unsent = [k for k in res.keys if k.startswith(("outcome:", "released:", "obligation:"))]
+        if not outcomes or not unsent:
+            return res
+        invocation.add({}, unsent)
+
+
+def invoke(app: App, **snapshot: Any) -> InvokeResponse:
+    """The answer of `attempt`, which must not miss a key."""
+    res = attempt(app, **snapshot)
+    assert isinstance(res, InvokeResponse), f"the body missed {res.keys}"
+    return res
+
+
+def miss(app: App, **snapshot: Any) -> list[str]:
+    """The keys `attempt` missed, which it must."""
+    res = attempt(app, **snapshot)
+    assert isinstance(res, Miss), f"the body answered {res.status}"
+    return res.keys
 
 
 def _present(row: Thing | None) -> Thing:
@@ -198,18 +212,18 @@ def keys(res: InvokeResponse) -> list[str]:
     return [r.key for r in res.reads]
 
 
-# --- needs, pending, failed ------------------------------------------------------
+# --- misses, pending, failed ------------------------------------------------------
 
 
-def test_all_batches_unknown_keys_into_one_needs() -> None:
+def test_all_batches_unknown_keys_into_one_miss() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.all(ctx.observe(ask, "a"), ctx.observe(ask, "b"), None)
 
     ep = build(root)
-    res = invoke(ep)
-    assert res.status == "needs" and len(res.missing) == 2
+    missing = miss(ep)
+    assert len(missing) == 2
 
-    res = invoke(ep, absent=res.missing)
+    res = invoke(ep, absent=missing)
     assert res.status == "pending" and len(res.calls) == 2
     assert {result_key(c.fingerprint) for c in res.calls} <= set(keys(res))
 
@@ -220,7 +234,7 @@ def test_answered_calls_return_and_are_not_reemitted() -> None:
         return [a, b]
 
     ep = build(root)
-    missing = invoke(ep).missing
+    missing = miss(ep)
     res = invoke(ep, values={k: {"result": k[-4:], "error": None} for k in missing})
     assert res.status == "done" and res.output == [missing[0][-4:], missing[1][-4:]] and res.calls == []
 
@@ -233,7 +247,7 @@ def test_except_exception_cannot_swallow_suspension() -> None:
             return "swallowed"
 
     ep = build(root)
-    missing = invoke(ep).missing
+    missing = miss(ep)
     assert invoke(ep, absent=missing).status == "pending"
 
 
@@ -261,9 +275,7 @@ def test_absent_input_suspends_without_running_the_body() -> None:
 
     ep = build(root)
     req = InvokeRequest(
-        protocol=1,
         invocation_id=str(uuid.uuid4()),
-        round=1,
         code_version=CODE,
         workflow="w",
         case_id="c1",
@@ -272,7 +284,8 @@ def test_absent_input_suspends_without_running_the_body() -> None:
         snapshot=Snapshot(absent=[input_key("w", "c1")]),
         timers={},
     )
-    res = handle_invoke(ep, req)
+    res = Invocation(ep, req).attempt()
+    assert isinstance(res, InvokeResponse)
     assert verify_invoke(ep.manifest(), req, res) == []
     assert res.status == "pending" and keys(res) == [input_key("w", "c1")]
     assert res.children == [] and res.effects == [] and ran == []
@@ -338,7 +351,7 @@ def test_bool_keys_render_like_sql_text() -> None:
         ctx.rows(FLAGS, fields=("note",)).get(True)
 
     ep = build(root)
-    assert invoke(ep).missing == [row_key("s.flags", "true", "note")]
+    assert miss(ep) == [row_key("s.flags", "true", "note")]
 
 
 def test_events_default_to_empty() -> None:
@@ -390,7 +403,7 @@ def test_approval_identity_is_material_only() -> None:
     fps = set()
     for why in ("damaged", "arrived damaged"):
         ep = build(root_for(why))
-        missing = invoke(ep).missing
+        missing = miss(ep)
         res = invoke(ep, absent=missing)
         assert res.approvals[0].show == {"amount": 3, "why": why}
         fps.add(res.approvals[0].fingerprint)
@@ -404,7 +417,7 @@ def test_approval_timeout_and_answer() -> None:
 
     ep = build(root)
     race = race_key("w", "c1", "ok")
-    assert invoke(ep).missing == [race]
+    assert miss(ep) == [race]
     pending = invoke(ep, absent=[race])
     assert pending.reads[-1].fire_at == T0 + 4 * 3_600_000
     assert invoke(ep, values={race: {"timed_out": True}}).output == "timed_out"
@@ -422,8 +435,8 @@ def test_suspended_on_names_what_the_body_waits_for() -> None:
 
     ep = build(gathered)
     absent: list[str] = []
-    while (res := invoke(ep, absent=absent)).status == "needs":
-        absent += res.missing
+    while isinstance(res := attempt(ep, absent=absent), Miss):
+        absent += res.keys
     (call,) = res.calls
     assert res.status == "pending"
     assert res.suspended_on == [result_key(call.fingerprint), race_key("w", "c1", "ok")]
@@ -464,7 +477,7 @@ def test_awaiting_an_effect_returns_its_result() -> None:
     base = row_key("s.things", "k1", "a")
     args = {"id": "k1", "n": 1}
     k = outcome_key(row_commit_id("act.done", effect_key(["id"], args), "w", "c1"))
-    assert k in invoke(ep, values={base: 0}, outcomes=False).missing
+    assert k in miss(ep, values={base: 0}, outcomes=False)
     assert invoke(ep, values={base: 0}, absent=[k]).status == "pending"
     assert invoke(ep, values={base: 0, k: outcome("confirmed", {"ref": "r-1"})}).output == {"ref": "r-1"}
     for state in ("failed", "superseded"):
@@ -526,10 +539,10 @@ def test_an_unawaited_effect_is_fire_and_forget() -> None:
     assert res.status == "done" and res.output == "sent" and len(res.effects) == 1
 
 
-def _with_book(root: Any) -> Endpoint:
+def _with_book(root: Any) -> App:
     wf = Workflow("w")
     wf.run(root)
-    return Endpoint([wf], actions=[do, book, cancel], code_version=CODE)
+    return App([wf], actions=[do, book, cancel], code_version=CODE)
 
 
 def test_maintain_declares_an_args_scoped_effect_with_its_commit_time() -> None:
@@ -596,7 +609,7 @@ def test_maintain_inside_a_step_raises() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.step(decide, 1)
 
-    ep = Endpoint([wf], actions=[book, cancel], code_version=CODE)
+    ep = App([wf], actions=[book, cancel], code_version=CODE)
     res = invoke(ep, absent=[sealed_key("w", "c1", step_scope(decide, (1,)))])
     assert _error(res).type == "UsageError" and "inside a step" in _error(res).message
 
@@ -611,7 +624,7 @@ def test_effect_timeout_raises_when_the_race_times_out() -> None:
 
     ep = build(root)
     base = row_key("s.things", "k1", "a")
-    (race,) = invoke(ep, values={base: 0}).missing
+    (race,) = miss(ep, values={base: 0})
     assert race.startswith("race:")
     assert invoke(ep, values={base: 0}, absent=[race]).reads[-1].fire_at == T0 + 300_000
     assert invoke(ep, values={base: 0, race: {"timed_out": True}}).output == "timed_out"
@@ -627,12 +640,10 @@ def test_permanent_exception_types() -> None:
     async def sell(args: Args, idempotency_key: str) -> None:
         raise SoldOut("none left")
 
-    ep = Endpoint([], actions=[sell], code_version=CODE)
+    ep = App([], actions=[sell], code_version=CODE)
     args = {"id": "k1", "n": 1}
     eid = effect_id("act.sell", effect_key(["id"], args), args)
-    req = ActRequest(
-        protocol=1, workflow="w", action="act.sell", effect_id=eid, idempotency_key=eid, args=args, attempt=1
-    )
+    req = ActRequest(workflow="w", action="act.sell", effect_id=eid, idempotency_key=eid, args=args, attempt=1)
     out = asyncio.run(run_act(ep, req))
     assert isinstance(out, ActFailure) and out.error_class == "permanent"
 
@@ -665,7 +676,7 @@ def test_observe_call() -> None:
         return await ctx.observe(look, "abc", expire_after=timedelta(minutes=10))
 
     ep = build(root)
-    missing = invoke(ep).missing
+    missing = miss(ep)
     res = invoke(ep, absent=missing)
     call = res.calls[0].request
     assert (call.observable, call.version, call.args, call.expire_after_ms) == ("t.look", "3", ["abc"], 600_000)
@@ -696,7 +707,7 @@ def test_sets_fail_the_run() -> None:
 
 
 def test_values_without_a_json_form_fail_the_run() -> None:
-    """NaN in a response would make the endpoint answer 500, which the runtime
+    """NaN in a response would fail in the worker, which the runtime
     retries forever (review issue 3)."""
 
     def output() -> Any:
@@ -762,7 +773,7 @@ SHIP_A = view("s.ship", key="id", row=ShipRef)
 SHIP_B = view("s.ship", key="id", row=ShipEta)
 
 
-def _shared_relation_endpoint() -> Endpoint:
+def _shared_relation_app() -> App:
     @action("ship.send", key=("id",))
     def send(args: Ship, idempotency_key: str) -> None: ...
 
@@ -774,19 +785,17 @@ def _shared_relation_endpoint() -> Endpoint:
     w1, w2 = Workflow("w1"), Workflow("w2")
     for w in (w1, w2):
         w.run(lambda ctx, inp: None)
-    return Endpoint([w1, w2], actions=[send], views=[SHIP_A, SHIP_B], code_version=CODE)
+    return App([w1, w2], actions=[send], views=[SHIP_A, SHIP_B], code_version=CODE)
 
 
 def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
-    ep = _shared_relation_endpoint()
+    ep = _shared_relation_app()
     eid = "a" * 32
     ref = row_key("s.ship", "s-1", "carrier_ref")
 
-    def run(values: dict, absent: Sequence[str] = ()) -> InvokeResponse:
+    def run(values: dict, absent: Sequence[str] = ()) -> InvokeResponse | Miss:
         req = InvokeRequest(
-            protocol=1,
             invocation_id=str(uuid.uuid4()),
-            round=1,
             code_version=CODE,
             workflow="hold:ship.send",
             case_id=eid,
@@ -797,13 +806,15 @@ def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
                 absent=list(absent),
             ),
         )
-        res = handle_invoke(ep, req)
-        assert verify_invoke(ep.manifest(), req, res) == []
+        res = Invocation(ep, req).attempt()
+        assert isinstance(res, Miss) or verify_invoke(ep.manifest(), req, res) == []
         return res
 
-    assert run({}).missing == [ref]  # The read records only the field it asked for.
-    assert run({ref: "TRK-1"}).output is False
-    assert run({}, absent=[ref]).output is True
+    assert run({}) == Miss([ref])  # The read records only the field it asked for.
+    held = run({ref: "TRK-1"})
+    assert isinstance(held, InvokeResponse) and held.output is False
+    released = run({}, absent=[ref])
+    assert isinstance(released, InvokeResponse) and released.output is True
 
 
 def test_unregistered_view_raises() -> None:
@@ -820,7 +831,7 @@ def test_a_relation_has_one_key_across_views() -> None:
     w = Workflow("w")
     w.run(lambda ctx, inp: None)
     with pytest.raises(UsageError, match="one key"):
-        Endpoint([w], views=[view("s.t", key="a", row=Thing), view("s.t", key="b", row=Flag)], code_version=CODE)
+        App([w], views=[view("s.t", key="a", row=Thing), view("s.t", key="b", row=Flag)], code_version=CODE)
 
 
 def test_view_row_must_be_a_model() -> None:
@@ -935,7 +946,7 @@ def test_a_value_budget_is_validated_when_declared() -> None:
 # --- steps and keyed calls ------------------------------------------------------------
 
 
-def _stepped(root: Any) -> tuple[Endpoint, Any]:
+def _stepped(root: Any) -> tuple[App, Any]:
     wf = Workflow("w")
 
     @wf.step
@@ -943,7 +954,7 @@ def _stepped(root: Any) -> tuple[Endpoint, Any]:
         return 2 * n
 
     wf.run(root)
-    return Endpoint([wf], code_version=CODE), double
+    return App([wf], code_version=CODE), double
 
 
 def test_step_runs_inline_as_a_scope() -> None:
@@ -1008,7 +1019,7 @@ def test_calls_and_approvals_in_a_step_are_its_own() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.all(ctx.step(check, 1), ctx.step(check, 2))
 
-    ep = Endpoint([wf], observables=[ask], code_version=CODE)
+    ep = App([wf], observables=[ask], code_version=CODE)
     scopes = [step_scope(check, (n,)) for n in (1, 2)]
     approvals = [approval_fingerprint("w", "c1", "ok", {"n": 0}, s) for s in scopes]
     res = invoke(ep, absent=[*(sealed_key("w", "c1", s) for s in scopes), *(result_key(fp) for fp in approvals)])
@@ -1081,10 +1092,10 @@ def test_child_retain_is_declared() -> None:
 # --- ctx.each ------------------------------------------------------------------------------
 
 
-def _looping(root: Any) -> Endpoint:
+def _looping(root: Any) -> App:
     wf = Workflow("w")
     wf.run(root)
-    return Endpoint([wf], views=[THINGS], code_version=CODE)
+    return App([wf], views=[THINGS], code_version=CODE)
 
 
 def test_each_empty() -> None:
@@ -1120,8 +1131,7 @@ def test_each_runs_iterations_inline_and_resumes_after_the_newest_seal() -> None
 
     ep = _looping(root)
     k0, k1 = sealed_key("w", "c1", "each:turns:0"), sealed_key("w", "c1", "each:turns:1")
-    res = invoke(ep)
-    assert res.status == "needs" and res.missing == [k1, k0]
+    assert miss(ep) == [k1, k0]
     res = invoke(ep, absent=[k0, k1])
     assert (res.status, res.output) == ("done", 3)
     d0, d1 = res.scopes_done
@@ -1220,8 +1230,8 @@ def test_each_over_events_reads_the_newest_checkpoint_and_the_events_tail() -> N
         events_since_key("w", "c1", "msg", 0),
         events_since_key("w", "c1", "msg", 1),
     )
-    assert invoke(ep).missing == [cp]
-    assert invoke(ep, absent=[cp]).missing == [tail0]
+    assert miss(ep) == [cp]
+    assert miss(ep, absent=[cp]) == [tail0]
     res = invoke(ep, absent=[cp], values={tail0: ["a", "bb"]})
     assert (res.status, res.output) == ("done", 5)
     d0, d1 = res.scopes_done
@@ -1250,8 +1260,7 @@ def test_each_over_events_falls_back_to_every_event_when_an_iteration_was_voided
 
     cp, ev = checkpoint_key("w", "c1", "each:turns"), events_key("w", "c1", "msg")
     voided = {"status": "voided", "index": 0, "output": 1, "input": {}}
-    res = invoke(_looping(root), values={cp: voided, ev: ["a"]})
-    assert res.status == "needs" and res.missing == [sealed_key("w", "c1", "each:turns:0")]
+    assert miss(_looping(root), values={cp: voided, ev: ["a"]}) == [sealed_key("w", "c1", "each:turns:0")]
 
 
 def test_events_are_read_when_used() -> None:
@@ -1268,7 +1277,7 @@ def test_events_are_read_when_used() -> None:
 # --- ctx.loop ------------------------------------------------------------------------------
 
 
-def _paging(stop_at: int) -> Endpoint:
+def _paging(stop_at: int) -> App:
     async def root(ctx: Ctx, inp: Any) -> Any:
         pages = ctx.loop("pages", init=0)
         async for it in pages:
@@ -1292,7 +1301,7 @@ def test_loop_runs_until_stop_and_resumes_after_its_checkpoint() -> None:
     rolls the run back."""
     ep = _paging(2)
     cp = checkpoint_key("w", "c1", "loop:pages")
-    assert invoke(ep).missing == [cp]
+    assert miss(ep) == [cp]
     res = invoke(ep, absent=[cp], values=_page_rows(3))
     assert (res.status, res.output) == ("done", 6)
     assert [(d.scope, d.output, d.input) for d in res.scopes_done] == [
@@ -1487,7 +1496,7 @@ def test_each_and_end_inside_a_step_fail() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.step(loops if inp["x"] == 1 else keeps, 1)
 
-    ep = Endpoint([wf], code_version=CODE)
+    ep = App([wf], code_version=CODE)
     assert _error(invoke(ep, absent=[sealed_key("w", "c1", step_scope(loops, (1,)))])).type == "UsageError"
     res = invoke(ep, values={input_key("w", "c1"): {"x": 2}}, absent=[sealed_key("w", "c1", step_scope(keeps, (1,)))])
     assert _error(res).type == "UsageError"
@@ -1512,7 +1521,7 @@ def test_undo_declares_one_undo_at_a_time_newest_first() -> None:
 
     wf = Workflow("w")
     wf.run(root)
-    ep = Endpoint([wf], actions=[book, cancel], code_version=CODE)
+    ep = App([wf], actions=[book, cancel], code_version=CODE)
     k = "undoable:w/c1"
     assert invoke(ep, absent=[k]).output == "undone"
     entries = [
@@ -1536,7 +1545,7 @@ def test_undo_waits_for_what_the_case_has_in_flight() -> None:
 
     wf = Workflow("w")
     wf.run(root)
-    ep = Endpoint([wf], actions=[book, cancel], code_version=CODE)
+    ep = App([wf], actions=[book, cancel], code_version=CODE)
     k = "undoable:w/c1"
     x = "c" * 32
 
@@ -1565,7 +1574,7 @@ def test_undo_waits_for_what_the_case_has_in_flight() -> None:
 
     scope = step_scope(reserve, (1,))
     seal = {sealed_key("w", "c1", scope): {"status": "done", "output": 1, "input": {"args": [1]}}}
-    ep2 = Endpoint([stepped], actions=[book, cancel], code_version=CODE)
+    ep2 = App([stepped], actions=[book, cancel], code_version=CODE)
     waits = invoke(ep2, values={**seal, k: with_open("unsent", [scope])}, absent=[outcome_key(x)])
     assert waits.status == "pending" and outcome_key(x) in waits.suspended_on
     assert invoke(ep2, values={**seal, k: with_open("unsent", ["step:other"])}).output == "undone"
@@ -1575,7 +1584,7 @@ def test_undo_must_be_served() -> None:
     wf = Workflow("w")
     wf.run(lambda ctx, inp: None)
     with pytest.raises(UsageError, match="not served"):
-        Endpoint([wf], actions=[book], code_version=CODE)
+        App([wf], actions=[book], code_version=CODE)
     with pytest.raises(UsageError, match="undo_args= needs undo="):
         action("act.x", key=("id",), undo_args=lambda a, r: a)(do._fn)
 
@@ -1617,10 +1626,9 @@ async def place(args: Args, idempotency_key: str) -> Handle:
     raise NotImplementedError
 
 
-def act(ep: Endpoint, name: str, args: dict, replaces: Replaced | None = None) -> Ok | ActFailure:
+def act(ep: App, name: str, args: dict, replaces: Replaced | None = None) -> Ok | ActFailure:
     eid = effect_id(name, effect_key(["id"], args), args)
     req = ActRequest(
-        protocol=1,
         workflow="w",
         action=name,
         effect_id=eid,
@@ -1634,7 +1642,7 @@ def act(ep: Endpoint, name: str, args: dict, replaces: Replaced | None = None) -
 
 def test_an_update_runs_with_update_args_of_the_prior_result() -> None:
     seen.clear()
-    ep = Endpoint([], actions=[place, rewrite, drop], code_version=CODE)
+    ep = App([], actions=[place, rewrite, drop], code_version=CODE)
     prior = Replaced(action="act.place", effect_id="a" * 32, result={"ref": "R-1"})
     out = act(ep, "act.rewrite", {"id": "k1", "n": 2}, prior)
     assert isinstance(out, Ok) and out.result == {"ref": "R-1"}
@@ -1643,7 +1651,7 @@ def test_an_update_runs_with_update_args_of_the_prior_result() -> None:
 
 def test_an_update_that_cannot_be_built_is_permanent_and_never_runs() -> None:
     seen.clear()
-    ep = Endpoint([], actions=[place, rewrite, drop], code_version=CODE)
+    ep = App([], actions=[place, rewrite, drop], code_version=CODE)
     no_handle = Replaced(action="act.place", effect_id="a" * 32, result=None)
     out = act(ep, "act.rewrite", {"id": "k1", "n": 2}, no_handle)
     assert isinstance(out, ActFailure) and out.error_class == "permanent"
@@ -1666,7 +1674,7 @@ def test_update_declarations_are_checked() -> None:
         raise NotImplementedError
 
     with pytest.raises(UsageError, match="return another type"):
-        Endpoint([], actions=[typed, retype, drop], code_version=CODE)
+        App([], actions=[typed, retype, drop], code_version=CODE)
 
 
 # --- changes= lint -----------------------------------------------------------------
@@ -1704,7 +1712,7 @@ def test_changes_lint() -> None:
             ctx.commit(refund_changes, RefundArgs(order_id="o1", cents=300))
         return "ok"
 
-    ep = Endpoint([wf], actions=[refund_changes], views=[PAYMENTS], code_version=CODE)
+    ep = App([wf], actions=[refund_changes], views=[PAYMENTS], code_version=CODE)
     paid = row_key("s.payments", "o1", "refunded_cents")
     res = invoke(ep, values={input_key("w", "c1"): {"in_step": False, "order": "o1"}, paid: 0})
     assert (
@@ -1771,7 +1779,7 @@ def _ship_effect(ship: Any, args: BaseModel) -> Any:
 
     wf = Workflow("w")
     wf.run(root)
-    res = invoke(Endpoint([wf], actions=[ship, recall], code_version=CODE))
+    res = invoke(App([wf], actions=[ship, recall], code_version=CODE))
     assert res.status == "done", res.error
     return res.effects[0]
 
@@ -1812,10 +1820,9 @@ def test_all_learns_unknown_keys_before_waiting_or_reporting_errors() -> None:
         return await ctx.all(ctx.observe(ask, "fails"), ctx.observe(ask, "waits"), ctx.observe(ask, "unknown"))
 
     ep = build(root)
-    failed, waiting, unknown = invoke(ep).missing
+    failed, waiting, unknown = miss(ep)
     values = {failed: {"error": "observable failed", "result": None}}
-    res = invoke(ep, values=values, absent=[waiting])
-    assert res.status == "needs" and res.missing == [unknown]
+    assert miss(ep, values=values, absent=[waiting]) == [unknown]
 
     res = invoke(ep, values=values, absent=[waiting, unknown])
     assert res.status == "pending"
@@ -1833,10 +1840,8 @@ def test_first_learns_an_earlier_unknown_wait_before_accepting_a_later_answer() 
 
     ep = build(root)
     seal = sealed_key("w", "c1", "first:pick")
-    earlier, later = invoke(ep, absent=[seal]).missing
-    res = invoke(ep, values={later: {"result": "later"}}, absent=[seal])
-    assert res.status == "needs" and res.missing == [earlier]
-    assert res.scopes_done == []
+    earlier, later = miss(ep, absent=[seal])
+    assert miss(ep, values={later: {"result": "later"}}, absent=[seal]) == [earlier]
 
     res = invoke(ep, values={later: {"result": "later"}}, absent=[seal, earlier])
     assert res.status == "done" and res.output == [1, "later"]
@@ -1874,7 +1879,7 @@ def _payout_effect(args: Payout) -> Any:
 
     wf = Workflow("w")
     wf.run(root)
-    res = invoke(Endpoint([wf], actions=[payout, claw_back], code_version=CODE))
+    res = invoke(App([wf], actions=[payout, claw_back], code_version=CODE))
     assert res.status == "done", res.error
     return res.effects[0]
 
@@ -1894,7 +1899,7 @@ def test_a_budget_refusal_raises_budget_exceeded() -> None:
 
     wf = Workflow("w")
     wf.run(root)
-    ep = Endpoint([wf], actions=[payout, claw_back], code_version=CODE)
+    ep = App([wf], actions=[payout, claw_back], code_version=CODE)
     eid = _payout_effect(Payout(order_id="o1", customer_id="c7", cents=900)).effect_id
     res = invoke(ep, values={outcome_key(eid): outcome("failed", error="budget exceeded: customer")})
     assert res.status == "done" and res.output == {"budget": "customer", "failed": True}
@@ -2039,8 +2044,7 @@ def test_peek_returns_the_row_and_is_no_premise() -> None:
         return None if row is None else row.a
 
     ep = build(root)
-    asked = invoke(ep)
-    assert asked.status == "needs" and set(asked.missing) == {a, b}  # A peek of a missing key asks for it.
+    assert set(miss(ep)) == {a, b}  # A peek of a missing key asks for it.
     res = invoke(ep, values={a: 7, b: None})
     assert res.output == 7
     assert {r.key: r.premise for r in res.reads if r.key.startswith("row:")} == {a: False, b: False}
@@ -2117,8 +2121,7 @@ def test_a_commit_reads_the_outcome_of_the_maintained_effect_it_would_convert() 
         return ctx.commit(book, args).effect_id
 
     ep = _with_book(root)
-    asked = invoke(ep, outcomes=False)
-    assert asked.status == "needs" and outcome_key(maintained) in asked.missing
+    assert outcome_key(maintained) in miss(ep, outcomes=False)
     converted = invoke(ep, values={outcome_key(maintained): outcome("confirmed", {"n": 1})})
     assert converted.output == maintained and outcome_key(maintained) in keys(converted)
     fresh = invoke(ep)
@@ -2134,7 +2137,7 @@ def test_a_peek_of_a_field_an_action_changes_passes_the_lint() -> None:
         ctx.commit(refund_changes, RefundArgs(order_id="o1", cents=300 + (paid.refunded_cents if paid else 0)))
         return "ok"
 
-    ep = Endpoint([wf], actions=[refund_changes], views=[PAYMENTS], code_version=CODE)
+    ep = App([wf], actions=[refund_changes], views=[PAYMENTS], code_version=CODE)
     res = invoke(ep, values={row_key("s.payments", "o1", "refunded_cents"): 0})
     assert res.status == "done"
 

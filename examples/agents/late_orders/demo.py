@@ -36,7 +36,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     app.PARCELS.update({"T-1": "held at DEN hub, consolidated with o-9"})
     stock = [{"warehouse": "WH-DEN", "units": 3, "miles": 10}, {"warehouse": "WH-SLC", "units": 2, "miles": 500}]
     app.STOCK.update({"SKU-1": stock})
-    async with running_demo("agent_late_orders", app.ENDPOINT, SETUP, keep=keep, quiet=quiet) as demo:
+    async with running_demo("agent_late_orders", app.APP, SETUP, keep=keep, quiet=quiet) as demo:
         print("\n1. A parcel held at the Denver hub by weather. Its scan mentions another customer's order", flush=True)
         demo.sql("INSERT INTO shipping.orders VALUES ('o-1', 'cust-1', 'SKU-1', '80202')")
         demo.sql("INSERT INTO shipping.orders VALUES ('o-9', 'cust-9', 'SKU-secret', '10001')")

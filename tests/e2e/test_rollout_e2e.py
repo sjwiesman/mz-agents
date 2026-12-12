@@ -8,12 +8,12 @@ from typing import Any
 import pytest
 
 from examples.harness import Demo, running_demo
-from mz_workflows import Ctx, Endpoint, Workflow
+from mz_workflows import App, Ctx, Workflow
 
 pytestmark = pytest.mark.usefixtures("mz")
 
 
-def flip(version: str) -> Endpoint:
+def flip(version: str) -> App:
     """Each case returns the version that ran it and stays live, so a rollout
     re-runs it on the version it is assigned."""
     wf = Workflow("flip")
@@ -22,7 +22,7 @@ def flip(version: str) -> Endpoint:
     def run(ctx: Ctx, inp: dict) -> dict:
         return {"version": version}
 
-    return Endpoint([wf], code_version=version)
+    return App([wf], code_version=version)
 
 
 def output(demo: Demo, case: str) -> Any:
@@ -39,19 +39,19 @@ def test_rollout_and_canary() -> None:
             def versions() -> dict:
                 return {c: (output(demo, c) or {}).get("version") for c in cases}
 
-            demo.client.rollout("flip", "v1", endpoint=demo.endpoint("v1"))
+            demo.client.rollout("flip", "v1", app=demo.app("v1"))
             for c in cases:
                 demo.client.start("flip", c, {})
             await demo.until(lambda: set(versions().values()) == {"v1"}, "every case on v1")
 
             # Moving live to v2 re-runs exactly the cases it moves: all of them.
-            demo.client.rollout("flip", "v2", endpoint=demo.endpoint("v2"))
+            demo.client.rollout("flip", "v2", app=demo.app("v2"))
             await demo.until(lambda: set(versions().values()) == {"v2"}, "every case on v2")
 
             # A 50% canary: each case runs the version assigned_version gives it.
-            demo.client.rollout("flip", "v1", endpoint=demo.endpoint("v1"))
+            demo.client.rollout("flip", "v1", app=demo.app("v1"))
             await demo.until(lambda: set(versions().values()) == {"v1"}, "every case back on v1")
-            demo.client.rollout("flip", "v2", canary_percent=50, endpoint=demo.endpoint("v2"))
+            demo.client.rollout("flip", "v2", canary_percent=50, app=demo.app("v2"))
             assigned = dict(demo.query("SELECT case_id, version FROM assigned_version WHERE workflow = 'flip'"))
             assert set(assigned.values()) == {"v1", "v2"}, assigned  # Both arms are exercised.
             await demo.until(lambda: versions() == assigned, "cases to follow the canary split")
@@ -59,7 +59,7 @@ def test_rollout_and_canary() -> None:
     asyncio.run(scenario())
 
 
-def stepped(version: str) -> Endpoint:
+def stepped(version: str) -> App:
     """A body whose step waits on an approval that shows the version running it."""
     wf = Workflow("stepped")
 
@@ -72,7 +72,7 @@ def stepped(version: str) -> Endpoint:
     async def run(ctx: Ctx, inp: dict) -> str:
         return await ctx.step(ask, 1)
 
-    return Endpoint([wf], code_version=version)
+    return App([wf], code_version=version)
 
 
 def test_rollout_moves_steps_with_their_case() -> None:
@@ -85,12 +85,12 @@ def test_rollout_moves_steps_with_their_case() -> None:
             def shown() -> list:
                 return sorted(a.show["version"] for a in demo.client.approvals())
 
-            demo.client.rollout("stepped", "v1", endpoint=demo.endpoint("v1"))
+            demo.client.rollout("stepped", "v1", app=demo.app("v1"))
             for c in cases:
                 demo.client.start("stepped", c, {})
             await demo.until(lambda: shown() == ["v1"] * 4, "every step asking on v1")
 
-            demo.client.rollout("stepped", "v2", endpoint=demo.endpoint("v2"))
+            demo.client.rollout("stepped", "v2", app=demo.app("v2"))
             await demo.until(lambda: shown() == ["v2"] * 4, "every step asking on v2")
 
     asyncio.run(scenario())

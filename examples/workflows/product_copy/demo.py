@@ -40,7 +40,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     app.STOREFRONT.clear()
     app.CALLS.clear()
     app.PROMPTS.clear()
-    async with running_demo("product_copy", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
+    async with running_demo("product_copy", app.APP, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         demo.say("\n1. Two products are listed: the model writes copy in each brand's voice")
         demo.sql(
             "INSERT INTO catalog.products VALUES "

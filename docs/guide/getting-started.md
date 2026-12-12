@@ -32,14 +32,14 @@ The package provides the `mz_workflows` Python module and the `mz-workflows` com
 
 ## Project layout
 
-A project needs one module that declares an `Endpoint`, which is the object that serves your workflows to the engine. A layout that works:
+A project needs one module that declares an `App`, which is the object that serves your workflows to the engine. A layout that works:
 
 ```
 my-support/
   pyproject.toml
   support/
     __init__.py
-    app.py        # views, actions, observables and workflows, and ENDPOINT
+    app.py        # views, actions, observables and workflows, and APP
   tests/
     test_app.py
 ```
@@ -68,7 +68,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, NotIdempotent, Workflow, action, observable, view
+from mz_workflows import App, Ctx, NotIdempotent, Workflow, action, observable, view
 
 
 class Ticket(BaseModel):
@@ -122,7 +122,7 @@ async def acknowledge(ctx: Ctx, ticket: Ticket) -> str:
     return ctx.end(category.kind)
 
 
-ENDPOINT = Endpoint([wf], actions=[send_ack], observables=[classify], views=[tickets], code_version="v1")
+APP = App([wf], actions=[send_ack], observables=[classify], views=[tickets], code_version="v1")
 ```
 
 What each part does:
@@ -133,7 +133,7 @@ What each part does:
 - `@observable(...)` declares an external read, here a stand-in for a model. `ctx.observe(...)` calls it and returns the answer validated into `Category`, the observable's return type. The answer is recorded, so a later run of the case gets the same answer without a second call.
 - `@action(...)` declares a side effect. `ctx.commit(...)` *declares* an effect of it that happens one time: once sent, it is a fact. The engine sends it through a *gate*, after it has stayed declared for its settle window of 5 seconds. `key=("case_id",)` says which business object the effect acts on, so one ticket gets one acknowledgement however many times the body runs. [Effects](concepts/effects.md) explains each parameter.
 - `return ctx.end(category.kind)` ends the case, with `category.kind` as its result. A body that returns a plain value keeps its case live: the value is the case's current outcome, and the body runs again when something it read changes.
-- `Endpoint(...)` lists everything the engine needs to know, and `code_version` names this version of the code.
+- `App(...)` lists everything the engine needs to know, and `code_version` names this version of the code.
 
 An acknowledgement is a decision at a moment, so the body commits it. An effect that should hold only while its reason holds, such as access or a hold on an account, is *maintained* instead: `ctx.maintain(...)` declares it, and the engine undoes it when a later run stops declaring it or the ticket's row leaves the view. [Choosing maintain or commit](programming/maintain-or-commit.md) shows how to decide.
 
@@ -142,16 +142,16 @@ An acknowledgement is a decision at a moment, so the body commits it. An effect 
 ## Run it
 
 ```
-uv run mz-workflows dev support.app:ENDPOINT
+uv run mz-workflows dev support.app:APP
 ```
 
-`mz-workflows dev` deploys the engine into the schema `agents`, serves your endpoint on a free local port, and runs the runtime against it, all in one process. It prints one line when it is ready:
+`mz-workflows dev` deploys the engine into the schema `agents`, runs the runtime listening on a free local port, and connects a worker serving your app to it, all in one process. It prints one line when it is ready:
 
 ```
-serving ['acknowledge'] at http://127.0.0.1:53817, engine in schema agents of postgresql://...
+serving ['acknowledge'] to the runtime at ws://127.0.0.1:53817, engine in schema agents of postgresql://...
 ```
 
-The runtime calls `classify` on your endpoint the first time a case asks, and records the answer. To ask a real model, replace the observable's body with a call to it, for example through the Anthropic Python SDK, and bump `version` so answers recorded by the stand-in are not reused. [Observables](programming/observables.md#call-a-model) shows how.
+The runtime has the worker run `classify` the first time a case asks, and records the answer. To ask a real model, replace the observable's body with a call to it, for example through the Anthropic Python SDK, and bump `version` so answers recorded by the stand-in are not reused. [Observables](programming/observables.md#call-a-model) shows how.
 
 ## Open a ticket and watch the case
 
@@ -199,7 +199,7 @@ Stop the process with Ctrl-C. Nothing is lost: every case, answer and effect is 
 
 ## Write the first test
 
-You can test a workflow without Materialize. `run_step` runs a body once, in memory, exactly as the endpoint would, with rows and answers you supply. It returns a `StepRun` with the run's `status` (`"done"`, `"pending"` or `"failed"`), its `output`, the `effects` it declared, and the `requests` nothing answered.
+You can test a workflow without Materialize. `run_step` runs a body once, in memory, exactly as a worker would, with rows and answers you supply. It returns a `StepRun` with the run's `status` (`"done"`, `"pending"` or `"failed"`), its `output`, the `effects` it declared, and the `requests` nothing answered.
 
 `tests/test_app.py`:
 

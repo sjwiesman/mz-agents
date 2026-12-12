@@ -58,10 +58,10 @@ Longer retention costs storage and memory in the views, not correctness.
 ## Running a pass by hand
 
 ```
-mz-workflows maintain --retention-days 30 http://refunds-1:8765
+mz-workflows maintain --retention-days 30
 ```
 
-Runs one pass with the given retention. Pass the same manifests as for `deploy`. Use it for a one-off pass, for example after stopping many cases, or when the runtime's timer is off (`maintenance_every=None`).
+Runs one pass with the given retention, generated from the deployed set. Use it for a one-off pass, for example after stopping many cases, or when the runtime's timer is off (`maintenance_every=None`).
 
 ## Exporting an audit trail
 

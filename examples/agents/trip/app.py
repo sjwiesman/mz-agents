@@ -60,7 +60,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_workflows import Ctx, Endpoint, Idempotent, Retry, Workflow, action, view
+from mz_workflows import App, Ctx, Idempotent, Retry, Workflow, action, view
 from mz_workflows.agents import Approval, Maintain, Read, run_agent
 
 MAX_TURNS = 6
@@ -279,7 +279,7 @@ async def plan(ctx: Ctx, t: Trip) -> Itinerary | None:
     return itinerary
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[book_flight, cancel_flight, book_hotel, cancel_hotel, send_itinerary],
     observables=[LLM],

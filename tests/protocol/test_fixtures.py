@@ -7,21 +7,17 @@ from pathlib import Path
 import pytest
 
 from mz_workflows.protocol import (
-    ACT_RESPONSE,
-    OBSERVE_RESPONSE,
     ActRequest,
-    BatchResults,
-    InvokeBatch,
     InvokeRequest,
     InvokeResponse,
     Manifest,
-    ObserveBatch,
     ObserveRequest,
     call_fingerprint,
     verify_invoke,
 )
 from mz_workflows.protocol.keys import result_key
-from mz_workflows.protocol.models import ObserveCall
+from mz_workflows.protocol.models import ACT_RESPONSE, OBSERVE_RESPONSE, ObserveCall
+from mz_workflows.protocol.v2 import codec, pb
 from tests.protocol import fixtures as builder
 
 FILES = sorted(builder.OUT.glob("*.json"))
@@ -29,6 +25,14 @@ FILES = sorted(builder.OUT.glob("*.json"))
 
 def load(path: Path) -> dict:
     return json.loads(path.read_text())
+
+
+def test_fetching_changes_no_answer() -> None:
+    """The same invocation answers the same whether its keys came with the Invoke or by fetches."""
+    fetched, warm = load(builder.OUT / "01-run1-pending.json"), load(builder.OUT / "02-run1-pending-warm.json")
+    assert fetched["fetches"] and "fetches" not in warm
+    assert fetched["response"] == warm["response"]
+    assert fetched["wire"]["response"] == warm["wire"]["response"]
 
 
 def test_fixtures_match_builder() -> None:
@@ -40,7 +44,7 @@ def test_fixtures_match_builder() -> None:
 
 @pytest.fixture(scope="module")
 def manifest() -> Manifest:
-    return Manifest.model_validate(load(builder.OUT / "00-manifest.json")["response"])
+    return Manifest.model_validate(load(builder.OUT / "00-manifest.json")["manifest"])
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
@@ -48,34 +52,59 @@ def test_fixture_validates_and_verifies(path: Path, manifest: Manifest) -> None:
     fx = load(path)
     kind = fx["kind"]
     if kind == "manifest":
-        Manifest.model_validate(fx["response"])
-    elif kind == "invoke":
+        Manifest.model_validate(fx["manifest"])
+        return
+    sent, answer = bytes.fromhex(fx["wire"]["request"]), bytes.fromhex(fx["wire"]["response"])
+    if kind == "invoke":
         req = InvokeRequest.model_validate(fx["request"])
         res = InvokeResponse.model_validate(fx["response"])
-        assert verify_invoke(manifest, req, res) == []
+        got = codec.invoke_request(pb.Invoke.FromString(sent))
+        assert dict(got.snapshot.values) == req.snapshot.values
+        assert set(got.snapshot.absent) == set(req.snapshot.absent)
+        assert (got.invocation_id, got.code_version, got.workflow, got.case_id, got.reason) == (
+            req.invocation_id,
+            req.code_version,
+            req.workflow,
+            req.case_id,
+            req.reason,
+        )
+        assert (got.read_at, dict(got.timers), list(got.held)) == (req.read_at, dict(req.timers), list(req.held))
+        assert codec.invoke_response(pb.RoundResult.FromString(answer)) == res
+        # The answer verifies against the Invoke with what its fetches were answered with, and each Fetch
+        # names only keys not sent before it.
+        grown = codec.sent_invoke(req)
+        fetches = fx.get("fetches", [])
+        assert len(fx["wire"].get("fetches", [])) == len(fetches)
+        for fetch, messages in zip(fetches, fx["wire"].get("fetches", []), strict=True):
+            asked = pb.Fetch.FromString(bytes.fromhex(messages["fetch"]))
+            values = pb.Values.FromString(bytes.fromhex(messages["values"]))
+            assert list(asked.keys) == fetch["keys"] and not any(grown.knows(k) for k in asked.keys)
+            assert values.read_at == req.read_at and not values.more
+            assert {e.key: codec.loads(e.value) for e in values.present} == codec.loads(codec.dumps(fetch["values"]))
+            assert list(values.absent) == fetch["absent"]
+            assert sorted([*fetch["values"], *fetch["absent"]]) == sorted(fetch["keys"])
+            grown = grown.with_values({e.key: e.value.decode() for e in values.present}, values.absent)
+        if fetches:
+            assert verify_invoke(manifest, codec.sent_invoke(req), res) != [], "a read the Invoke did not carry"
+        assert verify_invoke(manifest, grown, res) == []
+    elif kind == "refused":
+        InvokeRequest.model_validate(fx["request"])
+        error = pb.RoundResult.FromString(answer).error
+        assert pb.ItemError.Type.Name(error.type).lower() == fx["response"]["error"]["type"]
+        assert error.message == fx["response"]["error"]["message"]
     elif kind == "observe":
         req = ObserveRequest.model_validate(fx["request"])
-        OBSERVE_RESPONSE.validate_python(fx["response"])
+        res = OBSERVE_RESPONSE.validate_python(fx["response"])
         observable = manifest.observable(req.observable)
         assert observable is not None and observable.version == req.version
+        assert codec.observe_request(pb.Observe.FromString(sent)).model_dump(mode="json") == req.model_dump(mode="json")
+        assert codec.observe_response(pb.ObserveResult.FromString(answer)) == res
     elif kind == "act":
         req = ActRequest.model_validate(fx["request"])
-        ACT_RESPONSE.validate_python(fx["response"])
+        res = ACT_RESPONSE.validate_python(fx["response"])
         assert manifest.action(req.action) is not None
-    elif kind == "invoke_batch":
-        batch = InvokeBatch.model_validate(fx["request"])
-        results = BatchResults.model_validate(fx["response"]).results
-        assert len(results) == len(batch.requests)
-        for req, item in zip(batch.requests, results, strict=True):
-            if item.response is not None:
-                assert verify_invoke(manifest, req, InvokeResponse.model_validate(item.response)) == []
-    elif kind == "observe_batch":
-        batch = ObserveBatch.model_validate(fx["request"])
-        results = BatchResults.model_validate(fx["response"]).results
-        assert len(results) == len(batch.requests)
-        for item in results:
-            assert item.response is not None
-            OBSERVE_RESPONSE.validate_python(item.response)
+        assert codec.act_request(pb.Act.FromString(sent)).model_dump(mode="json") == req.model_dump(mode="json")
+        assert codec.act_response(pb.ActResult.FromString(answer)) == res
     else:
         pytest.fail(f"unknown fixture kind {kind}")
 
@@ -114,10 +143,10 @@ def value_budget(docs: dict) -> None:
 
 
 TRIAGE, APPROVAL, EMAIL, REFUND = (
-    "03-run1-r3-pending",
-    "05-run3-r2-pending-approval",
-    "07-run5-r2-pending-effect",
-    "12-refund-pending-effect",
+    "02-run1-pending-warm",
+    "04-run3-pending-approval",
+    "06-run5-pending-effect",
+    "11-refund-pending-effect",
 )
 
 
@@ -125,11 +154,6 @@ TRIAGE, APPROVAL, EMAIL, REFUND = (
 CHECKS = [
     (TRIAGE, put("request", "workflow", value="nope"), "is not in the manifest"),
     (TRIAGE, put("request", "code_version", value="old"), "code_version"),
-    (
-        "01-run1-r1-needs",
-        put("response", "missing", 0, value="row:support.open_tickets/case-3/body"),
-        "already in the snapshot",
-    ),
     (TRIAGE, put("response", "reads", 0, value={"key": "row:support.orders/o-9/total_cents"}), "not in the snapshot"),
     (TRIAGE, tool_call("other.observable", "1"), "does not use observable"),
     (TRIAGE, tool_call("carrier.track", "999"), "observable version"),
@@ -150,7 +174,10 @@ CHECKS = [
 def test_verify_reports_each_check(name: str, mutate: Callable[[dict], None], problem: str) -> None:
     """One mutation of a valid fixture per check: exactly that problem, and no other."""
     fx = load(builder.OUT / f"{name}.json")
-    docs = {"manifest": load(builder.OUT / "00-manifest.json")["response"], **fx}
+    for fetch in fx.get("fetches", []):  # Checked against everything the invocation was sent.
+        fx["request"]["snapshot"]["values"].update(fetch["values"])
+        fx["request"]["snapshot"].setdefault("absent", []).extend(fetch["absent"])
+    docs = {**fx, "manifest": load(builder.OUT / "00-manifest.json")["manifest"]}
     mutate(docs)
     problems = verify_invoke(
         Manifest.model_validate(docs["manifest"]),

@@ -4,7 +4,7 @@ This page shows how to test workflows at three grains: a step or body in memory 
 
 | Observable | Runs | Needs Materialize | Use it to |
 |---|---|---|---|
-| `run_step` | A step or a body, in memory, through the endpoint's own invoke handler | No | Unit test decisions, given rows and answers |
+| `run_step` | A step or a body, in memory, through the app's own invoke handler | No | Unit test decisions, given rows and answers |
 | `check_stable` | A body, repeatedly, letting each declared effect happen in memory | No | Catch a body that withdraws its own effect |
 | `Simulation` | The real engine and runtime against a scratch database, on a compressed clock | Yes | Test timing, the gate, undo, failures, interleavings and rollouts |
 
@@ -77,7 +77,7 @@ check_stable(
              decide: Remedy(kind="refund", amount_cents=4000, rationale="damaged"),
              write_reply: "Sorry about the lid."},
     apply={refund: refunded},
-    endpoint=ENDPOINT,
+    app=APP,
 )
 ```
 
@@ -112,7 +112,7 @@ def test_refund_after_approval() -> None:
         assert sim.outcome(wf, "case-1")["kind"] == "refund"   # the case lives on
 ```
 
-- A `Simulation` creates a scratch database, deploys the engine, serves your workflows in-process, and runs the real runtime. It drops the database on `close`. It needs a Materialize, from `url=` or `$MZ_URL`.
+- A `Simulation` creates a scratch database, deploys the engine, runs the real runtime, and connects in-process workers serving your workflows to it. It drops the database on `close`. It needs a Materialize, from `url=` or `$MZ_URL`.
 - Observables, a model behind one included, are scripted with `sim.observable(t).returns(...)` or `.raises(...)`, and `sim.observable(t).calls()` lists what each was asked. Actions are scripted with `sim.action(a).succeeds(...)`, `.fails()`, `.unknown()` or `.runs(body)`.
 - Writes return at once. Call `sim.settle()` to wait until the runtime has nothing left to do, and `sim.advance(by)` to let time pass and then settle.
 - `sim.settle()` raises `AssertionError` when the engine has **notices**: a commit declared again with other args after it was sent. It usually means a cases view whose rows never leave. `sim.notices()` lists them as (workflow, case_id, action, key).
@@ -208,7 +208,8 @@ For a workflow with a cases view, `key` is the row key, and these read or stop t
 
 ### Inject failures and crashes
 
-- `sim.fail_requests("/act", after_running=True)` lets the next action body run and loses its response, so the target wrote and the runtime cannot tell. `status=` and `timeout=True` choose how the request fails. `times=` repeats it. The same works for `/invoke` and `/observe`.
+- `sim.fail_requests("act", after_running=True)` lets the next action body run and loses its answer, so the target wrote and the runtime cannot tell. Without `after_running` the body does not run and the worker fails the item. `timeout=True` makes the item pass its deadline, `refuse=True` makes the worker refuse it as something it does not serve, which parks that work until a restart, and `times=` repeats the fault. The same works for `"invoke"` and `"observe"`.
+- `sim.kill_worker(sim.workers[0])` disconnects one worker as a crash does: what it was running gets no answer. `sim.stop_workers()` takes every worker away, or those of one `code_version`, so that work waits, and `sim.start_workers()` brings them back. `Simulation(..., workers=2)` connects two workers of each code version, so a killed worker's work has another to go to.
 - `sim.restart()` stops the runtime and starts a new one on the same database, as after a crash. Work in flight is recovered by the ordinary loops.
 - `sim.action(a).unknown()` makes every call raise `OutcomeUnknownError`, and `.fails(permanent=False)` raises `RetryableError`. Neither writes.
 - `sim.action(a).lost_response()` writes and then raises `TimeoutError`, the case a lost response leaves: `applied()` lists the write though the call raised.
@@ -217,7 +218,7 @@ For a workflow with a cases view, `key` is the row key, and these read or stop t
 
 ```python
 def test_lost_email_needs_an_operator(sim: Simulation) -> None:
-    sim.fail_requests("/act", after_running=True)      # the email is sent, the answer lost
+    sim.fail_requests("act", after_running=True)       # the email is sent, the answer lost
     open_ticket(sim, "case-4", "o-4", dollars=40)
     sim.advance(timedelta(minutes=1))
 
@@ -239,7 +240,7 @@ sim.rollout(wf, "v2")                     # RolloutRefused if it undoes confirme
 sim.settle()
 ```
 
-`replace=True` replaces every served version, as a single endpoint redeployed with new code.
+`replace=True` replaces every deployed version, as `mz-workflows deploy --replace` does. `sim.retire("sim")` removes a version once nothing names it, as `mz-workflows retire` does.
 
 ## Inspect a case
 

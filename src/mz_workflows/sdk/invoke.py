@@ -1,30 +1,31 @@
 """The code that runs your workflows, observables and actions when the runtime asks.
 
-`handle_invoke` is a pure function of (workflow code, invocation): the same
-request always produces the same response. `run_tool` and `run_act` run user
-bodies and classify their failures as retryable, permanent or unknown, which
-decides whether the runtime retries. `run_act` returns the body's return value
-as `Ok.result`, which the runtime records with the confirmed effect.
-`invoke_batch` and `observe_batch` answer the batches `/invoke` and `/observe` carry,
-one item at a time.
+An `Invocation` runs a workflow's body on a request. One attempt is one execution of the body from the top
+against the invocation's snapshot. An attempt that reads a key the snapshot lacks ends as a `Miss`: the
+keys are fetched at the request's `read_at`, added to the snapshot, and the body runs again from the top.
+`handle_invoke` does that to an answer, and is a pure function of (workflow code, request, the values
+fetched): the same ones always produce the same response.
+
+`run_tool` and `run_act` run user bodies and classify their failures as retryable, permanent or unknown,
+which decides whether the runtime retries. `run_act` returns the body's return value as `Ok.result`, which
+the runtime records with the confirmed effect. `observe_item` and `act_item` answer one protocol message
+each.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextvars
-import functools
 import inspect
 import logging
-import time
 import traceback
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
-from mz_workflows.protocol.canonical import PROTOCOL_VERSION
 from mz_workflows.protocol.keys import input_key, outcome_key, row_id_text, row_key
 from mz_workflows.protocol.models import (
     ActFailure,
@@ -36,7 +37,10 @@ from mz_workflows.protocol.models import (
     ObserveRequest,
     Ok,
     Replaced,
+    Snapshot,
 )
+from mz_workflows.protocol.v2 import codec, pb
+from mz_workflows.protocol.v2.codec import BadValue, LazyValues
 from mz_workflows.protocol.verify import sleeps_until
 from mz_workflows.sdk._pending import drive
 from mz_workflows.sdk._round import ABSENT
@@ -53,23 +57,24 @@ from mz_workflows.sdk.errors import (
     UsageError,
 )
 from mz_workflows.sdk.jsonable import from_json, normalize_world, to_json
+from mz_workflows.tracing import span
 
 if TYPE_CHECKING:
-    from mz_workflows.sdk.endpoint import Endpoint
+    from mz_workflows.sdk.app import App
 
 log = logging.getLogger(__name__)
 
 
 class NotFound(LookupError):
-    """The request asked for something this endpoint does not have.
+    """The request asked for something this app does not have.
 
-    Unknown workflow, observable or action: HTTP 404."""
+    Unknown workflow, observable or action: the item is refused `not_found`."""
 
 
 class VersionMismatch(Exception):
     """The request was for a different version of the code.
 
-    The request names another code version: HTTP 409."""
+    The request names another code version: the item is refused `code_version`."""
 
 
 def _input(ctx: Ctx, wf: Workflow) -> Any:
@@ -96,7 +101,7 @@ def _input(ctx: Ctx, wf: Workflow) -> Any:
     return from_json(wf.input_type, val)
 
 
-def _lint_changes(endpoint: Endpoint, wf: Workflow, ctx: Ctx) -> None:
+def _lint_changes(app: App, wf: Workflow, ctx: Ctx) -> None:
     """Raises UsageError when a workflow body read a field that an effect it
     declares changes for the same row (`@action(changes=...)`). The body would
     see its own effect and decide again, so such a decision belongs in a step,
@@ -108,7 +113,7 @@ def _lint_changes(endpoint: Endpoint, wf: Workflow, ctx: Ctx) -> None:
     for e in ctx._round.effects.values():
         if e.scope is not None:
             continue
-        a = endpoint.action(e.action)
+        a = app.action(e.action)
         if a is None or not a.changes or not isinstance(e.args, dict):
             continue
         args = to_json(a.decode_args(e.args))  # Fields at their default are not in e.args.
@@ -128,46 +133,127 @@ def _error(e: BaseException) -> ErrorInfo:
 RunStatus = Literal["pending", "done", "failed"]
 
 
-def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow | None = None) -> InvokeResponse:
-    """Runs one round of a workflow's body. Raises NotFound or VersionMismatch
-    for a request this endpoint cannot serve. A failed run reports only its
-    reads, and a `needs` response reports only the missing keys. A `done` run
-    is `finished`, so its case ends, when the body returned `ctx.end(value)`:
-    `value` is then its output. A done or
-    pending run reports the steps and iterations that ended in it
-    (`scopes_done`). `workflow` runs in place of the workflow the request
-    names, as `run_step` does to run one step alone."""
-    wf = workflow or endpoint.workflow(request.workflow)
-    if wf is None:
-        raise NotFound(f"unknown workflow {request.workflow!r}")
-    if request.code_version != endpoint.code_version:
-        raise VersionMismatch(f"this endpoint serves {endpoint.code_version!r}, not {request.code_version!r}")
-    while True:
-        try:
-            return _invoke(endpoint, request, wf)
-        except Unhold as e:  # A key read after a held peek of it is a premise: run again without holding it.
-            request = request.model_copy(update={"held": [h for h in request.held if h.key != e.key]})
+MAX_FETCHES = 64  # Fetches `Invocation.run` makes before it gives up.
 
 
-def _invoke(endpoint: Endpoint, request: InvokeRequest, wf: Workflow) -> InvokeResponse:
-    """One execution of `wf`'s body on `request`, as `handle_invoke` describes."""
-    ctx = Ctx(wf, request, endpoint.children_of(wf), endpoint.views, endpoint._actions)
+@dataclass(frozen=True)
+class Miss:
+    """An attempt that ended on keys the snapshot lacks: the ones it stopped on and every one it went on
+    without, each once."""
+
+    keys: list[str]
+
+
+class Invocation:
+    """One invocation of a workflow's body: the request, the snapshot grown by what was fetched for it, and
+    the held peeks still in force.
+
+    `attempt` runs the body once from the top. A failed run reports only its reads. A `done` run is
+    `finished`, so its case ends, when the body returned `ctx.end(value)`: `value` is then its output. A done
+    or pending run reports the steps and iterations that ended in it (`scopes_done`). `workflow` runs in
+    place of the workflow the request names, as `run_step` does to run one step alone.
+
+    Raises NotFound or VersionMismatch for a request this app cannot serve."""
+
+    def __init__(self, app: App, request: InvokeRequest, workflow: Workflow | None = None) -> None:
+        wf = workflow or app.workflow(request.workflow)
+        if wf is None:
+            raise NotFound(f"unknown workflow {request.workflow!r}")
+        if request.code_version != app.code_version:
+            raise VersionMismatch(f"this app serves {app.code_version!r}, not {request.code_version!r}")
+        self.app = app
+        self.workflow = wf
+        self.attempts = 0
+        self._request = request
+        values = request.snapshot.values
+        self._values: LazyValues | dict[str, Any] = values if isinstance(values, LazyValues) else dict(values)
+        self._absent = set(request.snapshot.absent)
+        self._held = list(request.held)
+
+    @property
+    def request(self) -> InvokeRequest:
+        """The request with the snapshot as it stands and the held peeks still in force."""
+        snapshot = Snapshot.model_construct(values=self._values, absent=sorted(self._absent))
+        return self._request.model_copy(update={"snapshot": snapshot, "held": self._held})
+
+    def add(self, present: Mapping[str, Any], absent: Iterable[str] = ()) -> None:
+        """Adds fetched keys to the snapshot. `present` holds values as the request's snapshot holds them:
+        JSON text for a request decoded from a message, parsed values otherwise."""
+        if isinstance(self._values, LazyValues):
+            self._values.add(present)
+        else:
+            self._values.update(present)
+        self._absent.update(absent)
+
+    def attempt(self) -> InvokeResponse | Miss:
+        """Runs the body once from the top on the snapshot as it stands. A key read after a held peek of it
+        is a premise: the body runs again at once without holding it, and no later attempt holds it. Raises
+        BadValue when a value the body reads is not JSON."""
+        while True:
+            values = self._values.fresh() if isinstance(self._values, LazyValues) else self._values
+            request = self._request.model_copy(
+                update={"snapshot": Snapshot.model_construct(values=values, absent=self._absent), "held": self._held}
+            )
+            self.attempts += 1
+            try:
+                with span("body", workflow=request.workflow, case_id=request.case_id, attempt=self.attempts) as s:
+                    result = _invoke(self.app, request, self.workflow)
+                    s.set_attribute("mz_workflows.status", "miss" if isinstance(result, Miss) else result.status)
+                    return result
+            except Unhold as e:
+                self._held = [h for h in self._held if h.key != e.key]
+
+    def run(self, fetch: Callable[[list[str]], Mapping[str, Any]], *, max_fetches: int = MAX_FETCHES) -> InvokeResponse:
+        """Runs attempts to an answer. `fetch(keys)` returns the present values of the keys an attempt
+        missed, as `add` takes them, and every key it leaves out is absent. Raises RuntimeError after
+        `max_fetches` fetches, or when an attempt misses only keys it was given."""
+        for fetched in range(max_fetches + 1):
+            result = self.attempt()
+            if not isinstance(result, Miss):
+                return result
+            if fetched == max_fetches:
+                break
+            keys = [k for k in result.keys if k not in self._values and k not in self._absent]
+            if not keys:
+                raise RuntimeError(f"{self._request.workflow}/{self._request.case_id}: an attempt learned no new key")
+            found = fetch(keys)
+            self.add({k: v for k, v in found.items() if k in keys}, [k for k in keys if k not in found])
+        raise RuntimeError(
+            f"{self._request.workflow}/{self._request.case_id}: fetched keys more than {max_fetches} times"
+        )
+
+
+def handle_invoke(
+    app: App,
+    request: InvokeRequest,
+    fetch: Callable[[list[str]], Mapping[str, Any]],
+    workflow: Workflow | None = None,
+) -> InvokeResponse:
+    """Runs an invocation to its answer, as `Invocation.run` does."""
+    return Invocation(app, request, workflow).run(fetch)
+
+
+def _invoke(app: App, request: InvokeRequest, wf: Workflow) -> InvokeResponse | Miss:
+    """One execution of `wf`'s body on `request`, as `Invocation.attempt` describes."""
+    ctx = Ctx(wf, request, app.children_of(wf), app.views, app._actions)
     status: RunStatus = "done"
     output, error, ended = None, None, False
     waits: list[str] = []
     try:
         output, ended = _decide(ctx, wf)
     except NeedKeys as e:
-        return _needs([*ctx._round.deferred, *e.keys])
+        return _miss([*ctx._round.deferred, *e.keys])
     except Suspend as e:
         status, waits = "pending", e.keys
+    except BadValue:
+        raise  # The snapshot's bytes are not JSON: the item is refused, and no run is recorded.
     except Exception as e:  # noqa: BLE001 - a user-code failure is a failed run, re-run when a read changes
         status, error = "failed", _error(e)
     if ctx._round.deferred:
-        return _needs(ctx._round.deferred)
+        return _miss(ctx._round.deferred)
     if status != "failed":
         try:
-            _lint_changes(endpoint, wf, ctx)
+            _lint_changes(app, wf, ctx)
         except UsageError as e:
             status, error, output = "failed", _error(e), None
 
@@ -195,8 +281,8 @@ def _keep(ctx: Ctx, why: NoDecision) -> Any:
     return stood
 
 
-def _needs(keys: list[str]) -> InvokeResponse:
-    return InvokeResponse(protocol=PROTOCOL_VERSION, status="needs", missing=list(dict.fromkeys(keys)))
+def _miss(keys: list[str]) -> Miss:
+    return Miss(list(dict.fromkeys(keys)))
 
 
 def _run_body(ctx: Ctx, wf: Workflow) -> tuple[Any, bool]:
@@ -245,15 +331,14 @@ def _invoke_response(
     waits: list[str],
     ended: bool,
 ) -> InvokeResponse:
-    """Failed rounds publish only reads and logs; other rounds publish their emissions. A pending round
-    that waits only on timers not yet due is a timed wait and says until when (`sleeps_until`)."""
+    """Failed runs publish only reads and logs; other runs publish their emissions. A pending run that
+    waits only on timers not yet due is a timed wait and says until when (`sleeps_until`)."""
     rnd = ctx._round
     reads = rnd.all_reads()
     suspended_on = list(dict.fromkeys(waits))  # Every wait reads the keys it waits on.
     if status == "failed":
-        return InvokeResponse(protocol=PROTOCOL_VERSION, status="failed", reads=reads, error=error, logs=rnd.logs)
+        return InvokeResponse(status="failed", reads=reads, error=error, logs=rnd.logs)
     return InvokeResponse(
-        protocol=PROTOCOL_VERSION,
         status=status,
         reads=reads,
         calls=list(rnd.calls.values()),
@@ -275,22 +360,37 @@ BODY_CONCURRENCY = 64
 _BODIES = ThreadPoolExecutor(max_workers=BODY_CONCURRENCY, thread_name_prefix="mz-workflows-body")
 
 
-async def _call(fn: Any, *args: Any) -> Any:
+_TrackBody = Callable[[asyncio.Future], None]
+
+
+async def _call(fn: Any, *args: Any, track: _TrackBody | None = None) -> Any:
     """Runs an observable or action body. A sync body runs in a worker thread, in the
     caller's context (the time scale is a context variable), so a blocking call
-    in it cannot stall the endpoint's other requests."""
+    in it cannot stall the worker's other items."""
     if inspect.iscoroutinefunction(fn):
         return await fn(*args)
     ctx = contextvars.copy_context()
     loop = asyncio.get_running_loop()
-    result = await loop.run_in_executor(_BODIES, functools.partial(ctx.run, fn, *args))
+    job = _BODIES.submit(ctx.run, fn, *args)
+    future = asyncio.wrap_future(job, loop=loop)
+    if track is None:
+        result = await future
+    else:
+        # Cancelling the observation can stop queued work, but a running thread
+        # must stay visible to the watchdog until it actually finishes.
+        track(future)
+        try:
+            result = await asyncio.shield(future)
+        except asyncio.CancelledError:
+            job.cancel()
+            raise
     if inspect.isawaitable(result):
         result = await result
     return result
 
 
-async def run_tool(endpoint: Endpoint, request: ObserveRequest) -> Ok | ObserveFailure:
-    observable = endpoint.observable(request.observable)
+async def run_tool(app: App, request: ObserveRequest, *, track: _TrackBody | None = None) -> Ok | ObserveFailure:
+    observable = app.observable(request.observable)
     if observable is None or observable.version != request.version:
         raise NotFound(f"unknown observable {request.observable}@{request.version}")
     args = request.args if isinstance(request.args, list) else [request.args]
@@ -302,7 +402,7 @@ async def run_tool(endpoint: Endpoint, request: ObserveRequest) -> Ok | ObserveF
     except Exception as e:  # noqa: BLE001
         return ObserveFailure(status="error", error_class="permanent", error=_error(e))
     try:
-        result = await _call(observable._fn, *decoded)
+        result = await _call(observable._fn, *decoded, track=track)
     except PermanentError as e:
         return ObserveFailure(status="error", error_class="permanent", error=_error(e))
     except Exception as e:  # noqa: BLE001 - observables are repeatable, so anything else is retryable
@@ -313,8 +413,8 @@ async def run_tool(endpoint: Endpoint, request: ObserveRequest) -> Ok | ObserveF
         return ObserveFailure(status="error", error_class="permanent", error=_error(e))
 
 
-async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
-    action = endpoint.action(request.action)
+async def run_act(app: App, request: ActRequest) -> Ok | ActFailure:
+    action = app.action(request.action)
     if action is None:
         raise NotFound(f"unknown action {request.action}")
     # The body has not run, so a decoding failure is permanent, never unknown.
@@ -322,7 +422,7 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
         if request.replaces is None:
             args = action.decode_args(request.args)
         else:
-            args = _update_args(endpoint, action, request.args, request.replaces)
+            args = _update_args(app, action, request.args, request.replaces)
     except Exception as e:  # noqa: BLE001
         return ActFailure(status="error", error_class="permanent", error=_error(e))
     try:
@@ -338,10 +438,10 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
         return Ok(status="ok", result=None)
 
 
-def _update_args(endpoint: Endpoint, update: Action[Any, Any], args: Any, replaces: Replaced) -> Any:
+def _update_args(app: App, update: Action[Any, Any], args: Any, replaces: Replaced) -> Any:
     """The args the update action `update` runs with, replacing the effect `replaces`: its action's
     `update_args` of the new args and the result the replaced effect confirmed with."""
-    original = endpoint.action(replaces.action)
+    original = app.action(replaces.action)
     if original is None:
         raise UsageError(f"unknown action {replaces.action}, whose effect the update replaces")
     if original.update is None or original.update.name != update.name:
@@ -366,84 +466,43 @@ def _classify(action: Action[Any, Any], e: Exception) -> Literal["retryable", "p
     return "unknown"
 
 
-# Batches. An item is answered {"response": ...} or {"error": {"type", "message"}}:
-# the refusal a lone request would have got as an HTTP status (bad_request,
-# not_found, code_version), `internal`, or `deadline`.
+# Items. Each request message is answered with one result message: the body's outcome, or an ItemError when
+# the item was refused (bad_request, not_found, code_version) or failed without its body's answer (internal).
 
 
-def _item_error(type_: str, message: str) -> dict[str, Any]:
-    return {"error": {"type": type_, "message": message}}
-
-
-def _answer(response: BaseModel) -> dict[str, Any]:
-    return {"response": response.model_dump(by_alias=True)}
-
-
-def _refused(e: BaseException) -> dict[str, Any]:
-    if isinstance(e, ValidationError):
-        return _item_error("bad_request", str(e))
+def item_error(e: BaseException) -> pb.ItemError:
+    """The ItemError for an exception that kept an item from running to a result."""
+    if isinstance(e, (ValidationError, BadValue)):
+        return pb.ItemError(type=pb.ItemError.BAD_REQUEST, message=str(e))
     if isinstance(e, NotFound):
-        return _item_error("not_found", str(e))
+        return pb.ItemError(type=pb.ItemError.NOT_FOUND, message=str(e))
     if isinstance(e, VersionMismatch):
-        return _item_error("code_version", str(e))
-    log.error("a batch item failed", exc_info=e)
-    return _item_error("internal", f"{type(e).__name__}: {e}")
+        return pb.ItemError(type=pb.ItemError.CODE_VERSION, message=str(e))
+    log.error("an item failed", exc_info=e)
+    return pb.ItemError(type=pb.ItemError.INTERNAL, message=f"{type(e).__name__}: {e}")
 
 
-def invoke_batch(endpoint: Endpoint, items: list[Any], deadline: float | None = None) -> list[dict[str, Any]]:
-    """Runs one round for each invocation, one after another: bodies are
-    synchronous and CPU-bound, so running them at once gains nothing. A body
-    cannot be stopped midway, so the deadline (a `time.monotonic()` instant)
-    is checked between items: those not started by then are answered
-    `deadline`. One item's refusal never fails the others."""
-    out: list[dict[str, Any]] = []
-    for raw in items:
-        if deadline is not None and time.monotonic() >= deadline:
-            out.append(_item_error("deadline", "not started before the batch's deadline"))
-            continue
-        try:
-            out.append(_answer(handle_invoke(endpoint, InvokeRequest.model_validate(raw))))
-        except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
-            out.append(_refused(e))
-    return out
+def _check_version(app: App, code_version: str) -> None:
+    if code_version and code_version != app.code_version:
+        raise VersionMismatch(f"this app serves {app.code_version!r}, not {code_version!r}")
 
 
-async def _concurrently(
-    items: list[Any], run: Callable[[Any], Awaitable[dict[str, Any]]], deadline: float | None
-) -> list[dict[str, Any]]:
-    """Runs `run` on every item, at most BODY_CONCURRENCY at once. An item not
-    done by `deadline` is cancelled and answered `deadline`."""
-    gate = asyncio.Semaphore(BODY_CONCURRENCY)
-
-    async def one(raw: Any) -> dict[str, Any]:
-        async with gate:
-            try:
-                return await run(raw)
-            except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
-                return _refused(e)
-
-    tasks = [asyncio.ensure_future(one(raw)) for raw in items]
-    if not tasks:
-        return []
-    timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
-    await asyncio.wait(tasks, timeout=timeout)
-    out: list[dict[str, Any]] = []
-    for t in tasks:
-        if t.done():
-            out.append(t.result())
-        else:
-            t.cancel()
-            out.append(_item_error("deadline", "not finished before the batch's deadline"))
-    return out
+async def observe_item(app: App, message: pb.Observe, *, track: _TrackBody | None = None) -> pb.ObserveResult:
+    """Runs the observation `message` carries. An observable is repeatable, so a caller may cancel it."""
+    try:
+        _check_version(app, message.code_version)
+        return codec.observe_result(await run_tool(app, codec.observe_request(message), track=track))
+    except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
+        return pb.ObserveResult(error=item_error(e))
 
 
-async def observe_batch(endpoint: Endpoint, items: list[Any], deadline: float | None = None) -> list[dict[str, Any]]:
-    """Runs the observations concurrently. An observable not done by the deadline is
-    cancelled: observables are repeatable, and the runtime takes `deadline` as no
-    answer and tries again. A sync body already running in a thread finishes
-    there, and its answer is dropped."""
-
-    async def run(raw: Any) -> dict[str, Any]:
-        return _answer(await run_tool(endpoint, ObserveRequest.model_validate(raw)))
-
-    return await _concurrently(items, run, deadline)
+async def act_item(app: App, message: pb.Act) -> pb.ActResult:
+    """Runs the act `message` carries. An `error` means the body did not run."""
+    try:
+        _check_version(app, message.code_version)
+        request = codec.act_request(message)
+        if app.action(request.action) is None:
+            raise NotFound(f"unknown action {request.action}")
+    except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
+        return pb.ActResult(error=item_error(e))
+    return codec.act_result(await run_act(app, request))

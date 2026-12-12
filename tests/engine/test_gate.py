@@ -3,6 +3,7 @@ through the runtime's Effects.handle."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -10,6 +11,8 @@ import pytest
 
 from mz_workflows.client import Client
 from mz_workflows.protocol.keys import undoable_key
+from mz_workflows.protocol.models import NotIdempotent
+from mz_workflows.runtime.registry import Registry
 from tests.engine.conftest import hexid
 from tests.engine.harness import (
     ABSENT,
@@ -19,11 +22,13 @@ from tests.engine.harness import (
     admit,
     chargeback_key,
     eligible_row,
+    manifest,
     outbox,
     payment,
     recover,
     refund,
     refunded_key,
+    serving,
     set_payment,
     stay,
     sweep,
@@ -215,9 +220,10 @@ def test_two_runtimes_reserving_one_effect_act_once(engine: Engine, ns: str) -> 
         assert len(admit(engine, row, row, owners=("one", "two"))) <= 1
 
 
-def test_recovery_adopts_stuck_effects_in_parallel_each_once(engine: Engine, ns: str) -> None:
-    """Effects a stopped runtime left reserved are recovered concurrently, on fewer connections than
-    effects, and each is acted on once."""
+def test_recovery_releases_stuck_reservations_and_each_is_sent_once(engine: Engine, ns: str) -> None:
+    """Recovery sends nothing for an effect a stopped runtime left reserved: it releases each
+    reservation, concurrently and on fewer connections than effects. Each effect is then eligible
+    again, and admitting it sends it once."""
     effects = []
     for i in range(8):
         case, order, eff = refund_case(engine, ns, f"s{i}")
@@ -226,7 +232,11 @@ def test_recovery_adopts_stuck_effects_in_parallel_each_once(engine: Engine, ns:
         outbox(engine, eff, "admitted")
         effects.append(eff)
     ours = {eff["effect_id"] for eff in effects}
-    acted = [a["effect_id"] for a in recover(engine, concurrency=8) if a["effect_id"] in ours]
+    assert [a for a in recover(engine, concurrency=8) if a["effect_id"] in ours] == []
+    for eff in effects:
+        assert outbox_states(engine, eff["effect_id"]) == ["admitted", "released"]
+        engine.wait_for(lambda eff=eff: admissible(engine, eff["effect_id"]))
+    acted = [a["effect_id"] for a in admit(engine, *(eligible_row(engine, e) for e in sorted(ours)))]
     assert sorted(acted) == sorted(ours)
     for eff in effects:
         assert outbox_states(engine, eff["effect_id"])[-1] == "confirmed"
@@ -260,6 +270,35 @@ def test_undoable_reports_an_attempting_effect_in_flight(engine: Engine, ns: str
     engine.wait_for(lambda: engine.current(key)["open"][0]["state"] == "in_flight")
     outbox(engine, eff, "unknown")
     engine.wait_for(lambda: engine.current(key)["open"][0]["state"] == "unknown")
+
+
+@pytest.mark.parametrize("retry", [True, False])
+def test_recovery_uses_the_attempts_recorded_version(engine: Engine, ns: str, retry: bool) -> None:
+    original = manifest()
+    newer = original.model_copy(deep=True, update={"code_version": "newer"})
+    non_idempotent = newer if retry else original
+    once = non_idempotent.action("payments.refund")
+    assert once is not None
+    actions = non_idempotent.actions
+    actions[actions.index(once)] = once.model_copy(update={"idempotency": NotIdempotent(kind="not_idempotent")})
+    eff = refund(ns, hexid(ns))
+    eff["code_version"] = original.code_version
+    outbox(engine, eff, "attempting")
+
+    async def scenario() -> None:
+        async with serving(engine) as s:
+            s.registry = Registry([original, newer])
+            effects = s.effects("restarted")
+            try:
+                await asyncio.wait_for(effects.recover(), 10)
+                assert [(r["idempotency_key"], r["attempt"]) for r in s.acts if r["effect_id"] == eff["effect_id"]] == (
+                    [(eff["effect_id"], 2)] if retry else []
+                )
+            finally:
+                await effects.close()
+
+    asyncio.run(scenario())
+    assert outbox_states(engine, eff["effect_id"])[-1] == ("confirmed" if retry else "unknown")
 
 
 def test_sweeps_never_resend_an_unknown_effect(engine: Engine, ns: str) -> None:

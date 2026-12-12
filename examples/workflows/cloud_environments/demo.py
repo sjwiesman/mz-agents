@@ -68,7 +68,7 @@ DAY = 86400.0
 async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
     app.SENT.clear()
     async with running_demo(
-        "cloud_environments", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale
+        "cloud_environments", app.APP, SETUP, keep=keep, quiet=quiet, time_scale=time_scale
     ) as demo:
         # Production windows (see SETUP). The demo does not wait days for them: it moves trial end dates
         # instead, which moves every deadline computed from them, so each state it checks lasts until the

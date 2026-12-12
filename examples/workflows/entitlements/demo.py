@@ -35,7 +35,7 @@ def access(sub_id: str) -> list[tuple[str, str]]:
 
 async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
     app.SENT.clear()
-    async with running_demo("entitlements", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
+    async with running_demo("entitlements", app.APP, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         await subscription_story(demo)
         await recall_story(demo)
 

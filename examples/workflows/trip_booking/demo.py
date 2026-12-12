@@ -54,7 +54,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     app.CANCELLED.clear()
     app.MAILS.clear()
     year = 365 * 24 * 3600
-    async with running_demo("trip_booking", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
+    async with running_demo("trip_booking", app.APP, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         demo.say("\n1. Ada books a trip, then cancels it: every booking is cancelled, with no code")
         book(demo, "T-1", "ada", "BA117", "Hotel Adlon", "compact", year)
         await demo.until(lambda: mails("T-1"), "Ada's itinerary", timeout=WAIT)

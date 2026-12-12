@@ -49,9 +49,7 @@ def caught_up(demo: Demo) -> bool:
 async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
     for log in (app.QUERIES, app.STATUS, app.PAGES, app.LOG, app.PROMPTS):
         log.clear()
-    async with running_demo(
-        "incident_triage", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale
-    ) as demo:
+    async with running_demo("incident_triage", app.APP, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         app.DATABASE_URL = demo.conn.info.dsn
         await opened(demo)
         await handoff(demo)

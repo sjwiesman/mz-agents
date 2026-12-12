@@ -37,7 +37,7 @@ policy = view("support.refund_policy", key="policy_id", row=Policy)
 - `key` is the column that identifies a row. Every view has one. A table that holds a single row, such as a policy, still needs a key column, such as a `policy_id`, for workflows to read the row by.
 - `row` is a pydantic model with at least one field. Do not list the key column in it.
 
-Declare views once, at module level, and pass every view your workflows read to `Endpoint(views=[...])`. Several views may read one relation with different models, but a relation has one key.
+Declare views once, at module level, and pass every view your workflows read to `App(views=[...])`. Several views may read one relation with different models, but a relation has one key.
 
 ## Read a row
 
@@ -97,7 +97,7 @@ A new event re-runs the body, which sees the whole sequence again. Derive state 
 
 ## Errors
 
-`ctx.rows` raises `UsageError` when the view is not registered on the endpoint, or when a field is not a field of the row model. Iterating `ctx.rows(view)` raises `TypeError`: a run depends only on the keys it reads.
+`ctx.rows` raises `UsageError` when the view is not registered on the app, or when a field is not a field of the row model. Iterating `ctx.rows(view)` raises `TypeError`: a run depends only on the keys it reads.
 
 ## Related
 

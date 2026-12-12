@@ -1,6 +1,6 @@
 # Examples
 
-Each example is an SDK endpoint (`app.py`) and a demo (`demo.py`). A demo
+Each example is an app (`app.py`) and a demo (`demo.py`). A demo
 creates a scratch database with the example's tables, deploys the engine from the
 app's manifest, runs the runtime against the app in-process, and plays scenarios.
 It narrates what happens and asserts it as it goes. The demos double as tests (`tests/examples`).
@@ -27,22 +27,28 @@ that should not is committed (`ctx.commit`), and is sent once. Each app's
 docstring walks through that question for its own effects, and the sections
 below list what each example shows.
 
-To run an example as real processes instead (the endpoint and the runtime as two
-processes talking HTTP), create its tables, serve it, and run the runtime:
+To run an example as real processes instead (the runtime, and a worker that
+serves the example's app and connects to the runtime over a WebSocket), create its
+tables, deploy it, run the runtime, and connect a worker:
 
 ```
 export MZ_URL=postgresql://materialize@localhost:16875/materialize
 uv run python -m examples.setup workflows/refunds
-uv run mz-workflows serve examples.workflows.refunds.app:ENDPOINT --port 8765 &
-uv run mz-workflows run --endpoint http://127.0.0.1:8765 --deploy
+uv run mz-workflows deploy examples.workflows.refunds.app:APP
+uv run mz-workflows run &
+uv run mz-workflows serve examples.workflows.refunds.app:APP --runtime ws://127.0.0.1:8766
 ```
+
+The runtime listens on `127.0.0.1:8766` unless `--listen` says otherwise. The
+worker may start before the runtime: it keeps connecting until it is admitted.
 
 For development, `mz-workflows dev` does the same in one process: it deploys the
-engine, serves the endpoint on a free port, runs the runtime against it, and
-prints the endpoint URL. The endpoint and the runtime still talk over HTTP.
+engine, runs the runtime on a free local port, connects a worker to it, and
+prints the runtime's `ws://` URL. The worker and the runtime still talk over a
+WebSocket.
 
 ```
-uv run mz-workflows dev examples.workflows.refunds.app:ENDPOINT
+uv run mz-workflows dev examples.workflows.refunds.app:APP
 ```
 
 Then add a ticket from any SQL client and watch it resolve:
@@ -71,7 +77,7 @@ does. Each run costs a few dozen model calls. Without `MZ_WORKFLOWS_MODEL`,
 
 For the workflow examples, to ask a real model, replace a model observable's body with a call to it, for example
 through the Anthropic Python SDK, bump the observable's `version`, and set the model's
-credentials, such as `ANTHROPIC_API_KEY`, where the endpoint runs. The examples'
+credentials, such as `ANTHROPIC_API_KEY`, where the workers run. The examples'
 prompts were written for the stand-ins, so expect different decisions. See
 [Observables](../docs/guide/programming/observables.md#call-a-model).
 
@@ -231,7 +237,7 @@ suspension on day 14, until it is paid. No model is involved.
 
 ### entitlements
 
-Two workflows in one endpoint. `subscription` keeps a customer's access in step
+Two workflows in one app. `subscription` keeps a customer's access in step
 with their subscription through plan changes, pauses and resumes.
 `recall_hold` holds the open orders of a recalled SKU in the warehouse until
 the recall is lifted. No model is involved.
@@ -503,7 +509,7 @@ Support tickets drawing store credit from one daily pool.
 ## Testing without the engine
 
 `run_step` and `check_stable` (from `mz_workflows.testing`) run workflow code in
-memory, exactly as the endpoint runs it, with no Materialize. Rows come from a
+memory, exactly as a worker runs it, with no Materialize. Rows come from a
 mapping of views to rows, and observables (a model's among them), approvals and
 awaited effects from `answers`, by their name or object. Steps, iterations and children run in memory too.
 
@@ -565,7 +571,7 @@ sailing and withdraws the rebooking it already made.
 `mz-workflows why <workflow> <case>` (or `print(client.case(wf, case).describe())`)
 says where a case stands and what it waits for, including the steps,
 iterations and children under it, so you need not know their case IDs. With
-the refunds endpoint running under `mz-workflows dev`, a $500 refund waits for a
+the refunds app running under `mz-workflows dev`, a $500 refund waits for a
 person inside the `choose` step:
 
 ```

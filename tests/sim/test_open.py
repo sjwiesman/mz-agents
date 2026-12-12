@@ -21,6 +21,9 @@ pytestmark = pytest.mark.usefixtures("mz")
 
 WAIT = timedelta(seconds=60)
 HOUR = timedelta(hours=1)
+# Long enough (twelve seconds of real time) that a start, an update and two
+# settles on Materialize all finish before the deadline.
+WATCH = timedelta(hours=6)
 
 
 class Pay(BaseModel):
@@ -91,7 +94,7 @@ watcher = Workflow("watcher")
 @watcher.run
 async def watcher_body(ctx: Ctx, inp: dict) -> int:
     n = ctx.rows(flags)[inp["flag"]].n
-    await ctx.sleep(HOUR, name="watch")
+    await ctx.sleep(WATCH, name="watch")
     return ctx.end(n)
 
 

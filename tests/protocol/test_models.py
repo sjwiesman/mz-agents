@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from mz_workflows.protocol import SUPPORTED_VERSIONS, InvokeResponse, Manifest, Read, Snapshot, WorkflowDecl
+from mz_workflows.protocol import PROTOCOL_VERSION, SUBPROTOCOL, InvokeResponse, Manifest, Read, Snapshot, WorkflowDecl
 from mz_workflows.protocol.models import Effect, Held
 from mz_workflows.protocol.verify import sleeps_until
 
@@ -11,15 +11,15 @@ FP = "a" * 32
 
 
 def resp(**kw) -> InvokeResponse:
-    return InvokeResponse.model_validate({"protocol": 1, **kw})
+    return InvokeResponse.model_validate(kw)
 
 
-def test_needs_carries_only_missing() -> None:
-    resp(status="needs", missing=["row:t/1/f"])
+def test_an_answer_is_a_run() -> None:
+    """A response is a run's result: there is no status for keys a body lacked, which a worker fetches."""
     with pytest.raises(ValidationError):
-        resp(status="needs", missing=[])
+        resp(status="needs")
     with pytest.raises(ValidationError):
-        resp(status="needs", missing=["row:t/1/f"], reads=[{"key": "row:t/1/f"}])
+        resp(status="done", missing=["row:t/1/f"])
 
 
 def test_status_rules() -> None:
@@ -61,8 +61,6 @@ def test_suspended_on_goes_with_pending() -> None:
         resp(status="done", reads=[{"key": "row:t/1/f"}], suspended_on=["row:t/1/f"])
     with pytest.raises(ValidationError, match="not read"):
         resp(status="pending", reads=[{"key": "row:t/1/f"}], suspended_on=["row:t/1/g"])
-    with pytest.raises(ValidationError, match="only missing"):
-        resp(status="needs", missing=["row:t/1/f"], suspended_on=["row:t/1/f"])
     resp(status="pending", reads=[{"key": "row:t/1/f"}], suspended_on=["row:t/1/f"])
 
 
@@ -156,7 +154,7 @@ def test_effect_commit_times() -> None:
 
 
 def test_manifest_references() -> None:
-    base = {"protocol": 1, "sdk": {"name": "s", "version": "1"}, "code_version": "v"}
+    base = {"protocol": 2, "sdk": {"name": "s", "version": "1"}, "code_version": "v", "build": "b"}
     with pytest.raises(ValidationError, match="undeclared action"):
         Manifest.model_validate({**base, "workflows": [{"name": "w", "uses": {"actions": ["x"]}}]})
     with pytest.raises(ValidationError, match="case relation"):
@@ -170,5 +168,5 @@ def test_unknown_fields_rejected() -> None:
         resp(status="pending", surprise=1)
 
 
-def test_protocol_version_is_1() -> None:
-    assert SUPPORTED_VERSIONS == (1,)
+def test_protocol_version_is_2() -> None:
+    assert PROTOCOL_VERSION == 2 and SUBPROTOCOL == "mz-workflows.v2"

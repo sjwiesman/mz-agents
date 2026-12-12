@@ -27,7 +27,7 @@ from pydantic import BaseModel
 
 from mz_workflows.agents import Read, model, run_agent
 from mz_workflows.agents.anthropic import anthropic
-from mz_workflows import Ctx, Endpoint, Retry, Workflow, observable
+from mz_workflows import App, Ctx, Retry, Workflow, observable
 from support.clients import carrier
 from support.common import Email, orders, send_mail
 
@@ -90,7 +90,7 @@ async def converse(ctx: Ctx, c: Conversation) -> int:
     return ctx.end(replies)
 
 
-ENDPOINT = Endpoint([chat], actions=[send_mail], observables=[claude, track_shipment], views=[orders],
+APP = App([chat], actions=[send_mail], observables=[claude, track_shipment], views=[orders],
                     code_version="chat-1")
 ```
 

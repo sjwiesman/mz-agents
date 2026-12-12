@@ -2,11 +2,11 @@
 
 This page shows how to call an external service or a model from a workflow, how answers are memoized, and how to issue several calls at once. It is for anyone building an agent or a workflow that consults something outside the database.
 
-An **observable** is an external read: a carrier's tracking API, a search index, a CRM lookup, a language model. An observation is a read of a recorded answer. The first time a case asks, the answer is absent and the run waits. The runtime calls the observable on your endpoint, records the answer, and runs the body again, which reads the answer. Every later run of the case that asks the same thing reads the recorded answer without calling again. Answers are shared by every stay of a row of a cases view, so a new case of the same row that asks the same thing reuses the answer. See [Runs and reads](../concepts/runs-and-reads.md).
+An **observable** is an external read: a carrier's tracking API, a search index, a CRM lookup, a language model. An observation is a read of a recorded answer. The first time a case asks, the answer is absent and the run waits. The runtime has a worker call the observable, records the answer, and runs the body again, which reads the answer. Every later run of the case that asks the same thing reads the recorded answer without calling again. Answers are shared by every stay of a row of a cases view, so a new case of the same row that asks the same thing reuses the answer. See [Runs and reads](../concepts/runs-and-reads.md).
 
 ## Declare an observable
 
-Declare an observable with `@observable`. Its body runs in your endpoint process, only when the case has no recorded answer.
+Declare an observable with `@observable`. Its body runs in your worker process, only when the case has no recorded answer.
 
 ```python
 from datetime import timedelta
@@ -32,7 +32,7 @@ async def track(tracking_no: str) -> Tracking:
 - The body is retried on any exception except `PermanentError`, which records an error answer at once. `retry=` bounds the attempts.
 - Bump `version` when the body's behavior changes, so answers recorded by the old version stop being reused.
 
-Pass every observable to `Endpoint(observables=[...])`.
+Pass every observable to `App(observables=[...])`.
 
 ## Call an observable
 
@@ -83,7 +83,7 @@ def classify_prompt(ticket: Ticket) -> str:
 intent = await ctx.observe(classify, classify_prompt(ticket))
 ```
 
-- The model runs in your endpoint, with your credentials and client. The runtime only calls the endpoint's `/observe`.
+- The model runs in your worker, with your credentials and client. The runtime only sends the worker the observation to run.
 - A transient failure, such as a rate limit, raises out of the body and is retried. A refusal raises `PermanentError` and is not.
 - Bump `version` when the model, the system prompt, the prompt template or a setting such as effort changes. Answers recorded under the old version stop being reused, and each case that asks again gets a fresh answer.
 - A text answer is an observable that returns `str`.
@@ -98,7 +98,7 @@ For tests and demos, the body can be a deterministic stand-in. `examples/workflo
 from mz_workflows.agents.mcp import McpServer
 
 helpdesk = McpServer("helpdesk", "http://127.0.0.1:8931/mcp")
-reads = helpdesk.observables()  # Lists the server's tools now, so the server must be up when the endpoint starts.
+reads = helpdesk.observables()  # Lists the server's tools now, so the server must be up when the app is imported.
 
 customer = await ctx.observe(reads["get_customer"], {"customer_id": order.customer_id})
 ```

@@ -42,7 +42,7 @@ async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
 
 A child delivers its result when it ends with `ctx.end(value)`: awaiting it returns `value`. A child body that returns without `ctx.end` keeps running, and its parent keeps waiting. So a child that answers a question ends as soon as it has the answer.
 
-Serve both workflows from one endpoint. By default a workflow may start every other workflow its endpoint serves. Restrict that with `Workflow(children=[...])`.
+Serve both workflows from one app. By default a workflow may start every other workflow its app serves. Restrict that with `Workflow(children=[...])`.
 
 ## Children are shared
 

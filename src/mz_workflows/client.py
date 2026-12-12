@@ -20,7 +20,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, LiteralString, Protocol, overload
+from typing import TYPE_CHECKING, Any, Literal, LiteralString, Protocol, overload
 
 import psycopg
 from psycopg import sql
@@ -30,12 +30,14 @@ from mz_workflows.protocol import wire
 from mz_workflows.protocol.keys import parse_key, stay_case_id, unescape
 from mz_workflows.runtime.db import READ_AT_SQL, exact_json
 from mz_workflows.runtime.deploy import DEFAULT_SCHEMA
-from mz_workflows.runtime.endpoints import EndpointClient
 from mz_workflows.runtime.rollout import RolloutPlan
 from mz_workflows.runtime.sqltext import ident, trusted
 from mz_workflows.sdk.declarations import Workflow
 from mz_workflows.sdk.errors import ApprovalClosedError
 from mz_workflows.sdk.jsonable import to_json
+
+if TYPE_CHECKING:
+    from mz_workflows.sdk.app import App
 
 Response = Literal["approved", "rejected", "edited"]
 
@@ -614,8 +616,7 @@ class Client:
         canary_percent: int = 0,
         drain: bool = False,
         force: Literal[False] = False,
-        endpoint: str | EndpointClient | None = None,
-        secret: str | None = None,
+        app: str | App | None = None,
     ) -> RolloutPlan: ...
     @overload
     def rollout(
@@ -627,8 +628,7 @@ class Client:
         canary_percent: int = 0,
         drain: bool = False,
         force: Literal[True],
-        endpoint: str | EndpointClient | None = None,
-        secret: str | None = None,
+        app: str | App | None = None,
     ) -> None: ...
     @overload
     def rollout(
@@ -640,8 +640,7 @@ class Client:
         canary_percent: int = 0,
         drain: bool = False,
         force: bool,
-        endpoint: str | EndpointClient | None = None,
-        secret: str | None = None,
+        app: str | App | None = None,
     ) -> RolloutPlan | None: ...
     def rollout(
         self,
@@ -652,8 +651,7 @@ class Client:
         canary_percent: int = 0,
         drain: bool = False,
         force: bool = False,
-        endpoint: str | EndpointClient | None = None,
-        secret: str | None = None,
+        app: str | App | None = None,
     ) -> RolloutPlan | None:
         """Moves the open cases of `workflow` to code version `to`, which re-runs
         each moved case, and the steps and iterations under it, on that version.
@@ -661,16 +659,17 @@ class Client:
         move, and the rest keep the current live version. With `drain`, cases
         that have already run keep the version they ran.
 
-        `endpoint` is the URL (or client) of the endpoint serving `to`, with its
-        bearer `secret`. With `plan`, returns a RolloutPlan of what moving the
-        cases would change and writes nothing:
+        `app` is the code of `to`: its `App`, or where to import it
+        from as `module:attr`. A plan runs its bodies in this process, and it
+        must be the build deployed as `to`. With `plan`, returns a RolloutPlan
+        of what moving the cases would change and writes nothing:
 
-            print(client.rollout("refund", "v2", plan=True, endpoint="http://v2:8000"))
+            print(client.rollout("refund", "v2", plan=True, app="app_v2:app"))
 
         Otherwise plans first and raises RolloutRefused, writing nothing, when
         the new code would undo an effect already confirmed, then
         writes the rollout row and returns the plan. `force` skips the plan and
-        returns None. A rollout that moves no case needs no endpoint.
+        returns None. A rollout that moves no case needs no app.
 
         Steps and iterations run in their case's runs, so on its version.
         `undo:` and `hold:` cases run the live version
@@ -679,18 +678,20 @@ class Client:
         Also `mz-workflows rollout plan` and `mz-workflows rollout apply`."""
         from mz_workflows.runtime.db import Database
         from mz_workflows.runtime.rollout import apply_rollout, plan_rollout
+        from mz_workflows.sdk.app import load_app
+
+        code = load_app(app) if isinstance(app, str) else app
 
         async def run() -> RolloutPlan | None:
-            client = EndpointClient(endpoint, secret=secret) if isinstance(endpoint, str) else endpoint
             conn = await Database(self.url, self.schema).connect()
             try:
                 if plan:
                     return await plan_rollout(
-                        conn, client, name_of(workflow), to, canary_percent=canary_percent, drain=drain
+                        conn, code, name_of(workflow), to, canary_percent=canary_percent, drain=drain
                     )
                 return await apply_rollout(
                     conn,
-                    client,
+                    code,
                     name_of(workflow),
                     to,
                     canary_percent=canary_percent,
@@ -699,8 +700,6 @@ class Client:
                 )
             finally:
                 await conn.close()
-                if isinstance(endpoint, str) and client is not None:
-                    await client.close()
 
         with ThreadPoolExecutor(1) as pool:  # Callable from inside a running event loop too.
             return pool.submit(asyncio.run, run()).result()

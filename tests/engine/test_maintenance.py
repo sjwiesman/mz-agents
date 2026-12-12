@@ -15,9 +15,8 @@ from psycopg.types.json import Jsonb
 from mz_workflows.cli import main
 from mz_workflows.protocol.keys import child_result_key, input_key, outcome_key, result_key, row_key
 from mz_workflows.runtime.deploy import maintain
-from mz_workflows.runtime.schema import EngineSchema
 from tests.engine.conftest import hexid
-from tests.engine.harness import ABSENT, TICKETS, WF, Engine, admissible, manifest, outbox, refund, ticket
+from tests.engine.harness import ABSENT, TICKETS, WF, Engine, admissible, outbox, refund, ticket
 
 OLD = "now() - INTERVAL '8 days'"
 
@@ -126,7 +125,7 @@ def test_maintenance_changes_nothing_observable(engine: Engine, ns: str, arm: Ca
     gone = arm(engine, ns)
     assert engine.query(gone), "the arm's rows exist before maintenance"
     before = observed(engine, ns)
-    maintain(engine.conn, EngineSchema.from_manifests([manifest()]), engine.schema)
+    maintain(engine.conn, engine.schema)
     assert engine.query(gone) == []
     assert observed(engine, ns) == before
 
@@ -135,7 +134,7 @@ PRICE = "price_check"
 
 
 def maintained(e: Engine) -> None:
-    maintain(e.conn, EngineSchema.from_manifests([manifest()]), e.schema)
+    maintain(e.conn, e.schema)
 
 
 def email(case: str, eid: str) -> dict:

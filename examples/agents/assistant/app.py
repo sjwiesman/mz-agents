@@ -42,7 +42,7 @@ from datetime import timedelta
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import App, Ctx, Idempotent, Workflow, action, observable, view
 from mz_workflows.agents import Commit, Read, run_agent
 
 MAX_HOPS = 4  # Model turns per user message, at most.
@@ -163,6 +163,4 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
     return ctx.end({"turns": len(said)})
 
 
-ENDPOINT = Endpoint(
-    [wf], actions=[send, escalate], observables=[LLM, search], views=[orders], code_version="agent-assistant-1"
-)
+APP = App([wf], actions=[send, escalate], observables=[LLM, search], views=[orders], code_version="agent-assistant-1")

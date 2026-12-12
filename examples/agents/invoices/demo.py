@@ -55,7 +55,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     story.start()
     for record in (app.HOLDS, app.EMAILS, app.PROMPTS, app.LOG):
         record.clear()
-    async with running_demo("agent_invoices", app.ENDPOINT, SETUP, keep=keep, quiet=quiet) as demo:
+    async with running_demo("agent_invoices", app.APP, SETUP, keep=keep, quiet=quiet) as demo:
         print("\n1. A matched invoice", flush=True)
         invoice(demo, "INV-1", "PO-1", ordered=5, received=5, billed=5)
         v = await story.drive(demo, lambda: verdict(demo, "INV-1"), what="INV-1's verdict")

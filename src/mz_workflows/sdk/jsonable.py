@@ -36,7 +36,7 @@ def to_json(value: Any, *, allow_sets: bool = False) -> Any:
     the action ran would make the runtime retry it.
 
     NaN and the infinities are refused too: JSON has no form for them, and a
-    response holding one would make the endpoint answer 500 instead of recording
+    response holding one would fail in the worker instead of recording
     a failed run."""
     if not allow_sets:
         _reject_sets(value)

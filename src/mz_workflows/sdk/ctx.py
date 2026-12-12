@@ -1,13 +1,13 @@
 """`ctx` is the toolbox a workflow uses for everything it does.
 
-A body runs from the top every round, and every ctx read or await looks one key
+A body runs from the top on every attempt, and every ctx read or await looks one key
 up in the snapshot the runtime sent with the invocation:
 
 - present: the value is returned at once.
 - absent: the body waits. The run is recorded as `pending`, and the body re-runs
   when the key appears.
-- unknown: the round ends with status `needs`, the runtime fetches the key, and
-  the body runs again from the top.
+- unknown: the attempt ends, the worker fetches the key from the runtime at the
+  same `read_at`, and the body runs again from the top.
 
 So a body must be a function of what it reads through ctx: no I/O, wall clock or
 randomness of its own (use `ctx.now`). Everything it reads or declares (calls,
@@ -285,16 +285,15 @@ class Ctx:
 
             paid = ctx.rows(payments, fields=("refunded_cents",))[ticket.order_id]
 
-        Raises UsageError if the view is not registered on the endpoint
-        (`Endpoint(views=...)`) or a field is not a field of its row model."""
+        Raises UsageError if the view is not registered on the app
+        (`App(views=...)`) or a field is not a field of its row model."""
         self._check_view(view, fields)
         return Rows(self, view, None if fields is None else tuple(fields))
 
     def _check_view(self, view: View[Any], fields: Sequence[str] | None) -> None:
         if view not in self._views:
             raise UsageError(
-                f"view {view.relation} ({view.row.__name__}) is not registered on the endpoint; "
-                f"pass it to Endpoint(views=...)"
+                f"view {view.relation} ({view.row.__name__}) is not registered on the app; pass it to App(views=...)"
             )
         if fields is not None:
             undeclared = [f for f in fields if f not in view.columns]
@@ -352,7 +351,7 @@ class Ctx:
         validated into the observable's return annotation.
 
         The call is memoized within the case by (observable, version, args): the body
-        runs in the endpoint only when no answer is recorded, and replays get the
+        runs in a worker only when no answer is recorded, and replays get the
         recorded one. Without `expire_after` the answer is kept for the life of the
         case. With it, the answer expires once `expire_after` has passed and is
         fetched again, and a different answer re-runs the body:
@@ -469,7 +468,7 @@ class Ctx:
             score = await ctx.child(credit_score, customer_id, output=Score, retain=timedelta(days=1))
 
         The child must be allowed by `Workflow(children=...)` (default: every
-        other workflow of the endpoint), or awaiting raises UsageError. It also
+        other workflow of the app), or awaiting raises UsageError. It also
         raises UsageError if one run starts the same child twice with different
         input."""
         self._no_check("start a child")
@@ -683,7 +682,7 @@ class Ctx:
         an EffectFailedError, so a saga that undoes on failure reaches
         `ctx.undo()` again on every later run and finds nothing left to undo.
         The undo's args are `undo_args(args, result)`, by default the effect's
-        own args. Raises UsageError if the endpoint does not serve the undone
+        own args. Raises UsageError if the app does not serve the undone
         action."""
         self._no_check("undo")
         return _Undo(self)
@@ -928,7 +927,7 @@ class Ctx:
 
     @property
     def views(self) -> tuple[View[Any], ...]:
-        """The views the endpoint registers, which are the views a body may read."""
+        """The views the app registers, which are the views a body may read."""
         return tuple(self._views)
 
     def outcome(

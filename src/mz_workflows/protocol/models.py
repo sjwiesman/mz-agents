@@ -1,5 +1,7 @@
-"""Wire types for the runtime/SDK protocol, version 1.
+"""The protocol's messages as models, version 2.
 
+The manifest travels as JSON of `Manifest`. Every other message travels as protobuf (`protocol.v2`), and
+the models here are what the SDK and the runtime hold in memory: `protocol.v2.codec` maps between the two.
 Every model forbids unknown fields and is immutable. Validators enforce the structural rules a single message
 must satisfy. Rules that need more than one message (identity recomputation, snapshot coverage) live in
 `verify.py`.
@@ -7,6 +9,8 @@ must satisfy. Rules that need more than one message (identity recomputation, sna
 
 from __future__ import annotations
 
+import hashlib
+import json
 from decimal import Decimal
 from typing import Annotated, Literal, TypeAliasType
 
@@ -14,15 +18,12 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from mz_workflows.protocol.keys import InvalidKey, is_timed, parse_key, result_key
 
-PROTOCOL_HEADER = "Mz-Agents-Protocol"
-SUPPORTED_VERSIONS = (1,)
-
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
 
-Version = Literal[1]
+Version = Literal[2]
 
 # The error the gate records on an effect it refuses for a budget declared with on_exceed "fail", followed by
 # the budget's name. The SDK turns it into BudgetExceededError.
@@ -245,6 +246,9 @@ class Manifest(_Model):
     protocol: Version
     sdk: SdkInfo
     code_version: Name
+    build: Name = Field(
+        description="Identifies the code of this build: bodies included, which the declarations leave out"
+    )
     workflows: list[WorkflowDecl]
     views: list[ViewDecl] = Field(
         default=[],
@@ -299,7 +303,7 @@ Scope = Annotated[str, Field(min_length=1, description="A step or iteration of t
 
 class Snapshot(_Model):
     """What a case can see at `read_at`. `values` holds present keys, `absent` names keys known to be absent.
-    A key in neither is unknown, and a body that touches it answers `needs`."""
+    A key in neither is unknown: the worker fetches it before the body that touches it runs again."""
 
     values: dict[str, JsonValue] = {}
     absent: list[str] = []
@@ -340,9 +344,7 @@ class Held(_Model):
 
 
 class InvokeRequest(_Model):
-    protocol: Version
     invocation_id: Annotated[str, Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
-    round: Annotated[int, Field(ge=1)]
     code_version: Name
     workflow: Name
     case_id: Name
@@ -493,28 +495,24 @@ class LogEntry(_Model):
     fields: JsonObject = {}
 
 
-Status = Literal["needs", "pending", "done", "failed"]
+Status = Literal["pending", "done", "failed"]
 
 
 class InvokeResponse(_Model):
-    """The result of one round of one invocation.
+    """The result of one invocation, recorded as a run.
 
-    `needs` carries only `missing`, the keys to fetch at the same `read_at` before the next round. `pending`,
-    `done` and `failed` are recorded as a run. `output` and `finished` go with `done` only, `error` with
-    `failed` only, and a failed run records only its reads and logs. Every emitted call or approval must
-    be awaited through a `result:<fingerprint>` read or race ref. `suspended_on` goes with `pending` only
-    and names at least one key: the keys read whose values made the body wait, each of them read. Most
-    are absent keys whose appearance resumes it. A `row:` key there may be present, when the body waits
-    for a row to change (`rows.until`).
+    `output` and `finished` go with `done` only, `error` with `failed` only, and a failed run records only
+    its reads and logs. Every emitted call or approval must be awaited through a `result:<fingerprint>` read
+    or race ref. `suspended_on` goes with `pending` only and names at least one key: the keys read whose
+    values made the body wait, each of them read. Most are absent keys whose appearance resumes it. A `row:`
+    key there may be present, when the body waits for a row to change (`rows.until`).
 
     `sleeps_until` goes with `pending` only, and is set exactly when the run is a timed wait: every key of
     `suspended_on` is an `after:` key whose read's `fire_at` is above the request's `read_at`. It is the
     least of those `fire_at`. The engine accepts such a run as the case's decision until its deadline.
     `verify_invoke` recomputes it."""
 
-    protocol: Version
     status: Status
-    missing: list[str] = []
     reads: list[Read] = []
     calls: list[Call] = []
     approvals: list[Approval] = []
@@ -540,20 +538,6 @@ class InvokeResponse(_Model):
             "logs": self.logs,
             "scopes_done": self.scopes_done,
         }
-        if s == "needs":
-            if not self.missing:
-                raise ValueError("needs: missing must name at least one key")
-            _unique(self.missing, "missing key")
-            for k in self.missing:
-                _check_key(k)
-            set_fields = [n for n, v in emissions.items() if v]
-            if self.suspended_on:
-                set_fields.append("suspended_on")
-            if set_fields or self.output is not None or self.finished or self.error is not None:
-                raise ValueError(f"needs: only missing may be set, found {set_fields or 'output/finished/error'}")
-            return self
-        if self.missing:
-            raise ValueError(f"{s}: missing is only allowed with needs")
         if self.finished and s != "done":
             raise ValueError(f"{s}: finished is only allowed with done")
         if (self.error is not None) != (s == "failed"):
@@ -595,7 +579,6 @@ class InvokeResponse(_Model):
 
 
 class ObserveRequest(_Model):
-    protocol: Version
     workflow: Name
     observable: Name
     version: Name
@@ -616,7 +599,6 @@ class ActRequest(_Model):
     """One attempt of an admitted effect. The idempotency key is the effect ID. For an update, `action`
     is the update action, `args` the new effect's declared args, and `replaces` the effect it replaces."""
 
-    protocol: Version
     workflow: Name
     action: Name
     effect_id: Fingerprint
@@ -659,76 +641,8 @@ OBSERVE_RESPONSE = TypeAdapter(ObserveResponse)
 ACT_RESPONSE = TypeAdapter(ActResponse)
 
 
-# The most requests one `/invoke` or `/observe` batch carries. A larger batch is refused with 413 `too_large`.
-MAX_BATCH = 256
-
-
-class InvokeBatch(_Model):
-    """The body of `POST /invoke`: invocations of distinct cases, answered in order. Items whose run has not
-    started `deadline_ms` after the batch arrived are answered `deadline`."""
-
-    protocol: Version
-    deadline_ms: Ms | None = None
-    requests: Annotated[list[InvokeRequest], Field(min_length=1, max_length=MAX_BATCH)]
-
-    @model_validator(mode="after")
-    def _distinct_cases(self) -> InvokeBatch:
-        _unique([(r.workflow, r.case_id) for r in self.requests], "case")
-        return self
-
-
-class ObserveBatch(_Model):
-    """The body of `POST /observe`: calls with distinct fingerprints, run concurrently and answered in order.
-    A call still running `deadline_ms` after the batch arrived is cancelled and answered `deadline`."""
-
-    protocol: Version
-    deadline_ms: Ms | None = None
-    requests: Annotated[list[ObserveRequest], Field(min_length=1, max_length=MAX_BATCH)]
-
-    @model_validator(mode="after")
-    def _distinct_calls(self) -> ObserveBatch:
-        _unique([r.fingerprint for r in self.requests], "fingerprint")
-        return self
-
-
-class BatchItemError(_Model):
-    """Why one item of a batch has no response. `bad_request`, `not_found` and `code_version` are the
-    refusals a lone request would get as 400, 404 and 409. `internal` is a failure of the endpoint, not of
-    the body, and `deadline` an item not answered by the batch's deadline."""
-
-    type: Literal["bad_request", "not_found", "code_version", "internal", "deadline"]
-    message: str = ""
-
-
-class BatchItem(_Model):
-    """One item's answer: exactly one of `response` (an InvokeResponse, or an observable's Ok or ObserveFailure) and
-    `error`."""
-
-    response: JsonObject | None = None
-    error: BatchItemError | None = None
-
-    @model_validator(mode="after")
-    def _exactly_one(self) -> BatchItem:
-        if (self.response is None) == (self.error is None):
-            raise ValueError("a batch item has exactly one of response and error")
-        return self
-
-
-class BatchResults(_Model):
-    """The body of a 200 answer to a batch: one item per request, in the requests' order."""
-
-    protocol: Version
-    results: list[BatchItem]
-
-
-class HttpErrorInfo(_Model):
-    """The body of a non-2xx endpoint response. `supported` lists the accepted protocol versions on a
-    `protocol_version` error."""
-
-    type: Literal["protocol_version", "bad_request", "not_found", "code_version", "unauthorized", "too_large"]
-    message: str = ""
-    supported: list[int] | None = None
-
-
-class HttpError(_Model):
-    error: HttpErrorInfo
+def manifest_hash(manifest: Manifest) -> str:
+    """The SHA-256, in hex, of the manifest's canonical JSON. It names one build of one code version in the
+    deployed set, and a worker is accepted when its manifest's hash is there."""
+    doc = json.dumps(manifest.model_dump(mode="json", by_alias=True), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(doc.encode("utf-8")).hexdigest()

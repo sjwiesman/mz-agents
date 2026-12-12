@@ -729,7 +729,7 @@ structure TimerBody (Snap : Type) where
   post : Snap → Decls
   fired : Snap → Bool
 
-/-- The body that awaits the timer: on an absent timer the round ends pending. -/
+/-- The body that awaits the timer: on an absent timer the run ends pending. -/
 def awaited {Snap : Type} (b : TimerBody Snap) (σ : Snap) : Status × Decls :=
   if b.fired σ then (.done, (b.pre σ).append (b.post σ)) else (.pending, b.pre σ)
 
@@ -1420,7 +1420,7 @@ inductive OnUnknown where
   | wait | raise
   deriving DecidableEq
 
-/-- What `ctx.act` does when it sees the effect it awaits `unknown`. `wait`: the round ends
+/-- What `ctx.act` does when it sees the effect it awaits `unknown`. `wait`: the run ends
 pending. `reissue`: it declares the reissue and awaits it. `proceed`: it returns the result the
 operator recorded. `fail`: it raises `EffectAbandonedError`. `raise`: it raises
 `EffectUnknownError`. -/
@@ -1536,7 +1536,7 @@ def Held.inFlight (o : Held) : Bool :=
   | .unknown => !o.decided
   | _ => false
 
-/-- One round of `ctx.undo()`: wait, declare the undo of the newest undoable effect, or
+/-- One run of `ctx.undo()`: wait, declare the undo of the newest undoable effect, or
 return. -/
 inductive UndoStep where
   | wait | undo (e : Nat) | done

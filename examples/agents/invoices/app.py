@@ -56,7 +56,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import App, Ctx, Idempotent, Workflow, action, observable, view
 from mz_workflows.agents import Commit, Maintain, Read, run_agent
 
 SYSTEM = (
@@ -203,7 +203,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
     return result.output
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[hold, release, email],
     observables=[LLM, vendor_directory],

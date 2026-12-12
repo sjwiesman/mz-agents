@@ -129,7 +129,7 @@ async def waiter(ctx: Ctx, inp: dict) -> str:
     return ctx.end("woke")
 
 
-# T4: a cold chain of data-dependent reads longer than 3 transactions of 8 rounds.
+# T4: a cold chain of data-dependent reads longer than 3 transactions of 8 fetches.
 chain_wf = Workflow("chain")
 
 

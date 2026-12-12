@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, EffectFailedError, EffectUnknownError, Endpoint, Workflow, view
+from mz_workflows import App, Ctx, EffectFailedError, EffectUnknownError, Workflow, view
 from support.common import (
     Refund, Ticket, decide, orders, outcome_mail, payments, policy, refund, reverse_refund, send_mail, tickets,
 )
@@ -65,7 +65,7 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
     return ctx.end(outcome)
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[refund, reverse_refund, send_mail],
     observables=[decide],

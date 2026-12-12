@@ -3,6 +3,7 @@
     due          -> Invoker  (run a case's body)
     open_calls   -> Caller   (answer an observation)
     admitted     -> Effects  (execute an effect the program admitted)
+    revocable    -> Effects  (give back a grant not acted on that no longer stands)
     refused      -> Effects  (record an effect the program refused for a budget as failed)
     seals        -> Seals    (log each seal the program granted)
     commitments  -> Store    (log each commitment the program granted)
@@ -19,6 +20,12 @@ granted again. The program also seals and commits on its own: it grants each sea
 commitment and keeps them from the next epoch. The runtime logs each as it appears, before it sends any
 later write, and moves loop checkpoints to a seal.
 
+The program grants only what can be sent. The runtime tells it which actions a connected worker serves
+(`serving`), and only effects of those are eligible. A grant not yet acted on whose action is no longer
+served, or whose effect is no longer admissible, is `revocable`: the runtime gives it back with a
+`grant_releases` row, under the lock its `attempting` row would be written under, so a grant is acted on
+or given back, never both.
+
 An invocation reads every key at one pinned snapshot of `current`, as of the epoch it started at, and
 records its run in one write.
 """
@@ -33,31 +40,32 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-import httpx
-
 from mz_workflows.ddir.codec import NULL
 from mz_workflows.ddir.engine import Engine
 from mz_workflows.ddir.server import DdirServer
 from mz_workflows.ddir.store import AUTO_UNDO, Request, Run, Store, Wal
-from mz_workflows.protocol import (
-    PROTOCOL_VERSION,
-    ActRequest,
-    InvokeRequest,
-    InvokeResponse,
-    Ok,
-    Replaced,
-    Snapshot,
-    verify_invoke,
-    wire,
-)
+from mz_workflows.protocol import InvokeResponse, Manifest, Replaced, verify_invoke, wire
 from mz_workflows.protocol.held import holds, moved
 from mz_workflows.protocol.keys import events_since_source
-from mz_workflows.protocol.models import BUDGET_EXCEEDED, Held, Idempotent, ObserveCall
+from mz_workflows.protocol.models import BUDGET_EXCEEDED, ObserveCall
+from mz_workflows.protocol.v2.codec import HeldPeek, SentInvoke
 from mz_workflows.runtime.caller import Caller
-from mz_workflows.runtime.effects import LOST_BACKOFF, LOST_BACKOFF_CAP
-from mz_workflows.runtime.endpoints import EndpointClient, Registry
-from mz_workflows.runtime.invoker import ProtocolViolation, _call_request, input_keys
-from mz_workflows.runtime.watch import WorkQueue
+from mz_workflows.runtime.dispatch import (
+    MAX_MESSAGE_BYTES,
+    POISON_LOSSES,
+    Dispatcher,
+    Kind,
+    Lease,
+    NotSent,
+    ProtocolViolation,
+    serve_invocation,
+)
+from mz_workflows.runtime.execution import Attempt, Executions
+from mz_workflows.runtime.invoker import _call_request, input_keys
+from mz_workflows.runtime.listener import listen, port_of
+from mz_workflows.runtime.registry import Registry
+from mz_workflows.runtime.watch import Park, Waiting, WorkQueue
+from mz_workflows.tracing import span
 
 log = logging.getLogger("mz_workflows.ddir")
 
@@ -65,26 +73,49 @@ FRESH_MS = 10  # How far `now` may trail the wall clock when an invocation fixes
 
 
 class Invoker:
-    """Runs due cases against their endpoints and records the runs. One case runs one invocation at a time.
-    An invocation reads every round at one pinned snapshot, so rounds never restart at a fresh time; it
-    may learn at most `max_keys` keys."""
+    """Runs due cases on workers of their code version and records the runs. One case runs one invocation
+    at a time. An invocation reads every key, the ones its worker fetches included, at one pinned snapshot,
+    so it never restarts at a fresh time; its fetches may learn at most `max_keys` keys."""
 
-    def __init__(self, engine: Engine, store: Store, registry: Registry, *, max_keys: int = 10_000) -> None:
+    def __init__(
+        self, engine: Engine, store: Store, registry: Registry, dispatcher: Dispatcher, *, max_keys: int = 10_000
+    ) -> None:
         self.engine = engine
         self.store = store
         self.registry = registry
+        self.dispatcher = dispatcher
         self.max_keys = max_keys
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
 
-    async def handle(self, row: tuple) -> None:
+    async def handle(self, row: tuple, lease: Lease | None = None) -> None:
         """Runs a `due` row `(workflow, case_id, reason)`, if `due` still lists the case once its lock is
-        free."""
+        free. Raises Waiting, holding nothing, when no worker of its code version has a free invoke
+        credit, and Park for a case lost with its worker `POISON_LOSSES` times in a row."""
         workflow, case_id, reason = row
+        key = ("invoke", workflow, case_id)
+        if self.dispatcher.poisoned(key):
+            self.dispatcher.forget(key)
+            raise Park(f"{workflow}/{case_id}: its worker was lost {POISON_LOSSES} times in a row while it ran")
         lock = self._locks.setdefault((workflow, case_id), asyncio.Lock())
         async with lock:
             if not self.engine.mirrors["due"].indexed[(workflow, case_id)]:
                 return
-            await self.run(workflow, case_id, reason)
+            version = self.registry.version_for(workflow, None)
+            while True:
+                lease = lease or self.dispatcher.try_lease(version, Kind.INVOKE, key=key)
+                if lease is None:
+                    raise Waiting(version, Kind.INVOKE, key=key)
+                with span("invoke", workflow=workflow, case_id=case_id, reason=reason) as s:
+                    try:
+                        await self.run(lease, workflow, case_id, reason)
+                        return
+                    except NotSent:
+                        continue  # Nothing reached the worker: take another lease, or wait for one.
+                    finally:
+                        lease.release()
+                        lease = None
+                        s.set_attribute("mz_workflows.runs", 1)
+                        s.set_attribute("mz_workflows.invokes", 1)
 
     async def _read(self, snapshot: dict[str, str | None], frontier: int, keys: list[str]) -> None:
         """Adds the keys `snapshot` does not know yet, as their text or None when absent, as of `frontier`.
@@ -93,7 +124,9 @@ class Invoker:
         names = self.engine.names
         wanted = list(dict.fromkeys(k for k in keys if k not in snapshot))
         sliced = []
-        for k, v in zip(wanted, await self.engine.read([names.name(k) for k in wanted], frontier), strict=True):
+        with span("fetch", keys=len(wanted)):
+            values = await self.engine.read([names.name(k) for k in wanted], frontier)
+        for k, v in zip(wanted, values, strict=True):
             if v != NULL:
                 snapshot[k] = names.wire(v)
             elif k.startswith("events_since:"):
@@ -106,11 +139,12 @@ class Invoker:
             rest = [] if events == NULL else wire.loads(names.wire(events))[start:]
             snapshot[k] = wire.dumps(rest) if rest else None
 
-    async def run(self, workflow: str, case_id: str, reason: str) -> InvokeResponse:
-        """Runs the case to a recorded run and returns the run's response. Raises ProtocolViolation when the
-        response fails verification, and lets endpoint errors propagate; nothing is recorded then."""
+    async def run(self, lease: Lease, workflow: str, case_id: str, reason: str) -> InvokeResponse:
+        """Runs the case to a recorded run on the worker `lease` names, keeping the lease, and returns the
+        run's response. Raises ProtocolViolation when the response fails verification, and lets the errors
+        of `serve_invocation` propagate (NotSent, Lost, Refused); nothing is recorded then."""
         wf = self.registry.workflow(workflow)
-        endpoint = self.registry.endpoint_for(workflow, None)
+        manifest = self.registry.manifest(lease.pool)
         prev = self.store.newest(workflow, case_id)
         version = (prev.version if prev else 0) + 1
         prev_reads = [r["key"] for r in prev.reads] if prev else []
@@ -142,45 +176,31 @@ class Invoker:
                     for r in prev.reads
                     if not r.get("premise", True) and holds(r["scope"], moves)
                 }
-            invocation_id = str(uuid.uuid4())
-            rnd = 0
-            while True:
-                rnd += 1
-                snap = Snapshot(
-                    values={k: wire.loads(v) for k, v in snapshot.items() if v is not None},
-                    absent=sorted(k for k, v in snapshot.items() if v is None),
-                )
-                req = InvokeRequest(
-                    protocol=PROTOCOL_VERSION,
-                    invocation_id=invocation_id,
-                    round=rnd,
-                    code_version=endpoint.loaded.code_version,
-                    workflow=workflow,
-                    case_id=case_id,
-                    reason=reason,
-                    read_at=read_at,
-                    snapshot=snap,
-                    timers=timers,
-                    held=[
-                        Held(key=k, scope=sc, value=None if v is None else wire.loads(v), absent=v is None)
-                        for (k, sc), (v, _) in held.items()
-                    ],
-                )
-                res = await endpoint.invoke(req)
-                if res.status != "needs":
-                    break
-                fresh = [k for k in res.missing if k not in snapshot]
-                if not fresh:
-                    raise RuntimeError(f"{workflow}/{case_id}: a round learned no new key")
-                if len(snapshot) + len(fresh) > self.max_keys:
-                    raise RuntimeError(f"{workflow}/{case_id}: read more than {self.max_keys} keys")
-                await self._read(snapshot, frontier, fresh)
+            sending = SentInvoke(
+                invocation_id=str(uuid.uuid4()),
+                code_version=manifest.code_version,
+                workflow=workflow,
+                case_id=case_id,
+                reason=reason,
+                read_at=read_at,
+                values={k: v for k, v in snapshot.items() if v is not None},
+                absent=frozenset(k for k, v in snapshot.items() if v is None),
+                timers=timers,
+                held=tuple(HeldPeek(k, sc, v) for (k, sc), (v, _) in held.items()),
+            )
+
+            async def fetch(fetched: list[str]) -> dict[str, str]:
+                await self._read(snapshot, frontier, fetched)
+                return {k: v for k in fetched if (v := snapshot.get(k)) is not None}
+
+            req, res = await serve_invocation(lease, sending, fetch, max_keys=self.max_keys)
         finally:
             self.engine.unpin(frontier)
-        problems = verify_invoke(endpoint.loaded, req, res)
+        problems = verify_invoke(manifest, req, res)
         if problems:
             raise ProtocolViolation(f"{workflow}/{case_id}: {problems}")
-        await self._record(endpoint, req, res, snapshot, version, prev_ready, timers, keys, held)
+        with span("record"):
+            await self._record(manifest, req, res, snapshot, version, prev_ready, timers, keys, held)
         for entry in res.logs:
             log.log(
                 logging.getLevelNamesMapping()[entry.level.upper()],
@@ -194,8 +214,8 @@ class Invoker:
 
     async def _record(
         self,
-        endpoint: EndpointClient,
-        req: InvokeRequest,
+        manifest: Manifest,
+        req: SentInvoke,
         res: InvokeResponse,
         snapshot: dict[str, str | None],
         version: int,
@@ -204,7 +224,6 @@ class Invoker:
         input_keys_: list[str],
         held: dict[tuple[str, str | None], tuple[str | None, str]],
     ) -> None:
-        manifest = endpoint.loaded
         inputs = [None if (v := snapshot.get(k)) is None else wire.loads(v) for k in input_keys_]
         wf = manifest.workflow(req.workflow)
         case_input = inputs[0] if wf is None or wf.cases is None else dict(zip(wf.cases.columns, inputs, strict=True))
@@ -240,7 +259,7 @@ class Invoker:
             )
         for e in res.effects:
             action = manifest.action(e.action)
-            assert action is not None  # verify_invoke checked that the endpoint declares every effect's action.
+            assert action is not None  # verify_invoke checked that the manifest declares every effect's action.
             settle = action.settle_ms
             run.effects.append(
                 {
@@ -301,44 +320,111 @@ class Invoker:
 class DdirCaller(Caller):
     """Answers open observations and records their results in the engine."""
 
-    def __init__(self, engine: Engine, store: Store, registry: Registry, *, error_retry: timedelta) -> None:
-        super().__init__(None, registry, error_retry=error_retry)
+    def __init__(
+        self, engine: Engine, store: Store, registry: Registry, dispatcher: Dispatcher, *, error_retry: timedelta
+    ) -> None:
+        super().__init__(None, registry, dispatcher, error_retry=error_retry)
         self.engine = engine
         self.store = store
 
-    async def _answer(self, row: tuple) -> None:
+    async def _answer(self, row: tuple, lease: Lease | None = None) -> None:
         workflow, fingerprint = row
-        request = dict(self.store.requests[fingerprint].request)
+        asked = self.store.requests[fingerprint]
+        request = dict(asked.request)
         for f in ("case", "scope"):
             request.pop(f, None)
-        result, error, expires = await self._observe(workflow, fingerprint, ObserveCall.model_validate(request))
+        result, error, expires = await self._observe(
+            workflow, fingerprint, ObserveCall.model_validate(request), asked.code_version, lease
+        )
         if error is not None:
             expires = self.error_retry_ms
         await self.engine.write(self.store.record_result(fingerprint, result, error, expires))
 
 
 class Effects:
-    """Executes the effects the dataflow admits."""
+    """Executes the effects the dataflow admits, and gives back the grants that no longer stand."""
 
-    def __init__(self, engine: Engine, store: Store, registry: Registry) -> None:
+    def __init__(self, engine: Engine, store: Store, registry: Registry, dispatcher: Dispatcher) -> None:
         self.engine = engine
         self.store = store
         self.registry = registry
+        self.dispatcher = dispatcher
+        self._locks: dict[str, asyncio.Lock] = {}  # Per effect: its grant is acted on or given back under it.
+        self._released: set[str] = set()  # Effects whose `grant_releases` row is in the engine.
+        self.executions = Executions(dispatcher, self)
 
-    async def handle(self, row: tuple) -> None:
+    def busy(self) -> bool:
+        return self.executions.busy()
+
+    async def close(self) -> None:
+        await self.executions.close()
+
+    async def handle(self, row: tuple, lease: Lease | None = None) -> None:
         """Writes the `attempting` row of an `admitted` row `(effect_id, action, key, replaces, update)`,
         which ends its grant, and executes the effect once that row is logged and visible. The row records
         the ended effects of its key that `admitted_ended` lists for the grant. An effect whose grant
         replaces a confirmed effect calls the update action the grant names, and its confirmation
-        compensates the replaced effect."""
+        compensates the replaced effect.
+
+        It takes a lease on a worker first, and raises Waiting with nothing written when there is none.
+        Under the effect's lock it writes nothing for a grant that was given back or no longer stands, or
+        whose lease's connection closed. Returns once the effect has a final state or its first attempt
+        had no final answer: its later attempts go on in a task of this runtime."""
         effect_id, action, key, replaces, update = row
         effect = self._effect(effect_id, action, key)
         if replaces is not None:
             effect.update(replaces=replaces, via=update)
-        ended = sorted(gone for eff, gone in self.engine.mirrors["admitted_ended"].snapshot() if eff == effect_id)
-        log.info("effect %s %s admitted", action, key)
-        await self.engine.write(self.store.record_outbox(effect, "attempting", admission=True, ended=ended))
-        await self._execute(effect, attempt=1)
+        decl, pool = self.registry.action(action)
+        effect["code_version"] = pool
+        if lease is None:
+            lease = self.dispatcher.try_lease(pool, Kind.ACT, target=action)
+        if lease is None:
+            raise Waiting(pool, Kind.ACT, target=action)
+        try:
+            async with self._locks.setdefault(effect_id, asyncio.Lock()):
+                mirrors = self.engine.mirrors
+                if (
+                    effect_id in self._released
+                    or row not in mirrors["admitted"].rows
+                    or (effect_id,) in mirrors["revocable"].rows
+                    or effect_id in self.executions.live
+                    or self.store.outbox.get(effect_id)
+                ):
+                    lease.release()
+                    return
+                if not lease.alive:
+                    raise Waiting(pool, Kind.ACT, target=action)
+                ended = sorted(
+                    gone for eff, gone in self.engine.mirrors["admitted_ended"].snapshot() if eff == effect_id
+                )
+                log.info("effect %s %s admitted", action, key)
+                first = await self.engine.write(
+                    self.store.record_outbox(effect, "attempting", admission=True, ended=ended)
+                )
+        except BaseException:
+            lease.release()
+            raise
+        await self.executions.admit(Attempt(effect, decl, first, 1, self._replaced(effect)), lease)
+
+    async def revoke(self, row: tuple) -> None:
+        """Gives back the grant of a `revocable` row `(effect_id,)`: a grant with no `attempting` row whose
+        action no connected worker serves, or whose effect is no longer admissible. Under the effect's lock
+        it writes the `grant_releases` row, waits until the grant is gone, and takes the row back, so the
+        program may grant the effect afresh when it is eligible again."""
+        (effect_id,) = row
+        async with self._locks.setdefault(effect_id, asyncio.Lock()):
+            if effect_id in self.executions.live or self.store.outbox.get(effect_id):
+                return  # Acted on: its `attempting` row ends the grant.
+            if row not in self.engine.mirrors["revocable"].rows:
+                return
+            name = self.engine.names.name(effect_id)
+            self._released.add(effect_id)
+            await self.engine.write([("grant_releases", (name,), (), 1)])
+            while any(r[0] == effect_id for r in self.engine.mirrors["admitted"].rows):
+                await self.engine.sync()
+            await self.engine.write([("grant_releases", (name,), (), -1)])
+            self._released.discard(effect_id)
+            log.info("effect %s: its grant was given back unsent", effect_id)
 
     async def refuse(self, row: tuple) -> None:
         """Writes the `failed` row of a `refused` row `(effect_id, action, key, budget)`, which ends its refusal.
@@ -382,88 +468,37 @@ class Effects:
                 )
         return rows
 
-    async def recover(self) -> list[asyncio.Task]:
-        """Finishes the effects a previous runtime left `attempting`, as the Materialize runtime's recovery
-        does: an attempt the restart cut off is a lost response, so an idempotent one is sent again with the
-        same key while its window from the first attempt is open, and any other goes to `unknown`. Returns
-        the tasks resuming effects."""
-        tasks = []
+    def _replaced(self, eff: dict) -> Replaced | None:
+        if not eff.get("replaces"):
+            return None
+        prior = self.store.confirmed_result(eff["replaces"])
+        return Replaced(action=eff["action"], effect_id=eff["replaces"], result=prior)
+
+    async def attempting_at(self, eff: dict) -> int | None:
+        await self.engine.sync()
+        rows = self.store.outbox.get(eff["effect_id"])
+        if not rows or rows[-1]["state"] != "attempting":
+            return None
+        return self.engine.now()
+
+    async def record(self, eff: dict, state: str, *, result: Any = None, error: str | None = None) -> None:
+        rows = self._confirm(eff, result) if state == "confirmed" else self.store.record_outbox(eff, state, error=error)
+        await self.engine.write(rows)
+
+    async def recover(self) -> None:
+        """Replay the original worker version and first attempt time from the log."""
         for effect_id, rows in list(self.store.outbox.items()):
-            last = rows[-1]
-            if last["state"] != "attempting":
+            if rows[-1]["state"] != "attempting" or effect_id in self.executions.live:
                 continue
+            attempts = [r for r in rows if r["state"] == "attempting"]
+            first = attempts[0]
             eff = {
-                k: last.get(k)
+                k: first[k]
                 for k in ("effect_id", "action", "key", "args", "workflow", "compensates", "replaces", "via")
-                if k in last
+                if k in first
             }
-            decl, _ = self.registry.action(last["action"])
-            attempts = [r["at"] for r in rows if r["state"] == "attempting"]
-            if isinstance(decl.idempotency, Idempotent) and self.engine.now() - min(attempts) < decl.idempotency.ttl_ms:
-                log.info("recovering %s %s: retrying with the same idempotency key", eff["action"], eff["key"])
-
-                async def resume(eff: dict = eff, n: int = len(attempts) + 1, first: int = min(attempts)) -> None:
-                    await self.engine.write(self.store.record_outbox(eff, "attempting"))
-                    await self._execute(eff, n, first=first, uncertain=True)
-
-                tasks.append(asyncio.create_task(resume(), name=f"recover:{effect_id}"))
-            else:
-                await self.engine.write(self.store.record_outbox(eff, "unknown", error="runtime restarted mid-attempt"))
-                log.warning("effect %s %s unknown: runtime restarted mid-attempt", eff["action"], eff["key"])
-        return tasks
-
-    async def _execute(self, eff: dict, attempt: int, *, first: int | None = None, uncertain: bool = False) -> None:
-        """Calls the action for an admitted effect, whose `attempting` row for this attempt is written, until it
-        reaches a final outbox state, as the Materialize runtime's Effects.execute does. `first` is the time of
-        its first attempt, and `uncertain` whether an earlier attempt may have run. A lost response does not
-        read `retry.max_attempts`: only the window bounds sending it again."""
-        decl, client = self.registry.action(eff["action"])
-        idempotent = isinstance(decl.idempotency, Idempotent)
-        first = self.engine.now() if first is None else first
-        replaced = None
-        if eff.get("replaces") and eff.get("via"):
-            prior = self.store.confirmed_result(eff["replaces"])
-            replaced = Replaced(action=eff["action"], effect_id=eff["replaces"], result=prior)
-        lost_in_a_row = 0
-        while True:
-            try:
-                res = await client.act(
-                    ActRequest(
-                        protocol=PROTOCOL_VERSION,
-                        workflow=eff["workflow"],
-                        action=eff.get("via") or eff["action"],
-                        effect_id=eff["effect_id"],
-                        idempotency_key=eff["effect_id"],
-                        args=eff["args"],
-                        attempt=attempt,
-                        replaces=replaced,
-                    )
-                )
-                if isinstance(res, Ok):
-                    await self.engine.write(self._confirm(eff, res.result))
-                    log.info("effect %s %s confirmed", eff["action"], eff["key"])
-                    return
-                last, error, lost = res.error_class, f"{res.error.type}: {res.error.message}", False
-            except httpx.HTTPError as e:
-                last, error, lost = "unknown", f"{type(e).__name__}: {e}", True
-            uncertain = uncertain or last == "unknown"
-            retry = lost or (last != "permanent" and attempt < decl.retry.max_attempts)
-            if retry and uncertain:
-                retry = idempotent and self.engine.now() - first < decl.idempotency.ttl_ms
-            if not retry:
-                final = "unknown" if uncertain else "failed"
-                await self.engine.write(self.store.record_outbox(eff, final, error=error))
-                log.warning("effect %s %s %s: %s", eff["action"], eff["key"], final, error)
-                return
-            if lost:
-                lost_in_a_row += 1
-                floor = max(decl.retry.backoff_ms / 1000, LOST_BACKOFF)
-                await asyncio.sleep(min(floor * 2 ** (lost_in_a_row - 1), LOST_BACKOFF_CAP))
-            else:
-                lost_in_a_row = 0
-                await asyncio.sleep(decl.retry.backoff_ms / 1000 * 2 ** (attempt - 1))
-            attempt += 1
-            await self.engine.write(self.store.record_outbox(eff, "attempting"))
+            decl, eff["code_version"] = self.registry.action(eff["action"], first.get("code_version"))
+            self.executions.start(Attempt(eff, decl, first["at"], len(attempts), self._replaced(eff)))
 
 
 class Seals:
@@ -504,27 +539,54 @@ class Seals:
 @dataclass
 class DdirConfig:
     """What `RuntimeConfig` holds that applies to ddir, and `epoch_ms`, the logical time one epoch stands
-    for. `server` is a running `DdirServer` to use, else the runtime starts one."""
+    for. `manifests` is the deployed set: ddir keeps no engine tables, so its runtime is given it. `server`
+    is a running `DdirServer` to use, else the runtime starts one."""
 
-    endpoints: list[EndpointClient]
+    manifests: list[Manifest]
     server: DdirServer | None = None
+    listen: tuple[str, int] | None = None
+    token: str | None = None
     epoch_ms: int = 1
     invoke_concurrency: int = 16
+    invoke_headroom: int = 2
     call_concurrency: int = 128
     effect_concurrency: int = 32
     max_keys: int = 10_000
     error_retry: timedelta = timedelta(minutes=5)
+    item_deadline: timedelta = timedelta(seconds=48)
+    item_timeout: timedelta = timedelta(seconds=60)
     wal: str | None = None  # A write-ahead log: replayed on start, appended to after.
     wal_sync: bool = True  # Whether a write waits for its log records to be fsynced.
 
 
 class DdirRuntime:
-    """Runs the loops until one fails. `started` is set once the engine is installed and every mirror has
-    its first snapshot."""
+    """Runs the loops until one fails. `listening` is set once workers can connect, and `started` once the
+    engine is installed and every mirror has its first snapshot."""
 
     def __init__(self, config: DdirConfig) -> None:
         self.config = config
-        self.registry = Registry(list(config.endpoints))
+        self.registry = Registry(list(config.manifests))
+        self.dispatcher = Dispatcher(
+            self.registry.pool_of,
+            limits={
+                Kind.INVOKE: config.invoke_concurrency,
+                Kind.OBSERVE: config.call_concurrency,
+                Kind.ACT: config.effect_concurrency,
+            },
+            max_message_bytes=MAX_MESSAGE_BYTES,
+            deadline=config.item_deadline.total_seconds(),
+            timeout=config.item_timeout.total_seconds(),
+            max_fetches=0,
+            max_keys=config.max_keys,
+            max_hold=0,
+            headroom=config.invoke_headroom,
+        )
+        self.listening = asyncio.Event()
+        self.port: int | None = None
+        self.effects: Effects | None = None
+        self._serving_changed = asyncio.Event()
+        self.dispatcher.pool_listeners.append(lambda pool, connected: self._serving_changed.set())
+        self._serving: set[str] = set()  # The actions whose `serving` row is in the engine.
         self.server = config.server
         self.engine: Engine | None = None
         self.store: Store | None = None
@@ -538,7 +600,11 @@ class DdirRuntime:
         own_server = self.server is None
         if own_server:
             self.server = await asyncio.to_thread(DdirServer)
-        await self.registry.load()
+        listener = None
+        if cfg.listen is not None:
+            listener = await listen(self.dispatcher, *cfg.listen, token=cfg.token)
+            self.port = port_of(listener)
+        self.listening.set()
         engine = Engine(self.server.port, epoch_ms=cfg.epoch_ms)
         names = engine.names
         text = names.text
@@ -567,6 +633,7 @@ class DdirRuntime:
                 "waits": lambda k, v: (text(k[0]), text(v[0]), text(v[1])),
                 "undo_waits": lambda k, v: (text(k[0]),),
                 "refused": lambda k, v: (text(k[0]), text(v[0]), text(v[1]), text(v[2])),
+                "revocable": lambda k, v: (text(k[0]),),
                 "cases": lambda k, v: (text(k[0]), text(k[1])),
                 "orphans": lambda k, v: (text(k[0]), v[0]),
                 "voided": lambda k, v: (text(k[0]), text(k[1]), text(k[2])),
@@ -600,32 +667,56 @@ class DdirRuntime:
             [("workflows", (names.name(w),), (), 1) for w in self._workflows()]
             + store.manifest_rows(self.registry.manifests)
         )
-        invoker = Invoker(engine, store, self.registry, max_keys=cfg.max_keys)
-        caller = DdirCaller(engine, store, self.registry, error_retry=cfg.error_retry)
-        effects = Effects(engine, store, self.registry)
+        invoker = Invoker(engine, store, self.registry, self.dispatcher, max_keys=cfg.max_keys)
+        caller = DdirCaller(engine, store, self.registry, self.dispatcher, error_retry=cfg.error_retry)
+        effects = self.effects = Effects(engine, store, self.registry, self.dispatcher)
 
         async def now() -> int:
             return engine.frontier - 1
 
         m = engine.mirrors
         self.queues = [
-            WorkQueue("invoke", m["due"], lambda r: r[:2], invoker.handle, now=now, concurrency=cfg.invoke_concurrency),
             WorkQueue(
-                "call", m["open_calls"], lambda r: r[1], caller.handle, now=now, concurrency=cfg.call_concurrency
+                "invoke",
+                m["due"],
+                lambda r: r[:2],
+                invoker.handle,
+                now=now,
+                concurrency=cfg.invoke_concurrency,
+                capacity=self.dispatcher,
             ),
             WorkQueue(
-                "effect", m["admitted"], lambda r: r[0], effects.handle, now=now, concurrency=cfg.effect_concurrency
+                "call",
+                m["open_calls"],
+                lambda r: r[1],
+                caller.handle,
+                now=now,
+                concurrency=cfg.call_concurrency,
+                capacity=self.dispatcher,
+            ),
+            WorkQueue(
+                "effect",
+                m["admitted"],
+                lambda r: r[0],
+                effects.handle,
+                now=now,
+                concurrency=cfg.effect_concurrency,
+                capacity=self.dispatcher,
             ),
             WorkQueue(
                 "refuse", m["refused"], lambda r: r[0], effects.refuse, now=now, concurrency=cfg.effect_concurrency
+            ),
+            WorkQueue(
+                "revoke", m["revocable"], lambda r: r[0], effects.revoke, now=now, concurrency=cfg.effect_concurrency
             ),
         ]
         tasks = [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in self.queues]
         tasks.append(asyncio.create_task(self._derive(), name="derive"))
         tasks.append(asyncio.create_task(seals.run(), name="seals"))
-        recovering = await effects.recover()
+        tasks.append(asyncio.create_task(self._serve_actions(), name="serving"))
+        await effects.recover()
         self.started.set()
-        log.info("ddir runtime started: %d endpoints", len(self.registry.clients))
+        log.info("ddir runtime started: code versions %s", self.registry.versions)
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
             for t in done:
@@ -634,15 +725,37 @@ class DdirRuntime:
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            for t in recovering:
-                t.cancel()
             await caller.close()
+            await effects.close()
+            if listener is not None:
+                listener.close(close_connections=False)
+            await self.dispatcher.close()
+            if listener is not None:
+                await listener.wait_closed()
             await engine.close()
             if wal is not None:
                 wal.close()
-            await self.registry.close()
             if own_server and self.server is not None:
                 self.server.stop()
+
+    def _served(self) -> set[str]:
+        """The actions a connected worker can run now."""
+        return {a for v in self.registry.versions if self.dispatcher.connected(v) for a in self.registry.actions_of(v)}
+
+    async def _serve_actions(self) -> None:
+        """Keeps the program's `serving` input equal to the actions a connected worker serves."""
+        assert self.engine is not None
+        name = self.engine.names.name
+        self._serving_changed.set()
+        while True:
+            await self._serving_changed.wait()
+            self._serving_changed.clear()
+            now = self._served()
+            rows = [("serving", (name(a),), (), 1) for a in sorted(now - self._serving)]
+            rows += [("serving", (name(a),), (), -1) for a in sorted(self._serving - now)]
+            self._serving = now
+            if rows:
+                await self.engine.write(rows)
 
     def _workflows(self) -> list[str]:
         return sorted({w.name for m in self.registry.manifests for w in m.workflows})
@@ -677,7 +790,9 @@ class DdirRuntime:
     def busy(self) -> bool:
         derived = self.engine is not None and self._derived_versions() != self._derived_at
         sealing = self.seals is not None and self.seals.busy()
-        return derived or sealing or any(q.busy() for q in self.queues)
+        serving = self._serving_changed.is_set() or (self.engine is not None and self._served() != self._serving)
+        acting = self.effects is not None and self.effects.busy()
+        return derived or sealing or serving or acting or any(q.busy() for q in self.queues)
 
     async def write(self, rows: list) -> int:
         assert self.engine is not None

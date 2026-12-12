@@ -27,7 +27,7 @@ async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
     ...
 ```
 
-`undo=` names the action that reverses a confirmed effect. `ctx.maintain` needs it: maintaining an action without `undo=` raises `UsageError`. `undo_args(args, result)` builds its arguments from the original arguments and what the original returned. The default is the original arguments. Your endpoint must serve the undo action too.
+`undo=` names the action that reverses a confirmed effect. `ctx.maintain` needs it: maintaining an action without `undo=` raises `UsageError`. `undo_args(args, result)` builds its arguments from the original arguments and what the original returned. The default is the original arguments. Your app must serve the undo action too.
 
 An undo is an effect like any other. It passes the [gate](effects.md) with its own action's settle window, retry policy and idempotency window. A retryable refusal of an undo is retried. An uncertain undo is sent again inside its window.
 
@@ -57,7 +57,7 @@ async def set_tier(args: Tier, idempotency_key: str) -> None:
     ...
 ```
 
-`update=` needs `undo=`, and the endpoint must serve the update action. `update_args=(args, result)` builds the update's arguments from the new args and what the replaced effect returned, as `undo_args` does for the undo, so an update can address the object the effect made. The update's result becomes the effect's, and the next update or undo is built from it. The engine's `updates` view lists maintained effects being updated in place.
+`update=` needs `undo=`, and the app must serve the update action. `update_args=(args, result)` builds the update's arguments from the new args and what the replaced effect returned, as `undo_args` does for the undo, so an update can address the object the effect made. The update's result becomes the effect's, and the next update or undo is built from it. The engine's `updates` view lists maintained effects being updated in place.
 
 ```mermaid
 sequenceDiagram

@@ -12,12 +12,12 @@ declares and what it waits on. Steps and iterations run inline, and children it 
 `check_stable` runs a body until it stops declaring new effects, letting each effect happen in between,
 and fails when an effect that happened changes what the body declares:
 
-    check_stable(wf, ticket, world={...}, answers={...}, endpoint=ENDPOINT,
+    check_stable(wf, ticket, world={...}, answers={...}, app=APP,
                  apply={refund: lambda world, r: world.table(payments).update(
                      r.order_id, refunded_cents=r.amount_cents)})
 
-A body runs here exactly as the endpoint runs it (`handle_invoke`), with keys answered from memory instead
-of from the engine. What is not modelled: `now` does not move, so a timer fires only when its deadline is at
+A body runs here exactly as a worker runs it (`sdk.invoke.Invocation`), with keys fetched from memory
+instead of from the engine. What is not modelled: `now` does not move, so a timer fires only when its deadline is at
 or before `now` and durations never pass, there is no gate (an effect happens as soon as it is declared), and nothing is
 written anywhere.
 """
@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import inspect
 import sys
+import uuid
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -44,19 +45,28 @@ from mz_workflows.protocol.keys import (
     row_id_text,
     sealed_key,
 )
-from mz_workflows.protocol.models import Approval, Call, Child, Effect, Held, InvokeResponse, LogEntry
-from mz_workflows.protocol.rounds import invoke_rounds, run_sync
+from mz_workflows.protocol.models import (
+    Approval,
+    Call,
+    Child,
+    Effect,
+    Held,
+    InvokeRequest,
+    InvokeResponse,
+    LogEntry,
+    Snapshot,
+)
 from mz_workflows.protocol.verify import verify_invoke
 from mz_workflows.sdk._pending import Decision
+from mz_workflows.sdk.app import App
 from mz_workflows.sdk.declarations import Action, Observable, StepFn, View, Workflow
-from mz_workflows.sdk.endpoint import Endpoint
 from mz_workflows.sdk.errors import OutcomeUnknownError, UsageError
-from mz_workflows.sdk.invoke import handle_invoke
+from mz_workflows.sdk.invoke import Invocation
 from mz_workflows.sdk.jsonable import from_json, to_json
 from mz_workflows.sdk.timescale import ms_of
 
 ROOT_CASE = "case"  # The case ID a run gets unless `case_id=` names one.
-MAX_ROUNDS = 64  # `needs` rounds of one invocation.
+MAX_FETCHES = 64  # Fetches of one invocation.
 MAX_ANSWERS = 256  # Invocations of one case in one pass, each after answering what the previous one asked.
 MAX_PASSES = 32  # check_stable passes, each after the effects the previous one declared happened.
 MAX_DEPTH = 16  # Nesting of children.
@@ -154,7 +164,7 @@ class LocalWorld:
 @dataclass(frozen=True)
 class LocalEffect:
     """An effect a run declared: its `action`, its `args` decoded into the action's args type when the
-    endpoint serves the action (else JSON), and the case that declared it."""
+    app serves the action (else JSON), and the case that declared it."""
 
     action: str
     args: Any
@@ -235,14 +245,14 @@ def _is_answer_fn(value: Any) -> bool:
     return callable(value) and not isinstance(value, (type, BaseModel, Exception))
 
 
-def _endpoint_for(wf: Workflow, views: Sequence[View[Any]], keys: Sequence[Any]) -> Endpoint:
-    """The endpoint to run `wf` on when none is given: the one Endpoint defined at module level in the
+def _app_for(wf: Workflow, views: Sequence[View[Any]], keys: Sequence[Any]) -> App:
+    """The app to run `wf` on when none is given: the one App defined at module level in the
     module of `wf`'s body that serves `wf`, else one serving `wf` and the views, actions, observables and
     workflows defined at module level there, the `views`, the declarations used as `keys`, and the undo
     of every action."""
     module = sys.modules.get(getattr(wf.body, "__module__", ""))
     found = list(vars(module).values()) if module is not None else []
-    served = [e for e in found if isinstance(e, Endpoint) and e.workflow(wf.name) is wf]
+    served = [e for e in found if isinstance(e, App) and e.workflow(wf.name) is wf]
     if len(served) == 1:
         return served[0]
     decls = [*found, *keys]
@@ -259,11 +269,11 @@ def _endpoint_for(wf: Workflow, views: Sequence[View[Any]], keys: Sequence[Any])
     cases = [w.cases for w in workflows if w.cases is not None]
     all_views = list(dict.fromkeys([*views, *(d for d in decls if isinstance(d, View)), *cases]))
     try:
-        return Endpoint(workflows, actions=actions, observables=observables, views=all_views, code_version="local")
+        return App(workflows, actions=actions, observables=observables, views=all_views, code_version="local")
     except UsageError:
-        # Declarations elsewhere in the module that cannot share an endpoint: serve only what the run names.
+        # Declarations elsewhere in the module that cannot share an app: serve only what the run names.
         named = [k for k in keys if isinstance(k, Action)]
-        return Endpoint(
+        return App(
             [wf],
             actions=[*named, *(a.undo for a in named if a.undo is not None)],
             observables=[k for k in keys if isinstance(k, Observable)],
@@ -278,7 +288,7 @@ class _Memory:
 
     def __init__(
         self,
-        endpoint: Endpoint,
+        app: App,
         world: LocalWorld,
         answers: Mapping[Any, Any],
         events: Mapping[str, Sequence[Any]],
@@ -286,7 +296,7 @@ class _Memory:
         root: tuple[str, str],
         effects_answered: bool,
     ) -> None:
-        self.endpoint, self.world, self.now = endpoint, world, now
+        self.app, self.world, self.now = app, world, now
         self.answers = {_name(k): v for k, v in answers.items()}
         self.events = {n: to_json(list(v)) for n, v in events.items()}
         self.root = root
@@ -391,7 +401,7 @@ class _Memory:
         out = []
         for eid in reversed(self.confirmed):
             e = mine.get(eid)
-            a = None if e is None else self.endpoint.action(e.action)
+            a = None if e is None else self.app.action(e.action)
             if e is None or a is None or a.undo is None or e.compensates is not None:
                 continue
             if self.outcomes[eid]["state"] != "confirmed":
@@ -418,23 +428,14 @@ class _Memory:
             warm = self.warm.get(case, [])
             known = self.fetch(warm)
             held = self.held(case)
-            _, res = run_sync(
-                invoke_rounds(
-                    lambda req: self.invoke(req, case),
-                    self.fetch,
-                    workflow=workflow,
-                    case_id=case_id,
-                    code_version=self.endpoint.code_version,
-                    reason="local",
-                    read_at=self.now,
-                    values=known,
-                    absent=[k for k in warm if k not in known],
-                    held=[
-                        Held(key=k, scope=sc, value=None if v is _ABSENT else v, absent=v is _ABSENT)
-                        for (k, sc), v in held.items()
-                    ],
-                    max_rounds=MAX_ROUNDS,
-                )
+            res = self.invoke(
+                case,
+                known,
+                [k for k in warm if k not in known],
+                [
+                    Held(key=k, scope=sc, value=None if v is _ABSENT else v, absent=v is _ABSENT)
+                    for (k, sc), v in held.items()
+                ],
             )
             self.premises[case] = [(r.key, r.scope, self.value(r.key)) for r in res.reads if r.premise]
             self.peeked[case] = {
@@ -494,20 +495,7 @@ class _Memory:
         try:
             warm = [r.key for r in res.reads]
             known = self.fetch(warm)
-            _, probed = run_sync(
-                invoke_rounds(
-                    lambda req: handle_invoke(self.endpoint, req, self.stand_ins.get(case)),
-                    self.fetch,
-                    workflow=case[0],
-                    case_id=case[1],
-                    code_version=self.endpoint.code_version,
-                    reason="local",
-                    read_at=self.now,
-                    values=known,
-                    absent=[k for k in warm if k not in known],
-                    max_rounds=MAX_ROUNDS,
-                )
-            )
+            probed = self.invoke(case, known, [k for k in warm if k not in known], check=False)
         finally:
             self.masked = set()
         return probed
@@ -592,14 +580,35 @@ class _Memory:
         output = res.output if res.status == "done" else (None if before is None else before["output"])
         return {"output": output, "effects": sorted(effects, key=lambda e: (e["action"], e["key"], e["effect_id"]))}
 
-    def invoke(self, req: Any, case: tuple[str, str]) -> InvokeResponse:
-        """Invokes the body, and checks the response as the runtime does before it records one: every
-        fingerprint, effect key and effect ID recomputed from the manifest. A step run alone runs
-        under a stand-in workflow the manifest does not hold, so it is not checked."""
+    def invoke(
+        self,
+        case: tuple[str, str],
+        values: dict[str, Any],
+        absent: list[str],
+        held: Sequence[Held] = (),
+        *,
+        check: bool = True,
+    ) -> InvokeResponse:
+        """Invokes the case's body on a snapshot of `values` and `absent`, fetching the other keys it reads
+        from memory, with `held` the peeks of the run this one continues. With `check`, the response is
+        checked as the runtime checks one before it records it: every fingerprint, effect key and effect ID
+        recomputed from the manifest. A step run alone runs under a stand-in workflow the manifest does not
+        hold, so it is not checked. Raises RuntimeError when the body fetches more than MAX_FETCHES times."""
+        request = InvokeRequest(
+            invocation_id=str(uuid.uuid4()),
+            code_version=self.app.code_version,
+            workflow=case[0],
+            case_id=case[1],
+            reason="local",
+            read_at=self.now,
+            snapshot=Snapshot(values=values, absent=sorted(absent)),
+            held=list(held),
+        )
         stand_in = self.stand_ins.get(case)
-        res = handle_invoke(self.endpoint, req, stand_in)
-        if stand_in is None:
-            problems = verify_invoke(self.endpoint.manifest(), req, res)
+        invocation = Invocation(self.app, request, stand_in)
+        res = invocation.run(self.fetch, max_fetches=MAX_FETCHES)
+        if check and stand_in is None:
+            problems = verify_invoke(self.app.manifest(), invocation.request, res)
             if problems:
                 raise AssertionError(f"{case[0]}/{case[1]}: the runtime would refuse this response: {problems}")
         return res
@@ -623,7 +632,7 @@ class _Memory:
             if ref in self.sealed or ref in self.ran:
                 continue
             self.inputs[ref] = child.input
-            wf = self.endpoint.workflow(child.workflow)
+            wf = self.app.workflow(child.workflow)
             if wf is not None and child.workflow in self.answers:
                 self.sealed[ref] = {
                     "status": "done",
@@ -752,7 +761,7 @@ class _Memory:
                 if e.effect_id in seen:
                     continue
                 seen.add(e.effect_id)
-                a = self.endpoint.action(e.action)
+                a = self.app.action(e.action)
                 out.append(
                     LocalEffect(
                         action=e.action,
@@ -769,7 +778,7 @@ class _Memory:
 
     def local_effect(self, e: dict[str, Any], case: tuple[str, str]) -> LocalEffect:
         """A standing effect of `case` as a LocalEffect."""
-        a = self.endpoint.action(e["action"])
+        a = self.app.action(e["action"])
         return LocalEffect(
             action=e["action"],
             args=e["args"] if a is None else a.decode_args(e["args"]),
@@ -794,7 +803,6 @@ class _Memory:
         res = self.ran[case]
         err = res.error
         status = res.status
-        assert status != "needs"  # invoke_rounds fetches every key a round needs before it returns.
         return StepRun(
             status=status,
             output=res.output,  # type: ignore[arg-type]
@@ -821,7 +829,7 @@ def _setup(
     answers: Mapping[Any, Any],
     events: Mapping[str, Sequence[Any]],
     now: datetime | None,
-    endpoint: Endpoint | None,
+    app: App | None,
     case_id: str,
     apply_keys: Sequence[Any] = (),
     effects_answered: bool,
@@ -836,11 +844,11 @@ def _setup(
     else:
         raise TypeError(f"pass a Workflow (to run its body) or a @wf.step function, not {fn!r}")
     world = rows if isinstance(rows, LocalWorld) else LocalWorld(rows)
-    if endpoint is None:
-        endpoint = _endpoint_for(wf, world.views, [*answers, *apply_keys])
+    if app is None:
+        app = _app_for(wf, world.views, [*answers, *apply_keys])
     t = ms_of(now if now is not None else datetime.now(UTC))
     case = (wf.name, case_id)
-    mem = _Memory(endpoint, world, answers, events, t, case, effects_answered)
+    mem = _Memory(app, world, answers, events, t, case, effects_answered)
     if standing is not None:
         mem.standing[case] = standing.stands
     if isinstance(fn, StepFn):
@@ -874,7 +882,7 @@ def run_step(
     answers: Mapping[Any, Any] = {},
     now: datetime | None = None,
     events: Mapping[str, Sequence[Any]] = {},
-    endpoint: Endpoint | None = None,
+    app: App | None = None,
     case_id: str = ROOT_CASE,
     standing: StepRun | None = None,
 ) -> StepRun:
@@ -893,7 +901,7 @@ def run_step(
     - an approval: its name, with a Decision or "approved", "rejected" or "edited".
     - an effect the code awaits: the action or its name, with the action's result.
     - a `ctx.child`: the workflow or its name, with the child's output. Without an answer, a child the
-      endpoint serves runs in memory.
+      app serves runs in memory.
 
     An answer that is an exception is an error result: the observation raises, the effect fails, or
     for an OutcomeUnknownError ends `unknown`.
@@ -909,14 +917,14 @@ def run_step(
     nothing stands. Raises AssertionError when a pending run awaits an effect whose business key a
     standing effect of the case holds with other args: the engine would never send it.
 
-    `endpoint` serves the code as in production: its views, its actions' `changes=` lint and `undo=`, and
-    its workflows for `ctx.child`. By default it is the Endpoint defined at module level in the body's
+    `app` serves the code as in production: its views, its actions' `changes=` lint and `undo=`, and
+    its workflows for `ctx.child`. By default it is the App defined at module level in the body's
     module that serves the workflow. Without one, the run serves the workflow with the views, actions,
     observables and workflows defined at module level there, the views in `rows`, and the declarations used
     as keys of `answers`.
 
     Raises TypeError for something other than a Workflow or a step, and RuntimeError when the code reads
-    more than MAX_ROUNDS rounds of keys or nests more than MAX_DEPTH children."""
+    keys more than MAX_FETCHES times or nests more than MAX_DEPTH children."""
     mem, case = _setup(
         fn,
         args,
@@ -924,7 +932,7 @@ def run_step(
         answers=answers,
         events=events,
         now=now,
-        endpoint=endpoint,
+        app=app,
         case_id=case_id,
         effects_answered=True,
         standing=standing,
@@ -976,7 +984,7 @@ def check_stable(
     apply: Mapping[Action[Any, Any] | str, Callable[[LocalWorld, Any], Any]] = {},
     *,
     events: Mapping[str, Sequence[Any]] = {},
-    endpoint: Endpoint | None = None,
+    app: App | None = None,
     case_id: str = ROOT_CASE,
     now: datetime | None = None,
 ) -> StepRun:
@@ -990,7 +998,7 @@ def check_stable(
 
         check_stable(wf, ticket, world={orders: {...}, payments: {...}}, answers={...},
                      apply={refund: lambda w, r: w.table(payments).update(r.order_id, refunded_cents=r.amount_cents)},
-                     endpoint=ENDPOINT)
+                     app=APP)
 
     Raises AssertionError naming the first declaration (an effect, an approval, an awaited observable
     call, a step or child) that a run no longer makes after effects happened, with the reads that changed,
@@ -1004,7 +1012,7 @@ def check_stable(
         answers=answers,
         events=events,
         now=now,
-        endpoint=endpoint,
+        app=app,
         case_id=case_id,
         apply_keys=list(apply),
         effects_answered=False,

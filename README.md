@@ -19,13 +19,13 @@ It is the idea behind materialized views, applied to actions: a materialized wor
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     if ctx.rows(payments)[ticket.order_id].open_chargeback:
         return ctx.end(Remedy(kind="reply_only", rationale="a chargeback is in progress"))
-    remedy = await ctx.step(choose, ticket)               # a model and a person, fixed once chosen
+    remedy = await ctx.step(choose, ticket)  # a model and a person, fixed once chosen
     if remedy.kind == "refund":
         paid = Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents)
         await ctx.maintain(refund, paid)
     await ctx.sleep(timedelta(days=120), name="chargeback_window")
     if remedy.kind == "refund":
-        ctx.commit(refund, paid)                          # the refund stays
+        ctx.commit(refund, paid)  # the refund stays
     return ctx.end(remedy)
 ```
 
@@ -46,14 +46,22 @@ from mz_workflows.agents.anthropic import anthropic
 
 clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 
+
 @wf.run
 async def review(ctx: Ctx, inv: Invoice) -> Verdict:
-    result = await run_agent(ctx, clerk, f"Review invoice={ctx.key}", instructions=SYSTEM, output=Verdict, tools=[
-        Read(purchase_orders, key=inv.po_id, fields=("qty", "unit_price_cents")),
-        Read(receipts, key=inv.po_id, fields=("received_qty",), missing={"received_qty": 0}),
-        Maintain(hold, bind={"invoice_id": ctx.key}),
-        Commit(email, bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id}, approval="ap"),
-    ])
+    result = await run_agent(
+        ctx,
+        clerk,
+        f"Review invoice={ctx.key}",
+        instructions=SYSTEM,
+        output=Verdict,
+        tools=[
+            Read(purchase_orders, key=inv.po_id, fields=("qty", "unit_price_cents")),
+            Read(receipts, key=inv.po_id, fields=("received_qty",), missing={"received_qty": 0}),
+            Maintain(hold, bind={"invoice_id": ctx.key}),
+            Commit(email, bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id}, approval="ap"),
+        ],
+    )
     return result.output
 ```
 

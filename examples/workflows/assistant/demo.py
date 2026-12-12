@@ -24,7 +24,7 @@ async def say_and_wait(demo: Demo, text: str, turn: int) -> int:
 async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
     app.OUTBOX.clear()
     app.PROMPTS.clear()
-    async with running_demo("assistant", app.ENDPOINT, "", keep=keep, quiet=quiet, time_scale=time_scale) as demo:
+    async with running_demo("assistant", app.APP, "", keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         demo.client.start("assistant", "conv-1", {"user": "Dana"})
         assert await say_and_wait(demo, "How long do I have to return a blender?", 0) == 2
         assert await say_and_wait(demo, "Do you ship to Canada?", 1) == 2

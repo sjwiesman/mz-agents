@@ -44,7 +44,7 @@ def calls() -> list[tuple[str, str]]:
 async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
     app.TICKETS.clear()
     app.CALLS.clear()
-    async with running_demo("data_quality", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
+    async with running_demo("data_quality", app.APP, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         demo.say("\n1. Two orders arrive with no customer: the check fails, and a ticket opens")
         demo.sql("INSERT INTO shop.orders VALUES ('o-3', NULL, 900), ('o-4', NULL, 3100)")
         await demo.until(lambda: app.TICKETS, "the ticket", timeout=WAIT)

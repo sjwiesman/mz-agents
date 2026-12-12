@@ -1,13 +1,20 @@
-"""Builds the golden protocol fixtures for the broken-blender trace (protocol §10).
+"""Builds the golden protocol fixtures for the broken-blender trace.
 
 Run `uv run python -m tests.protocol.fixtures` to regenerate tests/protocol/blender/.
 `test_fixtures.py` fails if the files on disk differ from what this builds.
 
-Each file is {"kind", "description", "request", "response"}, where kind is one of
-manifest, invoke, observable, act, invoke_batch, observe_batch. An invoke or observable fixture is
-one item of a batch; the batch fixtures show the envelopes `/invoke` and `/observe`
-carry, with item errors beside answered items. Fingerprints and effect IDs are computed with the
-real identity functions, so the fixtures double as identity test vectors.
+The manifest fixture is {"kind", "description", "manifest"}. Every other file is
+{"kind", "description", "request", "response", "wire"}, where kind is one of invoke, observe, act and
+refused. `request` and `response` show the content of one item as JSON, and `wire` holds the protobuf
+messages that carry them (`Invoke` and `RoundResult`, `Observe` and `ObserveResult`, `Act` and
+`ActResult`) in hex. A refused fixture's response is the ItemError the worker answers with.
+
+An invoke fixture whose body reads keys its `Invoke` does not carry also has `fetches`: in order, the
+`keys` of each `Fetch` the worker sends and the `values` and `absent` of the `Values` that answers it.
+`wire.fetches` holds each pair as `Fetch` and `Values` messages. The response is the one the worker gives
+after the last of them.
+Fingerprints and effect IDs are computed with the real identity functions, so the fixtures double as
+identity test vectors.
 """
 
 from __future__ import annotations
@@ -21,17 +28,12 @@ from mz_workflows.protocol import (
     ActFailure,
     ActRequest,
     Approval,
-    BatchItem,
-    BatchItemError,
-    BatchResults,
     Call,
     Effect,
     ErrorInfo,
-    InvokeBatch,
     InvokeRequest,
     InvokeResponse,
     LogEntry,
-    ObserveBatch,
     ObserveCall,
     ObserveFailure,
     ObserveRequest,
@@ -51,6 +53,7 @@ from mz_workflows.protocol.keys import (
     result_key,
     row_key,
 )
+from mz_workflows.protocol.v2 import codec, pb
 from mz_workflows.sdk.declarations import Observable
 from tests.sdk import blender_app as app
 
@@ -76,7 +79,8 @@ def _iid(name: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"mz-workflows/fixtures/{name}"))
 
 
-MANIFEST = app.ENDPOINT.manifest()
+# A fixed build: the digest of the test sources would change with every edit of a test.
+MANIFEST = app.APP.manifest().model_copy(update={"build": "blender-fixtures"})
 
 
 # The world, as the snapshot shows it.
@@ -133,28 +137,43 @@ def _invoke(
     description: str,
     *,
     invocation: str,
-    round: int,
     reason: str,
     read_at: int,
     values: dict[str, Any],
     absent: list[str] | None = None,
     timers: dict[str, int] | None = None,
+    fetched: list[list[str]] | None = None,
     response: InvokeResponse,
     case_id: str = CASE,
 ) -> tuple[str, dict]:
+    """An invoke fixture. `values` and `absent` are every key the invocation ends up knowing. Each list of
+    `fetched` names keys of them that one `Fetch` asks for, in order: the `Invoke` carries the others."""
+    later = {k for keys in fetched or [] for k in keys}
     request = InvokeRequest(
-        protocol=1,
         invocation_id=_iid(invocation),
-        round=round,
         code_version=CODE_VERSION,
         workflow=WF,
         case_id=case_id,
         reason=reason,
         read_at=read_at,
-        snapshot=Snapshot(values=values, absent=absent or []),
+        snapshot=Snapshot(
+            values={k: v for k, v in values.items() if k not in later},
+            absent=[k for k in absent or [] if k not in later],
+        ),
         timers=timers or {},
     )
-    return name, {"kind": "invoke", "description": description, "request": request, "response": response}
+    fixture: dict[str, Any] = {"kind": "invoke", "description": description, "request": request}
+    if fetched:
+        fixture["fetches"] = [
+            {
+                "keys": keys,
+                "values": {k: values[k] for k in keys if k in values},
+                "absent": [k for k in keys if k not in values],
+            }
+            for keys in fetched
+        ]
+    fixture["response"] = response
+    return name, fixture
 
 
 def _reads(*keys: str) -> list[Read]:
@@ -163,54 +182,48 @@ def _reads(*keys: str) -> list[Read]:
 
 def build() -> dict[str, dict]:
     fixtures: dict[str, dict] = {
-        "00-manifest.json": {"kind": "manifest", "description": "GET /manifest", "response": MANIFEST},
+        "00-manifest.json": {
+            "kind": "manifest",
+            "description": "The manifest a worker's Hello carries and `mz-workflows deploy` records.",
+            "manifest": MANIFEST,
+        },
     }
 
     def add(item: tuple[str, dict]) -> None:
         fixtures[item[0]] = item[1]
 
     first = {**CASE_ROW, **ORDER_KEYS}
-    add(
-        _invoke(
-            "01-run1-r1-needs.json",
-            "New case. Warm snapshot is the case row, the body's input. The read of the order row misses: needs.",
-            invocation="run-1",
-            round=1,
-            reason="new case",
-            read_at=T0,
-            values=CASE_ROW,
-            response=InvokeResponse(protocol=1, status="needs", missing=list(ORDER_KEYS)),
-        )
+    triage = InvokeResponse(
+        status="pending",
+        reads=_reads(*CASE_ROW, *ORDER_KEYS, result_key(CLASSIFY_FP)),
+        calls=[Call(fingerprint=CLASSIFY_FP, kind="observe", request=CLASSIFY)],
+        suspended_on=[result_key(CLASSIFY_FP)],
     )
     add(
         _invoke(
-            "02-run1-r2-needs.json",
-            "Same read_at. The classify call's result key is unknown: needs.",
+            "01-run1-pending.json",
+            "New case. The Invoke carries the case row, the body's input. The read of the order row misses, so "
+            "the worker fetches it and runs the body again. The classify call's result key misses next, and is "
+            "absent at the same read_at: the body waits. The run is recorded with its call.",
             invocation="run-1",
-            round=2,
-            reason="new case",
-            read_at=T0,
-            values=first,
-            response=InvokeResponse(protocol=1, status="needs", missing=[result_key(CLASSIFY_FP)]),
-        )
-    )
-    add(
-        _invoke(
-            "03-run1-r3-pending.json",
-            "The result is absent, so the body waits. The run is recorded with its call.",
-            invocation="run-1",
-            round=3,
             reason="new case",
             read_at=T0,
             values=first,
             absent=[result_key(CLASSIFY_FP)],
-            response=InvokeResponse(
-                protocol=1,
-                status="pending",
-                reads=_reads(*CASE_ROW, *ORDER_KEYS, result_key(CLASSIFY_FP)),
-                calls=[Call(fingerprint=CLASSIFY_FP, kind="observe", request=CLASSIFY)],
-                suspended_on=[result_key(CLASSIFY_FP)],
-            ),
+            fetched=[list(ORDER_KEYS), [result_key(CLASSIFY_FP)]],
+            response=triage,
+        )
+    )
+    add(
+        _invoke(
+            "02-run1-pending-warm.json",
+            "The same invocation when the Invoke carries every key the body reads: no Fetch, and the same answer.",
+            invocation="run-1",
+            reason="new case",
+            read_at=T0,
+            values=first,
+            absent=[result_key(CLASSIFY_FP)],
+            response=triage,
         )
     )
 
@@ -224,18 +237,17 @@ def build() -> dict[str, dict]:
     before_decide = [*CASE_ROW, *ORDER_KEYS, result_key(CLASSIFY_FP), PAY_REFUNDED, PAY_CHARGEBACK, POLICY_LIMIT]
     add(
         _invoke(
-            "04-run2-r3-pending.json",
+            "03-run2-pending.json",
             "The classify answer landed and broke the read of result:<classify>. The body re-runs from the top: the "
-            "answer is a ledger hit. Rounds 1 and 2 fetched the payment state and the policy, and the decide call's "
-            "result is absent.",
+            "answer is a ledger hit. The Invoke carries the keys run 1 read. The worker fetches the payment state "
+            "and the policy, then the decide call's result, which is absent.",
             invocation="run-2",
-            round=3,
             reason=f"read {result_key(CLASSIFY_FP)}",
             read_at=T0 + 1500,
             values=classified,
             absent=[result_key(DECIDE_FP)],
+            fetched=[[PAY_REFUNDED, PAY_CHARGEBACK], [POLICY_LIMIT], [result_key(DECIDE_FP)]],
             response=InvokeResponse(
-                protocol=1,
                 status="pending",
                 reads=_reads(*before_decide, result_key(DECIDE_FP)),
                 calls=[Call(fingerprint=DECIDE_FP, kind="observe", request=DECIDE)],
@@ -249,17 +261,16 @@ def build() -> dict[str, dict]:
     approval_deadline = T0 + 4000 + 4 * HOUR
     add(
         _invoke(
-            "05-run3-r2-pending-approval.json",
-            "The decide answer landed; round 1 asked for the race key. $300 is over the $200 limit, so the body asks "
-            "a person, with a 4h timeout: it reads only the race key, whose ref is the answer.",
+            "04-run3-pending-approval.json",
+            "The decide answer landed. $300 is over the $200 limit, so the body asks a person, with a 4h timeout: "
+            "it reads only the race key, whose ref is the answer. The worker fetches the race key, which is absent.",
             invocation="run-3",
-            round=2,
             reason=f"read {result_key(DECIDE_FP)}",
             read_at=T0 + 4000,
             values=decided,
             absent=[APPROVAL_RACE],
+            fetched=[[APPROVAL_RACE]],
             response=InvokeResponse(
-                protocol=1,
                 status="pending",
                 reads=[
                     *_reads(*before_decide, result_key(DECIDE_FP)),
@@ -276,19 +287,18 @@ def build() -> dict[str, dict]:
     chargeback = {**decided, PAY_CHARGEBACK: True}
     add(
         _invoke(
-            "06-run4-r2-pending-reply.json",
+            "05-run4-pending-reply.json",
             "A chargeback broke a premise. The decide call is a ledger hit; guard turns the refund into reply_only, "
-            "so the approval is no longer requested and leaves the queue. The deadline is carried in timers. Round 1 "
-            "asked for the reply call's result, which is absent.",
+            "so the approval is no longer requested and leaves the queue. The deadline is carried in timers. The "
+            "worker fetches the reply call's result, which is absent.",
             invocation="run-4",
-            round=2,
             reason=f"read {PAY_CHARGEBACK}",
             read_at=T0 + 60000,
             values=chargeback,
             absent=[APPROVAL_RACE, result_key(BODY_FP)],
+            fetched=[[result_key(BODY_FP)]],
             timers={APPROVAL_RACE: approval_deadline},
             response=InvokeResponse(
-                protocol=1,
                 status="pending",
                 reads=_reads(*before_decide, result_key(DECIDE_FP), result_key(BODY_FP)),
                 calls=[Call(fingerprint=BODY_FP, kind="observe", request=BODY)],
@@ -309,18 +319,17 @@ def build() -> dict[str, dict]:
     )
     add(
         _invoke(
-            "07-run5-r2-pending-effect.json",
-            "The reply answer landed; round 1 asked for the outcome keys. The email is committed, under an ID scoped "
-            "to the case and its business key, and the body waits on its outcome. ctx.commit reads the released: key "
-            "of the issue it names, not its outcome. The runtime sets ready_at = read_at + 2s.",
+            "06-run5-pending-effect.json",
+            "The reply answer landed. The email is committed, under an ID scoped to the case and its business key, "
+            "and the body waits on its outcome. The worker fetches the effect's keys, which are absent. ctx.commit "
+            "reads the released: key of the issue it names, not its outcome. The runtime sets ready_at = read_at + 2s.",
             invocation="run-5",
-            round=2,
             reason=f"read {result_key(BODY_FP)}",
             read_at=T0 + 62000,
             values=replied,
             absent=[obligation_key(EMAIL_OBL), released_key(EMAIL_ID), outcome_key(EMAIL_ID)],
+            fetched=[[obligation_key(EMAIL_OBL), released_key(EMAIL_ID), outcome_key(EMAIL_ID)]],
             response=InvokeResponse(
-                protocol=1,
                 status="pending",
                 reads=reply_reads,
                 effects=[
@@ -338,11 +347,10 @@ def build() -> dict[str, dict]:
             ),
         )
     )
-    fixtures["08-act-email-ok.json"] = {
+    fixtures["07-act-email-ok.json"] = {
         "kind": "act",
         "description": "The effect settled and was admitted. First attempt; the provider accepts it.",
         "request": ActRequest(
-            protocol=1,
             workflow=WF,
             action="email.send",
             effect_id=EMAIL_ID,
@@ -354,12 +362,11 @@ def build() -> dict[str, dict]:
     }
     add(
         _invoke(
-            "09-run6-done.json",
+            "08-run6-done.json",
             "outcome:<email> = confirmed broke the read. The awaited email is a hit, carrying the action's result; "
             "the body returns ctx.end(remedy), which finishes the case. The email is still emitted: a run that stops "
             "emitting an unsent commit withdraws it.",
             invocation="run-6",
-            round=1,
             reason=f"read {outcome_key(EMAIL_ID)}",
             read_at=T0 + 66000,
             values={
@@ -368,7 +375,6 @@ def build() -> dict[str, dict]:
             },
             absent=[obligation_key(EMAIL_OBL), released_key(EMAIL_ID)],
             response=InvokeResponse(
-                protocol=1,
                 status="done",
                 reads=reply_reads,
                 output=REPLY_REMEDY,
@@ -393,11 +399,10 @@ def build() -> dict[str, dict]:
     track = ObserveCall(
         kind="observe", observable="carrier.track", version="2", args=track_args, expire_after_ms=600000
     )
-    fixtures["10-observable-track-ok.json"] = {
+    fixtures["09-observable-track-ok.json"] = {
         "kind": "observe",
         "description": "An observation from open_calls. expire_after_ms is not part of the fingerprint.",
         "request": ObserveRequest(
-            protocol=1,
             workflow=WF,
             observable="carrier.track",
             version="2",
@@ -407,11 +412,10 @@ def build() -> dict[str, dict]:
         ),
         "response": Ok(status="ok", result={"status": "delivered"}),
     }
-    fixtures["11-act-unknown.json"] = {
+    fixtures["10-act-unknown.json"] = {
         "kind": "act",
         "description": "A not_idempotent action whose outcome is ambiguous: the effect goes to unknown, not retry.",
         "request": ActRequest(
-            protocol=1,
             workflow=WF,
             action="email.send",
             effect_id=EMAIL_ID,
@@ -452,17 +456,15 @@ def build() -> dict[str, dict]:
     }
     add(
         _invoke(
-            "12-refund-pending-effect.json",
+            "11-refund-pending-effect.json",
             "A $40 refund under the auto limit, committed as an effect the body awaits.",
             case_id=small,
             invocation="run-small",
-            round=1,
             reason=f"read {result_key(small_decide_fp)}",
             read_at=T0 + 90000,
             values=small_values,
             absent=[obligation_key(refund_obl), released_key(refund_id), outcome_key(refund_id)],
             response=InvokeResponse(
-                protocol=1,
                 status="pending",
                 reads=_reads(
                     *small_values, obligation_key(refund_obl), released_key(refund_id), outcome_key(refund_id)
@@ -483,67 +485,73 @@ def build() -> dict[str, dict]:
         )
     )
 
-    needs, pending = fixtures["01-run1-r1-needs.json"], fixtures["12-refund-pending-effect.json"]
-    stale = needs["request"].model_copy(update={"case_id": "case-7", "code_version": "v0"})
-    fixtures["13-invoke-batch.json"] = {
-        "kind": "invoke_batch",
-        "description": "POST /invoke: three cases in one batch, answered in order. The third names a code version "
-        "this endpoint does not serve and is refused alone, as a lone request would be with 409.",
-        "request": InvokeBatch(protocol=1, deadline_ms=48000, requests=[needs["request"], pending["request"], stale]),
-        "response": BatchResults(
-            protocol=1,
-            results=[
-                BatchItem(response=_jsonable(needs["response"])),
-                BatchItem(response=_jsonable(pending["response"])),
-                BatchItem(
-                    error=BatchItemError(
-                        type="code_version", message=f"this endpoint serves {CODE_VERSION!r}, not 'v0'"
-                    )
-                ),
-            ],
-        ),
+    warm = fixtures["02-run1-pending-warm.json"]
+    fixtures["12-invoke-code-version.json"] = {
+        "kind": "refused",
+        "description": "An Invoke that names a code version this worker does not serve. The worker answers "
+        "with an ItemError and runs nothing.",
+        "request": warm["request"].model_copy(update={"case_id": "case-7", "code_version": "v0"}),
+        "response": {"error": {"type": "code_version", "message": f"this app serves {CODE_VERSION!r}, not 'v0'"}},
     }
-    track_ok = fixtures["10-observable-track-ok.json"]
     bad = ObserveCall(kind="observe", observable="carrier.track", version="2", args=["TRK-3", "extra"])
-    fixtures["14-observable-batch.json"] = {
-        "kind": "observe_batch",
-        "description": "POST /observe: two calls run concurrently and answered in order. The second passes two "
-        "arguments to an observable that takes one, a permanent failure of that call alone.",
-        "request": ObserveBatch(
-            protocol=1,
-            deadline_ms=48000,
-            requests=[
-                track_ok["request"],
-                ObserveRequest(
-                    protocol=1,
-                    workflow=WF,
-                    observable="carrier.track",
-                    version="2",
-                    args=bad.args,
-                    fingerprint=call_fingerprint(WF, CASE, bad),
-                    attempt=1,
-                ),
-            ],
+    fixtures["13-observable-permanent.json"] = {
+        "kind": "observe",
+        "description": "Two arguments to an observable that takes one: a permanent failure of that call.",
+        "request": ObserveRequest(
+            workflow=WF,
+            observable="carrier.track",
+            version="2",
+            args=bad.args,
+            fingerprint=call_fingerprint(WF, CASE, bad),
+            attempt=1,
         ),
-        "response": BatchResults(
-            protocol=1,
-            results=[
-                BatchItem(response=_jsonable(track_ok["response"])),
-                BatchItem(
-                    response=_jsonable(
-                        ObserveFailure.model_validate(
-                            {
-                                "status": "error",
-                                "class": "permanent",
-                                "error": ErrorInfo(type="UsageError", message="carrier.track takes 1 arguments, not 2"),
-                            }
-                        )
-                    )
-                ),
-            ],
+        "response": ObserveFailure.model_validate(
+            {
+                "status": "error",
+                "class": "permanent",
+                "error": ErrorInfo(type="UsageError", message="carrier.track takes 1 arguments, not 2"),
+            }
         ),
     }
+    for fixture in fixtures.values():
+        if fixture["kind"] != "manifest":
+            fixture["wire"] = _wire(fixture)
     return fixtures
+
+
+def _wire(fixture: dict) -> dict[str, Any]:
+    """The request and response of `fixture` as the protobuf messages that carry them, in hex."""
+    kind, req, res = fixture["kind"], fixture["request"], fixture["response"]
+    fetches = [
+        {
+            "fetch": pb.Fetch(keys=f["keys"]).SerializeToString(deterministic=True).hex(),
+            "values": _values(req.read_at, f).SerializeToString(deterministic=True).hex(),
+        }
+        for f in fixture.get("fetches", [])
+    ]
+    if kind in ("invoke", "refused"):
+        sent: Any = codec.sent_invoke(req).message()
+        if kind == "invoke":
+            answer: Any = codec.round_result(res)
+        else:
+            error = pb.ItemError(type=pb.ItemError.CODE_VERSION, message=res["error"]["message"])
+            answer = pb.RoundResult(error=error)
+    elif kind == "observe":
+        sent, answer = codec.observe_message(req, code_version=CODE_VERSION), codec.observe_result(res)
+    else:
+        sent, answer = codec.act_message(req, code_version=CODE_VERSION), codec.act_result(res)
+    wire: dict[str, Any] = {"request": sent.SerializeToString(deterministic=True).hex()}
+    if fetches:
+        wire["fetches"] = fetches
+    wire["response"] = answer.SerializeToString(deterministic=True).hex()
+    return wire
+
+
+def _values(read_at: int, fetch: dict) -> pb.Values:
+    """The one `Values` that answers `fetch`."""
+    present = {k: codec.dumps(v).decode("utf-8") for k, v in fetch["values"].items()}
+    (message,) = codec.values_messages(read_at, present, fetch["absent"], 1 << 20)
+    return message
 
 
 def _jsonable(value: Any) -> Any:

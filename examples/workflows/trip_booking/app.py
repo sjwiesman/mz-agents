@@ -47,7 +47,7 @@ from datetime import datetime, timedelta
 
 from pydantic import BaseModel
 
-from mz_workflows import Action, Ctx, EffectFailedError, Endpoint, Idempotent, Retry, Workflow, action, view
+from mz_workflows import Action, App, Ctx, EffectFailedError, Idempotent, Retry, Workflow, action, view
 
 
 class Trip(BaseModel):
@@ -157,7 +157,7 @@ async def plan(ctx: Ctx, t: Trip) -> dict[str, str]:
     return refs
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[*BOOK.values(), *(b.undo for b in BOOK.values() if b.undo is not None), send_mail],
     views=[trips, departures],

@@ -1,0 +1,24 @@
+{
+  "kind": "observe",
+  "description": "An observation from open_calls. expire_after_ms is not part of the fingerprint.",
+  "request": {
+    "workflow": "order_exception",
+    "observable": "carrier.track",
+    "version": "2",
+    "args": [
+      "TRK-3"
+    ],
+    "fingerprint": "92be1d033446b573731acc920ad25b9b",
+    "attempt": 1
+  },
+  "response": {
+    "status": "ok",
+    "result": {
+      "status": "delivered"
+    }
+  },
+  "wire": {
+    "request": "0a0f6f726465725f657863657074696f6e120d636172726965722e747261636b1a013222095b2254524b2d33225d2a2039326265316430333334343662353733373331616363393230616432356239623001420c323032362d31312d30352e31",
+    "response": "0a167b22737461747573223a2264656c697665726564227d"
+  }
+}

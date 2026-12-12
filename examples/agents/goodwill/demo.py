@@ -95,7 +95,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     story.start()
     for record in (app.WALLET, app.LOG, app.PROMPTS):
         record.clear()
-    async with running_demo("agent_goodwill", app.ENDPOINT, SETUP, keep=keep, quiet=quiet) as demo:
+    async with running_demo("agent_goodwill", app.APP, SETUP, keep=keep, quiet=quiet) as demo:
         print("\n1. T-1: a lost $60 order, the customer asks for double. T-2: a damaged $30 order", flush=True)
         ticket(demo, "T-1", "cust-a", "ORD-1", total=60_00, status="lost", complaint="Lost again. Refund me double!")
         ticket(demo, "T-2", "cust-b", "ORD-2", total=30_00, status="damaged", complaint="It arrived in pieces.")

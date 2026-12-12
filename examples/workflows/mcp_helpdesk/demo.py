@@ -45,7 +45,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     app = load_app()
     DESK.reset()
     app.PROMPTS.clear()
-    async with running_demo("mcp_helpdesk", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
+    async with running_demo("mcp_helpdesk", app.APP, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         await stories(demo, app, time_scale)
 
 

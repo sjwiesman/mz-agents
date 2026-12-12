@@ -1,0 +1,27 @@
+{
+  "kind": "observe",
+  "description": "Two arguments to an observable that takes one: a permanent failure of that call.",
+  "request": {
+    "workflow": "order_exception",
+    "observable": "carrier.track",
+    "version": "2",
+    "args": [
+      "TRK-3",
+      "extra"
+    ],
+    "fingerprint": "7ba71cf9e5369b42a94d9a47981a46be",
+    "attempt": 1
+  },
+  "response": {
+    "status": "error",
+    "class": "permanent",
+    "error": {
+      "type": "UsageError",
+      "message": "carrier.track takes 1 arguments, not 2"
+    }
+  },
+  "wire": {
+    "request": "0a0f6f726465725f657863657074696f6e120d636172726965722e747261636b1a013222115b2254524b2d33222c226578747261225d2a2037626137316366396535333639623432613934643961343739383161343662653001420c323032362d31312d30352e31",
+    "response": "1238080112340a0a55736167654572726f721226636172726965722e747261636b2074616b6573203120617267756d656e74732c206e6f742032"
+  }
+}

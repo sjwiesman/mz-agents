@@ -1,6 +1,6 @@
-"""Workflows the endpoint builds by itself from your declarations. One of them undoes an action.
+"""Workflows the app builds by itself from your declarations. One of them undoes an action.
 
-The virtual workflows an Endpoint derives from its declarations, and the
+The virtual workflows an App derives from its declarations, and the
 merged relations it reads.
 
 A check (`@action.hold_while`) runs as a workflow named `hold:<action>` whose
@@ -44,7 +44,7 @@ def merge_views(views: Sequence[ViewDecl]) -> list[ViewDecl]:
 
 
 def world_views(views: Sequence[View], workflows: Sequence[Workflow]) -> list[ViewDecl]:
-    """Every relation an endpoint reads, its registered `views` and its
+    """Every relation an app reads, its registered `views` and its
     workflows' case relations, merged (merge_views). Raises if two of them key a
     relation differently."""
     return merge_views([v.decl() for v in views] + [cv for w in workflows if (cv := w.case_view()) is not None])
@@ -53,7 +53,7 @@ def world_views(views: Sequence[View], workflows: Sequence[Workflow]) -> list[Vi
 def check_workflows(action: Action[Any, Any]) -> list[Workflow]:
     """The virtual workflow that evaluates an action's check. Its cases are
     effects, its input is {effect_id, args}, and its body returns a bool. A
-    check may read any view the endpoint registers."""
+    check may read any view the app registers."""
     fn = action._hold_while
     if fn is None:
         return []

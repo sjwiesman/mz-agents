@@ -104,6 +104,13 @@ let sleeps = input "sleeps" : ((int), ());
 -- grants after that itself.
 let waits_restored = input "waits_restored" : ((int), ());
 
+-- serving: the actions a connected worker can run now. The runtime writes an action's row when the first
+-- worker of its code version connects, and retracts it when the last one leaves.
+let serving = input "serving" : ((int), ());
+-- grant_releases: the grants the runtime is giving back unsent (`revocable`, below). The runtime retracts
+-- a row once its grant is gone.
+let grant_releases = input "grant_releases" : ((int), ());
+
 -- Admissions in flight: effect -> (action, key, the effect it replaces by an update or 0, the update action
 -- or 0), each grant whose `attempting` row has not landed (set below).
 var granted : ((int), (int, int, int, int));
@@ -623,11 +630,14 @@ let rate_open = rate_spend - (rate_spend | delay((_, (eff, until)) -> (until)));
 -- A grant in `granted` holds its key and counts as spend until its `attempting` row takes over.
 let granting = granted | map(((eff), (a, key, old, upd)) -> ((eff), (a, key)))
              | join(spend_of, ((eff), (a, key), (b, part, v)) -> ((a, b, part), (eff, v)));
-let rate_live = (rate_open | map((k, (eff, until)) -> (k, (eff)))) + (granting | map((k, (eff, v)) -> (k, (eff))));
+-- `granted` drops a grant one epoch after its `attempting` row lands, so in that epoch the effect is in both
+-- `granting` and the open spend: `distinct` counts it once.
+let rate_live = ((rate_open | map((k, (eff, until)) -> (k, (eff)))) + (granting | map((k, (eff, v)) -> (k, (eff)))))
+              | distinct;
 let value_spend = spent | filter((_, (_, _, _, _, _, _, _, vl, _, _)) -> (vl, 0) ge)
                 | map(((eff), (a, b, part, v, at, rc, rw, vl, vw, cu)) -> ((a, b, part), (eff, v, (at, vw) add)));
 let value_open = value_spend - (value_spend | delay((_, (eff, v, until)) -> (until)));
-let value_live = (value_open | map((k, (eff, v, until)) -> (k, (eff, v)))) + granting;
+let value_live = ((value_open | map((k, (eff, v, until)) -> (k, (eff, v)))) + granting) | distinct;
 -- What each candidate would spend: (action, budget, partition) -> (effect, value, rate count, value limit,
 -- refuse flag, budget).
 let cand_spend = candidates | map(((eff, action, key), _) -> ((eff), (action)))
@@ -695,9 +705,15 @@ let held_keys = (claims + (granted | map((_, (a, key, old, upd)) -> ((a, key), (
                  + (refusing | map((_, (a, key, b)) -> ((a, key), ())))) | distinct;
 let in_flight_keys = ((granted | map((_, (a, key, old, upd)) -> ((a, key), ())))
                       + (refusing | map((_, (a, key, b)) -> ((a, key), ())))) | distinct;
-let admissible_against = admissible | map((k, (eff)) -> ((eff), (k)))
+-- Only what can be sent is eligible: an effect whose action no connected worker serves is never granted,
+-- so its grant never holds its key or counts as spend while it could not be sent.
+let served = serving | distinct;
+let admissible_served = admissible | map(((action, key), (eff)) -> ((action), (key, eff)))
+                      | join(served, ((action), (key, eff), ()) -> ((action, key), (eff)));
+let admissible_against = admissible_served | map((k, (eff)) -> ((eff), (k)))
                        | join(claimed_against, ((eff), (k), ()) -> (k, (eff)));
-let eligible_all = (admissible - (admissible | join(in_flight_keys, (k, v, ()) -> (k, v)))) - admissible_against;
+let eligible_all = (admissible_served - (admissible_served | join(in_flight_keys, (k, v, ()) -> (k, v))))
+                 - admissible_against;
 -- An undo is not eligible while an admitted update replaces its target, nor in the epoch its target is
 -- due a commitment, so a commitment and an undo are never both granted.
 let undo_blocked = (replaced_now + commit_due) | distinct;
@@ -783,7 +799,9 @@ output "undo_open" = (owned_unsent | map(((eff), (wf, case)) -> ((wf, case, eff)
 -- epoch, the one whose settle window ended first (then the smallest effect): its grant is spend from the next
 -- epoch on, so each admission counts against the next. A grant stays in `granted` until the effect's
 -- `attempting` row lands; one the runtime never took (it stopped first) is not restored, and the effect is
--- granted again.
+-- granted again. A grant with no `attempting` row stands while its effect would be admissible for a served
+-- action with budgets left aside: a grant is spend already, so a budget never takes it back. One that no
+-- longer stands is `revocable`: the runtime gives it back (`grant_releases`), and the grant ends.
 let ready_of = candidates | map(((eff, action, key), (ready)) -> ((eff), (ready)));
 let per_action = eligible | map(((action, key), (eff)) -> ((eff), (action, key)))
                | join(ready_of, ((eff), (action, key), (ready)) -> ((action), (ready, eff, key)));
@@ -798,22 +816,39 @@ let admit_grants = grants_updating
                  + ((grants_plain - (grants_plain | join(updates, (e, w, _) -> (e, w))))
                     | map((e, (action, key)) -> (e, (action, key, 0, 0))));
 let attempted = granted | join(effect_state, (e, w, _) -> (e, w));
-set granted = (granted - attempted) + admit_grants;
+let unsent = granted - attempted;
+let releases = grant_releases | distinct;
+let grantable_keys = unheld_free | map(((eff), (action, key)) -> ((action, key), (eff)));
+let grantable = (grantable_keys - (grantable_keys | join(conflicted, (k, v, ()) -> (k, v))))
+              | map(((action, key), (eff)) -> ((action), (key, eff)))
+              | join(served, ((action), (key, eff), ()) -> ((action, key), (eff)));
+let standing = unsent | map(((eff), (action, key, old, upd)) -> ((action, key), (eff)))
+             | join(grantable, ((action, key), (eff), (now)) -> ((eff), (now)))
+             | filter(((eff), (now)) -> (eff, now) eq) | map((e, _) -> (e, ()));
+-- revocable: effect -> (), each grant the runtime is to give back.
+output "revocable" = (unsent | map((e, _) -> (e, ()))) - standing;
+let released = unsent | join(releases, (e, w, ()) -> (e, w));
+-- An effect is not granted again while its release is in the engine.
+let admit_ok = admit_grants - (admit_grants | join(releases, (e, w, ()) -> (e, w)));
+set granted = (unsent - released) + admit_ok;
 -- admitted: effect -> (action, key, the effect it replaces or 0, the update action or 0), each grant whose
 -- `attempting` row the runtime is to write.
 output "admitted" = granted;
 let ended_by_key = ended_now | join(effect_keys, ((e), (), (action, key)) -> ((action, key), (e)));
-let ended_grants = admit_grants | map(((eff), (action, key, old, upd)) -> ((action, key), (eff)))
+let ended_grants = admit_ok | map(((eff), (action, key, old, upd)) -> ((action, key), (eff)))
                  | join(ended_by_key, (k, (eff), (gone)) -> ((eff, gone), ()))
                  | filter(((eff, gone), ()) -> (eff, gone) ne);
 let ended_attempted = granted_ended | map(((eff, gone), ()) -> ((eff), (gone)))
                     | join(effect_state, ((eff), (gone), _) -> ((eff, gone), ()));
-set granted_ended = (granted_ended - ended_attempted) + ended_grants;
+let ended_live = granted_ended - ended_attempted;
+let ended_released = ended_live | map(((eff, gone), ()) -> ((eff), (gone)))
+                   | join(releases, ((eff), (gone), ()) -> ((eff, gone), ()));
+set granted_ended = (ended_live - ended_released) + ended_grants;
 -- admitted_ended: (effect, ended effect) for each grant in `admitted`, which its `attempting` row records.
 output "admitted_ended" = granted_ended;
 -- Commitments, decided and kept here: each effect of `commit_due`, and each granted effect that a valid run
 -- declares with mode commit, is committed from the epoch after its grant.
-let commit_grants = (commit_due + (admit_grants | join(valid_commit_effs, ((eff), _, ()) -> ((eff), ())))) | distinct;
+let commit_grants = (commit_due + (admit_ok | join(valid_commit_effs, ((eff), _, ()) -> ((eff), ())))) | distinct;
 set granted_commits = (granted_commits + (commit_grants - (commit_grants | join(committed, (e, (), ()) -> (e, ()))))) | distinct;
 -- commitments: every commitment granted since the program started, for the runtime to log.
 output "commitments" = granted_commits;

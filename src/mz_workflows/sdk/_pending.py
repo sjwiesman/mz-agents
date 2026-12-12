@@ -496,7 +496,7 @@ class _Undo(Pending[None]):
             action = ctx._actions.get(e["action"])
             if action is None or action.undo is None:
                 raise UsageError(
-                    f"effect {e['effect_id']} of {e['action']} has an undo, but this endpoint does "
+                    f"effect {e['effect_id']} of {e['action']} has an undo, but this app does "
                     f"not serve {e['action']} with undo="
                 )
             handle = ctx._declare(action.undo, action.undo_of(e["args"], e["result"]), compensates=e["effect_id"])

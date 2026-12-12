@@ -226,3 +226,48 @@ SELECT l.workflow, l.case_id, l.run_id, i.key, i.scope, i.val AS seen, w.val AS 
 FROM latest l
 JOIN intents i ON i.run_id = l.run_id AND i.kind = 'peek'
 LEFT JOIN world_rows w ON w.key = i.key;
+
+-- The current deployed set: the newest row of `deployed_sets`.
+CREATE VIEW deployed_set AS
+SELECT hashes, at FROM deployed_sets ORDER BY at DESC, hashes::text DESC LIMIT 1;
+
+-- The manifests of the current deployed set.
+CREATE VIEW deployed AS
+SELECT DISTINCT ON (m.hash) m.hash, m.code_version, m.manifest, m.at
+FROM deployed_manifests m
+JOIN deployed_set s ON s.hashes ? m.hash
+ORDER BY m.hash, m.at;
+
+-- Deployed sets maintenance may delete: every set but the current one.
+CREATE VIEW stale_deployed_sets AS
+SELECT d.hashes, d.at
+FROM deployed_sets d
+WHERE EXISTS (SELECT FROM deployed_set s WHERE s.at > d.at OR (s.at = d.at AND s.hashes::text > d.hashes::text));
+
+-- Manifests maintenance may delete: in no current set, with a code version no
+-- kept run or request names.
+CREATE VIEW stale_deployed_manifests AS
+SELECT m.hash, m.code_version, m.at
+FROM deployed_manifests m
+WHERE NOT EXISTS (SELECT FROM deployed d WHERE d.hash = m.hash)
+  AND NOT EXISTS (SELECT FROM runs r WHERE r.code_version = m.code_version)
+  AND NOT EXISTS (SELECT FROM requests c WHERE c.code_version = m.code_version);
+
+-- What stops a code version being retired: the rollouts that name it live or
+-- canary, the unsealed cases assigned to it, and the effects in flight and open
+-- calls that recorded it.
+CREATE VIEW version_uses AS
+SELECT r.live AS code_version, 'rollout' AS what, r.workflow AS ref FROM rollouts r
+UNION ALL
+SELECT r.canary, 'rollout', r.workflow FROM rollouts r WHERE r.canary IS NOT NULL
+UNION ALL
+SELECT a.version, 'case', a.workflow || '/' || a.case_id
+FROM assigned_version a
+WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = a.workflow AND f.case_id = a.case_id)
+UNION ALL
+SELECT o.code_version, 'effect', s.effect_id
+FROM effect_state s
+JOIN outbox o ON o.effect_id = s.effect_id AND o.code_version IS NOT NULL
+WHERE s.state IN ('admitted', 'attempting')
+UNION ALL
+SELECT c.code_version, 'call', c.fingerprint FROM open_calls c;

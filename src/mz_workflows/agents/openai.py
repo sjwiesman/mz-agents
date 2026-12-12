@@ -5,7 +5,7 @@
 
     clerk = model("llm.clerk", openai("gpt-5.1"), version="1")
 
-The client is created in the endpoint process, on the first turn asked, and reads `OPENAI_API_KEY`
+The client is created in the worker process, on the first turn asked, and reads `OPENAI_API_KEY`
 from the environment as the SDK does.
 """
 

@@ -1,7 +1,8 @@
-# Runtime ↔ SDK protocol, version 1
+# Runtime ↔ worker protocol, version 2
 
-Status: **approved** (2026-11-05). This document is the contract between the two halves
-of mz-workflows. The engine semantics come from the Notion doc "Durable Workflows as
+This document is the contract between the two halves of mz-workflows. The messages are
+defined in `proto/mz_workflows/runtime/v2/runtime.proto`, and this document says what
+they mean. The engine semantics come from the Notion doc "Durable Workflows as
 SQL". Where this protocol needs something that SQL does not have yet, the change is
 listed under [SQL changes this protocol implies](#sql-changes-this-protocol-implies).
 
@@ -10,102 +11,181 @@ listed under [SQL changes this protocol implies](#sql-changes-this-protocol-impl
 - **The runtime** (`mz-workflows run`) is the only process that connects to Materialize.
   It subscribes to the engine's views, decides when to invoke a workflow's body
   for a case, assembles what the body may read, records what it emitted, asks
-  endpoints for observable answers, and admits and executes effects. It is the HTTP **client**.
-- **The SDK endpoint** (`mz-workflows serve`, or `mz_workflows.serve(...)` inside a user's
-  app) hosts workflow code, observable bodies and action bodies. It is the HTTP **server**.
-  It holds no state between requests and never connects to Materialize.
+  workers for observable answers, and admits and executes effects. It **listens**:
+  workers connect to it.
+- **A worker** (`mz-workflows serve`, or `mz_workflows.serve(...)` inside a user's
+  app) hosts workflow code, observable bodies and action bodies. It **dials** the
+  runtime and keeps one connection open, so it needs no address the runtime can
+  reach. It holds no state between items and never connects to Materialize.
 
-One runtime can talk to many endpoints. Each endpoint serves exactly one
-**code version** of a set of workflows. Two versions of the same workflow are two
-endpoints, and the runtime routes each case to the version it is assigned (§4.3).
+One runtime serves many workers. Each worker serves exactly one **code version** of a
+set of workflows, named in its manifest (§4). The workers of one code version are a
+**pool**: any of them can take any item for that version. Two versions of the same
+workflow are two pools, and the runtime routes each case to the version it is assigned
+(§4.3). Scaling out is more workers, and the runtime does the scheduling.
 
 ### Principles
 
-1. **The endpoint is a pure function.** `/invoke` maps (workflow code, invocation)
-   to a response. The same invocation always produces the same response. Retrying
-   an invocation is always safe.
-2. **The runtime owns every value.** The endpoint reports *which* keys a body read,
+1. **An invocation is a pure function.** An `Invoke` maps (workflow code, invocation)
+   to a `RoundResult`. The same invocation always produces the same result. Sending
+   an invocation again is always safe.
+2. **The runtime owns every value.** The worker reports *which* keys a body read,
    never *what* it saw. The runtime records the values from the snapshot it sent.
    This keeps the stored read values byte-identical to what `current` holds, which
    is what the `rollback` comparison needs.
 3. **The runtime owns time.** Logical time (`read_at`), settle windows and
-   carried-forward deadlines are computed or supplied by the runtime. The endpoint
+   carried-forward deadlines are computed or supplied by the runtime. The worker
    never reads a clock.
-4. **The endpoint owns identity.** Call fingerprints and effect IDs are derived from
+4. **The worker owns identity.** Call fingerprints and effect IDs are derived from
    content only the SDK can see in full (types, prompts, arguments). The runtime
-   recomputes each one from the request it receives and rejects a mismatch (§7).
+   recomputes each one from the answer it receives and rejects a mismatch (§7).
+5. **Nothing is sent that cannot be answered.** The runtime hands an item to a
+   connection only against a credit the worker declared (§2.3), and reserves nothing
+   in the engine for work that no connected worker can take.
 
 ## 2. Transport
 
-- HTTP/1.1 or HTTP/2, JSON bodies, `Content-Type: application/json`, UTF-8.
-- Every request carries `Mz-Agents-Protocol: 1`. An endpoint that does not support
-  the version answers `426 Upgrade Required` with
-  `{"error": {"type": "protocol_version", "supported": [1]}}`.
-- Authentication: `Authorization: Bearer <secret>`, a shared secret configured on
-  both sides. mTLS comes later. An endpoint with a secret configured rejects requests
-  without it with `401`.
-- Maximum body size: 16 MiB in both directions. An invocation that would exceed it
-  is a runtime error for that case (§9). *Not implemented: no limit is enforced.*
+### 2.1 The connection
 
-### Endpoints
+A worker opens a WebSocket to the runtime:
 
-| Method | Path | Purpose | Safe to retry |
-|---|---|---|---|
-| `GET` | `/manifest` | Declarations served by this endpoint | Yes |
-| `GET` | `/healthz` | Liveness | Yes |
-| `POST` | `/invoke` | Run one round of a workflow's body for each case in a batch | Yes (pure) |
-| `POST` | `/observe` | Run the observable bodies of a batch | Yes, by contract: observables must be safe to repeat |
-| `POST` | `/act` | Run an action body for an admitted effect | Only with the same idempotency key, subject to the action's idempotency class (§8.2) |
-
-### Batches
-
-`/invoke` and `/observe` take a batch, and answer it in order:
-
-```json
-POST /invoke | /observe
-{"protocol": 1, "deadline_ms": 48000, "requests": [<InvokeRequest | ObserveRequest>, ...]}
-
-200
-{"protocol": 1, "results": [{"response": <InvokeResponse | ObserveResponse>}
-                          | {"error": {"type": "...", "message": "..."}}, ...]}
+```
+GET /connect
+Sec-WebSocket-Protocol: mz-workflows.v2
+Authorization: Bearer <token>
 ```
 
-- One result per request, in the requests' order, with exactly one of `response`
-  and `error`. A batch of one is a single request.
-- A batch carries at most 256 requests (`MAX_BATCH`). A larger one is refused
-  whole with `413` and `{"error": {"type": "too_large"}}`, and the runtime
-  splits it and sends the halves.
-- A batch never carries two invocations of one case, or two observations with one
-  fingerprint.
-- An item's `error.type` is `bad_request`, `not_found` or `code_version` where a
-  lone request would get `400`, `404` or `409`; `internal` when the endpoint
-  failed without the body's answer; or `deadline`. An item error never fails the
-  other items. A malformed envelope, a missing secret or an unsupported protocol
-  is refused whole, with the status codes below.
-- `deadline_ms`, optional, is how long after the batch arrives the endpoint may
-  keep answering it. Invocations run one after another, and one not started by
-  then is answered `deadline`. Observations run concurrently, and one still running
-  by then is cancelled and answered `deadline`. The runtime sends 80% of its
-  request timeout, so the answer arrives before the request times out.
-- The runtime sends a batch whenever fewer than four of a route are in flight,
-  with whatever is pending, oldest first: up to 16 invocations or 64 observations.
-  It never waits for a batch to fill, so a lone request goes out at once. Each
-  invocation keeps its own read transaction and `read_at` (§5.3): a batch shares
-  a request, not a snapshot.
+- The subprotocol names the protocol version. A request that does not offer
+  `mz-workflows.v2` is answered `400` and no connection is made.
+- The token is a secret shared by the runtime and its workers (`$MZ_WORKFLOWS_TOKEN`
+  on both sides). The runtime compares it before the upgrade and answers `401` to a
+  request without it. A worker that holds the token is trusted with every snapshot
+  and every action's arguments of its code version, and its answers are recorded.
+- A runtime with no token listens on loopback only. A worker dials `ws://` only to a
+  loopback host, and `wss://` everywhere else, unless told otherwise.
+- Messages are binary, one protobuf message each: a `WorkerMessage` from the worker
+  and a `RuntimeMessage` from the runtime. Neither side compresses.
+- Each side names the largest message it accepts: the worker in
+  `Hello.max_message_bytes`, the runtime in `Welcome.limits.max_message_bytes`. The
+  default is 16 MiB. §9 says what happens to an item that does not fit.
+- The runtime pings every connection (`Welcome.ping_interval_ms`), and a connection
+  that stops answering is closed and its items are lost (§2.4).
 
-### HTTP status codes
+### 2.2 Hello and Welcome
 
-- `200`: a protocol-valid response. That includes user-code failures, which are
-  reported in the body (`status: "failed"`), not as HTTP errors, and the item
-  errors of a batch.
-- `400`: malformed request. `404`: unknown workflow, observable or action.
-  `409`: `code_version` mismatch. `413`: a batch over 256 requests. `401`, `426`
-  as above. All 4xx bodies are
-  `{"error": {"type": ..., "message": ...}}`. The runtime treats a 4xx as a
-  configuration error. It records nothing, logs an error, and does not retry the
-  work until the runtime restarts and reloads the manifests.
-- `5xx`, connection errors and timeouts: the runtime records nothing for an
-  invocation or observation and retries with backoff. For `/act` see §8.2.
+The first message on a connection is the worker's `Hello`:
+
+| Field | Meaning |
+|---|---|
+| `worker` | A name for logs. |
+| `sdk` | The SDK's name and version. |
+| `manifest` | The manifest (§4), as JSON. |
+| `capacity` | The most items of each kind (`invoke`, `observe`, `act`) the worker takes at once on this connection. Fixed until the connection closes. |
+| `max_message_bytes` | The largest message the worker accepts. |
+
+The runtime hashes the manifest (`manifest_hash`, §4.2) and looks the hash up in the
+**deployed set**, the manifests `mz-workflows deploy` recorded. A worker whose manifest
+is deployed gets a `Welcome`, with the code version it serves, the runtime's name for
+the connection, the capacity the runtime will use (the lesser of the worker's and its
+own limit, per kind) and the runtime's limits. Any other worker gets a close:
+
+| Close code | Meaning | The worker |
+|---|---|---|
+| `4400` | The first message was not a `Hello` the runtime could read. | Connects again after a backoff. |
+| `4404` | The manifest is not in the deployed set. The reason names the code version and the hash. | Connects again after a backoff: a deploy admits it. |
+| `1012` | The runtime is restarting. | Connects again after the shortest backoff. |
+| `1001` | The worker is going away (a hung body, §2.5). | |
+| `1000` | The worker drained (§2.5). | Does not connect again. |
+
+A worker connects again with a backoff that doubles while it keeps failing, so a
+worker started before its deploy, or before the runtime, joins by itself.
+
+### 2.3 Items, credits and leases
+
+The runtime sends three kinds of **item**, each in a `RuntimeMessage` with a request
+`id` that is unique on the connection, and the worker answers each with one terminal
+`WorkerMessage` that echoes the `id`:
+
+| Item | Request | Terminal message | Safe to send again |
+|---|---|---|---|
+| One invocation of a workflow's body for one case | `Invoke` | `RoundResult` | Yes (pure) |
+| One observation | `Observe` | `ObserveResult` | Yes, by contract: observables must be safe to repeat |
+| One attempt of an admitted effect | `Act` | `ActResult` | Only with the same idempotency key, subject to the action's idempotency class (§8.2) |
+
+There are no batches: items are multiplexed on the connection and answered in any
+order.
+
+A connection has `capacity` **credits** of each kind. The runtime takes a credit (a
+*lease*) before it does anything else for an item: before it opens the read
+transaction of an invocation, and before it reserves an effect in the engine. The
+credit returns with the item's terminal message. So with no worker of a code version
+connected, its cases are not invoked, its observations spend no attempts, and its
+effects are not reserved: they wait, and the engine still decides afresh when a
+worker returns. An effect that stopped being wanted meanwhile is never sent.
+
+A lease goes to the connection of the pool with the most free credit. An invocation
+keeps its lease, and so its connection, until its answer, through every `Fetch` it
+sends (§5.3).
+
+The runtime uses fewer credits than the capacity in `Welcome` where it measures that
+more would not help:
+
+- **Invocations.** On each connection the runtime keeps in flight about as many
+  invocations as the bodies' waits call for: over the last 200 answers within 2 s,
+  `ceil(sum(wait_us) / sum(cpu_us))` plus a headroom (a runtime setting, 2 by default),
+  from the `timing` of each `RoundResult` (§5.3). An invocation's wait also counts the
+  time the runtime holds its credit off the worker, reading its snapshot and recording
+  its run, so a body that waits on the engine more than on fetches runs at more than 2.
+  A CPU-bound body runs at 2. The limit
+  starts at the headroom and moves one step every 100 ms. Across all connections the
+  runtime keeps at most its invoke cap in flight, since each invocation holds a read
+  transaction. Each free credit goes to the oldest eligible request from a version
+  with no invocation in flight. If every eligible version already holds a credit,
+  the oldest eligible request wins. This also works when more versions wait than
+  there are credits.
+- **Observations and actions.** An observable or action whose item is answered
+  `throttled` gets a limit across all connections: half of what it had in flight, at
+  least 1. It is halved at most once every 2 s, grows by one every 2 s, and is lifted at
+  the runtime's limit for the kind.
+
+`deadline_ms` on an item is how long after it arrives the worker may keep working on
+it. An invocation with an attempt still to start by then, the first or one after a
+fetch, is answered with the item error `deadline` in place of that attempt. An observation still running by then is cancelled and answered
+`deadline`. An action body cannot be stopped, so an act runs to its end. The runtime
+sends 80% of its own item timeout. An item with no terminal message when the item
+timeout passes is **overdue**: the runtime gives up on its answer (a lost answer,
+§9), sends `Cancel` for an invocation or observation, and sends no more items of that
+kind to the connection until the terminal message arrives, because the credit is
+still in use there.
+
+### 2.4 Lost connections
+
+When a connection closes, every item in flight on it has no answer:
+
+- An invocation is sent again, to another worker. Nothing was recorded.
+- An observation is sent again. The loss counts as one of its attempts.
+- An act that was handed to the connection may have run: §8.2 says what follows. An
+  act whose lease's connection closed before the act was handed over was not sent,
+  and goes out again as the same attempt.
+
+An item that was in flight on a connection that closed without draining is a
+**suspect**: it may be what killed the worker. A suspect is sent next only to a
+connection with no act leased or in flight, and no act is leased there while it
+runs, so a body that crashes its process cannot take an action's answer with it
+twice. An item lost this way three times in a row is **poison**: the runtime stops
+sending it and logs an error. A poisoned invocation is parked until the runtime
+restarts, and a poisoned observation is recorded as an error.
+
+### 2.5 Draining and hung bodies
+
+A worker that is stopping sends `Draining`. The runtime sends it no new items, the
+worker answers what it has, and closes with `1000`. Items lost with a draining
+connection are not suspects.
+
+A body still running long after its deadline cannot be stopped from outside. The
+worker's watchdog then sends `Draining`, closes with `1001` and ends its process, for
+a supervisor to restart it. Synchronous observations continue to count while
+their threads run, even after a deadline answer or a reconnect.
 
 ## 3. Values and encoding
 
@@ -126,7 +206,7 @@ fields reach `current` through `to_jsonb`, so:
 | SQL `NULL` in a present field | JSON `null` |
 
 Numbers keep their exact digits end to end. Every reader (the runtime reading
-`jsonb`, the endpoint reading a request, the runtime reading a response) parses a
+`jsonb`, the worker reading a request, the runtime reading a response) parses a
 number with a fraction or an exponent as an arbitrary-precision decimal, and every
 writer writes such a decimal back with its exact text, so no digit is lost. Effect
 args built from a `numeric` therefore carry every digit Materialize holds.
@@ -136,7 +216,7 @@ args built from a `numeric` therefore carry every digit Materialize holds.
 The SDK converts values to the declared Python types (pydantic) for user code.
 Before that, it rewrites Materialize's timestamp text (`2026-11-17 00:00:00+00`,
 valid ISO 8601 but not RFC 3339) as RFC 3339 (`2026-11-17T00:00:00+00:00`).
-That conversion never flows back: the endpoint does not return read values (§1).
+That conversion never flows back: the worker does not return read values (§1).
 
 ### 3.2 Present, absent and null
 
@@ -144,8 +224,8 @@ A key can be **absent** (no row in `current`), or **present** with a value that
 may be JSON `null`. These are different. A field holding SQL NULL is present with
 value `null`, and an observable result that has not arrived is absent. On the wire, a
 snapshot carries present keys in `values` and absent keys in `absent` (§5.1). A key
-in neither list is **unknown** to the endpoint, and reading it ends the round
-(§5.3).
+in neither list is **unknown** to the worker: reading it ends the attempt, and the
+worker fetches it (§5.3).
 
 ### 3.3 Time
 
@@ -183,18 +263,19 @@ deadline does not depend on the host.
 `sha256(JCS([tag, 1, doc]))`. Here `tag` names the kind of identity, so two kinds
 of identity can never collide, and `1` is the protocol version.
 
-## 4. `GET /manifest`
+## 4. The manifest
 
-The runtime fetches the manifest when it starts. *Not implemented: refetching when
-the endpoint's health check recovers, and `mz-workflows reload`.* `mz-workflows deploy`
-generates the engine's DDL from the union of the manifests of every live code
-version.
+A manifest declares what one code version serves. It is the JSON below, and it travels
+two ways: `mz-workflows deploy` records it in the engine and generates the engine's
+SQL from the deployed set, and every worker sends it in `Hello` (§2.2).
+`mz-workflows manifest module:APP` writes it to a file, for a deploy from CI.
 
 ```json
 {
-  "protocol": 1,
+  "protocol": 2,
   "sdk": {"name": "mz-workflows-python", "version": "0.1.0"},
   "code_version": "2026-11-05.1",
+  "build": "5f0c…",
   "workflows": [
     {
       "name": "order_exception",
@@ -235,6 +316,11 @@ version.
 
 ### 4.1 Rules
 
+- **`code_version` and `build`.** `code_version` names the version, as an operator
+  rolls it out. `build` identifies the code itself, bodies included, which the
+  declarations leave out: by default a digest of the package's sources, or
+  `$MZ_WORKFLOWS_BUILD`. Both are part of the manifest's hash, so a worker whose
+  bodies changed is not admitted until its manifest is deployed.
 - **One body.** A workflow is one body, and a case is one cell: every
   invocation names a workflow and a case, nothing finer. A `done` run is
   `finished` when the body returned `ctx.end(value)` (§5.2). A check or undo
@@ -248,8 +334,8 @@ version.
   virtual workflow named `undo:<action>`, with `undo: {action}` and no case
   relation. Its cases are the action's confirmed orphans, keyed by effect ID
   (docs/sql-deltas.md D11), its input is `{effect_id, args, result}`, and its
-  body declares the undo action with `compensates` set to `effect_id`. A
-  runtime serving it from several endpoints uses the first.
+  body declares the undo action with `compensates` set to `effect_id`. When
+  several deployed versions serve it, the runtime uses the oldest.
 - **Steps and iterations are scopes.** A step (`ctx.step`) and each iteration
   of a `ctx.each` or `ctx.loop` loop run inline, in the case's own run, as a *scope* of the
   case (§5.5). They are not workflows and have no cases.
@@ -263,10 +349,10 @@ version.
   none of the earlier stay's seals, approvals or timers. `grace_ms` (default 0,
   allowed only with `cases`) is how long a row may be gone before its stay
   ends: a row back within it resumes the same case.
-- `views` has one entry per relation the endpoint reads, with the union of the
+- `views` has one entry per relation the app reads, with the union of the
   columns any of its views reads. Every workflow's case relation is among them.
   A relation has one key.
-- `columns` is the full projection the endpoint may read. Reading any other field
+- `columns` is the full projection the app may read. Reading any other field
   is an SDK error raised in user code, not a protocol error.
 - An action's `on_conflict` settles two versions of one (action, key) with
   different args. `hold` (the default) admits neither until an operator chooses.
@@ -281,33 +367,45 @@ version.
   be an action of the same manifest. When a case maintains the same business
   key with other args, the runtime sends `update` with the new args. Without
   it, the runtime undoes the old args and does the new ones.
-- Actions and observables are global by name. Two endpoints that declare the same action
-  must declare it identically (except `args_schema` descriptions). The runtime
-  refuses a manifest that disagrees with the deployed declaration. *Not
-  implemented: the runtime routes a name to the first endpoint that declares it.*
+- Actions and observables are global by name. What the engine reads of an action
+  (its budgets, `on_conflict`, `settle_ms`, `undo`, `update` and `detail`) must be
+  the same in every deployed manifest that declares it, and `deploy` refuses a set
+  that disagrees. What only a worker reads (`args_schema`, `retry`, `idempotency`)
+  may differ between versions: an effect is executed by the version recorded with
+  it (§4.3).
 
-### 4.2 Manifest changes
+### 4.2 The deployed set
 
-The runtime compares the manifest with what is deployed:
+The engine holds the manifests that were deployed (`deployed_manifests`) and which of
+them are deployed now (`deployed_sets`, the newest row). Both are written by inserts
+only, and maintenance removes what is no longer current. A manifest is identified by
+`manifest_hash`: `H("manifest", manifest)` over its canonical JSON (§3.4), `build`
+included.
 
-- Same relations, columns, workflows and actions: accepted with no DDL.
-- New relations or columns, new workflows or actions: the runtime refuses
-  to invoke this endpoint until `mz-workflows deploy` has run. It reports the missing
-  arms. *Not implemented: the runtime deploys the union of the manifests it loads
-  when it starts.*
-- Removed columns stay in the deployed `world` until no live code version reads
-  them.
+- `mz-workflows deploy TARGET...` adds manifests to the deployed set. A manifest takes
+  the place of the one deployed for its code version. With `--replace` the set becomes
+  exactly the manifests given.
+- `mz-workflows retire CODE_VERSION` removes a version. It is refused while a rollout
+  names the version, an open case is assigned to it, or an effect in flight or an open
+  call recorded it. `--force` removes it anyway and undoes nothing: its cases park
+  until a rollout moves them.
+- A runtime reads the deployed set when it starts, and builds its routing and its
+  maintenance from it. It admits exactly the workers whose manifest hash is in the set
+  (§2.2). Restart the runtime after a deploy or a retire.
+- New relations or columns, and new workflows or actions, need a deploy before any
+  worker that declares them is admitted. Removed columns stay in the deployed `world`
+  until no deployed version reads them.
 
 ### 4.3 Code versions
 
 Each case is assigned a code version by the `version:<wf>/<case>` key (the
 `assigned_version` view), read from the newest `rollout` row of its workflow.
-Every run reads the key, whatever number of endpoints serve the workflow, and
+Every run reads the key, whatever number of versions serve the workflow, and
 records it, so a rollout that assigns the case another version rolls the run
-back and the case re-runs on that version. The runtime invokes the endpoint
-that serves the assigned version. Every `/invoke` carries `code_version`. An
-endpoint serving a different version answers `409`, which guards against
-misrouting.
+back and the case re-runs on that version. The runtime invokes a worker of
+the pool that serves the assigned version. Every item carries `code_version`. A
+worker serving a different version answers with the item error `code_version`,
+which guards against misrouting.
 
 | Case | Version |
 |---|---|
@@ -317,29 +415,40 @@ misrouting.
 Steps and iterations run in their case, on its version. Canary and drain apply
 to the cases of user workflows only. An `undo:` or `hold:` case
 whose assigned version does not serve it, or that has no assignment, runs on the
-first endpoint that serves it, since it acts on effects any version may have
-declared. Any other case with no assignment runs on the one endpoint serving its
-workflow, and waits while several do.
+oldest deployed version that serves it, since it acts on effects any version may
+have declared. Any other case with no assignment runs on the one version serving
+its workflow, and waits while several do.
 
 On start, a runtime that serves a workflow at exactly one code version writes a
 rollout row moving it to that version when the newest row names another. So a
-single endpoint redeployed with a new `code_version` re-runs every open case on
-it. Serve the new version beside the old one and use `rollout plan` and
-`rollout apply` (`Client.rollout`) to preview the move first.
+single version replaced by a new `code_version` (`deploy --replace`) re-runs every
+open case on it. Deploy the new version beside the old one and use `rollout plan`
+and `rollout apply` (`Client.rollout`) to preview the move first.
 
-## 5. `POST /invoke`
+**Effects and observations keep the version that declared them.** `eligible`
+carries the code version of the run that declares each effect, and the runtime
+records the version of the worker it leased on the effect's first `attempting` row.
+Every later attempt, across restarts, goes to a worker of that version. An open
+call carries the version of the run that asked for it. While that version has no
+worker connected, the effect or call waits.
 
-Each request in the batch runs **one round**: one pass of a workflow's body, for one
-case, from the top, until the body returns, raises, waits, or touches a key it was
-not given.
+## 5. `Invoke` and `RoundResult`
+
+An `Invoke` runs a workflow's body for one case to an answer: the body returns,
+raises or waits. The worker answers with a `RoundResult`. When the body touches a key
+it was not given, the worker fetches the key from the runtime and runs the body again
+from the top (§5.3).
+
+The JSON below shows the content of the two messages field by field. On the wire they
+are protobuf: snapshot values, `args`, `output` and the other JSON values travel as
+JSON text in `bytes` fields, written and read with exact numbers (§3.1), and the
+runtime passes a snapshot value on exactly as `current` holds it, without parsing it.
 
 ### 5.1 Request
 
 ```json
 {
-  "protocol": 1,
   "invocation_id": "0b6f1c2e-6a8e-4c39-9a52-9f7a3c1d2e40",
-  "round": 1,
   "code_version": "2026-11-05.1",
   "workflow": "order_exception",
   "case_id": "case-3",
@@ -361,23 +470,22 @@ not given.
 
 | Field | Meaning |
 |---|---|
-| `invocation_id` | Unique per invocation and shared by all its rounds. For logs and tracing only. |
-| `round` | 1-based. Increments each time the runtime re-sends after `needs`. |
+| `invocation_id` | Unique per `Invoke`. For logs and tracing only. |
 | `reason` | Why the body is running, from `due.reason`. Exposed to user code as `ctx.reason`. |
 | `read_at` | The logical time of every value in `snapshot`. Becomes `ctx.now`. |
 | `snapshot` | What this case can see at `read_at`: values from `current`. |
 | `timers` | Deadlines this case already fixed in an earlier run, keyed by their timer, deadline or race key. Lets a named `sleep` or approval `timeout` keep its first deadline across re-runs (§6.3). |
+| `deadline_ms` | How long after the `Invoke` arrives the worker may still start an attempt of the body (§2.3). 0 for none. |
 | `held` | Peeks the case's latest run made that still hold, as `{key, scope, value, absent}`: that run was pending, and no premise of it made in `scope`, or a scope inside it, changed since, other than a key it waited on, the seal of a scope it ended, or a read in a scope sealed since. A peek of `key` made in exactly `scope` returns `value` (absent when `absent`) in place of the snapshot's, and the runtime records it with that value. Default empty (DD41). |
 
-**Warm start.** On round 1 the runtime fills `snapshot` with every key the latest
-run of this case read, plus the body's input keys (§6.2). On later rounds it
-adds the keys from `missing`. Each value comes from a read at the same `read_at`.
+**Warm start.** The runtime fills `snapshot` with every key the latest run of this
+case read, plus the body's input keys (§6.2). The worker fetches any other key the
+body reads (§5.3). Each value comes from a read at the same `read_at`.
 
 ### 5.2 Response
 
 ```json
 {
-  "protocol": 1,
   "status": "pending",
   "reads": [
     {"key": "row:support.open_tickets/case-3/order_id"},
@@ -408,7 +516,6 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
 
 | Status | Meaning | Runtime records |
 |---|---|---|
-| `needs` | The body touched keys missing from the snapshot. Only `missing` is set. | Nothing. It fetches `missing` at the same `read_at` and sends round + 1. |
 | `pending` | The body reached an `await` whose key is absent (a result, timer, outcome or child result), or a wait whose row does not satisfy it yet. `suspended_on` names those keys, and `sleeps_until` marks a wait on future timers alone. | A `runs` row with `status = 'pending'`, its `suspended_on` and `sleeps_until`, plus its intents, the `declared` rows of what it declares, and its requests. |
 | `done` | The body returned. `output` holds the return value, the case's current outcome, or with `finished` the value of `ctx.end`. | A `runs` row with `status = 'done'`. |
 | `failed` | User code raised. `error` is set. | A `runs` row with `status = 'failed'`. Only its reads count, so it re-runs when an input changes (Notion `live_intents`). |
@@ -434,7 +541,6 @@ its children end the same way. A `stop` fact leaves a sealed case unchanged.
 
 | Field | Contents |
 |---|---|
-| `missing` | (`needs` only) Keys to fetch. Unique, in first-touch order. |
 | `reads` | Every key the body read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). `scope` is set on a key read only inside a step or iteration: the innermost scope that contains every read of it (§5.5). `premise` is false for a peek (`Rows.peek`): a `row:` key only, never in `suspended_on`, and never beside a read of the same key (a key read and peeked is one read, a premise). A peek is reported once per scope it was made in, with that scope. The runtime records a peek in `intents` with kind `peek` and the value seen, which no rule reads: its change runs nothing again and keeps no run from being accepted. There are no values (Principle 2). |
 | `calls` | Observations whose result is still absent: `{fingerprint, kind, request}` with `kind` `"observe"` (§7.1), and `scope` for one a step or iteration makes. An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
 | `approvals` | Requests to people (§7.2), with `scope` for one a step or iteration asks. They become `requests` rows of kind `person`, `{case, scope, name, queue, show, material}`. One leaves the reviewers' queue once it is answered, once no live run awaits it, or while its run is rolled back or its producer is re-deciding. |
@@ -443,52 +549,97 @@ its children end the same way. A `stop` fact leaves a sealed case unchanged.
 | `scopes_done` | (`pending` and `done`) `{scope, output, input}` for each step or iteration that ended in this run: what it returned, and the input its seal is checked against (§5.5). |
 | `output` | The return value as JSON (`model_dump(mode="json")`), or `null`. With `finished`, the value passed to `ctx.end`. |
 | `finished` | (`done` only) True when the body returned `ctx.end(value)`. |
-| `error` | `{type, message, traceback}` for `failed`. |
-| `logs` | `ctx.log` entries. They are recorded only with a recorded run, so a `needs` round logs nothing and each emission logs once. |
+| `error` | `{type, message, traceback}` for `failed`: `RoundResult.failure` on the wire. `RoundResult.error` is an item error instead: the invocation was refused or lost, and no other field is set (§9). |
+| `timing` | What the worker measured for the item: time queued, CPU time, time waiting for fetched values, and time from start to answer (§5.3). For logs and scheduling, never recorded with the run. |
+| `logs` | `ctx.log` entries. They are those of the attempt that answered, so an attempt that ended on a missing key logs nothing and each emission logs once. |
 | `suspended_on` | (`pending` only, at least one) The keys whose values made the body wait, each also in `reads`: the awaited `result:`, `outcome:`, `result:case:`, `events:`, `input:` or `after:` key, the `race:` key of a wait with a timeout, every awaited key of a `ctx.all`, and the `row:` keys of a `ctx.rows(view)[key]` or `rows.until`. A `row:` key of `rows.until` may be present: the body waits for the row to change. Operators read it as what the case waits on (`CaseHandle.describe`). |
 | `sleeps_until` | (`pending` only) Set exactly when the run is a timed wait: every key of `suspended_on` is an `after:` key whose read's `fire_at` is above the request's `read_at`. Its value is the least of those `fire_at`. The runtime recomputes it and refuses a response whose value differs, in either direction, and records it in `runs.sleeps_until`. The engine accepts such a run as the case's decision until that deadline: what it declared stands, and what earlier runs declared that it did not reach is withdrawn. Every other pending run holds what earlier runs declared. |
 
-### 5.3 The round loop
+### 5.3 Fetching keys
 
 ```
-runtime                                         endpoint
+runtime                                         worker
+   │ lease an invoke credit (§2.3)                  │
    │ BEGIN read txn; read_at := mz_now()            │
    │ fetch warm keys at read_at                     │
-   │──── invoke(round=1, snapshot) ───────────────▶│ run body from the top
-   │◀─── needs(missing=[k1,k2]) ────────────────────│ touched k1 (unknown)
+   │──── Invoke(snapshot) ────────────────────────▶│ run body from the top
+   │◀─── Fetch(keys=[k1,k2]) ───────────────────────│ touched k1 (unknown)
    │ fetch k1,k2 at read_at                         │
-   │──── invoke(round=2, snapshot ∪ {k1,k2}) ─────▶│ run body from the top
-   │◀─── pending | done | failed ───────────────────│
+   │──── Values(read_at, present, absent) ────────▶│ run body from the top
+   │◀─── RoundResult(pending | done | failed) ──────│
    │ COMMIT read txn                                │
    │ write txn: runs + intents + requests           │
+   │ release the credit                             │
 ```
 
-- The runtime holds one read transaction for all rounds of an invocation, so every
-  round reads at the same `read_at`. Each round of each case is one item of some
-  batch; the rounds of other cases in that batch read at their own `read_at`.
-- **Round limit.** After 8 rounds (configurable), or if the read transaction has
-  been open longer than 5 s, the runtime starts again with a fresh `read_at` and
-  every key learned so far in the warm set. The limit keeps one invocation from
-  pinning a timestamp indefinitely.
+A body that touches a key the snapshot does not know ends its attempt. The worker
+sends `Fetch` with the `id` of the `Invoke` and the keys it lacks, the runtime reads
+them in the invocation's read transaction and answers with `Values`, and the worker
+adds them to the snapshot and runs the body again from the top. An invocation has
+one `Invoke` and one `RoundResult` however many keys it fetches. The body is pure,
+so an attempt that ended on a missing key left nothing behind.
+
+| `Fetch` field | Meaning |
+|---|---|
+| `keys` | Keys the snapshot lacks, in first-touch order. At least one must be a key the runtime did not send for this invocation. |
+
+| `Values` field | Meaning |
+|---|---|
+| `read_at` | The `read_at` of the `Invoke`. A worker refuses a `Values` at another time as `bad_request`. |
+| `present` | `{key, value}` for each fetched key that has a value. |
+| `absent` | The fetched keys with no row in `current`. |
+| `more` | True when another `Values` for the same `Fetch` follows, because the values did not fit one message. The worker runs the body again after the last. |
+
+- The runtime holds one read transaction for an invocation, so every value, warm or
+  fetched, is read at the same `read_at`, and one lease, so every message of the
+  invocation travels on the same connection.
+- **The runtime records what it sent.** The values of a run's reads are those the
+  runtime put in the `Invoke` and in its `Values`, never anything from the worker.
+- **Choosing the pool.** The runtime leases before it reads, from the pool of the
+  version the case was last assigned. The assigned version is then read inside the
+  transaction. When it differs, the runtime gives the lease back and starts again
+  with the right pool.
+- **Restart.** A read transaction pins a timestamp, so the runtime bounds it: after
+  8 fetches (`Limits.max_fetches`), or when a `Fetch` arrives with the transaction
+  open longer than 5 s (`Limits.max_hold_ms`), the runtime answers the `Fetch` with
+  `Cancel{RESTART}` in place of `Values`. The worker drops the invocation and answers
+  it with the item error `deadline`, which returns nothing but the credit. The
+  runtime then sends a new `Invoke`, with a new request `id` and `invocation_id`, at a
+  fresh `read_at`, with every key learned so far in its snapshot. This is the only
+  case where one invocation of a case takes more than one `Invoke`.
 - **A late commit is safe.** If an input changes between `read_at` and the write
   transaction, the recorded read no longer matches `current`. The run lands already
   rolled back and the case is due again at once. The protocol does not need to close
   this window.
-- **Batching.** In one round the SDK reports as many missing keys as it can before
-  it has to stop. `ctx.all(...)` evaluates all its arguments, so independent reads
-  and calls cost one round together. A sync row read that misses stops the round
-  at once.
+- **Many keys per fetch.** In one attempt the SDK collects as many unknown keys as
+  it can before it has to stop. `ctx.all(...)` evaluates all its arguments, so
+  independent reads and calls cost one `Fetch` together. A sync row read that misses
+  ends the attempt at once.
+- **A snapshot too large for one message.** The runtime sends the keys the body is
+  known to need (its input and the keys a restarted invocation learned) and as many
+  of the other warm keys as fit. The worker fetches the rest when the body reads
+  them. When the needed keys alone do not fit, or one fetched value is larger than a
+  message, the invocation is refused as `too_large` (§9).
+- **Giving an invocation up.** When the runtime stops waiting for an invocation (its
+  read failed, a `Fetch` broke a rule above, or the item is overdue), it sends
+  `Cancel`. The worker still sends the terminal `RoundResult`, an item error, and the
+  credit returns with it.
+- **Timing.** `RoundResult.timing` reports `queued_us` (ready and not running),
+  `cpu_us` (over every attempt, plus a share of the worker's message handling, so
+  that summed over a connection's answers it is the CPU its invocations cost), `wait_us` (from each `Fetch` sent to its last
+  `Values` received) and `run_us` (first attempt started to answer). The runtime sets
+  the connection's invoke limit from `queued_us`, `cpu_us` and `wait_us` (§2.3).
 
 ### 5.4 Determinism rules the SDK enforces or documents
 
 A body must be a function of its snapshot, `read_at`, `timers` and code.
 The SDK:
 
-- implements suspension and `needs` as `BaseException` subclasses, so
+- implements suspension and a read of an unknown key as `BaseException` subclasses, so
   `except Exception` in user code cannot swallow them;
 - gives `ctx.now` instead of a wall clock, and documents that a body must do no I/O
   outside `ctx`;
-- raises a `failed` with type `NondeterminismError` when one round reads the same
+- raises a `failed` with type `NondeterminismError` when one attempt reads the same
   key and gets two different values (impossible with an honest runtime; it is a
   guard against bugs in either side). *Not implemented.*
 - records `ctx.log` once per emission (§5.2).
@@ -832,7 +983,7 @@ unsealed children until they end.
 
 ### 8.1 What the runtime does with effects
 
-The endpoint never sees `ready_at`. The runtime sets it when it records the run:
+A worker never sees `ready_at`. The runtime sets it when it records the run:
 
 - If the previous latest run of the same case emitted the same `effect_id`,
   the runtime keeps its `ready_at`, so the settle window runs from **continuous
@@ -842,17 +993,20 @@ The endpoint never sees `ready_at`. The runtime sets it when it records the run:
 Admission, budgets, pauses and conflicts are runtime and SQL concerns and do not
 appear in the protocol.
 
-### 8.2 `POST /act`
+### 8.2 `Act` and `ActResult`
 
-Sent once per attempt of an admitted effect. The runtime writes an `attempting`
-outbox row **before** each request.
+Sent once per attempt of an admitted effect, on a lease of a worker of the effect's
+code version (§4.3). The runtime takes the lease first, then reserves and rechecks
+the effect, and writes an `attempting` outbox row **before** each `Act`. A lease
+whose connection closed in between releases the reservation: nothing was sent, and
+the effect is offered again. The content of the message:
 
 ```json
-{"protocol": 1, "action": "payments.refund", "effect_id": "c41d…", "idempotency_key": "c41d…",
+{"action": "payments.refund", "effect_id": "c41d…", "idempotency_key": "c41d…",
  "args": {"order_id": "o-3", "amount_cents": 30000}, "attempt": 1, "workflow": "order_exception"}
 ```
 
-The response is one of:
+`ActResult` carries exactly one outcome. The body's answer is `result` or `failure`:
 
 ```json
 {"status": "ok", "result": {"provider_ref": "re_123"}}
@@ -861,6 +1015,10 @@ The response is one of:
 {"status": "error", "class": "unknown", "error": {"type": "ConnectionReset", "message": "..."}}
 ```
 
+The other two outcomes say the body did not run: `error`, an item error (§9), and
+`throttled`, which asks the runtime to send the same attempt again after
+`retry_after_ms`, and limits the action's acts in flight (§2.3).
+
 On `ok` the runtime records `result` with the `confirmed` outbox row, and
 `outcome:<effect_id>` carries it to the body that awaits the effect.
 
@@ -868,14 +1026,14 @@ An update, an admitted effect that replaces a confirmed effect of the same
 business key with other args, is sent to the action's `update` action, with the new effect's
 declared `args`, its own `effect_id` as the idempotency key, and `replaces`: the
 replaced effect's action, ID, and the `result` it confirmed with. Every attempt
-of the update carries the same `replaces`. The endpoint builds the update
+of the update carries the same `replaces`. The worker builds the update
 action's args from both (`update_args` in the Python SDK), and answers
 `permanent` without running the body when it cannot, or when `action` is not the
 update of `replaces.action`. The update's `result` becomes the effect's result,
 which a later update or undo of it is built from.
 
 ```json
-{"protocol": 1, "action": "slack.edit", "effect_id": "9a0e…", "idempotency_key": "9a0e…",
+{"action": "slack.edit", "effect_id": "9a0e…", "idempotency_key": "9a0e…",
  "args": {"key": "incident/42", "text": "…"}, "attempt": 1, "workflow": "incident_impact",
  "replaces": {"action": "slack.post", "effect_id": "c41d…", "result": {"channel": "C1", "ts": "171.2"}}}
 ```
@@ -892,7 +1050,8 @@ may have written before it raised.
 | `retryable` | retry with the same key until `max_attempts`, then `failed` | same |
 | `permanent` | `failed` | `failed` |
 | `unknown` | retry with the same key, within `ttl_ms` of the effect's first `attempting` row; after that, `unknown` | `unknown` (goes to an operator) |
-| HTTP timeout, 5xx, connection error (a lost response) | retry with the same key within `ttl_ms`, not counted against `max_attempts`; after that, `unknown` | `unknown` |
+| A lost answer: the connection closed with the act in flight, the item is overdue, or the worker answered `internal` or `deadline` | retry with the same key within `ttl_ms`, on another lease, not counted against `max_attempts`; after that, `unknown` | `unknown` |
+| Not sent: the lease's connection closed before the act was handed to it, or `throttled` | the same attempt goes out again, with no new `attempting` row | same |
 
 A runtime that restarts, or whose periodic sweep finds an effect stuck, treats
 an `attempting` row with no outcome as `unknown` and applies the same table.
@@ -900,37 +1059,62 @@ an `attempting` row with no outcome as `unknown` and applies the same table.
 a restart extends neither. Once any attempt may have run, the final state is
 `unknown`, never `failed`.
 
-### 8.3 `POST /observe`
+- **Waiting for a worker.** While an idempotent effect that may have run waits for a
+  worker of its version, its window keeps running: when it closes with no worker,
+  the effect ends `unknown`. An effect that has not been sent waits with no limit.
+- **A runtime that starts** resumes `attempting` effects in the background. It does
+  not wait for them, so effects of other versions are admitted meanwhile. An
+  `admitted` reservation a stopped runtime left is released, and the gate offers the
+  effect again.
+- **A late answer.** An `ok` that arrives after its attempt was given up as overdue
+  confirms the effect, if it is still `attempting`.
+- **A result too large to send.** The body ran, so the worker answers `ok` with a
+  `null` result and a `warning`. For an oversized failure the worker keeps the
+  failure class and drops diagnostic details. If even the compact answer exceeds
+  the limit, the connection closes and the runtime handles a lost answer.
 
-Each request in the batch is
+### 8.3 `Observe` and `ObserveResult`
+
+The content of an `Observe`:
 
 ```json
-{"protocol": 1, "observable": "carrier.track", "version": "2", "args": ["TRK-1"],
+{"observable": "carrier.track", "version": "2", "args": ["TRK-1"],
  "fingerprint": "77ab…", "attempt": 1, "workflow": "order_exception"}
 ```
 
-and its response is `{"status": "ok", "result": <json>}` or
-`{"status": "error", "class": "retryable"|"permanent", "error": {...}}`.
-The runtime retries `retryable` errors (and HTTP failures) up to
+and the body's answer in `ObserveResult` is `{"status": "ok", "result": <json>}` or
+`{"status": "error", "class": "retryable"|"permanent", "error": {...}}`. An
+observation goes to a worker of the version of the run that asked for it (§4.3).
+The runtime retries `retryable` errors and lost answers up to
 `retry.max_attempts`, then records the error in `results.error`. The body sees a
 `ObservableError` raised from `await ctx.observe(...)`. An error result expires after the
 runtime's `error_retry` (default 5 minutes): while a run still awaits it, the call
 is made again, and a new answer re-runs the body. A `version` that doesn't match the
-endpoint's declaration is the item error `not_found`. An item answered `internal`
-or `deadline` counts as a failed attempt, as an HTTP failure does.
+worker's declaration is the item error `not_found`. A lost answer (the connection
+closed, the item is overdue, or the worker answered `internal` or `deadline`)
+counts as a failed attempt. Waiting for a worker does not: an observation with no
+worker of its version connected spends no attempts. `throttled` asks for the same
+attempt again after `retry_after_ms`, and limits the observable's observations in
+flight (§2.3).
 
 ## 9. Failures
+
+An item that did not run to its body's answer is answered with an **item error** in
+its result message: `bad_request`, `not_found`, `code_version` or `too_large` (the
+worker refuses the item, and the body did not run), or `internal` or `deadline` (the
+worker failed the item, and the runtime has no answer from the body).
 
 | What happens | Runtime does |
 |---|---|
 | User code raises in a body | Records `failed` with its reads. The case re-runs when one of them changes. |
-| Endpoint unreachable, 5xx or timeout on `/invoke` | Records nothing. The runtime retries with backoff, and the case stays in `due`. |
-| A batch lost whole (unreachable, 5xx, timeout) | Every item fails as above. Each one's next attempt is sent alone, so an item that breaks its batch does not keep failing the others. |
-| An invoke item answered `internal` or `deadline` | Records nothing for that case and retries it with backoff. The other items are recorded. |
-| 4xx from the endpoint, or an item refused `bad_request`, `not_found` or `code_version` | Records nothing, logs an error, and parks that work until the runtime restarts. |
-| Malformed response, or an identity mismatch (§7) | Records nothing, alerts, and backs off that case. |
-| Round limit reached | Restarts the invocation at a new `read_at` (§5.3). |
-| Request over 16 MiB | Records a `failed` run with type `SnapshotTooLarge` and **no reads**, so it is not retried automatically. An operator must intervene. *Not implemented.* |
+| No worker of the code version is connected, or none has a free credit | Nothing is read, reserved or sent. The work waits, and is taken up when credit frees. |
+| The connection closes with an invocation in flight, the invocation is overdue, or it is answered `internal` or `deadline` | Records nothing and invokes the case again, as a suspect when its connection closed without draining (§2.4). |
+| An item refused `bad_request`, `not_found` or `code_version` | Records nothing, logs an error, and parks that work until the runtime restarts. |
+| An item lost three times in a row with its connection | Poison (§2.4): a poisoned invocation is parked, and a poisoned observation is recorded as an error. |
+| Malformed answer, or an identity mismatch (§7) | Records nothing, alerts, and backs off that case. |
+| Fetch limit reached, or the read transaction held too long | Cancels the invocation and sends it again at a new `read_at` (§5.3). |
+| A message larger than the receiver accepts | An invocation whose needed keys do not fit is refused `too_large` and parked. An observation whose request or answer does not fit is recorded as a permanent error. An act whose request does not fit is never sent and fails as `permanent`; one whose result does not fit is confirmed with a `null` result (§8.2). |
+| The runtime restarts | Workers connect again. Invocations and observations are sent again, and effects left `attempting` follow §8.2. |
 
 ## 10. Worked trace: the broken blender
 
@@ -940,21 +1124,22 @@ appears.
 
 1. **Ticket arrives.** `due` shows `case-3`/`run` with reason `new case`. The
    runtime warms the snapshot with the case-row keys (§6.2) at `read_at = t0`.
-2. **Round 1** reads `row:support.orders/o-3/total_cents`, which is not in the
-   snapshot. Response: `needs`.
-3. **Round 2** with those keys added. The body reaches
+2. **The body runs** and reads `row:support.orders/o-3/total_cents`, which is not in
+   the snapshot. The worker sends `Fetch` for the order's keys, and the runtime answers
+   with their values at `t0`.
+3. **The body runs again** with those keys added. It reaches
    `ctx.observe(classify, classify_prompt(ticket))`, and `result:7c1e` is unknown, so the
-   response is `needs` again. Round 3 sends it as `absent`. Response: `pending`,
-   with `calls = [{7c1e, observable, …}]` and a read of `result:7c1e`. The runtime
-   records run v1.
+   worker fetches it. `Values` lists it as `absent`, and the third attempt answers
+   `pending`, with `calls = [{7c1e, observable, …}]` and a read of `result:7c1e`. The
+   runtime records run v1.
 4. **The call is answered inline.** Run v1 waits on nothing but `7c1e`, a call it
-   asked for the first time, so the invoker calls `POST /observe` itself and inserts
+   asked for the first time, so the invoker sends the `Observe` itself and inserts
    the answer into `results`. `result:7c1e` now has a value, so run v1 is rolled back,
    and the invoker runs the case again at once with reason `read result:7c1e`. Had the
    invocation stopped first, `open_calls` would have listed `7c1e`, and the runtime's
    call loop would have answered it the same way.
 5. **The body re-runs from the top.** The classify call is a ledger hit. It reads
-   payments and policy (two more rounds) and calls the `decide` observable for a remedy,
+   payments and policy (two fetches) and calls the `decide` observable for a remedy,
    whose result is absent: `pending` with the decide call.
 6. **The remedy lands**: a $300 refund, over the $200 limit. The body reaches
    `ctx.approval("refund", timeout=4h)`. Response: `pending`, with
@@ -974,7 +1159,8 @@ appears.
    key, workflow and row) at issue 0, reads of `obligation:<id>` (absent) and
    `outcome:e51`. The runtime sets `ready_at = read_at + 2 s`.
 9. **The gate.** After the settle window, `e51` is in `eligible`. The runtime
-   admits it and writes `attempting`, then `POST /act` returns `ok` and it writes
+   leases an act credit, admits it and writes `attempting`, then the `Act` is answered
+   `ok` and it writes
    `confirmed` with the body's result. `outcome:e51 = {"state": "confirmed", "result": {"message_id": "msg-77"}, "error": null}`
    rolls the run back, and the body re-runs.
 10. **The body returns** `ctx.end(remedy)`. Response: `done`, `finished: true`,
@@ -982,11 +1168,17 @@ appears.
     case, which has then ended.
 
 Fixtures for this trace live in `tests/protocol/blender/`, built by
-`tests/protocol/fixtures.py`. Where an invocation took several rounds, a fixture
-may show only the last one and its description says so. Fixtures 10–12 add a
-observation, an `unknown` act outcome, and a refund effect.
-The message types are `src/mz_workflows/protocol/`, and their JSON Schema is
-`docs/protocol.schema.json` (`uv run python -m mz_workflows.protocol`).
+`tests/protocol/fixtures.py`. Each shows the content of one item as JSON under
+`request` and `response`, and the protobuf messages that carry it, in hex, under
+`wire`. An invocation that fetched lists each `Fetch` and the `Values` that answered
+it under `fetches`, and their messages under `wire.fetches`. Fixtures 9 to 13 add an
+observation, an `unknown` act
+outcome, a refund effect, an invocation refused for its code version and a permanent
+observation failure.
+The message definitions are `proto/mz_workflows/runtime/v2/runtime.proto`, and the
+generated Python code is `src/mz_workflows/protocol/v2/` (`scripts/gen_proto.sh`).
+The models of the JSON content are `src/mz_workflows/protocol/`, and their JSON
+Schema is `docs/protocol.schema.json` (`uv run python -m mz_workflows.protocol`).
 
 ## SQL changes this protocol implies
 
@@ -1013,7 +1205,3 @@ These go into `docs/sql-deltas.md`.
   types?
 - **Q4. Conflicting child inputs.** Pick one deterministically and alert (the
   current proposal), or fail the later parent?
-- **Q5. One read transaction per batch.** Each invocation in a batch keeps its
-  own read transaction. Sharing one across a batch would cut database
-  transactions by the batch size, at the cost of coupling slow cases to fast
-  ones. Defer until a benchmark shows the database side dominates.

@@ -28,7 +28,7 @@ back to what it was edits the copy back without asking the model again.
 
 The observable's `version` names the model and prompt template. To move to a new
 model, change the observable body and bump `version` (say to "fake-2"), and deploy
-the endpoint under a new `code_version`. Each live case re-runs on the new
+the app under a new `code_version`. Each live case re-runs on the new
 code, its recorded answer no longer matches, the model is asked again, and the
 copy is edited in place. With two code versions served side by side,
 `Client.rollout` moves the cases over, after a `plan=True` preview.
@@ -41,7 +41,7 @@ from datetime import timedelta
 
 from pydantic import BaseModel
 
-from mz_workflows import Ctx, Endpoint, Workflow, action, observable, view
+from mz_workflows import App, Ctx, Workflow, action, observable, view
 
 
 class Listed(BaseModel):
@@ -139,7 +139,7 @@ async def write(ctx: Ctx, item: Listed) -> str:
     return copy.headline
 
 
-ENDPOINT = Endpoint(
+APP = App(
     [wf],
     actions=[publish, edit, unpublish],
     observables=[write_copy],

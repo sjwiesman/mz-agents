@@ -25,7 +25,8 @@ E1, E_OTHER = "e1".ljust(32, "0"), "e2".ljust(32, "0")
 async def started(server: DdirServer) -> Engine:
     engine = Engine(server.port)
     await engine.start({"admitted": lambda k, v: (k, v), "seals": lambda k, v: (k, v), "eligible": lambda k, v: (k, v)})
-    await engine.write([("workflows", (engine.names.name("w"),), (), 1)])
+    name = engine.names.name
+    await engine.write([("workflows", (name("w"),), (), 1), ("serving", (name("a"),), (), 1)])
     return engine
 
 
@@ -314,3 +315,67 @@ def test_a_budgeted_action_admits_one_of_two_effects_eligible_together() -> None
         assert len(admitted(engine)) == 1, "one grant, and it spends the budget"
 
     with_engine(scenario)
+
+
+def test_a_grant_whose_attempt_lands_counts_once_against_a_refusing_budget() -> None:
+    """A rate budget of two that refuses past it: the first effect's `attempting` row lands in the same epoch
+    as the second effect's declaration. The first counts once, so the second is admitted, not refused."""
+
+    async def main() -> None:
+        server = DdirServer()
+        engine = Engine(server.port)
+        await engine.start(
+            {
+                "admitted": lambda k, v: (k, v),
+                "seals": lambda k, v: (k, v),
+                "eligible": lambda k, v: (k, v),
+                "refused": lambda k, v: (k, v),
+            }
+        )
+        n = engine.names
+        await engine.write([("workflows", (n.name("w"),), (), 1), ("serving", (n.name("a"),), (), 1)])
+        store = Store(engine)
+        try:
+            await engine.write([("budgets", (n.name("a"), n.name("budget")), (2, 10**9, -1, 0, 1, 0), 1)])
+            e0, e1 = (f"e{i}".ljust(32, "0") for i in range(2))
+            await declare(engine, store, "c0", e0, key='["k0"]')
+            await landed(engine)
+            assert admitted(engine) == {e0}
+            await engine.write(store.record_start("w", "c1", {}))
+            run = Run(
+                run_id=uuid.uuid4().hex,
+                workflow="w",
+                case_id="c1",
+                version=1,
+                status="done",
+                finished=False,
+                output="ok",
+                error=None,
+                reason="new case",
+                read_at=engine.now(),
+                at=engine.write_time(),
+                code_version="v",
+                input={},
+                effects=[
+                    {
+                        "effect_id": e1,
+                        "action": "a",
+                        "key": '["k1"]',
+                        "args": {"id": "c1"},
+                        "spend": [{"budget": "budget", "part": "[]"}],
+                        "ready_at": engine.now(),
+                        "scope": None,
+                        "workflow": "w",
+                    }
+                ],
+            )
+            await engine.write(attempting(store, e0, '["k0"]') + store.record_run(run, [], {}))
+            await landed(engine)
+            refused = {n.text(k[0]) for k, _ in engine.mirrors["refused"].raw}
+            assert refused == set(), "the first effect is counted twice"
+            assert admitted(engine) == {e1}
+        finally:
+            await engine.close()
+            server.stop()
+
+    asyncio.run(main())

@@ -1,7 +1,7 @@
 """Declarations of workflows, views, actions and observables.
 
 Everything here is declarative: building a Workflow, decorating an action or a
-observable, and declaring views runs no workflow code. An `Endpoint` collects the
+observable, and declaring views runs no workflow code. An `App` collects the
 declarations into the manifest the runtime deploys from. Calling an Action or
 Observable object runs its body directly, which is how unit tests exercise them.
 """
@@ -264,7 +264,7 @@ def view(relation: str, *, key: str, row: type[T], description: str | None = Non
     """Declares a relation that workflows read with `ctx.rows`, keyed by the
     column `key`. `row` is a pydantic model whose field names are the columns
     read. Declare views once, at module level, and register them with
-    `Endpoint(..., views=[...])`.
+    `App(..., views=[...])`.
 
         class Order(BaseModel):
             total_cents: int
@@ -514,7 +514,7 @@ def action(
     `ctx.commit`.
 
     The decorated body is `fn(args, idempotency_key)`, sync or async, and runs in
-    the endpoint once the gate admits an effect. Pass `idempotency_key` to the
+    a worker once the gate admits an effect. Pass `idempotency_key` to the
     target so it can deduplicate retries. The body classifies its own failures
     by raising RetryableError, PermanentError or OutcomeUnknownError, or an
     exception type listed in `permanent` or `retryable`. Any other exception is
@@ -524,7 +524,7 @@ def action(
     returns it, validated into the body's return annotation. It must be
     JSON-able.
 
-    name         a stable name, unique within the endpoint.
+    name         a stable name, unique within the app.
     key          the args fields that name the business object the effect acts
                  on. Two effects with equal key fields but different args are a
                  conflict, settled by `on_conflict`.
@@ -547,7 +547,7 @@ def action(
                  one version. "first": the version first declared, the one whose
                  settle window ends first, runs and the others are superseded.
     undo         the action that reverses a confirmed effect of this one. The
-                 endpoint must serve it too. `ctx.maintain` needs it. The engine
+                 app must serve it too. `ctx.maintain` needs it. The engine
                  declares it for a maintained effect the case stops declaring,
                  or whose case ends because its row left or it was stopped,
                  and `ctx.undo()` declares it too.
@@ -617,7 +617,7 @@ class Observable(Generic[P, R]):
     """A read from an outside service such as a model or an API.
 
     An external read, declared with `@observable(...)` and called with `ctx.observe`. The
-    body runs in the endpoint only when the case has no recorded answer for the
+    body runs in a worker only when the case has no recorded answer for the
     call. Calling the observable runs its body directly, for tests."""
 
     # Copied from the decorated function by functools.update_wrapper.
@@ -760,7 +760,7 @@ class Workflow:
     undoes everything it maintains, so how long a row may be gone first is a
     choice the author writes, `timedelta(0)` included. `children` names the workflows this one may start with
     `ctx.child`. By default it is every other workflow served by the same
-    endpoint.
+    app.
     """
 
     def __init__(
@@ -819,7 +819,7 @@ class Workflow:
         `cases=` and no annotation, the input is the view's row model. Its return
         value is the case's current outcome, and `ctx.end(value)` ends the case
         with `value` as its result. Both must be JSON-able. A workflow has exactly
-        one body: Endpoint raises UsageError otherwise. Returns `fn`."""
+        one body: App raises UsageError otherwise. Returns `fn`."""
         self._bodies.append(fn)
         return fn
 

@@ -1,6 +1,6 @@
 """Run an OpenAI Agents SDK agent inside a materialized agent's body. Needs `mz-workflows[openai-agents]`.
 
-Declare the model as an observable, register it on the endpoint, and run the agent from the body:
+Declare the model as an observable, register it on the app, and run the agent from the body:
 
     LLM = model("llm.clerk", OpenAIProvider(), version="gpt-5.1-1")
     clerk = Agent(name="clerk", instructions="...", tools=[...], model="gpt-5.1")
@@ -10,7 +10,7 @@ Declare the model as an observable, register it on the endpoint, and run the age
         result = await run_agent(ctx, LLM, clerk, brief(inv), context=Desk(ctx, inv), approval_queue="ap")
         return result.final_output
 
-    ENDPOINT = Endpoint([wf], observables=[LLM], ...)
+    APP = App([wf], observables=[LLM], ...)
 
 Every model turn is a call of the model observable, recorded per case by its request: the instructions,
 the transcript, the tool and handoff schemas, the output schema and the settings. A re-run of the
@@ -73,8 +73,8 @@ _SETTINGS: TypeAdapter[ModelSettings] = TypeAdapter(ModelSettings)
 
 
 def model(name: str, provider: ModelProvider, *, version: str) -> Observable[[dict[str, Any]], list[dict[str, Any]]]:
-    """An observable that asks `provider`'s model for one turn. Register it with `Endpoint(observables=...)`
-    and pass it to `run_agent`. Its body runs in the endpoint only for a request the case has not
+    """An observable that asks `provider`'s model for one turn. Register it with `App(observables=...)`
+    and pass it to `run_agent`. Its body runs in a worker only for a request the case has not
     recorded, with the agent's tools and handoffs rebuilt from their schemas."""
 
     async def ask(request: dict[str, Any]) -> list[dict[str, Any]]:

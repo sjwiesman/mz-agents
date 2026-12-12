@@ -15,7 +15,7 @@ The guarantees hold when these are true. Some are yours to keep.
 | **Action bodies classify honestly.** Returning means the write happened. `RetryableError`, `PermanentError` and the types in `permanent=` mean this request did not write. Anything else means it may have. An `Idempotent(ttl=)` target deduplicates by idempotency key and replays the first result for at least `ttl` plus one request timeout. | You. |
 | **No handler cycles.** An undo case does not declare an effect that can itself become an orphan, and child nesting has no cycle. | A cycle fails with an error. |
 | **A body never reissues an `unknown` effect.** | The SDK: `reissue=` takes only a failed or undone effect's error. |
-| **For progress only:** the runtime keeps working and restarts if it dies, the endpoint answers, source data reaches the database, and inputs eventually stop changing. | Your deployment. |
+| **For progress only:** the runtime keeps working and restarts if it dies, a worker of each code version is connected and answers, source data reaches the database, and inputs eventually stop changing. | Your deployment. |
 
 ## Seals
 
