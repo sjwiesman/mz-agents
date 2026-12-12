@@ -540,7 +540,7 @@ Compute transitive reachability from roots through block and object edges. Archi
 
 ### Deployment
 
-Each change that alters stored data bumps the engine format. `deploy`, `run`, `maintain` and `export` refuse a database of another format: reset it and deploy again. ddir writes a WAL format marker and refuses a WAL of another format. There are no dual readers, side tables for old installations or downgrade path.
+A change may alter stored data freely. There is no format marker, migration, dual reader, side table for old installations or downgrade path: a database deployed by an earlier build is reset and deployed again, and a ddir WAL is removed. The operations guide documents the reset on upgrade.
 
 Add the runtime setting `loop_replay = on | off`. Off executes every reactive callback with the same storage, for cold comparison and to recover from a replay regression.
 
@@ -561,7 +561,7 @@ Treat these as separately reviewable changes. The full feature ships only after 
 | 7. Agent harness | `agents/{_loop,_entries,_toolbox,_policy}.py`, model adapters, public exports, assistant, HR, supervisor and S5 examples | Long native decisions, nested specialists, changed permissions, approval edits and exact effects pass |
 | 8. Release | Implement the `loop_replay` setting, metrics and fixtures. Update programming, agent-loop, protocol, maintenance and comparison documentation | Cold-versus-incremental parity, safety suite and numerical gates pass on the exact release build |
 
-Each change bumps the engine format when it changes stored data. A database deployed by an earlier change is reset, not migrated.
+A database deployed by an earlier change is reset, not migrated.
 
 ### Suggested code boundaries
 

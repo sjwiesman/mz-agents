@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 mz-workflows runs *materialized workflows* on Materialize, with *materialized agents* (`mz_workflows.agents`) as a library built on them: an async Python function reads live, consistent data and declares the actions its decision calls for. When the data it read changes, it decides again, and the engine brings the actions in line: it places, updates, or undoes them. It is a POC; `README.md` and `docs/guide/` explain the model for users.
 
+It is beta software. Never support version upgrades or backward compatibility: no migrations, format markers, dual readers, compatibility shims or downgrade paths. A change may alter stored data, the protocol or public APIs freely; an existing database is reset (`mz-workflows reset`) and a ddir WAL removed, never upgraded.
+
 ## Commands
 
 Python 3.13 with uv. Most tests need a local Materialize:

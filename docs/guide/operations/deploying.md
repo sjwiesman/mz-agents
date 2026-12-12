@@ -43,6 +43,10 @@ The deployed set is also what the runtime admits. A worker sends its manifest wh
 
 `SELECT code_version, hash FROM agents.deployed` lists the deployed set.
 
+### Upgrading mz-workflows
+
+mz-workflows is beta software, and a new release of it may change what the engine tables hold. Nothing migrates them, and a deploy does not check whether they were written by another release. Before you deploy with a new release of mz-workflows, stop the runtime, run `mz-workflows reset --yes`, and deploy again. With the ddir engine, remove the write-ahead log as well. A reset drops every case and its state, so upgrade only where that state can be lost.
+
 ### Deploying from CI
 
 `mz-workflows manifest` writes a manifest to a file, so the host that deploys does not need to import your code:

@@ -244,4 +244,4 @@ exported 5120 rows
 mz-workflows reset [--url URL] [--schema agents] --yes
 ```
 
-Drops the engine schema and everything in it: every case, every run, every outbox row. Effects already sent stay sent, and the engine forgets them. Use it in development only. It refuses without `--yes`. Stop the runtime first.
+Drops the engine schema and everything in it: every case, every run, every outbox row. Effects already sent stay sent, and the engine forgets them. Use it in development, and before deploying with a new release of mz-workflows, which may store data differently (see [Upgrading mz-workflows](deploying.md#upgrading-mz-workflows)). It refuses without `--yes`. Stop the runtime first.
