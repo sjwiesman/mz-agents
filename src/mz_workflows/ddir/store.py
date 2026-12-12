@@ -21,6 +21,7 @@ from typing import Any
 from mz_workflows.ddir.codec import NULL, Names
 from mz_workflows.ddir.engine import CASE_SCOPE, Engine
 from mz_workflows.protocol import wire
+from mz_workflows.protocol.canonical import canonical
 from mz_workflows.protocol.identity import commit_effect_id
 from mz_workflows.protocol.keys import (
     checkpoint_key,
@@ -41,6 +42,7 @@ from mz_workflows.protocol.keys import (
     stay_case_id,
     undoable_key,
 )
+from mz_workflows.runtime.events import EventConflict
 
 Row = tuple[str, Any, Any, int]
 
@@ -122,6 +124,7 @@ class Store:
         self.responses: dict[str, list[dict]] = defaultdict(list)
         self.world: dict[str, dict[str, dict]] = defaultdict(dict)  # relation -> row id -> row
         self.events: dict[tuple[str, str, str], list[tuple[Any, int]]] = defaultdict(list)  # (payload, at)
+        self.event_ids: dict[str, tuple[tuple[str, str, str], str]] = {}  # event ID -> (stream, canonical payload)
         self._tails: dict[str, set[int]] = defaultdict(set)  # events: key -> the starts of its events_since: keys
         self._values: dict[str, tuple[int, int]] = {}  # key -> (since, value) fed to `values`
         self.effect_spend: dict[tuple[str, str], tuple[str, int]] = {}  # (effect, budget) -> (part, value * 1000)
@@ -512,11 +515,21 @@ class Store:
             rows.append(("values", (self._n(key),), new, 1))
         return _consolidate(rows)
 
-    def record_event(self, workflow: str, case_id: str, name: str, payload: Any) -> list[Row]:
-        """An event sent to a case: its `events:` key holds every payload in order, appeared with the first,
-        and each `events_since:` key a run read holds those after its start."""
-        self._log("record_event", workflow=workflow, case_id=case_id, name=name, payload=payload)
-        stream = self.events[(workflow, case_id, name)]
+    def record_event(self, workflow: str, case_id: str, name: str, payload: Any, event_id: str) -> list[Row]:
+        """An event sent to a case, published as it is recorded: the store is the engine's only writer, so the
+        event's ordinal is its stream's length. Its `events:` key holds every payload in order, appeared with
+        the first, and each `events_since:` key a run read holds those after its start. A send of an
+        `event_id` already recorded with the same stream and payload records nothing. Raises EventConflict,
+        recording nothing, when `event_id` was recorded with another stream or payload."""
+        key = (workflow, case_id, name)
+        if event_id in self.event_ids:
+            # As JSON values: true is not 1, and equal numbers of any type are equal.
+            if self.event_ids[event_id] != (key, canonical(payload)):
+                raise EventConflict(f"event {event_id} was sent with another stream or payload")
+            return []
+        self._log("record_event", workflow=workflow, case_id=case_id, name=name, payload=payload, event_id=event_id)
+        self.event_ids[event_id] = (key, canonical(payload))
+        stream = self.events[key]
         stream.append((payload, self._now()))
         source = events_key(workflow, case_id, name)
         since = self.engine.epoch_at(stream[0][1])

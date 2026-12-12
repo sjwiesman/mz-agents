@@ -101,6 +101,35 @@ CREATE TABLE IF NOT EXISTS facts (
     at       mz_timestamp
 );
 
+-- Events sent to a case's stream (workflow, case_id, name), as sent, before the
+-- runtime publishes them. `event_id` names one intentional send: a retry of it
+-- repeats the same row. `producer` names the client that sent it and
+-- `producer_seq` orders that client's sends.
+CREATE TABLE IF NOT EXISTS event_inbox (
+    workflow     text,
+    case_id      text,
+    name         text,
+    event_id     text,
+    payload      jsonb,
+    producer     text,
+    producer_seq bigint,
+    at           mz_timestamp
+);
+
+-- The position of each published event in its stream, assigned once by the
+-- runtime: ordinals 0, 1, 2... in the order of publication. `submitted` is the
+-- time its first submission was stamped with, and `at` when it was published.
+CREATE TABLE IF NOT EXISTS event_positions (
+    workflow   text,
+    case_id    text,
+    name       text,
+    ordinal    bigint,
+    event_id   text,
+    payload    jsonb,
+    submitted  mz_timestamp,
+    at         mz_timestamp
+);
+
 -- The stays of the rows of case relations, one row per event, written by the
 -- runtime from `stay_changes`: `arrive` when a row enters its relation (stay
 -- n, numbered from 0 per row), `leave` when it leaves, `back` when it returns
@@ -323,3 +352,5 @@ CREATE INDEX IF NOT EXISTS declared_case_ref ON declared (workflow, case_id, kin
 CREATE INDEX IF NOT EXISTS requests_fingerprint ON requests (fingerprint);
 CREATE INDEX IF NOT EXISTS outbox_effect_id ON outbox (effect_id);
 CREATE INDEX IF NOT EXISTS outbox_action_key ON outbox (action, key);
+CREATE INDEX IF NOT EXISTS event_positions_stream ON event_positions (workflow, case_id, name, ordinal);
+CREATE INDEX IF NOT EXISTS event_positions_event_id ON event_positions (event_id);

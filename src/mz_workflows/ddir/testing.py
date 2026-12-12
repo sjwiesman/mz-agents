@@ -16,6 +16,7 @@ import asyncio
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
@@ -358,7 +359,8 @@ class DdirSimulation:
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
         """Sends an event to a case (as Client.send)."""
-        self._write_with(lambda s: s.record_event(name_of(workflow), case_id, name, to_json(payload)))
+        event_id = uuid.uuid4().hex
+        self._write_with(lambda s: s.record_event(name_of(workflow), case_id, name, to_json(payload), event_id))
 
     def _write_with(self, rows_of: Any) -> None:
         async def write() -> None:
