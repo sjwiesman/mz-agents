@@ -1,5 +1,7 @@
 # mz-workflows implementation plan
 
+For the proposed clean-slate design, see [Materialized workflows on Materialize](docs/plans/2026-12-12-materialize-rewrite.md). The phases below describe the prototype.
+
 Sources, in order of authority:
 
 1. Notion: "Durable Workflows as SQL" (engine semantics and the full SQL appendix).
