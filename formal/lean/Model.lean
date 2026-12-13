@@ -2006,3 +2006,38 @@ theorem cases_converges {C E : Type} (I : Recursion.Inst C E) (depth : C → Nat
   Recursion.converges_of_derived_clean I depth D der hdepth hD hh hu hclosed hclean
 
 end MzAgents.Model
+
+namespace MzAgents.Node
+
+/-- A proof binds the visible result, the evidence to watch, and local declarations. -/
+structure Proof (Value Read Action : Type) where
+  value : Value
+  reads : List Read
+  declarations : List Action
+
+variable {V R A : Type}
+
+/-- A completed caller may keep its result while adopting the replacement evidence. -/
+def rebind (caller : V → V) (old fresh : Proof V R A) : Proof V R A :=
+  { fresh with value := caller old.value }
+
+theorem rebind_matches_cold (caller : V → V) (old fresh : Proof V R A)
+    (same : old.value = fresh.value) :
+    rebind caller old fresh = { fresh with value := caller fresh.value } := by
+  simp [rebind, same]
+
+/-- The shortcut may propagate through any chain of unchanged pure callers. -/
+theorem cutoff (chain : List (V → V)) (old fresh : Proof V R A)
+    (same : old.value = fresh.value) :
+    chain.foldl (fun v f => f v) old.value = chain.foldl (fun v f => f v) fresh.value := by
+  rw [same]
+
+/-- Invalidating a retained decision cannot turn it into an accepted empty decision. -/
+def clears (current : Prop) (confirmed desired : A → Prop) (a : A) : Prop :=
+  current ∧ confirmed a ∧ ¬desired a
+
+theorem frozen (current : Prop) (confirmed desired : A → Prop) (stale : ¬current) :
+    ∀ a, ¬clears current confirmed desired a :=
+  fun _ h => stale h.1
+
+end MzAgents.Node

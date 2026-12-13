@@ -80,7 +80,7 @@ Test two invalid siblings, a shared grandchild, a changed parent read before and
 
 ### 0D. Settle decisions that affect storage
 
-- [ ] Drive publication, absence, waits, admission and retention with hand-written traces and a minimal formal model. Use the [recommendations](2026-12-12-rewrite-recommendations.md) as hypotheses. Record the selected rule and counterexample with each test. These choices require evidence before the corresponding production path ships.
+- [x] Drive publication, absence, waits, admission and retention with hand-written traces and a minimal formal model. Use the [recommendations](2026-12-12-rewrite-recommendations.md) as hypotheses. Record the selected rule and counterexample with each test. These choices require evidence before the corresponding production path ships. [Ownership traces](../../tests/engine/test_node_ownership.py) and [formal checks](../../formal/MODEL.md#stage-0-node-experiment).
 
 | Design question | First rule to test | Counterexample that must pass |
 | --- | --- | --- |
@@ -89,7 +89,23 @@ Test two invalid siblings, a shared grandchild, a changed parent read before and
 | 2, 5. Ownership | Track standing intent, confirmed provider state and pending awaits independently. Reconcile against confirmations. | Hotel succeeds, flight refuses. Catching the refusal retains the declared hotel. A later complete omission clears it. A delayed provider echo cannot cause a duplicate. |
 | 4, 9, 12. SQL and scaling | Maintain demand independently of validity and retention. | Discard all process state and derive the same work sets. Suspending a prefix leaves the retained suffix untouched. |
 
-**Exit** with the trace suite, formal invariants, a measured span experiment and a list of facts, indexes and subscriptions. Carry unresolved choices about observation freshness, progress, costs and specialists into stages 3 and 5.
+### Stage 0 findings
+
+The eleven Materialize cases passed on v26.47.0. The [span measurements and plans](data/stage0/README.md) support the proposed logical layout. At 1,024 transitions, suspension changed zero accepted members and added two retained proofs. An equal-output repair changed 22 membership rows and zero declarations. These are logical deltas. Actual recursive dataflow churn remains an open measurement.
+
+**A repair must advance the whole active path.** Replacing one edge can leave another read in the same parent stale. Waiting for that parent to become fully reusable before binding it into the root can repeat the same repair forever. SQL selects the path to copy. The writer appends replacement proofs and a new attempt. SQL then selects the next invalid slot. The standing decision stays unchanged until full validation and acceptance.
+
+**Positive readiness is required for cleanup.** During backfill, keep the last accepted return visible and block both sends and clears. A confirmed departure removes it. An awaited hotel can remain applied when the flight is refused. Only an accepted omission permits release. The [feedback trace](../../tests/engine/test_node_ownership.py) also reproduced set → clear → set → clear when applying a grant removes its own driver. Reject declared cycles at installation and exclude self-reversing drivers from supported patterns. Acyclic declared dependencies alone cannot guarantee convergence through external services.
+
+| Inserted facts | Indexed reads and proposed subscription keys |
+| --- | --- |
+| Facts, evaluations, witnesses and children | Read current inputs by key, invalid proofs by ID and reusable evaluations by scoped node key. Subscribe to due nodes and repair paths by owner. |
+| Attempts, declarations, waits and receipts | Read latest proof, demand and pending keys. Subscribe to requests by owner and request, subject to current evidence and authorization. |
+| Coverage, departures and acceptances | Subscribe to acceptable proposals by owner and sequence. Read accepted returns separately from current decisions by owner. |
+| Operation outcomes | Subscribe to eligible operations by owner and resource. Recheck before admission. |
+| Current and standing references | Read retained identities and retirement candidates by evaluation ID. Extend retention to pins, outstanding operations and durable receipts before enabling deletion. |
+
+The [graph](../../tests/reference/graph.sql), [ownership](../../tests/reference/ownership.sql) and [retention](../../tests/reference/retention.sql) fixtures use manually supplied, scoped text IDs and completed insert batches. The tests read indexed work sets directly. Stage 1 must install the actual adapter and indexes, exercise subscriptions and the WebSocket, and recheck pinned evidence. Observation freshness, deadlines, provider costs and specialists remain in later stages.
 
 ## Stage 1. Run one reactive function end to end
 

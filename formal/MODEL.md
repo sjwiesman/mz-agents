@@ -1,5 +1,7 @@
 # The mz-workflows execution model
 
+The [rewrite's stage 0 model](#stage-0-node-experiment) covers the new trace fixtures separately. The case rules below still describe the prototype.
+
 This is the definition of the execution model the engine is built to. It folds every fix of `docs/reviews/2026-11-11-paper/proof-findings.md` into one design. Three artifacts check it:
 
 - `formal/spec/Model.tla`: the dynamic rules, checked by TLC, safety and liveness together.
@@ -1300,3 +1302,17 @@ Each row is a place where two proposals touch the same definition, and what this
 | The Lean state | `levels`: runs with `ends`, `base`, two declarer tables. `state`: one table `Decl`, `compensated` as a function, `Accept` rows. `gate`: `attempt` and `answer` | `levels`' state and levels, `state`'s `Declared`, `compensated` and `seal_is_final`, `gate`'s lifecycle with `undoOf` threaded through `blocks` and `admissible`. `failed_keeps_key` is new |
 | `Deep` | `gate`: checked in four parts | Checked whole. With the other three proposals merged it has 1.7 million states |
 | G15 and an operator | The decision allows "or one an operator chooses" | The merge checked G15 without the exemption. The model has it: DD24 |
+
+## Stage 0 node experiment
+
+[Node.tla](spec/Node.tla) models one owner, a changing driver, a wait, and one reversible hold. The two present routes A and B yield the same caller-visible value. Only A declares the hold. Absence permits an empty decision when coverage is ready. An attempt, its acceptance and the provider's confirmed state are separate facts. The model represents their current heads. Repeated publications toggle a bit so a faulty publication that leaves the old proof in place is observable.
+
+| Condition | Rule | Negative control |
+| --- | --- | --- |
+| Current evidence supports an answer | Publication binds the exact proof, even on equal results. | `Mut_NodeProof` retains the previous proof on equality. |
+| A new attempt is incomplete or coverage is lost | An explicit wait on A can request a set while its premises hold. Only current accepted omission can request a clear. | `Mut_NodeClear` admits cleanup from a stale decision. |
+| Collection runs | Keep both the latest attempt and the accepted proof. | `Mut_NodeRetain` keeps the attempt alone. |
+
+Run `formal/spec/check.sh Node Mut_NodeProof Mut_NodeClear Mut_NodeRetain`. Check that the base holds and each mutation violates the corresponding property. The [Lean lemmas](lean/Model.lean) in `MzAgents.Node` show that a pure caller can keep its answer on equal inputs while adopting fresh evidence and declarations, and that invalidity blocks clear. Run `formal/lean/check.sh` to check them.
+
+This finite model abstracts a whole proof as a route. The [graph tests](../tests/engine/test_node_repair.py) exercise ordered child edges, shared descendants and stale replies. The [ownership tests](../tests/engine/test_node_ownership.py) exercise readiness, waits and confirmed operations. Neither the model nor these traces establish liveness, arbitrary graph equivalence or provider delivery guarantees.

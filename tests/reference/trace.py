@@ -26,4 +26,4 @@ def book(receipts: dict[str, str]) -> Decision:
     requested = frozenset({"hotel", "flight"})
     pending = requested.difference(receipts)
     result = "unavailable" if "refused" in receipts.values() else "booked"
-    return Decision(None if pending else result, frozenset(receipts.items()), requested, pending)
+    return Decision(None if pending else result, frozenset({("allowed", "yes"), *receipts.items()}), requested, pending)

@@ -1,4 +1,6 @@
 ------------------------------- MODULE Model -------------------------------
+(* The stage 0 rewrite is an isolated model in Node.tla. The case lifecycle   *)
+(* below continues to specify the running prototype.                         *)
 (* The execution model of mz-workflows, defined in ../MODEL.md.                   *)
 (*                                                                             *)
 (* One runtime process at a time, which may crash and restart. Two cases: a    *)

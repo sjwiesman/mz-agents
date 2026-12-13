@@ -39,6 +39,7 @@ def test_repair(mz: str, parent_owns: bool) -> None:
         # Equal result alone would keep the old dependency on A.
         expected = review(t.inputs, parent_owns=parent_owns)
         assert original.result == expected.result and original.reads != expected.reads
+        wrong = {(k, t.inputs[k]) for k, _ in original.reads}
         t.repair("p2")
         t.attempt(2, "p2")
         assert t.work() == Work(publish=("p2",))
@@ -48,6 +49,11 @@ def test_repair(mz: str, parent_owns: bool) -> None:
         t.facts(A="no")
         assert t.work() == Work()
         t.facts(B="no")
+        assert t.work() == Work(("child",))
+        # Refreshing only the old keys misses B, even with the new route value.
+        t.facts(A="yes")
+        assert all(t.inputs[k] == v for k, v in wrong)
+        assert not all(t.inputs[k] == v for k, v in expected.reads)
         assert t.work() == Work(("child",))
         t.record(Node("c3", "child", "false", (Read("route", "B"), Read("B", "no"))))
         assert t.work() == Work(("parent",))
