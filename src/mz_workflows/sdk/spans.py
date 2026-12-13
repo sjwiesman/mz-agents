@@ -36,17 +36,23 @@ class Transition:
 
     @classmethod
     def register(cls, body: Callable) -> Transition:
+        # A frozen callable can package a static policy with a named
+        # transition. Per-call bindings still travel as explicit inputs.
+        target = body
+        params_type = getattr(type(body), "__dataclass_params__", None)
+        if params_type and params_type.frozen:
+            target = type(body).__call__
         params = list(inspect.signature(body).parameters.values())
         if (
-            not inspect.iscoroutinefunction(body)
-            or not inspect.isfunction(body)
-            or not body.__name__.isidentifier()
-            or body.__closure__
+            not inspect.iscoroutinefunction(target)
+            or not inspect.isfunction(target)
+            or not getattr(body, "__name__", "").isidentifier()
+            or target.__closure__
             or len(params) != 4
             or any(p.kind != p.POSITIONAL_OR_KEYWORD or p.default is not p.empty for p in params)
         ):
             raise ValueError("expected a named async transition(ctx, i, state, inputs) without captured variables")
-        hints = get_type_hints(body)
+        hints = get_type_hints(target)
         return cls(body, TypeAdapter(hints[params[2].name]), TypeAdapter(hints[params[3].name]))
 
 

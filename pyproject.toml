@@ -7,12 +7,17 @@ dependencies = [
     "greenlet>=3.5.6",
     "protobuf>=7.35.1",
     "psycopg[binary]>=3.2",
-    "pydantic>=2.9",
+    "pydantic>=2.12",
     "websockets>=15.0",
 ]
 
 [project.scripts]
 mz-workflows = "mz_workflows.cli:main"
+
+[project.optional-dependencies]
+openai = [
+    "openai>=2,<3",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "grpcio-tools>=1.86"]

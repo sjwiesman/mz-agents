@@ -4,6 +4,18 @@ A row in a Materialize view drives an async Python function. Its return is publi
 
 The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps, external observations, absolute timers and two kinds of actions. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. See the [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) for implementation status and cost measurements.
 
+| Primitive | Use it to |
+| --- | --- |
+| `ctx.rows` | Read a keyed projection or workflow output at the current pin, including absence. |
+| `ctx.compute` | Track a live, read-only helper whose result can cut off downstream recomputation. |
+| `ctx.step` | Seal a validated answer under this owner and these arguments. |
+| `ctx.observe` | Obtain a memoized external answer, including a model turn. |
+| `ctx.sleep_until` | Publish the reached declarations and wake at an absolute deadline. |
+| `ctx.maintain` | Keep a resource aligned with a decision while it is declared. |
+| `ctx.commit` | Admit an irreversible operation under a business key. |
+
+`ctx.loop`, `ctx.all` and [`run_agent`](#run-a-materialized-agent) compose these operations.
+
 ## Try it locally
 
 Use Python 3.13, uv and a local Materialize. The demo uses `MZ_URL`, defaulting to `postgresql://materialize@localhost:16875/materialize`. It creates a fresh database, runs a worker in another process and drops that database on exit.
@@ -119,6 +131,59 @@ An admission consumes its business charge once. Each attempt reserves provider c
 
 `Retry(max_attempts=3, backoff_ms=500, timeout_ms=2000)` allows up to three tries with increasing delays. Raise `Retryable` only for a definite transient refusal. An uncertain write stays parked unless you set `dedup_ms` to a real provider guarantee covering deduplication **and return of the original result** for the same ID. The full timeout must fit inside the remaining window. Keep the handler timeout below the runtime’s work-item timeout, which defaults to 30 seconds. Observation failures after retry exhaustion use a bounded cooldown, configurable with `cooldown_ms`.
 
+## Run a materialized agent
+
+Run the [support supervisor](examples/agents/supervisor/app.py) against the same local Materialize instance. It uses deterministic providers and needs no credentials.
+
+```sh
+uv run python -m examples.agents.supervisor.demo
+```
+
+The ticket starts clear. A regional incident causes a review hold. Revoking permission releases it. A billing specialist runs through `ctx.compute` and its own `run_agent`. A separate workflow publishes a regional finding for all tickets in that region. Changing severity without changing the finding skips the supervisor. Changing the finding reuses the earlier billing result.
+
+An `Agent` is a named loop transition. Give it a registered observable that accepts a `Request` and returns a `Reply` containing one `Call` or `Final`. Register the agent in `loops`, its model in `observes` and each capability used by its tools on the enclosing function. The following excerpt uses the supervisor's models and tools.
+
+```python
+from mz_workflows.agents import Agent, Limits, Tool, run_agent
+
+supervisor = Agent(
+    "supervisor",
+    supervisor_model,
+    Ticket,
+    Verdict,
+    "Check billing and regional service. Propose review for either urgent finding.",
+    tools=(
+        Tool("balance", Check, check_balance),
+        Tool("region", Check, check_region),
+        Tool("review", Review),
+    ),
+    limits=Limits(turns=4, calls=3, proposals=1),
+)
+
+# Inside the workflow, after checking the ticket's permission
+decision = await run_agent(ctx, supervisor, "Triage this ticket.", bindings=ticket)
+```
+
+**Keep writes staged by default.** A tool without a handler returns a staged acknowledgment to the model. Validate the final output and the entire proposal set before declaring an action. The supervisor binds the account, region and hold key from the ticket. The model can supply only the tool's declared fields. Bindings are stored with the workflow. The OpenAI adapter sends only the selected prompt, schemas, instructions and exchanges. Never put credentials into workflow inputs.
+
+A handler receives `(ctx, bindings, validated_arguments)`. It can read or compute a finding. In a workflow it can also explicitly await a maintain or commit and return the receipt to the next model turn. Check authority before granting this access. A later failure preserves admitted commits and does not automatically undo a hold. [The admission tests](tests/engine/test_agents.py) exercise both paths.
+
+Check live access before calling the agent. A denied or missing grant should return a safe decision. A changed grant invalidates the dependent path, including a pending model request. A provider call that already passed its final check can still finish. Use an access revision in the bindings when an authorization change should start a distinct conversation.
+
+`Limits` bounds turns, calls, proposals and the serialized request size. A final answer on the last turn succeeds. A tool request there fails before the tool runs. History defaults to all exchanges. Choose `history=4` for just the four most recent completed tool exchanges, or zero for none. Omitted exchanges remain dependencies of the reached prefix. Full history increases both prompt and storage costs.
+
+`decision.units` sums the usage in the selected answers. Enforce spending across runs and specialists with a shared `Budget` on the model observables. The default charge counts attempts. For token accounting, reserve an upper bound with `units=` on the budget and return `Measured(reply, reply.units)` from a provider annotated `Measured[Reply]`. A cache hit adds no provider charge. A per-run turn limit alone cannot bound repeated decisions.
+
+### Optional live model
+
+The [shipment demo](examples/agents/live/demo.py) uses the [OpenAI Responses API](https://developers.openai.com/api/docs/guides/structured-outputs) and a synthetic lookup. It performs no external writes. It makes up to three billable requests, each capped at 256 output tokens. Set `OPENAI_API_KEY` or `OPEN_AI` in a local `.env` file.
+
+```sh
+uv run --extra openai --env-file .env python -m examples.agents.live.demo
+```
+
+The adapter disables client retries and response storage. The application validates each returned object against its local Pydantic schema. The live example is opt-in and excluded from CI.
+
 ## Run an application
 
 Create an `App` with a unique build ID. Change it whenever code or configuration changes. Register each input with a schema-qualified name, a stable non-null text key and a Pydantic model describing the projected columns. Register helpers and upstream workflows before their callers. Declare `reads` and `calls` explicitly. Give every function typed positional arguments and a return annotation.
@@ -131,7 +196,7 @@ uv run python -m mz_workflows.cli run my_app:app
 uv run python -m mz_workflows.cli serve my_app:app
 ```
 
-Only the runtime and installer use `MZ_URL`. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Code may run more than once as new inputs are fetched. Keep workflow bodies and helpers free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all helper inputs explicitly.
+Only the runtime and installer use `MZ_URL`. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and helpers free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all helper inputs explicitly.
 
 ```sql
 SELECT workflow, row_key, value, valid
@@ -145,4 +210,4 @@ Duplicate keys block the affected key. A null key blocks the projection. Supply 
 
 To reclaim unreachable history, stop the runtime and run `uv run mz-workflows maintain --limit 128`. The command drains bounded batches against `MZ_URL`. It can be interrupted and restarted. Keep the database for the lifetime of its commitments and seals.
 
-The [protocol](docs/protocol.md) explains the transaction boundaries and current limits. See [PLAN.md](PLAN.md) for tests and remaining stages.
+The [protocol](docs/protocol.md) explains the transaction boundaries and current limits. See [PLAN.md](PLAN.md) for tests and measurements.

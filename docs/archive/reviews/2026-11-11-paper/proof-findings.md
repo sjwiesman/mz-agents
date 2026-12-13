@@ -1,3 +1,6 @@
+> Archived prototype. See the repository README for the supported runtime and API.
+
+
 # Proof findings and engine fixes
 
 Sources are the models under `formal/`:

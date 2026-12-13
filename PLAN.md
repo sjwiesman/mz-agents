@@ -1,6 +1,6 @@
-# Materialize rewrite
+# Materialized workflow implementation
 
-Follow the [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md). Stage 0 proves the logical graph. Stage 1 runs read-only workflows. Stage 2 implements actions, receipts and absolute timers. Stage 3 completes the seven primitives and adds provider budgets, bounded retries and maintenance. Stage 4 adds incremental loops over the same node graph. Stage 5 covers agents and system measurements.
+Follow the [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md). Stage 0 proves the logical graph. Stage 1 runs read-only workflows. Stage 2 implements actions, receipts and absolute timers. Stage 3 completes the seven primitives and adds provider budgets, bounded retries and maintenance. Stage 4 adds incremental loops over the same node graph. Stage 5 implements [agents](README.md#run-a-materialized-agent) and measures the runtime.
 
 ## Regression inventory
 
@@ -13,7 +13,7 @@ The [last prototype tree](https://github.com/sjwiesman/mz-agents/tree/9372e89) p
 | Gate, commit, takeback, rules and argument replacement | [Ownership traces](tests/engine/test_node_ownership.py), [admission and crash tests](tests/engine/test_effects.py) |
 | Seals, budgets, TTL and maintenance | [Provider tests](tests/engine/test_providers.py) and [interrupted cleanup](tests/engine/test_maintenance.py) |
 | Replay, forest oracle, nested loops and scaling | [SQL costs](tests/engine/test_span_cost.py), [wire costs](tests/engine/test_loop_cost.py), [cold comparison](tests/engine/test_loops.py), [nested waits](tests/engine/test_loop_waits.py) and [recovery](tests/engine/test_loop_recovery.py) |
-| Policy, toolbox and examples | Stage 5 scripted agents and supervisor |
+| Policy, toolbox and examples | [Agent harness](src/mz_workflows/agents/__init__.py), [typed tools](tests/protocol/test_agents.py) and [supervisor](tests/engine/test_agents.py) |
 | Client events, approval, DDIR, held peeks, legacy integrations and rollout | Retired with their mechanisms |
 
 Run the [invoice demo](README.md#try-it-locally) after each read-path change. Run the engine suites one file at a time.

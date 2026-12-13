@@ -1,3 +1,6 @@
+> Archived prototype. See the repository README for the supported runtime and API.
+
+
 # Engine SQL: changes from the Notion reference
 
 Baseline: the Notion doc "Durable Workflows as SQL", vendored verbatim as

@@ -1,3 +1,6 @@
+> Archived prototype. See the repository README for the supported runtime and API.
+
+
 # mz-workflows: Durable, Reactive Workflows as Transactions over Incrementally Maintained Views
 
 ## Abstract
