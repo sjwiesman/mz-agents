@@ -74,7 +74,7 @@ Test two invalid siblings, a shared grandchild, a changed parent read before and
 
 ### 0C. Measure the failure mode before fixing the schema
 
-- [ ] Build exact, balanced spans from synthetic traces of 64, 256 and 1,024 transitions in `tests/engine/test_span_cost.py`. Keep the prior accepted root, suspend at position zero, mutate a passive leaf, resume, converge and stop early. Record changes in recursive membership, demand, validity, declaration selection and retirement separately. Save query plans and counts alongside the [old baseline](2026-12-12-materialize-rewrite.md#the-loop-cost-contract).
+- [x] Build exact, balanced spans from synthetic traces of 64, 256 and 1,024 transitions in `tests/engine/test_span_cost.py`. Keep the prior accepted root, suspend at position zero, mutate a passive leaf, resume, converge and stop early. Record changes in recursive membership, demand, validity, declaration selection and retirement separately. Save query plans and counts alongside the [old baseline](2026-12-12-materialize-rewrite.md#the-loop-cost-contract). [Experiment](../../tests/engine/test_span_cost.py) and [logical changes](data/stage0/README.md).
 
 **Block the layout if** moving a root between roles still relabels its descendants, a dormant suffix issues work, or one equal-output leaf forces a full walk. Compare shared child IDs before descending through changes. Isolate real differences such as removing many holds. If costs still grow with the untouched suffix, revise the SQL and rerun this experiment before wiring the SDK.
 

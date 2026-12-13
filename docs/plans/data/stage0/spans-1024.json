@@ -1,0 +1,59 @@
+{
+  "lookup_plans": {
+    "due_nodes": "Explained Query (fast path):\n  \u2192Map/Filter/Project\n    Project: #0, #1\n    \u2192Index Lookup on scratch.public.due_nodes (using scratch.public.due_by_owner)\n      Lookup values: (\"case\")\n\nUsed Indexes:\n  - scratch.public.due_by_owner (lookup)\n\nTarget cluster: quickstart\n",
+    "invalid_evaluations": "Explained Query (fast path):\n  \u2192Map/Filter/Project\n    Project: #0\n    \u2192Index Lookup on scratch.public.invalid_evaluations (using scratch.public.invalid_by_id)\n      Lookup values: (\"seed/513/1/in=513\")\n\nUsed Indexes:\n  - scratch.public.invalid_by_id (lookup)\n\nTarget cluster: quickstart\n",
+    "repair_path": "Explained Query (fast path):\n  \u2192Map/Filter/Project\n    Project: #0..=#4\n    \u2192Index Lookup on scratch.public.repair_path (using scratch.public.path_by_owner)\n      Lookup values: (\"case\")\n\nUsed Indexes:\n  - scratch.public.path_by_owner (lookup)\n\nTarget cluster: quickstart\n",
+    "reusable": "Explained Query (fast path):\n  \u2192Map/Filter/Project\n    Project: #0..=#2\n    \u2192Index Lookup on scratch.public.reusable (using scratch.public.reuse_by_key)\n      Lookup values: (\"seed/513/1/in=513\")\n\nUsed Indexes:\n  - scratch.public.reuse_by_key (lookup)\n\nTarget cluster: quickstart\n"
+  },
+  "size": 1024,
+  "symmetric_difference": {
+    "converge": {
+      "demanded": 12,
+      "desired": 0,
+      "invalid_evaluations": 0,
+      "members": 22,
+      "retained": 22,
+      "retirement_candidates": 11
+    },
+    "early_stop": {
+      "demanded": 2,
+      "desired": 1023,
+      "invalid_evaluations": 2,
+      "members": 2040,
+      "retained": 2040,
+      "retirement_candidates": 2038
+    },
+    "initial": {
+      "demanded": 1,
+      "desired": 1024,
+      "invalid_evaluations": 0,
+      "members": 2038,
+      "retained": 2038,
+      "retirement_candidates": 0
+    },
+    "passive_edit": {
+      "demanded": 0,
+      "desired": 0,
+      "invalid_evaluations": 10,
+      "members": 0,
+      "retained": 0,
+      "retirement_candidates": 0
+    },
+    "resume": {
+      "demanded": 13,
+      "desired": 0,
+      "invalid_evaluations": 3,
+      "members": 0,
+      "retained": 2,
+      "retirement_candidates": 2
+    },
+    "suspend": {
+      "demanded": 3,
+      "desired": 0,
+      "invalid_evaluations": 2,
+      "members": 0,
+      "retained": 2,
+      "retirement_candidates": 0
+    }
+  }
+}

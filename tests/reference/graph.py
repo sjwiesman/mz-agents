@@ -50,7 +50,10 @@ class Trace:
     def rows(self, query: LiteralString) -> list[tuple]:
         return self.db.execute(query, (self.owner,)).fetchall()
 
-    def facts(self, *, fresh: bool = True, **values: str) -> None:
+    def facts(self, **values: str) -> None:
+        self.set_inputs(values)
+
+    def set_inputs(self, values: dict[str, str], *, fresh: bool = True) -> None:
         self.inputs.update(values)
         self.version += 1
         insert(self.db, "facts", [(k, self.version, v, fresh) for k, v in values.items()])

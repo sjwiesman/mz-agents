@@ -83,7 +83,7 @@ def test_ordered_siblings_and_shared_grandchild(mz: str) -> None:
         assert t.work() == Work(publish=("p3",))
         t.accept()
         assert t.decision().reads == {("x", "2"), ("y", "1"), ("tail", "before")}
-        t.facts(x="2", fresh=False)
+        t.set_inputs({"x": "2"}, fresh=False)
         assert t.work() == Work(("shared",))
         t.facts(x="2")
         assert t.work() == Work()
