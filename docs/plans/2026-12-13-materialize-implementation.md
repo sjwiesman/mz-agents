@@ -4,7 +4,7 @@
 
 **Start by proving that Materialize can select the next function to invoke.** Feed it recorded traces without a worker. A changed receipt should run one helper. If the answer stays equal, the parent should stay idle. If an earlier guard changed, the helper may no longer be needed. Prove both cases and measure what happens to a long, untouched loop suffix before committing to a storage layout.
 
-The first runnable milestone is an invoice workflow over real Materialize and a real WebSocket with scripted providers. The final milestone adds measured incremental loops and a supervisor with read-only specialists. The [one-edge SQL example](data/2026-12-13-node-repair.sql) demonstrates the starting point. All implementation changes below are pending.
+The first runnable milestone is an invoice workflow over real Materialize and a real WebSocket with scripted providers. The final milestone adds measured incremental loops and a supervisor with read-only specialists. The [one-edge SQL example](data/2026-12-13-node-repair.sql) demonstrates the starting point. Checkboxes track progress on the implementation branch.
 
 ## Delivery order
 
@@ -43,7 +43,7 @@ Inventory old suites by invariant before replacing them. Move retained cases int
 
 ### 0A. Turn the repair example into an executable contract
 
-- [ ] Add `tests/engine/test_node_repair.py` and an isolated Materialize fixture. Start from the [SQL example](data/2026-12-13-node-repair.sql). Separate DDL and stimuli. Follow the scratch database lifecycle of the [engine harness](../../tests/engine/harness.py) without importing the prototype dispatcher. Make every expected result an assertion. Drop only this test's database in `finally`.
+- [x] Add `tests/engine/test_node_repair.py` and an isolated Materialize fixture. Start from the [SQL example](data/2026-12-13-node-repair.sql). Separate DDL and stimuli. Follow the scratch database lifecycle of the [engine harness](../../tests/engine/harness.py) without importing the prototype dispatcher. Make every expected result an assertion. Drop only this test's database in `finally`. [Trace tests](../../tests/engine/test_node_repair.py) and [cold reference](../../tests/reference/trace.py).
 
 Use one trace format for the rest of the project. Each case names the input change or inserted fact, the expected indexed work sets, the standing decision and the observable result. Assert empty sets too. First reproduce these rows in order.
 
@@ -68,7 +68,7 @@ MZ_REQUIRED=1 uv run pytest -q tests/engine/test_node_repair.py
 
 ### 0B. Generalize from one edge to a graph
 
-- [ ] Replace the fixture's hard-coded guard and single child with immutable nodes, ordered witnesses, child edges, declarations, waits, attempts and acceptances. Implement the [indexed interfaces](2026-12-12-materialize-rewrite.md#durable-facts-and-indexed-interfaces) for `direct_mismatches`, `invalid_evaluations`, `reusable`, `demanded`, `due_nodes`, `repairable` and `publishable`. Use ordinary joins and reductions first and WMR for recursive closure. The harness may append the binding selected by a view. It must never choose which child to repair.
+- [x] Replace the fixture's hard-coded guard and single child with immutable nodes, ordered witnesses, child edges, declarations, waits, attempts and acceptances. Implement the [indexed interfaces](2026-12-12-materialize-rewrite.md#durable-facts-and-indexed-interfaces) for `direct_mismatches`, `invalid_evaluations`, `reusable`, `demanded`, `due_nodes`, `repairable` and `publishable`. Use ordinary joins and reductions first and WMR for recursive closure. The harness may append the binding selected by a view. It must never choose which child to repair. [Graph SQL](../../tests/reference/graph.sql) and [verified batches](../../tests/reference/graph.py).
 
 Test two invalid siblings, a shared grandchild, a changed parent read before and after a child, expired evidence, a suspended path and a stale reply for a superseded attempt. Reject cycles and unknown references. Verify a new binding changes which future inputs wake the root. Use a negative control that compares only return values and demonstrate the lost dependency.
 
