@@ -195,6 +195,35 @@ CREATE INDEX status_idx ON decision_status (workflow, row_key);
 -- excludes the proof from reuse before its first witness can disappear.
 CREATE TABLE pruning (eid text);
 
+-- Keep a single set of evaluation IDs across suspension. The old
+-- decision remains a passive candidate until publication switches trees.
+-- A standalone repair is reusable before a parent has recorded its edge.
+-- Sequence numbers are confined to the seed of this recursion.
+CREATE VIEW candidates AS
+WITH MUTUALLY RECURSIVE
+    reachable (eid text) AS (
+        SELECT eid FROM latest
+
+        UNION
+
+        SELECT eid FROM standing
+
+        UNION
+
+        SELECT s.eid
+        FROM spans s
+        JOIN latest l ON s.owner = l.owner AND s.recorded_at_seq = l.seq
+
+        UNION
+
+        SELECT c.child
+        FROM reachable r
+        JOIN children c ON c.eid = r.eid
+    )
+SELECT * FROM reachable;
+
+CREATE INDEX candidates_idx ON candidates (eid);
+
 -- A completed proof can answer the same scoped function call whenever all
 -- its evidence holds. eid breaks ties deterministically among valid answers.
 CREATE VIEW reusable AS
@@ -205,11 +234,22 @@ SELECT DISTINCT ON (node_key)
 FROM evaluations
 LEFT JOIN invalid_evaluations b USING (eid)
 LEFT JOIN pruning p USING (eid)
+LEFT JOIN candidates c USING (eid)
 WHERE b.eid IS NULL AND p.eid IS NULL
+  AND (fn <> '$span' OR c.eid IS NOT NULL)
   AND result IS NOT NULL
 ORDER BY node_key, eid;
 
 CREATE INDEX reuse_idx ON reusable (node_key);
+
+-- Only valid completed ranges can supply a boundary. Index the full
+-- question so a converged state can reuse a suffix without visiting it.
+CREATE VIEW reusable_spans AS
+SELECT s.*, r.result
+FROM reusable r
+JOIN spans s USING (eid);
+
+CREATE INDEX span_lookup_idx ON reusable_spans (seed, lo, width, incoming);
 
 -- Recover the position of each affected read or call. A stale producer
 -- repairs under its own driver, so its consumer waits. A stale helper
@@ -259,11 +299,15 @@ SELECT
         WHEN f.blocked THEN 'wait'
         WHEN c.child IS NOT NULL AND r.eid IS NULL THEN 'descend'
         WHEN c.child IS NOT NULL AND e.result = r.result THEN 'repair'
+        -- Structural parents have no executable body. A different left
+        -- answer determines a new right question, including an early stop.
+        WHEN s.width > 1 THEN 'compose'
         -- A changed local value, different child result or previously
         -- unfinished child requires re-entry into this function.
         ELSE 'invoke'
     END AS action
 FROM first_issue f
+LEFT JOIN spans s USING (eid)
 LEFT JOIN children c USING (eid, pos)
 LEFT JOIN evaluations e ON c.child = e.eid
 LEFT JOIN reusable r ON e.node_key = r.node_key
@@ -302,6 +346,37 @@ FROM path;
 
 CREATE INDEX path_idx ON demanded (owner);
 
+-- Expand a demanded structural question by exactly one level. A valid
+-- left stop closes the parent at its actual end. Only a full continuation
+-- permits a right edge, and its incoming state must match byte for byte.
+-- Missing halves become ordered gaps, so demand keeps descending under
+-- the same prefix checks as for an ordinary child call.
+CREATE VIEW span_plan AS
+SELECT
+    d.owner,
+    p.eid,
+    l.eid AS left_id,
+    r.eid AS right_id,
+    CASE WHEN l.stopped THEN l.result ELSE r.result END AS result,
+    CASE WHEN NOT l.stopped THEN l.outgoing END AS right_input
+FROM demanded d
+JOIN next_action a USING (eid)
+JOIN spans p USING (eid)
+LEFT JOIN reusable_spans l
+    ON l.seed = p.seed
+   AND l.lo = p.lo
+   AND l.width = p.width / 2
+   AND l.incoming = p.incoming
+LEFT JOIN reusable_spans r
+    ON NOT l.stopped
+   AND r.seed = p.seed
+   AND r.lo = l.actual_end
+   AND r.width = l.width
+   AND r.incoming = l.outgoing
+WHERE a.action = 'compose';
+
+CREATE INDEX span_plan_idx ON span_plan (owner, eid);
+
 -- Only a cold wait on the current path or its first expired premise may
 -- refresh. An obsolete permission check earlier in the trace wins even
 -- if the provider is idle and the answer is already overdue.
@@ -330,11 +405,11 @@ CREATE INDEX needed_idx ON needed_calls (fingerprint);
 -- A fresh check covers the driver, the full prefix and the child proof.
 -- The immutable key includes the owner, function and exact arguments.
 CREATE VIEW sealable AS
-SELECT DISTINCT l.owner, p.step_key, e.result
-FROM latest l
-JOIN driving_keys d USING (owner)
+SELECT DISTINCT d.owner, p.step_key, e.result
+FROM demanded d
 JOIN proposals p USING (eid)
 JOIN children c USING (eid)
+JOIN latest l ON l.owner = d.owner
 JOIN evaluations e ON e.eid = c.child AND e.node_key = p.step_key
 LEFT JOIN invalid_evaluations b ON b.eid = l.eid
 LEFT JOIN seals s ON s.step_key = p.step_key
@@ -361,17 +436,62 @@ CREATE INDEX repair_idx ON repair_path (owner);
 
 -- A return or future timer publishes the reached declarations. The runtime
 -- checks eligibility again at a fresh timestamp after recording the trace.
-CREATE VIEW publishable AS
+CREATE VIEW complete_decisions AS
 SELECT l.owner, l.eid
 FROM latest l
 JOIN driving_keys d USING (owner)
 JOIN evaluations e USING (eid)
 LEFT JOIN invalid_evaluations b USING (eid)
 LEFT JOIN acceptances a USING (owner, seq)
-LEFT JOIN timers t USING (eid)
-WHERE (e.result IS NOT NULL OR t.deadline_ms IS NOT NULL)
+LEFT JOIN (
+    SELECT DISTINCT owner FROM demanded JOIN timers USING (eid)
+) t USING (owner)
+WHERE (e.result IS NOT NULL OR t.owner IS NOT NULL)
   AND b.eid IS NULL
   AND a.seq IS NULL;
+
+-- Use stable (owner, evaluation) membership. A repaired path replaces
+-- only the copied ancestors. Shared descendants keep the same identity.
+-- During suspension the accepted tree remains in place. Passive candidates
+-- carry no new authority, even when their evidence is reusable.
+CREATE VIEW decision_members AS
+WITH MUTUALLY RECURSIVE
+    member (owner text, eid text) AS (
+        SELECT owner, eid FROM complete_decisions
+
+        UNION
+
+        SELECT s.owner, s.eid
+        FROM standing s
+        LEFT JOIN complete_decisions c USING (owner)
+        WHERE c.owner IS NULL
+
+        UNION
+
+        SELECT m.owner, c.child
+        FROM member m
+        JOIN children c USING (eid)
+    )
+SELECT * FROM member;
+
+CREATE INDEX decision_members_idx ON decision_members (owner, eid);
+
+-- Two different leaves cannot independently own the same business key.
+-- Hold the previous decision while an ambiguous proposal is outstanding.
+CREATE VIEW duplicate_declarations AS
+SELECT owner, resource
+FROM decision_members
+JOIN declarations USING (eid)
+GROUP BY owner, resource
+HAVING count(*) > 1;
+
+CREATE INDEX duplicates_idx ON duplicate_declarations (owner);
+
+CREATE VIEW publishable AS
+SELECT c.*
+FROM complete_decisions c
+LEFT JOIN duplicate_declarations d USING (owner)
+WHERE d.owner IS NULL;
 
 CREATE INDEX publish_idx ON publishable (owner);
 
@@ -434,7 +554,7 @@ JOIN latest l USING (owner)
 JOIN demanded p USING (owner)
 JOIN next_action a ON p.eid = a.eid
 JOIN evaluations e ON a.eid = e.eid
-WHERE a.action IN ('invoke', 'repair')
+WHERE a.action IN ('invoke', 'repair', 'compose')
 
 UNION ALL
 

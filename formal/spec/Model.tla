@@ -1,5 +1,6 @@
 ------------------------------- MODULE Model -------------------------------
 (* This module models the case lifecycle described in ../MODEL.md.             *)
+(* Span.tla checks demand and composition. Replay.tla checks leaf reuse. *)
 (* Admission.tla models the authority of a suspended root and its receipts. *)
 (* Provider.tla models freshness, step validation, rolling capacity and retry. *)
 (* Node.tla models evaluation evidence and Pin.tla models pinned reads.        *)

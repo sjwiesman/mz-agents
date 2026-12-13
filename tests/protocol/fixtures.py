@@ -15,7 +15,19 @@ def frames() -> str:
         id="attempt", act=pb.Act(operation="op", owner="review:i", action="hold", key="i", target='"i"', sequence=1)
     )
     query = pb.Query(name="price", args='["vendor"]')
+    span = pb.Lookup(caller="review", fn="$span", args='["review","page","scope","pages","0","10",1,0,1,"0"]')
     cases = {
+        "range": reply(pin, lookup=span),
+        "cold": reply(pin, found=pb.Found(cold=True)),
+        "gap": reply(
+            pin,
+            result=pb.RoundResult(
+                nodes=[
+                    pb.Trace(fn=span.fn, args=span.args, gap=True),
+                    pb.Trace(fn="review", args=pin.invoke.args, slots=[pb.Slot(local=0)]),
+                ]
+            ),
+        ),
         "step": reply(pin, lookup=pb.Lookup(caller="review", fn="match", args="[10]", step=True)),
         "propose": reply(
             pin,

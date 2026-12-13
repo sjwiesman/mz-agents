@@ -7,8 +7,10 @@ from uuid import uuid4
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
+from mz_workflows.runtime.spans import Ranges, check_answer, check_edges, check_question
 from mz_workflows.sdk.app import App, Function, encode
 from mz_workflows.sdk.policy import quote
+from mz_workflows.sdk.spans import SPAN, Span
 
 
 def node_key(owner: str, fn: str, args: str) -> str:
@@ -56,6 +58,7 @@ class Proof:
     deadline: int | None = None
     observations: list[Observation] = field(default_factory=list)
     proposal: str | None = None
+    gap: bool = False
 
 
 class Ledger:
@@ -63,7 +66,9 @@ class Ledger:
         self.read_at = read_at
         self.answers: dict[str, tuple[pb.Declaration, str | None]] = {}
         self.app, self.invoke = app, invoke
-        self.allowed = {invoke.fn}
+        self.allowed = {Span.decode(invoke.args).base if invoke.fn == SPAN else invoke.fn}
+        self.ranges: Ranges = {}
+        self.cold: set[str] = set()
         self.questions: dict[str, tuple[str, Observation]] = {}
         self.steps: dict[str, tuple[str, bool]] = {}
         self.child_keys: dict[str, str] = {}
@@ -123,11 +128,11 @@ class Ledger:
         self.questions[answer.handle] = (caller, q)
         return answer
 
-    def use_observation(self, proof: Proof, token: str, pos: int, pending: bool):
+    def use_observation(self, fn: Function, proof: Proof, token: str, pos: int, pending: bool):
         if token not in self.questions:
             raise ProtocolError("unknown observation")
         caller, q = self.questions[token]
-        if caller != proof.fn or pending != (q.expected is None):
+        if caller != fn.name or pending != (q.expected is None):
             raise ProtocolError("mismatched observation")
         proof.observations.append(q._replace(pos=pos))
 
@@ -145,9 +150,12 @@ class Ledger:
 
     def check_lookup(self, lookup: pb.Lookup) -> str:
         caller = self.function(lookup.caller)
+        if lookup.fn == SPAN and not lookup.step:
+            check_question(caller, Span.decode(lookup.args))
+            return node_key(self.invoke.owner, SPAN, lookup.args)
         fn = self.app.functions.get(lookup.fn)
         if lookup.step and not caller.driver:
-            raise ProtocolError("only roots may seal")
+            raise ProtocolError("seals require workflow authority")
         if fn is None or fn not in caller.calls:
             raise ProtocolError("unauthorized child")
         args = fn.arguments(lookup.args)
@@ -155,12 +163,21 @@ class Ledger:
             raise ProtocolError("noncanonical arguments")
         return node_key(self.invoke.owner, lookup.fn, lookup.args)
 
-    def found(self, lookup: pb.Lookup, hit: tuple | None) -> pb.Found:
+    def found(self, lookup: pb.Lookup, hit: tuple | None, *, cold: bool = False) -> pb.Found:
         key = self.check_lookup(lookup)
         if lookup.step:
             handle = uuid4().hex
             self.steps[handle] = (key, hit is not None)
             return pb.Found(handle=handle, result=hit[0] if hit else None)
+        if lookup.fn == SPAN:
+            span = Span.decode(lookup.args)
+            if cold:
+                self.cold.add(span.seed)
+            if hit:
+                self.ranges[hit[0]] = (span, check_answer(self.function(span.base), span, hit[1]))
+            else:
+                self.misses.add((lookup.caller, SPAN, lookup.args))
+                return pb.Found(cold=cold)
         if hit is None:
             self.allowed.add(lookup.fn)
             self.misses.add((lookup.caller, lookup.fn, lookup.args))
@@ -177,7 +194,10 @@ class Ledger:
         proofs: list[Proof] = []
         referenced: set[int] = set()
         for trace in result.nodes:
-            fn = self.function(trace.fn)
+            span = Span.decode(trace.args) if trace.fn == SPAN else None
+            fn = self.function(span.base if span else trace.fn)
+            if span:
+                check_question(fn, span)
             value = trace.result if trace.HasField("result") else None
             proof = Proof(trace.fn, trace.args, value)
             declared: dict[tuple[str, str], int] = {}
@@ -191,7 +211,7 @@ class Ledger:
                         if not fn.driver or slot.sealed not in self.steps or not self.steps[slot.sealed][1]:
                             raise ProtocolError("invalid seal")
                     case "observation":
-                        self.use_observation(proof, slot.observation, pos, False)
+                        self.use_observation(fn, proof, slot.observation, pos, False)
                     case "declare":
                         d = slot.declare
                         resource, kind, key = self.bind(fn, d)
@@ -234,13 +254,17 @@ class Ledger:
                         if slot.local >= len(proofs):
                             raise ProtocolError("forward or cyclic reference")
                         child = proofs[slot.local]
-                        if (fn.name, child.fn, child.args) not in self.misses:
+                        cold = child.fn == SPAN and self.ranges[child.eid][0].seed in self.cold
+                        if not cold and (fn.name, child.fn, child.args) not in self.misses:
                             raise ProtocolError("unrequested child")
                         referenced.add(slot.local)
                         proof.children[pos] = child.eid
                         blocked = child.result is None
                     case _:
                         raise ProtocolError("empty slot")
+            check_edges(trace, fn, proof.children, self.ranges)
+            if trace.gap:
+                blocked = proof.gap = True
             if trace.HasField("deadline_ms"):
                 if blocked or not fn.driver or trace.deadline_ms <= self.read_at:
                     raise ProtocolError("invalid timer")
@@ -261,7 +285,7 @@ class Ledger:
                 if blocked:
                     raise ProtocolError("multiple suspensions")
                 for pos, token in enumerate(trace.missing, len(trace.slots)):
-                    self.use_observation(proof, token, pos, True)
+                    self.use_observation(fn, proof, token, pos, True)
                 for token in trace.waits:
                     i, _ = self.resolve(token, declared, pending=True)
                     declaration = proof.declarations[i]
@@ -271,7 +295,9 @@ class Ledger:
                 blocked = True
             if blocked != (value is None):
                 raise ProtocolError("invalid blocked result")
-            if value is not None:
+            if span:
+                self.ranges[proof.eid] = (span, check_answer(fn, span, value) if value is not None else None)
+            elif value is not None:
                 typed = fn.result.validate_json(value, strict=True)
                 if encode(fn.result, typed) != value:
                     raise ProtocolError("noncanonical result")
@@ -280,7 +306,9 @@ class Ledger:
         root = proofs[-1]
         if (root.fn, root.args) != (self.invoke.fn, self.invoke.args) or len(referenced) != len(proofs) - 1:
             raise ProtocolError("unbound result")
-        driver = self.function(root.fn).driver
+        if root.gap and (root.fn != SPAN or Span.decode(root.args).width == 1):
+            raise ProtocolError("empty invocation")
+        driver = self.function(root.fn).driver if root.fn != SPAN else None
         if driver:
             root.reads.append((-1, driver.name, self.invoke.owner.split(":", 1)[1], root.args, False))
         return proofs

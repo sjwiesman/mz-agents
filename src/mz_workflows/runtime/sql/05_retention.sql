@@ -29,6 +29,10 @@ WITH MUTUALLY RECURSIVE
 
         UNION
 
+        SELECT eid FROM candidates
+
+        UNION
+
         SELECT a.replacement
         FROM demanded d
         JOIN next_action a USING (eid)
@@ -133,6 +137,7 @@ CREATE INDEX retire_settlements_idx ON retire_settlements (attempt);
 CREATE INDEX del_acceptances ON acceptances (owner, seq);
 CREATE INDEX del_attempts ON attempts (owner, seq);
 CREATE INDEX del_nodes ON evaluations (eid);
+CREATE INDEX del_spans ON spans (eid);
 CREATE INDEX del_children ON children (eid);
 CREATE INDEX del_witnesses ON witnesses (eid);
 CREATE INDEX del_observations ON observation_reads (eid);

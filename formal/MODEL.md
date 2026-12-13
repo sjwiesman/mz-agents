@@ -1,6 +1,6 @@
 # The mz-workflows execution model
 
-The runtime uses the [node model](#stage-0-node-experiment), [pinned reads](#stage-1-pinned-reads), [action admission](#stage-2-action-admission) and [provider safeguards](#stage-3-freshness-admission-and-reclamation). The case rules below describe the archived prototype.
+The runtime uses the [node model](#stage-0-node-experiment), [pinned reads](#stage-1-pinned-reads), [action admission](#stage-2-action-admission), [provider safeguards](#stage-3-freshness-admission-and-reclamation) and [incremental loops](#stage-4-incremental-loops). The case rules below describe the archived prototype.
 
 This is the definition of the prototype's execution model. It folds every fix of `docs/reviews/2026-11-11-paper/proof-findings.md` into one design. Three artifacts check it:
 
@@ -1344,3 +1344,15 @@ The first operation row reserves one business charge and one provider attempt. E
 Maintenance uses the writer barrier from before snapshot selection through record and response handling. Accepted decisions, the last reportable return, latest attempts and demanded replacement proofs retain their exact child closures. A pruning marker protects against reuse while references disappear. Seals and current answers store independent values. Commitment identities, active charges, outstanding attempts and resource heads remain protected across every deletion. The barrier is local to one writer process and event loop.
 
 [Provider.tla](spec/Provider.tla) checks the half-open freshness boundary, generation order, seal validation, competition for one unit and a retry timeout that reaches the edge of its window. Mutations remove these checks one at a time. [Lean](lean/Model.lean) proves the reservation bound, timeout exclusion and preservation of live entries. The [provider tests](../tests/engine/test_providers.py) and [maintenance tests](../tests/engine/test_maintenance.py) exercise the corresponding SQL and wire contracts with a live engine.
+
+## Stage 4. Incremental loops
+
+The question for a span is the owner-scoped loop seed, start, nominal width and exact incoming state. The answer is either incomplete or a triple of control, exclusive end and outgoing state. A leaf records a transition with the same ordered evidence, child references and authority as its enclosing callable. The loop seed includes the path, explicit inputs, initial state and callback identity within one immutable installation. A nested path includes its parent's seed and leaf position.
+
+A width greater than one has a left child of half the nominal width. A left stop returns its boundary, even when it shortens the range. Only a full left continuation demands a right child of equal width with that exact position and state. A pending child leaves the parent incomplete. A gap marks the next unanswered question at a private batch boundary. Neither can be reused as a result. The root covers consecutive ranges of widths 1, 1, 2, 4 and so on until the first stop or suspension.
+
+A valid equal boundary preserves the continuation, including any proposal carried in state. The replacement proof still supplies its own evidence and declarations. SQL repairs its ancestors by reference. A changed result reopens only the next justified question. An invocation can batch private answers at one pin. Losing the pin before recording loses every private answer. A subsequent input change invalidates the recorded path before a new admission can use it.
+
+Candidate membership covers the latest and standing graphs plus fresh range repairs for the current attempt. Retaining a candidate grants no authority. Only the demanded prefix can await a receipt, refresh an observation or seal a step. A valid accepted decision owns declarations through its reachable evaluation IDs. Changing paths preserves shared IDs. Duplicate resource keys prevent publication and conflicting waits cannot authorize early admission. A future timer can accept the reached prefix. An open wait leaves the previous ownership standing.
+
+[Span.tla](spec/Span.tla) checks two adjacent leaves with a changing left witness, a possible stop, a suspension and a pending proposal bit. The four mutations admit a right child after a stop, substitute a different state, demand a passive suffix or publish a stale answer. [Replay.tla](spec/Replay.tla) compares the complete four-leaf forest with a cold evaluation at the pin, including nested evidence. Its bounded scenario also checks progress, private proposals and maintenance. [Lean](lean/Model.lean) defines boundary composition and proves that a stop or suspension ignores the suffix and an equal boundary preserves its result and declarations.

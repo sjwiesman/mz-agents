@@ -190,6 +190,11 @@ LiveSpec == Spec /\ WF_vars(Begin) /\ WF_vars(Record) /\ WF_vars(Admit)
 (* An evaluation that reuses recorded leaves returns what a cold one does. *)
 ReplayEquivalence == att.on => Outputs(att.leaves) = Outputs(Cold(att.snap))
 
+(* The forest covers [0,1), [1,2), [2,4). Reusing the final pair also
+   preserves the dependencies of its nested and enclosing leaves. *)
+Forest(ls) == <<ls[1], ls[2], <<ls[3], ls[4]>>>>
+SameForest == att.on => Forest(att.leaves) = Forest(Cold(att.snap))
+
 (* A reused leaf continues the state exactly: equal input, not equal text. *)
 CutoffSound ==
     att.on =>

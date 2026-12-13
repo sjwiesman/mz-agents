@@ -55,7 +55,13 @@ message Values {
   repeated Answer observations = 5;
 }
 message Lookup { string caller = 1; string fn = 2; string args = 3; bool step = 4; }
-message Found { string handle = 1; optional string result = 2; }
+message Found {
+  string handle = 1;
+  optional string result = 2;
+  // No range with this seed exists at this pin. The worker may discover
+  // additional ranges for the same seed without further lookups.
+  bool cold = 3;
+}
 message Slot {
   oneof use {
     string read = 1;
@@ -76,6 +82,8 @@ message Trace {
   optional int64 deadline_ms = 6;
   repeated string missing = 7;
   string proposal = 8;
+  // An unanswered range at the batch limit has only fn, args and gap.
+  bool gap = 9;
 }
 message RoundResult { repeated Trace nodes = 1; }
 message Frame {

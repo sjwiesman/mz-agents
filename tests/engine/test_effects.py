@@ -79,7 +79,7 @@ def application(sent, calls):
 
 
 @asynccontextmanager
-async def connection(app):
+async def connection(app, *, batch_size=128):
     ready = asyncio.Future[ServerConnection]()
 
     async def accept(socket):
@@ -88,8 +88,10 @@ async def connection(app):
         ready.set_result(socket)
         await socket.wait_closed()
 
-    async with serve(accept, "127.0.0.1", 0) as server:
-        task = asyncio.create_task(worker.serve(app, f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/connect"))
+    async with serve(accept, "127.0.0.1", 0, max_size=8 << 20) as server:
+        task = asyncio.create_task(
+            worker.serve(app, f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/connect", batch_size=batch_size)
+        )
         try:
             yield await asyncio.wait_for(ready, 5)
         finally:

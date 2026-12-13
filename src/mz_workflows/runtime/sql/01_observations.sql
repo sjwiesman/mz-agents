@@ -82,7 +82,7 @@ WHERE expected IS NOT NULL
 
 CREATE INDEX obs_issues_idx ON observation_issues (eid);
 
--- Proposals bind a validated child at the end of the root trace. Seals
+-- Proposals bind a validated child at the end of a workflow or leaf. Seals
 -- store only the answer. Reading an immutable seal introduces no live edge
 -- to the helper or to any of the observations it consumed.
 CREATE TABLE proposals (

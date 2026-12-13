@@ -11,6 +11,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol.framed import digest, same
 from mz_workflows.sdk.policy import Budget, Observable, Retry, integer, receipt_type
+from mz_workflows.sdk.spans import Transition
 
 DEFAULT_RETRY = Retry()
 
@@ -83,6 +84,7 @@ class Function:
     calls: tuple[Function, ...]
     actions: tuple[Action, ...]
     observes: tuple[Observable, ...]
+    loops: dict[str, Transition]
     args: TypeAdapter[Any]
     result: TypeAdapter[Any]
 
@@ -191,13 +193,13 @@ class App:
 
         return register
 
-    def workflow(self, *, over: View, reads=(), calls=(), actions=(), observes=()):
-        return self._register(over, reads, calls, actions, observes)
+    def workflow(self, *, over: View, reads=(), calls=(), actions=(), observes=(), loops=()):
+        return self._register(over, reads, calls, actions, observes, loops)
 
-    def compute(self, *, reads=(), calls=(), observes=()):
-        return self._register(None, reads, calls, (), observes)
+    def compute(self, *, reads=(), calls=(), observes=(), loops=()):
+        return self._register(None, reads, calls, (), observes, loops)
 
-    def _register(self, driver, reads, calls, actions, observes):
+    def _register(self, driver, reads, calls, actions, observes, loops):
         def register(body) -> Function:
             name = body.__name__
             if name in self.functions or not name.isidentifier() or not inspect.iscoroutinefunction(body):
@@ -226,6 +228,12 @@ class App:
             types = tuple(hints[p.name] for p in params[1:])
             if driver and types != (driver.model,):
                 raise ValueError("workflow must take the declared driver model")
+            transitions = {}
+            for callback in loops:
+                transition = Transition.register(callback)
+                if callback.__name__ in transitions:
+                    raise ValueError("duplicate transition")
+                transitions[callback.__name__] = transition
             fn = Function(
                 name,
                 body,
@@ -234,6 +242,7 @@ class App:
                 tuple(calls),
                 tuple(actions),
                 tuple(observes),
+                transitions,
                 TypeAdapter(tuple[types]),  # ty: ignore[invalid-type-form]  # Runtime positional schema.
                 TypeAdapter(hints["return"]),
             )
@@ -268,6 +277,7 @@ class App:
                 sorted(c.name for c in f.calls),
                 sorted(a.name for a in f.actions),
                 sorted(o.name for o in f.observes),
+                [[k, t.state.json_schema(), t.inputs.json_schema()] for k, t in sorted(f.loops.items())],
                 f.args.json_schema(),
                 f.result.json_schema(),
             ]
@@ -289,5 +299,5 @@ class App:
             for _, o in sorted(self.observables.items())
         ]
         return digest(
-            "json-v3", [self.build, views, functions, actions, observables, sorted(self.policies()), self.limits()]
+            "json-v4", [self.build, views, functions, actions, observables, sorted(self.policies()), self.limits()]
         )

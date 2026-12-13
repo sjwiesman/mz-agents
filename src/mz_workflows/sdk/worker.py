@@ -2,21 +2,20 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from greenlet import getcurrent, greenlet
 from websockets.asyncio.client import connect
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError, decode, reply
 from mz_workflows.sdk.app import Action, App, EffectFailed, Function, Operation, View, encode
 from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, integer
+from mz_workflows.sdk.spans import MAX_DEPTH, SPAN, Boundary, Continue, Span, Stop, scope
 
 Exchange = Callable[[pb.Fetch | pb.Lookup], Awaitable[pb.Frame]]
-
-
-class _Miss(BaseException):
-    pass
 
 
 class _Blocked(BaseException):
@@ -34,7 +33,9 @@ class Rows:
         name = source.name if isinstance(source, View) else source.source
         values = self.ctx.reads.get((name, key))
         if values is None:
-            raise _Miss(name, key)
+            query = pb.Fetch(fn=self.ctx.fn.name, source=name, key=key)
+            values = self.ctx.exchange(query).values
+            self.ctx.reads[name, key] = values
         self.ctx.trace.slots.add(read=values.handle)
         if values.blocked:
             raise _Blocked()
@@ -66,8 +67,23 @@ class EffectHandle[R]:
         return (await self.ctx.all(self))[0]
 
 
+@dataclass
+class Batch:
+    remaining: int
+    cold: set[str]
+
+
 class Ctx:
-    def __init__(self, fn: Function, result: pb.RoundResult, exchange: Exchange, read_at: int = 0):
+    def __init__(
+        self,
+        fn: Function,
+        result: pb.RoundResult,
+        exchange: Callable[[pb.Fetch | pb.Lookup], pb.Frame],
+        read_at: int,
+        batch: Batch,
+    ):
+        self.batch = batch
+        self.names: set[str] = set()
         self.read_at = read_at
         self.answers: dict[tuple[bool, str, str], pb.Answer] = {}
         self.fn, self.result, self.exchange = fn, result, exchange
@@ -109,7 +125,7 @@ class Ctx:
         if not self.fn.driver or fn not in self.fn.calls:
             raise ProtocolError("step requires an authorized workflow call")
         lookup = pb.Lookup(caller=self.fn.name, fn=fn.name, args=encode(fn.args, args), step=True)
-        hit = (await self.exchange(lookup)).found
+        hit = self.exchange(lookup).found
         if hit.HasField("result"):
             self.trace.slots.add(sealed=hit.handle)
             return fn.result.validate_json(hit.result, strict=True)
@@ -134,7 +150,7 @@ class Ctx:
                 effects=[pb.Declaration(action=a, payload=p) for _, a, p in effects],
                 observations=[pb.Query(name=a, args=p) for _, a, p in observations],
             )
-            batch = (await self.exchange(request)).values
+            batch = self.exchange(request).values
             self.answers.update(zip(effects, batch.answers, strict=True))
             self.answers.update(zip(observations, batch.observations, strict=True))
         for key in dict.fromkeys(keys):
@@ -162,19 +178,71 @@ class Ctx:
             raise ProtocolError("undeclared view")
         return Rows(self, view)
 
+    async def loop(self, name: str, *, init: Any, inputs: Any, transition: Callable) -> Any:
+        """Run consecutive power-of-two ranges until the first Stop."""
+        callback = getattr(transition, "__name__", None)
+        spec = self.fn.loops.get(callback)
+        if not isinstance(callback, str) or spec is None or spec.body is not transition:
+            raise ProtocolError("undeclared transition")
+        if not isinstance(name, str) or not name or name in self.names:
+            raise ValueError("expected a unique nonempty loop name")
+        self.names.add(name)
+        path, depth = scope(self.trace.fn, self.trace.args, self.fn.driver is not None)
+        if depth > MAX_DEPTH:
+            raise ValueError("loop nesting limit exceeded")
+        initial = encode(spec.state, init)
+        span = Span(self.fn.name, callback, path, name, initial, encode(spec.inputs, inputs), depth, 0, 1, initial)
+        while True:
+            slot, boundary = await self._span(span)
+            self.trace.slots.append(slot)
+            if boundary is None:
+                raise _Blocked()
+            if boundary.stopped:
+                return spec.state.validate_json(boundary.state, strict=True)
+            span = span.following(boundary)
+
+    async def _span(self, span: Span) -> tuple[pb.Slot, Boundary | None]:
+        raw = span.encode()
+        if span.seed not in self.batch.cold:
+            found = self.exchange(pb.Lookup(caller=self.fn.name, fn=SPAN, args=raw)).found
+            if found.cold:
+                self.batch.cold.add(span.seed)
+            if found.HasField("result"):
+                return pb.Slot(cached=found.handle), Boundary.decode(found.result)
+        answer = None
+        if self.batch.remaining == 0:
+            self.result.nodes.add(fn=SPAN, args=raw, gap=True)
+        elif span.width == 1:
+            child = Ctx(self.fn, self.result, self.exchange, self.read_at, self.batch)
+            value = await child.evaluate(raw, span)
+            if value is not None:
+                answer = Boundary.decode(value)
+        else:
+            # Only a continuation permits discovering the right question.
+            trace = pb.Trace(fn=SPAN, args=raw)
+            left, answer = await self._span(span.half())
+            trace.slots.append(left)
+            if answer and not answer.stopped:
+                right, answer = await self._span(span.half(answer))
+                trace.slots.append(right)
+            if answer:
+                trace.result = answer.encode()
+            self.result.nodes.append(trace)
+        return pb.Slot(local=len(self.result.nodes) - 1), answer
+
     async def compute(self, fn: Function, *args: Any) -> Any:
         if fn not in self.fn.calls:
             raise ProtocolError("undeclared compute")
         raw = encode(fn.args, args)
         key = (fn.name, raw)
         if key not in self.computed:
-            response = await self.exchange(pb.Lookup(caller=self.fn.name, fn=fn.name, args=raw))
+            response = self.exchange(pb.Lookup(caller=self.fn.name, fn=fn.name, args=raw))
             found = response.found
             if found.HasField("result"):
                 slot = pb.Slot(cached=found.handle)
                 value = found.result
             else:
-                child = Ctx(fn, self.result, self.exchange)
+                child = Ctx(fn, self.result, self.exchange, self.read_at, self.batch)
                 value = await child.evaluate(raw)
                 slot = pb.Slot(local=len(self.result.nodes) - 1)
             self.computed[key] = (slot, value)
@@ -184,26 +252,61 @@ class Ctx:
             raise _Blocked()
         return fn.result.validate_json(value, strict=True)
 
-    async def evaluate(self, raw: str) -> str | None:
-        while True:
-            self.trace = pb.Trace(fn=self.fn.name, args=raw)
-            try:
+    async def evaluate(self, raw: str, span: Span | None = None) -> str | None:
+        if span:
+            if span.width != 1:
+                raise ProtocolError("only leaves are executable")
+            self.batch.remaining = max(0, self.batch.remaining - 1)
+        self.trace = pb.Trace(fn=SPAN if span else self.fn.name, args=raw)
+        try:
+            if span:
+                spec = self.fn.loops[span.transition]
+                state = spec.state.validate_json(span.state, strict=True)
+                inputs = spec.inputs.validate_json(span.inputs, strict=True)
+                control = await spec.body(self, span.lo, state, inputs)
+                if type(control) not in (Continue, Stop):
+                    raise ValueError("a transition must return Continue or Stop")
+                self.trace.result = Boundary(
+                    isinstance(control, Stop), span.lo + 1, encode(spec.state, control.state)
+                ).encode()
+            else:
                 value = await self.fn.body(self, *self.fn.arguments(raw))
                 self.trace.result = encode(self.fn.result, value)
-            except _Miss as miss:
-                source, key = miss.args
-                frame = await self.exchange(pb.Fetch(fn=self.fn.name, source=source, key=key))
-                self.reads[source, key] = frame.values
-                continue
-            except _Blocked:
-                pass
-            self.result.nodes.append(self.trace)
-            return self.trace.result if self.trace.HasField("result") else None
+        except _Blocked:
+            pass
+        self.result.nodes.append(self.trace)
+        return self.trace.result if self.trace.HasField("result") else None
 
 
-async def evaluate(app: App, invoke: pb.Invoke, exchange: Exchange, read_at: int = 0) -> pb.RoundResult:
+async def evaluate(
+    app: App, invoke: pb.Invoke, exchange: Exchange, read_at: int = 0, batch_size: int = 128
+) -> pb.RoundResult:
     result = pb.RoundResult()
-    await Ctx(app.functions[invoke.fn], result, exchange, read_at).evaluate(invoke.args)
+    span = Span.decode(invoke.args) if invoke.fn == SPAN else None
+    fn = app.functions[span.base if span else invoke.fn]
+    # Synchronous rows[...] can discover missing inputs anywhere inside a
+    # transition. Park this invocation's Python stack while the connection
+    # obtains each answer. No callback has to replay its prefix for a fetch.
+    ctx = Ctx(fn, result, getcurrent().switch, read_at, Batch(batch_size, set()))
+    body = ctx._span(span) if span and span.width > 1 else ctx.evaluate(invoke.args, span)
+
+    def execute():
+        try:
+            body.send(None)
+        except StopIteration:
+            return
+        else:
+            body.close()
+            raise ProtocolError("workflow code can suspend only through the SDK")
+
+    task = greenlet(execute)
+    try:
+        request = task.switch()
+        while not task.dead:
+            request = task.switch(await exchange(request))
+    finally:
+        if not task.dead:
+            task.throw()
     return result
 
 
@@ -240,7 +343,9 @@ async def call_provider(provider: Action | Observable, *args: Any) -> pb.Outcome
     return pb.Outcome(result=encode(provider.result, receipt))
 
 
-async def serve(app: App, url: str) -> None:
+async def serve(app: App, url: str, *, batch_size: int = 128) -> None:
+    if not 0 <= batch_size <= 1024:
+        raise ValueError("batch_size must be between 0 and 1024")
     async with connect(url, max_size=8 << 20) as socket:
         await socket.send(pb.Frame(hello=pb.Hello(manifest=app.manifest)).SerializeToString())
         async for raw in socket:
@@ -263,7 +368,7 @@ async def serve(app: App, url: str) -> None:
                 return decode(await socket.recv(), "found", pin=pin)
 
             try:
-                result = await evaluate(app, pin.invoke, exchange, int(pin.read_at))
+                result = await evaluate(app, pin.invoke, exchange, int(pin.read_at), batch_size)
             except Exception as exc:  # noqa: BLE001
                 await socket.send(reply(pin, failure=type(exc).__name__))
             else:

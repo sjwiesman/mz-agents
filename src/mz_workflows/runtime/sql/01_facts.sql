@@ -27,6 +27,29 @@ CREATE TABLE evaluations (
     result text
 );
 
+-- Spans use the same evaluations and ordered child edges as function calls.
+-- The seed is scoped to one owner, transition, call path and explicit inputs.
+-- Width is nominal even when a stop shortens the answer. A gap is the first
+-- question beyond the worker's batch and has no answer or outgoing edges.
+CREATE TABLE spans (
+    eid text,
+    seed text,
+    lo bigint,
+    width bigint,
+    incoming text,
+    actual_end bigint,
+    stopped bool,
+    outgoing text,
+    gap bool,
+    owner text,
+    recorded_at_seq bigint
+);
+
+CREATE VIEW known_seeds AS
+SELECT DISTINCT seed FROM spans;
+
+CREATE INDEX seeds_idx ON known_seeds (seed);
+
 -- Witnesses and child calls share one ordered sequence of positions per eid.
 -- The root's driver read occupies position -1, before any user code runs.
 -- The first invalid position determines how far the recorded path still holds.

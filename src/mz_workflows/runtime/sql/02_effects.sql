@@ -1,4 +1,4 @@
--- Only roots declare effects. The resource includes the action name and
+-- Roots and their transitions declare effects. The resource includes the action name and
 -- business key. A maintained resource also includes the workflow owner.
 -- Payloads retain the exact validated JSON encoding used for matching.
 CREATE TABLE declarations (
@@ -186,6 +186,14 @@ SELECT eid FROM observation_state WHERE expected IS NULL AND payload IS NULL;
 -- The terminal slot sorts after every ordinary witness. A changed guard
 -- earlier in the path can therefore discard a wait or a timer altogether.
 CREATE VIEW effect_issues AS
+-- The first missing range is actionable even without a changed witness.
+-- A batch boundary is never a successful stop or a timer.
+SELECT eid, 0 AS pos
+FROM spans
+WHERE gap
+
+UNION ALL
+
 SELECT w.eid, w.pos
 FROM receipt_reads w
 LEFT JOIN effect_results r USING (operation)

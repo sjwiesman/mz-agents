@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import LiteralString
 from uuid import uuid4
 
@@ -14,10 +14,12 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
 from mz_workflows.protocol import runtime_pb2 as pb
+from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError, decode, reply
 from mz_workflows.runtime.evidence import Declaration, Ledger, Observation, Proof, node_key
 from mz_workflows.runtime.maintenance import barrier
 from mz_workflows.sdk.app import App, encode
+from mz_workflows.sdk.spans import SPAN, Boundary, Span
 
 type DB = psycopg.AsyncConnection
 
@@ -41,9 +43,38 @@ async def one(db: DB, query: LiteralString, *params) -> tuple | None:
 
 
 async def insert(db: DB, table: str, rows: list[tuple]) -> None:
-    if rows:
-        values = sql.SQL(",").join(sql.SQL("({})").format(sql.SQL(",").join(map(sql.Literal, row))) for row in rows)
-        await db.execute(sql.SQL("INSERT INTO {} VALUES {}").format(sql.Identifier(table), values))
+    # A proof batch can exceed the statement limit. Split on row boundaries
+    # inside the caller's transaction so every edge appears with its proof.
+    prefix = sql.SQL("INSERT INTO {} VALUES ").format(sql.Identifier(table))
+    values = []
+    size = 0
+    for row in rows:
+        value = sql.SQL("({})").format(sql.SQL(",").join(map(sql.Literal, row)))
+        length = len(value.as_bytes(db)) + 1
+        if values and size + length > 900_000:
+            await db.execute(prefix + sql.SQL(",").join(values))
+            values.clear()
+            size = 0
+        values.append(value)
+        size += length
+    if values:
+        await db.execute(prefix + sql.SQL(",").join(values))
+
+
+def header(owner: str, proof: Proof) -> tuple:
+    span = Span.decode(proof.args)
+    answer = Boundary.decode(proof.result) if proof.result is not None else None
+    return (
+        proof.eid,
+        digest("scoped", [owner, span.seed]),
+        span.lo,
+        span.width,
+        span.state,
+        answer.end if answer else None,
+        answer.stopped if answer else None,
+        answer.state if answer else None,
+        proof.gap,
+    )
 
 
 async def append(db: DB, job: Work, proofs: list[Proof]) -> None:
@@ -54,14 +85,13 @@ async def append(db: DB, job: Work, proofs: list[Proof]) -> None:
         await insert(db, "witnesses", [(p.eid, *r) for p in proofs for r in p.reads])
         await insert(db, "children", [(p.eid, i, c) for p in proofs for i, c in p.children.items()])
         await insert(db, "observation_reads", [(p.eid, *r) for p in proofs for r in p.observations])
+        await insert(db, "spans", [(*header(job.owner, p), job.owner, job.seq) for p in proofs if p.fn == SPAN])
+        await insert(db, "proposals", [(p.eid, p.proposal) for p in proofs if p.proposal])
+        await insert(db, "declarations", [(p.eid, *d) for p in proofs for d in p.declarations])
+        await insert(db, "receipt_reads", [(p.eid, *r) for p in proofs for r in p.receipts])
+        await insert(db, "timers", [(p.eid, p.deadline) for p in proofs if p.deadline is not None])
         root = proofs[-1]
-        if root.proposal:
-            await insert(db, "proposals", [(root.eid, root.proposal)])
         if root.fn == job.workflow:
-            await insert(db, "declarations", [(root.eid, *d) for d in root.declarations])
-            await insert(db, "receipt_reads", [(root.eid, *r) for r in root.receipts])
-            if root.deadline is not None:
-                await insert(db, "timers", [(root.eid, root.deadline)])
             departed = job.action == "withdraw"
             await insert(db, "attempts", [(job.owner, job.seq + 1, root.eid, job.workflow, job.key, departed)])
             if departed:
@@ -85,13 +115,21 @@ async def repair(db: DB, job: Work, blocked: Proof | None = None) -> list[Proof]
         if item is None:
             raise ProtocolError("missing proof")
         p = Proof(*item, eid=ids[eid])
-        p.reads = await (
-            await db.execute("SELECT pos,source,k,expected,blocked FROM reads_by_node WHERE eid=%s", (eid,))
-        ).fetchall()
         p.children = dict(
             await (await db.execute("SELECT pos,child FROM calls_by_node WHERE eid=%s", (eid,))).fetchall()
         )
         p.children[pos] = replacement or ids[p.children[pos]]
+        # Internal spans carry only structural edges. Copying a changed
+        # path must never expand the payloads of either sibling subtree.
+        if p.fn == SPAN and Span.decode(p.args).width > 1:
+            if blocked is not None:
+                p.result = None
+                p.children = {i: c for i, c in p.children.items() if i <= pos}
+            proofs.append(p)
+            continue
+        p.reads = await (
+            await db.execute("SELECT pos,source,k,expected,blocked FROM reads_by_node WHERE eid=%s", (eid,))
+        ).fetchall()
         observations = await (
             await db.execute(
                 "SELECT pos,fingerprint,provider,args,expected,meter,pool,reserve "
@@ -100,22 +138,26 @@ async def repair(db: DB, job: Work, blocked: Proof | None = None) -> list[Proof]
             )
         ).fetchall()
         p.observations = [Observation(*o) for o in observations if blocked is None or o[0] < pos]
-        if is_root:
+        if is_root or p.fn == SPAN:
             # Equal helper results preserve the exact decision and its suspension.
             p.receipts = await (
                 await db.execute("SELECT pos,operation FROM receipts_by_node WHERE eid=%s", (eid,))
             ).fetchall()
+            declarations = await (
+                await db.execute(
+                    "SELECT pos,resource,kind,action,subkey,payload,budget,bucket,cost,meter,pool,reserve,awaited "
+                    "FROM declarations_by_node WHERE eid=%s",
+                    (eid,),
+                )
+            ).fetchall()
+            p.declarations = [
+                Declaration(*d) if blocked is None else Declaration(*d)._replace(awaited=False)
+                for d in declarations
+                if blocked is None or d[0] < pos
+            ]
             if blocked is None:
                 proposal = await one(db, "SELECT step_key FROM proposals_by_node WHERE eid=%s", eid)
                 p.proposal = proposal[0] if proposal else None
-                declarations = await (
-                    await db.execute(
-                        "SELECT pos,resource,kind,action,subkey,payload,budget,bucket,cost,meter,pool,reserve,awaited "
-                        "FROM declarations_by_node WHERE eid=%s",
-                        (eid,),
-                    )
-                ).fetchall()
-                p.declarations = [Declaration(*d) for d in declarations]
                 timer = await one(db, "SELECT deadline_ms FROM timers_by_node WHERE eid=%s", eid)
                 p.deadline = timer[0] if timer else None
             else:
@@ -169,6 +211,11 @@ async def invoke(db: DB, socket: ServerConnection, app: App, job: Work) -> list[
                 await socket.send(reply(pin, values=values))
             case "lookup":
                 key = ledger.check_lookup(frame.lookup)
+                if frame.lookup.fn == SPAN:
+                    seed = digest("scoped", [job.owner, Span.decode(frame.lookup.args).seed])
+                    if await one(db, "SELECT seed FROM known_seeds WHERE seed=%s", seed) is None:
+                        await socket.send(reply(pin, found=ledger.found(frame.lookup, None, cold=True)))
+                        continue
                 if frame.lookup.step:
                     hit = await one(db, "SELECT result FROM step_values WHERE step_key=%s", key)
                 else:
@@ -359,6 +406,31 @@ async def admit(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
     return True
 
 
+async def compose(db: DB, socket: ServerConnection, app: App, job: Work) -> list[Proof]:
+    """Record the SQL-selected halves, or expand only the first missing range."""
+    plan = await one(
+        db, "SELECT left_id,right_id,result,right_input FROM span_plan WHERE owner=%s AND eid=%s", job.owner, job.eid
+    )
+    if not plan or not job.args:
+        raise ProtocolError("missing composition")
+    left, right, result, incoming = plan
+    parent = Proof(SPAN, job.args, result)
+    if left:
+        parent.children[0] = left
+    if right:
+        parent.children[1] = right
+    if result is not None:
+        return [parent]
+    span = Span.decode(job.args)
+    missing = span.half(Boundary(False, span.lo + span.width // 2, incoming) if left else None)
+    proofs = await invoke(db, socket, app, replace(job, fn=SPAN, args=missing.encode()))
+    if proofs[-1].result is None:
+        parent.children[len(parent.children)] = proofs[-1].eid
+        proofs.append(parent)
+        proofs.extend(await repair(db, job, parent))
+    return proofs
+
+
 async def graph_work(db: DB, socket: ServerConnection, app: App, owner: str) -> tuple[Work, list[Proof]] | None:
     """Read the work row and all dynamic inputs at the same pinned timestamp."""
     row = await one(db, "SELECT *, mz_now()::text FROM work WHERE owner=%s", owner)
@@ -370,6 +442,8 @@ async def graph_work(db: DB, socket: ServerConnection, app: App, owner: str) -> 
             proofs = await invoke(db, socket, app, job)
             if job.fn != job.workflow and proofs[-1].result is None:
                 proofs.extend(await repair(db, job, proofs[-1]))
+        case "compose":
+            proofs = await compose(db, socket, app, job)
         case "repair":
             proofs = await repair(db, job)
         case "withdraw":

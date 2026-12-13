@@ -54,6 +54,7 @@ async def maintain(db: AsyncConnection, *, limit: int = 128) -> int:
 
         for table in (
             "children",
+            "spans",
             "witnesses",
             "observation_reads",
             "receipt_reads",

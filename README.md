@@ -2,7 +2,7 @@
 
 A row in a Materialize view drives an async Python function. Its return is published in an indexed materialized view. Other workflows can read that output, and SQL tracks when the evidence behind it changes.
 
-The SDK supports keyed reads, reactive helpers, sealed steps, external observations, absolute timers and two kinds of actions. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. See the [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) for the remaining primitives.
+The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps, external observations, absolute timers and two kinds of actions. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. See the [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) for implementation status and cost measurements.
 
 ## Try it locally
 
@@ -36,6 +36,35 @@ async def review(ctx: Ctx, invoice: Invoice) -> str:
 ```
 
 At four units out of ten the invoice is short. Sleeping publishes the hold. Deliver one more unit and only the helper runs. At ten the decision returns `"matched"` and releases the hold. If the invoice stays short until the deadline, the workflow checks permission and awaits a reminder receipt. The demo uses scripted providers and verifies their request log across withdrawal and restart.
+
+## Reuse a loop across changes
+
+Suppose `jobs` drives one workflow per import and `pages` maps each page key to a row with a count. A transition gets the position, incoming state and explicit inputs. Register it on the function that runs it.
+
+```python
+from mz_workflows import Continue, Ctx, Stop
+
+
+async def count_page(ctx: Ctx, i: int, total: int, job_id: str) -> Continue[int] | Stop[int]:
+    page = ctx.rows(pages).get(f"{job_id}/{i}")
+    if page is None:
+        return Stop(total)
+    return Continue(total + page.count)
+
+
+@app.workflow(over=jobs, reads=[pages], loops=[count_page])
+async def count(ctx: Ctx, job: Job) -> int:
+    return await ctx.loop("pages", init=0, inputs=job.id, transition=count_page)
+```
+
+The missing page is a tracked read. When it appears, the loop resumes there. A correction to an earlier page reruns its transition. Once the state matches again, Materialize can reuse whole ranges of later pages. A driver change unrelated to `job.id` can reuse every transition.
+
+- Give each loop a unique name within its caller. Use a named async function with typed state and inputs, without captured variables. Pass every value that affects future transitions explicitly, including pending proposals. Keep state bounded when possible. A growing transcript costs its full size at each boundary.
+- Use the same state type for `init`, `Continue` and `Stop`. The first `Stop` returns its state. Nest loops by registering each transition on the same enclosing function. Depth is limited to 16 and positions to 0 through 2³⁰ − 1.
+- Transitions inherit the caller's permissions. A workflow transition can read rows, observe, compute, seal a step, sleep, maintain or commit. A loop in a helper stays read-only even when the workflow uses `step`. A skipped leaf keeps its declarations. A complete decision that stops earlier releases omitted holds. Give each declaration a unique business key across the decision.
+- Keep workflow code deterministic. Use only SDK operations to suspend. A fetched row resumes the current Python call at the same snapshot. A wait for an external answer ends the invocation and the affected code runs again when ready.
+
+See the [nested receipt example](tests/engine/test_loop_waits.py) and [range protocol](docs/protocol.md#incremental-ranges).
 
 ## Choose which evidence stays live
 

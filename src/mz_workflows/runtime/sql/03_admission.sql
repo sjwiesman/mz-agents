@@ -1,9 +1,24 @@
 -- Keep standing ownership intact during a blocked or failed replacement.
 -- The gate belongs on the difference, since filtering desired first could
 -- turn invalid evidence into authorization to clear every resource.
+CREATE VIEW members AS
+WITH MUTUALLY RECURSIVE
+    member (owner text, eid text) AS (
+        SELECT owner, eid FROM standing
+
+        UNION
+
+        SELECT m.owner, c.child
+        FROM member m
+        JOIN children c USING (eid)
+    )
+SELECT * FROM member;
+
+CREATE INDEX members_idx ON members (owner, eid);
+
 CREATE VIEW desired AS
 SELECT s.owner, d.*
-FROM standing s
+FROM members s
 JOIN declarations d USING (eid);
 
 CREATE VIEW may_diff AS
@@ -28,12 +43,42 @@ WHERE c.kind = 'maintain'
 -- A suspended root has narrow authority over its missing requests only.
 -- A sibling's completion removes just that row. A stale witness removes all
 -- authority until the new path is known.
-CREATE VIEW await_demand AS
-SELECT l.owner, p.*
-FROM latest l
+CREATE VIEW open_requests AS
+SELECT d.owner, p.*
+FROM demanded d
 JOIN pending p USING (eid)
-LEFT JOIN invalid_evaluations b USING (eid)
+JOIN latest l ON l.owner = d.owner
+LEFT JOIN invalid_evaluations b ON b.eid = l.eid
 WHERE b.eid IS NULL;
+
+-- Check only keys that seek early authority. Walk from another declaration
+-- of the same resource toward its callers. A collision matters only when
+-- both declarations belong to the same latest path.
+CREATE VIEW ambiguous_waits AS
+WITH MUTUALLY RECURSIVE
+    duplicate (owner text, resource text, eid text) AS (
+        SELECT p.owner, p.resource, d.eid
+        FROM open_requests p
+        JOIN declarations d USING (resource)
+        WHERE d.eid <> p.eid
+
+        UNION
+
+        SELECT d.owner, d.resource, c.eid
+        FROM duplicate d
+        JOIN children c ON c.child = d.eid
+    )
+SELECT owner, resource
+FROM duplicate
+JOIN latest USING (owner, eid);
+
+CREATE INDEX ambiguous_idx ON ambiguous_waits (owner);
+
+CREATE VIEW await_demand AS
+SELECT p.*
+FROM open_requests p
+LEFT JOIN ambiguous_waits a USING (owner, resource)
+WHERE a.owner IS NULL;
 
 CREATE VIEW requested AS
 SELECT owner, resource, kind, action, subkey, payload AS target,

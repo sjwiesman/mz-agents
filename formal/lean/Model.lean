@@ -2104,3 +2104,57 @@ theorem retain {K V : Type} (live retiring : K → Prop)
   simp [safe k needed]
 
 end MzAgents.Provider
+
+namespace MzAgents.Span
+
+/-- The end is exclusive, even for a stop before the nominal boundary. -/
+inductive Boundary (α : Type) where
+  | blocked
+  | stop (finish : Nat) (state : α)
+  | more (finish : Nat) (state : α)
+
+variable {α : Type}
+
+/-- Only an exact continuation supplies the next position and state. -/
+def compose (left : Boundary α) (right : Nat → α → Boundary α) : Boundary α :=
+  match left with
+  | .blocked => .blocked
+  | .stop n s => .stop n s
+  | .more n s => right n s
+
+theorem stop_short (n : Nat) (s : α) (right : Nat → α → Boundary α) :
+    compose (.stop n s) right = .stop n s := rfl
+
+theorem no_passive_read (r₁ r₂ : Nat → α → Boundary α) :
+    compose .blocked r₁ = compose .blocked r₂ := rfl
+
+/-- Folding the remaining spans stops at the first non-continuation. -/
+def run (start : Boundary α) (suffix : List (Nat → α → Boundary α)) : Boundary α :=
+  suffix.foldl compose start
+
+theorem blocked_prefix (suffix : List (Nat → α → Boundary α)) :
+    run .blocked suffix = .blocked := by
+  induction suffix with
+  | nil => rfl
+  | cons _ _ ih => exact ih
+
+theorem stopped_prefix (n : Nat) (s : α) (suffix : List (Nat → α → Boundary α)) :
+    run (.stop n s) suffix = .stop n s := by
+  induction suffix with
+  | nil => rfl
+  | cons _ _ ih => exact ih
+
+/-- A replacement prefix can contain different proofs. Equality at its
+    boundary suffices for any number of remaining spans. -/
+theorem cutoff (start : Boundary α) (old fresh suffix : List (Nat → α → Boundary α))
+    (same : run start old = run start fresh) :
+    run start (old ++ suffix) = run start (fresh ++ suffix) := by
+  unfold run at *
+  rw [List.foldl_append, List.foldl_append, same]
+
+/-- Shared evaluation IDs retain ownership independently of the new prefix. -/
+theorem shared_suffix {δ : Type} (old fresh suffix : List δ) (d : δ)
+    (shared : d ∈ suffix) : d ∈ old ++ suffix ∧ d ∈ fresh ++ suffix := by
+  simp [shared]
+
+end MzAgents.Span

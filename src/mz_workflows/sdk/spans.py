@@ -1,0 +1,148 @@
+"""Typed transition boundaries and the exact range questions shared by both peers."""
+
+from __future__ import annotations
+
+import inspect
+import json
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from typing import NamedTuple, get_type_hints
+
+from pydantic import TypeAdapter
+
+from mz_workflows.protocol.framed import digest
+from mz_workflows.protocol.session import ProtocolError
+
+SPAN = "$span"
+MAX_END = 1 << 30
+MAX_DEPTH = 16
+
+
+@dataclass(frozen=True)
+class Continue[T]:
+    state: T
+
+
+@dataclass(frozen=True)
+class Stop[T]:
+    state: T
+
+
+@dataclass(frozen=True)
+class Transition:
+    body: Callable
+    state: TypeAdapter
+    inputs: TypeAdapter
+
+    @classmethod
+    def register(cls, body: Callable) -> Transition:
+        params = list(inspect.signature(body).parameters.values())
+        if (
+            not inspect.iscoroutinefunction(body)
+            or not inspect.isfunction(body)
+            or not body.__name__.isidentifier()
+            or body.__closure__
+            or len(params) != 4
+            or any(p.kind != p.POSITIONAL_OR_KEYWORD or p.default is not p.empty for p in params)
+        ):
+            raise ValueError("expected a named async transition(ctx, i, state, inputs) without captured variables")
+        hints = get_type_hints(body)
+        return cls(body, TypeAdapter(hints[params[2].name]), TypeAdapter(hints[params[3].name]))
+
+
+def pack(values: tuple) -> str:
+    return json.dumps(values, separators=(",", ":"), ensure_ascii=False)
+
+
+class Boundary(NamedTuple):
+    stopped: bool
+    end: int
+    state: str
+
+    def encode(self) -> str:
+        return pack(self)
+
+    @classmethod
+    def decode(cls, raw: str) -> Boundary:
+        boundary = cls(*json.loads(raw))
+        if (
+            type(boundary.stopped) is not bool
+            or type(boundary.end) is not int
+            or not isinstance(boundary.state, str)
+            or boundary.encode() != raw
+        ):
+            raise ProtocolError("invalid span answer")
+        return boundary
+
+
+@dataclass(frozen=True)
+class Span:
+    base: str
+    transition: str
+    path: str
+    name: str
+    initial: str
+    inputs: str
+    depth: int
+    lo: int
+    width: int
+    state: str
+
+    @property
+    def seed(self) -> str:
+        # Driver fields enter the seed only through explicit state and inputs.
+        return digest("loop", [self.base, self.transition, self.path, self.name, self.initial, self.inputs, self.depth])
+
+    def encode(self) -> str:
+        return pack(
+            (
+                self.base,
+                self.transition,
+                self.path,
+                self.name,
+                self.initial,
+                self.inputs,
+                self.depth,
+                self.lo,
+                self.width,
+                self.state,
+            )
+        )
+
+    @classmethod
+    def decode(cls, raw: str) -> Span:
+        s = cls(*json.loads(raw))
+        if (
+            not all(isinstance(v, str) for v in (s.base, s.transition, s.path, s.name, s.initial, s.inputs, s.state))
+            or not s.name
+            or any(type(v) is not int for v in (s.depth, s.lo, s.width))
+            or not 1 <= s.depth <= MAX_DEPTH
+            or s.width < 1
+            or s.width & (s.width - 1)
+            or s.lo < 0
+            or s.lo % s.width
+            or s.lo + s.width > MAX_END
+            or s.encode() != raw
+        ):
+            raise ProtocolError("invalid span descriptor")
+        return s
+
+    def half(self, left: Boundary | None = None) -> Span:
+        if self.width <= 1 or (left and left.stopped):
+            raise ProtocolError("invalid span descent")
+        width = self.width // 2
+        return replace(
+            self, lo=self.lo + width if left else self.lo, width=width, state=left.state if left else self.state
+        )
+
+    def following(self, result: Boundary) -> Span:
+        if result.stopped or result.end >= MAX_END:
+            raise ProtocolError("loop position limit exceeded")
+        return replace(self, lo=result.end, width=result.end, state=result.state)
+
+
+def scope(fn: str, args: str, driver: bool) -> tuple[str, int]:
+    if fn == SPAN:
+        parent = Span.decode(args)
+        return digest("nested", [parent.seed, parent.lo]), parent.depth + 1
+    return digest("call", [fn, None if driver else args]), 1

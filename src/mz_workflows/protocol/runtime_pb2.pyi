@@ -133,12 +133,14 @@ class Lookup(_message.Message):
     def __init__(self, caller: _Optional[str] = ..., fn: _Optional[str] = ..., args: _Optional[str] = ..., step: _Optional[bool] = ...) -> None: ...
 
 class Found(_message.Message):
-    __slots__ = ("handle", "result")
+    __slots__ = ("handle", "result", "cold")
     HANDLE_FIELD_NUMBER: _ClassVar[int]
     RESULT_FIELD_NUMBER: _ClassVar[int]
+    COLD_FIELD_NUMBER: _ClassVar[int]
     handle: str
     result: str
-    def __init__(self, handle: _Optional[str] = ..., result: _Optional[str] = ...) -> None: ...
+    cold: bool
+    def __init__(self, handle: _Optional[str] = ..., result: _Optional[str] = ..., cold: _Optional[bool] = ...) -> None: ...
 
 class Slot(_message.Message):
     __slots__ = ("read", "cached", "local", "declare", "receipt", "observation", "sealed")
@@ -159,7 +161,7 @@ class Slot(_message.Message):
     def __init__(self, read: _Optional[str] = ..., cached: _Optional[str] = ..., local: _Optional[int] = ..., declare: _Optional[_Union[Declaration, _Mapping]] = ..., receipt: _Optional[str] = ..., observation: _Optional[str] = ..., sealed: _Optional[str] = ...) -> None: ...
 
 class Trace(_message.Message):
-    __slots__ = ("fn", "args", "result", "slots", "waits", "deadline_ms", "missing", "proposal")
+    __slots__ = ("fn", "args", "result", "slots", "waits", "deadline_ms", "missing", "proposal", "gap")
     FN_FIELD_NUMBER: _ClassVar[int]
     ARGS_FIELD_NUMBER: _ClassVar[int]
     RESULT_FIELD_NUMBER: _ClassVar[int]
@@ -168,6 +170,7 @@ class Trace(_message.Message):
     DEADLINE_MS_FIELD_NUMBER: _ClassVar[int]
     MISSING_FIELD_NUMBER: _ClassVar[int]
     PROPOSAL_FIELD_NUMBER: _ClassVar[int]
+    GAP_FIELD_NUMBER: _ClassVar[int]
     fn: str
     args: str
     result: str
@@ -176,7 +179,8 @@ class Trace(_message.Message):
     deadline_ms: int
     missing: _containers.RepeatedScalarFieldContainer[str]
     proposal: str
-    def __init__(self, fn: _Optional[str] = ..., args: _Optional[str] = ..., result: _Optional[str] = ..., slots: _Optional[_Iterable[_Union[Slot, _Mapping]]] = ..., waits: _Optional[_Iterable[str]] = ..., deadline_ms: _Optional[int] = ..., missing: _Optional[_Iterable[str]] = ..., proposal: _Optional[str] = ...) -> None: ...
+    gap: bool
+    def __init__(self, fn: _Optional[str] = ..., args: _Optional[str] = ..., result: _Optional[str] = ..., slots: _Optional[_Iterable[_Union[Slot, _Mapping]]] = ..., waits: _Optional[_Iterable[str]] = ..., deadline_ms: _Optional[int] = ..., missing: _Optional[_Iterable[str]] = ..., proposal: _Optional[str] = ..., gap: _Optional[bool] = ...) -> None: ...
 
 class RoundResult(_message.Message):
     __slots__ = ("nodes",)
