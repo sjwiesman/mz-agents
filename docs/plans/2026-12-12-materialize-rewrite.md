@@ -4,6 +4,8 @@ Rewrite proposal · 12 December 2026 · prototype at `0e0ca45` on `incremental-l
 
 **Build a keyed function that declares effects and reads their results.** One row of a driving view gives the function its identity and input. The function can discover additional dependencies by key. Materialize maintains which evaluations are out of date, which loop ranges can be reused and which external writes are due. Removing a row withdraws its maintained effects. A committed write survives.
 
+Three requirements shape the rewrite. [Workflow outputs are materialized views](#workflow-outputs-are-materialized-views) that SQL and other workflows can consume. [Loop execution must be incremental](#the-loop-cost-contract) through the SQL engine, wire and SDK. [Subagents](#subagents) must work on the same primitives. The [open questions](#8-open-questions) identify which parts of those designs still need proof.
+
 Start with a new schema, SDK and wire format. Keep the prototype as a source of counterexamples and test fixtures. The first end-to-end test should change an invoice receipt between two WebSocket fetches, then again before admission. Build this before implementing a model adapter.
 
 ## 1. What an author writes
@@ -78,7 +80,7 @@ Both bookings may proceed independently. The itinerary depends on both receipts.
 
 | Remove from the rewrite | What remains |
 | --- | --- |
-| Client, start/send/signal/stop/cancel, approvals, inbox, event positions, stays, grace, end and parent/child lifecycles | Membership in one keyed view. Application data can include a generation when the same natural key means new work. |
+| Client, start/send/signal/stop/cancel, approvals, inbox, event positions, stays, grace, end and parent/child lifecycles | Membership in one keyed view. Use nested agent calls within a decision and keyed workflow outputs across decisions. Application data can include a generation when the same natural key means new work. |
 | Peek and hold rules for individual reads, races, relative timers, explicit undo, sagas, check workflows, per-scope effect ownership | Tracked reads, one standing decision per key, sealed values and automatic reconciliation. |
 | Sealed Python iterators, `each`, event cursors, generation repair, dynamic replay of arbitrary Python blocks | One explicit reactive transition. Wrap a read-only computation in a step when its result must be final. |
 | Shared effect arbitration, winner policies, automatic conversion from maintain to commit, reissue flags | One writer per resource. Use a SQL projection to combine competing claims before invoking the workflow. |
@@ -95,6 +97,7 @@ application views -> input_rows -> current_inputs + workflow_sources
                                          |
 evaluation facts + witnesses + roots ----+-> due / needed_calls / publishable
                                          |
+accepted returns ------------------------+-> workflow_outputs -> SQL consumers
 accepted decisions + operation history --+-> eligible / unresolved
                                          |
 retained identities + object references -+-> retire_*
@@ -103,6 +106,27 @@ indexed work views -- SUBSCRIBE --> runtime <-- WebSocket --> workers
 indexed endpoints <-- keyed reads --   |
 durable tables     <-- INSERT facts ---+
 ```
+
+### Workflow outputs are materialized views
+
+A workflow's typed return value is a data product. Publish it through an indexed `CREATE MATERIALIZED VIEW` in Materialize. Both ordinary SQL and other workflows can consume it without a worker RPC, a client or a second copy written by the runtime. Start with one static `workflow_outputs` materialized view keyed by `(workflow, row_key)`. Application SQL can project typed columns and use the resulting relation as a driver or a keyed lookup.
+
+```sql
+CREATE VIEW invoice_categories AS
+SELECT row_key AS invoice_id, value ->> 'category' AS category
+FROM workflow_outputs
+WHERE workflow = 'classify_invoice';
+
+CREATE INDEX invoice_categories_by_id ON invoice_categories (invoice_id);
+```
+
+For example, a classifier returns a category per invoice. A review workflow looks up that category with `ctx.rows` while a reporting query groups the same results by category. The classifier can run once for many consumers. Consumers see its published return at their own `read_at`. They do not inherit the timestamp of the classifier's earlier computation.
+
+**Proposed publication contract.** Derive the last accepted return from durable evaluation and acceptance facts, including explicit departure. Never expose a tentative return. Distinguish a successful null from no return. A timer may publish effects before any return exists. Keep decision sequence, build and timestamps available for diagnosis, outside the value projection so an equal result need not invalidate its readers.
+
+Keep the last published value distinct from its current validity. A pending or failed replacement may leave a value useful for reporting but unsafe for new actions. A downstream decision must track the producer's validity as well as the value. Block admission and cleanup on unavailable evidence. Test the difference between an unavailable producer and a confirmed departure, including when its output drives downstream membership. Resolve the exact visibility rules in question 1.
+
+Build the output materialized view from stored facts before installing the generated input adapter. Derive live validity separately. This allows the adapter to read published values without a circular SQL definition. Prove how invalidity reaches downstream consumers before allowing a chain of workflows to authorize actions.
 
 ### One generated relation
 
@@ -148,7 +172,7 @@ Each row has a non-null immutable identity. Use a per-workflow-key sequence for 
 | --- | --- | --- |
 | Deployment rows and generated inputs | `current_inputs`, `driving_keys`, `invalid_inputs`, `policy` | source and row key, workflow and row key, policy ID |
 | Evaluations, direct witnesses, deadlines, proposed declarations | `latest`, `bad_read`, `due`, `publishable` | workflow and row key, evaluation ID, reverse index by dependency |
-| Accepted decision references, including departure | `standing`, `desired`, `decision_status` | workflow and row key, action and business key |
+| Accepted decision references, including departure and return values | `standing`, `desired`, `decision_status`, `workflow_outputs` | workflow and row key, action and business key |
 | Observation requests and answers, step outputs | `needed_calls`, `current_answers`, `step_values` | fingerprint and refresh generation, step identity |
 | Immutable blocks, edges, leaf witnesses and declarations, root references, value chunks | `members`, `bad_blocks`, `reusable_at`, `resume`, `used_declarations`, `objects_by_id` | loop seed, child, dependency, boundary, block or object ID |
 | Open waits, operations, attempts, outcomes, budget charges | `await_demand`, `eligible`, `operation_head`, `effect_results`, `confirmed_state`, `budget_usage`, `unresolved` | evaluation ID, action and key, operation ID, partition |
@@ -280,17 +304,33 @@ Use static [WITH MUTUALLY RECURSIVE](https://materialize.com/docs/sql/select/#re
 
 | Relation | Incremental rule |
 | --- | --- |
-| `roots`, `members` | Select the latest verified cover per loop. WMR descends from roots to children, including nested loops. Track latest used, passive candidate and standing membership separately. Project away changing evaluation IDs before recursion. |
+| `roots`, `members` | Keep latest used, passive candidate and standing references at their roots. Descend from the union of retained roots for storage reachability. Keep changing evaluation IDs and root roles out of the recursive membership key. |
 | `bad_blocks` | Join witnesses to current values, including observation and action results. WMR propagates bad leaf IDs up child-to-parent edges. Repaired evidence retracts mismatches. |
 | `reusable_at` | For each seed, position and exact input reference, select the longest clean aligned block in the authorized cover. Index that tuple. Return the block ID, end boundary, state reference and stop bit. |
 | `resume` | WMR starts at the seed and jumps over those ranges until a gap or stop. Index by seed. Return the first callback that needs Python or the final state, with a compact proof of skipped ranges. |
 | `invalid_used`, `due` | Join bad blocks only to active used roots. Union unfinished frame mismatches and direct body reads. A candidate can lose reusability without waking a workflow. |
-| `used_declarations`, `await_demand` | Join used leaves to their declarations, including skipped leaves. Derive demand for each pending effect key from the open frame. Only a complete publication replaces standing membership. |
+| `used_declarations`, `await_demand` | Preserve declarations from skipped ranges. Derive demand for each pending effect key from the open frame. Only a complete publication replaces standing membership. Test incremental declaration selection separately from cache retention. |
 | `retire_*` | WMR follows the union of live references for retention. Keep this separate from the narrower set that can request work. |
 
 **A runnable check.** [The four-transition SQL script](data/2026-12-12-loop-views.sql) ran on Materialize v26.47.0 in an empty scratch schema. A clean tree returned a stop at 4 and retained its hold declaration. A changed rule returned position 1. A matching output at 2 allowed a jump to 4, while a different input missed. Making the suffix passive removed its proposed hold. Changing the operation receipt invalidated the suffix without waking the prefix. Of two awaited bookings, the flight confirmed first. Only the hotel remained pending. Stale evidence blocked that request, repair restored only the hotel, and the final receipt made the evaluation ready. The boundary query used an index lookup. This tests one loop with prebuilt blocks and simplified witnesses. It does not measure scaling or exercise a real dispatch.
 
 **Termination and cost.** Validate the immutable DAG before insertion. Children must already exist or arrive in the same verified batch. Each inner block combines equal-size adjacent aligned ranges whose boundary states agree and whose left child continues. Containment edges are acyclic. Every resume jump advances strictly. Set union bounds graph recursion and a stop has no successor. Fail closed on invalid structure or a recursion error. Never accept a truncated fixed point. Require a canonical balanced cover so the recursive path crosses ranges, not one edge per historical iteration. Measure changes inside the dataflow as well as endpoint rows. A fast lookup alone proves little about maintenance cost.
+
+### The loop cost contract
+
+The [SQL fixture](data/2026-12-12-loop-views.sql) is a correctness example with a known scaling problem. Its recursive `members(bid, used)` copies a root's role to every descendant. In a separate scratch experiment on Materialize v26.47.0, the first transition became invalid and suspended. Moving the retained tree from used to candidate changed the role of every block.
+
+| Completed transitions | Blocks changing role |
+| ---: | ---: |
+| 64 | 127 |
+| 256 | 511 |
+| 1,024 | 2,047 |
+
+These are logical membership changes. CPU, arrangement churn and bytes need separate measurement. A fast boundary lookup and zero callbacks can still hide a linear update in SQL.
+
+Require a loop with H completed transitions and bounded state to resume a clean prefix with O(log H) boundary metadata and no historical callbacks or payload reads. A single changed leaf that converges immediately should cost its changed dependency edges, a logarithmic path and that callback. Suspending at the first leaf must not relabel an unchanged suffix. Count actual changes in demand, declarations or retired objects separately. Explicitly reading an entire history costs its size.
+
+Test immutable blocks with validity propagated upward and compact covers for each root role. Compare covers by shared block ID before descending into changed ranges. Keep the prior standing declarations in place during a wait. A passive candidate can be validated for reuse but cannot drive refreshes, wakeups or actions. Prove that distinction for nested loops and shared subtrees. The exact SQL for active demand and declaration differences remains open. Resolve it early, before committing to the storage layout.
 
 ### Crossing the SQL and Python boundary
 
@@ -311,6 +351,32 @@ Include tool bindings, model version, instructions, schemas and context selectio
 
 Example trace with model, lookup, model, receipt read, model at positions 0 through 4. The answer to 4 resumes at 4. If the receipt changes first, resume at 3. If 3 returns the identical continuation, reuse the answer at 4. If its request changes, a late answer to the old fingerprint is irrelevant. With staged tools only a validated final decision can request the hold. Materialize sees no agent-specific tables or queue.
 
+### Subagents
+
+Support subagents without requiring a child-workflow lifecycle. Choose the composition boundary according to who needs the result.
+
+| Need | Proposed implementation | Ownership |
+| --- | --- | --- |
+| A supervisor asks a specialist a question during one decision | A bound tool callback calls `run_agent` on the same context. The specialist is a nested reactive loop. | The enclosing workflow owns the decision and effects. |
+| Many decisions share a finding, or a specialist must refresh independently | A separate workflow runs over a keyed application view and publishes its typed result as a materialized view. Consumers read it like other data. | The specialist has its own driver, validity and effect ownership. |
+
+For the first pattern, adapt the existing [support supervisor](../../examples/agents/supervisor/app.py). Its billing and technical specialists already return structured findings. Pass bindings explicitly and persist findings in the continuation. A mutable closure such as the example's `found` set would be empty when a callback is skipped.
+
+```python
+async def ask_billing(ctx, question, customer_id):
+    answer = await run_agent(
+        ctx, billing_model, question, output=BillingFinding,
+        tools=[Read(statements, key=customer_id, fields=("invoices",))],
+    )
+    return answer.output
+```
+
+The supervisor chooses whether to consult billing. Application code binds the customer, model, tools and limits. Start with read-only specialists. Return the validated finding to the supervisor and let the supervisor declare actions. An explicitly authorized effectful callback follows the ordinary await rules. Never wrap a specialist that uses live data in an opaque observation or seal its findings by default.
+
+Identify each nested invocation by parent path, transition, tool-call slot and explicit inputs. Use the same snapshot within an evaluation and a fresh one after suspension. Record nested dependency edges and retain partial child roots while waiting. Charge model calls to the enclosing budget, bound depth and fanout, and recheck permission evidence before reusing a finding. Give the supervisor only the result it needs.
+
+**Acceptance trace.** Consult billing and technical support on the same ticket. Change only the regional incident. Recompute the affected technical work, reuse billing, and avoid a new supervisor model call if its visible request is identical. If the finding changes, continue from the first affected supervisor turn. Repeat after restart, mid-wait, after permission revocation and with a specialist over budget. A skipped specialist must neither lose a finding nor duplicate a write.
+
 ## 6. Maintenance and operation
 
 Maintain distinct indexed delete IDs for each fact family. An old evaluation can go only once no current head, standing decision, outstanding operation or retained object needs it. Preserve unresolved attempts, live budget windows, the latest confirmed state and resource sequence, step seals and permanent commitment identities. Keep memo answers for their declared lifetime. Do not let an audit TTL change workflow behavior. Lifetime deduplication has a storage cost proportional to distinct obligations. An application needing bounded lifetime must define a business retirement boundary first.
@@ -327,12 +393,12 @@ Implement in a clean tree using the current revision as a reference. Port tests 
 
 | Stage | Deliverable | Exit test |
 | --- | --- | --- |
-| 0. Specify the smaller model | Define keyed membership, evaluation, publication, seals, admission and maintenance in a cold evaluator and the formal models. Inventory each old regression as retained or removed. | Model a stale proposal, a failed replacement, a departing key, a lost response and an expired observation. Mutating each protection produces a counterexample. |
-| 1. Prove the read path | One generated adapter, static indexes, `due`, strict pin, WebSocket miss and verified evaluation. Use a real source-backed input as well as tables. | Two fetches straddling a write see one snapshot. A late record never becomes publishable. Missing → present wakes exactly its dependents. Duplicate keys fail closed. |
+| 0. Specify the smaller model | Define keyed membership, evaluation, publication, seals, admission and maintenance in a cold evaluator and the formal models. Inventory each old regression as retained or removed. Prototype the static SQL and measure early loop suspension before fixing the schema. | Model a stale proposal, a failed replacement, a departing key, a lost response and an expired observation. Mutating each protection produces a counterexample. Demonstrate that changing a root role does not rewrite an unchanged tree. |
+| 1. Prove the read and output paths | One generated adapter, static indexes, `due`, strict pin, WebSocket miss, verified evaluation and indexed materialized outputs. Use a real source-backed input as well as tables. | Two fetches straddling a write see one snapshot. SQL and a second workflow consume the same accepted return. Exercise stale, equal, changed, null and withdrawn outputs. Duplicate keys fail closed. |
 | 2. Ship the invoice slice locally | One standing decision, maintain set/replace/clear, commit ledger, wait sets, SDK `ctx.all`, absolute timers, scripted actions and indexed recovery. | Run the table in section 1, move the deadline, restart at each write/send boundary and race withdrawal with admission. No duplicate obligation, leaked hold or stale cleanup. |
 | 3. Add external reads and safeguards | Observations, TTL, steps, budgets, retry windows and maintenance. | Equal refresh causes no new effect. Expired evidence cannot authorize a send. A seal survives changes and cleanup. One budget unit admits one contender. Unknown outcomes block replacements. |
 | 4. Integrate replay | Extend the SQL example to multiple seeds, nested loops and standing roots. Port the forest fixture through protobuf, worker loss and maintenance. Use replay-disabled execution as the oracle. | Match exact callback sets below, including nested invalidation and the change between reuse and record. No speculative calls or effects from candidate ranges. |
-| 5. Add the agent and measure | Scripted invoice agent on the same public loop. Add a provider adapter after parity. Publish query plans, measurements and failure traces. | Meet the cost gates below. Verify changed tool bindings, revoked grants, final-turn success, over-limit failure, restart and late answers. |
+| 5. Add agents and measure | Scripted invoice and supervisor agents on the public loop. Add a provider adapter after parity. Publish query plans, measurements and failure traces. | Meet the cost gates below and the subagent acceptance trace. Verify changed tool bindings, revoked grants, final-turn success, over-limit failure, restart and late answers. |
 
 **The first implementation milestone ends at stage 2.** Demonstrate the dangerous races with fake external services before adding richer authoring features. The rewrite is complete only through stage 5.
 
@@ -346,3 +412,88 @@ Implement in a clean tree using the current revision as a reference. Port tests 
 - The [recorded Materialize baseline](data/2026-12-11-loop-baseline.jsonl) shows the problem. The scripted agent at 32 and 64 steps used 1,616 and 6,304 call hashes, and 403,355 and 1,543,363 wire bytes. Those are prototype measurements, not rewrite results.
 - Reuse the [branch's scaling procedure](2026-12-11-incremental-loops.md#scaling-experiment) on Materialize. For bounded state and context, require at most 2.2× cumulative wire bytes, callback work, hashes and live payload bytes per doubling after warmup. Allow 2.5× for block metadata and measured arrangement memory. Test 16/32/64 model calls and 32 through 512 cursor steps. A straight append uses fewer than 2N blocks. One isolated equal-output change visits at most `8 * ceil(log2(H + 1)) + 8` blocks for H transitions. A clean hop is never rehashed.
 - Add 1,000 unrelated keys. No unrelated payloads may be fetched. Verify index use and arrangement deltas, including GC, dormant loops and high fanout. Separate provider input, intentional full-history reads, startup snapshots and maintenance from steady-state work. Report missing memory measurements as unverified. If a gate fails, fix the dataflow or narrow the supported workload explicitly before release.
+
+## 8. Open questions
+
+The requirements above are fixed. The choices below need a design decision, a test or a measurement. Start with output validity, awaited effects, the SQL schema and loop costs. Keep the SDK small by resolving these in the data model, application views or libraries where possible.
+
+### 1. What does a materialized output mean while the producer is changing?
+
+- Should the public relation expose the last successful return with separate status, only current results, or both? What should SQL see during the first wait, a timer, a failed replacement, deployment and departure?
+- How does a consumer distinguish missing, null, stale and unavailable? How does a join or aggregate preserve enough evidence to prevent stale admission or accidental withdrawal several workflows downstream?
+- Can one indexed materialized view with typed application projections cover reporting, workflow composition and shared findings? How do equal values avoid waking consumers while permission or validity changes still propagate?
+
+### 2. What should maintain guarantee about external drift?
+
+- If an administrator removes a confirmed grant, should the engine restore it, report drift or respect the external change? Which system is authoritative?
+- Can a keyed application view or a fresh observation supply actual state? How do we distinguish a delayed echo of our own write from genuine drift, and avoid overwriting another owner's changes?
+
+### 3. Which feedback loops converge?
+
+- A payment removes its invoice from an unpaid view. Departure reverses the payment and the invoice reappears. How should authors identify this cycle before deployment?
+- Can action metadata and SQL dependencies identify direct and indirect cycles, including through workflow outputs? Which cycles are provably safe? What evidence of repeated oscillation should pause external writes, and how does an operator resume them?
+
+### 4. Which loop idiom is incremental end to end?
+
+- Does the explicit transition API give authors a natural way to express pagination, parallel items, nested specialists and growing state without copying a history or rebuilding every declaration? Can a simpler library wrapper provide equivalent isolation?
+- Can indexed SQL maintain active demand, earliest invalid position, reusable suffixes and declaration differences without recursively relabeling retained blocks? Compare the baseline above with compact root covers for append, early suspension, equal-state convergence, a new stop and abandonment.
+- Which WMR relations dominate arrangement changes, CPU and memory as history grows? Measure the cost of withdrawal separately from the cost of retaining an untouched suffix. Reject designs that merely move a history scan from Python into SQL.
+
+### 5. What is owned after partial success?
+
+- Suppose hotel succeeds and flight refuses in `ctx.all`. If the author catches the failure and returns "unavailable", the hotel was still declared. How can the author deliberately release it? Can existing primitives express that choice without explicit undo?
+- Compare a caught refusal, uncaught exception, indefinite observation wait, replacement of A by B, abandoned loop branch and a commit followed by failure. For each, identify the standing declaration, applied state, pending demand, next cleanup and result visible to the author.
+- When an awaited operation is unresolved, what evidence permits a replacement, repair or later cleanup? Test late confirmation after departure and recovery after each durable write.
+
+### 6. Which observations can be shared and when are they fresh?
+
+- Should memoization be per decision, per workflow key or shared by arguments? Could a vendor workflow publishing one result for 10,000 invoices eliminate the need for shared memoization? Which tenant, access, model and version boundaries belong in identity?
+- On expiry, must consumers wait, or can some use the prior answer? How should failures be cached and retried? How do we coalesce identical work and avoid synchronized refreshes while preserving strict freshness where required?
+
+### 7. What guarantees progress?
+
+- Separate transport deadlines, retry exhaustion, decision deadlines, observation expiry and the provider's idempotency window. Which deadlines can use ordinary time dependencies? What wakes a workflow waiting indefinitely on a provider or one member of a wait set?
+- What happens when a deadline moves, a result arrives exactly at the deadline, the runtime is down, or one request can never fit a budget? Which conditions require operator evidence? A timeout alone cannot establish that an external write failed.
+
+### 8. How does input readiness differ from absence?
+
+- How should a workflow express acceptable lag or readiness across independent sources? Can application SQL supply readiness without filtering the entire driver to zero rows and triggering mass cleanup?
+- Define behavior for a stalled source, stale snapshot, permission failure, partial backfill, null key and duplicate key. Test both new admission and cleanup during the outage and after recovery. Which readiness evidence must be checked again at the gate?
+
+### 9. What is the smallest complete relational engine?
+
+- Specify the base facts, identities, keys, view dependency graph, indexes, subscriptions and retention roots. Can SQL fixtures alone drive evaluation, publication, seals, admission, observation demand, recovery and maintenance before implementing the transport?
+- Can the runtime be limited to moving rows for due work, calls, actions, publication and maintenance? List any remaining decisions in Python and explain which require coordination or verification outside SQL. Can every blocked operation be explained by an indexed query?
+
+### 10. What does an operator need on day one?
+
+- How can operators pause sends while retaining state, inspect the evidence behind a decision, and reconcile uncertain writes? Can a shadow evaluation compare outputs and effect differences without dispatching actions, polluting live caches or making unintended provider calls?
+- How do batching, backpressure and fair scheduling protect unrelated work during large changes? How do restart and restore rebuild queues from indexed relations and preserve the commitment ledger?
+- What can each worker fetch or execute? How long may inputs, prompts, results and traces be retained? How can schemas, projections and builds change without accidental cleanup, lost identities or repeated commitments?
+
+### 11. How are agent costs bounded across decisions?
+
+- How should calls, tokens, actual provider spend, concurrent observations, invalidation frequency and decision age be limited per key, workflow and tenant? A per-turn cap alone leaves repeated reactive runs unbounded.
+- Can observations and actions share budget accounting? How should estimates be reserved, actual usage recorded and retries, cached answers, cancellation and nested calls accounted for exactly once?
+
+### 12. How do we prove incrementality across the system?
+
+Measure each change with unrelated state held fixed, then grow the unrelated state. Which work scales with the change, and which costs still scale with history or fanout?
+
+| Stimulus | Target work to verify |
+| --- | --- |
+| Input changes or observation arrives | Affected dependency edges and decisions |
+| Effect confirms | Outstanding waits and actual outcome readers, plus reconciliation for that resource |
+| One of 10,000 declarations changes | The changed declaration and its consequences. Measure Python enumeration, wire bytes, SQL writes and arrangement changes independently. |
+| Unrelated key arrives | No read or replay of existing unrelated cases |
+| One loop leaf changes | Affected paths, recomputed transitions and changed outputs |
+| One deadline passes | Timers and dependents due at that boundary |
+| Maintenance runs | Eligible records and changed reachability, with bounded interruption of live work |
+
+When should independent resources be separate driving rows? Where do we need shared immutable declaration sets or deltas to avoid resending an entire large result?
+
+### 13. When does a subagent need independent execution?
+
+- Which use cases fit a specialist tool implemented by nested `run_agent`, and which need a separate workflow over a view? For dynamically requested independent work, can a published request relation provide stable identity, cancellation by withdrawal and result correlation without a child lifecycle?
+- How should multiple specialists run concurrently, share budgets and propagate waits, refusals, fallbacks and permission changes? What happens when a supervisor changes its question while an earlier specialist is still working?
+- What concrete example, if any, requires independent child ownership beyond these two patterns? Demonstrate it before adding a new primitive.
