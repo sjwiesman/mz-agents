@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Materialize rewrite plan</title>
+<meta name="claude:search" content="A guided walkthrough of a proposal to rewrite a workflow engine from scratch on Materialize. An interactive invoice scenario shows how the engine reacts to each change, followed by the authoring surface, the engine's maintained relations, external writes, incremental loops, the build order and the open questions with recommended answers. Reads like an annotated design review or technical explainer.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&family=Overpass+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--sea:light-dark(#bfe3ee,#123341);--land:light-dark(#fbfbf2,#0d1c24);--ink:light-dark(#13242e,#e6eef1);
+--mute:light-dark(#4a5d68,#9fb3bc);--brown:light-dark(#a8551b,#e39a62);--mag:light-dark(#d6127e,#ff5cad);
+--card:light-dark(#ffffff,#132a35);--rule:light-dark(#d8dccf,#24424f);--code:light-dark(#f2f4ea,#0a161c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--land);color:var(--ink);font:16.5px/1.6 Overpass,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:800;font-size:clamp(34px,5vw,52px);line-height:1.05;margin:0 0 14px;letter-spacing:-.01em}
+h2{font-weight:800;font-size:clamp(26px,3.2vw,36px);line-height:1.1;margin:0 0 12px}
+h3{font-weight:800;font-size:19px;margin:22px 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+a{color:var(--mag)}
+code{font:600 .88em 'Overpass Mono',ui-monospace,monospace;overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--code);border:1px solid var(--rule);border-radius:10px;padding:14px 16px;font:14px/1.6 'Overpass Mono',ui-monospace,monospace;margin:0 0 14px}
+pre code{font:inherit}
+.scroll{overflow-x:auto}
+.hero{background:var(--sea)}
+.meta{color:var(--mute);font-size:15px;margin-bottom:18px}
+.lede{font-size:clamp(17px,1.6vw,19px);max-width:62ch}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:clamp(18px,3vw,40px);align-items:start}
+nav{position:sticky;top:0;z-index:5;background:var(--land);border-bottom:1px solid var(--rule)}
+nav .scroll{display:flex;gap:4px;max-width:1240px;margin:0 auto;padding:6px max(5vw,16px);white-space:nowrap}
+nav a{flex:none;color:var(--ink);text-decoration:none;font-weight:600;font-size:14.5px;padding:10px 12px;border-radius:8px}
+nav a:hover,nav a:focus-visible{background:var(--sea);outline:none}
+@media(max-width:900px){nav{position:static}}
+/* scenario */
+.sim{background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:16px;box-shadow:0 8px 0 -4px color-mix(in srgb,var(--ink) 12%,transparent)}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.tabs button{font:600 14px Overpass,sans-serif;min-height:44px;padding:8px 12px;border-radius:9px;border:1px solid var(--rule);background:var(--land);color:var(--ink);cursor:pointer;text-align:left}
+.tabs button[aria-selected=true]{background:var(--ink);color:var(--land);border-color:var(--ink)}
+.tabs button:focus-visible,.q summary:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+.src{font:13.5px/1.7 'Overpass Mono',monospace;background:var(--code);border-radius:10px;padding:10px 0;overflow-x:auto;margin-bottom:12px}
+.src div{padding:0 14px;white-space:pre;opacity:.42;border-left:3px solid transparent;transition:opacity .2s}
+.src div.on{opacity:1}
+.src div.hot{opacity:1;border-left-color:var(--mag);background:color-mix(in srgb,var(--mag) 10%,transparent)}
+.chips{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));gap:8px;margin-bottom:10px}
+.chip{border:1px solid var(--rule);border-radius:10px;padding:8px 10px;background:var(--land)}
+.chip b{display:block;font-size:13px;color:var(--mute);font-weight:600}
+.chip span{font-weight:800;font-size:15.5px}
+.chip.ch{border-color:var(--mag);box-shadow:inset 0 0 0 1px var(--mag)}
+.chip.ch span{color:var(--mag)}
+.why{font-size:15.5px;margin:0}
+.small{font-size:13.5px;color:var(--mute)}
+/* tables */
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:9px 10px;border-bottom:1px solid var(--rule)}
+th{font-weight:800;font-size:14px;color:var(--mute)}
+td:first-child{white-space:nowrap}
+.stack td:first-child{white-space:normal}
+/* removal bars */
+.del{display:grid;gap:10px}
+.del div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0;border-radius:10px;overflow:hidden;border:1px solid var(--rule)}
+.del s,.del i{padding:10px 12px;font-size:14.5px}
+.del s{background:color-mix(in srgb,var(--brown) 13%,var(--land));text-decoration-color:var(--brown)}
+.del i{font-style:normal;background:var(--card)}
+@media(max-width:600px){.del div{grid-template-columns:1fr}}
+/* diagram */
+.diag{background:var(--sea);border-radius:14px;padding:12px;overflow-x:auto}
+.diag svg{display:block;width:100%;min-width:640px;height:auto}
+.diag text{font:600 13px Overpass,sans-serif;fill:var(--ink)}
+/* steps */
+ol.steps{list-style:none;padding:0;margin:0;display:grid;gap:10px;counter-reset:s}
+ol.steps li{counter-increment:s;display:grid;grid-template-columns:38px minmax(0,1fr);gap:12px;align-items:start}
+ol.steps li::before{content:counter(s);display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--ink);color:var(--land);font-weight:800}
+ol.steps b{display:block}
+/* bars */
+.bars{display:grid;gap:12px}
+.bar{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:10px;align-items:center;font-size:14.5px}
+.bar .t{display:grid;gap:4px}
+.bar .r{height:22px;border-radius:4px;display:flex;align-items:center;padding-inline:8px;font-weight:800;font-size:13px;color:#fff;white-space:nowrap}
+.r.a{background:var(--brown)}.r.b{background:var(--mag)}
+.fig{font-size:clamp(34px,5vw,48px);font-weight:800;line-height:1;color:var(--mag)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:18px;margin:14px 0}
+/* timeline */
+.stages{display:grid;gap:0;border-left:3px solid var(--brown);margin-left:10px}
+.stg{position:relative;padding:0 0 18px 26px}
+.stg::before{content:"";position:absolute;left:-10px;top:4px;width:17px;height:17px;border-radius:50%;background:var(--land);border:3px solid var(--brown)}
+.stg.ms::before{background:var(--mag);border-color:var(--mag)}
+.stg h3{margin:0 0 4px}
+.stg .ex{font-size:15px;color:var(--mute)}
+.flag{display:inline-block;background:var(--mag);color:#fff;font-weight:800;font-size:13px;border-radius:6px;padding:2px 8px;margin-left:6px;vertical-align:2px}
+/* questions */
+.q{border-top:1px solid var(--rule)}
+.q summary{cursor:pointer;padding:14px 4px;font-weight:800;font-size:17px;list-style:none;display:grid;grid-template-columns:2.2em minmax(0,1fr) auto;gap:8px;align-items:baseline;min-height:44px}
+.q summary::-webkit-details-marker{display:none}
+.q summary .n{color:var(--brown)}
+.q summary .rec{font-weight:600;font-size:14px;color:var(--mute)}
+.q summary::after{content:"+";font-size:22px;color:var(--mag);grid-column:3;grid-row:1}
+.q[open] summary::after{content:"–"}
+.q .body{padding:0 4px 18px calc(2.2em + 12px)}
+.q .ask{color:var(--mute);font-size:15px}
+.q .check{border-left:3px solid var(--mag);padding:6px 12px;background:color-mix(in srgb,var(--mag) 7%,transparent);border-radius:0 8px 8px 0;font-size:15px}
+.q.top summary .n::before{content:"★ ";color:var(--mag)}
+@media(max-width:600px){.q .body{padding-left:4px}.q summary .rec{display:none}}
+.legend-note{font-size:14px;color:var(--mute)}
+.sea{background:var(--sea)}
+footer{font-size:14px;color:var(--mute)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:700;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero">
+<div class="wrap grid2">
+  <div>
+    <h1>Rewrite the engine as a keyed function that Materialize keeps current</h1>
+    <p class="meta">Branch <code>materialize-rewrite-plan</code> · proposal dated 12 December 2026 · plus a recommendations note on its open questions</p>
+    <p class="lede">The plan throws away the prototype's lifecycles and second engine. What remains: <b>one row of a driving view is one workflow</b>. Its function reads live data by key, declares effects and returns a value. Materialize works out which evaluations are stale, which loop ranges can be reused and which external writes are due. Removing the row withdraws its maintained effects; a committed write survives.</p>
+    <p>Start from a new schema, SDK and wire format, keep the prototype as a source of counterexamples, and prove the dangerous races with fake services before building a model adapter. The first milestone is the invoice slice on the right.</p>
+    <p class="small">Try each change in the scenario: the highlighted code is the path the function takes, and the tiles show what the engine holds afterwards.</p>
+  </div>
+  <div class="sim" id="sim">
+    <div class="tabs" role="tablist" id="tabs"></div>
+    <div class="src" id="src"></div>
+    <div class="chips" id="chips"></div>
+    <p class="why" id="why"></p>
+  </div>
+</div>
+</header>
+
+<nav aria-label="Sections"><div class="scroll">
+<a href="#author">Authoring</a><a href="#delete">What goes</a><a href="#engine">Engine</a><a href="#eval">Evaluation</a><a href="#writes">External writes</a><a href="#loops">Loops &amp; agents</a><a href="#build">Build order</a><a href="#questions">Open questions</a>
+</div></nav>
+
+<section class="band" id="author">
+<div class="wrap">
+  <h2>Seven operations make up the whole authoring surface</h2>
+  <p>The application owns membership, aggregation, human decisions and ordering in SQL. A workflow is declared <code>over</code> a keyed view; collection queries belong upstream. Calling an action declares it. <b>Awaiting it only adds a tracked read of its result</b> and lets the engine pursue that action before the function finishes. It never changes the action's lifetime.</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Operation</th><th>Contract</th></tr></thead>
+    <tbody id="ops"></tbody>
+  </table></div>
+  <div class="grid2" style="margin-top:22px">
+    <div>
+      <h3>A return or a future timer publishes everything declared so far</h3>
+      <p>Including an empty set. Before that point only explicitly awaited actions can start. A workflow declaring 1,000 entitlements can withdraw obsolete grants without waiting on every new receipt; awaiting all 1,000 would make the decision depend on the slowest.</p>
+      <h3><code>ctx.all</code> is an SDK helper, not an engine opcode</h3>
+      <p>It collects outstanding keys into one ordinary suspension, returns a tuple in argument order, and raises the first definitive error only once all are terminal. A failure never cancels or compensates siblings. A policy check and the write it authorises must never be siblings in <code>all</code>.</p>
+    </div>
+<pre><code>hotel, flight = await ctx.all(
+    ctx.maintain(book_hotel, hotel_request),
+    ctx.maintain(book_flight, flight_request),
+)
+await ctx.commit(send_itinerary,
+                 Itinerary(hotel, flight))</code></pre>
+  </div>
+</div>
+</section>
+
+<section class="band sea" id="delete">
+<div class="wrap">
+  <h2>Whole mechanisms are deleted, not simplified</h2>
+  <p>Each row: what the prototype has, and what replaces it in the rewrite.</p>
+  <div class="del" id="del"></div>
+</div>
+</section>
+
+<section class="band" id="engine">
+<div class="wrap">
+  <h2>The engine is a set of maintained relations; the runtime only moves rows</h2>
+  <p>Following Frank McSherry's <a href="https://github.com/frankmcsherry/blog/blob/master/posts/2025-04-27.md">Transaction Processing in the Data Plane</a>: record reads and proposed writes together, then derive mismatches, eligible work and delete candidates incrementally. A durable admission fixes the boundary with an external world that cannot retract a sent request, so no global ordering of evaluations is needed.</p>
+  <div class="diag"><svg viewBox="0 0 900 330" role="img" aria-label="Data flow from application views through generated inputs and durable facts to maintained views, the runtime and workers">
+    <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--brown)"/></marker></defs>
+    <g stroke="var(--brown)" stroke-width="2" fill="none" marker-end="url(#ar)">
+      <path d="M150 55H215"/><path d="M370 55H435"/>
+      <path d="M150 160H435"/><path d="M150 255H435"/>
+      <path d="M600 55C640 55 640 140 680 140"/><path d="M600 160H680"/><path d="M600 255C640 255 640 180 680 180"/>
+      <path d="M770 200V255"/>
+      <path d="M690 290H300" stroke-dasharray="5 5"/>
+    </g>
+    <g stroke="var(--ink)" stroke-width="1.5">
+      <rect x="10" y="30" width="140" height="50" rx="8" fill="var(--land)"/>
+      <rect x="220" y="30" width="150" height="50" rx="8" fill="var(--land)"/>
+      <rect x="10" y="135" width="140" height="50" rx="8" fill="var(--land)"/>
+      <rect x="10" y="230" width="140" height="50" rx="8" fill="var(--land)"/>
+      <rect x="440" y="20" width="160" height="270" rx="10" fill="var(--card)"/>
+      <rect x="685" y="120" width="170" height="80" rx="10" fill="var(--ink)"/>
+      <rect x="705" y="260" width="130" height="50" rx="8" fill="var(--land)"/>
+      <rect x="160" y="270" width="140" height="40" rx="8" fill="var(--land)"/>
+    </g>
+    <text x="80" y="60" text-anchor="middle">application views</text>
+    <text x="295" y="52" text-anchor="middle">input_rows</text>
+    <text x="295" y="70" text-anchor="middle" style="font-size:11px;fill:var(--mute)">the only generated SQL</text>
+    <text x="80" y="158" text-anchor="middle">evaluations,</text>
+    <text x="80" y="175" text-anchor="middle">witnesses, roots</text>
+    <text x="80" y="253" text-anchor="middle">decisions,</text>
+    <text x="80" y="270" text-anchor="middle">operation history</text>
+    <text x="520" y="46" text-anchor="middle" style="font-weight:800">maintained views</text>
+    <g style="font-size:12.5px"><text x="455" y="80">current_inputs</text><text x="455" y="104">due · needed_calls</text><text x="455" y="128">publishable · standing</text><text x="455" y="152">workflow_outputs</text><text x="455" y="176">eligible · unresolved</text><text x="455" y="200">reusable_at · resume</text><text x="455" y="224">await_demand</text><text x="455" y="248">retire_*</text><text x="455" y="272" style="fill:var(--mute)">all indexed</text></g>
+    <text x="770" y="155" text-anchor="middle" style="fill:var(--land);font-weight:800">runtime</text>
+    <text x="770" y="175" text-anchor="middle" style="fill:var(--land);font-size:11.5px">SUBSCRIBE · pin · verify</text>
+    <text x="770" y="290" text-anchor="middle">stateless workers</text>
+    <text x="782" y="232" style="font-size:11.5px">WebSocket</text>
+    <text x="230" y="295" text-anchor="middle">INSERT facts</text>
+  </svg></div>
+  <div class="grid2" style="margin-top:22px">
+    <div>
+      <h3>Workflow outputs are materialized views</h3>
+      <p>A typed return is a data product: one indexed <code>workflow_outputs</code> view keyed by <code>(workflow, row_key)</code>. SQL reports and other workflows read it like any table, with no RPC or second copy. A classifier can run once per invoice for many consumers.</p>
+<pre><code>CREATE VIEW invoice_categories AS
+SELECT row_key AS invoice_id,
+       value ->> 'category' AS category
+FROM workflow_outputs
+WHERE workflow = 'classify_invoice';</code></pre>
+    </div>
+    <div>
+      <h3>One generated relation; everything else is static</h3>
+      <p>Only a typed <code>UNION ALL</code> of registered projections into <code>input_rows(source_id, row_key, payload)</code> is generated. Multiplicity is counted per key: zero rows is absent, one is present, more is invalid and blocks sends <b>and clears</b>. Static SQL is compared byte for byte across two apps in CI.</p>
+      <h3>Writes append; only maintenance deletes</h3>
+      <p>Every runtime read targets an indexed view on the serving cluster, verified with <code>EXPLAIN</code>. A full index scan for a one-key lookup fails the test. One active runtime per schema; many workers.</p>
+    </div>
+  </div>
+</div>
+</section>
+
+<section class="band sea" id="eval">
+<div class="wrap">
+  <h2>Keep two references per key: the latest evaluation and the accepted decision</h2>
+  <p>The latest <b>evaluation</b> drives wakeups; the last <b>accepted decision</b> owns effects. A new evaluation can replace the dependency set without replacing the decision, which eliminates most of the prototype's ownership rules.</p>
+  <div class="grid2">
+    <ol class="steps" id="steps"></ol>
+    <div>
+      <h3>What wakes work, in SQL</h3>
+<pre><code>latest(k)    = greatest evaluation seq, incl. departure
+standing(k)  = greatest accepted seq, incl. empty sets
+valid(e)     = driver matches AND no bad witness,
+               invalid root or expired evidence
+publishable  = latest AND valid AND (return OR
+               future timer OR departure) AND unaccepted
+may_diff(k)  = standing = latest AND valid(latest)
+to_clear(k)  = confirmed resources missing from
+               desired(k), filtered by may_diff(k)
+eligible(k)  = (requested diffs ∪ to_clear)
+               passing all admission checks</code></pre>
+      <p>Where the filter sits matters: filtering stale declarations out of <code>desired</code> would turn a failed replacement into a mass release. A stale or failed replacement <b>freezes</b> the last applied state instead.</p>
+      <h3>Steps, observations and time</h3>
+      <p><code>step</code> seals a value at one extra round per new step. Observations are memoised per workflow key, callable, version and exact arguments, with an optional TTL; an equal refresh restores validity without replay. Sleeps are temporal filters over absolute deadlines: no ticking table or sleeper.</p>
+    </div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="writes">
+<div class="wrap">
+  <h2>Two write modes, one result handle</h2>
+  <p>Both <code>maintain</code> and <code>commit</code> return an <code>EffectHandle[T]</code>: ignore it to declare, await it to read the validated result. A confirmed result returns immediately (including a valid null), a definitive refusal raises a catchable <code>EffectFailed</code>, and an uncertain write stays unresolved and cannot trigger a fallback that assumes no write happened.</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Mode</th><th>Rule</th><th>Durable identity</th></tr></thead>
+    <tbody>
+      <tr><td><b>Commit</b></td><td>A valid request with no prior admission starts once. Payload is pinned at admission; same key with a different payload is a visible conflict. Omission cancels only unadmitted work.</td><td>One permanent record per business obligation, e.g. <code>(send_reminder, invoice_id, purpose)</code>.</td></tr>
+      <tr><td><b>Maintain</b></td><td>Compare desired value or absence with the last confirmed one. Equal means no work; otherwise set, replace or clear through one reconciliation handler.</td><td>One operation ID per resource transition. A → absent → A needs three IDs; retries keep theirs.</td></tr>
+    </tbody>
+  </table></div>
+  <h3>Admission and crash recovery</h3>
+  <ol class="steps" id="adm"></ol>
+  <p class="small" style="margin-top:10px">No engine can promise exactly-once delivery to an arbitrary external service. Retries after an uncertain attempt happen only under a target guarantee that deduplicates by ID within its window.</p>
+</div>
+</section>
+
+<section class="band sea" id="loops">
+<div class="wrap">
+  <h2>Loops must resume in O(log H), and the prototype doesn't</h2>
+  <p><code>ctx.loop(name, init, inputs, transition)</code> runs a deterministic sequence of callbacks that may read, observe, maintain and commit. Completed transitions become immutable blocks in a balanced forest; SQL (<code>WITH MUTUALLY RECURSIVE</code>) propagates bad leaves upward and finds the longest clean reusable range, so Python only re-runs callbacks whose inputs actually changed.</p>
+  <div class="figs">
+    <div><div class="fig">3.9×</div><p class="small">wire bytes per doubling in the prototype's scripted agent: 403,355 at 32 steps, 1,543,363 at 64.</p></div>
+    <div><div class="fig">≤ 2.2×</div><p class="small">the rewrite's gate per doubling for cumulative wire bytes, callbacks, hashes and live payload bytes after warmup.</p></div>
+    <div><div class="fig">[5, 6]</div><p class="small">callbacks expected in the 13-transition fixture when transition 5 diverges and 6 converges. A clean resume runs <code>[]</code>.</p></div>
+  </div>
+  <h3>The SQL fixture is correct but relabels the whole tree on suspension</h3>
+  <p>Its recursive <code>members(bid, used)</code> copies a root's role to every descendant. Suspending at the first transition changed the role of every block. The plan's bound for one isolated equal-output change is at most <code>8·⌈log₂(H+1)⌉+8</code> blocks visited.</p>
+  <div class="bars" id="bars"></div>
+  <p class="legend-note" style="margin-top:8px"><span style="color:var(--brown);font-weight:800">■</span> blocks changing role today when the first transition suspends &nbsp; <span style="color:var(--mag);font-weight:800">■</span> plan's visit bound for one isolated change</p>
+  <div class="grid2" style="margin-top:24px">
+    <div>
+      <h3><code>run_agent</code> stays a library on the public loop</h3>
+      <p>Model turns are <code>observe</code> transitions; tools are bound reads or observations. Maintain and Commit tools <b>stage</b> typed proposals in loop state by default, so a model proposing a write has no receipt until application code authorises it. An author may opt in to a tool that awaits a bound action mid-loop. Materialize sees no agent-specific tables.</p>
+    </div>
+    <div>
+      <h3>Subagents: two patterns, no child lifecycle</h3>
+      <div class="scroll"><table class="stack">
+        <thead><tr><th>Need</th><th>Implementation</th></tr></thead>
+        <tbody>
+          <tr><td>Ask a specialist during one decision</td><td>A tool callback calls <code>run_agent</code> as a nested loop; the parent owns effects.</td></tr>
+          <tr><td>A shared or independently refreshing finding</td><td>A separate workflow over a keyed view publishes its output; consumers read it as data.</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="build">
+<div class="wrap grid2">
+  <div>
+    <h2>Six stages; the first milestone ends at stage 2</h2>
+    <p>Build in a clean tree with the current revision as reference, and port tests by invariant rather than by file. Every stage runs against a scratch Materialize database with scripted services, starting with the smallest risky vertical slice.</p>
+    <p>The very first end-to-end test changes an invoice receipt between two WebSocket fetches, then again before admission.</p>
+    <h3>Verification carried throughout</h3>
+    <p><code>formal/MODEL.md</code>, TLC and Lean updated with each semantic change; event-publication proofs retired with the feature. Gate, commit, invoker and maintenance regressions ported; randomised cold-versus-incremental comparisons at every boundary; 1,000 unrelated keys must cause no unrelated fetches.</p>
+  </div>
+  <div class="stages" id="stages"></div>
+</div>
+</section>
+
+<section class="band sea" id="questions">
+<div class="wrap">
+  <h2>Thirteen open questions, four to settle first</h2>
+  <p>The plan fixes its requirements and lists what still needs a decision, test or measurement. The recommendations note proposes an answer and a check for each (question 10, operations, is out of its scope). <b>★ marks the four it says to decide first</b>, because they set the storage and execution contracts.</p>
+  <div id="qs"></div>
+</div>
+</section>
+
+<footer class="band"><div class="wrap">
+  <p>Sources on the branch: <code>docs/plans/2026-12-12-materialize-rewrite.md</code>, <code>docs/plans/2026-12-12-rewrite-recommendations.md</code> and <code>docs/plans/data/2026-12-12-loop-views.sql</code>. Measurements quoted are the plan's own prototype and scratch-experiment figures, not rewrite results.</p>
+</div></footer>
+
+<script>
+{
+const esc=s=>s;
+const code=[
+"@workflow(over=open_invoices)",
+"async def review(ctx, invoice):",
+"    received = ctx.rows(receipts).get(invoice.po_id)",
+"    if received is not None and received.qty >= invoice.qty:",
+"        return \"matched\"",
+"",
+"    ctx.maintain(hold_payment, Hold(invoice.id))",
+"    await ctx.sleep_until(invoice.remind_at)",
+"",
+"    terms = ctx.rows(vendor_terms).get(invoice.vendor_id)",
+"    if terms is not None and terms.allow_reminders:",
+"        ctx.commit(send_reminder, Reminder(invoice.id, invoice.vendor_id))",
+"    return \"short\""];
+const S=[
+ {t:"Arrives short",on:[0,1,2,3,6,7],hot:[6,7],st:["Set","Scheduled","None","None"],ch:[0,1],
+  w:"The missing or short receipt is a real read. Declarations up to the timer are published: the hold is set and a wakeup is scheduled at remind_at."},
+ {t:"Receipt arrives in full",on:[0,1,2,3,4],hot:[2,4],st:["Cleared","Dropped","None","“matched”"],ch:[0,1,3],
+  w:"The witnessed receipt no longer matches, so the key re-evaluates. The new decision declares nothing; replacing the old one clears the hold and drops the timer."},
+ {t:"Deadline passes, still short",on:[0,1,2,3,6,7,9,10,11,12],hot:[9,10,11],st:["Kept","Fired","Requested","“short”"],ch:[1,2,3],
+  w:"The temporal filter makes the key due. It re-evaluates at a new snapshot; the hold is equal so nothing is sent for it. The terms lookup becomes a dependency only now, and one reminder is requested if permitted."},
+ {t:"Permission revoked before admission",on:[0,1,2,3,6,7,9,10,12],hot:[9,10],st:["Kept","Fired","Blocked","“short”"],ch:[2],
+  w:"The second gate rechecks the decision, inputs and key before the first attempt. The stale terms witness blocks the send and the key re-evaluates, even before Python runs again."},
+ {t:"Leaves after admission, returns short",on:[0,1,2,3,6,7,9,10,11,12],hot:[6,11],st:["Cleared, then set","Rescheduled","Sent once","“short”"],ch:[0],
+  w:"Departure records an empty decision without Python and clears the hold. On return the key evaluates afresh and the hold is reconciled again. The admitted reminder is a permanent obligation and is never sent twice."}
+];
+const L=["Hold","Timer","Reminder","Return"];
+const tabs=document.getElementById('tabs'),src=document.getElementById('src'),chips=document.getElementById('chips'),why=document.getElementById('why');
+tabs.innerHTML=S.map((s,i)=>`<button role="tab" id="tab${i}" aria-selected="${i==0}" data-i="${i}">${s.t}</button>`).join('');
+src.innerHTML=code.map(l=>`<div>${l.replace(/&/g,'&amp;').replace(/</g,'&lt;')||' '}</div>`).join('');
+const rows=[...src.children];
+function show(i){
+  const s=S[i];
+  [...tabs.children].forEach((b,j)=>b.setAttribute('aria-selected',j==i));
+  rows.forEach((r,j)=>{r.className=s.hot.includes(j)?'hot':s.on.includes(j)?'on':''});
+  chips.innerHTML=L.map((l,j)=>`<div class="chip${s.ch.includes(j)?' ch':''}"><b>${l}</b><span>${s.st[j]}</span></div>`).join('');
+  why.textContent=s.w;
+}
+tabs.addEventListener('click',e=>{const b=e.target.closest('button');if(b)show(+b.dataset.i)});
+tabs.addEventListener('keydown',e=>{const c=document.activeElement;if(!c||c.parentNode!==tabs)return;let i=+c.dataset.i;if(e.key=='ArrowRight')i=(i+1)%S.length;else if(e.key=='ArrowLeft')i=(i-1+S.length)%S.length;else return;tabs.children[i].focus();show(i)});
+show(0);
+
+const ops=[
+["ctx.rows(view).get(key)","Read a declared projection at the invocation timestamp, including absence. [key] requires presence."],
+["await ctx.observe(fn, *args)","Read a recorded, repeatable external observation. A miss suspends and requests it."],
+["await ctx.step(fn, *args)","Freeze a successful computation for this key, step, version and exact arguments."],
+["await ctx.sleep_until(when)","Wait for an absolute, timezone-aware deadline. Publishes declarations so far; a changed input can move it."],
+["ctx.maintain(action, value)","Declare desired state. Awaiting returns the applied version's typed result. Removing the declaration requests cleanup."],
+["ctx.commit(action, value)","Declare one irreversible operation. Admission fixes the obligation; awaiting returns its recorded result."],
+["await ctx.loop(name, init, inputs, transition)","Evaluate a deterministic sequence with incremental reuse. Transitions may use all of the above."]];
+document.getElementById('ops').innerHTML=ops.map(o=>`<tr><td><code>${o[0]}</code></td><td>${o[1]}</td></tr>`).join('');
+
+const del=[
+["Client, start/signal/cancel, approvals, inbox, event positions, stays, grace, end, parent/child lifecycles","Membership in one keyed view; nested agents within a decision; workflow outputs across decisions"],
+["Per-read peek and hold rules, races, relative timers, explicit undo, sagas, per-scope effect ownership","Tracked reads, one standing decision per key, sealed values, automatic reconciliation"],
+["Sealed Python iterators, each, event cursors, generation repair, replay of arbitrary Python blocks","One explicit reactive transition; wrap read-only work in a step to make it final"],
+["Shared effect arbitration, winner policies, maintain-to-commit conversion, reissue flags","One writer per resource; combine competing claims in SQL first"],
+["ddir, backend interfaces, multi-version routing, rollout previews, old-client negotiation, framework bridges","One Materialize schema, one runtime, one build, many stateless workers, one native agent harness"]];
+document.getElementById('del').innerHTML=del.map(d=>`<div><s>${d[0]}</s><i>${d[1]}</i></div>`).join('');
+
+const steps=[
+["Subscribe and schedule","Indexed work views with snapshot plus diffs. Notifications are hints; serialise per key and re-read due work."],
+["Pin a snapshot","A strict-serializable read-only transaction; the first driver lookup fixes read_at."],
+["Invoke and fetch","Invoke(id, build, key, read_at, input). Misses come back as Fetch, answered with Values from the same pin. Only reads on the final path count."],
+["Verify and record","Check the result against values actually sent. Insert evaluation, evidence, waits, objects and proposals atomically in a separate append."],
+["Accept","Under the key lock, re-read publishable and accept only the latest valid proposal."],
+["Recheck before sending","Independently recheck decision, inputs, operation key and budgets. That check is the logical decision point."]];
+document.getElementById('steps').innerHTML=steps.map(s=>`<li><div><b>${s[0]}</b>${s[1]}</div></li>`).join('');
+
+const adm=[
+["Lease and lock","Serialise by owning key, action key and budget partition in fixed order; recheck eligibility at one fresh timestamp. Locks never span the network call."],
+["Append before Act","Record the operation, frozen payload, first attempt and budget charge together, then send. A recorded attempt with no outcome is treated as possibly sent."],
+["Record the outcome","Success with receipt, definite refusal, or unknown. Retry transient refusals within policy."],
+["Park uncertainty","Without a dedup guarantee, unknown outcomes go to unresolved, blocking competing operations until authoritative evidence arrives."]];
+document.getElementById('adm').innerHTML=adm.map(s=>`<li><div><b>${s[0]}</b>${s[1]}</div></li>`).join('');
+
+const B=[[64,127],[256,511],[1024,2047]];
+const max=2047;
+document.getElementById('bars').innerHTML=B.map(([h,n])=>{const v=8*Math.ceil(Math.log2(h+1))+8;return `<div class="bar"><div><b>${h.toLocaleString()}</b> transitions</div><div class="t"><div class="r a" style="width:${Math.max(n/max*100,8)}%">${n.toLocaleString()}</div><div class="r b" style="width:${Math.max(v/max*100,4)}%">${v}</div></div></div>`}).join('');
+
+const stg=[
+["0","Specify the smaller model","Cold evaluator and formal models; inventory every old regression as kept or removed; measure early loop suspension.","Mutating each protection gives a counterexample; changing a root role doesn't rewrite an unchanged tree."],
+["1","Prove the read and output paths","Generated adapter, static indexes, strict pin, WebSocket miss, verified evaluation, materialized outputs.","Two fetches straddling a write see one snapshot; SQL and a second workflow consume the same return."],
+["2","Ship the invoice slice locally","Standing decision, maintain set/replace/clear, commit ledger, wait sets, ctx.all, timers, recovery.","The scenario table, restarted at every write/send boundary. No duplicate obligation, leaked hold or stale cleanup.",1],
+["3","External reads and safeguards","Observations with TTL, steps, budgets, retry windows, maintenance.","Equal refresh sends nothing; expired evidence can't authorise; one budget unit admits one contender."],
+["4","Integrate replay","Multiple seeds, nested loops, standing roots; forest fixture through protobuf, worker loss and maintenance.","Exact callback sets match a replay-disabled oracle; no calls or effects from candidate ranges."],
+["5","Agents and measurement","Scripted invoice and supervisor agents, then a provider adapter; publish plans and traces.","Cost gates and the subagent trace: change one incident, reuse billing, no new supervisor call."]];
+document.getElementById('stages').innerHTML=stg.map(s=>`<div class="stg${s[4]?' ms':''}"><h3>Stage ${s[0]} · ${s[1]}${s[4]?'<span class="flag">milestone</span>':''}</h3><p style="margin:0 0 4px">${s[2]}</p><p class="ex">Exit: ${s[3]}</p></div>`).join('');
+
+const Q=[
+[1,1,"What does a materialized output mean while its producer changes?","Separate value from validity",
+ "Exposing last-good vs current-only; distinguishing missing, null, stale and unavailable several workflows downstream.",
+ "Publish one indexed view of accepted returns plus a separate indexed status view. No row before the first return; last accepted value while invalidated, waiting or failed (but dependents freeze); row removed on confirmed departure. Validity gates each edge. Aggregates need an author-supplied readiness relation covering every expected contributor.",
+ "In a three-workflow chain, invalidate the first result while the last action waits for budget. No send or clear passes; restoring the same value triggers no new model calls."],
+[2,0,"What should maintain guarantee about external drift?","Respect external changes",
+ "Restore, report or respect an admin's removal of a confirmed grant? Telling an echo of our own write from real drift.",
+ "Reconcile against the last confirmed operation and respect external changes by default; surface differences through an application view. Automatic repair only for exclusively controlled resources, with a fresh authoritative reading and a conditional write against a provider revision.",
+ "An old provider snapshot after a grant causes no duplicate; a manual revocation stays revoked."],
+[3,0,"Which feedback loops converge?","Acyclic outputs first",
+ "A payment removes its invoice from the unpaid view, departure reverses it, the invoice reappears.",
+ "Keep workflow-output dependencies acyclic at first. Let authors declare which upstream resources actions change and flag paths back to a driver. Use a stable commit for payment. Backstop: count alternating confirmed targets per resource and block after a bound until the cause changes.",
+ "A self-removing driver and a two-workflow cycle both stop short of unlimited external writes."],
+[4,1,"Which loop idiom is incremental end to end?","Split validity, selection, publication",
+ "Can SQL maintain active demand and reusable suffixes without recursively relabelling retained blocks?",
+ "One explicit transition for sequential work, ctx.all for bounded independent results, separate driver rows for independently changing resources. In SQL: propagate validity up immutable leaves; store compact covers per root role and follow ancestor paths instead of copying roles down; on acceptance compare covers by block ID and descend only through differences.",
+ "Repeat the membership experiment at 64/256/1,024 transitions: suspending at position zero must avoid the 127/511/2,047 relabels."],
+[5,1,"What is owned after partial success?","Lifetime independent of awaiting",
+ "Hotel succeeds, flight refuses in ctx.all and the author returns “unavailable”. How is the hotel released?",
+ "A caught exception doesn't erase earlier declarations, and ctx.all has no group rollback. For deliberate release, expose a durable definitive refusal keyed by trip and booking revision in an application projection; read it first and return with no declarations, which releases the hotel. Test this before considering an undo API.",
+ "Late confirmation after departure, and recovery after each durable write, resolve as the outcome table says."],
+[6,0,"Which observations can be shared, and when are they fresh?","Memoise per workflow key",
+ "Per decision, per key or shared by arguments? Wait on expiry or use the prior answer?",
+ "Memoise within a workflow key, with tenant, access scope, callable, version, arguments and model settings in identity. Share vendor data through a workflow output rather than a general cache. On expiry block dependents and coalesce one refresh per fingerprint; equal refreshes restore validity.",
+ "One shared vendor refresh serves all authorised invoices; revoking access blocks reuse immediately."],
+[7,0,"What guarantees progress?","Absolute deadlines, explicit outcome classes",
+ "Transport deadlines, retry exhaustion, decision deadlines, observation expiry and provider dedup windows.",
+ "Half-open intervals: at the deadline, expiry wins for new admission while a late confirmation still records. Transport timeouts make a write uncertain, never failed. A request that can never fit a budget errors before admission. Only authoritative evidence resolves an uncertain wait-set member.",
+ "Move a deadline both ways and answer just before, at and after it. No timeout starts a competing write."],
+[8,0,"How does input readiness differ from absence?","Readiness separate from membership",
+ "Stalled sources, partial backfills, permission failures, null and duplicate keys.",
+ "One readiness record per source and partition. Present needs readiness plus exactly one row; absent needs complete coverage; anything else is unavailable and freezes work including cleanup. Never manufacture departures by filtering the driver on a global readiness flag.",
+ "Suppress a source during backfill, restore it with one genuine deletion: only that resource is cleared."],
+[9,1,"What is the smallest complete relational engine?","Static SQL first, driven by insert traces",
+ "Can SQL fixtures drive evaluation, publication, seals, admission and maintenance before the transport exists?",
+ "Generate only the input adapter. Six fact families (definitions, evaluations, returns and acceptances, observations, immutable blocks, operations) each with indexed derived interfaces. Python pins snapshots, verifies wire evidence, serialises admissions and does I/O; it never reconstructs decision history.",
+ "Before adding workers, script evaluations, conflicts, partial outcomes, stale proposals and retirement, and assert every work set and blocked reason."],
+[10,0,"What does an operator need on day one?","Out of the note's scope",
+ "Pausing sends, inspecting evidence, shadow evaluation, fair scheduling, retention and schema changes.",
+ "The recommendations note leaves this open.",""],
+[11,0,"How are agent costs bounded across decisions?","Charge where the call occurs",
+ "A per-turn cap leaves repeated reactive runs unbounded.",
+ "Shared reservations across actions and observations, rolling limits per key and tenant plus a concurrency cap, specialists charged to the parent. Reserve against a stable attempt ID; a retry that bills again charges again, a cached answer or skipped transition never does.",
+ "Two specialists race for the last permitted call; exactly one starts, and a replay cannot spend again."],
+[12,0,"How do we prove incrementality across the system?","Every claim is a two-axis test",
+ "Which work scales with the change, and which with history or fanout?",
+ "Fix the change and grow unrelated data, then fix unrelated data and grow fanout. Record callbacks, rows, bytes, inserts, arrangement changes, CPU and retained bytes; check plans for hidden scans. A missing measurement leaves the claim open.",
+ "Change one of 10,000 entitlements: one changed target and no reads of unrelated payloads."],
+[13,0,"When does a subagent need independent execution?","Nested by default",
+ "Which cases fit a nested run_agent tool, which need a separate workflow, and does any need a child lifecycle?",
+ "Default to a nested specialist tool, read-only at first, with the supervisor owning effects. Use an independent workflow only for a shared, separately refreshed or long-lived finding, keyed by tenant, owner, slot and question revision. A supervisor waiting on its own unpublished output would deadlock, so synchronous delegation stays nested.",
+ "Change only the incident: billing is reused and the supervisor isn't called again. Then change the question mid-wait and revoke an old finding."]];
+document.getElementById('qs').innerHTML=Q.map(q=>`<details class="q${q[1]?' top':''}"${q[1]?' open':''}><summary><span class="n">${q[0]}</span><span>${q[2]}</span><span class="rec">${q[3]}</span></summary><div class="body"><p class="ask">${q[4]}</p><p><b>Recommendation.</b> ${q[5]}</p>${q[6]?`<p class="check"><b>Check.</b> ${q[6]}</p>`:''}</div></details>`).join('');
+}
+</script>
+</body>
+</html>
