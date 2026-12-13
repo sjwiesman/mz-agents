@@ -1,7 +1,6 @@
 ------------------------------- MODULE Model -------------------------------
-(* The rewrite uses Node.tla for evidence and Pin.tla for pinned reads.       *)
-(* The case lifecycle below specifies the archived prototype.                *)
-(* The execution model of mz-workflows, defined in ../MODEL.md.                   *)
+(* This module models the case lifecycle described in ../MODEL.md.             *)
+(* Node.tla models evaluation evidence and Pin.tla models pinned reads.        *)
 (*                                                                             *)
 (* One runtime process at a time, which may crash and restart. Two cases: a    *)
 (* root P and a child C that P declares. The bodies are functions of their     *)

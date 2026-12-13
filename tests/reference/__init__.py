@@ -1,1 +1,1 @@
-"""Executable specifications for the Materialize rewrite."""
+"""Executable specifications for workflow evaluation and ownership on Materialize."""

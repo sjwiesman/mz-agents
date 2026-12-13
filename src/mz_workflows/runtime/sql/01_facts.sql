@@ -1,31 +1,144 @@
-CREATE TABLE deployment (manifest text NOT NULL);
-CREATE TABLE workflows (workflow text NOT NULL, source text NOT NULL);
-CREATE TABLE evaluations (
-    eid text NOT NULL, node_key text NOT NULL, fn text NOT NULL, args text NOT NULL, result text
-);
-CREATE TABLE witnesses (eid text, pos int, source text, k text, expected text, blocked bool);
-CREATE TABLE children (eid text, pos int, child text);
-CREATE TABLE attempts (owner text, seq bigint, eid text, workflow text, row_key text, departed bool);
-CREATE TABLE acceptances (owner text, seq bigint);
+-- The runtime appends immutable evidence and publication decisions. A reader
+-- reconstructs the latest attempt and the accepted result independently.
+-- This file depends only on stored facts. Application views can therefore
+-- consume workflow_outputs without a cycle through the live input adapter.
 
-CREATE VIEW installed AS SELECT manifest FROM deployment;
+-- The runtime and worker must present the installed manifest digest. Each
+-- workflow names the projection whose keys drive its root computations.
+CREATE TABLE deployment (
+    manifest text NOT NULL
+);
+
+CREATE TABLE workflows (
+    workflow text NOT NULL,
+    source text NOT NULL
+);
+
+-- node_key identifies a question within one owner and build. eid identifies
+-- one answer and its evidence. Multiple answers can share a node_key, and
+-- equal answers can depend on different inputs.
+CREATE TABLE evaluations (
+    eid text NOT NULL,
+    node_key text NOT NULL,
+    fn text NOT NULL,
+    args text NOT NULL,
+    -- SQL NULL marks an incomplete or departed evaluation. A successful
+    -- Python None has the non-null JSON encoding 'null'.
+    result text
+);
+
+-- Witnesses and child calls share one ordered sequence of positions per eid.
+-- The root's driver read occupies position -1, before any user code runs.
+-- The first invalid position determines how far the recorded path still holds.
+CREATE TABLE witnesses (
+    eid text,
+    pos int,
+    source text,
+    k text,
+    -- A missing key and a blocked lookup both lack a payload. Only the
+    -- missing key is a value the function can act on.
+    expected text,
+    blocked bool
+);
+
+-- A call binds the exact child evaluation that supplied its result. This edge
+-- also identifies which child's witnesses can invalidate the caller.
+CREATE TABLE children (
+    eid text,
+    pos int,
+    child text
+);
+
+-- owner combines workflow and row_key. seq orders root attempts within that
+-- owner, including blocked attempts, repaired paths and confirmed departures.
+-- The public columns retain the original key without parsing the owner.
+CREATE TABLE attempts (
+    owner text,
+    seq bigint,
+    eid text,
+    workflow text,
+    row_key text,
+    departed bool
+);
+
+-- Acceptance points to a specific attempt. An attempt alone cannot change
+-- the published result, even if its evaluation has a complete return value.
+CREATE TABLE acceptances (
+    owner text,
+    seq bigint
+);
+
+-- The runtime reads the deployment at startup. Its other lookups
+-- during repair are keyed by the evaluation IDs selected in repair_path.
+CREATE VIEW installed AS
+SELECT manifest
+FROM deployment;
+
 CREATE DEFAULT INDEX ON installed;
-CREATE VIEW by_id AS SELECT * FROM evaluations;
+
+CREATE VIEW by_id AS
+SELECT *
+FROM evaluations;
+
 CREATE INDEX eval_idx ON by_id (eid);
-CREATE VIEW reads_by_node AS SELECT * FROM witnesses;
+
+CREATE VIEW reads_by_node AS
+SELECT *
+FROM witnesses;
+
 CREATE INDEX reads_idx ON reads_by_node (eid);
-CREATE VIEW calls_by_node AS SELECT * FROM children;
+
+-- Repair reads a caller's slots in the forward direction. Invalidation
+-- follows the reverse edges from a child to all callers that used it.
+CREATE VIEW calls_by_node AS
+SELECT *
+FROM children;
+
 CREATE INDEX calls_idx ON calls_by_node (eid);
 CREATE INDEX parents_idx ON calls_by_node (child);
-CREATE VIEW latest AS SELECT DISTINCT ON (owner) * FROM attempts ORDER BY owner, seq DESC;
-CREATE INDEX latest_idx ON latest (owner);
-CREATE VIEW accepted_heads AS
-SELECT DISTINCT ON (owner) owner, seq, eid, workflow, row_key, result, departed
-FROM acceptances JOIN attempts USING (owner, seq) JOIN evaluations USING (eid)
+
+-- The newest attempt supplies the path to validate and the sequence to
+-- advance, even while publication still points to an older path.
+CREATE VIEW latest AS
+SELECT DISTINCT ON (owner) *
+FROM attempts
 ORDER BY owner, seq DESC;
-CREATE VIEW standing AS SELECT * FROM accepted_heads WHERE NOT departed;
+
+CREATE INDEX latest_idx ON latest (owner);
+
+-- Select the newest accepted attempt before filtering departures. Filtering
+-- first would make an older accepted value reappear after its driver left.
+CREATE VIEW accepted_heads AS
+SELECT DISTINCT ON (owner)
+    owner,
+    seq,
+    eid,
+    workflow,
+    row_key,
+    result,
+    departed
+FROM acceptances
+JOIN attempts USING (owner, seq)
+JOIN evaluations USING (eid)
+ORDER BY owner, seq DESC;
+
+CREATE VIEW standing AS
+SELECT *
+FROM accepted_heads
+WHERE NOT departed;
+
 CREATE INDEX standing_idx ON standing (owner);
+
+-- SQL consumers read value. Workflow lookups use encoded to preserve the
+-- exact bytes compared by witnesses. Evidence IDs stay out of this projection
+-- so accepting an equal result changes no output row. decision_status exposes
+-- whether the last accepted value is supported by current inputs.
 CREATE MATERIALIZED VIEW workflow_outputs AS
-SELECT workflow, row_key, result::jsonb AS value, result AS encoded
+SELECT
+    workflow,
+    row_key,
+    result::jsonb AS value,
+    result AS encoded
 FROM standing;
+
 CREATE INDEX outputs_idx ON workflow_outputs (workflow, row_key);

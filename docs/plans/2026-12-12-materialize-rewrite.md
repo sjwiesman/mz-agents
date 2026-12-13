@@ -256,12 +256,17 @@ Maintain `direct_mismatches` by keyed left joins of witnesses to current inputs,
 CREATE VIEW invalid_evaluations AS
 WITH MUTUALLY RECURSIVE
     bad (evaluation_id text) AS (
-        SELECT evaluation_id FROM direct_mismatches
+        SELECT evaluation_id
+        FROM direct_mismatches
+
         UNION
+
         SELECT c.evaluation_id
-        FROM children c JOIN bad b ON c.child_evaluation_id = b.evaluation_id
+        FROM children c
+        JOIN bad b ON c.child_evaluation_id = b.evaluation_id
     )
-SELECT evaluation_id FROM bad;
+SELECT evaluation_id
+FROM bad;
 
 CREATE INDEX invalid_by_id ON invalid_evaluations (evaluation_id);
 ```

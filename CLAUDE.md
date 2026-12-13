@@ -1,6 +1,8 @@
 # Working on mz-workflows
 
-Read [README.md](README.md) for the supported API and [PLAN.md](PLAN.md) for the implementation checklist and test commands. This branch is the Materialize-only rewrite. The last prototype is available at `9372e89`.
+Read [README.md](README.md) for the supported API and [PLAN.md](PLAN.md) for the implementation checklist and test commands.
+
+Write comments and docstrings in the present tense. Explain the current behavior, invariants and reasons for non-obvious choices. Keep implementation history and future plans in the design documents.
 
 Keep policy and work selection in static indexed SQL. Generate only the input projection. Append immutable engine facts. Only maintenance may delete. The runtime owns connections, snapshots, validation and admission. Workers are stateless Python functions running over the [wire protocol](docs/protocol.md).
 
