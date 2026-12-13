@@ -1,6 +1,6 @@
 # mz-workflows implementation plan
 
-For the proposed clean-slate design, see [Materialized workflows on Materialize](docs/plans/2026-12-12-materialize-rewrite.md). The phases below describe the prototype.
+For the clean-slate rewrite, start with the [implementation plan](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md). The phases below describe the prototype.
 
 Sources, in order of authority:
 

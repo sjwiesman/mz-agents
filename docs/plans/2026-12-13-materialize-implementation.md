@@ -1,0 +1,154 @@
+# Implementing materialized workflows on Materialize
+
+13 December 2026 · [Design](2026-12-12-materialize-rewrite.md) · [First change](#0a-turn-the-repair-example-into-an-executable-contract) · [First milestone](#first-milestone-the-invoice-demo)
+
+**Start by proving that Materialize can select the next function to invoke.** Feed it recorded traces without a worker. A changed receipt should run one helper. If the answer stays equal, the parent should stay idle. If an earlier guard changed, the helper may no longer be needed. Prove both cases and measure what happens to a long, untouched loop suffix before committing to a storage layout.
+
+The first runnable milestone is an invoice workflow over real Materialize and a real WebSocket with scripted providers. The final milestone adds measured incremental loops and a supervisor with read-only specialists. The [one-edge SQL example](data/2026-12-13-node-repair.sql) demonstrates the starting point. All implementation changes below are pending.
+
+## Delivery order
+
+Treat each checkbox as a reviewable change. Commit it with its tests and evidence. The numbers match the [design stages](2026-12-12-materialize-rewrite.md#7-build-order-and-acceptance-gates). Work in order within a stage unless the diagram shows independent work.
+
+```text
+0A Trace tests ─┬─ 0B SQL graph → 0C Span costs ─┐
+                └─ 0D Ownership and publication ─┘
+    ↓ both paths pass
+1A Inputs and outputs → 1B Worker contract → 1C Pinned invocation
+    ↓
+2A Decisions and timers → 2B Admission → 2C Receipts and waits
+    ↓ invoice demo
+3A Observations and seals → 3B Budgets and retries → 3C Maintenance
+    ↓
+4A SQL spans → 4B Batched execution → 4C Replay equivalence
+    ↓
+5A Agents and specialists → 5B Scaling and final checks
+```
+
+### Repository strategy
+
+Use a dedicated implementation branch based on this plan. Keep the prototype available through Git at `5bb11a5`. Start with isolated tests and draft SQL. Once stage 0 passes, replace the package on the implementation branch with a minimal working package and add one feature at a time. Keep the project name and Python 3.13 toolchain. Avoid a second installable engine, compatibility modes, data migration or protocol negotiation.
+
+| Target area | What to build or carry over |
+| --- | --- |
+| `src/mz_workflows/runtime/sql/` | Ordered static SQL for facts, outputs, inputs, evidence, demand, publication, effects and retention. Generate only the input adapter. |
+| `src/mz_workflows/runtime/` | Installation, indexed transactions, subscriptions, WebSocket routing, verification and serialized appends. Every work item must be reproducible from SQL after process loss. |
+| `proto/`, `src/mz_workflows/protocol/` | One new protobuf contract. Keep useful canonical encoding tests and adapt [typed framing](../../src/mz_workflows/protocol/framed.py). Rebuild identities and proof validation. |
+| `src/mz_workflows/sdk/`, `src/mz_workflows/agents/` | Stateless registry and invocation, the seven primitives, loop and wait helpers, then the native agent library. Keep provider dependencies optional. |
+| `tests/`, `formal/`, `scripts/` | Port invariants, counterexamples and measurement techniques. Preserve the original measurements separately from rewrite results. |
+
+Inventory old suites by invariant before replacing them. Move retained cases into the new test tree as their stages land. Remove the client, events, approvals, DDIR, old protocol, generated per-workflow engine, lifecycle machinery and unused integrations with their dependent examples, scripts and dependencies. Update package exports, entry points, lockfile, contributor instructions and CI together. A minimal installer, runtime launcher and worker launcher suffice. Operations, rollout tooling and multiple concurrent runtime writers remain out of scope.
+
+## Stage 0. Prove the data model
+
+### 0A. Turn the repair example into an executable contract
+
+- [ ] Add `tests/engine/test_node_repair.py` and an isolated Materialize fixture. Start from the [SQL example](data/2026-12-13-node-repair.sql). Separate DDL and stimuli. Follow the scratch database lifecycle of the [engine harness](../../tests/engine/harness.py) without importing the prototype dispatcher. Make every expected result an assertion. Drop only this test's database in `finally`.
+
+Use one trace format for the rest of the project. Each case names the input change or inserted fact, the expected indexed work sets, the standing decision and the observable result. Assert empty sets too. First reproduce these rows in order.
+
+| Change | Next work | Standing hold |
+| --- | --- | --- |
+| Accept parent p1 using child c1 over A | None | Present |
+| Disable the guard and route to B together | Invoke parent only | Present |
+| Restore guard before executing the parent | Invoke child only | Present |
+| Record c2 over B with the same value and no hold | Rebind parent to c2 | Present |
+| Change B before accepting the repair | Withdraw repair, invoke child | Present |
+| Restore B, record and accept the repaired parent | None | Absent |
+| Change A | None | Absent |
+| Change B, then record a different child value | Invoke child, then parent | Absent |
+
+This child models an effectful transition. Repeat with a read-only `compute` child and a parent-owned hold. Build a small cold reference in `tests/reference/` that executes from scratch against scripted values and receipts. Compare results, read sets, waits and declarations. Count actual invocations separately because the cold path deliberately repeats work.
+
+Run this check once the new test exists.
+
+```sh
+MZ_REQUIRED=1 uv run pytest -q tests/engine/test_node_repair.py
+```
+
+### 0B. Generalize from one edge to a graph
+
+- [ ] Replace the fixture's hard-coded guard and single child with immutable nodes, ordered witnesses, child edges, declarations, waits, attempts and acceptances. Implement the [indexed interfaces](2026-12-12-materialize-rewrite.md#durable-facts-and-indexed-interfaces) for `direct_mismatches`, `invalid_evaluations`, `reusable`, `demanded`, `due_nodes`, `repairable` and `publishable`. Use ordinary joins and reductions first and WMR for recursive closure. The harness may append the binding selected by a view. It must never choose which child to repair.
+
+Test two invalid siblings, a shared grandchild, a changed parent read before and after a child, expired evidence, a suspended path and a stale reply for a superseded attempt. Reject cycles and unknown references. Verify a new binding changes which future inputs wake the root. Use a negative control that compares only return values and demonstrate the lost dependency.
+
+### 0C. Measure the failure mode before fixing the schema
+
+- [ ] Build exact, balanced spans from synthetic traces of 64, 256 and 1,024 transitions in `tests/engine/test_span_cost.py`. Keep the prior accepted root, suspend at position zero, mutate a passive leaf, resume, converge and stop early. Record changes in recursive membership, demand, validity, declaration selection and retirement separately. Save query plans and counts alongside the [old baseline](2026-12-12-materialize-rewrite.md#the-loop-cost-contract).
+
+**Block the layout if** moving a root between roles still relabels its descendants, a dormant suffix issues work, or one equal-output leaf forces a full walk. Compare shared child IDs before descending through changes. Isolate real differences such as removing many holds. If costs still grow with the untouched suffix, revise the SQL and rerun this experiment before wiring the SDK.
+
+### 0D. Settle decisions that affect storage
+
+- [ ] Drive publication, absence, waits, admission and retention with hand-written traces and a minimal formal model. Use the [recommendations](2026-12-12-rewrite-recommendations.md) as hypotheses. Record the selected rule and counterexample with each test. These choices require evidence before the corresponding production path ships.
+
+| Design question | First rule to test | Counterexample that must pass |
+| --- | --- | --- |
+| 1, 8. Output validity and readiness | Keep accepted values and current status separate. Require positive readiness for absence. | Suppress inputs during a backfill. Restore with one genuine removal. Only that resource can clear. |
+| 3. Feedback | Start with acyclic declared workflow dependencies. Review actions that can remove their own driver. | Reject a declared cycle. Demonstrate that a reversible action on a self-removing driver can oscillate and exclude that example from supported patterns. |
+| 2, 5. Ownership | Track standing intent, confirmed provider state and pending awaits independently. Reconcile against confirmations. | Hotel succeeds, flight refuses. Catching the refusal retains the declared hotel. A later complete omission clears it. A delayed provider echo cannot cause a duplicate. |
+| 4, 9, 12. SQL and scaling | Maintain demand independently of validity and retention. | Discard all process state and derive the same work sets. Suspending a prefix leaves the retained suffix untouched. |
+
+**Exit** with the trace suite, formal invariants, a measured span experiment and a list of facts, indexes and subscriptions. Carry unresolved choices about observation freshness, progress, costs and specialists into stages 3 and 5.
+
+## Stage 1. Run one reactive function end to end
+
+After all four stage 0 checks pass, build the complete read path before introducing a provider.
+
+- [ ] **1A. Install the relational core.** Move the proven SQL into the package. Install durable facts and the indexed `workflow_outputs` materialized view first, then the application adapter, current inputs, status and work views. Compare two apps byte for byte outside the generated union. Test duplicate, missing, present-null and unready keys. Run parameterized `EXPLAIN PLAN` checks for each point query and inspect subscription plans. Exercise a real source-backed projection and a cross-schema input.
+- [ ] **1B. Define the smallest worker exchange.** Register builds, callable IDs, schemas, codecs and capabilities. Define `Invoke`, `Fetch/Values`, `Lookup/Found` and `RoundResult` with invocation ID and snapshot binding. Implement `rows` and read-only `compute` using the same evaluator. Add fixtures for unknown versus absent keys, exact typed equality, build mismatch, forged reads, unauthorized child handles and an attempt to declare an effect through a nested helper.
+- [ ] **1C. Connect one worker.** Subscribe to due nodes, repairs and publishable roots. Pin a strict serializable read-only transaction, fetch unknown values as discovered, verify traces against supplied evidence, close the pin and insert facts atomically. Recheck the latest valid proposal under the root lock before appending acceptance. On pin loss discard private work. Restart with a different worker and reconstruct pending work from indexed views.
+
+**Exit** with a read-only version of [the invoice example](2026-12-12-materialize-rewrite.md#1-what-an-author-writes). Change a receipt between two fetches and again before publication. Both fetches see one timestamp and the stale answer never publishes. For a stable invoice requiring ten units, 4 → 5 invokes only `fully_received`, 5 → 10 also invokes `review`. Add a direct parent witness and confirm that it independently wakes the parent. Read the accepted result from SQL and another workflow. Invalidate the first result in a three-workflow chain and verify the last consumer loses eligibility until the chain is current.
+
+## Stage 2. Complete the invoice workflow
+
+- [ ] **2A. Publish decisions.** Add `sleep_until` with absolute temporal filters, a latest attempt and a separate standing decision. Derive declarations from the exact accepted graph. A future timer publishes the prefix. A failed replacement freezes confirmed state. Recheck authoritative absence before accepting a departure. Test changing deadlines, backfill, duplicate keys and reappearance.
+- [ ] **2B. Admit actions.** Add `maintain` and `commit`, static reconciliation views and a scripted `Act` worker. Serialize conflicting root and resource admissions. Recheck current evidence before recording the frozen request and attempt, then send. Preserve a durable obligation for each commit. Use a fresh operation sequence for each maintained transition. Park uncertain outcomes until resolution. Inject failure before and after each append, send and receipt. Test lost acknowledgments, conflicting payloads and late confirmation after departure.
+- [ ] **2C. Return receipts.** Implement awaitable handles, `effect_results`, `pending` and `await_demand`. Only requested pending operations may proceed before a complete decision. Use a fresh snapshot to consume a terminal answer. Add SDK-only `ctx.all`. Exercise reversed completion, repeated handles, null, refusal, partial success, A → absent → A and stale evidence mid-wait. A receipt must let the caller construct a subsequent commit. No partial completion should rerun an otherwise unchanged caller while other results remain pending.
+
+### First milestone. The invoice demo
+
+Provide one deterministic command, proposed as `uv run python -m examples.workflows.invoices.demo`, plus an automated test of the same scenario. Use real Materialize, separate runtime and worker processes, deadlines supplied by the invoice view and checked by real temporal filters, and fake providers recording every request. No credentials required.
+
+| Scenario | Evidence to capture |
+| --- | --- |
+| Start short, adjust 4 → 5, then reach 10 before reminder | One set, helper-only repair, one clear, no reminder and an indexed matched result |
+| Remain short until the deadline | Hold persists and one reminder is admitted. Verify the recorded receipt in an awaited variant. |
+| Change eligibility after evaluation but before first admission | Neither a stale send nor a stale clear |
+| Restart after admission with unknown outcome | Original operation identity survives. No competing operation starts. |
+| Remove and restore the driver | Cleanup on confirmed departure. A returning short invoice can reacquire the hold without repeating an admitted reminder. |
+
+Keep providers scripted through this milestone. It proves the decision and recovery paths. External observation refresh, bounded retry and maintenance still need stage 3.
+
+## Stage 3. Finish the primitive contracts
+
+- [ ] **3A. Observations and seals.** Implement `Observe` demand, scoped fingerprints, answer generations, TTL and `step` using the read-only evaluator. Validate the prefix before sealing. Compare the same helper under `compute` and `step` before and after a private input changes. Test equal refresh, stale generations, revoked permissions and cross-tenant isolation. A sealed or abandoned read cannot request a refresh. Resolve question 6 here.
+- [ ] **3B. Progress and budgets.** Add rolling partitions, reservation and settlement facts, bounded retries, provider deduplication windows and separate cleanup capacity. Charge an action once per admission, meter actual provider calls separately and never charge a cache hit. Race two keys for one remaining unit. Distinguish over-limit, impossible requests, expired evidence, refusal and uncertainty. A timeout cannot prove that an action failed. Test answers before, at and after a deadline. Repeat the three-workflow stale-input test with the final action waiting for budget. Cover questions 7 and 11.
+- [ ] **3C. Safe deletion.** Derive indexed `retire_*` IDs from retained references. Drain covering pins under writer exclusion and delete references before payloads in bounded batches. Preserve outstanding attempts, seals, live waits, charged windows, latest heads and commitment identities. Interrupt every batch boundary. Compare public results, work sets, eligibility and the next cold decision before and after cleanup.
+
+**Exit** when all seven primitives work through the same WebSocket and a cold restart preserves decisions, receipts, charge identities and seals. Only maintenance may delete engine facts. All other changes append.
+
+## Stage 4. Make loops incremental across SQL, wire and Python
+
+- [ ] **4A. Compose spans.** Promote the stage 0 experiment to the shared node views. Key each range by seed, start, nominal width and incoming state. Demand the right half only after the left continues. Record the actual stop and leave suspensions incomplete. Compare accepted spans by shared ID to maintain declaration differences. Verify that passive candidates cannot request an observation or authorize a write.
+- [ ] **4B. Lower `ctx.loop` in the SDK.** First drive every recorded miss from SQL. Then batch newly discovered pure calls at the same pin, return compact reused references and verify composition on record. Compare enabled and disabled batching. Force worker loss and pin expiry. Preserve read-only capabilities through nested loops. Exercise awaited maintains and commits in workflow transitions and reject the same operations under `compute` or `step`.
+- [ ] **4C. Prove equivalence.** Port the [13-transition fixture](../../tests/sdk/test_forest_fixture.py) and [cold replay oracle](../../tests/sdk/replay_oracle.py) through the real wire. Require callback sets `[]`, `[5]`, `[5, 6]` and `[5, 6, 10]` for the four [reference cases](2026-12-12-materialize-rewrite.md#verification). Randomize pending answers, stops, nested edits, early convergence and reconnects. Change a witness between reuse and record. Check results, waits, declarations, receipts and actual external requests after every change.
+
+**Exit** when the stage 0 cost test still passes end to end. A clean prefix has logarithmic boundary metadata and zero historical payload reads. A single immediately convergent change runs one callback. An unchanged continuation can carry a changed declaration through acceptance without replaying the suffix.
+
+## Stage 5. Agents and measured completion
+
+- [ ] **5A. Implement `run_agent` as a client of the public API.** Script model turns through observations. Validate staged proposals before the workflow declares actions. Test explicit awaited tools separately. Bind a read-only specialist through `compute` and nested `run_agent`. Use a separate keyed workflow output for independently refreshed findings. Reuse billing after an incident change, skip the supervisor on equal findings and block revoked context. Race specialists for the final budget unit. Add one optional provider adapter after scripted parity. Resolve questions 11 and 13 without introducing an agent scheduler.
+- [ ] **5B. Measure the complete system.** Adapt [the benchmark](../../scripts/loop_bench.py) to record subscription changes as well as point reads, callback counts, hashes, wire bytes, retained payloads, arrangement memory and CPU. Run 16/32/64 model calls, 32 through 512 cursor steps, 1,000 unrelated keys and one change among 10,000 entitlements. Separate actual fanout, full-history prompts, startup and maintenance costs. Save version, commands, raw results and plans in `docs/plans/data/`.
+
+Apply the [design's scaling thresholds](2026-12-12-materialize-rewrite.md#verification), including at most 2.2× cumulative work and bytes per doubling for bounded workloads and 2.5× block metadata and arrangement memory. Report missing measurements as unverified. A fast indexed lookup alone cannot establish incremental maintenance.
+
+**Finish** with passing semantic checks, recorded cost evidence, a runnable invoice and supervisor, and a guide covering the seven primitives, composition, provider guarantees and limitations. Check the wheel and examples in a clean environment. Remove leftover prototype commands, dependencies and documentation that imply support for deleted features.
+
+## Checks for each change
+
+- Add the failing trace first. Compare the SQL decision with the cold reference and repeat through transport once available. Run engine test files individually with `MZ_REQUIRED=1`. A skipped Materialize test is no evidence. Each scratch database must be dropped even on failure.
+- For engine semantics update [MODEL.md](../../formal/MODEL.md), [TLA+](../../formal/spec/Model.tla) and [Lean](../../formal/lean/Model.lean) in the same change. Extend [Replay.tla](../../formal/spec/Replay.tla) for reuse. Run `formal/spec/check.sh` and `formal/lean/check.sh`. Check expected mutation counterexamples as well as successful configurations.
+- For wire changes update [the generator](../../scripts/gen_proto.sh) to target the new contract, regenerate bindings and run `uv run python -m tests.protocol.vectors` and `uv run python -m tests.protocol.fixtures`. Review the resulting golden diffs and reject incompatible builds.
+- Before each commit run `uv run ruff format .`, `uv run ty check`, `uv run ruff check .` and `git diff --check`. Mark a change complete only with a commit and a link to its tests or measurements. Keep design decisions in the design document and progress in this checklist.

@@ -507,6 +507,8 @@ Retain stable external identities across builds and invalidate node keys when co
 
 ## 7. Build order and acceptance gates
 
+Follow the [implementation plan](2026-12-13-materialize-implementation.md) for individual changes, dependencies and the first runnable milestone.
+
 Implement in a clean tree using the current revision as a reference. Port tests by invariant. Each stage should run against a scratch Materialize database with scripted services. Start with the smallest risky vertical slice and keep the same tests as the engine grows.
 
 | Stage | Deliverable | Exit test |
