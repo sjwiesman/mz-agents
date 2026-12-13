@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How incremental loops work</title>
+<meta name="claude:search" content="An interactive lesson on incremental loops in a reactive workflow engine. A live simulator stores loop transitions as a forest of power-of-two blocks; change an input and see which transitions re-run, which ranges are reused and which old blocks are kept as candidates. Then follows how it is stored, checked in SQL with recursive views, carried over the wire and used by agents. Like an annotated algorithm explainer or visual tutorial.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&family=Overpass+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--sea:light-dark(#bfe3ee,#123341);--land:light-dark(#fbfbf2,#0d1c24);--ink:light-dark(#13242e,#e6eef1);
+--mute:light-dark(#4a5d68,#9fb3bc);--brown:light-dark(#a8551b,#e39a62);--mag:light-dark(#d6127e,#ff5cad);
+--deep:light-dark(#1f6f8b,#5fb6d4);--card:light-dark(#ffffff,#132a35);--rule:light-dark(#d8dccf,#24424f);--code:light-dark(#f2f4ea,#0a161c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--land);color:var(--ink);font:16.5px/1.6 Overpass,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:800;font-size:clamp(34px,5vw,52px);line-height:1.05;margin:0 0 14px}
+h2{font-weight:800;font-size:clamp(26px,3.2vw,36px);line-height:1.1;margin:0 0 12px}
+h3{font-weight:800;font-size:19px;margin:22px 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+a{color:var(--mag)}
+code{font:600 .88em 'Overpass Mono',ui-monospace,monospace;overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--code);border:1px solid var(--rule);border-radius:10px;padding:14px 16px;font:14px/1.6 'Overpass Mono',ui-monospace,monospace;margin:0 0 14px}
+pre code{font:inherit}
+.scroll{overflow-x:auto}
+.hero{background:var(--sea)}
+.lede{font-size:clamp(17px,1.6vw,19px);max-width:64ch}
+.small{font-size:14px;color:var(--mute)}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:clamp(18px,3vw,40px);align-items:start}
+nav{position:sticky;top:0;z-index:5;background:var(--land);border-bottom:1px solid var(--rule)}
+nav .scroll{display:flex;gap:4px;max-width:1240px;margin:0 auto;padding:6px max(5vw,16px);white-space:nowrap}
+nav a{flex:none;color:var(--ink);text-decoration:none;font-weight:600;font-size:14.5px;padding:10px 12px;border-radius:8px}
+nav a:hover,nav a:focus-visible{background:var(--sea);outline:none}
+@media(max-width:900px){nav{position:static}}
+/* simulator */
+.sim{background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:clamp(12px,2vw,20px);margin-top:20px}
+.presets{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+button,select{font:600 14.5px Overpass,sans-serif;min-height:44px;padding:8px 12px;border-radius:9px;border:1px solid var(--rule);background:var(--land);color:var(--ink);cursor:pointer}
+select{font-size:16px;padding-right:28px}
+button[aria-pressed=true]{background:var(--ink);color:var(--land);border-color:var(--ink)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+.ctl{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-bottom:14px;padding:12px;border-radius:10px;background:var(--code)}
+.ctl label{display:grid;gap:2px;font-size:13.5px;font-weight:600;color:var(--mute)}
+.strip{display:grid;grid-template-columns:repeat(13,minmax(0,1fr));gap:4px;margin:6px 0 4px}
+.cell{border-radius:7px;padding:6px 0;text-align:center;font-weight:800;font-size:14px;border:2px solid var(--rule);background:var(--land);color:var(--mute)}
+.cell.ran{background:var(--mag);border-color:var(--mag);color:#fff}
+.cell.skip{background:var(--deep);border-color:var(--deep);color:#fff}
+.cell.cand{border-style:dashed;border-color:var(--brown);color:var(--brown)}
+.cell.wait{background:var(--land);border-color:var(--mag);color:var(--mag)}
+.cell small{display:block;font-weight:600;font-size:10.5px;opacity:.85}
+.trees{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:16px;margin-top:12px}
+.tree h4{margin:0 0 4px;font-size:14.5px}
+.tree .scroll{background:var(--code);border-radius:10px;padding:8px}
+.tree svg{display:block;width:100%;min-width:420px;height:auto}
+svg text{font:700 11px Overpass,sans-serif;fill:var(--ink)}
+rect.b{fill:var(--land);stroke:var(--mute);stroke-width:1.2}
+rect.dirty{fill:color-mix(in srgb,var(--brown) 30%,var(--land));stroke:var(--brown);stroke-width:2}
+rect.vis{stroke:var(--ink);stroke-width:2.6}
+rect.ran{fill:var(--mag);stroke:var(--mag)}
+rect.built{fill:color-mix(in srgb,var(--mag) 14%,var(--land));stroke:var(--mag);stroke-width:2}
+rect.reuse{fill:var(--deep);stroke:var(--deep)}
+rect.under{fill:color-mix(in srgb,var(--deep) 16%,var(--land));stroke:color-mix(in srgb,var(--deep) 40%,var(--land))}
+rect.cand{fill:var(--land);stroke:var(--brown);stroke-dasharray:4 3;stroke-width:1.6}
+text.on{fill:#fff}
+.key{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13.5px;color:var(--mute);margin-top:8px}
+.key span::before{content:"";display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px;background:var(--c);border:2px solid var(--s,var(--c))}
+.out{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:10px;margin-top:14px}
+.out div{border-left:3px solid var(--rule);padding:2px 10px}
+.out b{display:block;font-size:13px;color:var(--mute);font-weight:600}
+.out span{font-weight:800;font-size:17px;font-family:'Overpass Mono',monospace;overflow-wrap:anywhere}
+.out .hl{border-left-color:var(--mag)}
+.note{margin:12px 0 0;font-size:15.5px;max-width:none}
+/* misc */
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:9px 10px;border-bottom:1px solid var(--rule)}
+th{font-weight:800;font-size:14px;color:var(--mute)}
+.sea{background:var(--sea)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:18px;margin:16px 0}
+.fig{font-size:clamp(32px,4.5vw,46px);font-weight:800;line-height:1;color:var(--mag)}
+.bars{display:grid;gap:10px;margin:12px 0}
+.bar{display:grid;grid-template-columns:8.5em minmax(0,1fr);gap:10px;align-items:center;font-size:14.5px}
+.bar .r{height:22px;border-radius:4px;display:flex;align-items:center;padding-inline:8px;font-weight:800;font-size:13px;color:#fff;white-space:nowrap}
+.r.a{background:var(--brown)}.r.b{background:var(--deep)}
+ol.steps{list-style:none;padding:0;margin:0;display:grid;gap:12px;counter-reset:s}
+ol.steps li{counter-increment:s;display:grid;grid-template-columns:38px minmax(0,1fr);gap:12px}
+ol.steps li::before{content:counter(s);display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--ink);color:var(--land);font-weight:800}
+ol.steps b{display:block}
+.slider{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin:8px 0}
+input[type=range]{width:min(100%,320px);accent-color:var(--mag);height:44px}
+.big{font:800 22px 'Overpass Mono',monospace}
+.card{background:var(--card);border:1px solid var(--rule);border-radius:12px;padding:14px 16px}
+footer{font-size:14px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:700;color:var(--mute)}.stack td:empty{display:none}.cell small{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero">
+<div class="wrap">
+  <h1>A loop should pay only for what changed</h1>
+  <p class="lede">An incremental loop stores each completed transition as an immutable block. When an input changes, the engine finds the first block whose reads no longer hold, re-runs from there, and splices back in the old suffix as soon as the state matches what it was before. Previously completed iterations cost nothing unless one of their dependencies changes.</p>
+  <p>Below is the design's own test case: a 13-step loop. Each transition <code>i</code> reads <code>row/i</code>. Transition 5 records the row's parity, proposes the row if it is over 10, and stops early if <code>gate/5</code> says so. Transition 6 resets the parity. Transition 12 stops. Pick a change and watch which transitions run.</p>
+
+  <div class="sim" id="sim">
+    <div class="presets" id="presets" aria-label="Scenarios"></div>
+    <div class="ctl">
+      <label for="w5">row/5<select id="w5"><option>2</option><option>3</option><option>4</option><option>12</option></select></label>
+      <label for="w9">row/9<select id="w9"><option>9</option><option>90</option></select></label>
+      <label for="w10">row/10<select id="w10"><option>10</option><option>11</option></select></label>
+      <label for="wg">gate/5<select id="wg"><option>go</option><option>go on</option><option>stop</option><option>pending</option></select></label>
+      <button id="reset" type="button">Start over</button>
+      <span class="small" style="flex-basis:100%">Changing a value re-evaluates against the last run, so changes build on each other.</span>
+    </div>
+    <div class="strip" id="strip" aria-label="Transitions"></div>
+    <div class="key">
+      <span style="--c:var(--deep)">skipped, reused from the old run</span>
+      <span style="--c:var(--mag)">ran in Python</span>
+      <span style="--c:transparent;--s:var(--brown)">kept as a passive candidate</span>
+      <span style="--c:color-mix(in srgb,var(--brown) 30%,transparent);--s:var(--brown)">dirty: a read no longer holds</span>
+    </div>
+    <div class="trees">
+      <div class="tree"><h4>Before: the saved forest, checked against the new inputs</h4><div class="scroll"><svg id="before" viewBox="0 0 728 150" aria-label="Forest before"></svg></div><p class="small" style="margin:4px 0 0">A thick outline marks a block the resume walk looked at.</p></div>
+      <div class="tree"><h4>After: the forest this run saves</h4><div class="scroll"><svg id="after" viewBox="0 0 728 150" aria-label="Forest after"></svg></div><p class="small" style="margin:4px 0 0">Pale blue blocks sit under a reused block and were never opened. Outlined pink blocks are new parents built on the way back up.</p></div>
+    </div>
+    <div class="out" id="out"></div>
+    <p class="note" id="note"></p>
+  </div>
+</div>
+</header>
+
+<nav aria-label="Sections"><div class="scroll">
+<a href="#why">Why</a><a href="#api">The API</a><a href="#forest">The forest</a><a href="#dirty">Finding changes</a><a href="#resume">Resuming</a><a href="#sql">In SQL</a><a href="#wire">Over the wire</a><a href="#effects">Effects &amp; agents</a><a href="#status">What exists</a>
+</div></nav>
+
+<section class="band" id="why">
+<div class="wrap">
+  <h2>Today a growing loop costs the square of its length</h2>
+  <p>The prototype's loops (<code>ctx.loop</code> as an <code>async for</code>, and <code>ctx.each</code>) make each iteration a sealed scope. That avoids replaying earlier iterations, but every close serialises the <b>whole</b> state, and the runtime records and seals it again. A transcript that grows by B bytes per turn therefore writes B × N(N+1)/2 bytes over N turns, and every model request carries the full prompt.</p>
+  <div class="figs">
+    <div><div class="fig">4.0×</div><p class="small">bytes written when a loop appending one 128-byte string goes from 256 to 512 iterations (4,315,519 B to 17,216,255 B). Twice the work, four times the bytes.</p></div>
+    <div><div class="fig">3.8×</div><p class="small">SDK fingerprints when an agent goes from 16 to 32 model calls (288 to 1,088).</p></div>
+    <div><div class="fig">≤ 2.2×</div><p class="small">the release gate: per doubling, after warm-up, for wire bytes, callbacks, hashes and live payload.</p></div>
+  </div>
+  <h3>The cost contract</h3>
+  <p class="small">H is the number of completed transitions in one open decision, W the newly executed ones.</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Workload</th><th>Target</th></tr></thead>
+    <tbody>
+      <tr><td>Resume a clean prefix</td><td>Nothing proportional to H: O(log H) index metadata, one boundary state, the unfinished work.</td></tr>
+      <tr><td>One change, then the state converges</td><td>The affected dependency edges, O(log H) boundary metadata per changed region, and W transitions. Never walk a clean suffix one step at a time.</td></tr>
+      <tr><td>Straight appends</td><td>Fewer than 2n blocks for n transitions.</td></tr>
+      <tr><td>Reading the whole history on purpose</td><td>Pays for what it reads. Sending every prefix to a model still costs quadratic input in total.</td></tr>
+    </tbody>
+  </table></div>
+</div>
+</section>
+
+<section class="band sea" id="api">
+<div class="wrap grid2">
+  <div>
+    <h2>A loop is a transition function the engine can skip</h2>
+    <p>You give the loop a name, an initial state, explicit inputs and a <b>transition</b>. The transition takes a position and the incoming state and returns <code>Continue(state)</code> or <code>Stop(state)</code>. <code>await ctx.loop(...)</code> returns the state in the first <code>Stop</code>.</p>
+    <p>A plain <code>async for</code> body can't be skipped safely, because it can change variables around it. A separate function with explicit arguments can: if its inputs and reads are unchanged, its output is too.</p>
+    <h3>The purity rule</h3>
+    <p>A transition is a deterministic function of its arguments, its versioned code and its recorded reads. No captured mutable variables, process state, network, random numbers or direct clock. It must be a registered module function, not a lambda or closure. Python can't prove this, so there is a debug mode that runs each transition twice and compares.</p>
+    <p>Inside a transition you can read rows, observe, run a nested loop, and (in the rewrite) <code>maintain</code> and <code>commit</code>, including awaiting their results.</p>
+  </div>
+<pre><code>async def process_page(ctx, i, state, order_id):
+    page = await ctx.observe(next_page, order_id,
+                             state.cursor)
+    rule = ctx.rows(shipping_rules).get(page.region)
+    if rule is not None and rule.reserve:
+        res = await ctx.maintain(
+            reserve, Slot(order_id, page.id))
+        receipt = await ctx.commit(
+            notify,
+            Notice(order_id, page.id, res.reference))
+        state = state.record(receipt.message_id)
+    state = state.advance(page.next_cursor)
+    return Stop(state) if page.last else Continue(state)
+
+async def fulfill(ctx, order):
+    return await ctx.loop(
+        "pages", init=Progress(), inputs=order.id,
+        transition=process_page)</code></pre>
+</div>
+</section>
+
+<section class="band" id="forest">
+<div class="wrap">
+  <h2>Transitions are stored like binary addition</h2>
+  <div class="grid2">
+    <div>
+      <p>Each completed transition becomes a <b>leaf</b> covering <code>[i, i+1)</code>. It records the state ID going in, the state ID coming out, whether it stopped, and its direct dependencies: every key it read and the exact value it saw, including "absent".</p>
+      <p>Appending a leaf works like adding 1 to a binary counter. Two adjacent blocks of equal size join into a parent when the left one is aligned to the parent's size, its output is the right one's input, and it did not stop. So a loop of length n has at most one root per set bit of n, and n appends create fewer than 2n blocks.</p>
+      <p>A block's ID is a SHA-256 hash of everything in it: interval, states, stop bit, dependencies, child IDs. Two blocks with one ID are the same computation, so trees can share subtrees freely.</p>
+      <p class="small">The page gives each state an ID from its exact contents. The real code uses a length-framed typed encoding that tells apart absent, null, <code>true</code> and <code>1</code>.</p>
+    </div>
+    <div class="card">
+      <div class="slider"><label for="n" style="font-weight:800">Transitions: <span id="nv" class="big">13</span></label><input type="range" id="n" min="1" max="16" value="13"></div>
+      <div class="scroll"><svg id="bin" viewBox="0 0 896 150" style="display:block;width:100%;min-width:420px;height:auto" aria-label="Forest after n appends"></svg></div>
+      <div class="out" id="binout"></div>
+    </div>
+  </div>
+</div>
+</section>
+
+<section class="band sea" id="dirty">
+<div class="wrap grid2">
+  <div>
+    <h2>Invalidity flows up the tree, never along it</h2>
+    <p>Each leaf owns the exact values its transition read, captured at each read <b>before</b> deduplication across the evaluation, so two leaves reading the same key each keep their own dependency. A leaf is <b>dirty</b> when any of those values differs from the current one. Absent is tracked separately from null, and a value that changes back makes the leaf clean again.</p>
+    <p>A parent is dirty if either child is. The result is a set of dirty blocks found by walking up the tree from changed leaves: one change marks one leaf and its log H ancestors. Nothing walks forward from the leaf through later iterations.</p>
+    <h3>Forced leaves</h3>
+    <p>Some transitions must run on every evaluation: a peek, an approval, a race. Their leaf has a <code>force</code> bit, which spreads upward. A forced block is a hole in a reusable range: the walk descends through it and runs that one leaf, but reuses its clean neighbours.</p>
+  </div>
+  <div>
+    <h3>Used and candidate ranges</h3>
+    <p>A saved run keeps two disjoint sets of root blocks:</p>
+    <ol class="steps">
+      <li><div><b>Used</b>The completed prefix this evaluation actually consumed. These blocks' reads are live: a change invalidates the run and wakes the workflow.</div></li>
+      <li><div><b>Candidate</b>Old blocks after the point where this evaluation stopped or waited, kept only in case the state converges back. They are <b>passive</b>: a change to their reads never wakes anything, drives refreshes or authorises effects. At most one old branch per position; a new stop drops them all.</div></li>
+    </ol>
+    <p style="margin-top:12px">Try "gate/5 pending" in the simulator, then set row/9 to 90: candidate 9 turns dirty, but the waiting run stays valid and nothing runs. Then set gate/5 to "go on" and only 5 and 9 run.</p>
+  </div>
+</div>
+</section>
+
+<section class="band" id="resume">
+<div class="wrap grid2">
+  <div>
+    <h2>Resume: jump over the largest clean block, run one step, repeat</h2>
+    <p>The walk visits the root list once, left to right. At position <code>i</code> with state <code>s</code>, it looks for the largest old block that starts at <code>i</code>, has input <code>s</code>, and is neither dirty nor forced. If the root covering <code>i</code> doesn't qualify, it descends only along the child that contains <code>i</code>. That is one path per boundary, so O(log H) blocks.</p>
+    <p>Found: attach the whole block to the new used cover and jump to its end with its output state, without opening its leaves or fetching their values. Not found: run the transition in Python at <code>i</code>, append the new leaf, and continue from <code>i + 1</code> with its output.</p>
+    <p>Convergence falls out of this: once a fresh transition returns the same state ID the old one did, the next old block's input matches again and the walk jumps.</p>
+    <h3>What counts as "the same state"</h3>
+    <p>The <b>complete continuation</b>: the visible state plus staged proposals, permission provenance, usage and control state. In the simulator, row/5 = 12 keeps the same parity but adds a proposal to the state, so nothing after 5 matches and all of 5 to 12 run.</p>
+  </div>
+<pre><code>evaluate(seed, init):
+  old = used + candidate roots of the saved run
+  bad = dirty blocks of old under current values
+  i, state, used = 0, init, []
+  loop:
+    b = largest block in old starting at i with
+        input == state, not in bad, not forced
+    if b:
+      used = append(used, b)   # share b's subtree
+      i, state = b.hi, b.output
+      if b.stop: return state
+      continue
+    try:
+      r = transition(ctx, i, state, inputs)
+    except Wait:
+      save used, and split(old, i).after
+           as candidates
+      raise
+    used = append(used, leaf(i, state, r, reads))
+    i, state = i + 1, r.state
+    if r is Stop: return state   # no candidates</code></pre>
+</div>
+</section>
+
+<section class="band sea" id="sql">
+<div class="wrap">
+  <h2>In Materialize, the dirty set and the resume point are maintained views</h2>
+  <p>The rewrite moves validity and the resume walk into SQL, so the runtime can look up where to start without loading the history. The plan's scratch script ran on Materialize v26.47.0 with one four-transition loop: tables of blocks, parent-child edges, witnesses (a leaf's reads) and covers (which roots are used or candidate), and recursive views over them.</p>
+  <div class="grid2">
+<pre><code>-- A leaf is bad if a witnessed value changed;
+-- a parent is bad if a child is.
+CREATE VIEW bad_blocks AS
+WITH MUTUALLY RECURSIVE bad (bid int) AS (
+  SELECT w.bid FROM witnesses w
+  LEFT JOIN current_values v ON w.k = v.k
+  WHERE w.expected IS DISTINCT FROM v.val
+  UNION
+  SELECT e.parent FROM edges e
+  JOIN bad b ON e.child = b.bid)
+SELECT bid FROM bad;
+
+-- From the start, jump across clean blocks
+-- until a gap (Python runs there) or a stop.
+CREATE VIEW resume AS
+WITH MUTUALLY RECURSIVE
+  cursor_at (i int, state_id text, done bool) AS (
+    SELECT 0, 's0', false
+    UNION
+    SELECT b.hi, b.outgoing, b.stopped
+    FROM cursor_at c JOIN reusable_at b
+      ON b.lo = c.i AND b.incoming = c.state_id
+    WHERE NOT c.done)
+SELECT i, state_id, done FROM cursor_at c
+WHERE done OR NOT EXISTS (SELECT FROM reusable_at b
+  WHERE b.lo = c.i AND b.incoming = c.state_id);</code></pre>
+    <div>
+      <p><code>reusable_at</code> picks, for each (position, incoming state), the longest clean block in the retained trees, indexed on that pair. That is the lookup a worker makes after each fresh transition. <code>used_declarations</code> joins the used members to their declared effects, so declarations from skipped ranges are kept without Python re-running them.</p>
+      <h3>What the script showed</h3>
+      <p>Clean tree: resume returns the stop at 4 and keeps its hold. A changed rule returns position 1. A matching output at 2 lets the walk jump to 4. Making the suffix a candidate removes its hold from the used declarations. A changed operation receipt invalidates the suffix without waking the prefix.</p>
+      <h3>The known problem: role relabelling</h3>
+      <p>Its <code>members(bid, used)</code> view copies each root's role down to every descendant. When an evaluation suspends at the first transition and the old tree becomes a candidate, every block changes role:</p>
+      <div class="bars" id="relabel"></div>
+      <p>The recommended fix keeps lookup keys independent of the role: store compact covers per role, test whether a block is active by following its ancestor path up to a selected root, and on acceptance compare old and new covers by block ID, descending only where they differ.</p>
+    </div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="wire">
+<div class="wrap grid2">
+  <div>
+    <h2>The worker asks SQL where to start; the runtime checks its claims</h2>
+    <p>Replay data travels in its own <code>Lookup</code>/<code>Found</code> messages, separate from the <code>Fetch</code>/<code>Values</code> used for reads, so it never becomes a read or a dependency. Every lookup is answered from the evaluation's single pinned snapshot.</p>
+    <p>The worker is never trusted to say a block is clean. It reports which IDs it reused and what it ran; the runtime checks every claim against the answers it authorised, and only the runtime builds the new parent blocks.</p>
+  </div>
+  <ol class="steps">
+    <li><div><b>Entry</b>On reaching the loop, look up <code>resume</code> at the pinned timestamp. A cached stop skips every callback. A gap returns just the incoming state and position.</div></li>
+    <li><div><b>After each fresh callback</b>The SDK already knows the next state. It looks up <code>reusable_at(seed, position, state)</code> at the same pin and follows matching ranges, with no new transaction and no per-callback write.</div></li>
+    <li><div><b>Record</b>Each new leaf carries its direct reads, exact declarations, nested loop roots, input and output state, and stop bit, all part of its ID. An unfinished frame records its reads and wait separately and becomes no leaf.</div></li>
+    <li><div><b>Return</b>The worker sends a compact list: reused block IDs and new leaves. Skipped declarations need no retransmission.</div></li>
+    <li><div><b>Verify</b>The runtime checks ownership, the pin, interval continuity, stop placement and evidence, builds the parent headers, and saves the used roots and candidate cuts with the evaluation. It rechecks used roots against current mismatches before authorising any work.</div></li>
+  </ol>
+</div>
+</section>
+
+<section class="band sea" id="effects">
+<div class="wrap grid2">
+  <div>
+    <h2>Skipped transitions still own their effects</h2>
+    <p>A transition's declarations are immutable outputs of its leaf. When a clean range is reused, its declarations still count in the decision with zero sends, because nothing changed. When a later complete decision leaves a range out, its maintained resources are cleared exactly once; its commits stay committed.</p>
+    <p>Two rules keep this safe. A candidate can never authorise anything: no refresh, wakeup or action. And if an early declaration changes while the continuation stays equal, the new declaration replaces the old one even though the whole suffix is reused.</p>
+    <h3>Identity</h3>
+    <p>A loop's <b>seed</b> covers the workflow key, enclosing step, typed path (parent loop names and positions), build, callback, codec, initial state and explicit inputs. A new seed starts empty. Reuse never crosses a code build, a different position or a stop.</p>
+  </div>
+  <div>
+    <h2>An agent is a loop whose transitions alternate</h2>
+    <p><code>run_agent</code> is a library on the public loop: a model transition that <code>observe</code>s the model, then a tool transition. Suppose a trace runs model, lookup, model, read receipt, model at positions 0 to 4:</p>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>What happens</th><th>Where it resumes</th></tr></thead>
+      <tbody>
+        <tr><td>The answer to 4 arrives</td><td>At 4. Nothing before it runs, is fetched or is re-hashed.</td></tr>
+        <tr><td>The receipt changes first</td><td>At 3.</td></tr>
+        <tr><td>3 returns the same continuation</td><td>The answered 4 is reused.</td></tr>
+        <tr><td>3's request to the model changes</td><td>Only the new question is asked. A late answer to the old one can't authorise anything.</td></tr>
+      </tbody>
+    </table></div>
+    <p style="margin-top:12px">Subagents are nested loops inside a tool transition. A mutable closure (like a <code>found</code> set) would be empty when its callback is skipped, so findings must travel in the state.</p>
+  </div>
+</div>
+</section>
+
+<section class="band" id="status">
+<div class="wrap grid2">
+  <div>
+    <h2>What exists on the branch, and what doesn't yet</h2>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Piece</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td><code>protocol/forest.py</code></td><td>Built: leaves, join, append, split, block IDs.</td></tr>
+        <tr><td><code>tests/sdk/forest_oracle.py</code></td><td>Built: the in-memory reference evaluator this page mirrors.</td></tr>
+        <tr><td><code>tests/sdk/test_forest_fixture.py</code></td><td>Built: the 13-transition fixture with exact callback sets, plus property tests.</td></tr>
+        <tr><td><code>docs/plans/data/2026-12-12-loop-views.sql</code></td><td>Ran once on Materialize, for one loop with hand-built blocks.</td></tr>
+        <tr><td>SDK <code>ctx.loop(..., transition=)</code></td><td>Not built. Today's SDK has only sealed loops.</td></tr>
+        <tr><td>Integrated SQL, transport, nested loops at scale</td><td>Unproven: stage 4 of the rewrite plan.</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+  <div>
+    <h3>The fixture's expected callback sets</h3>
+    <p>These are the exact sets <code>test_forest_fixture.py</code> asserts, and what the simulator above reproduces:</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Change</th><th>Runs</th></tr></thead>
+      <tbody id="exp"></tbody>
+    </table></div>
+  </div>
+</div>
+</section>
+
+<footer class="band"><div class="wrap">
+  <p>Sources on <code>materialize-rewrite-plan</code>: <code>docs/plans/2026-12-11-incremental-loops.md</code>, <code>docs/plans/2026-12-12-materialize-rewrite.md</code>, <code>docs/plans/2026-12-12-rewrite-recommendations.md</code>, <code>src/mz_workflows/protocol/forest.py</code>, <code>tests/sdk/forest_oracle.py</code>. Measurements are the design's own diagnostic figures for the prototype. The simulator gives states short ID hashes where the real code uses SHA-256.</p>
+</div></footer>
+
+<script>
+{
+const H=s=>{let h=2166136261;for(let k=0;k<s.length;k++){h^=s.charCodeAt(k);h=Math.imul(h,16777619)}return (h>>>0).toString(36)};
+const P='pending';
+const mkLeaf=(i,inp,out,stop,deps)=>{const ds=Object.entries(deps).sort((a,b)=>a[0]<b[0]?-1:1);return {bid:H(JSON.stringify(['leaf',i,inp,out,stop,ds])),lo:i,hi:i+1,input:inp,output:out,stop,deps:ds}};
+const size=b=>b.hi-b.lo;
+const joinable=(l,r)=>l.hi==r.lo&&size(l)==size(r)&&l.lo%(2*size(l))==0&&l.output==r.input&&!l.stop;
+const join=(l,r)=>({bid:H(JSON.stringify(['node',l.lo,r.hi,l.bid,r.bid])),lo:l.lo,hi:r.hi,input:l.input,output:r.output,stop:r.stop,left:l,right:r});
+function append(c,b){const o=[...c,b];while(o.length>1&&joinable(o[o.length-2],o[o.length-1])){const r=o.pop();o[o.length-1]=join(o[o.length-1],r)}return o}
+function split(c,at){const a=[],z=[];const p=x=>{if(x.hi<=at)a.push(x);else if(x.lo>=at)z.push(x);else{p(x.left);p(x.right)}};c.forEach(p);return [a,z]}
+function all(c){const seen=new Map(),st=[...c];while(st.length){const b=st.pop();if(seen.has(b.bid))continue;seen.set(b.bid,b);if(b.left)st.push(b.left,b.right)}return [...seen.values()]}
+function dirty(c,w){const m={};const bad=b=>{if(!(b.bid in m))m[b.bid]=b.left?(bad(b.left)|bad(b.right))>0:b.deps.some(([k,v])=>w[k]!==v);return m[b.bid]};const s=new Set();for(const b of all(c))if(bad(b))s.add(b.bid);return s}
+
+const INIT={i:0,parity:0,proposal:null};
+const sid=st=>JSON.stringify(st);
+function fx(i,st,rd){const v=rd('row/'+i);const n={...st,i:i+1};
+  if(i==5){n.parity=v%2;if(v>10)n.proposal=v;if(rd('gate/5')=='stop')return{stop:true,state:n}}
+  else if(i==6)n.parity=0;
+  return{stop:i==12,state:n}}
+
+function evaluate(saved,w){
+  const old=[...saved.used,...saved.cand].sort((a,b)=>a.lo-b.lo);
+  const bad=dirty(old,w),visited=new Set();let ri=0;
+  const clean=(i,s)=>{while(ri<old.length&&old[ri].hi<=i)ri++;let b=old[ri];
+    while(b&&b.lo<=i&&i<b.hi){visited.add(b.bid);if(b.lo==i&&b.input==s&&!bad.has(b.bid))return b;if(!b.left)return null;b=i<b.left.hi?b.left:b.right}return null};
+  let i=0,s=sid(INIT),used=[];const ran=[],reused=[];
+  const done=(status,extra)=>({status,used,cand:extra?.cand||[],ran,reused,visited,bad,old,state:JSON.parse(s),on:extra?.on,at:i});
+  for(;;){
+    const b=clean(i,s);
+    if(b){used=append(used,b);reused.push(b);i=b.hi;s=b.output;if(b.stop)return done('stopped');continue}
+    ran.push(i);const deps={};
+    const rd=k=>{const v=w[k];if(v===P)throw{wait:k};if(!(k in deps))deps[k]=v;return v};
+    let r;try{r=fx(i,JSON.parse(s),rd)}catch(e){return done('waiting',{cand:split(old,i)[1],on:e.wait})}
+    const o=sid(r.state);used=append(used,mkLeaf(i,s,o,r.stop,deps));i++;s=o;
+    if(r.stop)return done('stopped');
+  }
+}
+
+const baseWorld=()=>{const w={};for(let i=0;i<=12;i++)w['row/'+i]=i==5?2:i;w['gate/5']='go';w.other=0;return w};
+let world,saved,last;
+function fresh(){world=baseWorld();last=evaluate({used:[],cand:[]},world);saved={used:last.used,cand:last.cand}}
+
+const COLW=56,ROWH=34;
+function drawTree(svg,blocks,cls,cols){
+  const lv=b=>Math.log2(size(b));
+  const top=3;
+  svg.setAttribute('viewBox',`0 0 ${cols*COLW} ${(top+1)*ROWH+12}`);
+  svg.innerHTML=blocks.sort((a,b)=>size(b)-size(a)).map(b=>{const c=cls(b);const x=b.lo*COLW+2,y=(top-lv(b))*ROWH+6,wd=size(b)*COLW-4;
+    const lab=size(b)==1?String(b.lo):`[${b.lo},${b.hi})`;
+    const on=/\b(ran|reuse)\b/.test(c)?' class="on"':'';
+    return `<rect class="b ${c}" x="${x}" y="${y}" width="${wd}" height="${ROWH-8}" rx="5"/><text${on} x="${x+wd/2}" y="${y+17}" text-anchor="middle">${lab}${b.stop?' ■':''}</text>`}).join('');
+}
+
+const $=id=>document.getElementById(id);
+function render(noteText){
+  const r=last;
+  const reusedSet=new Set(),under=new Set();
+  r.reused.forEach(b=>{reusedSet.add(b.bid);all([b]).forEach(x=>{if(x.bid!==b.bid)under.add(x.bid)})});
+  const oldIds=new Set(all(r.old).map(b=>b.bid));
+  const ranLeaf=new Set(all(r.used).filter(b=>!b.left&&r.ran.includes(b.lo)&&!oldIds.has(b.bid)).map(b=>b.bid));
+  const candIds=new Set(all(r.cand).map(b=>b.bid));
+  // strip
+  const pos=[];
+  for(let i=0;i<13;i++){let c='',t='';
+    if(r.ran.includes(i)){c=(r.status=='waiting'&&i==r.at)?'wait':'ran';t=c=='wait'?'waiting':'ran'}
+    else if(r.reused.some(b=>b.lo<=i&&i<b.hi)){c='skip';t='reused'}
+    else if(r.cand.some(b=>b.lo<=i&&i<b.hi)){c='cand';t='candidate'}
+    else t='not reached';
+    pos.push(`<div class="cell ${c}" title="${t}">${i}<small>${t}</small></div>`)}
+  $('strip').innerHTML=pos.join('');
+  drawTree($('before'),all(r.old),b=>(r.bad.has(b.bid)?'dirty':'')+(r.visited.has(b.bid)?' vis':''),13);
+  if(!r.old.length)$('before').innerHTML=`<text x="364" y="70" text-anchor="middle">No saved run yet: everything runs cold.</text>`;
+  drawTree($('after'),[...all(r.used),...all(r.cand).filter(b=>!all(r.used).some(u=>u.bid==b.bid))],b=>ranLeaf.has(b.bid)?'ran':reusedSet.has(b.bid)?'reuse':under.has(b.bid)?'under':candIds.has(b.bid)?'cand':!oldIds.has(b.bid)?'built':'b',13);
+  const st=r.state;
+  $('out').innerHTML=[
+    ['Python ran',`[${r.ran.join(', ')}]`,1],
+    ['Reused ranges',r.reused.length?r.reused.map(b=>`[${b.lo},${b.hi})`).join(' '):'none'],
+    ['Blocks visited',String(r.visited.size)],
+    ['Outcome',r.status=='waiting'?`waiting on ${r.on}`:'stopped'],
+    ['Final state',`parity ${st.parity}, proposal ${st.proposal??'none'}`]
+  ].map(([k,v,h])=>`<div${h?' class="hl"':''}><b>${k}</b><span>${v}</span></div>`).join('');
+  $('note').textContent=noteText||'';
+  $('w5').value=String(world['row/5']);$('w9').value=String(world['row/9']);$('w10').value=String(world['row/10']);$('wg').value=world['gate/5'];
+}
+function step(note){last=evaluate(saved,world);saved={used:last.used,cand:last.cand};render(note)}
+
+const PRE=[
+ ['Cold first run',{},"The first evaluation has nothing saved, so all 13 transitions run. The after-tree is 13 = 8 + 4 + 1: three roots."],
+ ['Unrelated key changes',{other:1},"No leaf read 'other', so nothing is dirty. The walk attaches the three roots whole and runs no transition: a clean resume costs three block visits."],
+ ['row/5: 2 → 4',{'row/5':4},"Leaf 5 and its ancestors are dirty. The walk reuses [0,4) and 4, runs 5, gets the same parity (0), so the state matches and [6,8), [8,12), 12 are spliced back unopened. Only the path above 5 is rebuilt."],
+ ['row/5: 2 → 3',{'row/5':3},"5 now gives parity 1, so 6 must run too. 6 resets the parity to 0, the state converges with the old 7's input, and the rest is reused."],
+ ['row/5 → 3 and row/10 → 11',{'row/5':3,'row/10':11},"Two independent changes. After converging at 6 the walk jumps to 10, finds that leaf dirty, runs it, and reuses 11 and 12."],
+ ['row/5 → 12',{'row/5':12},"The parity is still 0, but 5 now adds a proposal to the state. No later old state carries it, so nothing converges: 5 through 12 all run. Matching visible text never proves convergence; the whole continuation must match."],
+ ['gate/5 → stop',{'gate/5':'stop'},"5 stops early. A new stop drops the old suffix entirely: no candidates are kept. Set gate/5 back to 'go' and 5 to 12 all run again."],
+ ['gate/5 pending',{'gate/5':P},"5 waits on gate/5. The prefix [0,5) is saved as used; old 5 to 12 are kept as passive candidates. Now set row/9 to 90 (nothing runs: candidates can't wake the loop), then gate/5 to 'go on' (5 and 9 run)."]
+];
+$('presets').innerHTML=PRE.map((p,i)=>`<button type="button" data-i="${i}" aria-pressed="false">${p[0]}</button>`).join('');
+const press=i=>[...$('presets').children].forEach((b,j)=>b.setAttribute('aria-pressed',j===i));
+$('presets').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const i=+b.dataset.i;const p=PRE[i];fresh();
+  if(i===0){render(p[2])}else{Object.assign(world,p[1]);step(p[2])}press(i)});
+const onSel=(id,key,num)=>$(id).addEventListener('change',e=>{world[key]=num?+e.target.value:e.target.value;press(-1);
+  step(`Changed ${key} to ${e.target.value}. Re-evaluated against the previous run.`)});
+onSel('w5','row/5',1);onSel('w9','row/9',1);onSel('w10','row/10',1);onSel('wg','gate/5',0);
+$('reset').addEventListener('click',()=>{fresh();press(0);render(PRE[0][2])});
+fresh();Object.assign(world,PRE[3][1]);step(PRE[3][2]);press(3);
+
+// binary addition
+function binDraw(){const n=+$('n').value;$('nv').textContent=n;let c=[],made=new Set();
+  for(let i=0;i<n;i++){const L=mkLeaf(i,'s'+i,'s'+(i+1),false,{});c=append(c,L);all(c).forEach(b=>made.add(b.bid))}
+  const top=4;const svg=$('bin');svg.setAttribute('viewBox',`0 0 ${16*COLW} ${(top+1)*ROWH+12}`);
+  const roots=new Set(c.map(b=>b.bid));
+  svg.innerHTML=all(c).sort((a,b)=>size(b)-size(a)).map(b=>{const x=b.lo*COLW+2,y=(top-Math.log2(size(b)))*ROWH+6,wd=size(b)*COLW-4;const r=roots.has(b.bid);
+    return `<rect class="b ${r?'reuse':'under'}" x="${x}" y="${y}" width="${wd}" height="${ROWH-8}" rx="5"/><text${r?' class="on"':''} x="${x+wd/2}" y="${y+17}" text-anchor="middle">${size(b)==1?b.lo:`[${b.lo},${b.hi})`}</text>`}).join('');
+  $('binout').innerHTML=[['n in binary',n.toString(2)],['Roots',c.map(b=>`[${b.lo},${b.hi})`).join(' ')],['Blocks created',`${made.size} (< 2n = ${2*n})`]].map(([k,v])=>`<div><b>${k}</b><span>${v}</span></div>`).join('')}
+$('n').addEventListener('input',binDraw);binDraw();
+
+// relabel bars
+const RB=[[64,127],[256,511],[1024,2047]];
+$('relabel').innerHTML=RB.map(([h,n])=>`<div class="bar"><div><b>${h.toLocaleString()}</b> transitions</div><div class="r a" style="width:${Math.max(n/2047*100,9)}%">${n.toLocaleString()} blocks relabelled</div></div>`).join('');
+
+// expected sets, computed by the same simulator
+const EXP=[['Nothing relevant',{other:1}],['row/5 = 4',{'row/5':4}],['row/5 = 3',{'row/5':3}],['row/5 = 3, row/10 = 11',{'row/5':3,'row/10':11}],['row/5 = 12',{'row/5':12}],['gate/5 = stop',{'gate/5':'stop'}]];
+$('exp').innerHTML=EXP.map(([t,ch])=>{const w=baseWorld();const a=evaluate({used:[],cand:[]},w);Object.assign(w,ch);const b=evaluate({used:a.used,cand:a.cand},w);return `<tr><td>${t}</td><td><code>[${b.ran.join(', ')}]</code></td></tr>`}).join('');
+}
+</script>
+</body>
+</html>
