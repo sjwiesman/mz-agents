@@ -2,9 +2,9 @@
 
 Rewrite proposal · revised 13 December 2026 · prototype at `0e0ca45` on `incremental-loops-design`
 
-**Materialize maintains a graph of computations. Python supplies stateless functions.** Each row of a driving view demands a root computation. A workflow body, loop iteration, range of iterations and nested agent share one internal representation, a **node**. SQL maintains which evidence is current, which work is needed, what can be reused, what to publish and which operations may run.
+**Materialize maintains a graph of computations. Python supplies stateless functions.** Each row of a driving view demands a root computation. A workflow body, computed helper, loop iteration, range of iterations and nested agent share one internal representation, a **node**. SQL maintains which evidence is current, which work is needed, what can be reused, what to publish and which operations may run.
 
-A workflow adds two rules to the computation graph. Publish a validated root's return as a materialized view. Reconcile its declarations with the external world. Removing the driver withdraws maintained effects. An admitted commit survives. The node model adds no public SDK primitives. Authors never construct nodes or manage a cache.
+A workflow adds two rules to the computation graph. Publish a validated root's return as a materialized view. Reconcile its declarations with the external world. Removing the driver withdraws maintained effects. An admitted commit survives. Authors use `ctx.compute` to give a read-only function its own reactive boundary and `ctx.step` to freeze an answer. They never construct nodes or manage a cache.
 
 Three requirements shape the rewrite. [Workflow outputs are materialized views](#workflow-outputs-are-materialized-views) that SQL and other workflows can consume. [Loop execution must be incremental](#the-loop-cost-contract) through the SQL engine, wire and SDK. [Subagents](#subagents) must work on the same primitives. The [open questions](#8-open-questions) identify which parts of those designs still need proof.
 
@@ -15,10 +15,13 @@ Start with a new schema, SDK and wire format. Keep the prototype as a source of 
 Illustrative Python. The application defines narrow, keyed projections in SQL. Here `open_invoices` supplies the work, `receipts` contains totals per purchase order, and `vendor_terms` supplies the current terms.
 
 ```python
+async def fully_received(ctx, po_id, required_qty):
+    received = ctx.rows(receipts).get(po_id)
+    return received is not None and received.qty >= required_qty
+
 @workflow(over=open_invoices)
 async def review(ctx, invoice):
-    received = ctx.rows(receipts).get(invoice.po_id)
-    if received is not None and received.qty >= invoice.qty:
+    if await ctx.compute(fully_received, invoice.po_id, invoice.qty):
         return "matched"
 
     ctx.maintain(hold_payment, Hold(invoice.id))
@@ -35,7 +38,8 @@ The hold is keyed by invoice. The reminder is keyed by invoice and reminder purp
 | Change | Result |
 | --- | --- |
 | Invoice arrives short, before the deadline | Accept the declarations up to the timer. Set the hold and schedule a wakeup. |
-| Receipt arrives in full | Replace the decision with an empty set. Clear the hold and drop the timer. |
+| Received quantity rises from 4 to 5 of 10, still before the deadline | Run only `fully_received`. It still returns `False`. Repair the evidence and keep the hold and deadline. |
+| Receipt arrives in full | The helper now returns `True`. Re-enter `review`, accept an empty decision, clear the hold and drop the timer. |
 | Instead the deadline passes while short | Re-evaluate at a new snapshot. Keep the existing hold. Request one reminder if permitted. |
 | Permission changes before admission | Block the stale send and re-evaluate. |
 | Invoice disappears after admission, then returns short | Clear any outstanding hold on departure. Reconcile the hold again on return. Never send the same committed reminder again. |
@@ -44,21 +48,37 @@ The application owns membership, aggregation, human decisions and ordering. A re
 
 ### Keep the authoring surface small
 
+The SDK has seven primitives. `ctx.loop`, `ctx.all` and `run_agent` compose them. The loop also gives Materialize a known structure for skipping whole ranges of work.
+
 | Operation | Contract |
 | --- | --- |
 | `ctx.rows(view).get(key)` | Read a declared projection at the invocation timestamp, including absence. Indexing with `[key]` requires presence. A collection query belongs in an upstream view. |
 | `await ctx.observe(fn, *args)` | Read a recorded, repeatable external observation. A miss suspends and requests it. The next invocation reads its result. |
+| `await ctx.compute(fn, *args)` | Track a read-only function independently. Its result stays live while the caller depends on it. Equal answers let SQL repair the caller without invoking it again. |
 | `await ctx.step(fn, *args)` | Freeze a successful computation for this workflow key, step name, version and exact arguments. Changes to its private reads then cease to matter. |
 | `await ctx.sleep_until(when)` | Wait until an absolute timezone-aware deadline. A future deadline publishes the declarations so far. A changed input can move the deadline. |
 | `ctx.maintain(action, value)` | Declare desired state and return an awaitable handle. Awaiting returns the typed result of the matching applied version. Removing the declaration requests cleanup. |
 | `ctx.commit(action, value)` | Declare one irreversible operation and return an awaitable handle. Awaiting returns its recorded typed result. Admission fixes the obligation. |
-| `await ctx.loop(name, init=…, inputs=…, transition=…)` | Evaluate a deterministic sequence with incremental reuse. Transitions can read views, observe, maintain and commit, including awaiting results. |
 
-Use the same rules in the body and a transition. Calling an action declares it. **Await when the decision needs the result.** Awaiting adds a tracked read and lets the engine pursue that particular action before the function finishes. It never changes the action's lifetime. A later accepted decision that omits an awaited maintain requests cleanup, just as for an unawaited maintain. A reused loop iteration still contributes its declarations. A pending or failed replacement cannot withdraw them. An admitted commit survives omission.
+Use `await ctx.loop(name, init=…, inputs=…, transition=…)` for an incremental sequence. Transitions inherit the caller's capabilities. A workflow transition can read views, observe, compute, maintain and commit, including awaiting results.
+
+Calling an action declares it in either the workflow body or a transition. **Await when the decision needs the result.** Awaiting adds a tracked read and lets the engine pursue that particular action before the function finishes. It never changes the action's lifetime. A later accepted decision that omits an awaited maintain requests cleanup, just as for an unawaited maintain. A reused loop iteration still contributes its declarations. A pending or failed replacement cannot withdraw them. An admitted commit survives omission.
 
 A return or future timer publishes the complete set reached so far, including an empty set. Before that point only explicitly awaited actions can start. An unawaited declaration adds no outcome dependency. For example, a workflow declaring 1,000 entitlements can withdraw obsolete grants without waiting for every new provider receipt. Awaiting all 1,000 would make the decision depend on the slowest one.
 
-For example, `await ctx.step(classify, invoice.id, invoice.revision)` can fix an observed classification. Read current permissions and eligibility outside the step on every decision. Use `observe` alone for a quote that should refresh. An application that needs a new classification supplies a new revision.
+### Choose between a helper, compute and step
+
+Consider three ways to call the same read-only function. Assume the only change is a receipt adjustment from 4 to 5 units on an order for 10.
+
+| Call inside `review` | Who watches the receipt? | Python work after the adjustment |
+| --- | --- | --- |
+| `await fully_received(ctx, po_id, qty)` | The enclosing function records the read directly. | Run `review`, including the helper. |
+| `await ctx.compute(fully_received, po_id, qty)` | The helper records the read. The caller depends on its Boolean answer. | Run the helper alone. If the receipt later reaches 10, also run `review`. |
+| `await ctx.step(fully_received, po_id, qty)` | After sealing, the caller reads only the immutable answer. | Neither function runs. Even a delivery of all 10 units would leave the sealed answer false for this identity. |
+
+Use an ordinary helper when it is cheap to rerun the caller. Choose `compute` when a function reads changing inputs and often returns the same answer, or when its result can be reused across changes elsewhere in the caller. Pass only the inputs the function needs. Returning the whole receipt here would make every quantity change visible to the parent. A fully reactive version must produce the same decision as evaluating the helper inline from scratch.
+
+Reserve `step` for decisions that intentionally preserve a past answer. For example, `await ctx.step(classify, invoice.id, invoice.revision)` fixes a classification for one revision. Supply a new revision to classify again. Check live permissions and eligibility outside the step before acting.
 
 ### Wait for independent results with the SDK
 
@@ -131,6 +151,8 @@ A node is a deterministic function applied to explicit inputs. Its **key** ident
 | `value_id` | Canonical typed result, including all caller-visible control tags. Equal values can have different evidence. Verify exact contents on a digest collision. |
 
 A node key is internal. Never derive a business obligation or provider idempotency key from a cached evaluation. Store node arguments by immutable reference so a registered function can run on a fresh worker. Register independently callable functions by build and function ID. Re-enter a local helper through the nearest registered caller if it cannot be reconstructed from explicit arguments. Never serialize a Python closure or suspended coroutine.
+
+**A computed helper is a child node.** Resolve `fn` to a registered function for this build. Key it by the owning root, authorization and call scope, function identity, codec and exact arguments. Record dynamic reads on that child. Record the child reference and the typed value consumed at the caller's ordinal. Keep a direct read made separately by the parent on the parent too. A computed value has no independent driver, publication, budget or effect ownership. When the caller drops the branch, demand ends. Use a workflow output view for a result with independent consumers.
 
 **Two outputs travel separately.** The caller consumes a value. The root also collects declarations from the exact evaluations it used, analogous to [Salsa accumulators](https://salsa-rs.github.io/salsa/tutorial/accumulators.html). A proposal the caller can inspect belongs in the value. A local declaration the engine reconciles belongs to the trace. An awaited receipt becomes a witness. Equal values can cut off Python execution even when a declaration changed.
 
@@ -253,7 +275,7 @@ Drive repair from current drivers and latest attempts. Maintain the first affect
 3. If a repaired child has the same `value_id`, `repairable` supplies a new parent binding with the replacement edge. Retain the parent's local trace and result. Recheck the remaining slots in order. A partial repair is private until all required evidence is valid. Never mutate the old evaluation or mark its stale child valid.
 4. If the value changed, recompute the dependent composition in SQL or invoke the nearest affected Python function. A suspended caller has no completed answer to preserve. Re-enter its function when the awaited value becomes available. Continue until a root can publish, waits, or fails.
 
-For example, a child reads rule A, returns `True` and declares a hold. A routing change makes it read B, still return `True` and omit the hold. SQL can bind the parent to the new child without invoking the parent. The new accepted root watches B and releases the hold. Changing A alone no longer wakes it. If B changes before acceptance, that repair cannot publish or clear anything.
+For example, an effectful loop transition reads rule A, returns `Continue(True)` and declares a hold. A routing change makes it read B, still return `Continue(True)` and omit the hold. SQL can bind the parent to the new child without invoking the parent. The new accepted root watches B and releases the hold. Changing A alone no longer wakes it. If B changes before acceptance, that repair cannot publish or clear anything.
 
 **Runnable check.** Run [the node repair fixture](data/2026-12-13-node-repair.sql) in an empty scratch schema with `psql -X -v ON_ERROR_STOP=1`. On Materialize v26.47.0 the indexed work view selected the root when both the guard and child changed. Restoring the guard selected the child. An equal answer selected a new binding and a change to B withdrew that binding before acceptance. Only accepting the replacement removed the hold from desired state. A later change to A caused no work. The fixture supplies the verified traces and acceptance by hand. It exercises one ordered edge and no external operations.
 
@@ -302,9 +324,15 @@ The placement of the filter in `to_clear` matters. Filtering stale declarations 
 
 A stale or failed replacement **freezes** the last applied external state. It cannot authorize a new set, send or clear from either evaluation. An operation already past admission follows its recovery contract. Keep pending read sets live. Avoid retry loops on unchanged bad input. On reappearance, evaluate afresh before authorizing any further action. A disappearance and return never observed by the engine can coalesce. Step seals and commit identities persist for the same key. Put a new business generation in the relevant keys if the application needs a fresh identity.
 
-### Steps, observations and time
+### Computations and seals
 
-- A new step runs with read, observe and loop capabilities. Return its proposed value and suspend the body at that boundary. Validate the entire evaluation prefix before sealing. On the next run fetch the immutable seal. This costs one extra round per new step and removes nested seal ordering and private effect lifetimes. Exclude nested steps, timers and effect declarations inside a step. Never seal an unfinished or failed computation.
+Both `compute` and `step` run a deterministic read-only function with `rows`, `observe`, nested `compute` and read-only loops. Enforce that restriction through every nested call, tool and replayed reference. Reject `maintain`, `commit`, `sleep_until`, nested `step` and direct I/O. Check scope and capabilities when verifying the returned trace, including reused children. A function can return a typed proposal for its caller to authorize. A model observation still consumes the enclosing budget.
+
+1. **Compute.** On reaching the call, use `Lookup/Found` for the exact node at the caller's `read_at`. A hit supplies the value and proof reference. On a miss the worker may run the function inline at the same pin and return both traces together. A missing observation records the open path and suspends the caller. SQL can subsequently request just that function through `due_nodes` and `Invoke` on any worker. The caller can consume the result without a seal or a separate publication round.
+2. **Step.** Look up the immutable seal first. On a miss use the same read-only evaluation, propose its value and suspend at that boundary. Validate the entire prefix and child evidence before sealing. Never seal an unfinished, failed or stale result. On the next invocation the caller witnesses the seal alone. This costs one extra round per new step. The child's private reads can stop refreshing and its trace can retire once no other reference needs it. A live `compute` of the same function continues to track its own evidence.
+
+### Observations and time
+
 - Scope observation fingerprints to the workflow key, callable, version and exact canonical arguments, including relevant tenant and authorization context. Coalesce demand. A worker executes `Observe` separately and the runtime appends an answer for that fingerprint and refresh generation. Ignore late generations. Calls can repeat after loss. A function that performs a write cannot be an observable.
 - Optional freshness TTL belongs to the observable. An expired live answer blocks admission and triggers one refresh while demanded. Keep the old witness for equality. An equal fresh result restores validity without replaying completed work. A changed result invalidates dependents. On a cold miss wait for the first answer. Sealed and candidate-only reads never refresh. Default model answers have no freshness expiry.
 - Use [temporal filters](https://materialize.com/docs/transform-data/patterns/temporal-filters/) over absolute deadlines for sleep, expiry, settle delays, retries and rolling windows. Record a future wait only when `read_at < deadline`. A deadline already reached returns immediately. No ticking table, per-case Python sleeper or scan. An optional settle delay starts when a particular target becomes continuously eligible and resets on withdrawal or change.
@@ -349,7 +377,7 @@ This design assumes **one active runtime per schema**. Enforce replacement only 
 
 Keep the [branch's reuse contract](2026-12-11-incremental-loops.md#3-reuse-algorithm), [typed encoding](../../src/mz_workflows/protocol/framed.py), [cold reference](../../tests/sdk/replay_oracle.py) and [13-transition fixture](../../tests/sdk/test_forest_fixture.py). Adapt the [forest builder](../../src/mz_workflows/protocol/forest.py) to describe ordinary nodes. A loop adds a rule for composing ranges. It needs no separate validity, publication or scheduling mechanism.
 
-### Calling all four operations in a transition
+### Calling tools in a transition
 
 ```python
 async def process_page(ctx, i, state, order_id):
@@ -371,11 +399,11 @@ async def fulfill(ctx, order):
 
 The first await of a missing reservation ends the evaluation. Only that slot can be placed. The result lets the same transition construct the notice on a later snapshot. A rule change before the notice passes its gate can prevent it. After admission, the notice survives even if the rule later changes and the slot is released. Choose an obligation key that reflects the business promise. For one notice per reservation include the reservation reference. To send only once per page, key by order and page and surface a changed payload as a conflict.
 
-A callback is deterministic given its arguments and recorded reads. Calls emit data. Only workers handling separate observable and action requests perform I/O. Allow nested loops, ban hidden mutable captures and direct time, and inherit restrictions from the enclosing computation. In particular a loop inside a read-only step cannot acquire write capabilities. Use explicit inputs and a seed covering workflow key, enclosing step, typed path, build, callback, codec, initial state and inputs. Avoid unrelated driver fields.
+A callback is deterministic given its arguments and recorded reads. Calls emit data. Only workers handling separate observable and action requests perform I/O. Allow nested loops, ban hidden mutable captures and direct time, and inherit restrictions from the enclosing computation. A loop inside `compute` or `step` stays read-only. A workflow loop with write capabilities can call a computed helper and act on its return in the transition. Use explicit inputs and a seed covering workflow key, enclosing scope and capabilities, typed path, build, callback, codec, initial state and inputs. Avoid unrelated driver fields.
 
 ### Materialize composes the loop
 
-Lower `ctx.loop` to a sequence of balanced spans. A span asks how far execution gets through a fixed range with a given incoming state. Use nominal width in the key so the question is known before discovering a stop. Include actual end, control tag and outgoing state in the answer.
+The SDK lowers `ctx.loop` to a sequence of balanced spans. Transitions and spans share the node machinery with `compute`. A transition that declares effects uses the enclosing workflow's authority, so wrapping every transition in public `ctx.compute` would be incorrect. A span asks how far execution gets through a fixed range with a given incoming state. Use nominal width in the key so the question is known before discovering a stop. Include actual end, control tag and outgoing state in the answer.
 
 ```text
 span(seed, lo, width, state)
@@ -430,7 +458,7 @@ Use persistent sequence handles to share prefixes of large histories. Store prom
 
 ### Keep `run_agent` a library
 
-Implement `run_agent` with the public loop. Alternate a model transition using `observe` and a tool transition using bound reads or observations. Maintain and Commit tools accumulate typed proposals in loop state. Bind business keys, recipient, allowed fields and limits in application code. Validate output and proposals before declaring anything in the outer body. Do not expose a model-selected target by default. A step can freeze a read-only agent's result.
+Implement `run_agent` with the public loop. Alternate a model transition using `observe` and a tool transition using bound reads or observations. Maintain and Commit tools accumulate typed proposals in loop state. Bind business keys, recipient, allowed fields and limits in application code. Validate output and proposals before declaring anything in the outer body. Do not expose a model-selected target by default. Wrap a read-only specialist in `compute` for live findings or `step` for a frozen finding.
 
 Keep staged tools as the default. A model that proposes a write has no receipt until the application actually authorizes it. When a later model turn needs the real result, the author can supply a tool callback that explicitly awaits a bound action in the transition. Feed the typed result back as a tracked tool result. Such a callback gives the model authority to cause a write before a final verdict. Validate permissions and budget first. A turn limit or later model failure cannot retract an admitted commit. This uses the same public primitives and needs no special agent mode in SQL.
 
@@ -444,7 +472,7 @@ Support subagents without requiring a child-workflow lifecycle. Choose the compo
 
 | Need | Proposed implementation | Ownership |
 | --- | --- | --- |
-| A supervisor asks a specialist a question during one decision | A bound tool callback calls `run_agent` on the same context. The specialist is a nested reactive loop. | The enclosing workflow owns the decision and effects. |
+| A supervisor asks a specialist a question during one decision | A bound tool calls `ctx.compute` on a read-only specialist that runs `run_agent` as a nested loop. | The enclosing workflow owns the decision and effects. |
 | Many decisions share a finding, or a specialist must refresh independently | A separate workflow runs over a keyed application view and publishes its typed result as a materialized view. Consumers read it like other data. | The specialist has its own driver, validity and effect ownership. |
 
 For the first pattern, adapt the existing [support supervisor](../../examples/agents/supervisor/app.py). Its billing and technical specialists already return structured findings. Pass bindings explicitly and persist findings in the continuation. A mutable closure such as the example's `found` set would be empty when a callback is skipped.
@@ -456,13 +484,16 @@ async def ask_billing(ctx, question, customer_id):
         tools=[Read(statements, key=customer_id, fields=("invoices",))],
     )
     return answer.output
+
+async def billing_tool(ctx, question, customer_id):
+    return await ctx.compute(ask_billing, question, customer_id)
 ```
 
-The supervisor chooses whether to consult billing. Application code binds the customer, model, tools and limits. Start with read-only specialists. Return the validated finding to the supervisor and let the supervisor declare actions. An explicitly authorized effectful callback follows the ordinary await rules. Never wrap a specialist that uses live data in an opaque observation or seal its findings by default.
+The supervisor chooses whether to consult billing. Application code binds the customer, model, tools and limits. Start with read-only specialists. Return the validated finding to the supervisor and let the supervisor declare actions. Run an explicitly authorized effectful callback outside `compute` and `step` under the ordinary await rules. Never wrap a specialist that uses live data in an opaque observation or seal its findings by default.
 
 Identify each nested invocation by parent path, transition, tool-call slot and explicit inputs. Use the same snapshot within an evaluation and a fresh one after suspension. Record nested dependency edges and retain partial child roots while waiting. Charge model calls to the enclosing budget, bound depth and fanout, and recheck permission evidence before reusing a finding. Give the supervisor only the result it needs.
 
-**Acceptance trace.** Consult billing and technical support on the same ticket. Change only the regional incident. Recompute the affected technical work, reuse billing, and avoid a new supervisor model call if its visible request is identical. If the finding changes, continue from the first affected supervisor turn. Repeat after restart, mid-wait, after permission revocation and with a specialist over budget. A skipped specialist must neither lose a finding nor duplicate a write.
+**Acceptance trace.** Consult billing and technical support on the same ticket. Change only the regional incident. Recompute the affected technical work and reuse billing. If the typed finding stays equal and the supervisor's other inputs remain valid, repair the supervisor edge without invoking its Python function or model. If the finding changes, continue from the first affected supervisor turn. Repeat after restart, mid-wait, after permission revocation and with a specialist over budget. A skipped specialist must neither lose a finding nor duplicate a write.
 
 ## 6. Maintenance
 
@@ -481,9 +512,9 @@ Implement in a clean tree using the current revision as a reference. Port tests 
 | Stage | Deliverable | Exit test |
 | --- | --- | --- |
 | 0. Prove the node rules in SQL | Extend the node repair fixture to drive static views without a worker. Specify the same rules in a cold evaluator and the formal models. Measure early loop suspension before fixing the schema. | Change a guard and a child together. Require no work for the abandoned child. Then change a child's witness and declaration while preserving its value. Require a new binding, no parent invocation and a clear only after acceptance. |
-| 1. Prove the read and output paths | One generated adapter, static indexes, `due_nodes`, strict pin, WebSocket miss, verified evaluation and indexed materialized outputs. Use a real source-backed input as well as tables. | Two fetches straddling a write see one snapshot. Exercise a cross-schema input. SQL and a second workflow consume the same accepted return. Exercise stale, equal, changed, null and withdrawn outputs. Duplicate keys fail closed. |
-| 2. Ship the invoice slice locally | One standing decision, maintain set/replace/clear, commit ledger, wait sets, SDK `ctx.all`, absolute timers, scripted actions and indexed recovery. | Run the table in section 1, move the deadline, restart at each write/send boundary and race withdrawal with admission. No duplicate obligation, leaked hold or stale cleanup. |
-| 3. Add external reads and safeguards | Observations, TTL, steps, budgets, retry windows and maintenance. | Equal refresh causes no new effect. Expired evidence cannot authorize a send. A seal survives changes and cleanup. One budget unit admits one contender. Unknown outcomes block replacements. |
+| 1. Prove the read and output paths | One generated adapter, static indexes, `due_nodes`, read-only `ctx.compute`, strict pin, WebSocket miss, verified evaluation and indexed materialized outputs. Use a real source-backed input as well as tables. | Two fetches straddling a write see one snapshot. Exercise a cross-schema input. SQL and a second workflow consume the same accepted return. Exercise stale, equal, changed, null and withdrawn outputs. Duplicate keys fail closed. |
+| 2. Ship the invoice slice locally | One standing decision, maintain set/replace/clear, commit ledger, wait sets, SDK `ctx.all`, absolute timers, scripted actions and indexed recovery. | Run the invoice changes in section 1, count helper and parent invocations, move the deadline, restart at each write/send boundary and race withdrawal with admission. No duplicate obligation, leaked hold or stale cleanup. |
+| 3. Add external reads and safeguards | Observations, TTL, step seals over the read-only evaluator, budgets, retry windows and maintenance. | Equal refresh causes no new effect. Expired evidence cannot authorize a send. A seal survives changes and cleanup. One budget unit admits one contender. Unknown outcomes block replacements. |
 | 4. Integrate replay | Compose spans with the shared node views for multiple seeds, nested loops and standing roots. Port the forest fixture through protobuf, worker loss and maintenance. Use replay-disabled execution as the oracle. | Match exact callback sets below, including nested invalidation and the change between reuse and record. No speculative calls or effects from candidate ranges. |
 | 5. Add agents and measure | Scripted invoice and supervisor agents on the public loop. Add a provider adapter after parity. Publish query plans, measurements and failure traces. | Meet the cost gates below and the subagent acceptance trace. Verify changed tool bindings, revoked grants, final-turn success, over-limit failure, restart and late answers. |
 
@@ -494,6 +525,8 @@ Implement in a clean tree using the current revision as a reference. Port tests 
 - Start with [the formal execution model](../../formal/MODEL.md), [Model.tla](../../formal/spec/Model.tla), [Replay.tla](../../formal/spec/Replay.tla) and [Model.lean](../../formal/lean/Model.lean). Update prose, TLC and Lean together with each semantic change. Retain replay equivalence, stale-gate exclusion, irreversible admission, held state, seal finality, safe deletion and progress after quiescence. Retire event publication proofs with the feature. Run both formal check scripts and check actual mutation verdicts.
 - Port the relevant [gate](../../tests/engine/test_gate.py), [commit](../../tests/engine/test_commit.py), [invocation](../../tests/engine/test_invoker.py) and [maintenance](../../tests/engine/test_maintenance.py) regressions. Run engine suites one file at a time with `MZ_REQUIRED=1`. Add randomized cold-versus-incremental comparisons of outputs, reads, waits, requests, declarations and actual calls at every boundary. Regenerate protocol fixtures for the new wire contract.
 - Restart with empty runtime queues and fresh workers between every pair of durable facts. Compare demand, selected repairs, outputs and operations. Change the replacement child's witness before acceptance. Exercise a stale repair racing a new driver, a partial nested wait and cleanup of the superseded evidence.
+- Compare the inline and computed invoice checks against the cold evaluator. With a stable driver require only `fully_received` on 4 → 5, then `fully_received` and `review` on 5 → 10. Change an unrelated driver field and require reuse of the helper. Add a direct receipt read in the parent and require re-entry even on equal helper output.
+- Run the same function through `compute` and `step`. Change a private read before sealing, then after sealing. Only the live call should track the latter change. Suspend on an observation, restart on a fresh worker and test nested read-only loops. Reject a write hidden in a nested tool or reused transition before admission.
 - In the 13-transition case require `[]` for clean resume, `[5]` for equal output, `[5, 6]` for divergence then convergence and `[5, 6, 10]` for a second independent change. A difference in staged proposals carried in the continuation prevents suffix reuse. Mutate a candidate while 5 waits. Pause after callback 5 and change its witness before recording. Repeat with a skipped nested leaf.
 - Compare cold and reused declarations as well as results. Await a maintained replacement while the old version stands, then pass its receipt into a commit. Crash after each admission and before every answer. Test successful null, refusal, uncertainty, A → absent → A, changed input before admission, an old response after departure and a failure after a successful await. Skipping a clean leaf must keep its hold with zero sends. Removing that leaf in a complete decision must clear it exactly once. Compare staged and explicitly awaited agent tools on a turn-limit failure.
 - Compare a direct await with a one-element `ctx.all`. Test empty input, repeated handles, mixed observations and effects, reversed completion order, partial failure, uncertainty, restart after the first result and stale evidence during a wait. Run inside and outside a loop. Require one demand per unresolved identity, no repeat send for a confirmed action and no replay per partial result on stable inputs. Check that omitting a previously awaited maintain from the next complete decision releases it, while an omitted commit stays committed.
@@ -573,6 +606,7 @@ Measure each change with unrelated state held fixed, then grow the unrelated sta
 | Stimulus | Target work to verify |
 | --- | --- |
 | Input changes or observation arrives | Affected dependency edges and decisions |
+| A computed helper returns an equal value after a read changes | Repair the affected edges with zero invocations of otherwise valid callers or siblings |
 | Effect confirms | Outstanding waits and actual outcome readers, plus reconciliation for that resource |
 | One of 10,000 declarations changes | The changed declaration and its consequences. Measure Python enumeration, wire bytes, SQL writes and arrangement changes independently. |
 | Unrelated key arrives | No read or replay of existing unrelated cases |
@@ -584,6 +618,6 @@ When should independent resources be separate driving rows? Where do we need sha
 
 ### 13. When does a subagent need independent execution?
 
-- Which use cases fit a specialist tool implemented by nested `run_agent`, and which need a separate workflow over a view? For dynamically requested independent work, can a published request relation provide stable identity, cancellation by withdrawal and result correlation without a child lifecycle?
+- Which use cases fit a specialist tool implemented by `compute` and nested `run_agent`, and which need a separate workflow over a view? For dynamically requested independent work, can a published request relation provide stable identity, cancellation by withdrawal and result correlation without a child lifecycle?
 - How should multiple specialists run concurrently, share budgets and propagate waits, refusals, fallbacks and permission changes? What happens when a supervisor changes its question while an earlier specialist is still working?
 - What concrete example, if any, requires independent child ownership beyond these two patterns? Demonstrate it before adding a new primitive.
