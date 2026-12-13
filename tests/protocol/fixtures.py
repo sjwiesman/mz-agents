@@ -11,8 +11,31 @@ OUT = Path(__file__).with_name("frames.txt")
 def frames() -> str:
     pin = pb.Frame(id="r", read_at="42", invoke=pb.Invoke(owner="review:i", fn="review", args='{"qty":10}'))
     declaration = pb.Declaration(action="hold", payload='"i"')
-    act = pb.Frame(id="op", act=pb.Act(owner="review:i", action="hold", key="i", target='"i"', sequence=1))
+    act = pb.Frame(
+        id="attempt", act=pb.Act(operation="op", owner="review:i", action="hold", key="i", target='"i"', sequence=1)
+    )
+    query = pb.Query(name="price", args='["vendor"]')
     cases = {
+        "step": reply(pin, lookup=pb.Lookup(caller="review", fn="match", args="[10]", step=True)),
+        "propose": reply(
+            pin,
+            result=pb.RoundResult(
+                nodes=[pb.Trace(fn="review", args=pin.invoke.args, slots=[pb.Slot(cached="c")], proposal="p")]
+            ),
+        ),
+        "sealed": reply(
+            pin,
+            result=pb.RoundResult(
+                nodes=[pb.Trace(fn="review", args=pin.invoke.args, slots=[pb.Slot(sealed="s")], result="false")]
+            ),
+        ),
+        "questions": reply(pin, fetch=pb.Fetch(fn="review", observations=[query])),
+        "observation": reply(pin, values=pb.Values(observations=[pb.Answer(handle="q", result="null")])),
+        "observe": pb.Frame(
+            id="attempt", observe=pb.Observe(query=query, fingerprint="f", generation=2)
+        ).SerializeToString(),
+        "measured": reply(act, outcome=pb.Outcome(result="null", usage=2)),
+        "retryable": reply(act, outcome=pb.Outcome(retryable="busy")),
         "requests": reply(pin, fetch=pb.Fetch(fn="review", effects=[declaration])),
         "answers": reply(pin, values=pb.Values(answers=[pb.Answer(handle="a", result="null"), pb.Answer(handle="b")])),
         "wait": reply(

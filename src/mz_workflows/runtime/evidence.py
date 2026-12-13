@@ -5,8 +5,10 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from mz_workflows.protocol import runtime_pb2 as pb
+from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.app import App, Function, encode
+from mz_workflows.sdk.policy import quote
 
 
 def node_key(owner: str, fn: str, args: str) -> str:
@@ -21,7 +23,24 @@ class Declaration(NamedTuple):
     action: str
     key: str
     payload: str
+    budget: str | None
+    bucket: str
+    cost: int
+    meter: str | None
+    pool: str
+    reserve: int
     awaited: bool = False
+
+
+class Observation(NamedTuple):
+    pos: int
+    fingerprint: str
+    name: str
+    args: str
+    expected: str | None
+    meter: str | None
+    pool: str
+    reserve: int
 
 
 @dataclass
@@ -35,6 +54,8 @@ class Proof:
     declarations: list[Declaration] = field(default_factory=list)
     receipts: list[tuple[int, str]] = field(default_factory=list)
     deadline: int | None = None
+    observations: list[Observation] = field(default_factory=list)
+    proposal: str | None = None
 
 
 class Ledger:
@@ -43,6 +64,9 @@ class Ledger:
         self.answers: dict[str, tuple[pb.Declaration, str | None]] = {}
         self.app, self.invoke = app, invoke
         self.allowed = {invoke.fn}
+        self.questions: dict[str, tuple[str, Observation]] = {}
+        self.steps: dict[str, tuple[str, bool]] = {}
+        self.child_keys: dict[str, str] = {}
         self.reads: dict[str, tuple[pb.Fetch, pb.Values]] = {}
         self.cached: dict[str, tuple[str, str]] = {}
         self.misses: set[tuple[str, str, str]] = set()
@@ -78,6 +102,35 @@ class Ledger:
             raise ProtocolError("unbound or mismatched outcome")
         return declared[key], operation
 
+    def question(self, caller: str, query: pb.Query) -> Observation:
+        obs = self.app.observables.get(query.name)
+        if not obs or obs not in self.function(caller).observes:
+            raise ProtocolError("unauthorized observation")
+        args = obs.args.validate_json(query.args, strict=True)
+        if encode(obs.args, args) != query.args:
+            raise ProtocolError("noncanonical observation")
+        key = digest("observe", [self.app.build, self.invoke.owner, obs.name, obs.version, query.args])
+        return Observation(0, key, obs.name, query.args, None, *quote(obs.calls, self.invoke.owner, *args))
+
+    def observed(self, caller: str, q: Observation, row: tuple | None) -> pb.Answer:
+        answer = pb.Answer(handle=uuid4().hex)
+        if row:
+            if row[0].startswith("+"):
+                answer.result = row[0][1:]
+            else:
+                answer.refusal = row[0][1:]
+            q = q._replace(expected=row[0])
+        self.questions[answer.handle] = (caller, q)
+        return answer
+
+    def use_observation(self, proof: Proof, token: str, pos: int, pending: bool):
+        if token not in self.questions:
+            raise ProtocolError("unknown observation")
+        caller, q = self.questions[token]
+        if caller != proof.fn or pending != (q.expected is None):
+            raise ProtocolError("mismatched observation")
+        proof.observations.append(q._replace(pos=pos))
+
     def check_fetch(self, fetch: pb.Fetch) -> None:
         if fetch.source not in self.function(fetch.fn).inputs():
             raise ProtocolError("unauthorized source")
@@ -93,6 +146,8 @@ class Ledger:
     def check_lookup(self, lookup: pb.Lookup) -> str:
         caller = self.function(lookup.caller)
         fn = self.app.functions.get(lookup.fn)
+        if lookup.step and not caller.driver:
+            raise ProtocolError("only roots may seal")
         if fn is None or fn not in caller.calls:
             raise ProtocolError("unauthorized child")
         args = fn.arguments(lookup.args)
@@ -101,7 +156,11 @@ class Ledger:
         return node_key(self.invoke.owner, lookup.fn, lookup.args)
 
     def found(self, lookup: pb.Lookup, hit: tuple | None) -> pb.Found:
-        self.check_lookup(lookup)
+        key = self.check_lookup(lookup)
+        if lookup.step:
+            handle = uuid4().hex
+            self.steps[handle] = (key, hit is not None)
+            return pb.Found(handle=handle, result=hit[0] if hit else None)
         if hit is None:
             self.allowed.add(lookup.fn)
             self.misses.add((lookup.caller, lookup.fn, lookup.args))
@@ -109,6 +168,7 @@ class Ledger:
         eid, result = hit
         handle = uuid4().hex
         self.cached[handle] = (lookup.caller, eid)
+        self.child_keys[eid] = key
         return pb.Found(handle=handle, result=result)
 
     def verify(self, result: pb.RoundResult) -> list[Proof]:
@@ -127,6 +187,11 @@ class Ledger:
                 if blocked:
                     raise ProtocolError("continued after blocked dependency")
                 match slot.WhichOneof("use"):
+                    case "sealed":
+                        if not fn.driver or slot.sealed not in self.steps or not self.steps[slot.sealed][1]:
+                            raise ProtocolError("invalid seal")
+                    case "observation":
+                        self.use_observation(proof, slot.observation, pos, False)
                     case "declare":
                         d = slot.declare
                         resource, kind, key = self.bind(fn, d)
@@ -134,7 +199,20 @@ class Ledger:
                             raise ProtocolError("duplicate resource")
                         resources.add(resource)
                         declared[d.action, d.payload] = len(proof.declarations)
-                        proof.declarations.append(Declaration(pos, resource, kind, d.action, key, d.payload))
+                        action = self.app.actions[d.action]
+                        value_arg = action.payload.validate_json(d.payload, strict=True)
+                        proof.declarations.append(
+                            Declaration(
+                                pos,
+                                resource,
+                                kind,
+                                d.action,
+                                key,
+                                d.payload,
+                                *quote(action.budget, self.invoke.owner, value_arg),
+                                *quote(action.calls, self.invoke.owner, value_arg),
+                            )
+                        )
                     case "receipt":
                         _, operation = self.resolve(slot.receipt, declared, pending=False)
                         assert operation is not None
@@ -168,9 +246,22 @@ class Ledger:
                     raise ProtocolError("invalid timer")
                 proof.deadline = trace.deadline_ms
                 blocked = True
-            if trace.waits:
+            if trace.proposal:
+                child_id = proof.children.get(len(trace.slots) - 1)
+                if (
+                    blocked
+                    or not fn.driver
+                    or not child_id
+                    or self.steps.get(trace.proposal) != (self.child_keys[child_id], False)
+                ):
+                    raise ProtocolError("invalid step proposal")
+                proof.proposal = self.child_keys[child_id]
+                blocked = True
+            if trace.waits or trace.missing:
                 if blocked:
                     raise ProtocolError("multiple suspensions")
+                for pos, token in enumerate(trace.missing, len(trace.slots)):
+                    self.use_observation(proof, token, pos, True)
                 for token in trace.waits:
                     i, _ = self.resolve(token, declared, pending=True)
                     declaration = proof.declarations[i]
@@ -184,6 +275,7 @@ class Ledger:
                 typed = fn.result.validate_json(value, strict=True)
                 if encode(fn.result, typed) != value:
                     raise ProtocolError("noncanonical result")
+            self.child_keys[proof.eid] = node_key(self.invoke.owner, proof.fn, proof.args)
             proofs.append(proof)
         root = proofs[-1]
         if (root.fn, root.args) != (self.invoke.fn, self.invoke.args) or len(referenced) != len(proofs) - 1:

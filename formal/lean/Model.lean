@@ -2082,3 +2082,25 @@ theorem all_terminal (waits terminal : Key → Prop) :
     exact Exists.elim absent (fun k pair => pair.2 (h k pair.1))
 
 end MzAgents.Admission
+
+namespace MzAgents.Provider
+
+/-- A reservation is replaced by the reported cost on settlement. -/
+theorem settlement_bound (used reserved actual limit : Nat)
+    (fits : used + reserved ≤ limit) (bound : actual ≤ reserved) :
+    used + actual ≤ limit :=
+  Nat.le_trans (Nat.add_le_add_left bound used) fits
+
+/-- The half-open guarantee excludes an attempt ending at its boundary. -/
+theorem retry_cutoff {now timeout cutoff : Nat} (expired : cutoff ≤ now + timeout) :
+    ¬ now + timeout < cutoff :=
+  Nat.not_lt.mpr expired
+
+/-- Pruning removes only unreachable IDs. Every live lookup keeps its answer. -/
+theorem retain {K V : Type} (live retiring : K → Prop)
+    [DecidablePred retiring] (store : K → Option V) (safe : ∀ k, live k → ¬retiring k)
+    (k : K) (needed : live k) :
+    (if retiring k then none else store k) = store k := by
+  simp [safe k needed]
+
+end MzAgents.Provider

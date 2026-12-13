@@ -129,6 +129,18 @@ WHERE NOT departed;
 
 CREATE INDEX standing_idx ON standing (owner);
 
+-- Timers publish declarations without a value. Keep the most recent
+-- completed return for reporting until an accepted departure removes it.
+-- Both this head and the ownership head protect their exact attempt.
+CREATE VIEW published_heads AS
+SELECT DISTINCT ON (owner)
+    owner, seq, eid, workflow, row_key, result, departed
+FROM acceptances
+JOIN attempts USING (owner, seq)
+JOIN evaluations USING (eid)
+WHERE result IS NOT NULL OR departed
+ORDER BY owner, seq DESC;
+
 -- SQL consumers read value. Workflow lookups use encoded to preserve the
 -- exact bytes compared by witnesses. Evidence IDs stay out of this projection
 -- so accepting an equal result changes no output row. decision_status exposes
@@ -139,16 +151,7 @@ SELECT
     row_key,
     result::jsonb AS value,
     result AS encoded
-FROM (
-    -- Sleeping publishes a decision without a return. Retain the last
-    -- return for reporting until departure, which removes it permanently.
-    SELECT DISTINCT ON (owner) workflow, row_key, result, departed
-    FROM acceptances
-    JOIN attempts USING (owner, seq)
-    JOIN evaluations USING (eid)
-    WHERE result IS NOT NULL OR departed
-    ORDER BY owner, seq DESC
-) published
+FROM published_heads
 WHERE NOT departed;
 
 CREATE INDEX outputs_idx ON workflow_outputs (workflow, row_key);

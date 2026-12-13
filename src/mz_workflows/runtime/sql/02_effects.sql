@@ -9,6 +9,12 @@ CREATE TABLE declarations (
     action text,
     subkey text,
     payload text,
+    budget text,
+    bucket text,
+    cost bigint,
+    meter text,
+    pool text,
+    reserve bigint,
     awaited bool
 );
 
@@ -66,7 +72,14 @@ CREATE TABLE operations (
     subkey text,
     target text,
     previous text,
-    receipt text
+    receipt text,
+    budget text,
+    bucket text,
+    cost bigint,
+    meter text,
+    pool text,
+    reserve bigint,
+    started_ms bigint
 );
 
 -- Only definitive answers close attempts. The single writer records one
@@ -75,7 +88,9 @@ CREATE TABLE outcomes (
     operation text,
     result text,
     refusal text,
-    evidence text
+    evidence text,
+    final_attempt text,
+    billed bigint
 );
 
 CREATE VIEW operation_history AS
@@ -110,10 +125,25 @@ ORDER BY resource, seq DESC;
 
 CREATE INDEX confirmed_idx ON confirmed (resource);
 
+-- An impossible request has a stable refusal for this deployment. No
+-- provider is contacted and no capacity is consumed. A different payload
+-- under the same key can still qualify for its first admission.
+CREATE TABLE rejections (
+    rejection text,
+    resource text,
+    target text,
+    reason text
+);
+
 -- During uncertainty neither the old nor the requested value is safe to
 -- consume. A definitive refusal of B leaves a previous success for A usable.
 -- A commit has only one operation. Its answer persists across departures.
 CREATE VIEW effect_results AS
+SELECT resource, target, rejection AS operation, NULL::text AS result, reason AS refusal
+FROM rejections
+
+UNION ALL
+
 SELECT c.resource, c.target, c.operation, c.result, c.refusal
 FROM confirmed c
 JOIN operation_heads h USING (resource)
@@ -141,6 +171,18 @@ WHERE d.awaited AND r.operation IS NULL;
 
 CREATE INDEX pending_idx ON pending (eid);
 
+-- A mixed SDK batch wakes only when every missing read and receipt is
+-- available. Readiness is determined by membership, independent of order.
+CREATE VIEW waiting_nodes AS
+SELECT eid FROM declarations WHERE awaited
+UNION
+SELECT eid FROM observation_reads WHERE expected IS NULL;
+
+CREATE VIEW incomplete_nodes AS
+SELECT eid FROM pending
+UNION
+SELECT eid FROM observation_state WHERE expected IS NULL AND payload IS NULL;
+
 -- The terminal slot sorts after every ordinary witness. A changed guard
 -- earlier in the path can therefore discard a wait or a timer altogether.
 CREATE VIEW effect_issues AS
@@ -160,9 +202,16 @@ UNION ALL
 -- outstanding sibling would expand a single batch quadratically.
 SELECT eid, 2147483647
 FROM (
-    SELECT eid FROM declarations WHERE awaited
+    SELECT eid FROM waiting_nodes
     EXCEPT
-    SELECT eid FROM pending
-) ready;
+    SELECT eid FROM incomplete_nodes
+) ready
+
+UNION ALL
+
+-- Once sealed the caller must re-enter through the immutable lookup.
+SELECT eid, 2147483647
+FROM proposals
+JOIN seals USING (step_key);
 
 CREATE INDEX effect_issues_idx ON effect_issues (eid);

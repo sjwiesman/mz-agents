@@ -8,11 +8,18 @@ message Invoke {
   string args = 3;
 }
 message Declaration { string action = 1; string payload = 2; }
+message Query { string name = 1; string args = 2; }
+message Observe {
+  Query query = 1;
+  string fingerprint = 2;
+  int64 generation = 3;
+}
 message Fetch {
   string fn = 1;
   string source = 2;
   string key = 3;
   repeated Declaration effects = 4;
+  repeated Query observations = 5;
 }
 message Answer {
   string handle = 1;
@@ -29,21 +36,25 @@ message Act {
   optional string target = 5;
   optional string previous = 6;
   optional string receipt = 7;
+  string operation = 8;
 }
 message Outcome {
   oneof status {
     string result = 1;
     string refusal = 2;
     bool unknown = 3;
+    string retryable = 4;
   }
+  optional int64 usage = 5;
 }
 message Values {
   string handle = 1;
   optional string payload = 2;
   bool blocked = 3;
   repeated Answer answers = 4;
+  repeated Answer observations = 5;
 }
-message Lookup { string caller = 1; string fn = 2; string args = 3; }
+message Lookup { string caller = 1; string fn = 2; string args = 3; bool step = 4; }
 message Found { string handle = 1; optional string result = 2; }
 message Slot {
   oneof use {
@@ -52,6 +63,8 @@ message Slot {
     uint32 local = 3;
     Declaration declare = 4;
     string receipt = 5;
+    string observation = 6;
+    string sealed = 7;
   }
 }
 message Trace {
@@ -61,6 +74,8 @@ message Trace {
   repeated Slot slots = 4;
   repeated string waits = 5;
   optional int64 deadline_ms = 6;
+  repeated string missing = 7;
+  string proposal = 8;
 }
 message RoundResult { repeated Trace nodes = 1; }
 message Frame {
@@ -77,5 +92,6 @@ message Frame {
     string failure = 10;
     Act act = 11;
     Outcome outcome = 12;
+    Observe observe = 13;
   }
 }

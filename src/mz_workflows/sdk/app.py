@@ -10,6 +10,9 @@ from typing import Any, Literal, get_args, get_origin, get_type_hints
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol.framed import digest, same
+from mz_workflows.sdk.policy import Budget, Observable, Retry, integer, receipt_type
+
+DEFAULT_RETRY = Retry()
 
 
 def encode(schema: TypeAdapter[Any], value: Any) -> str:
@@ -56,6 +59,10 @@ class Action[T, R]:
     payload: TypeAdapter[T]
     result: TypeAdapter[R]
 
+    budget: Budget | None
+    calls: Budget | None
+    retry: Retry
+
     def bind(self, owner: str, raw: str) -> tuple[str, str]:
         value = self.payload.validate_json(raw, strict=True)
         if value is None or encode(self.payload, value) != raw:
@@ -75,6 +82,7 @@ class Function:
     reads: tuple[View | Function, ...]
     calls: tuple[Function, ...]
     actions: tuple[Action, ...]
+    observes: tuple[Observable, ...]
     args: TypeAdapter[Any]
     result: TypeAdapter[Any]
 
@@ -99,6 +107,7 @@ class App:
         self.views: dict[str, View] = {}
         self.functions: dict[str, Function] = {}
         self.actions: dict[str, Action] = {}
+        self.observables: dict[str, Observable] = {}
 
     def view(self, name: str, key: str, model: type[BaseModel], *, readiness: str | None = None) -> View:
         if name.startswith("@") or name in self.views or not name or not model.model_fields:
@@ -107,7 +116,56 @@ class App:
         self.views[name] = view
         return view
 
-    def action(self, kind: Literal["maintain", "commit"], *, key: Callable[[Any], str]):
+    def observable(
+        self,
+        *,
+        version: str = "1",
+        ttl_ms: int | None = None,
+        cooldown_ms: int = 60000,
+        retry: Retry = DEFAULT_RETRY,
+        calls: Budget | None = None,
+    ):
+        if ttl_ms is not None:
+            integer(ttl_ms, minimum=1)
+        integer(cooldown_ms, minimum=1)
+        if not version or retry.dedup_ms:
+            raise ValueError("observations require a version and do not write")
+
+        def register(body) -> Observable:
+            name = body.__name__
+            if name in self.observables or not inspect.iscoroutinefunction(body):
+                raise ValueError("expected a unique async observation")
+            params = list(inspect.signature(body).parameters.values())
+            if any(p.kind != p.POSITIONAL_OR_KEYWORD or p.default is not p.empty for p in params):
+                raise ValueError("expected required positional arguments")
+            hints = get_type_hints(body)
+            types = tuple(hints[p.name] for p in params)
+            schema = TypeAdapter(tuple[types])  # ty: ignore[invalid-type-form]
+            obs = Observable(
+                name,
+                body,
+                version,
+                schema,
+                TypeAdapter(receipt_type(hints["return"])),
+                ttl_ms,
+                cooldown_ms,
+                retry,
+                calls,
+            )
+            self.observables[name] = obs
+            return obs
+
+        return register
+
+    def action(
+        self,
+        kind: Literal["maintain", "commit"],
+        *,
+        key: Callable[[Any], str],
+        budget: Budget | None = None,
+        calls: Budget | None = None,
+        retry: Retry = DEFAULT_RETRY,
+    ):
         def register(body) -> Action:
             name = body.__name__
             params = list(inspect.signature(body).parameters.values())
@@ -125,27 +183,29 @@ class App:
             if get_origin(annotation) is not Operation:
                 raise ValueError("expected Operation[Target, Receipt]")
             payload, receipt = get_args(annotation)
-            if hints.get("return", object()) != receipt:
+            if receipt_type(hints.get("return", object())) != receipt:
                 raise ValueError("action must return the declared receipt type")
-            action = Action(name, kind, key, body, TypeAdapter(payload), TypeAdapter(receipt))
+            action = Action(name, kind, key, body, TypeAdapter(payload), TypeAdapter(receipt), budget, calls, retry)
             self.actions[name] = action
             return action
 
         return register
 
-    def workflow(self, *, over: View, reads=(), calls=(), actions=()):
-        return self._register(over, reads, calls, actions)
+    def workflow(self, *, over: View, reads=(), calls=(), actions=(), observes=()):
+        return self._register(over, reads, calls, actions, observes)
 
-    def compute(self, *, reads=(), calls=()):
-        return self._register(None, reads, calls)
+    def compute(self, *, reads=(), calls=(), observes=()):
+        return self._register(None, reads, calls, (), observes)
 
-    def _register(self, driver, reads, calls, actions=()):
+    def _register(self, driver, reads, calls, actions, observes):
         def register(body) -> Function:
             name = body.__name__
             if name in self.functions or not name.isidentifier() or not inspect.iscoroutinefunction(body):
                 raise ValueError(f"invalid or duplicate async function: {name}")
             if driver is not None and self.views.get(driver.name) is not driver:
                 raise ValueError("unknown driver")
+            if any(self.observables.get(o.name) is not o for o in observes):
+                raise ValueError("unregistered observation")
             for action in actions:
                 if self.actions.get(action.name) is not action:
                     raise ValueError("unregistered action")
@@ -173,6 +233,7 @@ class App:
                 tuple(reads),
                 tuple(calls),
                 tuple(actions),
+                tuple(observes),
                 TypeAdapter(tuple[types]),  # ty: ignore[invalid-type-form]  # Runtime positional schema.
                 TypeAdapter(hints["return"]),
             )
@@ -180,6 +241,21 @@ class App:
             return fn
 
         return register
+
+    def policies(self):
+        for a in self.actions.values():
+            yield (a.kind, a.name, None, None, *vars(a.retry).values())
+        for o in self.observables.values():
+            yield ("observe", o.name, o.ttl_ms, o.cooldown_ms, *vars(o.retry).values())
+
+    def limits(self):
+        limits = {}
+        for b in [a.budget for a in self.actions.values()] + [
+            f.calls for f in (*self.actions.values(), *self.observables.values())
+        ]:
+            if b and limits.setdefault(b.name, (b.limit, b.window_ms)) != (b.limit, b.window_ms):
+                raise ValueError("inconsistent limits for shared budget")
+        return [(name, *values) for name, values in sorted(limits.items())]
 
     @property
     def manifest(self) -> str:
@@ -191,12 +267,27 @@ class App:
                 sorted(f.inputs()),
                 sorted(c.name for c in f.calls),
                 sorted(a.name for a in f.actions),
+                sorted(o.name for o in f.observes),
                 f.args.json_schema(),
                 f.result.json_schema(),
             ]
             for _, f in sorted(self.functions.items())
         ]
         actions = [
-            [a.name, a.kind, a.payload.json_schema(), a.result.json_schema()] for _, a in sorted(self.actions.items())
+            [
+                a.name,
+                a.kind,
+                a.payload.json_schema(),
+                a.result.json_schema(),
+                a.budget and a.budget.name,
+                a.calls and a.calls.name,
+            ]
+            for _, a in sorted(self.actions.items())
         ]
-        return digest("json-v2", [self.build, views, functions, actions])
+        observables = [
+            [o.name, o.version, o.args.json_schema(), o.result.json_schema(), o.calls and o.calls.name]
+            for _, o in sorted(self.observables.items())
+        ]
+        return digest(
+            "json-v3", [self.build, views, functions, actions, observables, sorted(self.policies()), self.limits()]
+        )

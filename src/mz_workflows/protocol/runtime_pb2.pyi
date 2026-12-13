@@ -30,17 +30,37 @@ class Declaration(_message.Message):
     payload: str
     def __init__(self, action: _Optional[str] = ..., payload: _Optional[str] = ...) -> None: ...
 
+class Query(_message.Message):
+    __slots__ = ("name", "args")
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    ARGS_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    args: str
+    def __init__(self, name: _Optional[str] = ..., args: _Optional[str] = ...) -> None: ...
+
+class Observe(_message.Message):
+    __slots__ = ("query", "fingerprint", "generation")
+    QUERY_FIELD_NUMBER: _ClassVar[int]
+    FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
+    GENERATION_FIELD_NUMBER: _ClassVar[int]
+    query: Query
+    fingerprint: str
+    generation: int
+    def __init__(self, query: _Optional[_Union[Query, _Mapping]] = ..., fingerprint: _Optional[str] = ..., generation: _Optional[int] = ...) -> None: ...
+
 class Fetch(_message.Message):
-    __slots__ = ("fn", "source", "key", "effects")
+    __slots__ = ("fn", "source", "key", "effects", "observations")
     FN_FIELD_NUMBER: _ClassVar[int]
     SOURCE_FIELD_NUMBER: _ClassVar[int]
     KEY_FIELD_NUMBER: _ClassVar[int]
     EFFECTS_FIELD_NUMBER: _ClassVar[int]
+    OBSERVATIONS_FIELD_NUMBER: _ClassVar[int]
     fn: str
     source: str
     key: str
     effects: _containers.RepeatedCompositeFieldContainer[Declaration]
-    def __init__(self, fn: _Optional[str] = ..., source: _Optional[str] = ..., key: _Optional[str] = ..., effects: _Optional[_Iterable[_Union[Declaration, _Mapping]]] = ...) -> None: ...
+    observations: _containers.RepeatedCompositeFieldContainer[Query]
+    def __init__(self, fn: _Optional[str] = ..., source: _Optional[str] = ..., key: _Optional[str] = ..., effects: _Optional[_Iterable[_Union[Declaration, _Mapping]]] = ..., observations: _Optional[_Iterable[_Union[Query, _Mapping]]] = ...) -> None: ...
 
 class Answer(_message.Message):
     __slots__ = ("handle", "result", "refusal")
@@ -53,7 +73,7 @@ class Answer(_message.Message):
     def __init__(self, handle: _Optional[str] = ..., result: _Optional[str] = ..., refusal: _Optional[str] = ...) -> None: ...
 
 class Act(_message.Message):
-    __slots__ = ("owner", "action", "key", "sequence", "target", "previous", "receipt")
+    __slots__ = ("owner", "action", "key", "sequence", "target", "previous", "receipt", "operation")
     OWNER_FIELD_NUMBER: _ClassVar[int]
     ACTION_FIELD_NUMBER: _ClassVar[int]
     KEY_FIELD_NUMBER: _ClassVar[int]
@@ -61,6 +81,7 @@ class Act(_message.Message):
     TARGET_FIELD_NUMBER: _ClassVar[int]
     PREVIOUS_FIELD_NUMBER: _ClassVar[int]
     RECEIPT_FIELD_NUMBER: _ClassVar[int]
+    OPERATION_FIELD_NUMBER: _ClassVar[int]
     owner: str
     action: str
     key: str
@@ -68,39 +89,48 @@ class Act(_message.Message):
     target: str
     previous: str
     receipt: str
-    def __init__(self, owner: _Optional[str] = ..., action: _Optional[str] = ..., key: _Optional[str] = ..., sequence: _Optional[int] = ..., target: _Optional[str] = ..., previous: _Optional[str] = ..., receipt: _Optional[str] = ...) -> None: ...
+    operation: str
+    def __init__(self, owner: _Optional[str] = ..., action: _Optional[str] = ..., key: _Optional[str] = ..., sequence: _Optional[int] = ..., target: _Optional[str] = ..., previous: _Optional[str] = ..., receipt: _Optional[str] = ..., operation: _Optional[str] = ...) -> None: ...
 
 class Outcome(_message.Message):
-    __slots__ = ("result", "refusal", "unknown")
+    __slots__ = ("result", "refusal", "unknown", "retryable", "usage")
     RESULT_FIELD_NUMBER: _ClassVar[int]
     REFUSAL_FIELD_NUMBER: _ClassVar[int]
     UNKNOWN_FIELD_NUMBER: _ClassVar[int]
+    RETRYABLE_FIELD_NUMBER: _ClassVar[int]
+    USAGE_FIELD_NUMBER: _ClassVar[int]
     result: str
     refusal: str
     unknown: bool
-    def __init__(self, result: _Optional[str] = ..., refusal: _Optional[str] = ..., unknown: _Optional[bool] = ...) -> None: ...
+    retryable: str
+    usage: int
+    def __init__(self, result: _Optional[str] = ..., refusal: _Optional[str] = ..., unknown: _Optional[bool] = ..., retryable: _Optional[str] = ..., usage: _Optional[int] = ...) -> None: ...
 
 class Values(_message.Message):
-    __slots__ = ("handle", "payload", "blocked", "answers")
+    __slots__ = ("handle", "payload", "blocked", "answers", "observations")
     HANDLE_FIELD_NUMBER: _ClassVar[int]
     PAYLOAD_FIELD_NUMBER: _ClassVar[int]
     BLOCKED_FIELD_NUMBER: _ClassVar[int]
     ANSWERS_FIELD_NUMBER: _ClassVar[int]
+    OBSERVATIONS_FIELD_NUMBER: _ClassVar[int]
     handle: str
     payload: str
     blocked: bool
     answers: _containers.RepeatedCompositeFieldContainer[Answer]
-    def __init__(self, handle: _Optional[str] = ..., payload: _Optional[str] = ..., blocked: _Optional[bool] = ..., answers: _Optional[_Iterable[_Union[Answer, _Mapping]]] = ...) -> None: ...
+    observations: _containers.RepeatedCompositeFieldContainer[Answer]
+    def __init__(self, handle: _Optional[str] = ..., payload: _Optional[str] = ..., blocked: _Optional[bool] = ..., answers: _Optional[_Iterable[_Union[Answer, _Mapping]]] = ..., observations: _Optional[_Iterable[_Union[Answer, _Mapping]]] = ...) -> None: ...
 
 class Lookup(_message.Message):
-    __slots__ = ("caller", "fn", "args")
+    __slots__ = ("caller", "fn", "args", "step")
     CALLER_FIELD_NUMBER: _ClassVar[int]
     FN_FIELD_NUMBER: _ClassVar[int]
     ARGS_FIELD_NUMBER: _ClassVar[int]
+    STEP_FIELD_NUMBER: _ClassVar[int]
     caller: str
     fn: str
     args: str
-    def __init__(self, caller: _Optional[str] = ..., fn: _Optional[str] = ..., args: _Optional[str] = ...) -> None: ...
+    step: bool
+    def __init__(self, caller: _Optional[str] = ..., fn: _Optional[str] = ..., args: _Optional[str] = ..., step: _Optional[bool] = ...) -> None: ...
 
 class Found(_message.Message):
     __slots__ = ("handle", "result")
@@ -111,34 +141,42 @@ class Found(_message.Message):
     def __init__(self, handle: _Optional[str] = ..., result: _Optional[str] = ...) -> None: ...
 
 class Slot(_message.Message):
-    __slots__ = ("read", "cached", "local", "declare", "receipt")
+    __slots__ = ("read", "cached", "local", "declare", "receipt", "observation", "sealed")
     READ_FIELD_NUMBER: _ClassVar[int]
     CACHED_FIELD_NUMBER: _ClassVar[int]
     LOCAL_FIELD_NUMBER: _ClassVar[int]
     DECLARE_FIELD_NUMBER: _ClassVar[int]
     RECEIPT_FIELD_NUMBER: _ClassVar[int]
+    OBSERVATION_FIELD_NUMBER: _ClassVar[int]
+    SEALED_FIELD_NUMBER: _ClassVar[int]
     read: str
     cached: str
     local: int
     declare: Declaration
     receipt: str
-    def __init__(self, read: _Optional[str] = ..., cached: _Optional[str] = ..., local: _Optional[int] = ..., declare: _Optional[_Union[Declaration, _Mapping]] = ..., receipt: _Optional[str] = ...) -> None: ...
+    observation: str
+    sealed: str
+    def __init__(self, read: _Optional[str] = ..., cached: _Optional[str] = ..., local: _Optional[int] = ..., declare: _Optional[_Union[Declaration, _Mapping]] = ..., receipt: _Optional[str] = ..., observation: _Optional[str] = ..., sealed: _Optional[str] = ...) -> None: ...
 
 class Trace(_message.Message):
-    __slots__ = ("fn", "args", "result", "slots", "waits", "deadline_ms")
+    __slots__ = ("fn", "args", "result", "slots", "waits", "deadline_ms", "missing", "proposal")
     FN_FIELD_NUMBER: _ClassVar[int]
     ARGS_FIELD_NUMBER: _ClassVar[int]
     RESULT_FIELD_NUMBER: _ClassVar[int]
     SLOTS_FIELD_NUMBER: _ClassVar[int]
     WAITS_FIELD_NUMBER: _ClassVar[int]
     DEADLINE_MS_FIELD_NUMBER: _ClassVar[int]
+    MISSING_FIELD_NUMBER: _ClassVar[int]
+    PROPOSAL_FIELD_NUMBER: _ClassVar[int]
     fn: str
     args: str
     result: str
     slots: _containers.RepeatedCompositeFieldContainer[Slot]
     waits: _containers.RepeatedScalarFieldContainer[str]
     deadline_ms: int
-    def __init__(self, fn: _Optional[str] = ..., args: _Optional[str] = ..., result: _Optional[str] = ..., slots: _Optional[_Iterable[_Union[Slot, _Mapping]]] = ..., waits: _Optional[_Iterable[str]] = ..., deadline_ms: _Optional[int] = ...) -> None: ...
+    missing: _containers.RepeatedScalarFieldContainer[str]
+    proposal: str
+    def __init__(self, fn: _Optional[str] = ..., args: _Optional[str] = ..., result: _Optional[str] = ..., slots: _Optional[_Iterable[_Union[Slot, _Mapping]]] = ..., waits: _Optional[_Iterable[str]] = ..., deadline_ms: _Optional[int] = ..., missing: _Optional[_Iterable[str]] = ..., proposal: _Optional[str] = ...) -> None: ...
 
 class RoundResult(_message.Message):
     __slots__ = ("nodes",)
@@ -147,7 +185,7 @@ class RoundResult(_message.Message):
     def __init__(self, nodes: _Optional[_Iterable[_Union[Trace, _Mapping]]] = ...) -> None: ...
 
 class Frame(_message.Message):
-    __slots__ = ("id", "read_at", "hello", "invoke", "fetch", "values", "lookup", "found", "result", "failure", "act", "outcome")
+    __slots__ = ("id", "read_at", "hello", "invoke", "fetch", "values", "lookup", "found", "result", "failure", "act", "outcome", "observe")
     ID_FIELD_NUMBER: _ClassVar[int]
     READ_AT_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
@@ -160,6 +198,7 @@ class Frame(_message.Message):
     FAILURE_FIELD_NUMBER: _ClassVar[int]
     ACT_FIELD_NUMBER: _ClassVar[int]
     OUTCOME_FIELD_NUMBER: _ClassVar[int]
+    OBSERVE_FIELD_NUMBER: _ClassVar[int]
     id: str
     read_at: str
     hello: Hello
@@ -172,4 +211,5 @@ class Frame(_message.Message):
     failure: str
     act: Act
     outcome: Outcome
-    def __init__(self, id: _Optional[str] = ..., read_at: _Optional[str] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., invoke: _Optional[_Union[Invoke, _Mapping]] = ..., fetch: _Optional[_Union[Fetch, _Mapping]] = ..., values: _Optional[_Union[Values, _Mapping]] = ..., lookup: _Optional[_Union[Lookup, _Mapping]] = ..., found: _Optional[_Union[Found, _Mapping]] = ..., result: _Optional[_Union[RoundResult, _Mapping]] = ..., failure: _Optional[str] = ..., act: _Optional[_Union[Act, _Mapping]] = ..., outcome: _Optional[_Union[Outcome, _Mapping]] = ...) -> None: ...
+    observe: Observe
+    def __init__(self, id: _Optional[str] = ..., read_at: _Optional[str] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., invoke: _Optional[_Union[Invoke, _Mapping]] = ..., fetch: _Optional[_Union[Fetch, _Mapping]] = ..., values: _Optional[_Union[Values, _Mapping]] = ..., lookup: _Optional[_Union[Lookup, _Mapping]] = ..., found: _Optional[_Union[Found, _Mapping]] = ..., result: _Optional[_Union[RoundResult, _Mapping]] = ..., failure: _Optional[str] = ..., act: _Optional[_Union[Act, _Mapping]] = ..., outcome: _Optional[_Union[Outcome, _Mapping]] = ..., observe: _Optional[_Union[Observe, _Mapping]] = ...) -> None: ...

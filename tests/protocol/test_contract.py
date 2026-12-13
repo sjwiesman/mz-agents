@@ -182,3 +182,72 @@ def test_absolute_timer():
     when = when.replace(tzinfo=None)
     with pytest.raises(ValueError, match="timezone"):
         asyncio.run(evaluate(app, job, exchange, 41))
+
+
+def test_private_observations_and_seal_handles():
+    app = App("private")
+    driver = app.view("a.v", "id", Row)
+
+    @app.observable(version="v1")
+    async def price(tenant: str) -> int:
+        return 1
+
+    @app.compute(observes=[price])
+    async def private(ctx: Ctx, tenant: str) -> int:
+        return await ctx.observe(price, tenant)
+
+    @app.workflow(over=driver, calls=[private])
+    async def root(ctx: Ctx, row: Row) -> int:
+        return await ctx.step(private, "a")
+
+    job = pb.Invoke(fn="root", owner="root:i", args='{"qty":1}')
+    ledger = Ledger(app, job)
+    query = pb.Query(name="price", args='["a"]')
+    with pytest.raises(ProtocolError):
+        ledger.question("root", query)
+    lookup = pb.Lookup(caller="root", fn="private", args=query.args)
+    ledger.found(lookup, None)
+    with pytest.raises(ProtocolError, match="seal"):
+        ledger.check_lookup(pb.Lookup(caller="private", fn="private", args=query.args, step=True))
+    q = ledger.question("private", query)
+    other = ledger.question("private", pb.Query(name="price", args='["b"]'))
+    assert q.fingerprint != other.fingerprint
+    answer = ledger.observed("private", q, ("+1",))
+    with pytest.raises(ProtocolError):
+        ledger.verify(
+            pb.RoundResult(
+                nodes=[pb.Trace(fn="root", args=job.args, result="1", slots=[pb.Slot(observation=answer.handle)])]
+            )
+        )
+    seal = ledger.found(pb.Lookup(caller="root", fn="private", args=query.args, step=True), None)
+    child = ledger.found(pb.Lookup(caller="root", fn="private", args='["b"]'), ("other", "1"))
+    with pytest.raises(ProtocolError, match="proposal"):
+        ledger.verify(
+            pb.RoundResult(
+                nodes=[pb.Trace(fn="root", args=job.args, slots=[pb.Slot(cached=child.handle)], proposal=seal.handle)]
+            )
+        )
+    with pytest.raises(ProtocolError, match="seal"):
+        ledger.verify(
+            pb.RoundResult(nodes=[pb.Trace(fn="root", args=job.args, slots=[pb.Slot(sealed=seal.handle)], result="1")])
+        )
+
+
+def test_policy_validation_and_timeout():
+    from mz_workflows import Budget, Retry
+    from mz_workflows.sdk.worker import call_provider
+
+    with pytest.raises(ValueError):
+        Retry(max_attempts=0)
+    with pytest.raises(ValueError):
+        Retry(timeout_ms=50, dedup_ms=50)
+    with pytest.raises(ValueError):
+        Budget("calls", True, 100)
+    app = App("timeout")
+
+    @app.observable(retry=Retry(timeout_ms=10))
+    async def slow() -> int:
+        await asyncio.sleep(1)
+        return 0
+
+    assert asyncio.run(call_provider(slow)).unknown

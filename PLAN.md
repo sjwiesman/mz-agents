@@ -1,6 +1,6 @@
 # Materialize rewrite
 
-Follow the [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md). Stage 0 proves the logical graph. Stage 1 runs read-only workflows. Stage 2 implements actions, receipts and absolute timers. Stage 3 covers observations, seals, budgets, retries and maintenance.
+Follow the [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md). Stage 0 proves the logical graph. Stage 1 runs read-only workflows. Stage 2 implements actions, receipts and absolute timers. Stage 3 completes the seven primitives and adds provider budgets, bounded retries and maintenance. Stage 4 covers incremental loops.
 
 ## Regression inventory
 
@@ -11,7 +11,7 @@ The [last prototype tree](https://github.com/sjwiesman/mz-agents/tree/9372e89) p
 | Engine invocation, reachability, deployment and narrow reads | [Installation](tests/engine/test_install.py), [pinned reads](tests/engine/test_read_path.py) and [graph](tests/engine/test_node_repair.py) |
 | Canonical values, wire fixtures and worker dispatch | [Read protocol](tests/protocol/test_contract.py) and restart scenarios |
 | Gate, commit, takeback, rules and argument replacement | [Ownership traces](tests/engine/test_node_ownership.py), [admission and crash tests](tests/engine/test_effects.py) |
-| Seals, budgets, TTL and maintenance | Stage 3, including retirement after a blocked attempt |
+| Seals, budgets, TTL and maintenance | [Provider tests](tests/engine/test_providers.py) and [interrupted cleanup](tests/engine/test_maintenance.py) |
 | Replay, forest oracle, nested loops and scaling | [Span costs](tests/engine/test_span_cost.py), then stages 4 and 5 against the archived cold evaluator |
 | Policy, toolbox and examples | Stage 5 scripted agents and supervisor |
 | Client events, approval, DDIR, held peeks, legacy integrations and rollout | Retired with their mechanisms |

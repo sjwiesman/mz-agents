@@ -1,5 +1,6 @@
 """A worker keeps only the values supplied for the current invocation."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -9,6 +10,7 @@ from websockets.asyncio.client import connect
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError, decode, reply
 from mz_workflows.sdk.app import Action, App, EffectFailed, Function, Operation, View, encode
+from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, integer
 
 Exchange = Callable[[pb.Fetch | pb.Lookup], Awaitable[pb.Frame]]
 
@@ -53,7 +55,7 @@ class Rows:
 class EffectHandle[R]:
     """A declaration can be awaited repeatedly within the same execution."""
 
-    def __init__(self, ctx: "Ctx", action: Action[Any, R], payload: str):
+    def __init__(self, ctx: "Ctx", action: Action[Any, R] | Observable[R], payload: str):
         self.ctx, self.trace = ctx, ctx.trace
         self.action, self.payload = action, payload
 
@@ -67,7 +69,7 @@ class EffectHandle[R]:
 class Ctx:
     def __init__(self, fn: Function, result: pb.RoundResult, exchange: Exchange, read_at: int = 0):
         self.read_at = read_at
-        self.answers: dict[tuple[str, str], pb.Answer] = {}
+        self.answers: dict[tuple[bool, str, str], pb.Answer] = {}
         self.fn, self.result, self.exchange = fn, result, exchange
         self.reads: dict[tuple[str, str], pb.Values] = {}
         self.computed: dict[tuple[str, str], tuple[pb.Slot, str | None]] = {}
@@ -98,29 +100,60 @@ class Ctx:
         self.trace.slots.add(declare=pb.Declaration(action=action.name, payload=raw))
         return EffectHandle(self, action, raw)
 
+    def observe[R](self, fn: Observable[R], *args: Any) -> EffectHandle[R]:
+        if fn not in self.fn.observes:
+            raise ProtocolError("unauthorized observation")
+        return EffectHandle(self, fn, encode(fn.args, args))
+
+    async def step(self, fn: Function, *args: Any) -> Any:
+        if not self.fn.driver or fn not in self.fn.calls:
+            raise ProtocolError("step requires an authorized workflow call")
+        lookup = pb.Lookup(caller=self.fn.name, fn=fn.name, args=encode(fn.args, args), step=True)
+        hit = (await self.exchange(lookup)).found
+        if hit.HasField("result"):
+            self.trace.slots.add(sealed=hit.handle)
+            return fn.result.validate_json(hit.result, strict=True)
+        # A blocked helper stops here. Only a complete child can be proposed.
+        await self.compute(fn, *args)
+        self.trace.proposal = hit.handle
+        raise _Blocked()
+
     async def all(self, *handles: EffectHandle) -> tuple:
         # Discover the whole wait set at this pin before recording a suspension.
         keys = []
         for handle in handles:
             if handle.ctx is not self or handle.trace is not self.trace:
                 raise ProtocolError("handle belongs to a different execution")
-            keys.append((handle.action.name, handle.payload))
+            keys.append((isinstance(handle.action, Observable), handle.action.name, handle.payload))
         missing = dict.fromkeys(k for k in keys if k not in self.answers)
         if missing:
-            request = pb.Fetch(fn=self.fn.name, effects=[pb.Declaration(action=a, payload=p) for a, p in missing])
-            batch = (await self.exchange(request)).values.answers
-            self.answers.update(zip(missing, batch, strict=True))
-        answers = [self.answers[k] for k in keys]
-        waits = dict.fromkeys(a.handle for a in answers if not a.WhichOneof("terminal"))
-        if waits:
-            self.trace.waits.extend(waits)
+            effects = [k for k in missing if not k[0]]
+            observations = [k for k in missing if k[0]]
+            request = pb.Fetch(
+                fn=self.fn.name,
+                effects=[pb.Declaration(action=a, payload=p) for _, a, p in effects],
+                observations=[pb.Query(name=a, args=p) for _, a, p in observations],
+            )
+            batch = (await self.exchange(request)).values
+            self.answers.update(zip(effects, batch.answers, strict=True))
+            self.answers.update(zip(observations, batch.observations, strict=True))
+        for key in dict.fromkeys(keys):
+            answer = self.answers[key]
+            if not answer.WhichOneof("terminal"):
+                (self.trace.missing if key[0] else self.trace.waits).append(answer.handle)
+        if self.trace.missing or self.trace.waits:
             raise _Blocked()
-        for token in dict.fromkeys(a.handle for a in answers):
-            self.trace.slots.add(receipt=token)
+        for key in dict.fromkeys(keys):
+            token = self.answers[key].handle
+            if key[0]:
+                self.trace.slots.add(observation=token)
+            else:
+                self.trace.slots.add(receipt=token)
         results = []
-        for h, answer in zip(handles, answers, strict=True):
+        for h, key in zip(handles, keys, strict=True):
+            answer = self.answers[key]
             if answer.HasField("refusal"):
-                raise EffectFailed(answer.refusal)
+                raise (ObservationFailed if key[0] else EffectFailed)(answer.refusal)
             results.append(h.action.result.validate_json(answer.result, strict=True))
         return tuple(results)
 
@@ -178,7 +211,7 @@ async def perform(app: App, frame: pb.Frame) -> pb.Outcome:
     request = frame.act
     action = app.actions[request.action]
     op = Operation(
-        frame.id,
+        request.operation,
         request.owner,
         request.key,
         request.sequence,
@@ -186,21 +219,38 @@ async def perform(app: App, frame: pb.Frame) -> pb.Outcome:
         action.payload.validate_json(request.previous, strict=True) if request.HasField("previous") else None,
         action.result.validate_json(request.receipt, strict=True) if request.HasField("receipt") else None,
     )
+    return await call_provider(action, op)
+
+
+async def call_provider(provider: Action | Observable, *args: Any) -> pb.Outcome:
     try:
-        receipt = await action.body(op)
-    except EffectFailed as exc:
+        async with asyncio.timeout(provider.retry.timeout_ms / 1000):
+            receipt = await provider.body(*args)
+    except Retryable as exc:
+        return pb.Outcome(retryable=str(exc))
+    except (EffectFailed, ObservationFailed) as exc:
+        if isinstance(provider, Observable) != isinstance(exc, ObservationFailed):
+            return pb.Outcome(unknown=True)
         return pb.Outcome(refusal=str(exc))
     except Exception:  # noqa: BLE001
         # A transport or handler failure gives no evidence of non-delivery.
         return pb.Outcome(unknown=True)
-    return pb.Outcome(result=encode(action.result, receipt))
+    if isinstance(receipt, Measured):
+        return pb.Outcome(result=encode(provider.result, receipt.value), usage=integer(receipt.units))
+    return pb.Outcome(result=encode(provider.result, receipt))
 
 
 async def serve(app: App, url: str) -> None:
     async with connect(url, max_size=8 << 20) as socket:
         await socket.send(pb.Frame(hello=pb.Hello(manifest=app.manifest)).SerializeToString())
         async for raw in socket:
-            pin = decode(raw, "invoke", "act")
+            pin = decode(raw, "invoke", "act", "observe")
+            if pin.HasField("observe"):
+                query = pin.observe.query
+                provider = app.observables[query.name]
+                args = provider.args.validate_json(query.args, strict=True)
+                await socket.send(reply(pin, outcome=await call_provider(provider, *args)))
+                continue
             if pin.HasField("act"):
                 await socket.send(reply(pin, outcome=await perform(app, pin)))
                 continue

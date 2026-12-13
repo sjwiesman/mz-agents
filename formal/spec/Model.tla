@@ -1,6 +1,7 @@
 ------------------------------- MODULE Model -------------------------------
 (* This module models the case lifecycle described in ../MODEL.md.             *)
 (* Admission.tla models the authority of a suspended root and its receipts. *)
+(* Provider.tla models freshness, step validation, rolling capacity and retry. *)
 (* Node.tla models evaluation evidence and Pin.tla models pinned reads.        *)
 (*                                                                             *)
 (* One runtime process at a time, which may crash and restart. Two cases: a    *)

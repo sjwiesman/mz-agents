@@ -45,7 +45,15 @@ def adapter(app: App) -> sql.Composed:
 def ddl(app: App) -> list[sql.SQL | sql.Composed]:
     projection = adapter(app)
     statements: list[sql.SQL | sql.Composed] = [sql.SQL("CREATE SCHEMA mw"), sql.SQL("SET search_path = mw")]
-    for script in ("01_facts.sql", "02_effects.sql", "02_graph.sql", "03_admission.sql"):
+    for script in (
+        "01_facts.sql",
+        "01_observations.sql",
+        "02_effects.sql",
+        "02_graph.sql",
+        "03_admission.sql",
+        "04_providers.sql",
+        "05_retention.sql",
+    ):
         if script == "02_graph.sql":
             statements.append(projection)
         for statement in (SQL / script).read_text().split(";"):
@@ -63,6 +71,10 @@ def install(conn: psycopg.Connection, app: App) -> None:
     for statement in ddl(app):
         conn.execute(statement)
     with conn.transaction():
+        for policy in app.policies():
+            conn.execute("INSERT INTO policies VALUES (%s,%s,%s,%s,%s,%s,%s,%s)", policy)
+        for limit in app.limits():
+            conn.execute("INSERT INTO budget_limits VALUES (%s,%s,%s)", limit)
         for name, source in drivers:
             conn.execute("INSERT INTO workflows VALUES (%s,%s)", (name, source))
         conn.execute("INSERT INTO deployment VALUES (%s)", (app.manifest,))

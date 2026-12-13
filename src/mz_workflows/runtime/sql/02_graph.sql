@@ -125,7 +125,12 @@ WHERE unavailable OR changed
 UNION ALL
 
 SELECT eid, pos
-FROM effect_issues;
+FROM effect_issues
+
+UNION ALL
+
+SELECT eid, pos
+FROM observation_issues;
 
 CREATE INDEX direct_idx ON direct_mismatches (eid);
 
@@ -186,6 +191,10 @@ LEFT JOIN invalid_evaluations b USING (eid);
 
 CREATE INDEX status_idx ON decision_status (workflow, row_key);
 
+-- Removing a proof spans several bounded DELETE statements. A marker
+-- excludes the proof from reuse before its first witness can disappear.
+CREATE TABLE pruning (eid text);
+
 -- A completed proof can answer the same scoped function call whenever all
 -- its evidence holds. eid breaks ties deterministically among valid answers.
 CREATE VIEW reusable AS
@@ -195,7 +204,8 @@ SELECT DISTINCT ON (node_key)
     result
 FROM evaluations
 LEFT JOIN invalid_evaluations b USING (eid)
-WHERE b.eid IS NULL
+LEFT JOIN pruning p USING (eid)
+WHERE b.eid IS NULL AND p.eid IS NULL
   AND result IS NOT NULL
 ORDER BY node_key, eid;
 
@@ -205,6 +215,11 @@ CREATE INDEX reuse_idx ON reusable (node_key);
 -- repairs under its own driver, so its consumer waits. A stale helper
 -- belongs to the caller and can be repaired along the current call path.
 CREATE VIEW issues AS
+SELECT eid, pos, blocked
+FROM observation_issues
+
+UNION ALL
+
 SELECT eid, pos, false AS blocked
 FROM effect_issues
 
@@ -251,7 +266,17 @@ SELECT
 FROM first_issue f
 LEFT JOIN children c USING (eid, pos)
 LEFT JOIN evaluations e ON c.child = e.eid
-LEFT JOIN reusable r ON e.node_key = r.node_key;
+LEFT JOIN reusable r ON e.node_key = r.node_key
+
+UNION ALL
+
+-- A cold observation in a helper can be waiting with no changed evidence.
+-- Reach that open child only while the prefix still has no earlier issue.
+SELECT c.eid, c.pos, c.child, NULL::text, 'descend'
+FROM children c
+JOIN evaluations e ON e.eid = c.child
+LEFT JOIN first_issue f ON f.eid = c.eid
+WHERE e.result IS NULL AND f.eid IS NULL;
 
 CREATE INDEX next_idx ON next_action (eid);
 
@@ -276,6 +301,46 @@ SELECT *
 FROM path;
 
 CREATE INDEX path_idx ON demanded (owner);
+
+-- Only a cold wait on the current path or its first expired premise may
+-- refresh. An obsolete permission check earlier in the trace wins even
+-- if the provider is idle and the answer is already overdue.
+CREATE VIEW needed_calls AS
+SELECT DISTINCT
+    d.owner,
+    q.fingerprint,
+    q.provider,
+    q.args,
+    coalesce(h.generation, 0) + 1 AS generation,
+    q.meter,
+    q.pool,
+    q.reserve
+FROM demanded d
+JOIN observation_state q USING (eid)
+LEFT JOIN first_issue f ON f.eid = d.eid
+LEFT JOIN answer_heads h ON h.fingerprint = q.fingerprint
+WHERE q.payload IS NULL
+  AND (
+      (q.expected IS NULL AND f.eid IS NULL)
+      OR (q.expected IS NOT NULL AND f.pos = q.pos)
+  );
+
+CREATE INDEX needed_idx ON needed_calls (fingerprint);
+
+-- A fresh check covers the driver, the full prefix and the child proof.
+-- The immutable key includes the owner, function and exact arguments.
+CREATE VIEW sealable AS
+SELECT DISTINCT l.owner, p.step_key, e.result
+FROM latest l
+JOIN driving_keys d USING (owner)
+JOIN proposals p USING (eid)
+JOIN children c USING (eid)
+JOIN evaluations e ON e.eid = c.child AND e.node_key = p.step_key
+LEFT JOIN invalid_evaluations b ON b.eid = l.eid
+LEFT JOIN seals s ON s.step_key = p.step_key
+WHERE b.eid IS NULL AND s.step_key IS NULL AND e.result IS NOT NULL;
+
+CREATE INDEX sealable_idx ON sealable (owner);
 
 -- Copy the selected path back to the root in one batch. The repair slot
 -- supplies the replacement ID. Each ancestor points at the new copy below

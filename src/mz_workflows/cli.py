@@ -8,8 +8,9 @@ from importlib import import_module
 import psycopg
 
 from mz_workflows import App
-from mz_workflows.runtime.engine import listen
+from mz_workflows.runtime.engine import connect, listen
 from mz_workflows.runtime.install import install
+from mz_workflows.runtime.maintenance import maintain
 from mz_workflows.sdk.worker import serve
 
 DEFAULT_URL = "postgresql://materialize@localhost:16875/materialize"
@@ -19,6 +20,12 @@ async def run(app: App, url: str, port: int) -> None:
     async with listen(app, url, port=port) as address:
         print(address, flush=True)
         await asyncio.Event().wait()
+
+
+async def cleanup(url: str, limit: int) -> None:
+    async with await connect(url) as db:
+        while await maintain(db, limit=limit):
+            pass
 
 
 def main() -> None:
@@ -33,7 +40,13 @@ def main() -> None:
             command.add_argument("--url", default=os.getenv("MZ_URL", DEFAULT_URL))
             if name == "run":
                 command.add_argument("--port", type=int, default=8888)
+    command = actions.add_parser("maintain", help="Reclaim unreachable history with the runtime stopped")
+    command.add_argument("--url", default=os.getenv("MZ_URL", DEFAULT_URL))
+    command.add_argument("--limit", type=int, default=128)
     opts = parser.parse_args()
+    if opts.command == "maintain":
+        asyncio.run(cleanup(opts.url, opts.limit))
+        return
     module, _, attr = opts.app.partition(":")
     app = getattr(import_module(module), attr or "app")
     if not isinstance(app, App):
