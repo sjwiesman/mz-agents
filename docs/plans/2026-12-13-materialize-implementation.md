@@ -122,15 +122,15 @@ After all four stage 0 checks pass, build the complete read path before introduc
 - [Installer tests](../../tests/engine/test_install.py) compare static SQL across apps, check parameterized point reads and subscription plans, and publish from a cross-schema [load generator source](https://materialize.com/docs/sql/create-source/load-generator/).
 - [Protocol tests](../../tests/protocol/test_contract.py) check the generated fixtures, null and absence, scoped references, read-only helpers, schema round trips and snapshot identities.
 - [Live read tests](../../tests/engine/test_read_path.py) cover early cutoff, direct parent reads, three dependent workflows, worker replacement, unavailable child reads, confirmed withdrawal and reappearance. In the snapshot race the worker recorded totals of 4, 5 and 10. Only 10 was published. See also [the pin model](../../formal/MODEL.md#stage-1-pinned-reads).
-- Run the [read-only invoice demo](../../examples/workflows/invoices/demo.py) with a separate worker. Stage 2 will add effect ownership and timers to this example.
+- The [live read tests](../../tests/engine/test_read_path.py) preserve the read-only invoice scenario. The [invoice demo](../../examples/workflows/invoices/demo.py) also exercises action ownership and timers.
 
 This implementation serializes one active worker across roots. The SDK supports registered keyed input projections and directly declared output lookups. It cannot infer the readiness of arbitrary application joins over workflow outputs. Use explicit coverage for derived inputs. See the [wire contract](../protocol.md) for the failure and trust boundaries.
 
 ## Stage 2. Complete the invoice workflow
 
-- [ ] **2A. Publish decisions.** Add `sleep_until` with absolute temporal filters, a latest attempt and a separate standing decision. Derive declarations from the exact accepted graph. A future timer publishes the prefix. A failed replacement freezes confirmed state. Recheck authoritative absence before accepting a departure. Test changing deadlines, backfill, duplicate keys and reappearance.
-- [ ] **2B. Admit actions.** Add `maintain` and `commit`, static reconciliation views and a scripted `Act` worker. Serialize conflicting root and resource admissions. Recheck current evidence before recording the frozen request and attempt, then send. Preserve a durable obligation for each commit. Use a fresh operation sequence for each maintained transition. Park uncertain outcomes until resolution. Inject failure before and after each append, send and receipt. Test lost acknowledgments, conflicting payloads and late confirmation after departure.
-- [ ] **2C. Return receipts.** Implement awaitable handles, `effect_results`, `pending` and `await_demand`. Only requested pending operations may proceed before a complete decision. Use a fresh snapshot to consume a terminal answer. Add SDK-only `ctx.all`. Exercise reversed completion, repeated handles, null, refusal, partial success, A → absent → A and stale evidence mid-wait. A receipt must let the caller construct a subsequent commit. No partial completion should rerun an otherwise unchanged caller while other results remain pending.
+- [x] **2A. Publish decisions.** Add `sleep_until` with absolute temporal filters, a latest attempt and a separate standing decision. Derive declarations from the exact accepted graph. A future timer publishes the prefix. A failed replacement freezes confirmed state. Recheck authoritative absence before accepting a departure. Test changing deadlines, backfill, duplicate keys and reappearance.
+- [x] **2B. Admit actions.** Add `maintain` and `commit`, static reconciliation views and a scripted `Act` worker. Serialize conflicting root and resource admissions. Recheck current evidence before recording the frozen request and attempt, then send. Preserve a durable obligation for each commit. Use a fresh operation sequence for each maintained transition. Park uncertain outcomes until resolution. Inject failure before and after each append, send and receipt. Test lost acknowledgments, conflicting payloads and late confirmation after departure.
+- [x] **2C. Return receipts.** Implement awaitable handles, `effect_results`, `pending` and `await_demand`. Only requested pending operations may proceed before a complete decision. Use a fresh snapshot to consume a terminal answer. Add SDK-only `ctx.all`. Exercise reversed completion, repeated handles, null, refusal, partial success, A → absent → A and stale evidence mid-wait. A receipt must let the caller construct a subsequent commit. No partial completion should rerun an otherwise unchanged caller while other results remain pending.
 
 ### First milestone. The invoice demo
 
@@ -145,6 +145,13 @@ Provide one deterministic command, proposed as `uv run python -m examples.workfl
 | Remove and restore the driver | Cleanup on confirmed departure. A returning short invoice can reacquire the hold without repeating an admitted reminder. |
 
 Keep providers scripted through this milestone. It proves the decision and recovery paths. External observation refresh, bounded retry and maintenance still need stage 3.
+
+### Stage 2 evidence
+
+- The [invoice command](../../examples/workflows/invoices/demo.py) checks every scenario above. It pauses the writer at the final gate for the two stale requests and runs subscription-driven dispatch for the other scenarios. The worker runs in a separate process and records provider requests in a temporary file.
+- [Effect facts](../../src/mz_workflows/runtime/sql/02_effects.sql) and [admission views](../../src/mz_workflows/runtime/sql/03_admission.sql) implement the current receipt, temporal wakeup, narrow await authority, ownership and serialization rules. [Installer tests](../../tests/engine/test_install.py) check the indexed lookups and subscription plan.
+- [Live tests](../../tests/engine/test_effects.py) cover failed replacements, withdrawal during uncertainty, backfill, duplicate drivers, refusal, receipt reuse, ordered batches and lost acknowledgments. [Wire tests](../../tests/protocol/test_contract.py) reject invalid declarations, unauthorized helpers, unbound waits and forged receipts. See the [admission model](../../formal/MODEL.md#stage-2-action-admission).
+- The single worker processes provider calls serially. Independent requests can all become eligible together. A missing response parks its resource until [exclusive resolution](../protocol.md#provider-requests-and-recovery). No retry window or budget is assumed.
 
 ## Stage 3. Finish the primitive contracts
 

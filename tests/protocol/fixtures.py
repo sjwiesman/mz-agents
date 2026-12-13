@@ -10,7 +10,29 @@ OUT = Path(__file__).with_name("frames.txt")
 
 def frames() -> str:
     pin = pb.Frame(id="r", read_at="42", invoke=pb.Invoke(owner="review:i", fn="review", args='{"qty":10}'))
+    declaration = pb.Declaration(action="hold", payload='"i"')
+    act = pb.Frame(id="op", act=pb.Act(owner="review:i", action="hold", key="i", target='"i"', sequence=1))
     cases = {
+        "requests": reply(pin, fetch=pb.Fetch(fn="review", effects=[declaration])),
+        "answers": reply(pin, values=pb.Values(answers=[pb.Answer(handle="a", result="null"), pb.Answer(handle="b")])),
+        "wait": reply(
+            pin,
+            result=pb.RoundResult(
+                nodes=[pb.Trace(fn="review", args=pin.invoke.args, slots=[pb.Slot(declare=declaration)], waits=["b"])]
+            ),
+        ),
+        "timer": reply(
+            pin,
+            result=pb.RoundResult(
+                nodes=[
+                    pb.Trace(fn="review", args=pin.invoke.args, slots=[pb.Slot(declare=declaration)], deadline_ms=43)
+                ]
+            ),
+        ),
+        "act": act.SerializeToString(),
+        "receipt": reply(act, outcome=pb.Outcome(result="null")),
+        "refusal": reply(act, outcome=pb.Outcome(refusal="denied")),
+        "unknown": reply(act, outcome=pb.Outcome(unknown=True)),
         "hello": pb.Frame(hello=pb.Hello(manifest="build")).SerializeToString(),
         "invoke": pin.SerializeToString(),
         "fetch": reply(pin, fetch=pb.Fetch(fn="review", source="app.receipts", key="po")),

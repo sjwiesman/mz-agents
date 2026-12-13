@@ -85,6 +85,12 @@ def test_static_engine_and_query_shapes(mz: str) -> None:
         for query, args in [
             ("SELECT *,mz_now()::text FROM work WHERE owner=%s", ("review:1",)),
             ("SELECT eid,pos,is_root,replacement FROM repair_path WHERE owner=%s", ("review:1",)),
+            ("SELECT * FROM eligible WHERE owner=%s", ("review:1",)),
+            ("SELECT action FROM unresolved WHERE operation=%s", ("op",)),
+            ("SELECT * FROM effect_results WHERE resource=%s AND target=%s", ("r", "v")),
+            ("SELECT * FROM declarations_by_node WHERE eid=%s", ("proof",)),
+            ("SELECT * FROM receipts_by_node WHERE eid=%s", ("proof",)),
+            ("SELECT * FROM timers_by_node WHERE eid=%s", ("proof",)),
             ("SELECT fn,args,result FROM by_id WHERE eid=%s", ("proof",)),
             ("SELECT pos,source,k,expected,blocked FROM reads_by_node WHERE eid=%s", ("proof",)),
             ("SELECT pos,child FROM calls_by_node WHERE eid=%s", ("proof",)),
@@ -98,3 +104,5 @@ def test_static_engine_and_query_shapes(mz: str) -> None:
             assert row and "Index Lookup" in row[0], row
         plan = db.execute("EXPLAIN PLAN FOR SUBSCRIBE work").fetchone()
         assert plan and "work_idx" in plan[0], plan
+        plan = db.execute("EXPLAIN PLAN FOR SUBSCRIBE dispatch").fetchone()
+        assert plan and "dispatch_idx" in plan[0], plan

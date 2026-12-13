@@ -1,6 +1,6 @@
 # The mz-workflows execution model
 
-The rewrite uses the [stage 0 model](#stage-0-node-experiment) and [stage 1 model](#stage-1-pinned-reads). The case rules below describe the archived prototype.
+The runtime uses the [node model](#stage-0-node-experiment), [pinned reads](#stage-1-pinned-reads) and [action admission](#stage-2-action-admission). The case rules below describe the archived prototype.
 
 This is the definition of the prototype's execution model. It folds every fix of `docs/reviews/2026-11-11-paper/proof-findings.md` into one design. Three artifacts check it:
 
@@ -1322,3 +1322,13 @@ This finite model abstracts a whole proof as a route. The [graph tests](../tests
 [Pin.tla](spec/Pin.tla) represents a correlated input with one bit. A source change can occur between any two steps. A worker fetches the second value at the first read's pin. Loss before recording discards the private result. Acceptance uses a fresh check and takes effect at that check conditional on the durable append succeeding. A later change invalidates the published evidence, even when a downstream consumer still sees the same value.
 
 Run `formal/spec/check.sh Pin Mut_PinRead Mut_PinPublish Mut_PinEdge`. Mixing timestamps violates `Consistent`. Skipping the current check violates `NoStalePublish`. Dropping the producer validity dependency violates `NoStaleReader`. The Lean theorem `MzAgents.Pin.current_matches_source` covers any chain of unchanged witness values with current edges. These checks assume a single writer. They abstract transport, SQL execution and actual timestamps.
+
+## Stage 2. Action admission
+
+The latest attempt determines demand. The accepted head determines ownership. A return, future timer or confirmed departure can become an accepted head. A timer publishes its prefix and leaves the last return unavailable to dependent workflows. Expiry invalidates the timer. A departure has a negative driver witness and an empty decision. Duplicate input keys and incomplete coverage cannot authorize departure.
+
+For an owner, SQL permits a difference only when the accepted head is the latest attempt and all its evidence is current. Cleanup compares every confirmed holding of that owner against the declarations of that head. A stale decision, blocked replacement or failed invocation cannot substitute an empty desired set. A valid suspended root authorizes only its pending requests. Terminal answers remove individual waits. A suspension with no remaining pending key triggers a fresh invocation. A consumed receipt is evidence for its exact operation ID.
+
+A successful final eligibility read linearizes admission conditional on a durable insert. The operation records the request and first attempt together. No other writer may act on that schema. Unanswered operations exclude successors through crashes. Resolution appends a definitive answer under the same exclusion. A commit keeps its first admission permanently. A maintained resource takes a new sequence and ID for each transition. A refusal preserves the last success and suppresses the refused transition. A confirmed clear removes the applied value. A late success after withdrawal can therefore create a new cleanup request.
+
+[Admission.tla](spec/Admission.tla) abstracts one valid or stale root waiting for two answers with a third unawaited declaration. It checks fresh authorization, narrow authority, exclusion after a lost acknowledgment and completion of the full wait set. Mutations disable each rule in isolation. The model permits indefinite uncertainty and makes no delivery guarantee. [Lean](lean/Model.lean) proves narrow authority and the empty-pending condition for arbitrary sets. The [live tests](../tests/engine/test_effects.py) cover payloads, sequence numbers, timer moves and recovery against Materialize.

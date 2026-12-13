@@ -2,7 +2,7 @@
 
 A row in a Materialize view drives an async Python function. Its return is published in an indexed materialized view. Other workflows can read that output, and SQL tracks when the evidence behind it changes.
 
-This branch implements the **read-only stage** of the [rewrite](docs/plans/2026-12-13-materialize-implementation.md). You can use `ctx.rows` and `await ctx.compute`. External actions, timers, observations, steps, loops and agents come later. The [prototype](https://github.com/sjwiesman/mz-agents/tree/9372e89) remains available separately.
+The SDK supports keyed reads, reactive helpers, absolute timers and two kinds of actions. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. See the [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) for the remaining primitives.
 
 ## Try it locally
 
@@ -23,14 +23,33 @@ async def fully_received(ctx: Ctx, po: str, qty: int) -> bool:
     return receipt is not None and receipt.qty >= qty
 
 
-@app.workflow(over=invoices, calls=[fully_received])
+@app.workflow(over=invoices, calls=[fully_received], reads=[terms], actions=[hold, remind])
 async def review(ctx: Ctx, invoice: Invoice) -> str:
     if await ctx.compute(fully_received, invoice.po, invoice.qty):
         return "matched"
+    ctx.maintain(hold, invoice.id)
+    await ctx.sleep_until(invoice.remind_at)
+    permission = ctx.rows(terms).get(invoice.id)
+    if permission and permission.allowed:
+        return await ctx.commit(remind, invoice.id)
     return "short"
 ```
 
-At four units out of ten the invoice is short. Deliver one more unit and only the helper needs to run. Materialize selects the changed proof, and the runtime records the repaired binding. At ten the helper returns true and the parent runs again. The demo also reads the result from another workflow.
+At four units out of ten the invoice is short. Sleeping publishes the hold. Deliver one more unit and only the helper runs. At ten the decision returns `"matched"` and releases the hold. If the invoice stays short until the deadline, the workflow checks permission and awaits a reminder receipt. The demo uses scripted providers and verifies their request log across withdrawal and restart.
+
+## Declare actions
+
+Register an async handler with `@app.action("maintain", key=...)` or `@app.action("commit", key=...)` and give the workflow permission through `actions=[...]`. The handler takes one `Operation[Target, Receipt]` and returns a typed receipt. See [hold and remind](examples/workflows/invoices/app.py). The key function must deterministically produce nonempty text. Include tenant and business generation in the key whenever they distinguish obligations.
+
+- A maintained resource belongs to one workflow, driver key and action subkey. The handler receives the previous confirmed value and receipt, the requested target, a sequence and an operation ID. Support setting, replacing and clearing in that handler. A clear has `op.target is None`. Use the owner and subkey to address the resource and protect against older sequences.
+- A commit belongs to the action and business key across all drivers. Admission fixes its payload. Reusing that key with a different payload blocks the request and exposes it in `mw.conflicts`.
+- Use `op.id` as the provider idempotency key. Raise `EffectFailed` only for a definitive refusal. A timeout or lost reply leaves an attempt in `mw.unresolved` and prevents competing operations. There is no automatic retry. See [recovery](docs/protocol.md#provider-requests-and-recovery).
+
+**Await when you need the receipt.** Only explicitly awaited requests can start before a return or future timer. A later accepted decision omitting an awaited maintain still requests cleanup. An admitted commit survives omission. Failure during a replacement preserves applied resources, including any acquired by earlier awaits.
+
+Use `await ctx.all(a, b, a)` for independent handles. The SDK fetches each distinct answer once at the same timestamp and preserves argument order. It returns a tuple or raises the first definitive refusal in argument order after all answers arrive. A refusal leaves successful siblings in place. Use sequential awaits when a result determines whether another action may proceed. Compute helpers can only read.
+
+Pass an absolute timezone-aware datetime to `sleep_until`. Materialize wakes the workflow at the deadline or when its evidence changes. A future timer publishes declarations without producing a return value. A previous return stays visible for reporting with `valid = false`.
 
 ## Run an application
 
@@ -44,7 +63,7 @@ uv run python -m mz_workflows.cli run my_app:app
 uv run python -m mz_workflows.cli serve my_app:app
 ```
 
-Only the runtime and installer use `MZ_URL`. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Code may run more than once as new inputs are fetched. Keep functions free of I/O, ambient state and side effects. Bind all helper inputs explicitly.
+Only the runtime and installer use `MZ_URL`. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Code may run more than once as new inputs are fetched. Keep workflow bodies and helpers free of I/O, ambient state and side effects. Only action handlers contact providers. Bind all helper inputs explicitly.
 
 ```sql
 SELECT workflow, row_key, value, valid

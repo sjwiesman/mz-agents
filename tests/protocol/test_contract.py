@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 from pydantic import BaseModel, TypeAdapter
 
-from mz_workflows import App, Ctx
+from mz_workflows import App, Ctx, Operation
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import same
 from mz_workflows.protocol.session import ProtocolError, decode
@@ -94,9 +94,13 @@ def test_nested_helpers_cannot_declare_writes() -> None:
     app = App("test")
     view = app.view("a.v", "id", Row)
 
+    @app.action("commit", key=str)
+    async def forbidden(op: Operation[str, str]) -> str:
+        return "sent"
+
     @app.compute()
     async def unsafe(ctx: Ctx) -> bool:
-        ctx.commit("forbidden")  # ty: ignore[missing-attribute]
+        ctx.commit(forbidden, "key")
         return True
 
     @app.workflow(over=view, calls=[unsafe])
@@ -106,5 +110,75 @@ def test_nested_helpers_cannot_declare_writes() -> None:
     async def exchange(request):
         return pb.Frame(found=pb.Found())
 
-    with pytest.raises(AttributeError, match="commit"):
+    with pytest.raises(ProtocolError, match="commit"):
         asyncio.run(evaluate(app, pb.Invoke(fn="root", args='{"qty":1}'), exchange))
+
+
+def test_suspension_evidence():
+    app = App("effects")
+    driver = app.view("a.v", "id", Row)
+
+    @app.action("maintain", key=lambda value: "same")
+    async def set_value(op: Operation[str, str]) -> str:
+        return "ok"
+
+    @app.workflow(over=driver, actions=[set_value])
+    async def root(ctx: Ctx, row: Row) -> str:
+        return await ctx.maintain(set_value, "value")
+
+    with pytest.raises(ValueError, match="one owning"):
+        app.workflow(over=driver, actions=[set_value])(second_root)
+
+    invoke = pb.Invoke(fn="root", owner="root:x", args='{"qty":1}')
+    ledger = Ledger(app, invoke, 42)
+    d = pb.Declaration(action="set_value", payload='"value"')
+    slot = pb.Slot(declare=d)
+    absent = ledger.answer(d, None).handle
+    other = ledger.answer(pb.Declaration(action=d.action, payload='"other"'), None).handle
+    ok = ledger.answer(d, ("op", '"done"', None)).handle
+
+    def verify(**kwargs):
+        return ledger.verify(pb.RoundResult(nodes=[pb.Trace(fn="root", args=invoke.args, **kwargs)]))[0]
+
+    assert verify(slots=[slot], waits=[absent]).declarations[0].awaited
+    assert verify(slots=[slot, pb.Slot(receipt=ok)], result='"done"').receipts == [(1, "op")]
+    assert verify(deadline_ms=43).deadline == 43
+    for token in ("forged", other, ok):
+        with pytest.raises(ProtocolError):
+            verify(slots=[slot], waits=[token])
+    for invalid in (
+        dict(slots=[slot, slot], result='"ok"'),
+        dict(slots=[slot], waits=[absent], deadline_ms=43),
+        dict(slots=[slot, pb.Slot(receipt=absent)], result='"ok"'),
+        dict(waits=[absent]),
+        dict(deadline_ms=42),
+    ):
+        with pytest.raises(ProtocolError):
+            verify(**invalid)
+
+
+async def second_root(ctx: Ctx, row: Row) -> str:
+    return "unused"
+
+
+def test_absolute_timer():
+    from datetime import UTC, datetime, timedelta
+
+    app = App("sleep")
+    driver = app.view("a.v", "id", Row)
+    when = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=41001)
+
+    @app.workflow(over=driver)
+    async def root(ctx: Ctx, row: Row) -> bool:
+        await ctx.sleep_until(when)
+        return True
+
+    async def exchange(_):
+        raise AssertionError
+
+    job = pb.Invoke(fn="root", owner="root:i", args='{"qty":1}')
+    assert asyncio.run(evaluate(app, job, exchange, 41)).nodes[0].deadline_ms == 42
+    assert asyncio.run(evaluate(app, job, exchange, 42)).nodes[0].result == "true"
+    when = when.replace(tzinfo=None)
+    with pytest.raises(ValueError, match="timezone"):
+        asyncio.run(evaluate(app, job, exchange, 41))

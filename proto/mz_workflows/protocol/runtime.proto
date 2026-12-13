@@ -7,11 +7,41 @@ message Invoke {
   string fn = 2;
   string args = 3;
 }
-message Fetch { string fn = 1; string source = 2; string key = 3; }
+message Declaration { string action = 1; string payload = 2; }
+message Fetch {
+  string fn = 1;
+  string source = 2;
+  string key = 3;
+  repeated Declaration effects = 4;
+}
+message Answer {
+  string handle = 1;
+  oneof terminal {
+    string result = 2;
+    string refusal = 3;
+  }
+}
+message Act {
+  string owner = 1;
+  string action = 2;
+  string key = 3;
+  int64 sequence = 4;
+  optional string target = 5;
+  optional string previous = 6;
+  optional string receipt = 7;
+}
+message Outcome {
+  oneof status {
+    string result = 1;
+    string refusal = 2;
+    bool unknown = 3;
+  }
+}
 message Values {
   string handle = 1;
   optional string payload = 2;
   bool blocked = 3;
+  repeated Answer answers = 4;
 }
 message Lookup { string caller = 1; string fn = 2; string args = 3; }
 message Found { string handle = 1; optional string result = 2; }
@@ -20,6 +50,8 @@ message Slot {
     string read = 1;
     string cached = 2;
     uint32 local = 3;
+    Declaration declare = 4;
+    string receipt = 5;
   }
 }
 message Trace {
@@ -27,6 +59,8 @@ message Trace {
   string args = 2;
   optional string result = 3;
   repeated Slot slots = 4;
+  repeated string waits = 5;
+  optional int64 deadline_ms = 6;
 }
 message RoundResult { repeated Trace nodes = 1; }
 message Frame {
@@ -41,5 +75,7 @@ message Frame {
     Found found = 8;
     RoundResult result = 9;
     string failure = 10;
+    Act act = 11;
+    Outcome outcome = 12;
   }
 }

@@ -2057,3 +2057,28 @@ theorem current_matches_source {V : Type} {input consumed : V}
   | consumer _ eq ih => exact eq.trans ih
 
 end MzAgents.Pin
+
+namespace MzAgents.Admission
+
+variable {Key : Type}
+
+/-- A resource must have no unresolved operation at the final gate. -/
+def eligible (valid accepted : Prop) (desired pending busy : Key → Prop) (k : Key) : Prop :=
+  valid ∧ ¬busy k ∧ ((accepted ∧ desired k) ∨ pending k)
+
+theorem narrow {valid accepted : Prop} {desired pending busy : Key → Prop} {k : Key}
+    (waiting : ¬accepted) (h : eligible valid accepted desired pending busy k) :
+    valid ∧ ¬busy k ∧ pending k := by
+  exact ⟨h.1, h.2.1, h.2.2.resolve_left (fun p => waiting p.1)⟩
+
+/-- No partial subset of the terminal answers can release the caller. -/
+theorem all_terminal (waits terminal : Key → Prop) :
+    (¬ ∃ k, waits k ∧ ¬terminal k) ↔ ∀ k, waits k → terminal k := by
+  classical
+  constructor
+  · intro h k w
+    exact Classical.byContradiction (fun missing => h ⟨k, w, missing⟩)
+  · intro h absent
+    exact Exists.elim absent (fun k pair => pair.2 (h k pair.1))
+
+end MzAgents.Admission

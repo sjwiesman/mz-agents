@@ -1,5 +1,5 @@
 -- input_rows is the application-specific projection installed between the
--- two SQL files. Everything below is shared across applications.
+-- stored facts and graph. Everything below is shared across applications.
 --
 -- Read the graph in two directions. Invalid evidence propagates from a child
 -- to every caller. Demand starts at a live driver and follows only the first
@@ -84,6 +84,7 @@ FULL OUTER JOIN (
     SELECT workflow, row_key, encoded, eid
     FROM workflow_outputs
     JOIN standing USING (workflow, row_key)
+    WHERE result IS NOT NULL
 ) s ON d.workflow = s.workflow AND d.k = s.row_key;
 
 -- A source-wide block covers missing keys too. Propagate it to every
@@ -119,7 +120,12 @@ LEFT JOIN unavailable_sources b ON b.source = w.source;
 CREATE VIEW direct_mismatches AS
 SELECT eid, pos
 FROM observed
-WHERE unavailable OR changed;
+WHERE unavailable OR changed
+
+UNION ALL
+
+SELECT eid, pos
+FROM effect_issues;
 
 CREATE INDEX direct_idx ON direct_mismatches (eid);
 
@@ -174,7 +180,7 @@ CREATE VIEW decision_status AS
 SELECT
     s.workflow,
     s.row_key,
-    b.eid IS NULL AS valid
+    s.result IS NOT NULL AND b.eid IS NULL AS valid
 FROM standing s
 LEFT JOIN invalid_evaluations b USING (eid);
 
@@ -199,6 +205,11 @@ CREATE INDEX reuse_idx ON reusable (node_key);
 -- repairs under its own driver, so its consumer waits. A stale helper
 -- belongs to the caller and can be repaired along the current call path.
 CREATE VIEW issues AS
+SELECT eid, pos, false AS blocked
+FROM effect_issues
+
+UNION ALL
+
 SELECT
     o.eid,
     o.pos,
@@ -283,7 +294,7 @@ JOIN latest l ON d.owner = l.owner;
 
 CREATE INDEX repair_idx ON repair_path (owner);
 
--- Only the latest complete root may publish, and only once. The runtime
+-- A return or future timer publishes the reached declarations. The runtime
 -- checks eligibility again at a fresh timestamp after recording the trace.
 CREATE VIEW publishable AS
 SELECT l.owner, l.eid
@@ -292,7 +303,8 @@ JOIN driving_keys d USING (owner)
 JOIN evaluations e USING (eid)
 LEFT JOIN invalid_evaluations b USING (eid)
 LEFT JOIN acceptances a USING (owner, seq)
-WHERE e.result IS NOT NULL
+LEFT JOIN timers t USING (eid)
+WHERE (e.result IS NOT NULL OR t.deadline_ms IS NOT NULL)
   AND b.eid IS NULL
   AND a.seq IS NULL;
 

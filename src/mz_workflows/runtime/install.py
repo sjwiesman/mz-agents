@@ -45,7 +45,7 @@ def adapter(app: App) -> sql.Composed:
 def ddl(app: App) -> list[sql.SQL | sql.Composed]:
     projection = adapter(app)
     statements: list[sql.SQL | sql.Composed] = [sql.SQL("CREATE SCHEMA mw"), sql.SQL("SET search_path = mw")]
-    for script in ("01_facts.sql", "02_graph.sql"):
+    for script in ("01_facts.sql", "02_effects.sql", "02_graph.sql", "03_admission.sql"):
         if script == "02_graph.sql":
             statements.append(projection)
         for statement in (SQL / script).read_text().split(";"):

@@ -14,8 +14,8 @@ from websockets.exceptions import ConnectionClosed
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError, decode, reply
-from mz_workflows.runtime.evidence import Ledger, Proof, node_key
-from mz_workflows.sdk.app import App
+from mz_workflows.runtime.evidence import Declaration, Ledger, Proof, node_key
+from mz_workflows.sdk.app import App, encode
 
 type DB = psycopg.AsyncConnection
 
@@ -51,9 +51,14 @@ async def append(db: DB, job: Work, proofs: list[Proof]) -> None:
         )
         await insert(db, "witnesses", [(p.eid, *r) for p in proofs for r in p.reads])
         await insert(db, "children", [(p.eid, i, c) for p in proofs for i, c in p.children.items()])
-        if proofs[-1].fn == job.workflow:
+        root = proofs[-1]
+        if root.fn == job.workflow:
+            await insert(db, "declarations", [(root.eid, *d) for d in root.declarations])
+            await insert(db, "receipt_reads", [(root.eid, *r) for r in root.receipts])
+            if root.deadline is not None:
+                await insert(db, "timers", [(root.eid, root.deadline)])
             departed = job.action == "withdraw"
-            await insert(db, "attempts", [(job.owner, job.seq + 1, proofs[-1].eid, job.workflow, job.key, departed)])
+            await insert(db, "attempts", [(job.owner, job.seq + 1, root.eid, job.workflow, job.key, departed)])
             if departed:
                 await insert(db, "acceptances", [(job.owner, job.seq + 1)])
 
@@ -68,7 +73,7 @@ async def repair(db: DB, job: Work, blocked: Proof | None = None) -> list[Proof]
         assert job.eid is not None
         ids[job.eid] = blocked.eid
     proofs = []
-    for eid, pos, _, replacement in sorted(path, key=lambda r: r[2]):
+    for eid, pos, is_root, replacement in sorted(path, key=lambda r: r[2]):
         if blocked is not None and job.eid == eid:
             continue
         item = await one(db, "SELECT fn,args,result FROM by_id WHERE eid=%s", eid)
@@ -82,6 +87,23 @@ async def repair(db: DB, job: Work, blocked: Proof | None = None) -> list[Proof]
             await (await db.execute("SELECT pos,child FROM calls_by_node WHERE eid=%s", (eid,))).fetchall()
         )
         p.children[pos] = replacement or ids[p.children[pos]]
+        if is_root:
+            # Equal helper results preserve the exact decision and its suspension.
+            p.receipts = await (
+                await db.execute("SELECT pos,operation FROM receipts_by_node WHERE eid=%s", (eid,))
+            ).fetchall()
+            if blocked is None:
+                declarations = await (
+                    await db.execute(
+                        "SELECT pos,resource,kind,action,subkey,payload,awaited FROM declarations_by_node WHERE eid=%s",
+                        (eid,),
+                    )
+                ).fetchall()
+                p.declarations = [Declaration(*d) for d in declarations]
+                timer = await one(db, "SELECT deadline_ms FROM timers_by_node WHERE eid=%s", eid)
+                p.deadline = timer[0] if timer else None
+            else:
+                p.receipts = [r for r in p.receipts if r[0] < pos]
         if blocked is not None:
             p.result = None
             p.reads = [read for read in p.reads if read[0] < pos]
@@ -93,13 +115,28 @@ async def repair(db: DB, job: Work, blocked: Proof | None = None) -> list[Proof]
 async def invoke(db: DB, socket: ServerConnection, app: App, job: Work) -> list[Proof]:
     assert job.fn and job.args
     pin = pb.Frame(id=uuid4().hex, read_at=job.read_at, invoke=pb.Invoke(owner=job.owner, fn=job.fn, args=job.args))
-    ledger = Ledger(app, pin.invoke)
+    ledger = Ledger(app, pin.invoke, int(job.read_at))
     await socket.send(pin.SerializeToString())
     while True:
         frame = decode(await socket.recv(), "fetch", "lookup", "result", "failure", pin=pin)
         match frame.WhichOneof("message"):
             case "fetch":
                 fetch = frame.fetch
+                if fetch.effects:
+                    if fetch.source or fetch.key:
+                        raise ProtocolError("mixed fetch")
+                    answers = pb.Values()
+                    for declaration in fetch.effects:
+                        resource, _, _ = ledger.bind(ledger.function(fetch.fn), declaration)
+                        hit = await one(
+                            db,
+                            "SELECT operation,result,refusal FROM effect_results WHERE resource=%s AND target=%s",
+                            resource,
+                            declaration.payload,
+                        )
+                        answers.answers.append(ledger.answer(declaration, hit))
+                    await socket.send(reply(pin, values=answers))
+                    continue
                 ledger.check_fetch(fetch)
                 unavailable = await one(db, "SELECT source FROM unavailable_sources WHERE source=%s", fetch.source)
                 row = await one(
@@ -118,27 +155,84 @@ async def invoke(db: DB, socket: ServerConnection, app: App, job: Work) -> list[
                 return ledger.verify(frame.result)
 
 
-async def step(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
-    # The work row and every dynamic lookup belong to this one read-only transaction.
-    await db.execute("BEGIN READ ONLY")
-    try:
-        row = await one(db, "SELECT *, mz_now()::text FROM work WHERE owner=%s", owner)
-        if row is None:
-            return False
-        job = Work(*row)
-        if job.action == "invoke":
+async def record(db: DB, app: App, operation: str, action: str, outcome: pb.Outcome, evidence: str) -> None:
+    match outcome.WhichOneof("status"):
+        case "result":
+            schema = app.actions[action].result
+            value = encode(schema, schema.validate_json(outcome.result, strict=True))
+            await insert(db, "outcomes", [(operation, value, None, evidence)])
+        case "refusal":
+            await insert(db, "outcomes", [(operation, None, outcome.refusal, evidence)])
+        case "unknown":
+            # The durable attempt alone already parks this resource.
+            return
+        case _:
+            raise ProtocolError("missing outcome")
+
+
+async def resolve(db: DB, app: App, operation: str, outcome: pb.Outcome, *, evidence: str) -> None:
+    """Append a verified provider answer under exclusive writer access with the runtime stopped."""
+    if not evidence.strip() or outcome.WhichOneof("status") not in ("result", "refusal"):
+        raise ValueError("resolution requires definitive evidence")
+    if await one(db, "SELECT manifest FROM installed") != (app.manifest,):
+        raise ProtocolError("deployment mismatch")
+    row = await one(db, "SELECT action FROM unresolved WHERE operation=%s", operation)
+    if not row:
+        raise ValueError("operation is not unresolved")
+    await record(db, app, operation, row[0], outcome, evidence)
+
+
+async def admit(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
+    # The fresh indexed check is the decision point conditional on the insert.
+    # No snapshot survives the append. Only its successful writer can send.
+    row = await one(db, "SELECT * FROM eligible WHERE owner=%s LIMIT 1", owner)
+    if not row:
+        return False
+    operation = uuid4().hex
+    await insert(db, "operations", [(operation, *row)])
+    _, seq, _, _, action, key, target, previous, receipt = row
+    request = pb.Act(
+        owner=owner, action=action, key=key, sequence=seq, target=target, previous=previous, receipt=receipt
+    )
+    frame = pb.Frame(id=operation, act=request)
+    await socket.send(frame.SerializeToString())
+    answer = decode(await socket.recv(), "outcome", pin=frame)
+    await record(db, app, operation, action, answer.outcome, "worker")
+    return True
+
+
+async def graph_work(db: DB, socket: ServerConnection, app: App, owner: str) -> tuple[Work, list[Proof]] | None:
+    """Read the work row and all dynamic inputs at the same pinned timestamp."""
+    row = await one(db, "SELECT *, mz_now()::text FROM work WHERE owner=%s", owner)
+    if not row:
+        return None
+    job = Work(*row)
+    match job.action:
+        case "invoke":
             proofs = await invoke(db, socket, app, job)
             if job.fn != job.workflow and proofs[-1].result is None:
                 proofs.extend(await repair(db, job, proofs[-1]))
-        elif job.action == "repair":
+        case "repair":
             proofs = await repair(db, job)
-        elif job.action == "withdraw":
+        case "withdraw":
             assert job.args
             proofs = [Proof(job.workflow, "null", None, reads=[(-1, job.args, job.key, None, False)])]
-        elif job.action != "publish":
+        case "publish":
+            proofs = []
+        case _:
             raise ProtocolError("unknown work")
+    return job, proofs
+
+
+async def step(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
+    await db.execute("BEGIN READ ONLY")
+    try:
+        work = await graph_work(db, socket, app, owner)
     finally:
         await db.execute("ROLLBACK")
+    if work is None:
+        return await admit(db, socket, app, owner)
+    job, proofs = work
     if job.action == "publish":
         await insert(db, "acceptances", [(job.owner, job.seq)])
     else:
@@ -159,7 +253,7 @@ async def connect(url: str) -> DB:
 
 async def drive(db_url: str, socket: ServerConnection, app: App, timeout: float) -> None:
     async with await connect(db_url) as sub, await connect(db_url) as db, sub.cursor() as cur:
-        async for _, diff, owner, *_ in cur.stream("SUBSCRIBE work"):
+        async for _, diff, owner, *_ in cur.stream("SUBSCRIBE dispatch"):
             if diff > 0:
                 # A stale child answer can leave the same work row in place.
                 while True:

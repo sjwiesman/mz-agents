@@ -139,6 +139,16 @@ SELECT
     row_key,
     result::jsonb AS value,
     result AS encoded
-FROM standing;
+FROM (
+    -- Sleeping publishes a decision without a return. Retain the last
+    -- return for reporting until departure, which removes it permanently.
+    SELECT DISTINCT ON (owner) workflow, row_key, result, departed
+    FROM acceptances
+    JOIN attempts USING (owner, seq)
+    JOIN evaluations USING (eid)
+    WHERE result IS NOT NULL OR departed
+    ORDER BY owner, seq DESC
+) published
+WHERE NOT departed;
 
 CREATE INDEX outputs_idx ON workflow_outputs (workflow, row_key);

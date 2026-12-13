@@ -1,6 +1,7 @@
 """Verify evidence against invocation-local capabilities before appending a batch."""
 
 from dataclasses import dataclass, field
+from typing import NamedTuple
 from uuid import uuid4
 
 from mz_workflows.protocol import runtime_pb2 as pb
@@ -13,6 +14,16 @@ def node_key(owner: str, fn: str, args: str) -> str:
     return f"{len(owner)}:{owner}{fn}:{args}"
 
 
+class Declaration(NamedTuple):
+    pos: int
+    resource: str
+    kind: str
+    action: str
+    key: str
+    payload: str
+    awaited: bool = False
+
+
 @dataclass
 class Proof:
     fn: str
@@ -21,10 +32,15 @@ class Proof:
     eid: str = field(default_factory=lambda: uuid4().hex)
     reads: list[tuple[int, str, str, str | None, bool]] = field(default_factory=list)
     children: dict[int, str] = field(default_factory=dict)
+    declarations: list[Declaration] = field(default_factory=list)
+    receipts: list[tuple[int, str]] = field(default_factory=list)
+    deadline: int | None = None
 
 
 class Ledger:
-    def __init__(self, app: App, invoke: pb.Invoke):
+    def __init__(self, app: App, invoke: pb.Invoke, read_at: int = 0):
+        self.read_at = read_at
+        self.answers: dict[str, tuple[pb.Declaration, str | None]] = {}
         self.app, self.invoke = app, invoke
         self.allowed = {invoke.fn}
         self.reads: dict[str, tuple[pb.Fetch, pb.Values]] = {}
@@ -35,6 +51,32 @@ class Ledger:
         if name not in self.allowed:
             raise ProtocolError("unreachable callable")
         return self.app.functions[name]
+
+    def bind(self, fn: Function, declaration: pb.Declaration) -> tuple[str, str, str]:
+        action = self.app.actions.get(declaration.action)
+        if not fn.driver or not action or action not in fn.actions:
+            raise ProtocolError("unauthorized action")
+        resource, key = action.bind(self.invoke.owner, declaration.payload)
+        return resource, action.kind, key
+
+    def answer(self, declaration: pb.Declaration, row: tuple | None) -> pb.Answer:
+        answer = pb.Answer(handle=uuid4().hex)
+        if row:
+            if row[2] is not None:
+                answer.refusal = row[2]
+            else:
+                answer.result = row[1]
+        self.answers[answer.handle] = (declaration, row[0] if row else None)
+        return answer
+
+    def resolve(self, token: str, declared: dict[tuple[str, str], int], *, pending: bool) -> tuple[int, str | None]:
+        if token not in self.answers:
+            raise ProtocolError("unknown receipt")
+        d, operation = self.answers[token]
+        key = (d.action, d.payload)
+        if key not in declared or pending != (operation is None):
+            raise ProtocolError("unbound or mismatched outcome")
+        return declared[key], operation
 
     def check_fetch(self, fetch: pb.Fetch) -> None:
         if fetch.source not in self.function(fetch.fn).inputs():
@@ -78,11 +120,25 @@ class Ledger:
             fn = self.function(trace.fn)
             value = trace.result if trace.HasField("result") else None
             proof = Proof(trace.fn, trace.args, value)
+            declared: dict[tuple[str, str], int] = {}
+            resources = set()
             blocked = False
             for pos, slot in enumerate(trace.slots):
                 if blocked:
                     raise ProtocolError("continued after blocked dependency")
                 match slot.WhichOneof("use"):
+                    case "declare":
+                        d = slot.declare
+                        resource, kind, key = self.bind(fn, d)
+                        if resource in resources:
+                            raise ProtocolError("duplicate resource")
+                        resources.add(resource)
+                        declared[d.action, d.payload] = len(proof.declarations)
+                        proof.declarations.append(Declaration(pos, resource, kind, d.action, key, d.payload))
+                    case "receipt":
+                        _, operation = self.resolve(slot.receipt, declared, pending=False)
+                        assert operation is not None
+                        proof.receipts.append((pos, operation))
                     case "read":
                         if slot.read not in self.reads:
                             raise ProtocolError("unknown read")
@@ -107,6 +163,21 @@ class Ledger:
                         blocked = child.result is None
                     case _:
                         raise ProtocolError("empty slot")
+            if trace.HasField("deadline_ms"):
+                if blocked or not fn.driver or trace.deadline_ms <= self.read_at:
+                    raise ProtocolError("invalid timer")
+                proof.deadline = trace.deadline_ms
+                blocked = True
+            if trace.waits:
+                if blocked:
+                    raise ProtocolError("multiple suspensions")
+                for token in trace.waits:
+                    i, _ = self.resolve(token, declared, pending=True)
+                    declaration = proof.declarations[i]
+                    if declaration.awaited:
+                        raise ProtocolError("duplicate wait")
+                    proof.declarations[i] = declaration._replace(awaited=True)
+                blocked = True
             if blocked != (value is None):
                 raise ProtocolError("invalid blocked result")
             if value is not None:
