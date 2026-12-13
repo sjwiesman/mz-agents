@@ -1,0 +1,43 @@
+name: Materialize rewrite
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  read-path:
+    runs-on: ubuntu-latest
+    services:
+      materialize:
+        image: materialize/materialized:v26.47.0
+        ports: ["16875:6875"]
+    env:
+      MZ_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked
+      - run: uvx ruff check .
+      - run: uvx ty check
+      - name: Check generated files
+        run: |
+          scripts/gen_proto.sh
+          uv run python -m tests.protocol.vectors
+          uv run python -m tests.protocol.fixtures
+          git diff --exit-code
+      - run: uv run pytest -q tests/protocol
+      - name: Wait for Materialize
+        run: |
+          for attempt in {1..90}; do
+            if uv run python -c "import psycopg; from tests.conftest import MZ_URL; psycopg.connect(MZ_URL).close()"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Run one engine suite at a time
+        run: |
+          for suite in tests/engine/test_*.py; do
+            uv run pytest -q "$suite"
+          done
+      - run: uv run python -m examples.workflows.invoices.demo

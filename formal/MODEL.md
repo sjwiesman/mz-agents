@@ -1,8 +1,8 @@
 # The mz-workflows execution model
 
-The [rewrite's stage 0 model](#stage-0-node-experiment) covers the new trace fixtures separately. The case rules below still describe the prototype.
+The rewrite uses the [stage 0 model](#stage-0-node-experiment) and [stage 1 model](#stage-1-pinned-reads). The case rules below describe the archived prototype.
 
-This is the definition of the execution model the engine is built to. It folds every fix of `docs/reviews/2026-11-11-paper/proof-findings.md` into one design. Three artifacts check it:
+This is the definition of the prototype's execution model. It folds every fix of `docs/reviews/2026-11-11-paper/proof-findings.md` into one design. Three artifacts check it:
 
 - `formal/spec/Model.tla`: the dynamic rules, checked by TLC, safety and liveness together.
 - `formal/lean/Model.lean`: the static rules, proved for every state.
@@ -1316,3 +1316,9 @@ Each row is a place where two proposals touch the same definition, and what this
 Run `formal/spec/check.sh Node Mut_NodeProof Mut_NodeClear Mut_NodeRetain`. Check that the base holds and each mutation violates the corresponding property. The [Lean lemmas](lean/Model.lean) in `MzAgents.Node` show that a pure caller can keep its answer on equal inputs while adopting fresh evidence and declarations, and that invalidity blocks clear. Run `formal/lean/check.sh` to check them.
 
 This finite model abstracts a whole proof as a route. The [graph tests](../tests/engine/test_node_repair.py) exercise ordered child edges, shared descendants and stale replies. The [ownership tests](../tests/engine/test_node_ownership.py) exercise readiness, waits and confirmed operations. Neither the model nor these traces establish liveness, arbitrary graph equivalence or provider delivery guarantees.
+
+## Stage 1 pinned reads
+
+[Pin.tla](spec/Pin.tla) represents a correlated input with one bit. A source change can occur between any two steps. A worker fetches the second value at the first read's pin. Loss before recording discards the private result. Acceptance uses a fresh check and takes effect at that check conditional on the durable append succeeding. A later change invalidates the published evidence, even when a downstream consumer still sees the same value.
+
+Run `formal/spec/check.sh Pin Mut_PinRead Mut_PinPublish Mut_PinEdge`. Mixing timestamps violates `Consistent`. Skipping the current check violates `NoStalePublish`. Dropping the producer validity dependency violates `NoStaleReader`. The Lean theorem `MzAgents.Pin.current_matches_source` covers any chain of unchanged witness values with current edges. These checks assume a single writer. They abstract transport, SQL execution and actual timestamps.

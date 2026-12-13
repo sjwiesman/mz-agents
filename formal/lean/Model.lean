@@ -2041,3 +2041,19 @@ theorem frozen (current : Prop) (confirmed desired : A → Prop) (stale : ¬curr
   fun _ h => stale h.1
 
 end MzAgents.Node
+
+namespace MzAgents.Pin
+
+/-- A chain of current output edges preserves the source witness. -/
+inductive Current {V : Type} (input : V) : V → Prop where
+  | source : Current input input
+  | consumer {published consumed : V} :
+    Current input published → consumed = published → Current input consumed
+
+theorem current_matches_source {V : Type} {input consumed : V}
+    (h : Current input consumed) : consumed = input := by
+  induction h with
+  | source => rfl
+  | consumer _ eq ih => exact eq.trans ih
+
+end MzAgents.Pin

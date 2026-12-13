@@ -1,123 +1,59 @@
-# mz-workflows
+# Materialized workflows
 
-Workflows and agents whose actions stay in line with live data, built on [Materialize](https://materialize.com).
+A row in a Materialize view drives an async Python function. Its return is published in an indexed materialized view. Other workflows can read that output, and SQL tracks when the evidence behind it changes.
 
-> [!IMPORTANT]
-> mz-workflows is a research preview project. It has known performance bottlenecks that we have chosen not to address at this time.
+This branch implements the **read-only stage** of the [rewrite](docs/plans/2026-12-13-materialize-implementation.md). You can use `ctx.rows` and `await ctx.compute`. External actions, timers, observations, steps, loops and agents come later. The [prototype](https://github.com/sjwiesman/mz-agents/tree/9372e89) remains available separately.
 
-Code that acts on the business, by holding orders, issuing refunds, booking shipments or granting access, leaves its actions in the world after the data behind them changes. A refund should be reversed when a chargeback opens. An order held for a recall should be released when the recall is lifted. Usually you write that machinery yourself: detect which changes matter, wake the process, give it fresh context, work out which earlier actions no longer hold, and undo them safely. mz-workflows does it for you, in two layers.
+## Try it locally
 
-- A **materialized workflow** is an ordinary async Python function that reads live data and declares the actions its decision calls for. When the data changes, it decides again, and its actions are brought in line.
-- A **materialized agent** is a materialized workflow whose decision is made by a model, using `run_agent`. Your views and actions become the model's tools, and its tool calls become the workflow's reads and actions.
+Use Python 3.13, uv and a local Materialize. The demo uses `MZ_URL`, defaulting to `postgresql://materialize@localhost:16875/materialize`. It creates a fresh database, runs a worker in another process and drops that database on exit.
 
-It is the idea behind materialized views, applied to actions: a materialized workflow keeps its actions current as its inputs change.
-
-## Materialized workflows
-
-```python
-@wf.run
-async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    if ctx.rows(payments)[ticket.order_id].open_chargeback:
-        return ctx.end(Remedy(kind="reply_only", rationale="a chargeback is in progress"))
-    remedy = await ctx.step(choose, ticket)  # a model and a person, fixed once chosen
-    if remedy.kind == "refund":
-        paid = Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents)
-        await ctx.maintain(refund, paid)
-    await ctx.sleep(timedelta(days=120), name="chargeback_window")
-    if remedy.kind == "refund":
-        ctx.commit(refund, paid)  # the refund stays
-    return ctx.end(remedy)
-```
-
-The workflow runs once for each row of a view (here, each ticket). Nothing in the code says "when a chargeback opens, reverse the refund". The function reads the chargeback flag; if it changes, the function runs again, no longer maintains the refund, and the refund is undone. After 120 days the refund is committed and becomes permanent.
-
-- **`maintain`** means *this should be so for as long as I say it*. When a later run stops saying it, it is undone.
-- **`commit`** means *do this once*. Once sent, it stays.
-
-Every read in a run happens at one timestamp, so a decision sees a transactionally consistent snapshot across all the views it reads. Answers from models, outside services and people are recorded, so a repeated run asks nobody twice. Every effect is sent once, under its business key. The decision can be a few lines of business logic, ask a person, or call a model.
-
-## Materialized agents
-
-When you want a model to choose what to read and what to do, hand it the workflow's views and actions as tools with `run_agent`:
-
-```python
-from mz_workflows.agents import Commit, Maintain, Read, model, run_agent
-from mz_workflows.agents.anthropic import anthropic
-
-clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
-
-
-@wf.run
-async def review(ctx: Ctx, inv: Invoice) -> Verdict:
-    result = await run_agent(
-        ctx,
-        clerk,
-        f"Review invoice={ctx.key}",
-        instructions=SYSTEM,
-        output=Verdict,
-        tools=[
-            Read(purchase_orders, key=inv.po_id, fields=("qty", "unit_price_cents")),
-            Read(receipts, key=inv.po_id, fields=("received_qty",), missing={"received_qty": 0}),
-            Maintain(hold, bind={"invoice_id": ctx.key}),
-            Commit(email, bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id}, approval="ap"),
-        ],
-    )
-    return result.output
-```
-
-The agent is still a workflow, with the same guarantees:
-
-- A `Read` the model made is followed. When the receipts arrive, the body runs again and the model is asked again from the turn that saw them; a turn whose inputs did not change is not asked again.
-- `Maintain` and `Commit` are the workflow's `ctx.maintain` and `ctx.commit`. A hold the model stops asking for is released. `bind=` fixes fields the case decides, such as the business key, so the model cannot act on another invoice.
-- Nothing is sent while the model is still deciding: its requests are declared when the loop ends. A loop that does not finish asks for nothing new, and what the case last decided stands.
-
-`run_agent` supports Claude and OpenAI models. It is built on the workflow primitives, so you can drop down and write the same loop by hand. Agents written with LangChain, LangGraph or the OpenAI Agents SDK can also run as a workflow's decision, and an MCP server's tools can be offered as inputs and called from actions you write.
-
-## When it fits
-
-- A decision that must be revised when its facts change, such as a refund that must be reversed when a chargeback opens.
-- Waiting on a data condition, such as sending a survey once a shipment is delivered, with no poller to write.
-- Work whose membership changes, such as holding every order while it is on a recall list.
-- Effects that must not repeat.
-- Many cases that wait for hours or days.
-
-It is not a fit for fast chat loops, tight loops over many API pages, or designs that must act on every brief flip of a flag. [The user guide](docs/guide/index.md#when-it-fits) says more.
-
-## Examples
-
-The best way in is [`examples/`](examples/README.md). Each example is a workflow or an agent and a demo that plays scenarios against a scratch database, narrating and checking what happens.
-
-| Example | What it does |
-|---|---|
-| [`refunds`](examples/workflows/refunds/app.py) | A support agent whose refund approval is withdrawn when a chargeback opens |
-| [`late_orders`](examples/workflows/late_orders/app.py) | A model investigates a carrier delay, then reserves stock and books a replacement shipment, undone if the parcel recovers |
-| [`agents/invoices`](examples/agents/invoices/app.py) | A model offered views and actions as tools holds payment on an under-delivered invoice, and a rejected email comes back revised |
-| [`agents/hr`](examples/agents/hr/app.py) | A security policy written as a recursive view decides, live, what an HR assistant's model may read and change |
-| [`langchain_invoices`](examples/workflows/langchain_invoices/app.py) | A LangChain agent holds payment on an under-delivered invoice, and releases it when the goods arrive |
-| [`payables`](examples/workflows/payables/app.py) | An OpenAI Agents SDK clerk pays, holds or escalates invoices as receipts and bank details change |
-| [`mcp_helpdesk`](examples/workflows/mcp_helpdesk/app.py) | A late order gets a helpdesk ticket through an MCP server's tools |
-| [`incident_triage`](examples/workflows/incident_triage/app.py) | A model names an incident's cause and owner, and the page follows the on-call |
-| [`ar_sync`](examples/workflows/ar_sync/app.py) | AR payments mirrored into an accounting system until their period closes |
-| [`entitlements`](examples/workflows/entitlements/app.py) | Access that follows a subscription, and warehouse holds that follow a recall |
-
-[`examples/README.md`](examples/README.md) lists all of them, with what each one shows.
-
-## Try it
-
-You need Docker, [uv](https://docs.astral.sh/uv/) and Python 3.13. From a clone of this repository:
-
-```
+```sh
 docker run -d --name mz-workflows-dev -p 16875:6875 materialize/materialized:v26.47.0
-uv sync
-uv run python -m examples.workflows.refunds.demo
+uv sync --locked
+uv run python -m examples.workflows.invoices.demo
 ```
 
-The workflow examples' models are deterministic stand-ins, so no credentials are needed. They show how decisions and actions evolve as data changes, not how reliable a real model's decisions are. The agent examples ask a real model, named by `MZ_WORKFLOWS_MODEL`, and check what must hold whatever it decides.
+The [invoice app](examples/workflows/invoices/app.py) reads totals per purchase order. The following functions work with its registered projections.
 
-## Learn more
+```python
+@app.compute(reads=[receipts])
+async def fully_received(ctx: Ctx, po: str, qty: int) -> bool:
+    receipt = ctx.rows(receipts).get(po)
+    return receipt is not None and receipt.qty >= qty
 
-- [Getting started](docs/guide/getting-started.md): install, run a first workflow, and write a first test.
-- [Tutorial](docs/guide/tutorial.md): build the refund workflow step by step.
-- [Giving a model tools](docs/guide/programming/agents.md): materialized agents with `run_agent`.
-- [The user guide](docs/guide/index.md): concepts, programming, reference and operations.
-- [`comparisons/`](comparisons/README.md): the same scenarios in Temporal, Restate, DBOS and mz-workflows.
+
+@app.workflow(over=invoices, calls=[fully_received])
+async def review(ctx: Ctx, invoice: Invoice) -> str:
+    if await ctx.compute(fully_received, invoice.po, invoice.qty):
+        return "matched"
+    return "short"
+```
+
+At four units out of ten the invoice is short. Deliver one more unit and only the helper needs to run. Materialize selects the changed proof, and the runtime records the repaired binding. At ten the helper returns true and the parent runs again. The demo also reads the result from another workflow.
+
+## Run an application
+
+Create an `App` with a unique build ID. Change it whenever code or configuration changes. Register each input with a schema-qualified name, a stable non-null text key and a Pydantic model describing the projected columns. Register helpers and upstream workflows before their callers. Declare `reads` and `calls` explicitly. Give every function typed positional arguments and a return annotation.
+
+Install in a fresh database containing the application views. Installation owns a new `mw` schema. Run one runtime and one worker for that database in separate terminals. Replace `my_app:app` with an importable module and attribute.
+
+```sh
+uv run python -m mz_workflows.cli install my_app:app
+uv run python -m mz_workflows.cli run my_app:app
+uv run python -m mz_workflows.cli serve my_app:app
+```
+
+Only the runtime and installer use `MZ_URL`. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Code may run more than once as new inputs are fetched. Keep functions free of I/O, ambient state and side effects. Bind all helper inputs explicitly.
+
+```sql
+SELECT workflow, row_key, value, valid
+FROM mw.workflow_outputs
+JOIN mw.decision_status USING (workflow, row_key);
+```
+
+The last accepted value stays visible during repair. Consumers needing current data must check `valid`. Workflow code reads a producer with `ctx.rows(producer).get(key)` and inherits its validity dependency. A successful null is a present row. Use indexing or supply a distinct default to distinguish absence. An authoritative driver removal withdraws the output.
+
+Duplicate keys block the affected key. A null key blocks the projection. Supply `readiness="schema.coverage"` when empty data could indicate a backfill or outage. That view must contain exactly one row with `ready = true` before the engine can rely on presence or absence. Without this optional check the projection is assumed complete.
+
+The [protocol](docs/protocol.md) explains the transaction boundaries and current limits. See [PLAN.md](PLAN.md) for tests and remaining stages.

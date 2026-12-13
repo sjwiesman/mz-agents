@@ -2,10 +2,7 @@
 
 Two values get the same ID exactly when they are the same value: `True` and `1`, `1` and `1.0`, `1.0`
 and `1.00` as decimals, `null` and an absent value, and objects whose fields differ in order are all
-distinct. A distinction finer than the logical one costs at most an extra execution; the encoding never
-conflates two distinguishable values. The encoding is internal
-storage equality, not the public identity of `protocol.identity`, whose canonical form has another
-numeric domain.
+distinct. This encoding fingerprints the registered app. Node lookups use full scoped arguments.
 
 Every field is a type byte, a big-endian uint64 byte length and the payload. An ID is the SHA-256 of a
 format version, a namespace and the framed value.

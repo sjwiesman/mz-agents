@@ -1,0 +1,45 @@
+syntax = "proto3";
+package mz_workflows.protocol;
+
+message Hello { string manifest = 1; }
+message Invoke {
+  string owner = 1;
+  string fn = 2;
+  string args = 3;
+}
+message Fetch { string fn = 1; string source = 2; string key = 3; }
+message Values {
+  string handle = 1;
+  optional string payload = 2;
+  bool blocked = 3;
+}
+message Lookup { string caller = 1; string fn = 2; string args = 3; }
+message Found { string handle = 1; optional string result = 2; }
+message Slot {
+  oneof use {
+    string read = 1;
+    string cached = 2;
+    uint32 local = 3;
+  }
+}
+message Trace {
+  string fn = 1;
+  string args = 2;
+  optional string result = 3;
+  repeated Slot slots = 4;
+}
+message RoundResult { repeated Trace nodes = 1; }
+message Frame {
+  string id = 1;
+  string read_at = 2;
+  oneof message {
+    Hello hello = 3;
+    Invoke invoke = 4;
+    Fetch fetch = 5;
+    Values values = 6;
+    Lookup lookup = 7;
+    Found found = 8;
+    RoundResult result = 9;
+    string failure = 10;
+  }
+}
