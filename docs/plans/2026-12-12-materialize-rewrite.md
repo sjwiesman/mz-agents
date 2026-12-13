@@ -1,8 +1,10 @@
 # Materialized workflows on Materialize
 
-Rewrite proposal · 12 December 2026 · prototype at `0e0ca45` on `incremental-loops-design`
+Rewrite proposal · revised 13 December 2026 · prototype at `0e0ca45` on `incremental-loops-design`
 
-**Build a keyed function that declares effects and reads their results.** One row of a driving view gives the function its identity and input. The function can discover additional dependencies by key. Materialize maintains which evaluations are out of date, which loop ranges can be reused and which external writes are due. Removing a row withdraws its maintained effects. A committed write survives.
+**Materialize maintains a graph of computations. Python supplies stateless functions.** Each row of a driving view demands a root computation. A workflow body, loop iteration, range of iterations and nested agent share one internal representation, a **node**. SQL maintains which evidence is current, which work is needed, what can be reused, what to publish and which operations may run.
+
+A workflow adds two rules to the computation graph. Publish a validated root's return as a materialized view. Reconcile its declarations with the external world. Removing the driver withdraws maintained effects. An admitted commit survives. The node model adds no public SDK primitives. Authors never construct nodes or manage a cache.
 
 Three requirements shape the rewrite. [Workflow outputs are materialized views](#workflow-outputs-are-materialized-views) that SQL and other workflows can consume. [Loop execution must be incremental](#the-loop-cost-contract) through the SQL engine, wire and SDK. [Subagents](#subagents) must work on the same primitives. The [open questions](#8-open-questions) identify which parts of those designs still need proof.
 
@@ -88,24 +90,51 @@ Both bookings may proceed independently. The itinerary depends on both receipts.
 
 Awaiting results supports ordered bookings. If a later booking fails, the author can catch the refusal and decide how to proceed. A commit cannot be rolled back. Automatic conversion of a reversible booking remains outside this design. Do not emulate conversion by sending the same write twice.
 
-## 2. The engine is a set of maintained relations
+## 2. One computation graph maintained in SQL
 
-Adopt the separation in [Frank McSherry's Transaction Processing in the Data Plane](https://github.com/frankmcsherry/blog/blob/master/posts/2025-04-27.md). Record the reads and proposed writes together. Derive mismatches and eligible work incrementally. Maintain delete candidates the same way. Here the external world cannot retract a sent request. A durable admission fixes that boundary. There is no need to order all workflow evaluations globally or run recursive conflict resolution across unrelated keys.
+Take [Frank McSherry's data-plane approach](https://github.com/frankmcsherry/blog/blob/master/posts/2025-04-27.md) to recording evidence and deriving validity, work and retirement in SQL. Our question is which decisions hold now. We do not need a global serial order for independent workflow keys. Use [Salsa's early cutoff](https://salsa-rs.github.io/salsa/reference/algorithm.html) when a repaired child returns an equal result and [Adapton's demand-driven evaluation](https://matthewhammer.org/adapton/) to avoid executing abandoned branches.
 
 ```text
-application views -> input_rows -> current_inputs + workflow_sources
-                                         |
-evaluation facts + witnesses + roots ----+-> due / needed_calls / publishable
-                                         |
-accepted returns ------------------------+-> workflow_outputs -> SQL consumers
-accepted decisions + operation history --+-> eligible / unresolved
-                                         |
-retained identities + object references -+-> retire_*
-
-indexed work views -- SUBSCRIBE --> runtime <-- WebSocket --> workers
-indexed endpoints <-- keyed reads --   |
-durable tables     <-- INSERT facts ---+
+driver rows + current inputs + recorded evaluations
+                     |
+          Materialize indexed views
+          |         |             |
+      compute    publish       reconcile
+          |         |             |
+   due_nodes     workflow_outputs  eligible operations
+   needed_calls  standing roots    unresolved outcomes
+          |         |             |
+          +---------+-------------+
+                    |
+          SUBSCRIBE and keyed reads
+                    |
+           runtime transport  <-->  stateless workers
+                    |
+            append verified facts
 ```
+
+| Component | Responsibility |
+| --- | --- |
+| Materialize | Maintain validity, demand, exact reuse, parent repair, waits, work queues, acceptance eligibility, output validity, desired effects, budgets and retirement. Every durable work item must be explainable by a view. |
+| Runtime | Pin reads, route rows over WebSockets, enforce credits and leases, verify identities and evidence, serialize conflicting admissions and append the facts selected by SQL. Carry no authoritative graph, scheduling policy or workflow state in process memory. |
+| Worker | On `Invoke`, evaluate the requested function against supplied values. Return evidence, child references, declarations and either a value or a suspension or failure. Separate `Observe` and `Act` invocations perform external I/O. Any matching worker can take the next item. |
+
+### Node identity and evidence
+
+A node is a deterministic function applied to explicit inputs. Its **key** identifies the question, its **evaluation** records how one invocation answered, and its **value** is what a caller consumed. These identities must stay separate.
+
+| Identity | Definition |
+| --- | --- |
+| `root_key` | Stable `(workflow, row_key)` owning publication and maintained resources across input changes. |
+| `node_key` | Function and build, codec, scoped call identity and exact explicit inputs. Include owner and authorization scope. For a workflow include the driver value. For a transition include seed, position and incoming state. Unrelated driver fields stay out of a child's inputs. |
+| `evaluation_id` | One immutable trace of that node, including direct witnesses, ordered child uses, local declarations and outcome. Several evaluations may answer the same key. |
+| `value_id` | Canonical typed result, including all caller-visible control tags. Equal values can have different evidence. Verify exact contents on a digest collision. |
+
+A node key is internal. Never derive a business obligation or provider idempotency key from a cached evaluation. Store node arguments by immutable reference so a registered function can run on a fresh worker. Register independently callable functions by build and function ID. Re-enter a local helper through the nearest registered caller if it cannot be reconstructed from explicit arguments. Never serialize a Python closure or suspended coroutine.
+
+**Two outputs travel separately.** The caller consumes a value. The root also collects declarations from the exact evaluations it used, analogous to [Salsa accumulators](https://salsa-rs.github.io/salsa/tutorial/accumulators.html). A proposal the caller can inspect belongs in the value. A local declaration the engine reconciles belongs to the trace. An awaited receipt becomes a witness. Equal values can cut off Python execution even when a declaration changed.
+
+**Four independent questions.** Is the evidence valid at this timestamp? Is the computation demanded on the current path? Does it contribute to a standing decision? Must it be retained? A cached suffix can be retained and still support the last accepted decision while a replacement waits elsewhere. Its presence in storage gives it no authority to refresh an observation, wake the workflow or issue a new action.
 
 ### Workflow outputs are materialized views
 
@@ -166,45 +195,91 @@ Load `workflow_sources`, action definitions, observation policies and limits as 
 
 ### Durable facts and indexed interfaces
 
-Each row has a non-null immutable identity. Use a per-workflow-key sequence for proposals, per-resource sequences for operations, and unique request IDs for retries. Recover sequence heads by indexed lookup. Never make wall-clock ties decide a winner. All engine writes append. Only maintenance deletes.
+Use one insert-only trace schema for all functions. The following are logical relations. Keys and references are non-null, with explicit tags for absent inputs, successful nulls and incomplete results. Store large values once. Only maintenance deletes facts selected by eligibility views.
 
-| Inserted facts | Maintained views read by the runtime | Lookup or subscription key |
+```text
+nodes         (node_key, function_id, build, scope, args_id)
+evaluations   (evaluation_id, node_key, status, result_ref, trace_ref)
+witnesses     (evaluation_id, ordinal, input_key, presence, expected_value_id)
+children      (evaluation_id, ordinal, child_evaluation_id, expected_value_id)
+declarations  (evaluation_id, ordinal, mode, action, business_key, args_id)
+waits         (evaluation_id, ordinal, request_key)
+root_attempts (root_key, seq, evaluation_id, read_at)
+acceptances   (root_key, seq, evaluation_id)
+```
+
+Ordinals preserve execution order across witness reads, child calls and waits. A completed child edge binds the exact proof and value consumed. A suspended child has an explicit unfinished edge with no value to consume. A trace may share immutable records with earlier traces. Record a new binding by reference when repairing one edge. Avoid copying a large unchanged payload or list of siblings.
+
+| Inputs | Indexed views | Lookup or subscription key |
 | --- | --- | --- |
-| Deployment rows and generated inputs | `current_inputs`, `driving_keys`, `invalid_inputs`, `policy` | source and row key, workflow and row key, policy ID |
-| Evaluations, direct witnesses, deadlines, proposed declarations | `latest`, `bad_read`, `due`, `publishable` | workflow and row key, evaluation ID, reverse index by dependency |
-| Accepted decision references, including departure and return values | `standing`, `desired`, `decision_status`, `workflow_outputs` | workflow and row key, action and business key |
-| Observation requests and answers, step outputs | `needed_calls`, `current_answers`, `step_values` | fingerprint and refresh generation, step identity |
-| Immutable blocks, edges, leaf witnesses and declarations, root references, value chunks | `members`, `bad_blocks`, `reusable_at`, `resume`, `used_declarations`, `objects_by_id` | loop seed, child, dependency, boundary, block or object ID |
-| Open waits, operations, attempts, outcomes, budget charges | `await_demand`, `eligible`, `operation_head`, `effect_results`, `confirmed_state`, `budget_usage`, `unresolved` | evaluation ID, action and key, operation ID, partition |
-| Existing facts and references | `retire_*` | distinct non-null delete IDs per table |
+| Deployment and application projections | `current_inputs`, `driving_keys`, `invalid_inputs`, `policy` | projection and row key, root key, policy ID |
+| Nodes, traces and immutable objects | `direct_mismatches`, `invalid_evaluations`, `reusable`, `objects_by_id` | input key to witness, child to parent, evaluation ID, exact node key, object ID |
+| Latest root attempts and ordered edges | `demanded`, `due_nodes`, `repairable`, `pending`, `publishable` | root key, node key, parent and ordinal, request key |
+| Acceptances and declarations | `standing`, `desired`, `decision_status`, `workflow_outputs` | root key, action and business key |
+| Observation requests, answers and step seals | `needed_calls`, `current_answers`, `sealable`, `step_values` | fingerprint and generation, step identity |
+| Operations, attempts, outcomes and charges | `await_demand`, `eligible`, `operation_head`, `effect_results`, `confirmed_state`, `budget_usage`, `unresolved` | resource, operation ID, budget partition |
+| Retained references | `retire_*` | distinct immutable delete IDs per table |
+
+Index both directions of child edges. Use per-root attempt sequences and per-resource operation sequences, with immutable IDs to recover ambiguous inserts. A timestamp alone cannot order ties.
 
 All runtime reads, including warmup, time, recovery, diagnostics, replay lookups, rechecks and maintenance selection, target **indexed views on the serving cluster**. Private SQL definitions can compose intermediate views over tables. A table is never a runtime query endpoint. Index the exact lookup keys, including reverse dependency edges. Bind a finite list of query shapes. Verify them with [EXPLAIN PLAN](https://materialize.com/docs/sql/explain-plan/) including the real parameterized form. A full scan of an index for a one-key lookup fails the test. Inspect subscription plans too. Initial snapshots enumerate outstanding work only. Avoid global aggregates that change on every insert, historical self-joins and one giant JSON intent relation.
 
-## 3. One evaluation, two durable references
+## 3. Validate, repair and publish
 
-For each `(workflow, row_key)`, keep the latest **evaluation** for wakeups and the last **accepted decision** for ownership. A new evaluation can replace the dependency set without replacing the decision. This distinction eliminates most of the prototype's ownership rules.
+### Propagate invalidity up and demand down
 
-1. Subscribe to indexed work views with an initial snapshot and subsequent diffs. Deduplicate keys in bounded queues. Treat every notification as a hint. Acquire a worker credit and serialize evaluation and publication per workflow key. Re-read due work before starting.
-2. Open a strict serializable read-only transaction. The first indexed driver lookup also obtains `mz_now()` as `read_at`. Keep all engine endpoints in one schema and time domain. Exercise a cross-schema upstream view in tests. Materialize's [transaction rules](https://materialize.com/docs/sql/begin/) make the first read determine the timestamp and accessible schemas.
-3. Send `Invoke(id, build, key, read_at, input, warm_values)`. Include the driver as a mandatory witness, even if Python ignores it. On a miss the worker sends `Fetch(id, keys)`. Return `Values(id, read_at, present, absent)` from the same transaction. Restart the pure body with the expanded map. Only reads actually used on the final path count. An unrequested key is unknown, never absent.
-4. Fetch action outcomes through `Fetch/Values` just like rows. Send SQL-computed replay boundaries and opaque range references over separate `Lookup/Found` messages within the same pin. Keep protobuf over WebSocket, request IDs, credits, leases, cancellation and size limits from the [protocol](../protocol.md). Require an exact build match. On a pin timeout discard values, tentative results and all reuse authority. Only key hints can survive. Batch misses and bound total work to avoid endless restarts.
-5. Verify `RoundResult` against the invocation's sent values. The runtime supplies witnessed values from its ledger. Each key in `suspended_on` must match a witnessed missing outcome and an exact request on the executed path. Reject forged reads, invalid action bindings, duplicate declarations and unknown handles. Close the read transaction. Insert the evaluation and its complete evidence, wait keys, new objects and proposals atomically in a separate insert-only transaction. Resolve an ambiguous commit by ID before retry. Never hold a pin across provider I/O.
-6. Re-read indexed `publishable` in a fresh strict transaction under the key lock. Record an acceptance reference only for the latest matching, valid proposal. Discard stale work and allow `due` to reschedule it. Apply the same validation to step publication and external call eligibility. Source-backed views cannot drive [INSERT … SELECT](https://materialize.com/docs/sql/insert/). Keep the read and append distinct.
+Maintain `direct_mismatches` by keyed left joins of witnesses to current inputs, answers, receipts, seals and time conditions. Compare presence and typed value separately. Expiry, unknown readiness and revoked permissions also block use. A missing awaited result is a wait, not a negative witness. Compute the transitive invalid set over exact child edges with [WITH MUTUALLY RECURSIVE](https://materialize.com/docs/sql/select/#recursive-ctes) (WMR).
+
+```sql
+CREATE VIEW invalid_evaluations AS
+WITH MUTUALLY RECURSIVE
+    bad (evaluation_id text) AS (
+        SELECT evaluation_id FROM direct_mismatches
+        UNION
+        SELECT c.evaluation_id
+        FROM children c JOIN bad b ON c.child_evaluation_id = b.evaluation_id
+    )
+SELECT evaluation_id FROM bad;
+
+CREATE INDEX invalid_by_id ON invalid_evaluations (evaluation_id);
+```
+
+Use ordinary joins, reductions and antijoins around this closure. Reject cycles, missing references and mismatched child values before recording a trace. Children must exist or arrive in the same verified batch. Fail closed on a recursion error. Never use a truncated fixed point. A successfully completed, authorized evaluation outside the invalid set can answer an exact `reusable(node_key)` lookup. Select one deterministically. Exclude suspended traces from reuse.
+
+Drive repair from current drivers and latest attempts. Maintain the first affected ordinal per evaluation from mismatched reads, invalid child edges and unfinished work. Follow just the path justified by the unchanged prefix. The following are rules for views over recorded facts. New bindings feed back through inserts.
+
+1. If a driver changes, demand the root for its new arguments. If a local read changes, re-enter the function that made it. A changed guard can skip a later child entirely. Never refresh a later observation or run a specialist just because an old edge is invalid.
+2. If the prefix still reaches a child, demand that child with its recorded inputs. Try exact reuse first. SQL composes structural nodes. Only demanded function misses appear in `due_nodes`. Block work on unavailable or unauthorized inputs. An expired observation can instead request a refresh through `needed_calls`.
+3. If a repaired child has the same `value_id`, `repairable` supplies a new parent binding with the replacement edge. Retain the parent's local trace and result. Recheck the remaining slots in order. A partial repair is private until all required evidence is valid. Never mutate the old evaluation or mark its stale child valid.
+4. If the value changed, recompute the dependent composition in SQL or invoke the nearest affected Python function. A suspended caller has no completed answer to preserve. Re-enter its function when the awaited value becomes available. Continue until a root can publish, waits, or fails.
+
+For example, a child reads rule A, returns `True` and declares a hold. A routing change makes it read B, still return `True` and omit the hold. SQL can bind the parent to the new child without invoking the parent. The new accepted root watches B and releases the hold. Changing A alone no longer wakes it. If B changes before acceptance, that repair cannot publish or clear anything.
+
+**Runnable check.** Run [the node repair fixture](data/2026-12-13-node-repair.sql) in an empty scratch schema with `psql -X -v ON_ERROR_STOP=1`. On Materialize v26.47.0 the indexed work view selected the root when both the guard and child changed. Restoring the guard selected the child. An equal answer selected a new binding and a change to B withdrew that binding before acceptance. Only accepting the replacement removed the hold from desired state. A later change to A caused no work. The fixture supplies the verified traces and acceptance by hand. It exercises one ordered edge and no external operations.
+
+### Invoke stateless functions
+
+1. Subscribe to indexed work views with an initial snapshot and subsequent diffs. Treat notifications as hints. Serialize conflicting work per root, re-read eligibility and route the selected row. A repair or departure needs no worker. Any work queue in memory can be discarded.
+2. For a function miss, open a strict serializable read-only transaction. The first indexed lookup confirms the demanded node and obtains `mz_now()` as `read_at`. Keep engine endpoints in one schema and time domain. Materialize's [transaction rules](https://materialize.com/docs/sql/begin/) make the first read determine the timestamp and accessible schemas.
+3. Send `Invoke(id, build, root_key, node_key, args, read_at, warm_values)`. Include the driver as mandatory root evidence. A missing variable triggers `Fetch(id, keys)` and `Values(id, read_at, present, absent)` from the same transaction. Restart the pure function with the expanded map. Only reads on the final path count. An unrequested key is unknown. Fetch receipts the same way. Use `Lookup/Found` for exact reusable node references at the same pin.
+4. Keep protobuf over WebSocket, request IDs, credits, leases, cancellation and size limits from the [protocol](../protocol.md). Require an exact build match. Batch misses and bound restarts. On pin loss discard values, private intermediate work and reuse authority. Only key hints can survive.
+5. Verify `RoundResult` against the invocation's supplied values and authorized references. Derive witnesses from the runtime's ledger. Each wait must match a missing outcome and an exact request on the executed path. Reject forged reads, invalid action bindings, duplicate declarations and unknown handles. Close the pin. Append new traces, objects, edge bindings and the associated attempt atomically in a separate insert-only transaction. Correlate replies to the expected demand and attempt so a late result cannot supersede a newer root. Resolve ambiguous inserts by ID. Never hold a pin across provider I/O.
+6. Re-read indexed `publishable` in a fresh strict transaction under the key lock. Append an acceptance only for the latest valid proposal. Apply the same validation to step seals and call eligibility. Source-backed views cannot drive [INSERT … SELECT](https://materialize.com/docs/sql/insert/). Keep the read and append distinct.
 7. Before a first external attempt, independently recheck the current decision, inputs, operation key and budgets. The successful final check is the logical decision point, conditional on the durable append succeeding. A change after this check can race a send. It requests reconciliation for maintain and cannot recall an admitted commit. There is no atomic transaction with the provider.
 
 For example, a worker fetching a receipt after another connection changes it still sees the old receipt at `read_at`. The later mismatch prevents publication. If an already accepted reminder waits for budget while the receipt changes, the second gate blocks it even before Python runs again.
 
 ### What wakes work
 
-Compute `bad_read` by keyed left join of witnesses to current values. Compare presence and typed value separately, and treat invalid inputs as blocking. Union direct mismatches with invalid **used** loop roots. Derive work from current heads only.
+Keep the latest **root attempt** for demand and the last **accepted decision** for ownership. A suspended attempt records completed siblings, the open child path and its waits. It can replace the dependency set without replacing the decision. Child repairs by themselves have no publication authority.
 
 ```text
 latest(k)       = greatest recorded evaluation sequence for k, including departure
 standing(k)     = greatest accepted sequence for k, including accepted empty sets
-valid(e)        = driver matches AND no bad witness, invalid root or expired evidence
+valid(e)        = driver matches AND all recorded evidence is current through child edges
 publishable(e)  = latest AND valid AND (return OR future timer OR departure) AND unaccepted
 may_diff(k)     = standing(k) exists AND standing(k) = latest(k) AND valid(latest(k))
-desired(k)      = body declarations + declarations reachable from standing(k)'s used roots
+desired(k)      = declarations reachable from the exact accepted evaluation in standing(k)
 to_clear(k)     = confirmed resources of k missing from desired(k), filtered by may_diff(k)
 pending(e)      = suspended_on(e) minus keys with matching current terminal outcomes
 await_demand(k) = declarations matching pending effect keys of the valid latest evaluation
@@ -212,13 +287,13 @@ requested(k)    = (desired(k) filtered by may_diff(k)) UNION await_demand(k)
 eligible(k)     = (requested differences UNION to_clear) passing all admission checks
 ```
 
-Keep awaited keys separate from ordinary negative reads. An absent receipt that the function is waiting for is expected to change. Each terminal result retracts only its own pending row. A waiting evaluation becomes due when the last pending key resolves. A changed driver, ordinary witness or used root invalidates the evaluation immediately, even mid-wait, and blocks all remaining stale requests. This lets SQL absorb partial completions without replaying the whole function for each answer. Results the function already consumed remain ordinary witnesses.
+Keep awaited keys separate from ordinary negative reads. An absent receipt that the function is waiting for is expected to change. Each terminal result retracts only its own pending row. The suspended path becomes eligible to resume when the last pending key resolves. A changed driver, ordinary witness or child proof invalidates the evaluation immediately, even mid-wait, and blocks all remaining stale requests. This lets SQL absorb partial completions without replaying the whole function for each answer. Results the function already consumed remain ordinary witnesses.
 
-The placement of the filter in `to_clear` matters. Filtering stale declarations out of `desired` would turn a failed replacement into a mass release. Departure records a synthetic evaluation witnessing absence. Keep its accepted empty head until all older heads are gone. On restart, subscribe to publishable proposals and sealable steps as well as due keys, missing calls and eligible operations. A crash between proposal and acceptance must not strand a clean proposal.
+The placement of the filter in `to_clear` matters. Filtering stale declarations out of `desired` would turn a failed replacement into a mass release. Departure records a synthetic evaluation witnessing absence. Keep its accepted empty head until all older heads are gone. On restart, subscribe to publishable proposals and sealable steps as well as due nodes, repairs, missing calls and eligible operations. A crash between proposal and acceptance must not strand a clean proposal.
 
 | State | Next work | Can a new operation start? |
 | --- | --- | --- |
-| Driver present with no evaluation, changed evidence, or return after departure | Evaluate the key | No |
+| Driver present with no evaluation, changed evidence, or return after departure | Reuse, repair or invoke the demanded node | No |
 | Waiting for one or more results | Issue missing observations and expose unresolved awaited effects. Wake when all are ready or a premise changes. | Only explicitly awaited effects, each through the same gate |
 | Completed unsealed step | Validate, append its value once, then resume | No |
 | Failed or over limit | Hold. Retry transient failures on bounded backoff, otherwise wake on changed evidence or a repaired build. | No |
@@ -240,8 +315,8 @@ A stale or failed replacement **freezes** the last applied external state. It ca
 
 Keep the useful part of the [prototype handle](../../src/mz_workflows/sdk/_pending.py). Both calls return `EffectHandle[T]`. Ignore it to declare, or await it to read the action's validated return value `T`. A handle belongs to one evaluation. Store its result in continuation state, never the live Python handle. Simply declaring an effect creates no dependency on its outcome.
 
-1. The worker looks up the exact request in indexed `effect_results` at `read_at`. A confirmed result returns immediately, including a valid null result. A definitive refusal raises a catchable `EffectFailed`. Both are tracked premises. A conflicting payload is an error. An uncertain write stays unresolved and cannot trigger a fallback that assumes no write.
-2. A missing snapshot key first requires a fetch. Only witnessed absence of a terminal answer can suspend the evaluation. Record the open frame's reads, used roots, declarations and set of awaited result keys. SQL derives `await_demand` separately for each matching declaration while its evidence holds and its target is unambiguous. An existing in-flight operation blocks a second admission. No action is issued from a fetch miss or directly by Python.
+1. The worker requests the exact result through the runtime, which reads indexed `effect_results` at `read_at`. A confirmed result returns immediately, including a valid null result. A definitive refusal raises a catchable `EffectFailed`. Both are tracked premises. A conflicting payload is an error. An uncertain write stays unresolved and cannot trigger a fallback that assumes no write.
+2. A missing snapshot key first requires a fetch. Only witnessed absence of a terminal answer can suspend the evaluation. Record the open path's reads, child references, declarations and set of awaited result keys. SQL derives `await_demand` separately for each matching declaration while its evidence holds and its target is unambiguous. An existing in-flight operation blocks a second admission. No action is issued from a fetch miss or directly by Python.
 3. An action may need to run to finish the very evaluation requesting it. Requiring a complete accepted decision here would deadlock. Instead the narrow demand can set or replace that resource or submit that commit. It cannot clear omitted resources, publish unrelated declarations or replace `standing`. The admission record itself retains the owner, target and recovery data. A pending replacement of A with B can proceed while A is still standing.
 4. When due, invoke at a **new** timestamp. Recheck every live premise and read the matching outcomes together if the path still reaches them. A late answer never resumes a discarded branch. Never inject a new answer into an old snapshot.
 5. A successful awaited maintain is real even if later code fails. Freeze its last applied state until another explicit await replaces it, a complete decision reconciles it, or the driver departs. Compute cleanup from **all confirmed resources of the owner**, including those first placed by an await. If a set confirms after departure, reconciliation still clears it. An admitted commit survives all of these changes.
@@ -272,7 +347,7 @@ This design assumes **one active runtime per schema**. Enforce replacement only 
 
 ## 5. Incremental loops and agents
 
-Carry forward the [branch's reuse algorithm and cost contract](2026-12-11-incremental-loops.md#3-reuse-algorithm). Drop the compatibility paths, event publication, held peeks, approvals, sealed iterator generations and second engine. Keep [the forest builder](../../src/mz_workflows/protocol/forest.py), [typed encoding](../../src/mz_workflows/protocol/framed.py), [cold reference](../../tests/sdk/replay_oracle.py) and [13-transition fixture](../../tests/sdk/test_forest_fixture.py) as starting points. The fixture demonstrates the algorithm in memory. Integrated SQL and transport behavior still need proof.
+Keep the [branch's reuse contract](2026-12-11-incremental-loops.md#3-reuse-algorithm), [typed encoding](../../src/mz_workflows/protocol/framed.py), [cold reference](../../tests/sdk/replay_oracle.py) and [13-transition fixture](../../tests/sdk/test_forest_fixture.py). Adapt the [forest builder](../../src/mz_workflows/protocol/forest.py) to describe ordinary nodes. A loop adds a rule for composing ranges. It needs no separate validity, publication or scheduling mechanism.
 
 ### Calling all four operations in a transition
 
@@ -298,23 +373,36 @@ The first await of a missing reservation ends the evaluation. Only that slot can
 
 A callback is deterministic given its arguments and recorded reads. Calls emit data. Only workers handling separate observable and action requests perform I/O. Allow nested loops, ban hidden mutable captures and direct time, and inherit restrictions from the enclosing computation. In particular a loop inside a read-only step cannot acquire write capabilities. Use explicit inputs and a seed covering workflow key, enclosing step, typed path, build, callback, codec, initial state and inputs. Avoid unrelated driver fields.
 
-### What runs in SQL
+### Materialize composes the loop
 
-Use static [WITH MUTUALLY RECURSIVE](https://materialize.com/docs/sql/select/#recursive-ctes) (WMR) for graph traversal. Use ordinary indexed joins, reductions and antijoins elsewhere. All decisions below are maintained by Materialize. The runtime transports indexed rows and verifies and appends worker evidence. The SDK re-enters the body and executes loop callbacks only where a computation is missing or invalid.
+Lower `ctx.loop` to a sequence of balanced spans. A span asks how far execution gets through a fixed range with a given incoming state. Use nominal width in the key so the question is known before discovering a stop. Include actual end, control tag and outgoing state in the answer.
 
-| Relation | Incremental rule |
+```text
+span(seed, lo, width, state)
+    exact valid hit    -> reuse the evaluation
+    width = 1          -> demand transition(seed, lo, state)
+    otherwise          -> demand left = span(seed, lo, width/2, state)
+        left stops     -> return its stop and actual end
+        left continues -> demand right = span(seed, lo + width/2, width/2, left.out)
+                          return its answer with edges to both halves
+```
+
+Start with `[0,1)`, then `[1,2)`, `[2,4)`, `[4,8)` and so on. Demand the next span only after a continue. If position 5 stops, the span starting at 4 with width 4 ends at 6. It has no dependency on positions 6 or 7. A suspension leaves an open path with completed siblings and no completed answer. Bound positions and depth. Every descent halves the width and every advance consumes a completed range.
+
+Use static SQL for the following rules. Width and position are data. No per-loop SQL generation or Python graph traversal is required to decide which recorded work is due.
+
+| View | Loop rule |
 | --- | --- |
-| `roots`, `members` | Keep latest used, passive candidate and standing references at their roots. Descend from the union of retained roots for storage reachability. Keep changing evaluation IDs and root roles out of the recursive membership key. |
-| `bad_blocks` | Join witnesses to current values, including observation and action results. WMR propagates bad leaf IDs up child-to-parent edges. Repaired evidence retracts mismatches. |
-| `reusable_at` | For each seed, position and exact input reference, select the longest clean aligned block in the authorized cover. Index that tuple. Return the block ID, end boundary, state reference and stop bit. |
-| `resume` | WMR starts at the seed and jumps over those ranges until a gap or stop. Index by seed. Return the first callback that needs Python or the final state, with a compact proof of skipped ranges. |
-| `invalid_used`, `due` | Join bad blocks only to active used roots. Union unfinished frame mismatches and direct body reads. A candidate can lose reusability without waking a workflow. |
-| `used_declarations`, `await_demand` | Preserve declarations from skipped ranges. Derive demand for each pending effect key from the open frame. Only a complete publication replaces standing membership. Test incremental declaration selection separately from cache retention. |
-| `retire_*` | WMR follows the union of live references for retention. Keep this separate from the narrower set that can request work. |
+| `demanded` | From a reached loop call, follow clean spans, expand a missing span to its left half and follow a completed continue to its right half. Use WMR over bounded descriptors for the current path. Stop at a miss, wait or stop. |
+| `reusable` | Look up the exact node key for a span or transition. A changed incoming state misses. Once the state converges, whole remaining spans can match again. |
+| `due_nodes` | Emit only missing executable transitions or enclosing functions needed to discover new control flow. Structural spans never invoke Python. |
+| `repairable` | Compose a header from verified child references. Check seed, adjacent boundaries, equal nominal half widths and exact state continuity. Omit the right edge on an early left stop. Share unchanged children. |
+| `desired`, `await_demand` | Select declarations through accepted references, including skipped spans. Select unresolved awaited operations separately through the valid open path. A passive suffix contributes neither new demand nor authority. |
+| `retire_*` | Follow the union of retained references with WMR. Keep changing root roles and attempt sequences out of recursive membership keys. |
 
-**A runnable check.** [The four-transition SQL script](data/2026-12-12-loop-views.sql) ran on Materialize v26.47.0 in an empty scratch schema. A clean tree returned a stop at 4 and retained its hold declaration. A changed rule returned position 1. A matching output at 2 allowed a jump to 4, while a different input missed. Making the suffix passive removed its proposed hold. Changing the operation receipt invalidated the suffix without waking the prefix. Of two awaited bookings, the flight confirmed first. Only the hotel remained pending. Stale evidence blocked that request, repair restored only the hotel, and the final receipt made the evaluation ready. The boundary query used an index lookup. This tests one loop with prebuilt blocks and simplified witnesses. It does not measure scaling or exercise a real dispatch.
+Before a suffix can be reused, compare the entire continuation including pending proposals, usage, visibility and control state. A declaration collected by the engine stays local to the leaf. Carry a receipt or proposal in state only when later code depends on it. Reject duplicate business keys across the combined decision.
 
-**Termination and cost.** Validate the immutable DAG before insertion. Children must already exist or arrive in the same verified batch. Each inner block combines equal-size adjacent aligned ranges whose boundary states agree and whose left child continues. Containment edges are acyclic. Every resume jump advances strictly. Set union bounds graph recursion and a stop has no successor. Fail closed on invalid structure or a recursion error. Never accept a truncated fixed point. Require a canonical balanced cover so the recursive path crosses ranges, not one edge per historical iteration. Measure changes inside the dataflow as well as endpoint rows. A fast lookup alone proves little about maintenance cost.
+The [earlier four-transition SQL fixture](data/2026-12-12-loop-views.sql) is a behavioral baseline. It demonstrated a clean stop, a gap after a rule change, convergence, passive suffix isolation and partial receipt arrival on Materialize v26.47.0. Its separate `bad_blocks`, longest-match `reusable_at` and `resume` views are superseded here by shared validity, exact lookup and demand. Its prebuilt blocks do not prove this design.
 
 ### The loop cost contract
 
@@ -330,16 +418,15 @@ These are logical membership changes. CPU, arrangement churn and bytes need sepa
 
 Require a loop with H completed transitions and bounded state to resume a clean prefix with O(log H) boundary metadata and no historical callbacks or payload reads. A single changed leaf that converges immediately should cost its changed dependency edges, a logarithmic path and that callback. Suspending at the first leaf must not relabel an unchanged suffix. Count actual changes in demand, declarations or retired objects separately. Explicitly reading an entire history costs its size.
 
-Test immutable blocks with validity propagated upward and compact covers for each root role. Compare covers by shared block ID before descending into changed ranges. Keep the prior standing declarations in place during a wait. A passive candidate can be validated for reuse but cannot drive refreshes, wakeups or actions. Prove that distinction for nested loops and shared subtrees. The exact SQL for active demand and declaration differences remains open. Resolve it early, before committing to the storage layout.
+Compare old and new accepted spans by shared evaluation ID before descending into changed ranges. Maintain the declaration difference only along changed edges. Keep the prior standing declarations in place during a wait. A passive candidate can be validated for reuse but cannot drive refreshes, wakeups or actions. Prove that distinction for nested loops and shared subtrees. The exact SQL for active demand and declaration differences remains open. Resolve it early, before committing to the storage layout.
 
-### Crossing the SQL and Python boundary
+### Discover new calls within a pinned invocation
 
-1. At loop entry, use `Lookup/Found` for the indexed `resume` answer at the invocation timestamp. The enclosing body must actually reach the loop. A cached stop skips all callbacks. A gap supplies only the incoming state and position. A retained candidate is passive until selected on the current path and verified.
-2. After a fresh callback returns `Continue`, the SDK already knows the next input. Look up `reusable_at(seed, position, input)` at that same pin. Follow matching ranges and record their IDs. Return to Python at the next miss. Do not append a cursor, open a new transaction or wait for a SQL round of feedback on every callback. A newly computed Python value cannot be visible to a maintained view in the old snapshot. Batch boundary descriptors where possible.
-3. Each completed leaf records direct witnesses before fetch deduplication, exact serialized declarations, nested roots, input and output references and stop bit. Include all of them in the block identity. An unfinished frame records ordinary reads and declarations, completed children and its wait separately. No completed leaf exists for that frame. Keep its old suffix as candidates. A new stop drops the suffix.
-4. Reuse requires equality of the entire continuation, including control state, pending proposals, usage and visibility. Actions already declared are immutable outputs of their own leaves. They do not need to be copied into every later state. If later code needs their results it must carry those values explicitly. Check for duplicate business keys across the combined output before publication. A changed early declaration with equal continuation must replace that declaration even when the entire suffix is reused.
-5. The worker returns a compact sequence of reused IDs and new leaves. Verify ownership, pin, interval continuity, stop placement and evidence against the authorized SQL answers. Build only new parent headers and boundary splits using the forest codec. Persist used roots and candidate cuts with the evaluation. A skipped declaration needs no retransmission. Reconcile it against confirmed state and the commitment ledger like any other declaration. Recheck the used roots against current mismatches before authorizing **any** work, including an await in an unfinished frame. Never authorize from a candidate, an abandoned attempt or a worker's claim that a block is clean.
-6. Keep completed work private across fetch misses at the same pin. Discard it on restart at another timestamp. Persistent sequence handles share prefixes of large histories. Store prompts as immutable parts with a verified binding to the exact logical request. Expand only the requested ranges at the provider boundary. A whole JSON list is a whole replacement. Full-history prompting still consumes quadratic total provider input across a growing conversation.
+SQL can maintain every recorded dependency. Only executing a function can reveal a new Python branch. When the body reaches a loop, the SDK requests the indexed answer for that call at `read_at`. A hit returns an opaque reference and the value the caller needs. A miss can return the next transition and its arguments. No skipped witnesses, intermediate payloads or declarations cross the wire.
+
+A fresh transition's output is invisible to the pinned snapshot. Allow the SDK to evaluate a bounded batch of immediately reachable pure calls using the same span rules and exact `Lookup/Found` requests. Keep new values private across fetch retries on this pin. Return new traces and reused references together. The runtime verifies the batch against the supplied answers. SQL checks composition and current evidence before publication or admission. Never require a durable cursor update, new snapshot or worker dispatch per leaf. If the batch ends, append the verified partial path and let views derive further demand. Test with batching disabled and with a different worker for each invocation.
+
+Use persistent sequence handles to share prefixes of large histories. Store prompts as immutable parts bound to the exact logical request. Expand only requested ranges at the provider boundary. A whole JSON list is a whole replacement. Full-history prompting still consumes quadratic total provider input across a growing conversation.
 
 ### Keep `run_agent` a library
 
@@ -377,15 +464,15 @@ Identify each nested invocation by parent path, transition, tool-call slot and e
 
 **Acceptance trace.** Consult billing and technical support on the same ticket. Change only the regional incident. Recompute the affected technical work, reuse billing, and avoid a new supervisor model call if its visible request is identical. If the finding changes, continue from the first affected supervisor turn. Repeat after restart, mid-wait, after permission revocation and with a specialist over budget. A skipped specialist must neither lose a finding nor duplicate a write.
 
-## 6. Maintenance and operation
+## 6. Maintenance
 
 Maintain distinct indexed delete IDs for each fact family. An old evaluation can go only once no current head, standing decision, outstanding operation or retained object needs it. Preserve unresolved attempts, live budget windows, the latest confirmed state and resource sequence, step seals and permanent commitment identities. Keep memo answers for their declared lifetime. Do not let an audit TTL change workflow behavior. Lifetime deduplication has a storage cost proportional to distinct obligations. An application needing bounded lifetime must define a business retirement boundary first.
 
-Keep active and retained candidate roots, unfinished requests, partial results of active waits, referenced seals and their object closures. Bound candidates to one previous branch per position. Release abandoned candidates under pressure. Maintain reachability by indexed edges. A sealed result needs only its output closure once validation is durable. Do not keep every intermediate prompt or evaluation solely because it once led to a seal.
+Keep the child and object closures of latest attempts, accepted decisions and retained candidates, unfinished requests, partial results of active waits, referenced seals and their object closures. Bound candidates to one previous branch per position. Release abandoned candidates under pressure. Maintain reachability by indexed edges. A sealed result needs only its output closure once validation is durable. Do not keep every intermediate prompt or evaluation solely because it once led to a seal.
 
 Start with a bounded maintenance barrier shared by all writers. Drain pins covering read through record and provider request expansion. Select a batch from indexed retirement views, then delete by immutable IDs under exclusion. Index delete keys on target tables. Delete references before payloads, preserve heads against resurrection, and make every interruption safe to resume. Never match nullable whole rows. No independent cleanup process while the runtime is active. Compare all observable views and the next decision before and after cleanup.
 
-Provide indexed diagnostics by key for the last decision, pending reason, invalid witness, held resource, next deadline, budget use and uncertain operations. Report queue age, pin age, retry counts, callback and block visits, wire bytes, arrangement sizes and maintenance pauses. Avoid prompt contents and input values in metrics. A clean-slate schema is suitable for development. Never reset a live obligation ledger as a deployment strategy. Stop and drain before replacing a build. Keep stable external identities across builds and invalidate evaluations and replay seeds when code changes.
+Retain stable external identities across builds and invalidate node keys when code changes. Operational tooling and deployment procedures are outside this design.
 
 ## 7. Build order and acceptance gates
 
@@ -393,11 +480,11 @@ Implement in a clean tree using the current revision as a reference. Port tests 
 
 | Stage | Deliverable | Exit test |
 | --- | --- | --- |
-| 0. Specify the smaller model | Define keyed membership, evaluation, publication, seals, admission and maintenance in a cold evaluator and the formal models. Inventory each old regression as retained or removed. Prototype the static SQL and measure early loop suspension before fixing the schema. | Model a stale proposal, a failed replacement, a departing key, a lost response and an expired observation. Mutating each protection produces a counterexample. Demonstrate that changing a root role does not rewrite an unchanged tree. |
-| 1. Prove the read and output paths | One generated adapter, static indexes, `due`, strict pin, WebSocket miss, verified evaluation and indexed materialized outputs. Use a real source-backed input as well as tables. | Two fetches straddling a write see one snapshot. SQL and a second workflow consume the same accepted return. Exercise stale, equal, changed, null and withdrawn outputs. Duplicate keys fail closed. |
+| 0. Prove the node rules in SQL | Extend the node repair fixture to drive static views without a worker. Specify the same rules in a cold evaluator and the formal models. Measure early loop suspension before fixing the schema. | Change a guard and a child together. Require no work for the abandoned child. Then change a child's witness and declaration while preserving its value. Require a new binding, no parent invocation and a clear only after acceptance. |
+| 1. Prove the read and output paths | One generated adapter, static indexes, `due_nodes`, strict pin, WebSocket miss, verified evaluation and indexed materialized outputs. Use a real source-backed input as well as tables. | Two fetches straddling a write see one snapshot. Exercise a cross-schema input. SQL and a second workflow consume the same accepted return. Exercise stale, equal, changed, null and withdrawn outputs. Duplicate keys fail closed. |
 | 2. Ship the invoice slice locally | One standing decision, maintain set/replace/clear, commit ledger, wait sets, SDK `ctx.all`, absolute timers, scripted actions and indexed recovery. | Run the table in section 1, move the deadline, restart at each write/send boundary and race withdrawal with admission. No duplicate obligation, leaked hold or stale cleanup. |
 | 3. Add external reads and safeguards | Observations, TTL, steps, budgets, retry windows and maintenance. | Equal refresh causes no new effect. Expired evidence cannot authorize a send. A seal survives changes and cleanup. One budget unit admits one contender. Unknown outcomes block replacements. |
-| 4. Integrate replay | Extend the SQL example to multiple seeds, nested loops and standing roots. Port the forest fixture through protobuf, worker loss and maintenance. Use replay-disabled execution as the oracle. | Match exact callback sets below, including nested invalidation and the change between reuse and record. No speculative calls or effects from candidate ranges. |
+| 4. Integrate replay | Compose spans with the shared node views for multiple seeds, nested loops and standing roots. Port the forest fixture through protobuf, worker loss and maintenance. Use replay-disabled execution as the oracle. | Match exact callback sets below, including nested invalidation and the change between reuse and record. No speculative calls or effects from candidate ranges. |
 | 5. Add agents and measure | Scripted invoice and supervisor agents on the public loop. Add a provider adapter after parity. Publish query plans, measurements and failure traces. | Meet the cost gates below and the subagent acceptance trace. Verify changed tool bindings, revoked grants, final-turn success, over-limit failure, restart and late answers. |
 
 **The first implementation milestone ends at stage 2.** Demonstrate the dangerous races with fake external services before adding richer authoring features. The rewrite is complete only through stage 5.
@@ -406,11 +493,12 @@ Implement in a clean tree using the current revision as a reference. Port tests 
 
 - Start with [the formal execution model](../../formal/MODEL.md), [Model.tla](../../formal/spec/Model.tla), [Replay.tla](../../formal/spec/Replay.tla) and [Model.lean](../../formal/lean/Model.lean). Update prose, TLC and Lean together with each semantic change. Retain replay equivalence, stale-gate exclusion, irreversible admission, held state, seal finality, safe deletion and progress after quiescence. Retire event publication proofs with the feature. Run both formal check scripts and check actual mutation verdicts.
 - Port the relevant [gate](../../tests/engine/test_gate.py), [commit](../../tests/engine/test_commit.py), [invocation](../../tests/engine/test_invoker.py) and [maintenance](../../tests/engine/test_maintenance.py) regressions. Run engine suites one file at a time with `MZ_REQUIRED=1`. Add randomized cold-versus-incremental comparisons of outputs, reads, waits, requests, declarations and actual calls at every boundary. Regenerate protocol fixtures for the new wire contract.
+- Restart with empty runtime queues and fresh workers between every pair of durable facts. Compare demand, selected repairs, outputs and operations. Change the replacement child's witness before acceptance. Exercise a stale repair racing a new driver, a partial nested wait and cleanup of the superseded evidence.
 - In the 13-transition case require `[]` for clean resume, `[5]` for equal output, `[5, 6]` for divergence then convergence and `[5, 6, 10]` for a second independent change. A difference in staged proposals carried in the continuation prevents suffix reuse. Mutate a candidate while 5 waits. Pause after callback 5 and change its witness before recording. Repeat with a skipped nested leaf.
 - Compare cold and reused declarations as well as results. Await a maintained replacement while the old version stands, then pass its receipt into a commit. Crash after each admission and before every answer. Test successful null, refusal, uncertainty, A → absent → A, changed input before admission, an old response after departure and a failure after a successful await. Skipping a clean leaf must keep its hold with zero sends. Removing that leaf in a complete decision must clear it exactly once. Compare staged and explicitly awaited agent tools on a turn-limit failure.
 - Compare a direct await with a one-element `ctx.all`. Test empty input, repeated handles, mixed observations and effects, reversed completion order, partial failure, uncertainty, restart after the first result and stale evidence during a wait. Run inside and outside a loop. Require one demand per unresolved identity, no repeat send for a confirmed action and no replay per partial result on stable inputs. Check that omitting a previously awaited maintain from the next complete decision releases it, while an omitted commit stays committed.
 - The [recorded Materialize baseline](data/2026-12-11-loop-baseline.jsonl) shows the problem. The scripted agent at 32 and 64 steps used 1,616 and 6,304 call hashes, and 403,355 and 1,543,363 wire bytes. Those are prototype measurements, not rewrite results.
-- Reuse the [branch's scaling procedure](2026-12-11-incremental-loops.md#scaling-experiment) on Materialize. For bounded state and context, require at most 2.2× cumulative wire bytes, callback work, hashes and live payload bytes per doubling after warmup. Allow 2.5× for block metadata and measured arrangement memory. Test 16/32/64 model calls and 32 through 512 cursor steps. A straight append uses fewer than 2N blocks. One isolated equal-output change visits at most `8 * ceil(log2(H + 1)) + 8` blocks for H transitions. A clean hop is never rehashed.
+- Reuse the [branch's scaling procedure](2026-12-11-incremental-loops.md#scaling-experiment) on Materialize. For bounded state and context, require at most 2.2× cumulative wire bytes, callback work, hashes and live payload bytes per doubling after warmup. Allow 2.5× for block metadata and measured arrangement memory. Test 16/32/64 model calls and 32 through 512 cursor steps. A straight append of N full leaves uses fewer than 2N nodes for completed full spans, plus at most a logarithmic path of shortened spans at a stop. One isolated equal-output change visits at most `8 * ceil(log2(H + 1)) + 8` blocks for H transitions. A clean hop is never rehashed.
 - Add 1,000 unrelated keys. No unrelated payloads may be fetched. Verify index use and arrangement deltas, including GC, dormant loops and high fanout. Separate provider input, intentional full-history reads, startup snapshots and maintenance from steady-state work. Report missing memory measurements as unverified. If a gate fails, fix the dataflow or narrow the supported workload explicitly before release.
 
 ## 8. Open questions
@@ -436,7 +524,7 @@ The requirements above are fixed. The choices below need a design decision, a te
 ### 4. Which loop idiom is incremental end to end?
 
 - Does the explicit transition API give authors a natural way to express pagination, parallel items, nested specialists and growing state without copying a history or rebuilding every declaration? Can a simpler library wrapper provide equivalent isolation?
-- Can indexed SQL maintain active demand, earliest invalid position, reusable suffixes and declaration differences without recursively relabeling retained blocks? Compare the baseline above with compact root covers for append, early suspension, equal-state convergence, a new stop and abandonment.
+- Can indexed SQL maintain active demand, earliest invalid position, reusable suffixes and declaration differences without recursively relabeling retained blocks? Compare the baseline above with exact, fixed-width spans for append, early suspension, equal-state convergence, a new stop and abandonment.
 - Which WMR relations dominate arrangement changes, CPU and memory as history grows? Measure the cost of withdrawal separately from the cost of retaining an untouched suffix. Reject designs that merely move a history scan from Python into SQL.
 
 ### 5. What is owned after partial success?
@@ -463,9 +551,11 @@ The requirements above are fixed. The choices below need a design decision, a te
 ### 9. What is the smallest complete relational engine?
 
 - Specify the base facts, identities, keys, view dependency graph, indexes, subscriptions and retention roots. Can SQL fixtures alone drive evaluation, publication, seals, admission, observation demand, recovery and maintenance before implementing the transport?
-- Can the runtime be limited to moving rows for due work, calls, actions, publication and maintenance? List any remaining decisions in Python and explain which require coordination or verification outside SQL. Can every blocked operation be explained by an indexed query?
+- Can the runtime recover all outstanding work from subscriptions and indexed reads after losing every queue? Verify that only transport, coordination and validation remain outside SQL for recorded computations. Can every blocked operation be explained by an indexed query?
 
 ### 10. What does an operator need on day one?
+
+Deferred. Operational concerns are outside this rewrite.
 
 - How can operators pause sends while retaining state, inspect the evidence behind a decision, and reconcile uncertain writes? Can a shadow evaluation compare outputs and effect differences without dispatching actions, polluting live caches or making unintended provider calls?
 - How do batching, backpressure and fair scheduling protect unrelated work during large changes? How do restart and restore rebuild queues from indexed relations and preserve the commitment ledger?
