@@ -16,6 +16,19 @@ The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps,
 
 `ctx.loop`, `ctx.all` and [`run_agent`](#run-a-materialized-agent) compose these operations.
 
+## Explore the examples
+
+The [example guide](examples/README.md) has four workflows and five OpenAI agents. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
+
+| Question | Start here |
+| --- | --- |
+| Can I correct one sample without replaying the batch? | [Inspection](examples/workflows/inspection/app.py) |
+| Can two teams share one reservation? | [Studios](examples/workflows/studios/app.py) |
+| How do I preserve every event when the latest state changes? | [Parcels](examples/workflows/parcels/app.py) |
+| Does an agent stop reading an abandoned branch? | [Catalog](examples/agents/catalog/app.py) |
+| What happens if the source changes during human review? | [Editor](examples/agents/editor/app.py) |
+| What happens when only one of two holds succeeds? | [Booking](examples/agents/booking/app.py) |
+
 ## Try it locally
 
 Use Python 3.13, uv and a local Materialize. The demo uses `MZ_URL`, defaulting to `postgresql://materialize@localhost:16875/materialize`. It creates a fresh database, runs a worker in another process and drops that database on exit.
@@ -133,10 +146,10 @@ An admission consumes its business charge once. Each attempt reserves provider c
 
 ## Run a materialized agent
 
-Run the [support supervisor](examples/agents/supervisor/app.py) against the same local Materialize instance. It uses deterministic providers and needs no credentials.
+Every agent demo makes billable requests to OpenAI using synthetic inputs. Put `OPENAI_API_KEY=your_api_key_here` in the repository's ignored `.env` file. Then run the [support supervisor](examples/agents/supervisor/app.py) against the same local Materialize instance. The [agent guide](examples/README.md#run-an-agent-with-an-openai-api-token) lists the commands and budgets for all five agents.
 
 ```sh
-uv run python -m examples.agents.supervisor.demo
+uv run --extra openai --env-file .env python -m examples.agents.supervisor.demo
 ```
 
 The ticket starts clear. A regional incident causes a review hold. Revoking permission releases it. A billing specialist runs through `ctx.compute` and its own `run_agent`. A separate workflow publishes a regional finding for all tickets in that region. Changing severity without changing the finding skips the supervisor. Changing the finding reuses the earlier billing result.
@@ -174,15 +187,15 @@ Check live access before calling the agent. A denied or missing grant should ret
 
 `decision.units` sums the usage in the selected answers. Enforce spending across runs and specialists with a shared `Budget` on the model observables. The default charge counts attempts. For token accounting, reserve an upper bound with `units=` on the budget and return `Measured(reply, reply.units)` from a provider annotated `Measured[Reply]`. A cache hit adds no provider charge. A per-run turn limit alone cannot bound repeated decisions.
 
-### Optional live model
+### Inspect one model call and its tool result
 
-The [shipment demo](examples/agents/live/demo.py) uses the [OpenAI Responses API](https://developers.openai.com/api/docs/guides/structured-outputs) and a synthetic lookup. It performs no external writes. It makes up to three billable requests, each capped at 256 output tokens. Set `OPENAI_API_KEY` or `OPEN_AI` in a local `.env` file.
+The [shipment demo](examples/agents/live/demo.py) uses the [OpenAI Responses API](https://developers.openai.com/api/docs/guides/structured-outputs) and a synthetic lookup. A first model turn asks for the shipment. A second writes a customer update. The authoritative status comes directly from the indexed view. Each request allows 256 output tokens.
 
 ```sh
 uv run --extra openai --env-file .env python -m examples.agents.live.demo
 ```
 
-The adapter disables client retries and response storage. The application validates each returned object against its local Pydantic schema. The live example is opt-in and excluded from CI.
+The adapter disables client retries and response storage. The application validates each returned object against its local Pydantic schema. CI runs [the example scenarios](tests/examples/test_gallery.py) with test answers substituted at the model boundary.
 
 ## Run an application
 

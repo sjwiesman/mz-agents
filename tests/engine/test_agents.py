@@ -12,8 +12,10 @@ from mz_workflows import App, Budget, Ctx, Operation
 from mz_workflows.agents import Agent, Call, Final, Limits, Reply, Request, Tool, run_agent
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime import engine
+from mz_workflows.runtime.install import install
 from tests.engine.test_effects import connection
 from tests.engine.test_providers import Input, deployed
+from tests.examples.answers import support
 from tests.reference.db import scratch
 
 
@@ -22,9 +24,9 @@ def test_supervisor(mz, monkeypatch):
     runs = []
     for provider in (example.billing_model, example.supervisor_model):
 
-        async def logged(req, provider=provider, body=provider.body):
+        async def logged(req, provider=provider):
             calls.append((provider.name, req.turn))
-            return await body(req)
+            return await support(req)
 
         monkeypatch.setattr(provider, "body", logged)
     for fn in (example.support, example.ask_billing):
@@ -82,7 +84,9 @@ def test_supervisor(mz, monkeypatch):
         assert rows("SELECT count(*) FROM workflow_outputs WHERE value='\"restricted\"'::jsonb") == [(2,)]
 
     with scratch(mz) as db:
+        db.execute("CREATE SCHEMA app")
         setup(db)
+        install(db, example.app)
         asyncio.run(run(db))
 
 

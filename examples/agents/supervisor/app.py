@@ -2,8 +2,9 @@
 
 from pydantic import BaseModel
 
+from examples.agents import provider
 from mz_workflows import App, Budget, Ctx, Operation
-from mz_workflows.agents import Agent, Call, Final, Reply, Request, Tool, run_agent
+from mz_workflows.agents import Agent, Limits, Reply, Request, Tool, run_agent
 
 
 class Ticket(BaseModel):
@@ -40,12 +41,12 @@ class Verdict(BaseModel):
     review: bool
 
 
-app = App("support-1")
+app = App("support-2")
 tickets = app.view("app.tickets", "id", Ticket)
 access = app.view("app.access", "id", Permission)
 balances = app.view("app.balances", "id", Balance)
 incidents = app.view("app.incidents", "id", Incident)
-calls = Budget("support", limit=100, window_ms=60000)
+model_budget = Budget("support", limit=8, window_ms=600_000)
 
 
 @app.workflow(over=incidents)
@@ -53,12 +54,19 @@ async def regional(ctx: Ctx, row: Incident) -> Finding:
     return Finding(urgent=row.severity >= 3)
 
 
-@app.observable(calls=calls)
+@app.observable(calls=model_budget, version=provider.VERSION, retry=provider.RETRY)
 async def billing_model(request: Request) -> Reply:
-    return Reply(answer=Final(output={"urgent": request.prompt == "overdue"}))
+    return await provider.complete(request)
 
 
-billing = Agent("billing", billing_model, Ticket, Finding, "Flag overdue accounts.")
+billing = Agent(
+    "billing",
+    billing_model,
+    Ticket,
+    Finding,
+    "Set urgent to true for overdue, false for current.",
+    limits=Limits(turns=1, calls=0),
+)
 
 
 @app.compute(reads=[balances], loops=[billing], observes=[billing_model])
@@ -76,14 +84,9 @@ async def check_region(ctx: Ctx, ticket: Ticket, args: Check) -> Finding:
     return ctx.rows(regional)[ticket.region]
 
 
-@app.observable(calls=calls)
+@app.observable(calls=model_budget, version=provider.VERSION, retry=provider.RETRY)
 async def supervisor_model(request: Request) -> Reply:
-    if request.turn <= 2:
-        return Reply(answer=Call(tool=("balance", "region")[request.turn - 1], arguments={}))
-    urgent = any(item.result == {"urgent": True} for item in request.history)
-    if request.turn == 3 and urgent:
-        return Reply(answer=Call(tool="review", arguments={"reason": "urgent"}))
-    return Reply(answer=Final(output={"review": urgent}))
+    return await provider.complete(request)
 
 
 supervisor = Agent(
@@ -91,8 +94,14 @@ supervisor = Agent(
     supervisor_model,
     Ticket,
     Verdict,
-    "Check billing and regional service. Propose review for either urgent finding.",
-    tools=(Tool("balance", Check, check_balance), Tool("region", Check, check_region), Tool("review", Review)),
+    "First call balance, then region, exactly once each. If both results have urgent=false, finish with review=false. "
+    "If either has urgent=true, call review once with reason exactly 'urgent', then finish with review=true.",
+    tools=(
+        Tool("balance", Check, check_balance, "Check billing urgency."),
+        Tool("region", Check, check_region, "Check service urgency."),
+        Tool("review", Review, description="Stage one review with reason 'urgent'."),
+    ),
+    limits=Limits(turns=4, calls=3, proposals=1),
 )
 
 

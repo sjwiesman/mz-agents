@@ -2,6 +2,10 @@
 
 Follow the [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md). Stage 0 proves the logical graph. Stage 1 runs read-only workflows. Stage 2 implements actions, receipts and absolute timers. Stage 3 completes the seven primitives and adds provider budgets, bounded retries and maintenance. Stage 4 adds incremental loops over the same node graph. Stage 5 implements [agents](README.md#run-a-materialized-agent) and [measures the runtime](docs/plans/2026-12-13-scaling.md).
 
+## Application examples
+
+The [example guide](examples/README.md) compares nine scenarios with published workflows and agents. The [gallery tests](tests/examples/test_gallery.py) exercise the new scenarios, the shipment lookup and the supervisor with local model fixtures on Materialize. [Agent engine tests](tests/engine/test_agents.py) also cover worker replacement and late answers.
+
 ## Regression inventory
 
 The [last prototype tree](https://github.com/sjwiesman/mz-agents/tree/9372e89) preserves the previous [plan](https://github.com/sjwiesman/mz-agents/blob/9372e89/PLAN.md), dependencies, tests and examples. Port each invariant when its feature lands.
@@ -20,6 +24,7 @@ Run the [invoice demo](README.md#try-it-locally) after each read-path change. Ru
 
 ```sh
 uv run pytest -q tests/protocol
+MZ_REQUIRED=1 uv run pytest -q tests/examples
 for suite in tests/engine/test_*.py; do
   MZ_REQUIRED=1 uv run pytest -q "$suite" || exit 1
 done

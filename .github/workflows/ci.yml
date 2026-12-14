@@ -41,4 +41,5 @@ jobs:
             uv run pytest -q "$suite"
           done
       - run: uv run python -m examples.workflows.invoices.demo
-      - run: uv run python -m examples.agents.supervisor.demo
+      - name: Run examples with local model fixtures
+        run: uv run pytest -q tests/examples
