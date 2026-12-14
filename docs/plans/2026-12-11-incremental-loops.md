@@ -661,6 +661,7 @@ Use a disposable development instance and Python 3.13 with uv. Docker, Git, a Ru
 ```sh
 uv sync
 docker run -d --name mz-loop-test -p 127.0.0.1:16875:6875 materialize/materialized:v26.47.0
+scripts/enable_repeat_row.sh mz-loop-test
 export MZ_URL='postgresql://materialize@localhost:16875/materialize'
 export MZ_REQUIRED=1
 uv run python -c 'import os, psycopg; psycopg.connect(os.environ["MZ_URL"]).close()'

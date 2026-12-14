@@ -138,6 +138,8 @@ def test_indexed_paths(mz):
             ("SELECT epoch FROM closed_prefix", "closed_prefix_primary_idx"),
             ("SELECT val FROM heads WHERE scope='output' AND k='owner'", "heads_idx"),
             ("SELECT ticket FROM losers LIMIT 128", "losers_primary_idx"),
+            ("SELECT batch_key FROM retire_groups LIMIT 128", "retire_groups_primary_idx"),
+            ("SELECT * FROM retire_rows WHERE batch_key IN ('t:a','s:1')", "retire_rows_idx (lookup)"),
             ("SELECT ticket FROM retire_assignments LIMIT 128", "retire_assignments_primary_idx"),
             ("SELECT epoch FROM retire_stamps LIMIT 128", "retire_stamps_primary_idx"),
         ]:

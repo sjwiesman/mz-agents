@@ -3,8 +3,8 @@
 \* one complete timestamp, and any closed prefix can become the checkpoint.
 EXTENDS Naturals, FiniteSets
 CONSTANT Off
-VARIABLES tx, last, cut, base
-vars == <<tx, last, cut, base>>
+VARIABLES tx, last, cut, base, removed
+vars == <<tx, last, cut, base, removed>>
 Keys == {"x", "y"}
 Lanes == {"a", "b"}
 Epoch(i) == IF i = 1 THEN 1 ELSE i - 1
@@ -35,7 +35,7 @@ Serial(n) ==
 
 \* The recursive view tests all tail tickets simultaneously. Each round
 \* settles at least the next ticket because every edge goes backwards.
-Tail == (cut+1)..last
+Tail == (cut+1)..last \ removed
 Earlier(i) == {j \in Tail : j < i /\ ("ties" \notin Off \/ Epoch(j) < Epoch(i))}
 Eligible(i, candidates) ==
     LET t == tx[i]
@@ -60,11 +60,11 @@ Winners == base.wins \cup Survivors
 Init ==
     /\ tx \in {<<a,b,c,d>> : a \in Choices(1), b \in Choices(2),
                               c \in Choices(3), d \in Choices(4)}
-    /\ last = 0 /\ cut = 0 /\ base = Empty
+    /\ last = 0 /\ cut = 0 /\ base = Empty /\ removed = {}
 Close ==
     /\ last < 4
     /\ last' = IF last = 0 THEN 2 ELSE last+1
-    /\ UNCHANGED <<tx, cut, base>>
+    /\ UNCHANGED <<tx, cut, base, removed>>
 \* The image contains the original write epochs and monotone lane totals.
 \* Keep the winner IDs as auxiliary state for checking earlier decisions.
 Latest(k) ==
@@ -79,8 +79,15 @@ Checkpoint ==
     /\ cut < last
     /\ cut' = last
     /\ base' = IF "forget" \in Off THEN [Empty EXCEPT !.wins = Winners] ELSE Image
-    /\ UNCHANGED <<tx, last>>
-Next == Close \/ Checkpoint
+    /\ UNCHANGED <<tx, last, removed>>
+\* An indexed retirement group contains every access of a ticket. A
+\* single consumer can retire it once, after it loses or enters the image.
+Retire ==
+    /\ \E i \in (1..last) \ removed :
+        /\ i <= cut \/ i \notin Winners \/ "live" \in Off
+        /\ removed' = removed \cup {i}
+    /\ UNCHANGED <<tx, last, cut, base>>
+Next == Close \/ Checkpoint \/ Retire
 Spec == Init /\ [][Next]_vars
 Equivalent == Image = Serial(last)
 Converged == Round(Survivors) = Survivors

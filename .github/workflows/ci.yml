@@ -62,7 +62,13 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Check maintenance without repeat_row
+        run: MZ_EXPECT_REPEAT_ROW=0 uv run pytest -q tests/engine/test_maintenance.py
+      - name: Enable blind retractions on the test container
+        run: scripts/enable_repeat_row.sh "${{ job.services.materialize.id }}"
       - name: Run one engine suite at a time
+        env:
+          MZ_EXPECT_REPEAT_ROW: "1"
         run: |
           for suite in tests/engine/test_*.py tests/baseline/test_*.py; do
             uv run pytest -q "$suite"

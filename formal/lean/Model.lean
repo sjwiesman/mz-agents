@@ -16,3 +16,13 @@ theorem equivalent (prior tail : List Tx) (guesses : List Bool)
   rw [converges prior tail guesses size, serial]
 
 end MzAgents.Resolver
+
+namespace MzAgents.History
+
+/-- At each exact physical row, whole-group deletion and a signed copy
+    agree if every selected row occurs once. A replay violates this premise. -/
+theorem retract_once (copies : Int) (selected : Bool) (present : selected → copies = 1) :
+    copies + (if selected then -1 else 0) = (if selected then 0 else copies) := by
+  cases selected <;> simp_all
+
+end MzAgents.History

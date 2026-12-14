@@ -70,6 +70,8 @@ At the pin, the ceiling is cumulative admitted units plus remaining active capac
 
 Maintenance installs an image of a complete closed prefix before deleting superseded facts. Ordinary conflict keys keep their original last write epochs. Replacing them with the cut would reject valid old pins. Quota lanes keep their cumulative totals. The resolver proof permits pins older than the image. The history model checks arbitrary cuts behind a live tail.
 
+The [resolver model](spec/Model.tla) can physically retire any complete losing ticket or a ticket covered by the checkpoint. Removing a live winner early breaks serial equivalence. Each group is immutable and has one maintenance consumer. Given multiplicity one for every selected physical row, [`retract_once`](lean/Model.lean) equates adding a negative copy with deletion. A repeated retraction violates that premise. [Engine tests](../tests/engine/test_maintenance.py) check the full-row and ID-based paths, including rollback of a multi-statement batch.
+
 Payload retention is a separate obligation. Keep the selected roots and their descendants, including passive edges, open operations, current receipts and refusals, and active charges. Given a retained set closed under child edges, `reachable` proves pruning preserves exactly the reachable graph. The SQL tests exercise which roots and operations the engine actually retains.
 
 ## Journal

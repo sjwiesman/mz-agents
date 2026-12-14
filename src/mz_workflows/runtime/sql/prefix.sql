@@ -161,11 +161,9 @@ ORDER BY scope, k, epoch DESC, ticket DESC;
 
 CREATE INDEX heads_idx ON heads (scope, k);
 
--- Delete all rows of a rejected transaction in one statement. A partial
--- removal could drop its conflicting read and resurrect its other writes.
--- Remove the assignment only after its entire payload is gone. Never
--- remove an unassigned ticket. Winners through the cut are already
--- represented by the image, so their log rows can also leave.
+-- Rejected tickets can leave as soon as their timestamp closes. A
+-- checkpoint covers every assigned ticket through its cut. Unassigned
+-- proposals have no verdict and must remain available to the relay.
 CREATE VIEW losers AS
 SELECT ticket FROM decisions WHERE NOT accepted;
 
@@ -196,3 +194,53 @@ CREATE VIEW retire_images AS
 SELECT DISTINCT c.cut FROM checkpoints c, checkpoint_cut h WHERE c.cut < h.cut;
 
 CREATE DEFAULT INDEX ON retire_images;
+
+-- The maintainer reads exact physical rows. Group keys keep all accesses
+-- of a ticket together, including its read-only conflicts. The assignment
+-- shares that group. Disjoint prefixes separate ticket IDs from timestamps.
+CREATE VIEW retire_rows AS
+SELECT
+    't:' || a.ticket AS batch_key,
+    'accesses' AS kind,
+    a.ticket, a.seen AS ts, a.scope, a.k, a.writes, a.val,
+    NULL::bigint AS cut
+FROM retire_tickets JOIN accesses a USING (ticket)
+
+UNION ALL
+
+-- An assignment can also be left alone after a DELETE removes the payload.
+-- These cases are disjoint because retire_tickets requires a submitted row.
+SELECT
+    't:' || a.ticket, 'assignments',
+    a.ticket, a.epoch, NULL, NULL, NULL::bool, NULL, NULL::bigint
+FROM assignments a
+JOIN (
+    SELECT ticket FROM retire_tickets
+    UNION ALL
+    SELECT ticket FROM retire_assignments
+) r USING (ticket)
+
+UNION ALL
+
+-- Markers use a NULL ticket and are unique by epoch.
+SELECT
+    's:' || epoch::text, 'assignments',
+    NULL, epoch, NULL, NULL, NULL::bool, NULL, NULL::bigint
+FROM retire_stamps
+
+UNION ALL
+
+-- A retired image includes its all-NULL marker as well as the data rows.
+SELECT
+    'i:' || c.cut::text, 'checkpoints',
+    c.ticket, c.epoch, c.scope, c.k, NULL::bool, c.val, c.cut
+FROM checkpoints c JOIN retire_images USING (cut);
+
+CREATE INDEX retire_rows_idx ON retire_rows (batch_key);
+
+-- Limit groups before fetching their rows. Once eligible, an immutable
+-- group stays eligible until the sole maintainer removes it.
+CREATE VIEW retire_groups AS
+SELECT DISTINCT batch_key FROM retire_rows;
+
+CREATE DEFAULT INDEX ON retire_groups;

@@ -53,6 +53,7 @@ Use Python 3.13, uv and a local Materialize. The demo uses `MZ_URL`, defaulting 
 
 ```sh
 docker run -d --name mz-workflows-dev -p 16875:6875 materialize/materialized:v26.47.0
+scripts/enable_repeat_row.sh mz-workflows-dev
 uv sync --locked
 uv run python -m examples.workflows.invoices.demo
 ```
@@ -275,6 +276,6 @@ Invalidation immediately retracts the current return. For reporting during repai
 
 Duplicate keys block the affected key. A null key blocks the projection. Supply `readiness="schema.coverage"` when empty data could indicate a backfill or outage. That view must contain exactly one row with `ready = true` before the engine can rely on presence or absence. Without this optional check the projection is assumed complete.
 
-To reclaim unreachable history, run `uv run mz-workflows maintain --limit 128`. The command checkpoints the retained graph and drains obsolete rows in batches. Keep the database for the lifetime of its commitments and seals.
+To reclaim unreachable history, run `uv run mz-workflows maintain --limit 128`. Run **one maintainer per installation**. It checkpoints the retained graph and drains obsolete rows in batches of whole tickets, progress markers and old images. With `enable_repeat_row` enabled, the command writes exact negative copies of the retired rows. Otherwise it deletes by ID. Only the local setup script changes this system flag. Keep the database for the lifetime of its commitments and seals.
 
 The [protocol](docs/protocol.md) explains the transaction boundaries and current limits. See [PLAN.md](PLAN.md) for tests and measurements.

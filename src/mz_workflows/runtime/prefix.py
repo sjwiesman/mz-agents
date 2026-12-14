@@ -7,6 +7,8 @@ from itertools import batched
 
 from psycopg import AsyncConnection, sql
 
+from mz_workflows.runtime.maintenance import maintain as maintain
+
 type Key = tuple[str, str]
 type Batch = list[tuple[str, int]]
 
@@ -95,22 +97,3 @@ async def relay(db: AsyncConnection, stream: AsyncIterator[Batch]) -> None:
     async for batch in stream:
         await publish(db, batch)
     raise ConnectionError("ordering feed ended")
-
-
-async def maintain(db: AsyncConnection, limit: int = 128) -> int:
-    """Read indexed retire sets. Keep each delete independent of concurrent inserts."""
-    if limit < 1:
-        raise ValueError("limit must be positive")
-    count = 0
-    for view, column, delete in [
-        ("retire_tickets", "ticket", sql.SQL("DELETE FROM accesses WHERE ticket IN ({})")),
-        ("retire_assignments", "ticket", sql.SQL("DELETE FROM assignments WHERE ticket IN ({})")),
-        ("retire_images", "cut", sql.SQL("DELETE FROM checkpoints WHERE cut IN ({})")),
-        ("retire_stamps", "epoch", sql.SQL("DELETE FROM assignments WHERE ticket IS NULL AND epoch IN ({})")),
-    ]:
-        query = sql.SQL("SELECT {} FROM {} LIMIT %s").format(sql.Identifier(column), sql.Identifier(view))
-        rows = await (await db.execute(query, (limit,))).fetchall()
-        if rows:
-            await db.execute(delete.format(sql.SQL(",").join(sql.Literal(r[0]) for r in rows)))
-            count += len(rows)
-    return count

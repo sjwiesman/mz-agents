@@ -11,7 +11,7 @@ from mz_workflows import App
 from mz_workflows.runtime.cycle import checkpoint
 from mz_workflows.runtime.engine import connect, listen
 from mz_workflows.runtime.install import install
-from mz_workflows.runtime.prefix import maintain
+from mz_workflows.runtime.maintenance import can_retract, maintain
 from mz_workflows.sdk.worker import serve
 
 DEFAULT_URL = "postgresql://materialize@localhost:16875/materialize"
@@ -25,6 +25,7 @@ async def run(app: App, url: str, port: int, workers: int) -> None:
 
 async def cleanup(url: str, limit: int) -> None:
     async with await connect(url) as db:
+        await can_retract(db)
         await checkpoint(db)
         while await maintain(db, limit=limit):
             pass

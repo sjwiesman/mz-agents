@@ -19,7 +19,7 @@ The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof
 
 ## Experiments
 
-The [blind retraction experiment](docs/plans/2026-12-14-repeat-row.md) compares cleanup by key with inserting exact negative rows through Materialize's gated `repeat_row` function. Run `uv run python -m scripts.repeat_row_bench` with `MZ_URL` pointing to a disposable, explicitly enabled instance.
+The [maintenance benchmark](docs/plans/2026-12-14-repeat-row.md) compares the installed bounded retraction path with batched ID deletion and a full scan of eligible rows. Run `uv run python -m scripts.repeat_row_bench` with `MZ_URL` pointing to a disposable, explicitly enabled instance.
 
 The [local freeze study](docs/plans/2026-12-14-freezes.md) compares step sealing and resource promotion. The common local copy runs at the existing delivery gate. A combined transaction saves a resolver round but moves the cancellation cutoff earlier and adds transitive dependency checks. The combined path stays in the [executable reference](tests/engine/test_freezes.py) to preserve the later cancellation cutoff in the installed engine. Run `uv run python -m scripts.freeze_bench`.
 
