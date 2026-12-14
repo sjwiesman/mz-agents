@@ -11,7 +11,7 @@ from websockets.asyncio.client import connect
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError, decode, reply
-from mz_workflows.sdk.app import Action, App, EffectFailed, Function, Operation, View, encode
+from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, Function, View, encode
 from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, integer
 from mz_workflows.sdk.spans import MAX_DEPTH, SPAN, Boundary, Continue, Span, Stop, scope
 
@@ -331,21 +331,19 @@ async def evaluate(
 async def perform(app: App, frame: pb.Frame) -> pb.Outcome:
     request = frame.act
     action = app.actions[request.action]
-    op = Operation(
-        request.operation,
-        request.owner,
-        request.key,
+    return await call_provider(
+        action,
+        ActionCtx(request.operation, request.owner, request.key),
         action.payload.validate_json(request.target, strict=True) if request.HasField("target") else None,
         action.payload.validate_json(request.previous, strict=True) if request.HasField("previous") else None,
         action.result.validate_json(request.receipt, strict=True) if request.HasField("receipt") else None,
     )
-    return await call_provider(action, op)
 
 
 async def call_provider(provider: Action | Observable, *args: Any) -> pb.Outcome:
     try:
-        async with asyncio.timeout(provider.retry.timeout_ms / 1000):
-            receipt = await provider.body(*args)
+        async with asyncio.timeout(provider.timeout_ms / 1000):
+            receipt = await (provider.invoke(*args) if isinstance(provider, Action) else provider.body(*args))
     except Retryable as exc:
         return pb.Outcome(retryable=str(exc))
     except (EffectFailed, ObservationFailed) as exc:
@@ -355,7 +353,7 @@ async def call_provider(provider: Action | Observable, *args: Any) -> pb.Outcome
     except Exception:  # noqa: BLE001
         # A transport or handler failure gives no evidence of non-delivery.
         return pb.Outcome(unknown=True)
-    schema = provider.outcome(args[0].target is None) if isinstance(provider, Action) else provider.result
+    schema = provider.outcome(args[1] is None) if isinstance(provider, Action) else provider.result
     if isinstance(receipt, Measured):
         return pb.Outcome(result=encode(schema, receipt.value), usage=integer(receipt.units))
     return pb.Outcome(result=encode(schema, receipt))

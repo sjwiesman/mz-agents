@@ -2,14 +2,13 @@
 
 import os
 
-from mz_workflows import Retry
 from mz_workflows.agents import Call, Reply, Request
 from mz_workflows.agents.openai import respond
 
 MODEL = "gpt-4.1-mini"
 OUTPUT_TOKENS = 256
 VERSION = f"{MODEL}-{OUTPUT_TOKENS}"
-RETRY = Retry(timeout_ms=30_000)
+TIMEOUT_MS = 30_000
 
 
 def api_key() -> str:

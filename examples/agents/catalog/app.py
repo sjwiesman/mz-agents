@@ -31,7 +31,7 @@ guides = app.view("app.guides", "museum", Guide)
 entries = app.view("app.entries", "entry_id", Entry)
 
 
-@app.observable(version=provider.VERSION, calls=Budget("catalog", 6, 600_000), retry=provider.RETRY)
+@app.observable(version=provider.VERSION, calls=Budget("catalog", 6, 600_000), timeout_ms=provider.TIMEOUT_MS)
 async def researcher(request: Request) -> Reply:
     # Only the link needs a routing decision. Once the tool returns a
     # room, remove lookup from the provider request to require a final answer.
@@ -62,6 +62,6 @@ guide_agent = Agent(
 )
 
 
-@app.workflow(over=guides, reads=[entries], loops=[guide_agent], observes=[researcher])
+@app.workflow(over=guides, reads=[entries], loops=[guide_agent])
 async def directions(ctx: Ctx, guide: Guide) -> Finding:
     return (await run_agent(ctx, guide_agent, "Where is the featured exhibit?", bindings=guide)).output

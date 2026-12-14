@@ -68,7 +68,7 @@ async def hold_bundle(ctx: Ctx, trip: Trip, args: Reserve):
     return {"complete": True, "rail": rail, "room": room}
 
 
-@app.observable(version=provider.VERSION, calls=Budget("travel", 4, 600_000), retry=provider.RETRY)
+@app.observable(version=provider.VERSION, calls=Budget("travel", 4, 600_000), timeout_ms=provider.TIMEOUT_MS)
 async def coordinator(request: Request) -> Reply:
     if request.history:
         request = request.model_copy(update={"tools": {}})
@@ -87,7 +87,7 @@ concierge = Agent(
 )
 
 
-@app.workflow(over=trips, maintain=[reserve], loops=[concierge], observes=[coordinator])
+@app.workflow(over=trips, maintain=[reserve], loops=[concierge])
 async def advise(ctx: Ctx, trip: Trip) -> str:
     if not trip.authorized:
         return "withdrawn"

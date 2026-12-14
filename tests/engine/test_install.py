@@ -1,11 +1,10 @@
 import asyncio
 from typing import LiteralString, cast
 
-import pytest
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
-from mz_workflows import App, Retry
+from mz_workflows import App
 from mz_workflows.runtime.engine import listen
 from mz_workflows.runtime.install import adapter, ddl, install
 from mz_workflows.sdk.worker import serve
@@ -29,15 +28,6 @@ def application(schema: str = "app") -> App:
 
 def test_install(mz: str) -> None:
     with scratch(mz) as db:
-        unsupported = application()
-
-        @unsupported.observable(retry=Retry(max_attempts=2))
-        async def lookup(key: str) -> str:
-            return key
-
-        with pytest.raises(ValueError, match="single definitive"):
-            install(db, unsupported)
-        assert not db.execute("SHOW SCHEMAS LIKE 'mw'").fetchall()
         db.execute("CREATE SCHEMA app")
         db.execute("CREATE TABLE app.invoices (id text, qty int)")
         db.execute("CREATE TABLE app.coverage (ready bool)")

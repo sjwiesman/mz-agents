@@ -37,7 +37,7 @@ def play(replies, limits=None):
 
     agent = Agent("support", model, Ticket, Answer, "answer", tools=(Tool("hold", Reason),), limits=limits or Limits())
 
-    @app.workflow(over=driver, loops=[agent], observes=[model])
+    @app.workflow(over=driver, loops=[agent])
     async def decide(ctx, row: Ticket) -> Answer:
         answer = await run_agent(ctx, agent, "help", bindings=row)
         assert answer.turns == len(seen)
@@ -134,3 +134,24 @@ def test_adapter_sends_only_exposed_context(monkeypatch):
     response.status = "incomplete"
     with pytest.raises(ObservationFailed):
         turn()
+
+
+def test_agent_grants_only_its_registered_model():
+    app = App("agent")
+    driver = app.view("app.ticket", "id", Ticket)
+
+    async def model(request: Request) -> Reply:
+        return finish
+
+    local = app.observable()(model)
+    other = App("other").observable()(model)
+    agent = Agent("support", local, Ticket, Answer, "answer")
+
+    async def decide(ctx, ticket: Ticket) -> Answer:
+        return (await run_agent(ctx, agent, "help", bindings=ticket)).output
+
+    with pytest.raises(ValueError, match="unregistered observation"):
+        app.workflow(over=driver, loops=[replace(agent, model=other)])(decide)
+    fn = app.workflow(over=driver, loops=[agent], observes=[local])(decide)
+    assert fn.observes == (local,)
+    assert not (fn.reads or fn.committed or fn.maintained or fn.calls)

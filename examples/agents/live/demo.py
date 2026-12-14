@@ -37,7 +37,7 @@ orders = app.view("app.orders", "id", Order)
 shipments = app.view("app.shipments", "id", Shipment)
 
 
-@app.observable(version=provider.VERSION, calls=Budget("openai", 2, 600_000), retry=provider.RETRY)
+@app.observable(version=provider.VERSION, calls=Budget("openai", 2, 600_000), timeout_ms=provider.TIMEOUT_MS)
 async def model(request: Request) -> Reply:
     if request.history:
         request = request.model_copy(update={"tools": {}})
@@ -59,7 +59,7 @@ agent = Agent(
 )
 
 
-@app.workflow(over=orders, loops=[agent], reads=[shipments], observes=[model])
+@app.workflow(over=orders, loops=[agent], reads=[shipments])
 async def status(ctx: Ctx, row: Order) -> Tracking:
     decision = await run_agent(ctx, agent, "What is the shipment status?", bindings=row)
     # Downstream consumers need the exact status even when the model paraphrases it.

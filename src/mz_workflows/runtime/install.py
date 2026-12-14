@@ -6,8 +6,7 @@ from typing import LiteralString, cast
 import psycopg
 from psycopg import sql
 
-from mz_workflows.sdk.app import DEFAULT_COOLDOWN_MS, App
-from mz_workflows.sdk.policy import Retry
+from mz_workflows.sdk.app import App
 
 SQL = Path(__file__).with_name("sql")
 
@@ -67,12 +66,6 @@ def ddl(app: App) -> list[sql.SQL | sql.Composed]:
 def install(conn: psycopg.Connection, app: App) -> None:
     if not conn.autocommit:
         raise ValueError("installation requires autocommit")
-    for provider in (*app.actions.values(), *app.observables.values()):
-        retry = provider.retry
-        if retry != Retry(timeout_ms=retry.timeout_ms):
-            raise ValueError(f"{provider.name} requires a single definitive provider attempt")
-    if any(o.cooldown_ms != DEFAULT_COOLDOWN_MS for o in app.observables.values()):
-        raise ValueError("observation cooldown requires retry support")
     drivers = [(fn.name, fn.driver.name) for fn in app.functions.values() if fn.driver]
     if not drivers:
         raise ValueError("at least one workflow is required")

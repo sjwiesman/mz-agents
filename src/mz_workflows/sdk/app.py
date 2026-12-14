@@ -10,11 +10,10 @@ from typing import Any, get_type_hints
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol.framed import digest, same
-from mz_workflows.sdk.policy import Budget, Observable, Retry, integer, receipt_type
+from mz_workflows.sdk.policy import Budget, Observable, integer, receipt_type
 from mz_workflows.sdk.spans import Transition
 
-DEFAULT_RETRY = Retry()
-DEFAULT_COOLDOWN_MS = 60000
+DEFAULT_TIMEOUT_MS = 10_000
 
 
 def encode(schema: TypeAdapter[Any], value: Any) -> str:
@@ -48,18 +47,6 @@ class ActionCtx:
     key: str
 
 
-@dataclass(frozen=True)
-class Operation[T, R]:
-    """Use id to deduplicate retries and return the original receipt."""
-
-    id: str
-    owner: str
-    key: str
-    target: T | None
-    previous: T | None
-    receipt: R | None
-
-
 def handler(body):
     """Normalize an optional leading context and validate the public signature."""
     params = list(inspect.signature(body).parameters.values())
@@ -83,18 +70,29 @@ def handler(body):
 class Action[T, R]:
     name: str
     key: Callable[[T], str]
-    body: Callable[[Operation[T, R]], Coroutine[Any, Any, R]]
+    body: Callable[..., Coroutine[Any, Any, R]]
     payload: TypeAdapter[T]
     result: TypeAdapter[R]
 
     budget: Budget | None
     calls: Budget | None
-    retry: Retry
+    timeout_ms: int
     types: tuple[Any, Any] | None = None
     updater: Callable | None = None
     remover: Callable | None = None
     compensator: Callable | None = None
     inverse_of: Action | None = None
+
+    async def invoke(self, ctx: ActionCtx, target: T | None, previous: T | None, receipt: R | None):
+        if target is None:
+            if not self.remover:
+                raise ValueError("missing undo handler")
+            return await self.remover(ctx, receipt)
+        if previous is not None:
+            if not self.updater:
+                raise ValueError("missing update handler")
+            return await self.updater(ctx, receipt, target)
+        return await self.body(ctx, target)
 
     def _attach(self, field: str, body):
         if self.types is None or getattr(self, field) is not None:
@@ -185,15 +183,14 @@ class App:
         *,
         version: str = "1",
         ttl_ms: int | None = None,
-        cooldown_ms: int = DEFAULT_COOLDOWN_MS,
-        retry: Retry = DEFAULT_RETRY,
+        timeout_ms: int = DEFAULT_TIMEOUT_MS,
         calls: Budget | None = None,
     ):
         if ttl_ms is not None:
             integer(ttl_ms, minimum=1)
-        integer(cooldown_ms, minimum=1)
-        if not version or retry.dedup_ms:
-            raise ValueError("observations require a version and do not write")
+        integer(timeout_ms, minimum=1)
+        if not version:
+            raise ValueError("observations require a version")
 
         def register(body) -> Observable:
             name = body.__name__
@@ -212,8 +209,7 @@ class App:
                 schema,
                 TypeAdapter(receipt_type(hints["return"])),
                 ttl_ms,
-                cooldown_ms,
-                retry,
+                timeout_ms,
                 calls,
             )
             self.observables[name] = obs
@@ -227,35 +223,25 @@ class App:
         key: Callable[[Any], str],
         budget: Budget | None = None,
         calls: Budget | None = None,
-        retry: Retry = DEFAULT_RETRY,
+        timeout_ms: int = DEFAULT_TIMEOUT_MS,
     ):
+        integer(timeout_ms, minimum=1)
+
         def register(body) -> Action:
             name = body.__name__
             create, args, result = handler(body)
             if not name.isidentifier() or name in self.actions or not callable(key) or len(args) != 1:
                 raise ValueError("expected a unique async action with one target")
 
-            async def perform(op: Operation):
-                ctx = ActionCtx(op.id, op.owner, op.key)
-                if op.target is None:
-                    if not action.remover:
-                        raise ValueError("missing undo handler")
-                    return await action.remover(ctx, op.receipt)
-                if op.previous is not None:
-                    if not action.updater:
-                        raise ValueError("missing update handler")
-                    return await action.updater(ctx, op.receipt, op.target)
-                return await create(ctx, op.target)
-
             action = Action(
                 name,
                 key,
-                perform,
+                create,
                 TypeAdapter(args[0]),
                 TypeAdapter(result),
                 budget,
                 calls,
-                retry,
+                timeout_ms,
                 (args[0], result),
             )
             self.actions[name] = action
@@ -275,13 +261,19 @@ class App:
         return self._register(None, reads, calls, observes, loops)
 
     def _register(self, driver, reads, calls, observes, loops, maintain=(), commit=(), *, saga=False):
+        loops = tuple(loops)
+
         def register(body) -> Function:
             name = body.__name__
             if name in self.functions or not name.isidentifier() or not inspect.iscoroutinefunction(body):
                 raise ValueError(f"invalid or duplicate async function: {name}")
             if driver is not None and self.views.get(driver.name) is not driver:
                 raise ValueError("unknown driver")
-            if any(self.observables.get(o.name) is not o for o in observes):
+            # A named transition can bring its own observation dependencies.
+            # Resolve every grant through this application, including implicit ones.
+            models = (o for callback in loops for o in getattr(callback, "observes", ()))
+            allowed = tuple(dict.fromkeys((*observes, *models)))
+            if any(self.observables.get(o.name) is not o for o in allowed):
                 raise ValueError("unregistered observation")
             if any(a.remover is None for a in maintain):
                 raise ValueError("maintain requires an undo handler")
@@ -317,7 +309,7 @@ class App:
                 driver,
                 tuple(reads),
                 tuple(calls),
-                tuple(observes),
+                allowed,
                 transitions,
                 TypeAdapter(tuple[types]),  # ty: ignore[invalid-type-form]  # Runtime positional schema.
                 TypeAdapter(hints["return"]),
@@ -329,14 +321,6 @@ class App:
             return fn
 
         return register
-
-    def policies(self):
-        for a in self.actions.values():
-            for kind in ("commit", "maintain"):
-                if any(f.allows(a, kind) for f in self.functions.values()):
-                    yield (kind, a.name, None, None, *vars(a.retry).values())
-        for o in self.observables.values():
-            yield ("observe", o.name, o.ttl_ms, o.cooldown_ms, *vars(o.retry).values())
 
     def limits(self):
         limits = {}
@@ -373,15 +357,22 @@ class App:
                 a.inverse_of.name if a.inverse_of else None,
                 a.payload.json_schema(),
                 a.result.json_schema(),
+                a.timeout_ms,
                 a.budget and a.budget.name,
                 a.calls and a.calls.name,
             ]
             for _, a in sorted(self.actions.items())
         ]
         observables = [
-            [o.name, o.version, o.args.json_schema(), o.result.json_schema(), o.calls and o.calls.name]
+            [
+                o.name,
+                o.version,
+                o.ttl_ms,
+                o.timeout_ms,
+                o.args.json_schema(),
+                o.result.json_schema(),
+                o.calls and o.calls.name,
+            ]
             for _, o in sorted(self.observables.items())
         ]
-        return digest(
-            "json-v6", [self.build, views, functions, actions, observables, sorted(self.policies()), self.limits()]
-        )
+        return digest("json-v7", [self.build, views, functions, actions, observables, self.limits()])

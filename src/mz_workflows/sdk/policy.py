@@ -32,21 +32,6 @@ def integer(value: int, *, minimum: int = 0) -> int:
 
 
 @dataclass(frozen=True)
-class Retry:
-    max_attempts: int = 1
-    backoff_ms: int = 1000
-    timeout_ms: int = 10000
-    dedup_ms: int = 0
-
-    def __post_init__(self):
-        for n in (self.max_attempts, self.backoff_ms, self.timeout_ms):
-            integer(n, minimum=1)
-        integer(self.dedup_ms)
-        if self.dedup_ms and self.dedup_ms <= self.timeout_ms:
-            raise ValueError("the deduplication window must fit a full attempt")
-
-
-@dataclass(frozen=True)
 class Budget:
     """Names share rolling capacity. Partition and units are pure functions of the request."""
 
@@ -83,6 +68,5 @@ class Observable[R]:
     args: TypeAdapter
     result: TypeAdapter[R]
     ttl_ms: int | None
-    cooldown_ms: int
-    retry: Retry
+    timeout_ms: int
     calls: Budget | None

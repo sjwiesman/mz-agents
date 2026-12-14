@@ -185,11 +185,11 @@ def test_limits_and_budget(mz):
         limits=Limits(turns=2),
     )
 
-    @app.compute(loops=[agent], observes=[model])
+    @app.compute(loops=[agent])
     async def specialist(ctx: Ctx, row: Input) -> str:
         return (await run_agent(ctx, agent, "race", bindings=row)).output.receipt
 
-    @app.workflow(over=driver, loops=[agent], calls=[specialist], observes=[model], commit=[publish])
+    @app.workflow(over=driver, loops=[agent], calls=[specialist], commit=[publish])
     async def decide(ctx: Ctx, row: Input) -> str:
         if row.mode == "race":
             return await ctx.compute(specialist, row)
@@ -263,7 +263,7 @@ def test_late_answer_after_rebinding(mz):
 
         agent = Agent("routing", model, Input, Done, "assign", tools=(Tool("assign", Empty, apply),))
 
-        @app.workflow(over=driver, loops=[agent], observes=[model], maintain=[assign])
+        @app.workflow(over=driver, loops=[agent], maintain=[assign])
         async def route(ctx: Ctx, row: Input) -> str:
             return (await run_agent(ctx, agent, "route", bindings=row)).output.receipt
 

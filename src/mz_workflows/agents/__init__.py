@@ -122,7 +122,7 @@ _JSON = TypeAdapter(JsonValue)
 
 @dataclass(frozen=True)
 class Agent[B: BaseModel, T: BaseModel]:
-    """Register this named transition in loops and its model in observes."""
+    """Register the agent in loops to include its model observation."""
 
     name: str
     model: Observable[Reply]
@@ -139,6 +139,10 @@ class Agent[B: BaseModel, T: BaseModel]:
     @property
     def __name__(self) -> str:
         return self.name
+
+    @property
+    def observes(self) -> tuple[Observable[Reply], ...]:
+        return (self.model,)
 
     @cached_property
     def _tools(self) -> dict[str, Tool]:

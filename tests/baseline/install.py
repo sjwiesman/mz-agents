@@ -7,6 +7,7 @@ import psycopg
 from psycopg import sql
 
 from mz_workflows.sdk.app import App
+from tests.reference.actions import Retry
 
 SQL = Path(__file__).with_name("sql")
 
@@ -63,6 +64,16 @@ def ddl(app: App) -> list[sql.SQL | sql.Composed]:
     return statements
 
 
+def policies(app: App):
+    retries = getattr(app, "retries", {})
+    for a in app.actions.values():
+        for kind in ("commit", "maintain"):
+            if any(f.allows(a, kind) for f in app.functions.values()):
+                yield (kind, a.name, None, None, *vars(retries.get(a, Retry(timeout_ms=a.timeout_ms))).values())
+    for o in app.observables.values():
+        yield ("observe", o.name, o.ttl_ms, 60_000, *vars(retries.get(o, Retry(timeout_ms=o.timeout_ms))).values())
+
+
 def install(conn: psycopg.Connection, app: App) -> None:
     if not conn.autocommit:
         raise ValueError("installation requires autocommit")
@@ -72,7 +83,7 @@ def install(conn: psycopg.Connection, app: App) -> None:
     for statement in ddl(app):
         conn.execute(statement)
     with conn.transaction():
-        for policy in app.policies():
+        for policy in policies(app):
             conn.execute("INSERT INTO policies VALUES (%s,%s,%s,%s,%s,%s,%s,%s)", policy)
         for limit in app.limits():
             conn.execute("INSERT INTO budget_limits VALUES (%s,%s,%s)", limit)

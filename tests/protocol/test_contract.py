@@ -237,18 +237,18 @@ def test_private_observations_and_seal_handles():
 
 
 def test_policy_validation_and_timeout():
-    from mz_workflows import Budget, Retry
+    from mz_workflows import Budget
     from mz_workflows.sdk.worker import call_provider
 
     with pytest.raises(ValueError):
-        Retry(max_attempts=0)
+        App("test").action(key=str, timeout_ms=0)
     with pytest.raises(ValueError):
-        Retry(timeout_ms=50, dedup_ms=50)
+        App("test").observable(timeout_ms=True)
     with pytest.raises(ValueError):
         Budget("calls", True, 100)
     app = App("timeout")
 
-    @app.observable(retry=Retry(timeout_ms=10))
+    @app.observable(timeout_ms=10)
     async def slow() -> int:
         await asyncio.sleep(1)
         return 0

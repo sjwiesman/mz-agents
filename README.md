@@ -116,12 +116,12 @@ Use `await ctx.compute(fn, *args)` to track a helper independently. Use `await c
 Register a read-only provider with `@app.observable`. The worker calls it separately from the pure workflow. A miss suspends the caller. For example, an app with a registered `invoices` view and an async `lookup_rate` provider can use the same helper for a current quote and a frozen quote.
 
 ```python
-from mz_workflows import Budget, Retry
+from mz_workflows import Budget
 
 rates = Budget("rates", limit=100, window_ms=60_000)
 
 
-@app.observable(version="1", ttl_ms=60_000, calls=rates, retry=Retry(timeout_ms=5000))
+@app.observable(version="1", ttl_ms=60_000, calls=rates, timeout_ms=5000)
 async def rate(po: str) -> int:
     return await lookup_rate(po)
 
@@ -196,7 +196,7 @@ Use `budget=` on an action for a rolling business limit and `calls=` on an actio
 
 Same-pin requests can share the remaining capacity. A winning reservation charges all applicable lanes at once. Cache hits and skipped deliveries cost nothing. Return `Measured(value, units)` with annotation `Measured[T]` to settle actual usage. A provider must stay within its reservation. Completed charges expire from settlement time. Clearing a maintained resource uses separate provider capacity.
 
-Use `Retry(timeout_ms=2000)` to set a provider timeout. Keep it below the runtime’s work-item timeout, which defaults to 30 seconds. Installation rejects automatic retries, custom backoff, deduplication windows and custom cooldowns. A nondefinitive answer stops the experiment.
+Set `timeout_ms=2000` on an action or observable to limit each call to two seconds. Keep it below the runtime’s work-item timeout, which defaults to 30 seconds. The runtime makes one attempt. A nondefinitive answer stops the experiment.
 
 ## Run a materialized agent
 
@@ -208,7 +208,7 @@ uv run --extra openai --env-file .env python -m examples.agents.supervisor.demo
 
 The ticket starts clear. A regional incident causes a review hold. Revoking permission releases it. A billing specialist runs through `ctx.compute` and its own `run_agent`. A separate workflow publishes a regional finding for all tickets in that region. Changing severity without changing the finding skips the supervisor. Changing the finding reuses the earlier billing result.
 
-An `Agent` is a named loop transition. Give it a registered observable that accepts a `Request` and returns a `Reply` containing one `Call` or `Final`. Register the agent in `loops`, its model in `observes` and each capability used by its tools on the enclosing function. The following excerpt uses the supervisor's models and tools.
+An `Agent` is a named loop transition. Give it a registered observable that accepts a `Request` and returns a `Reply` containing one `Call` or `Final`. Registering `loops=[supervisor]` includes its model in the enclosing function’s observations. Declare any additional reads, observations, helper calls and actions used by its tools explicitly. The following excerpt uses the supervisor's models and tools.
 
 ```python
 from mz_workflows.agents import Agent, Limits, Tool, run_agent

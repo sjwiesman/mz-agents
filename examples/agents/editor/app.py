@@ -41,7 +41,7 @@ stories = app.view("app.stories", "story", Copy)
 reviews = app.view("app.reviews", "story", Review)
 
 
-@app.observable(version=provider.VERSION, calls=Budget("headlines", 2, 600_000), retry=provider.RETRY)
+@app.observable(version=provider.VERSION, calls=Budget("headlines", 2, 600_000), timeout_ms=provider.TIMEOUT_MS)
 async def writer(request: Request) -> Reply:
     return await provider.complete(request)
 
@@ -56,7 +56,7 @@ editor = Agent(
 )
 
 
-@app.compute(reads=[stories], loops=[editor], observes=[writer])
+@app.compute(reads=[stories], loops=[editor])
 async def compose(ctx: Ctx, edition: Edition) -> Draft:
     story = ctx.rows(stories)[edition.story]
     decision = await run_agent(ctx, editor, story.body, bindings=edition)

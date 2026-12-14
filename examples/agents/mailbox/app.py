@@ -22,7 +22,7 @@ class Post(BaseModel):
     answer: Answer
 
 
-@app.observable(version=provider.VERSION, calls=Budget("thread", 3, 600_000), retry=provider.RETRY)
+@app.observable(version=provider.VERSION, calls=Budget("thread", 3, 600_000), timeout_ms=provider.TIMEOUT_MS)
 async def model(request: Request) -> Reply:
     return await provider.complete(request)
 
@@ -38,7 +38,7 @@ assistant = Agent(
 )
 
 
-@app.compute(loops=[assistant], observes=[model])
+@app.compute(loops=[assistant])
 async def respond(ctx: Ctx, message: Entry, previous: str) -> Answer:
     prompt = json.dumps({"previous_reply": previous, "message": message.body})
     return (await run_agent(ctx, assistant, prompt, bindings=message)).output

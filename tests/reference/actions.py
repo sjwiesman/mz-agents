@@ -1,16 +1,47 @@
 """Operation-based fixtures for comparative engine traces and benchmarks."""
 
 import inspect
+from dataclasses import dataclass
 from typing import get_args, get_origin, get_type_hints
 
 from pydantic import TypeAdapter
 
 from mz_workflows.protocol.framed import digest
-from mz_workflows.sdk.app import DEFAULT_RETRY, Action, App as SDK, Operation
-from mz_workflows.sdk.policy import receipt_type
+from mz_workflows.sdk.app import Action, App as SDK
+from mz_workflows.sdk.policy import integer, receipt_type
+
+
+@dataclass(frozen=True)
+class Operation[T, R]:
+    """Use id to deduplicate retries and return the original receipt."""
+
+    id: str
+    owner: str
+    key: str
+    target: T | None
+    previous: T | None
+    receipt: R | None
+
+
+@dataclass(frozen=True)
+class Retry:
+    max_attempts: int = 1
+    backoff_ms: int = 1000
+    timeout_ms: int = 10000
+    dedup_ms: int = 0
+
+    def __post_init__(self):
+        for n in (self.max_attempts, self.backoff_ms, self.timeout_ms):
+            integer(n, minimum=1)
+        integer(self.dedup_ms)
+        if self.dedup_ms and self.dedup_ms <= self.timeout_ms:
+            raise ValueError("the deduplication window must fit a full attempt")
 
 
 class FixtureAction(Action):
+    async def invoke(self, ctx, target, previous, receipt):
+        return await self.body(Operation(ctx.id, ctx.owner, ctx.key, target, previous, receipt))
+
     kind: str
 
     def bind(self, owner: str, raw: str) -> tuple[str, str]:
@@ -23,9 +54,25 @@ class FixtureAction(Action):
 
 
 class App(SDK):
-    def action(self, kind=None, *, key, budget=None, calls=None, retry=DEFAULT_RETRY):
+    def __init__(self, build):
+        super().__init__(build)
+        self.retries = {}
+
+    def observable(self, *, timeout_ms=10_000, retry=None, **kwargs):
+        retry = retry or Retry(timeout_ms=timeout_ms)
+        register = super().observable(timeout_ms=retry.timeout_ms, **kwargs)
+
+        def wrap(body):
+            obs = register(body)
+            self.retries[obs] = retry
+            return obs
+
+        return wrap
+
+    def action(self, kind=None, *, key, budget=None, calls=None, timeout_ms=10_000, retry=None):
+        retry = retry or Retry(timeout_ms=timeout_ms)
         if kind is None:
-            return super().action(key=key, budget=budget, calls=calls, retry=retry)
+            return super().action(key=key, budget=budget, calls=calls, timeout_ms=retry.timeout_ms)
 
         def register(body):
             name = body.__name__
@@ -46,7 +93,10 @@ class App(SDK):
             payload, receipt = get_args(annotation)
             if receipt_type(hints.get("return", object())) != receipt:
                 raise ValueError("action must return the declared receipt type")
-            action = FixtureAction(name, key, body, TypeAdapter(payload), TypeAdapter(receipt), budget, calls, retry)
+            action = FixtureAction(
+                name, key, body, TypeAdapter(payload), TypeAdapter(receipt), budget, calls, retry.timeout_ms
+            )
+            self.retries[action] = retry
             action.kind = kind
             if kind == "maintain":
                 action.remover = action.updater = body

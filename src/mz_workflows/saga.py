@@ -5,7 +5,7 @@ from typing import Literal, get_type_hints
 
 from pydantic import BaseModel, TypeAdapter
 
-from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, Operation, View, encode
+from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, View, encode
 from mz_workflows.sdk.worker import Ctx
 
 
@@ -34,13 +34,11 @@ class Acquisition(BaseModel):
 
 
 def inverse(action: Action) -> Action:
-    async def perform(op: Operation):
-        acquired = op.target
-        assert acquired
-        _, key = action.bind(op.owner, acquired.target)
+    async def perform(ctx: ActionCtx, acquired: Acquisition):
+        _, key = action.bind(ctx.owner, acquired.target)
         undo = action.compensator or action.remover
         assert undo
-        return await undo(ActionCtx(op.id, op.owner, key), action.result.validate_json(acquired.receipt, strict=True))
+        return await undo(ActionCtx(ctx.id, ctx.owner, key), action.result.validate_json(acquired.receipt, strict=True))
 
     return Action(
         action.name + "$compensate",
@@ -50,7 +48,7 @@ def inverse(action: Action) -> Action:
         TypeAdapter(type(None)),
         None,
         action.calls,
-        action.retry,
+        action.timeout_ms,
         inverse_of=action,
     )
 

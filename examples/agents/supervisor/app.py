@@ -54,7 +54,7 @@ async def regional(ctx: Ctx, row: Incident) -> Finding:
     return Finding(urgent=row.severity >= 3)
 
 
-@app.observable(calls=model_budget, version=provider.VERSION, retry=provider.RETRY)
+@app.observable(calls=model_budget, version=provider.VERSION, timeout_ms=provider.TIMEOUT_MS)
 async def billing_model(request: Request) -> Reply:
     return await provider.complete(request)
 
@@ -69,7 +69,7 @@ billing = Agent(
 )
 
 
-@app.compute(reads=[balances], loops=[billing], observes=[billing_model])
+@app.compute(reads=[balances], loops=[billing])
 async def ask_billing(ctx: Ctx, ticket: Ticket) -> Finding:
     balance = ctx.rows(balances)[ticket.account]
     prompt = "overdue" if balance.overdue else "current"
@@ -84,7 +84,7 @@ async def check_region(ctx: Ctx, ticket: Ticket, args: Check) -> Finding:
     return ctx.rows(regional)[ticket.region]
 
 
-@app.observable(calls=model_budget, version=provider.VERSION, retry=provider.RETRY)
+@app.observable(calls=model_budget, version=provider.VERSION, timeout_ms=provider.TIMEOUT_MS)
 async def supervisor_model(request: Request) -> Reply:
     return await provider.complete(request)
 
@@ -119,7 +119,6 @@ async def release(receipt: str) -> None:
     over=tickets,
     reads=[access, regional],
     calls=[ask_billing],
-    observes=[supervisor_model],
     maintain=[hold],
     loops=[supervisor],
 )
