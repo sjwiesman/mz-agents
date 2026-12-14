@@ -2170,3 +2170,20 @@ theorem winner_stable {α : Type} (winner : α) (rest more : List α) :
     ((winner :: rest) ++ more).head? = some winner := rfl
 
 end MzAgents.Journal
+
+namespace MzAgents.Pool
+
+/-- An owner can be added to an active set only once. -/
+theorem exclusive {α : Type} (busy : List α) (key : α) (unique : busy.Nodup)
+    (free : key ∉ busy) : (key :: busy).Nodup :=
+  List.nodup_cons.mpr ⟨free, unique⟩
+
+/-- The second admission checks the first reservation even if neither has settled. -/
+theorem last_unit (used first second capacity : Nat)
+    (full : used + first = capacity) (positive : 0 < second) :
+    ¬ (used + first + second ≤ capacity) := by omega
+
+theorem idle_only {α : Type} (busy : List α) (clean : busy = []) (key : α) :
+    key ∉ busy := by simp [clean]
+
+end MzAgents.Pool

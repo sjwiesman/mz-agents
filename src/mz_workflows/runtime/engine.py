@@ -16,8 +16,8 @@ from websockets.exceptions import ConnectionClosed
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError, decode, reply
+from mz_workflows.runtime.dispatch import Dispatch, writer
 from mz_workflows.runtime.evidence import Declaration, Ledger, Observation, Proof, node_key
-from mz_workflows.runtime.maintenance import barrier
 from mz_workflows.sdk.app import App, encode
 from mz_workflows.sdk.spans import SPAN, Boundary, Span
 
@@ -303,9 +303,8 @@ async def settle(db: DB, app: App, row: dict, attempt: str, outcome: pb.Outcome)
         await insert(db, "settlements", [(attempt, status, units)])
 
 
-async def admit(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
-    # Every dispatch, including retries, gets a fresh capacity check. No
-    # transaction or pin crosses the WebSocket send.
+async def reserve(db: DB, owner: str) -> tuple[dict, str, pb.Frame] | bool:
+    """Check eligibility and append the reservation in a single writer lane."""
     async with db.cursor(row_factory=dict_row) as cur:
         await cur.execute("SELECT *,mz_now()::text AS stamp FROM provider_work WHERE owner=%s LIMIT 1", (owner,))
         row = await cur.fetchone()
@@ -391,9 +390,22 @@ async def admit(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
             receipt=row["receipt"],
         )
         frame = pb.Frame(id=attempt, act=request)
+    return row, attempt, frame
+
+
+async def admit(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
+    shared = writer(db)
+    async with shared.admission:
+        reserved = await reserve(db, owner)
+    if isinstance(reserved, bool):
+        return reserved
+    # A durable reservation consumes capacity and excludes a competing
+    # admission. Independent owners can now wait for providers in parallel.
+    row, attempt, frame = reserved
     await socket.send(frame.SerializeToString())
     answer = decode(await socket.recv(), "outcome", pin=frame)
-    await settle(db, app, row, attempt, answer.outcome)
+    async with shared.admission:
+        await settle(db, app, row, attempt, answer.outcome)
     return True
 
 
@@ -448,7 +460,7 @@ async def graph_work(db: DB, socket: ServerConnection, app: App, owner: str) -> 
 
 
 async def step(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
-    async with barrier(db):
+    async with writer(db).work(owner):
         return await _step(db, socket, app, owner)
 
 
@@ -483,27 +495,40 @@ async def connect(url: str) -> DB:
         raise
 
 
-async def drive(db_url: str, socket: ServerConnection, app: App, timeout: float) -> None:
-    async with await connect(db_url) as sub, await connect(db_url) as db, sub.cursor() as cur:
+async def subscribe(db_url: str, dispatch: Dispatch) -> None:
+    async with await connect(db_url) as sub, sub.cursor() as cur:
         async for _, diff, owner, *_ in cur.stream("SUBSCRIBE dispatch"):
             if diff > 0:
-                # A stale child answer can leave the same work row in place.
-                while True:
-                    async with asyncio.timeout(timeout):
-                        if not await step(db, socket, app, owner):
-                            break
+                await dispatch.hint(owner)
+        raise ConnectionError("dispatch subscription ended")
+
+
+async def drive(db_url: str, socket: ServerConnection, app: App, timeout: float, dispatch: Dispatch) -> None:
+    # A socket owns its pin connection. Requeue after one step so a busy
+    # owner cannot monopolize a worker or miss stable, unchanged work rows.
+    async with dispatch.slots, await connect(db_url) as db:
+        while True:
+            owner = await dispatch.take()
+            revisit = True
+            try:
+                async with asyncio.timeout(timeout):
+                    revisit = await step(db, socket, app, owner)
+            finally:
+                dispatch.finish(owner, revisit)
 
 
 @asynccontextmanager
 async def listen(
-    app: App, db_url: str, host: str = "127.0.0.1", port: int = 0, *, timeout: float = 30
+    app: App, db_url: str, host: str = "127.0.0.1", port: int = 0, *, timeout: float = 30, workers: int = 1
 ) -> AsyncGenerator[str]:
-    """One worker at a time. A replacement starts with a fresh subscription snapshot."""
+    """Admit up to workers matching connections. Each socket serves one owner at a time."""
+    if type(workers) is not int or workers < 1:
+        raise ValueError("workers must be a positive integer")
     manifest = app.manifest
     async with await connect(db_url) as db:
         if await one(db, "SELECT manifest FROM installed") != (manifest,):
             raise ProtocolError("deployment mismatch")
-    writer = asyncio.Lock()
+    dispatch = Dispatch(workers)
 
     async def handler(socket: ServerConnection) -> None:
         if socket.request is None or socket.request.path != "/connect":
@@ -513,19 +538,23 @@ async def listen(
         if hello.hello.manifest != manifest:
             await socket.close(1008, "manifest mismatch")
             return
-        async with writer:
-            task = asyncio.create_task(drive(db_url, socket, app, timeout))
-            closing = asyncio.create_task(socket.wait_closed())
-            try:
-                done, _ = await asyncio.wait((task, closing), return_when=asyncio.FIRST_COMPLETED)
-                if task in done:
-                    task.result()
-            except ConnectionClosed:
-                pass
-            finally:
-                task.cancel()
-                closing.cancel()
-                await asyncio.gather(task, closing, return_exceptions=True)
+        task = asyncio.create_task(drive(db_url, socket, app, timeout, dispatch))
+        closing = asyncio.create_task(socket.wait_closed())
+        try:
+            done, _ = await asyncio.wait((task, closing), return_when=asyncio.FIRST_COMPLETED)
+            if task in done:
+                task.result()
+        except ConnectionClosed:
+            pass
+        finally:
+            task.cancel()
+            closing.cancel()
+            await asyncio.gather(task, closing, return_exceptions=True)
 
-    async with serve(handler, host, port, max_size=8 << 20) as server:
-        yield f"ws://{host}:{server.sockets[0].getsockname()[1]}/connect"
+    async with asyncio.TaskGroup() as tasks:
+        sub = tasks.create_task(subscribe(db_url, dispatch))
+        try:
+            async with serve(handler, host, port, max_size=8 << 20) as server:
+                yield f"ws://{host}:{server.sockets[0].getsockname()[1]}/connect"
+        finally:
+            sub.cancel()

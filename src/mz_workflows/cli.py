@@ -16,8 +16,8 @@ from mz_workflows.sdk.worker import serve
 DEFAULT_URL = "postgresql://materialize@localhost:16875/materialize"
 
 
-async def run(app: App, url: str, port: int) -> None:
-    async with listen(app, url, port=port) as address:
+async def run(app: App, url: str, port: int, workers: int) -> None:
+    async with listen(app, url, port=port, workers=workers) as address:
         print(address, flush=True)
         await asyncio.Event().wait()
 
@@ -40,6 +40,7 @@ def main() -> None:
             command.add_argument("--url", default=os.getenv("MZ_URL", DEFAULT_URL))
             if name == "run":
                 command.add_argument("--port", type=int, default=8888)
+                command.add_argument("--workers", type=int, default=1, help="Maximum active worker connections")
     command = actions.add_parser("maintain", help="Reclaim unreachable history with the runtime stopped")
     command.add_argument("--url", default=os.getenv("MZ_URL", DEFAULT_URL))
     command.add_argument("--limit", type=int, default=128)
@@ -55,7 +56,7 @@ def main() -> None:
         with psycopg.connect(opts.url, autocommit=True) as conn:
             install(conn, app)
     elif opts.command == "run":
-        asyncio.run(run(app, opts.url, opts.port))
+        asyncio.run(run(app, opts.url, opts.port, opts.workers))
     else:
         asyncio.run(serve(app, opts.connect))
 

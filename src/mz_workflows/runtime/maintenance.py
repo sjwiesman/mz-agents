@@ -1,17 +1,19 @@
 """Bounded reclamation between work items of the single runtime writer."""
 
-import asyncio
-from weakref import WeakValueDictionary
+from contextlib import asynccontextmanager
 
 from psycopg import AsyncConnection, sql
 
-_barriers: WeakValueDictionary[tuple, asyncio.Lock] = WeakValueDictionary()
+from mz_workflows.runtime.dispatch import writer
 
 
-def barrier(db: AsyncConnection) -> asyncio.Lock:
-    """Cover the entire pin, record, admission and response interval."""
-    key = (asyncio.get_running_loop(), db.info.host, db.info.port, db.info.dbname)
-    return _barriers.setdefault(key, asyncio.Lock())
+@asynccontextmanager
+async def barrier(db: AsyncConnection):
+    """Stop new steps, then wait for every pin, reservation and reply."""
+    shared = writer(db)
+    async with shared.entrance:
+        await shared.idle.wait()
+        yield
 
 
 async def candidates(db: AsyncConnection, view: str, limit: int) -> list[tuple]:
