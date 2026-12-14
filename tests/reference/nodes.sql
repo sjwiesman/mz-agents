@@ -2,18 +2,11 @@
 -- earlier winners or to nodes in this batch. No row from a rejected batch
 -- can participate in a cache lookup, a repair or a provider request.
 CREATE VIEW nodes AS
-SELECT n.value->>'eid' AS eid, n.value AS body
+SELECT w.ticket, w.epoch, n.value->>'eid' AS eid, n.value AS body
 FROM committed_writes w, jsonb_array_elements(w.val::jsonb) n
 WHERE w.scope = 'nodes';
 
 CREATE INDEX nodes_idx ON nodes (eid);
-
-CREATE VIEW evaluations AS
-SELECT eid, body->>'key' AS node_key, body->>'fn' AS fn,
-       body->>'args' AS args, body->>'result' AS result
-FROM nodes;
-
-CREATE INDEX evaluations_idx ON evaluations (eid);
 
 -- A root write and its new nodes win together. A completed child repair
 -- can populate the cache without replacing the owner. The shared graph
@@ -50,6 +43,43 @@ FROM nodes, jsonb_array_elements(body->'children') c;
 
 CREATE INDEX calls_idx ON children (eid);
 CREATE INDEX parents_idx ON children (child);
+
+-- A suspension shortens the active path. Retain the last complete
+-- tree as a passive source of reusable spans until replacement or
+-- withdrawal. Its declarations and return have no independent authority.
+CREATE VIEW standing AS
+SELECT DISTINCT ON (owner) a.*, n.body->>'result' AS result
+FROM attempts a JOIN nodes n USING (eid)
+WHERE n.body->>'result' IS NOT NULL OR a.departed
+ORDER BY owner, seq DESC;
+
+-- Reuse and retention must agree even while a checkpoint is being
+-- written. Standalone results recorded against this root can still be
+-- bound by an upcoming repair. Advancing the owner conflicts with any
+-- proposal pinned to the previous set of reusable nodes.
+CREATE VIEW retained AS
+WITH MUTUALLY RECURSIVE
+    keep (eid text) AS (
+        SELECT eid FROM latest
+        UNION
+        SELECT eid FROM standing
+        UNION
+        SELECT n.eid FROM nodes n JOIN latest l
+          ON n.body->>'owner' = l.owner
+         AND (n.body->>'recorded_at_seq')::bigint = l.seq
+        UNION
+        SELECT c.child FROM keep k JOIN children c USING (eid)
+    )
+SELECT * FROM keep;
+
+CREATE INDEX retained_idx ON retained (eid);
+
+CREATE VIEW evaluations AS
+SELECT eid, body->>'key' AS node_key, body->>'fn' AS fn,
+       body->>'args' AS args, body->>'result' AS result
+FROM nodes JOIN retained USING (eid);
+
+CREATE INDEX evaluations_idx ON evaluations (eid);
 
 CREATE VIEW witnesses AS
 SELECT eid, (r.value->>0)::int AS pos, r.value->>1 AS source,
@@ -160,15 +190,6 @@ CREATE INDEX collisions_idx ON collisions (owner);
 -- full evidence transitively. Public outputs are projected after that
 -- check. Root selection is already atomic, so no publication job is due.
 CREATE VIEW acceptances AS SELECT owner, seq FROM latest;
-
--- A suspension shortens the active path. Retain the last complete
--- tree as a passive source of reusable spans until replacement or
--- withdrawal. Its declarations and return have no independent authority.
-CREATE VIEW standing AS
-SELECT DISTINCT ON (owner) a.*, e.result
-FROM attempts a JOIN evaluations e USING (eid)
-WHERE e.result IS NOT NULL OR a.departed
-ORDER BY owner, seq DESC;
 
 CREATE SCHEMA candidate;
 CREATE VIEW candidate.workflow_outputs AS

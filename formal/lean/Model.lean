@@ -2284,3 +2284,40 @@ theorem no_losing_descendant {α : Type} {edge : α → α → Prop} {wins : α 
   | child _ link ih => exact closed _ _ ih link
 
 end MzAgents.NativeGraph
+
+namespace MzAgents.History
+
+/-- Conflict checks project the successful order onto each accessed key.
+    The empty projection has version zero. -/
+def version : List Nat → Nat
+  | [] => 0
+  | t :: ts => max t (version ts)
+
+theorem version_le (epochs : List Nat) (pin : Nat) :
+    version epochs ≤ pin ↔ ∀ t ∈ epochs, t ≤ pin := by
+  induction epochs with
+  | nil => simp [version]
+  | cons t ts ih => simp [version, Nat.max_le, ih]
+
+/-- Replace the closed part by its greatest epoch. The open suffix can
+    contain any finite sequence of later successful writes. -/
+theorem compact (tail prior : List Nat) :
+    version (tail ++ prior) = version (tail ++ [version prior]) := by
+  induction tail with
+  | nil => simp [version]
+  | cons t ts ih => simp [version, ih]
+
+/-- A transaction checks all touched keys, including read-only accesses.
+    Different keys may have different last writes before the same cut. -/
+theorem same_verdict {K : Type} (reads : K → Prop) (tail prior : K → List Nat) (pin : Nat) :
+    (∀ k, reads k → ∀ t ∈ tail k ++ prior k, t ≤ pin) ↔
+    (∀ k, reads k → version (tail k ++ [version (prior k)]) ≤ pin) := by
+  constructor
+  · intro valid k used
+    rw [← compact, version_le]
+    exact valid k used
+  · intro valid k used
+    rw [← version_le, compact]
+    exact valid k used
+
+end MzAgents.History

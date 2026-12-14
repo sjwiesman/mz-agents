@@ -40,9 +40,34 @@ SELECT ticket FROM assignments;
 
 CREATE DEFAULT INDEX ON pending_tickets;
 
+-- One maintenance statement installs a complete image at a closed
+-- timestamp. Keep original write epochs. Stamping every key with the
+-- checkpoint time would reject old reads of unrelated unchanged keys.
+CREATE TABLE checkpoints (
+    cut bigint NOT NULL, ticket text, epoch bigint, scope text, k text, val text
+);
+
+CREATE INDEX checkpoint_delete ON checkpoints (cut);
+
+CREATE VIEW checkpoint_cut AS
+SELECT coalesce(max(cut), 0) AS cut FROM checkpoints;
+
+CREATE DEFAULT INDEX ON checkpoint_cut;
+
+CREATE VIEW frozen AS
+SELECT ticket, epoch, scope, k, val FROM checkpoints
+JOIN checkpoint_cut USING (cut)
+WHERE ticket IS NOT NULL;
+
+CREATE INDEX frozen_idx ON frozen (scope, k);
+
+-- The image replaces whole timestamps. The tail may include proposals
+-- pinned long before the cut, even ones still in flight during the copy.
 CREATE VIEW ordered_accesses AS
 SELECT ticket, epoch, seen, scope, k, writes, val
-FROM accesses JOIN assignments USING (ticket);
+FROM accesses JOIN assignments USING (ticket)
+CROSS JOIN checkpoint_cut
+WHERE epoch > cut;
 
 CREATE INDEX ordered_key ON ordered_accesses (scope, k);
 
@@ -62,7 +87,14 @@ WITH MUTUALLY RECURSIVE
         )
     ),
     aborted (ticket text) AS (
-        SELECT DISTINCT a.ticket
+        -- A frozen predecessor cannot itself lose to a tail proposal.
+        SELECT a.ticket
+        FROM ordered_accesses a JOIN frozen f USING (scope, k)
+        WHERE a.seen < f.epoch
+
+        UNION
+
+        SELECT a.ticket
         FROM ordered_accesses a
         JOIN committed c USING (scope, k)
         WHERE a.seen < c.epoch
@@ -81,7 +113,9 @@ FROM ordered_accesses a LEFT JOIN survivors s USING (ticket);
 CREATE INDEX decisions_idx ON decisions (ticket);
 
 CREATE VIEW committed_writes AS
-SELECT a.*
+SELECT ticket, epoch, scope, k, val FROM frozen
+UNION ALL
+SELECT a.ticket, a.epoch, a.scope, a.k, a.val
 FROM ordered_accesses a JOIN survivors s USING (ticket, epoch)
 WHERE a.writes;
 
@@ -105,7 +139,8 @@ CREATE INDEX outbox_idx ON outbox (operation);
 -- Delete all rows of a rejected transaction in one statement. A partial
 -- removal could drop its conflicting read and resurrect its other writes.
 -- Remove the assignment only after its entire payload is gone. Never
--- remove a survivor or an unassigned ticket in this experiment.
+-- remove an unassigned ticket. Winners through the cut are already
+-- represented by the image, so their log rows can also leave.
 CREATE VIEW losers AS
 SELECT ticket FROM decisions WHERE NOT accepted;
 
@@ -123,3 +158,16 @@ SELECT a.epoch FROM assignments a, closed_prefix p
 WHERE a.ticket IS NULL AND a.epoch < p.epoch;
 
 CREATE DEFAULT INDEX ON retire_stamps;
+
+CREATE VIEW retire_tickets AS
+SELECT ticket FROM losers
+UNION ALL
+SELECT ticket FROM assignments JOIN submitted USING (ticket)
+CROSS JOIN checkpoint_cut WHERE epoch <= cut;
+
+CREATE DEFAULT INDEX ON retire_tickets;
+
+CREATE VIEW retire_images AS
+SELECT DISTINCT c.cut FROM checkpoints c, checkpoint_cut h WHERE c.cut < h.cut;
+
+CREATE DEFAULT INDEX ON retire_images;

@@ -56,7 +56,7 @@ Keep the single resolver for the next stage. A graph evaluation, including a loo
 
 Three constraints matter before replacing the engine.
 
-- **Hot keys and history.** The predecessor join retains successful accesses. The reference also retains every winning proof batch, even when it is outside the candidate set. Small changes in active membership give no bound on storage or work over old conflicting writes. The next experiment should hold live graph size constant, grow successful history and vary the fraction of operations sharing one budget bucket. Measure decision latency, arrangement bytes and losing proposals per successful action.
+- **Hot keys and history.** The [history experiment](2026-12-14-history.md) bounds the recursive tail using checkpoints and measures the effect of sharing a bucket. The check on one bucket version still permits only one same-pin writer per bucket, even when more requests would fit.
 - **Parallelism.** Independent workers can submit concurrently. Each evaluator currently waits for its own verdict and rechecks demand before advancing. Hash partitioning saves duplicate execution but gives no work stealing or fairness on a hot partition. A single subscription orders complete timestamps. The fanout run exercises independent owners and says little about saturated shared buckets.
 - **Publication.** Indexed outputs retract as soon as evidence goes stale. The deployed engine preserves the last published value while repair runs. A consumer requiring continuous last-known reporting needs that separate projection. A successful provider call can still outlive the proof that authorized it.
 

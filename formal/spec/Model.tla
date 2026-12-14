@@ -1,4 +1,5 @@
 ------------------------------- MODULE Model -------------------------------
+(* History.tla checks prefix compaction with stale pins and concurrent tails. *)
 (* NativeGraph.tla checks proof selection and passive reuse during suspension. *)
 (* Cycle.tla checks the uninterrupted native-order reference. *)
 (* Cut.tla checks speculative readers across maintenance. *)

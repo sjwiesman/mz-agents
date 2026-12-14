@@ -292,6 +292,11 @@ def test_cycle_indexes(mz):
     with scratch(mz, *cycle.SCHEMA) as db:
         for query, index in [
             ("SUBSCRIBE work", "work_idx"),
+            ("SELECT * FROM checkpoint_image", "image_idx"),
+            ("SELECT * FROM checkpoint_cut", "checkpoint_cut_primary_idx"),
+            ("SELECT ticket FROM retire_tickets LIMIT 50", "retire_tickets_primary_idx"),
+            ("SELECT cut FROM retire_images LIMIT 1", "retire_images_primary_idx"),
+            ("SELECT ticket FROM pending_tickets WHERE ticket='a'", "pending_tickets_primary_idx"),
             ("SUBSCRIBE (SELECT operation FROM reservations)", "reservation_idx"),
             ("SELECT * FROM current_inputs WHERE source='s' AND k='x'", "current_idx"),
             ("SELECT * FROM effect_results WHERE resource='r' AND target='t'", "effect_results_idx"),

@@ -66,4 +66,4 @@ Each column is a separate median over five samples after one warmup, so the medi
 
 ## Workflow integration
 
-The [reservation cycle](2026-12-14-reservation-cycle.md) exercises a complete workflow over this resolver. It covers rolling budgets, proof replacement, external expiration before dispatch and settlement after an owner changes. The experiment assumes definitive provider replies and retains successful writes. Contended keys can make the recursive predecessor join expensive as successful history grows.
+The [reservation cycle](2026-12-14-reservation-cycle.md) exercises a complete workflow over this resolver. It covers rolling budgets, proof replacement, external expiration before dispatch and settlement after an owner changes. The experiment assumes definitive provider replies. [Checkpointing](2026-12-14-history.md) moves successful history out of the recursive predecessor join and permits maintenance to remove old accesses.

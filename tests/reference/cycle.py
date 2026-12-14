@@ -24,7 +24,7 @@ from tests.engine.test_effects import connection
 from tests.reference.db import insert
 from tests.reference.prefix import Key, Proposal, connect, feed, relay, submit
 
-SCHEMA = ("prefix.sql", "cycle.sql", "nodes.sql", str(SQL / "02_graph.sql"), "requests.sql")
+SCHEMA = ("prefix.sql", "cycle.sql", "nodes.sql", str(SQL / "02_graph.sql"), "requests.sql", "history.sql")
 
 
 def install(db: Connection, app: App):
@@ -170,13 +170,38 @@ async def settle(db: AsyncConnection, answer: Reply) -> Proposal | None:
     return Proposal(uuid4().hex, row["seen"], writes)
 
 
-async def apply(db: AsyncConnection, url: str, proposal: Proposal) -> bool:
-    """Blind append first. Observe the final verdict including an already closed ticket."""
+async def checkpoint(db: AsyncConnection) -> int:
+    """One maintainer. Copy an indexed image and marker in the same insert."""
+    result = await db.execute("""
+        INSERT INTO checkpoints
+        SELECT p.epoch, i.ticket, i.epoch, i.scope, i.k, i.val
+        FROM closed_prefix p, checkpoint_cut h, (
+            SELECT * FROM checkpoint_image
+            UNION ALL SELECT NULL::text, NULL::bigint, NULL::text, NULL::text, NULL::text
+        ) i
+        WHERE p.epoch > h.cut
+    """)
+    return result.rowcount
+
+
+async def apply(db: AsyncConnection, url: str, proposal: Proposal) -> bool | None:
+    """Append blindly. A forgotten verdict requires a fresh eligibility read."""
     await submit(db, proposal)
+    return await verdict(url, proposal.ticket)
+
+
+async def verdict(url: str, ticket: str) -> bool | None:
+    # Maintenance can remove the decision before this subscription starts.
+    # A submitted ticket is pending, decided or forgotten. Compaction
+    # forgets the decision even before physical cleanup removes the log.
+    # The operation loop can only retry settlement with its original reply.
     listener = await connect(url)
     try:
         changes = listener.cursor().stream(
-            "SUBSCRIBE (SELECT accepted FROM decisions WHERE ticket=%s)", (proposal.ticket,)
+            "SUBSCRIBE (SELECT accepted FROM decisions WHERE ticket=%s "
+            "UNION ALL SELECT NULL::bool WHERE NOT EXISTS (SELECT 1 FROM pending_tickets WHERE ticket=%s) "
+            "AND NOT EXISTS (SELECT 1 FROM decisions WHERE ticket=%s))",
+            (ticket, ticket, ticket),
         )
         _, diff, accepted = await anext(changes)
         if diff != 1:

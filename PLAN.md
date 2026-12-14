@@ -4,6 +4,8 @@ Follow the [implementation checklist](docs/plans/2026-12-13-materialize-implemen
 
 ## Optimistic admission
 
+The [successful-history experiment](docs/plans/2026-12-14-history.md) checkpoints a closed prefix, keeps the graph needed for repair and measures competing reservations across rolling budget buckets. Run `uv run python -m scripts.history_bench`. Shared capacity remains the main source of retries.
+
 The [general graph experiment](docs/plans/2026-12-14-native-graph.md) runs the shared node and loop planner over native-order transactions. It includes measured repair costs, a suspension regression and a recommendation about adoption. Run `uv run python -m scripts.graph_bench` for the comparison.
 
 The [workflow and reservation cycle](docs/plans/2026-12-14-reservation-cycle.md) uses the same SQL resolver for a workflow proof, an action reservation and its settlement. Run `uv run python -m scripts.cycle_demo` to watch an awaited hold change, a commit receipt get reused and the hold get released.

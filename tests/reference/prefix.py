@@ -110,8 +110,9 @@ async def maintain(db: AsyncConnection, limit: int = 128) -> int:
         raise ValueError("limit must be positive")
     count = 0
     for view, column, delete in [
-        ("losers", "ticket", sql.SQL("DELETE FROM accesses WHERE ticket IN ({})")),
+        ("retire_tickets", "ticket", sql.SQL("DELETE FROM accesses WHERE ticket IN ({})")),
         ("retire_assignments", "ticket", sql.SQL("DELETE FROM assignments WHERE ticket IN ({})")),
+        ("retire_images", "cut", sql.SQL("DELETE FROM checkpoints WHERE cut IN ({})")),
         ("retire_stamps", "epoch", sql.SQL("DELETE FROM assignments WHERE ticket IS NULL AND epoch IN ({})")),
     ]:
         query = sql.SQL("SELECT {} FROM {} LIMIT %s").format(sql.Identifier(column), sql.Identifier(view))
