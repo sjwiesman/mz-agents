@@ -94,9 +94,7 @@ CREATE INDEX reads_idx ON reads_by_node (eid);
 CREATE VIEW declarations_by_node AS
 SELECT eid, (d.value->>'pos')::int AS pos, d.value->>'resource' AS resource,
        d.value->>'kind' AS kind, d.value->>'action' AS action, d.value->>'key' AS subkey,
-       d.value->>'payload' AS payload, d.value->>'budget' AS budget, d.value->>'bucket' AS bucket,
-       (d.value->>'cost')::bigint AS cost, d.value->>'meter' AS meter, d.value->>'pool' AS pool,
-       (d.value->>'reserve')::bigint AS reserve, (d.value->>'awaited')::bool AS awaited,
+       d.value->>'payload' AS payload, d.value->'quotes' AS quotes, (d.value->>'awaited')::bool AS awaited,
        (d.value->>'promote_ms')::bigint AS promote_ms,
        (d.value->>'can_update')::bool AS can_update,
        body->>'owner' AS declarer
@@ -113,7 +111,7 @@ CREATE INDEX receipts_idx ON receipts_by_node (eid);
 CREATE VIEW observations_by_node AS
 SELECT eid, (q.value->>'pos')::int AS pos, q.value->>'fingerprint' AS fingerprint,
        q.value->>'name' AS provider, q.value->>'args' AS args, q.value->>'expected' AS expected,
-       q.value->>'meter' AS meter, q.value->>'pool' AS pool, (q.value->>'reserve')::bigint AS reserve
+       q.value->'quotes' AS quotes
 FROM nodes, jsonb_array_elements(body->'observations') q;
 
 CREATE INDEX observations_idx ON observations_by_node (eid);

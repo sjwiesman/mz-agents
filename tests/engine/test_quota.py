@@ -24,6 +24,10 @@ def test_parallel_refunds_and_delayed_reservations(mz):
             await t.win(*[await t.evaluate(k) for k in "abcd"])
             a, b, c, d = [await t.reserve(k) for k in "abcd"]
             assert a.seen == b.seen == c.seen == d.seen
+            assert json.loads(a.writes["reserve", a.ticket])["quotes"] == {"provider": ["calls", "", 3]}
+            assert [
+                (json.loads(key), json.loads(value)) for (scope, key), value in a.writes.items() if scope == "quota"
+            ] == [(["provider", "calls", ""], [3, 9])]
             await t.win(a, b)
             # Skipped a refunds all three units. Measured b refunds two.
             # Quotes c and d predate both refunds. One still fits their pin.

@@ -7,7 +7,7 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import ActionCtx, App, Ctx, EffectFailed, Saga
+from mz_workflows import ActionCtx, App, Budget, Ctx, EffectFailed, Saga
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.evidence import Ledger
@@ -101,8 +101,9 @@ def test_saga_provenance_and_refusal():
     app = App("commands")
     commands = app.view("app.commands", "id", Command)
     calls = []
+    capacity = Budget("shared", 10, 1000, partition=lambda owner, target: f"{owner}/{target}", units=len)
 
-    @app.action(key=str)
+    @app.action(key=str, calls=capacity, budget=capacity)
     async def provision(name: str) -> int:
         return len(name)
 
@@ -129,6 +130,10 @@ def test_saga_provenance_and_refusal():
     assert proof.result is None
     inverse = proof.declarations[-1]
     assert inverse.awaited and inverse.key == "a"
+    quote = ("shared", "onboard:a/abc", 3)
+    assert proof.declarations[0].quotes == {"provider": quote, "business": quote}
+    assert all(d.promote_ms is None for d in proof.declarations)
+    assert inverse.quotes == {"provider": quote}
     request = pb.Act(operation="undo", owner=job.owner, key=inverse.key, action=inverse.action, target=inverse.payload)
     assert asyncio.run(perform(app, pb.Frame(act=request))).result == "null"
     assert calls == [(ActionCtx("undo", job.owner, "abc"), 3)]

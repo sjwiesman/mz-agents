@@ -78,6 +78,18 @@ def header(owner: str, proof: Proof) -> tuple:
     )
 
 
+def legacy_lane(quotes, lane):
+    return quotes.get(lane, (None, "", 1))
+
+
+def legacy_declaration(d: Declaration):
+    return (*d[:6], *legacy_lane(d.quotes, "business"), *legacy_lane(d.quotes, "provider"), d.awaited)
+
+
+def lanes(**quotes):
+    return {lane: value for lane, value in quotes.items() if value[0] is not None}
+
+
 async def append(db: DB, job: Work, proofs: list[Proof]) -> None:
     async with db.transaction():
         await insert(
@@ -85,10 +97,18 @@ async def append(db: DB, job: Work, proofs: list[Proof]) -> None:
         )
         await insert(db, "witnesses", [(p.eid, *r) for p in proofs for r in p.reads])
         await insert(db, "children", [(p.eid, i, c) for p in proofs for i, c in p.children.items()])
-        await insert(db, "observation_reads", [(p.eid, *r) for p in proofs for r in p.observations])
+        await insert(
+            db,
+            "observation_reads",
+            [(p.eid, *r[:5], *legacy_lane(r.quotes, "provider")) for p in proofs for r in p.observations],
+        )
         await insert(db, "spans", [(*header(job.owner, p), job.owner, job.seq) for p in proofs if p.fn == SPAN])
         await insert(db, "proposals", [(p.eid, p.proposal) for p in proofs if p.proposal])
-        await insert(db, "declarations", [(p.eid, *d[:13]) for p in proofs for d in p.declarations])
+        await insert(
+            db,
+            "declarations",
+            [(p.eid, *legacy_declaration(d)) for p in proofs for d in p.declarations],
+        )
         await insert(db, "receipt_reads", [(p.eid, *r) for p in proofs for r in p.receipts])
         await insert(db, "timers", [(p.eid, p.deadline) for p in proofs if p.deadline is not None])
         root = proofs[-1]
@@ -131,7 +151,9 @@ async def repair(db: DB, job: Work, blocked: Proof | None = None) -> list[Proof]
                 (eid,),
             )
         ).fetchall()
-        p.observations = [Observation(*o) for o in observations if blocked is None or o[0] < pos]
+        p.observations = [
+            Observation(*o[:5], lanes(provider=o[5:])) for o in observations if blocked is None or o[0] < pos
+        ]
         if is_root or p.fn == SPAN:
             # Equal helper results preserve the exact decision and its suspension.
             p.receipts = await (
@@ -145,7 +167,7 @@ async def repair(db: DB, job: Work, blocked: Proof | None = None) -> list[Proof]
                 )
             ).fetchall()
             p.declarations = [
-                Declaration(*d) if blocked is None else Declaration(*d)._replace(awaited=False)
+                Declaration(*d[:6], lanes(business=d[6:9], provider=d[9:12]), d[12] and blocked is None)
                 for d in declarations
                 if blocked is None or d[0] < pos
             ]

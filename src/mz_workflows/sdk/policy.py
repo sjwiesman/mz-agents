@@ -48,16 +48,21 @@ class Budget:
         integer(self.window_ms, minimum=1)
 
 
-type Quote = tuple[str | None, str, int]
+# A provider quote and a business charge can share a budget name. Each
+# lane has its own capacity and occurs at most once in a single request.
+type Quotes = dict[str, tuple[str, str, int]]
 
 
-def quote(budget: Budget | None, owner: str, *args: Any) -> Quote:
-    if not budget:
-        return None, "", 1
-    bucket = budget.partition(owner, *args)
-    if not isinstance(bucket, str):
-        raise ValueError("budget partitions must be text")
-    return budget.name, bucket, integer(budget.units(*args))
+def quotes(owner: str, *args: Any, budget: Budget | None = None, calls: Budget | None = None) -> Quotes:
+    charges = {}
+    for lane, limit in (("business", budget), ("provider", calls)):
+        if limit is None:
+            continue
+        bucket = limit.partition(owner, *args)
+        if not isinstance(bucket, str):
+            raise ValueError("budget partitions must be text")
+        charges[lane] = (limit.name, bucket, integer(limit.units(*args)))
+    return charges
 
 
 @dataclass(eq=False)

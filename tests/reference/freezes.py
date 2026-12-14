@@ -61,7 +61,7 @@ async def propose(db: AsyncConnection, owner: str, resource: str, *, guards: boo
         p = await cycle.reserve(db, owner, resource)
         assert p
         body = json.loads(p.writes["reserve", p.ticket])
-        assert body["kind"] in ("seal", "promote") and not body["budget"] and not body["meter"]
+        assert body["kind"] in ("seal", "promote") and not body["quotes"]
         value = body["target"] if body["kind"] == "seal" else body["receipt"]
         assert value is not None
         reads = set(p.reads)

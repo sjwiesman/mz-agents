@@ -54,21 +54,22 @@ WHERE a.kind = 'maintain' AND a.target = d.payload
 
 CREATE VIEW wanted AS
 SELECT d.owner, d.proof, d.resource, d.kind, d.action, d.subkey, d.payload AS target,
-       d.budget, d.bucket, d.cost, d.meter, d.pool, d.reserve, d.can_update
+       d.quotes, d.can_update
 FROM authorized_actions d
 
 UNION ALL
 
 -- Local receipt transfer has no provider or business charge.
 SELECT owner, proof, resource, 'promote', action, subkey, payload,
-       NULL, '', 0, NULL, '', 0, false
+       '{}'::jsonb, false
 FROM promotable WHERE mz_now() >= due_ms::mz_timestamp
 
 UNION ALL
 
 -- Another owner's blocked request must never suppress our cleanup.
 SELECT a.owner, l.proof, a.resource, a.kind, a.action, a.subkey, NULL::text,
-       NULL::text, ''::text, 0::bigint, a.meter, a.pool, a.reserve, false
+       CASE WHEN a.quotes->'provider' IS NULL THEN '{}'::jsonb
+            ELSE jsonb_build_object('cleanup', a.quotes->'provider') END, false
 FROM confirmed a JOIN decided l USING (owner)
 WHERE a.kind = 'maintain' AND a.target IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM desired d WHERE d.owner = a.owner AND d.resource = a.resource)
@@ -78,7 +79,7 @@ UNION ALL
 -- Expired answers invalidate their callers. The shared graph selects
 -- the first demanded question whose earlier guards are still valid.
 SELECT n.owner, l.eid, n.fingerprint, 'observe', n.provider, '', n.args,
-       NULL, '', 0, n.meter, n.pool, n.reserve, false
+       n.quotes, false
 FROM needed_calls n JOIN latest l USING (owner)
 
 UNION ALL
@@ -86,7 +87,7 @@ UNION ALL
 -- A step passes the same fresh dispatch check as a remote operation.
 -- The executor copies the proposed answer locally and charges nothing.
 SELECT s.owner, l.proof, s.step_key, 'seal', '', '', s.result,
-       NULL, '', 0, NULL, '', 0, false
+       '{}'::jsonb, false
 FROM sealable s JOIN live l USING (owner);
 
 CREATE INDEX wanted_idx ON wanted (owner, resource);
@@ -120,43 +121,53 @@ WHERE h.operation IS NULL OR (
     )
 );
 
--- Freeze an absolute spending ceiling at the reservation pin. An absent
--- limit has no ceiling and contributes no debit. Keys include the lane,
--- budget and exact partition, including the separate lane for releases.
+-- Expand a request into independently metered lanes. A lane has one
+-- budget, one partition and one maximum charge. The key includes the lane
+-- even when both kinds of work use the same named budget.
+CREATE VIEW requested_charges AS
+SELECT d.owner, d.resource, q.key AS lane,
+       q.value->>0 AS budget, q.value->>1 AS bucket, (q.value->>2)::bigint AS units,
+       jsonb_build_array(q.key, q.value->>0, q.value->>1)::text AS k
+FROM differences d, jsonb_each(d.quotes) q;
+
+-- Quote the absolute ceiling at this pin. Missing limits fail closed.
+-- Cumulative totals stay monotone across expiry, refunds and checkpoints.
+CREATE VIEW capacity_checks AS
+SELECT c.owner, c.resource,
+       bool_and(l.capacity IS NOT NULL AND coalesce(u.used, 0) + c.units <= l.capacity) AS fits,
+       jsonb_object_agg(c.k, jsonb_build_array(
+           c.units, coalesce(t.total, 0) + l.capacity - coalesce(u.used, 0)
+       )) AS debits
+FROM requested_charges c
+LEFT JOIN limits l USING (budget)
+LEFT JOIN budget_usage u USING (lane, budget, bucket)
+LEFT JOIN admitted_totals t USING (k)
+GROUP BY c.owner, c.resource;
+
+-- Without quotes the resource is the only write conflict. Otherwise
+-- every lane must fit and all debits travel in the same proposal.
 CREATE VIEW ready AS
-SELECT d.*,
-       jsonb_build_array('business'::text, d.budget, d.bucket)::text AS business_key,
-       jsonb_build_array(CASE WHEN d.target IS NULL THEN 'cleanup' ELSE 'provider' END,
-                         d.meter, d.pool)::text AS provider_key,
-       coalesce(bt.total, 0) + b.capacity - coalesce(u.used, 0) AS business_ceiling,
-       coalesce(mt.total, 0) + m.capacity - coalesce(v.used, 0) AS provider_ceiling
-FROM differences d
-LEFT JOIN admitted_totals bt ON bt.k = jsonb_build_array('business'::text, d.budget, d.bucket)::text
-LEFT JOIN admitted_totals mt ON mt.k = jsonb_build_array(
-    CASE WHEN d.target IS NULL THEN 'cleanup' ELSE 'provider' END, d.meter, d.pool
-)::text
-LEFT JOIN limits b ON b.budget = d.budget
-LEFT JOIN limits m ON m.budget = d.meter
-LEFT JOIN budget_usage u ON u.lane = 'business' AND u.budget = d.budget AND u.bucket = d.bucket
-LEFT JOIN budget_usage v ON v.lane = CASE WHEN d.target IS NULL THEN 'cleanup' ELSE 'provider' END
-    AND v.budget = d.meter AND v.bucket = d.pool
-WHERE (d.budget IS NULL OR coalesce(u.used, 0) + d.cost <= b.capacity)
-  AND (d.meter IS NULL OR coalesce(v.used, 0) + d.reserve <= m.capacity);
+SELECT d.*, coalesce(c.debits, '{}'::jsonb) AS debits
+FROM differences d LEFT JOIN capacity_checks c USING (owner, resource)
+WHERE c.fits OR d.quotes = '{}'::jsonb;
 
 CREATE INDEX ready_idx ON ready (owner, resource);
 
 -- One positive outbox update per closed reservation. The dispatcher reads
 -- the exact operation again immediately before sending. Stale authority
 -- produces a skipped settlement, including when an external TTL expires.
-CREATE VIEW delivery AS
 -- SQL NULL means a provider is required. Even a sealed JSON null is text.
+-- At most one lane measures the actual usage reported by that provider.
+CREATE VIEW delivery AS
 SELECT o.*,
        CASE o.kind WHEN 'seal' THEN o.target WHEN 'promote' THEN o.receipt END AS local_value,
+       (coalesce(o.quotes->'provider', o.quotes->'cleanup')->>2)::bigint AS max_usage,
        EXISTS (
-    SELECT 1 FROM wanted w WHERE w.proof = o.proof AND w.resource = o.resource
-      AND w.owner = o.owner AND w.kind = o.kind
-      AND w.target IS NOT DISTINCT FROM o.target
-) AS authorized
+           SELECT 1 FROM wanted w
+           WHERE w.proof = o.proof AND w.resource = o.resource
+             AND w.owner = o.owner AND w.kind = o.kind
+             AND w.target IS NOT DISTINCT FROM o.target
+       ) AS authorized
 FROM operations o WHERE o.settlement IS NULL;
 
 CREATE INDEX delivery_idx ON delivery (operation);

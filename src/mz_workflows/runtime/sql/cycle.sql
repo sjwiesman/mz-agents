@@ -8,7 +8,7 @@ CREATE TABLE limits (budget text, capacity bigint, window_ms bigint);
 CREATE TABLE observation_limits (provider text, ttl_ms bigint);
 
 -- A reservation is one immutable attempt. Its ticket is the operation ID.
--- The submitted value freezes the provider arguments and both charges.
+-- The submitted value freezes the provider arguments and all quotes.
 -- A reply is a separate surviving transaction, keyed by that exact ID.
 CREATE VIEW reservations AS
 SELECT
@@ -17,8 +17,7 @@ SELECT
     body->>'kind' AS kind, body->>'action' AS action, body->>'subkey' AS subkey,
     (body->>'held_since')::bigint AS held_since, body->>'receipt_operation' AS receipt_operation,
     body->>'target' AS target, body->>'previous' AS previous, body->>'receipt' AS receipt,
-    body->>'budget' AS budget, body->>'bucket' AS bucket, (body->>'cost')::bigint AS cost,
-    body->>'meter' AS meter, body->>'pool' AS pool, (body->>'reserve')::bigint AS reserve
+    body->'quotes' AS quotes
 FROM (
     SELECT ticket, epoch, val::jsonb AS body FROM committed_writes WHERE scope = 'reserve'
 ) r;
@@ -88,15 +87,14 @@ CREATE INDEX effect_results_idx ON effect_results (resource, target);
 -- Keep the full reservation until the provider settles. A completed charge
 -- stays in its rolling window measured from the native settlement time.
 -- Cleanup consumes a separate provider lane and no business capacity.
+-- The business charge is fixed. Only the provider reports actual usage.
 CREATE VIEW charges AS
-SELECT operation, 'business'::text AS lane, budget, bucket, cost AS units, settled_at
-FROM operations
-WHERE budget IS NOT NULL AND status IS DISTINCT FROM 'skipped'
-UNION ALL
-SELECT operation, CASE WHEN target IS NULL THEN 'cleanup' ELSE 'provider' END,
-       meter, pool, coalesce(units, reserve), settled_at
-FROM operations
-WHERE meter IS NOT NULL AND status IS DISTINCT FROM 'skipped';
+SELECT o.operation, q.key AS lane, q.value->>0 AS budget, q.value->>1 AS bucket,
+       CASE WHEN q.key = 'business' THEN (q.value->>2)::bigint
+            ELSE coalesce(o.units, (q.value->>2)::bigint) END AS units,
+       o.settled_at
+FROM operations o, jsonb_each(o.quotes) q
+WHERE o.status IS DISTINCT FROM 'skipped';
 
 CREATE VIEW active_charges AS
 SELECT * FROM charges WHERE settled_at IS NULL

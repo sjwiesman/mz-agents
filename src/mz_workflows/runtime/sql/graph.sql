@@ -329,9 +329,7 @@ SELECT DISTINCT
     q.fingerprint,
     q.provider,
     q.args,
-    q.meter,
-    q.pool,
-    q.reserve
+    q.quotes
 FROM demanded d
 JOIN observation_state q USING (eid)
 LEFT JOIN first_issue f ON f.eid = d.eid

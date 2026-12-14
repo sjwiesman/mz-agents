@@ -73,11 +73,8 @@ async def reserve(db: AsyncConnection, owner: str, resource: str) -> Proposal | 
     seen = row.pop("epoch")
     op = uuid4().hex
     writes = {("resource", resource): op}
-    for lane, field in (("business", "cost"), ("provider", "reserve")):
-        key = row.pop(lane + "_key")
-        ceiling = row.pop(lane + "_ceiling")
-        if ceiling is not None:
-            writes["quota", key] = json.dumps([row[field], int(ceiling)])
+    for key, debit in row.pop("debits").items():
+        writes["quota", key] = json.dumps(debit)
     writes["reserve", op] = json.dumps(row)
     return Proposal(op, seen, writes, frozenset({("proof", owner)}))
 
@@ -126,8 +123,9 @@ async def deliver(db: AsyncConnection, socket: ServerConnection, app: App, opera
     await socket.send(frame.SerializeToString())
     outcome = decode(await socket.recv(), "outcome", pin=frame).outcome
     status = outcome.WhichOneof("status")
-    units = outcome.usage if outcome.HasField("usage") else row["reserve"]
-    if units < 0 or (row["meter"] and units > row["reserve"]):
+    limit = row["max_usage"]
+    units = outcome.usage if outcome.HasField("usage") else (limit if limit is not None else 1)
+    if units < 0 or (limit is not None and units > limit):
         raise ProtocolError("provider exceeded its declared reservation")
     if status == "refusal":
         return Reply(operation, row["resource"], row["epoch"], status, units, refusal=outcome.refusal)

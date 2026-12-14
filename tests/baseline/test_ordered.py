@@ -16,11 +16,11 @@ from tests.reference.db import scratch
 def test_unknown_predecessor(mz, monkeypatch):
     sent = []
 
-    async def provider(op):
-        sent.append(op.target.ordinal)
-        if op.target.ordinal == 2:
+    async def provider(ctx, target):
+        sent.append(target.ordinal)
+        if target.ordinal == 2:
             raise TimeoutError("provider applied it but lost the receipt")
-        return op.target.ordinal
+        return target.ordinal
 
     monkeypatch.setattr(deliver, "body", provider)
 

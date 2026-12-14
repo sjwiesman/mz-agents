@@ -94,7 +94,7 @@ async def grant(op: Operation[Job, str]) -> str:
     return op.id
 
 
-@app.workflow(over=jobs, reads=[pages], loops=[cursor, bounded, full], observes=[model], actions=[grant])
+@app.workflow(over=jobs, reads=[pages], loops=[cursor, bounded, full], actions=[grant])
 async def decide(ctx: Ctx, job: Job) -> int:
     counts["root_calls"] += 1
     if job.series == "cursor":
@@ -262,7 +262,9 @@ async def seed(db, writer, socket, n):
             [(p.eid, engine.node_key(j.owner, p.fn, p.args), p.fn, p.args, p.result) for j, p in proofs],
         )
         await engine.insert(writer, "witnesses", [(p.eid, *p.reads[0]) for j, p in proofs])
-        await engine.insert(writer, "declarations", [(p.eid, *p.declarations[0]) for j, p in proofs])
+        await engine.insert(
+            writer, "declarations", [(p.eid, *engine.legacy_declaration(p.declarations[0])) for j, p in proofs]
+        )
         await engine.insert(writer, "attempts", [(j.owner, 1, p.eid, j.workflow, j.key, False) for j, p in proofs])
     accepted = db.execute("SELECT owner,seq FROM work WHERE action='publish'").fetchall()
     assert len(accepted) == n
@@ -301,7 +303,7 @@ async def run(url, series, n, container, report):
                 ("subscribe", "EXPLAIN PLAN FOR SUBSCRIBE dispatch"),
                 (
                     "repair",
-                    "EXPLAIN PLAN FOR SELECT eid,pos,replacement,body "
+                    "EXPLAIN PLAN FOR SELECT eid,pos,is_root,replacement,fn,args,result,bindings "
                     "FROM repair_path WHERE owner='decide:0' ORDER BY is_root",
                 ),
             ]
