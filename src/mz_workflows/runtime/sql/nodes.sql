@@ -57,12 +57,15 @@ ORDER BY owner, seq DESC;
 -- written. Standalone results recorded against this root can still be
 -- bound by an upcoming repair. Advancing the owner conflicts with any
 -- proposal pinned to the previous set of reusable nodes.
+CREATE VIEW retained_roots AS
+SELECT owner, seq, eid FROM latest
+UNION
+SELECT owner, seq, eid FROM standing;
+
 CREATE VIEW retained AS
 WITH MUTUALLY RECURSIVE
     keep (eid text) AS (
-        SELECT eid FROM latest
-        UNION
-        SELECT eid FROM standing
+        SELECT eid FROM retained_roots
         UNION
         SELECT n.eid FROM nodes n JOIN latest l
           ON n.body->>'owner' = l.owner
@@ -95,7 +98,7 @@ SELECT eid, (d.value->>'pos')::int AS pos, d.value->>'resource' AS resource,
        (d.value->>'cost')::bigint AS cost, d.value->>'meter' AS meter, d.value->>'pool' AS pool,
        (d.value->>'reserve')::bigint AS reserve, (d.value->>'awaited')::bool AS awaited,
        (d.value->>'promote_ms')::bigint AS promote_ms,
-       (d.value->>'can_update')::bool AS can_update, (d.value->>'saga')::bool AS saga,
+       (d.value->>'can_update')::bool AS can_update,
        body->>'owner' AS declarer
 FROM nodes, jsonb_array_elements(body->'declarations') d;
 
@@ -124,7 +127,10 @@ FROM observation_state
 WHERE expected IS NOT NULL AND expected IS DISTINCT FROM payload;
 
 CREATE VIEW proposals_by_node AS
-SELECT eid, body->>'proposal' AS step_key FROM nodes WHERE body->>'proposal' IS NOT NULL;
+-- A proposal always ends with the child it wants to seal. Bind this
+-- occurrence by position, since an earlier call can share the child ID.
+SELECT eid, body->>'proposal' AS step_key, (body->'children'->-1->>0)::int AS pos
+FROM nodes WHERE body->>'proposal' IS NOT NULL;
 
 CREATE INDEX proposals_idx ON proposals_by_node (eid);
 

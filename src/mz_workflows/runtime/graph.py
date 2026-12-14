@@ -52,11 +52,10 @@ def header(owner: str, proof: Proof) -> tuple:
 
 
 async def repair(db: DB, job: Work, blocked: Proof | None = None) -> list[Proof]:
-    """Copy the SQL-selected bindings. A blocked child ends its callers' traces."""
+    """Rebind just the selected path, reading all local evidence in one indexed lookup."""
     path = await (
         await db.execute(
-            "SELECT eid,pos,is_root,replacement,fn,args,result,bindings "
-            "FROM repair_path WHERE owner=%s ORDER BY is_root",
+            "SELECT eid,pos,replacement,body FROM repair_path WHERE owner=%s ORDER BY is_root",
             (job.owner,),
         )
     ).fetchall()
@@ -65,52 +64,23 @@ async def repair(db: DB, job: Work, blocked: Proof | None = None) -> list[Proof]
         assert job.eid is not None
         ids[job.eid] = blocked.eid
     proofs = []
-    for eid, pos, is_root, replacement, fn, args, result, bindings in path:
-        p = Proof(fn, args, result if blocked is None else None, eid=ids[eid])
-        p.children = {int(i): child for i, child in bindings.items() if blocked is None or int(i) <= pos}
+    for eid, pos, replacement, body in path:
+        p = Proof(
+            body["fn"],
+            body["args"],
+            body["result"],
+            eid=ids[eid],
+            children=dict(body["children"]),
+            reads=body["reads"],
+            receipts=body["receipts"],
+            declarations=[Declaration(**d) for d in body["declarations"]],
+            observations=[Observation(**q) for q in body["observations"]],
+            proposal=body["proposal"],
+            deadline=body["deadline"],
+        )
         p.children[pos] = replacement or ids[p.children[pos]]
-        # An internal range has no local witnesses or declarations.
-        if fn == SPAN and Span.decode(args).width > 1:
-            proofs.append(p)
-            continue
-        p.reads = await (
-            await db.execute("SELECT pos,source,k,expected,blocked FROM reads_by_node WHERE eid=%s", (eid,))
-        ).fetchall()
-        observations = await (
-            await db.execute(
-                "SELECT pos,fingerprint,provider,args,expected,meter,pool,reserve "
-                "FROM observations_by_node WHERE eid=%s",
-                (eid,),
-            )
-        ).fetchall()
-        p.observations = [Observation(*o) for o in observations if blocked is None or o[0] < pos]
-        if is_root or p.fn == SPAN:
-            # Equal helper results preserve the exact decision and its suspension.
-            p.receipts = await (
-                await db.execute("SELECT pos,operation FROM receipts_by_node WHERE eid=%s", (eid,))
-            ).fetchall()
-            declarations = await (
-                await db.execute(
-                    "SELECT pos,resource,kind,action,subkey,payload,budget,bucket,cost,meter,pool,"
-                    "reserve,awaited,promote_ms,can_update,saga "
-                    "FROM declarations_by_node WHERE eid=%s",
-                    (eid,),
-                )
-            ).fetchall()
-            p.declarations = [
-                Declaration(*d) if blocked is None else Declaration(*d)._replace(awaited=False)
-                for d in declarations
-                if blocked is None or d[0] < pos
-            ]
-            if blocked is None:
-                proposal = await one(db, "SELECT step_key FROM proposals_by_node WHERE eid=%s", eid)
-                p.proposal = proposal[0] if proposal else None
-                timer = await one(db, "SELECT deadline_ms FROM timers_by_node WHERE eid=%s", eid)
-                p.deadline = timer[0] if timer else None
-            else:
-                p.receipts = [r for r in p.receipts if r[0] < pos]
         if blocked is not None:
-            p.reads = [read for read in p.reads if read[0] < pos]
+            p.suspend_at(pos)
         proofs.append(p)
     return proofs
 

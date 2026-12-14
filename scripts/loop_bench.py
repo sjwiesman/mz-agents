@@ -301,7 +301,7 @@ async def run(url, series, n, container, report):
                 ("subscribe", "EXPLAIN PLAN FOR SUBSCRIBE dispatch"),
                 (
                     "repair",
-                    "EXPLAIN PLAN FOR SELECT eid,pos,is_root,replacement,fn,args,result,bindings "
+                    "EXPLAIN PLAN FOR SELECT eid,pos,replacement,body "
                     "FROM repair_path WHERE owner='decide:0' ORDER BY is_root",
                 ),
             ]

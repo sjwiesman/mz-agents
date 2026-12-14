@@ -110,22 +110,18 @@ FROM reads_by_node w
 LEFT JOIN inputs i ON w.source = i.source AND w.k = i.k
 LEFT JOIN unavailable_sources b ON b.source = w.source;
 
--- Both kinds of mismatch invalidate an answer. Only a changed, available
--- input lets the function immediately compute a replacement.
+-- The same local witnesses seed invalidity and select the repair slot.
+-- A missing observation must wait for refresh. A changed available value
+-- can be consumed by a new invocation immediately.
+CREATE VIEW local_issues AS
+SELECT eid, pos, false AS blocked FROM effect_issues
+UNION ALL
+SELECT eid, pos, blocked FROM observation_issues;
+
 CREATE VIEW direct_mismatches AS
-SELECT eid, pos
-FROM observed
-WHERE unavailable OR changed
-
+SELECT eid, pos FROM local_issues
 UNION ALL
-
-SELECT eid, pos
-FROM effect_issues
-
-UNION ALL
-
-SELECT eid, pos
-FROM observation_issues;
+SELECT eid, pos FROM observed WHERE unavailable OR changed;
 
 CREATE INDEX direct_idx ON direct_mismatches (eid);
 
@@ -202,13 +198,7 @@ CREATE INDEX span_lookup_idx ON reusable_spans (seed, lo, width, incoming);
 -- repairs under its own driver, so its consumer waits. A stale helper
 -- belongs to the caller and can be repaired along the current call path.
 CREATE VIEW issues AS
-SELECT eid, pos, blocked
-FROM observation_issues
-
-UNION ALL
-
-SELECT eid, pos, false AS blocked
-FROM effect_issues
+SELECT eid, pos, blocked FROM local_issues
 
 UNION ALL
 
@@ -224,7 +214,13 @@ UNION ALL
 
 SELECT c.eid, c.pos, false
 FROM children c
-JOIN invalid_evaluations b ON c.child = b.eid;
+JOIN invalid_evaluations b ON c.child = b.eid
+-- Once the seal exists, its terminal slot wakes the caller directly.
+-- An earlier ordinary use of this very same helper still needs repair.
+WHERE NOT EXISTS (
+    SELECT 1 FROM proposals_by_node p JOIN step_values USING (step_key)
+    WHERE p.eid = c.eid AND p.pos = c.pos
+);
 
 -- A changed guard can remove every later call. Only the first affected
 -- slot is justified by the unchanged prefix of the recorded execution.
@@ -353,7 +349,7 @@ CREATE VIEW sealable AS
 SELECT DISTINCT d.owner, p.step_key, e.result
 FROM demanded d
 JOIN proposals_by_node p USING (eid)
-JOIN children c USING (eid)
+JOIN children c USING (eid, pos)
 JOIN latest l ON l.owner = d.owner
 JOIN evaluations e ON e.eid = c.child AND e.node_key = p.step_key
 LEFT JOIN invalid_evaluations b ON b.eid = l.eid
@@ -366,37 +362,15 @@ CREATE INDEX sealable_idx ON sealable (owner);
 -- supplies the replacement ID. Each ancestor points at the new copy below
 -- it. This also lets the writer carry a blocked helper back to its caller.
 -- A later mismatch can keep the copied root invalid until the next repair.
+-- The immutable node body already contains ordered bindings and every
+-- local witness. The indexed path never expands a sibling subtree.
 CREATE VIEW repair_path AS
-WITH path AS (
-    -- Collect only the direct child IDs of callers on the active path.
-    -- The children of a proof are immutable and recorded together. A
-    -- position map keeps the binding unambiguous without pulling in any
-    -- payload from the sibling subtrees.
-    SELECT
-        d.owner,
-        d.eid,
-        a.pos,
-        CASE WHEN a.action = 'repair' THEN a.replacement END AS replacement,
-        jsonb_object_agg(c.pos::text, c.child) AS bindings
-    FROM demanded d
-    JOIN next_action a USING (eid)
-    JOIN children c USING (eid)
-    WHERE a.action IN ('descend', 'repair')
-    GROUP BY d.owner, d.eid, a.pos, a.action, a.replacement
-)
-SELECT
-    p.owner,
-    p.eid,
-    p.pos,
-    p.eid = l.eid AS is_root,
-    p.replacement,
-    e.fn,
-    e.args,
-    e.result,
-    p.bindings
-FROM path p
-JOIN evaluations e USING (eid)
-JOIN latest l ON p.owner = l.owner;
+SELECT d.owner, d.eid, a.pos, d.eid = l.eid AS is_root, a.replacement, n.body
+FROM demanded d
+JOIN next_action a USING (eid)
+JOIN nodes n USING (eid)
+JOIN latest l ON l.owner = d.owner
+WHERE a.action IN ('descend', 'repair');
 
 CREATE INDEX repair_idx ON repair_path (owner);
 

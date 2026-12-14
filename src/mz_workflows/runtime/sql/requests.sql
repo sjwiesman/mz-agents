@@ -43,14 +43,14 @@ FROM desired d JOIN live l USING (owner)
 WHERE d.awaited OR EXISTS (SELECT 1 FROM decided x WHERE x.owner = l.owner);
 
 -- Promotion needs a live matching declaration and an exact current hold.
--- A saga may reuse permanent work but cannot adopt a reversible resource.
+-- Only declarations with a transfer delay can adopt a hold. Zero is immediate.
 -- The temporal filter schedules the deadline without a Python timer.
 CREATE VIEW promotable AS
 SELECT d.owner, d.proof, d.resource, d.action, d.subkey, d.payload,
-       CASE WHEN d.kind = 'commit' THEN 0 ELSE a.since_ms + d.promote_ms END AS due_ms
+       a.since_ms + d.promote_ms AS due_ms
 FROM authorized_actions d JOIN confirmed a USING (owner, resource)
 WHERE a.kind = 'maintain' AND a.target = d.payload
-  AND ((d.kind = 'commit' AND NOT d.saga) OR d.promote_ms IS NOT NULL);
+  AND d.promote_ms IS NOT NULL;
 
 CREATE VIEW wanted AS
 SELECT d.owner, d.proof, d.resource, d.kind, d.action, d.subkey, d.payload AS target,
@@ -149,7 +149,10 @@ CREATE INDEX ready_idx ON ready (owner, resource);
 -- the exact operation again immediately before sending. Stale authority
 -- produces a skipped settlement, including when an external TTL expires.
 CREATE VIEW delivery AS
-SELECT o.*, EXISTS (
+-- SQL NULL means a provider is required. Even a sealed JSON null is text.
+SELECT o.*,
+       CASE o.kind WHEN 'seal' THEN o.target WHEN 'promote' THEN o.receipt END AS local_value,
+       EXISTS (
     SELECT 1 FROM wanted w WHERE w.proof = o.proof AND w.resource = o.resource
       AND w.owner = o.owner AND w.kind = o.kind
       AND w.target IS NOT DISTINCT FROM o.target

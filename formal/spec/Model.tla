@@ -1,4 +1,5 @@
 ------------------------------- MODULE Model -------------------------------
+(* SealReplay.tla checks that a seal replaces only its terminal call slot. *)
 (* Freeze.tla compares local copy decisions at closure and dispatch. *)
 (* Life.tla checks shared resource ownership, promotion and reverse compensation. *)
 (* Quota.tla checks simultaneous weighted admission with shared lanes. *)

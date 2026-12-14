@@ -2,14 +2,15 @@
 -- holding and every unexpired charge survive. Keep request and answer
 -- together so an old answer can never become a new delivery.
 CREATE VIEW keep_operations AS
-SELECT operation FROM resource_heads
+SELECT operation FROM operations WHERE settlement IS NULL
 UNION
 SELECT operation FROM confirmed
 UNION
 -- A contested resource can have multiple refused owners on one version.
 SELECT operation FROM current_refusals
 UNION
--- A skipped in-flight replacement can reveal an earlier refusal.
+-- The last terminal answer remains a possible head while a newer
+-- operation is open. A skip makes that answer visible again.
 SELECT operation FROM (
     SELECT DISTINCT ON (resource) operation FROM operations
     WHERE status IN ('result', 'refusal')
@@ -42,11 +43,7 @@ UNION ALL
 
 SELECT w.ticket, w.epoch, w.scope, w.k, w.val
 FROM committed_writes w
-JOIN (
-    SELECT owner, seq FROM latest
-    UNION
-    SELECT owner, seq FROM standing
-) roots ON w.k = roots.owner AND w.epoch = roots.seq
+JOIN retained_roots roots ON w.k = roots.owner AND w.epoch = roots.seq
 WHERE w.scope = 'proof'
 
 UNION ALL

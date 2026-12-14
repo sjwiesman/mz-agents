@@ -43,7 +43,7 @@ async def evaluate(db: AsyncConnection, socket: ServerConnection, app: App, owne
                     "recorded_at_seq": job.seq,
                     "observations": [q._asdict() for q in p.observations],
                     "declarations": [d._asdict() for d in p.declarations],
-                    "children": list(p.children.items()),
+                    "children": sorted(p.children.items()),
                     "span": header(owner, p) if p.fn == SPAN else None,
                 }
             )
@@ -102,10 +102,8 @@ async def deliver(db: AsyncConnection, socket: ServerConnection, app: App, opera
         return None
     if not row["authorized"]:
         return Reply(operation, row["resource"], row["epoch"], "skipped", 0)
-    if row["kind"] == "promote":
-        return Reply(operation, row["resource"], row["epoch"], "result", 0, result=row["receipt"])
-    if row["kind"] == "seal":
-        return Reply(operation, row["resource"], row["epoch"], "result", 0, result=row["target"])
+    if row["local_value"] is not None:
+        return Reply(operation, row["resource"], row["epoch"], "result", 0, result=row["local_value"])
     if row["kind"] == "observe":
         query = pb.Query(name=row["action"], args=row["target"])
         frame = pb.Frame(

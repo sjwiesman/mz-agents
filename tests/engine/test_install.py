@@ -85,8 +85,7 @@ def test_static_engine_and_query_shapes(mz: str) -> None:
         for query, args in [
             ("SELECT *,mz_now()::text FROM work WHERE owner=%s", ("review:1",)),
             (
-                "SELECT eid,pos,is_root,replacement,fn,args,result,bindings "
-                "FROM repair_path WHERE owner=%s ORDER BY is_root",
+                "SELECT eid,pos,replacement,body FROM repair_path WHERE owner=%s ORDER BY is_root",
                 ("review:1",),
             ),
             ("SELECT * FROM ready WHERE owner=%s AND resource=%s", ("review:1", "x")),

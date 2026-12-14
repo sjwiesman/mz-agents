@@ -5,7 +5,9 @@ from typing import Literal, get_type_hints
 
 from pydantic import BaseModel, TypeAdapter
 
-from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, View, encode
+from mz_workflows.protocol import runtime_pb2 as pb
+from mz_workflows.protocol.session import ProtocolError
+from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, View
 from mz_workflows.sdk.worker import Ctx
 
 
@@ -31,6 +33,50 @@ class Acquisition(BaseModel):
     operation: str
     target: str
     receipt: str
+
+
+def acquisition(request: pb.Declaration, answer: pb.Answer) -> Acquisition | None:
+    """Only a forward operation owned by this command gives reversal rights."""
+    if not answer.acquired_operation:
+        return None
+    return Acquisition(operation=answer.acquired_operation, target=request.payload, receipt=answer.result)
+
+
+def verify_saga(app: App, trace: pb.Trace, answers: dict[str, tuple[pb.Declaration, str | None, pb.Answer]]) -> None:
+    """Verify the worker's sequence against the runtime's pinned answers."""
+    stack: list[tuple[Action, Acquisition]] = []
+    unwinding = stopped = False
+    slots = trace.slots
+    if trace.missing or trace.HasField("deadline_ms") or len(trace.waits) != len(slots) % 2:
+        raise ProtocolError("expected sequential saga commits")
+    for i in range(0, len(slots), 2):
+        if stopped or not slots[i].HasField("declare"):
+            raise ProtocolError("expected sequential saga commits")
+        request = slots[i].declare
+        action = app.actions[request.action]
+        if action.inverse_of:
+            if (
+                not unwinding
+                or not stack
+                or stack.pop() != (action.inverse_of, action.payload.validate_json(request.payload, strict=True))
+            ):
+                raise ProtocolError("unearned compensation")
+        elif unwinding:
+            raise ProtocolError("continued after refusal")
+        waiting = i + 1 == len(slots)
+        token = trace.waits[0] if waiting else slots[i + 1].receipt
+        if token not in answers or answers[token][0] != request:
+            raise ProtocolError("expected matching saga receipt")
+        if waiting:
+            return
+        answer = answers[token][2]
+        if answer.HasField("refusal"):
+            stopped = unwinding
+            unwinding = True
+        elif not unwinding and (owned := acquisition(request, answer)):
+            stack.append((action, owned))
+    if unwinding and stack and not stopped:
+        raise ProtocolError("incomplete saga prefix")
 
 
 def inverse(action: Action) -> Action:
@@ -64,27 +110,16 @@ class Saga:
     def __init__(self, ctx: Ctx):
         self._ctx = ctx
         self._stack: list[tuple[Action, Acquisition]] = []
-        self._keys: set[str] = set()
 
     async def commit[T, R](self, action: Action[T, R], target: T) -> R:
         handle = self._ctx.commit(action, target)
-        resource, _ = action.bind("", handle.payload)
-        if resource in self._keys:
-            raise ValueError("duplicate saga obligation")
-        self._keys.add(resource)
         try:
             value = await handle
         except EffectFailed as exc:
             raise _Refused(action.name, str(exc)) from exc
-        if handle.acquired_operation:
-            self._stack.append(
-                (
-                    action,
-                    Acquisition(
-                        operation=handle.acquired_operation, target=handle.payload, receipt=encode(action.result, value)
-                    ),
-                )
-            )
+        assert isinstance(handle.request, pb.Declaration)
+        if owned := acquisition(handle.request, self._ctx.answers[handle.key]):
+            self._stack.append((action, owned))
         return value
 
     async def _unwind(self, failure: _Refused, inverses: dict[Action, Action]):

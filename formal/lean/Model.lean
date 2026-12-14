@@ -2438,4 +2438,13 @@ theorem noEarlyDecision (answer : String) (decision : Option String) :
   simp [copy]
   grind
 
+/-- Once a terminal step is sealed, earlier issues still govern replay,
+    including earlier uses of the same child. -/
+theorem sealedPrefix (issues : List Nat) (slot : Nat) :
+    (issues.filter (fun i => i < slot)).isEmpty = true ↔ ∀ i ∈ issues, slot ≤ i := by
+  induction issues with
+  | nil => simp
+  | cons i rest ih =>
+    by_cases h : i < slot <;> simp [h, ih] <;> omega
+
 end MzAgents.Freeze

@@ -65,9 +65,8 @@ class EffectHandle[R]:
     ):
         self.request = declaration or pb.Query(name=action.name, args=payload)
         self.key = (declaration is None, self.request.SerializeToString(deterministic=True))
-        self.acquired_operation = ""
         self.ctx, self.trace = ctx, ctx.trace
-        self.action, self.payload = action, payload
+        self.action = action
 
     def __await__(self):
         return self._one().__await__()
@@ -187,7 +186,6 @@ class Ctx:
             answer = self.answers[key]
             if answer.HasField("refusal"):
                 raise (ObservationFailed if key[0] else EffectFailed)(answer.refusal)
-            h.acquired_operation = answer.acquired_operation
             results.append(h.action.result.validate_json(answer.result, strict=True))
         return tuple(results)
 

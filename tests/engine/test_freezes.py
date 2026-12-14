@@ -29,8 +29,13 @@ def decisions(events):
     async def lookup(ctx: Ctx, key: str) -> str | None:
         return ctx.rows(price).get(key)
 
-    @app.workflow(over=orders, calls=[lookup])
+    @app.workflow(over=orders, calls=[lookup], reads=[price])
     async def checkout(ctx: Ctx, order: Input) -> str | None:
+        if order.id == "both":
+            live = await ctx.compute(lookup, order.mode)
+            return f"{live}/{await ctx.step(lookup, order.mode)}"
+        if order.id == "guard" and ctx.rows(price)[order.mode] != "first":
+            return "withdrawn"
         return await ctx.step(lookup, order.mode)
 
     return app
@@ -165,9 +170,11 @@ def test_shared_copy_and_atomic_equivalence(mz):
             assert t.rows("SELECT count(*) FROM charges") == charges
             assert len(t.events) == 3
             t.change("prices", "item", "second")
-            # A proposal still has a live child edge until its caller
-            # consumes the seal. Repair the superseded producer first.
-            assert not t.rows("SELECT owner FROM work WHERE workflow='checkout'")
+            # The superseded producer can stay invalid until after consumption.
+            consumers = t.rows("SELECT owner FROM work WHERE workflow='checkout' AND fn='checkout'")
+            assert len(consumers) == 3
+            await t.win(*[await t.evaluate(owner) for (owner,) in consumers])
+            assert t.rows("SELECT value FROM workflow_outputs WHERE workflow='checkout'") == [("first",)] * 3
             await t.win(await t.evaluate("price:item"))
             for _ in range(10):
                 active = t.rows("SELECT owner FROM work")
@@ -302,5 +309,35 @@ def test_time_and_resource_races(mz):
             assert t.rows("SELECT result FROM step_values") == [("null",)]
             await t.compact()
             assert t.rows("SELECT result FROM step_values") == [("null",)]
+
+    asyncio.run(run())
+
+
+def test_seal_wakes_only_the_terminal_use(mz):
+    async def run():
+        async with experiment(mz) as t:
+            await t.orders("both", "guard", "single")
+            owners = ["checkout:" + k for k in ("both", "guard", "single")]
+            requests = [await t.reserve(o) for o in owners]
+            await t.win(*requests)
+            for request in requests:
+                answer = await cycle.deliver(t.writer, t.socket, t.app, request.ticket)
+                assert answer and answer.result == '"first"'
+                await t.win(cycle.settle(answer))
+            t.change("prices", "item", "second")
+            assert t.rows("SELECT owner FROM work WHERE workflow='checkout'") == [("checkout:single",)]
+            await t.win(await t.evaluate("checkout:single"))
+            await t.win(await t.evaluate("price:item"))
+            for _ in range(6):
+                active = t.rows("SELECT owner FROM work")
+                if not active:
+                    break
+                await t.win(*[await t.evaluate(owner) for (owner,) in active])
+            assert dict(t.rows("SELECT owner,value FROM workflow_outputs WHERE workflow='checkout'")) == {
+                "checkout:single": "first",
+                "checkout:both": "second/first",
+                "checkout:guard": "withdrawn",
+            }
+            assert not t.rows("SELECT * FROM dispatch")
 
     asyncio.run(run())
