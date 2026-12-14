@@ -2158,3 +2158,15 @@ theorem shared_suffix {δ : Type} (old fresh suffix : List δ) (d : δ)
   simp [shared]
 
 end MzAgents.Span
+
+namespace MzAgents.Journal
+
+/-- A successful fresh append extends a stream without changing any prior binding. -/
+theorem old_position {α : Type} (xs : List α) (x : α) (i : Nat) (h : i < xs.length) :
+    (xs ++ [x])[i]? = xs[i]? := by
+  simp [List.getElem?_append, h]
+
+theorem winner_stable {α : Type} (winner : α) (rest more : List α) :
+    ((winner :: rest) ++ more).head? = some winner := rfl
+
+end MzAgents.Journal

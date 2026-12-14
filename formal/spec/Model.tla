@@ -1,4 +1,5 @@
 ------------------------------- MODULE Model -------------------------------
+(* Journal.tla checks atomic ordering and exclusive first positions. *)
 (* This module models the case lifecycle described in ../MODEL.md.             *)
 (* Span.tla checks demand and composition. Replay.tla checks leaf reuse. *)
 (* Admission.tla models the authority of a suspended root and its receipts. *)
