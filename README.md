@@ -40,13 +40,13 @@ The [coordination plan](docs/plans/2026-12-13-materialize-coordination.md) separ
 | Requirement | Implementation |
 | --- | --- |
 | Choose the first claim | [Claim](examples/workflows/claims/demo.py) a fresh resource generation through the shared ordering feed. |
-| Wait for every preceding acknowledgment | [Fold a journal](examples/workflows/ordered/app.py) in order using `ctx.loop` and awaited commits. |
+| Wait for every preceding acknowledgment | [Read scans in source order](examples/workflows/ordered/app.py) with `ctx.loop` and await each commit. |
 | Resume a conversation | [Seal each answer](examples/agents/mailbox/app.py), acknowledge delivery, then advance. |
 | Reverse a partial itinerary | [Run an immutable saga](examples/workflows/saga/app.py) with a typed inverse for each forward receipt. |
 | Route a human review | [Query the review inbox](examples/workflows/reviews/demo.py) by reviewer, escalate it and accept the first eligible vote. |
 | Distribute independent jobs | [Run two workers](examples/workflows/batch/demo.py) and aggregate current results in SQL. |
 
-Read the [usage contracts](docs/coordination.md) before choosing a pattern. The optional journal is for applications that need local durable ordering. Existing applications can continue to drive workflows directly from their own views.
+Read the [usage contracts](docs/coordination.md) before choosing a pattern. Only Claims uses the optional journal to arbitrate competing writes. The other examples read application views directly.
 
 ## Try it locally
 
@@ -219,21 +219,27 @@ supervisor = Agent(
     "supervisor",
     supervisor_model,
     Ticket,
-    Verdict,
-    "Check billing and regional service. Propose review for either urgent finding.",
+    Recommendation,
+    "You're a support lead. An urgent billing issue or regional service incident warrants human review. "
+    "Otherwise the ticket can stay in the normal queue.",
     tools=(
-        Tool("balance", Check, check_balance),
-        Tool("region", Check, check_region),
-        Tool("review", Review),
+        Tool("balance", NoArgs, check_balance, "Ask the billing team about the customer's payment status."),
+        Tool("region", NoArgs, check_region, "Find active service issues in the customer's region."),
     ),
-    limits=Limits(turns=4, calls=3, proposals=1),
+    limits=Limits(turns=3, calls=2, proposals=0),
 )
 
 # Inside the workflow, after checking the ticket's permission
-decision = await run_agent(ctx, supervisor, "Triage this ticket.", bindings=ticket)
+prompt = (
+    "Could you check this customer's billing and local service issues? "
+    "Does this ticket need human review? Let me know why."
+)
+decision = await run_agent(ctx, supervisor, prompt, bindings=ticket)
 ```
 
-**Keep writes staged by default.** A tool without a handler returns a staged acknowledgment to the model. Validate the final output and the entire proposal set before declaring an action. The supervisor binds the account, region and hold key from the ticket. The model can supply only the tool's declared fields. Bindings are stored with the workflow. The OpenAI adapter sends only the selected prompt, schemas, instructions and exchanges. Never put credentials into workflow inputs.
+**Keep authorization in the workflow.** The supervisor can ask for either finding first. It returns a recommendation and a short explanation. The workflow checks that recommendation against the current billing and service records before changing the hold. The ticket determines the account, region and hold key. The model cannot redirect the hold.
+
+A tool without a handler stages a proposal and returns an acknowledgment to the model. Validate the final output and the entire proposal set before declaring an action. Bindings are stored with the workflow. The OpenAI adapter sends only the selected prompt, schemas, instructions and exchanges. Never put credentials into workflow inputs.
 
 A handler receives `(ctx, bindings, validated_arguments)`. It can read or compute a finding. In a workflow it can also explicitly await a maintain or commit and return the receipt to the next model turn. Check authority before granting this access. A later failure preserves admitted commits and does not automatically undo a hold. [The agent scenarios](tests/examples/test_gallery.py) exercise both paths.
 

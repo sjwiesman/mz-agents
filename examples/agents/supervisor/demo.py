@@ -25,17 +25,21 @@ async def main():
     async with sandbox(app, setup) as demo:
 
         async def check(urgent, status, holds):
-            await demo.expect({"regional:west": {"urgent": urgent}, "support:t1": status})
+            outputs = await demo.outputs()
+            assert outputs["regional:west"] == {"urgent": urgent}
+            ticket = outputs["support:t1"]
+            assert ticket["status"] == status
+            assert bool(ticket["summary"]) == (status != "restricted")
             assert demo.rows("SELECT count(*) FROM confirmed WHERE target IS NOT NULL") == [(holds,)]
-            print("Ticket", status, "with", holds, "active holds")
+            print("Ticket", status, "with", holds, "active holds", ticket["summary"] or "")
 
         await check(False, "clear", 0)
         demo.db.execute("INSERT INTO app.reports VALUES (1,4)")
         await check(True, "held", 1)
-        assert demo.rows("SELECT count(*) FROM answer_heads") == [(6,)]
+        answers = demo.rows("SELECT count(*) FROM answer_heads")
         demo.db.execute("INSERT INTO app.grants VALUES (1,false)")
         await check(True, "restricted", 0)
-        assert demo.rows("SELECT count(*) FROM answer_heads") == [(6,)]
+        assert demo.rows("SELECT count(*) FROM answer_heads") == answers
 
 
 if __name__ == "__main__":

@@ -106,7 +106,7 @@ def test_supervisor(mz, monkeypatch):
                 await steps(socket, stop)
 
         def result():
-            return rows("SELECT value FROM workflow_outputs WHERE workflow='support'")[0][0]
+            return rows("SELECT value ->> 'status' FROM workflow_outputs WHERE workflow='support'")[0][0]
 
         await drain()
         assert result() == "clear"
@@ -119,7 +119,7 @@ def test_supervisor(mz, monkeypatch):
         db.execute("INSERT INTO app.reports VALUES (2,4)")
         await drain()
         assert result() == "held"
-        assert calls == [("supervisor_model", 3), ("supervisor_model", 4)]
+        assert calls == [("supervisor_model", 3)]
         assert "ask_billing" not in runs
         calls.clear()
         # A new ticket binding makes the model request cold. Revocation
@@ -131,7 +131,7 @@ def test_supervisor(mz, monkeypatch):
         await drain()
         assert result() == "restricted" and not calls
         assert not rows("SELECT * FROM confirmed WHERE target IS NOT NULL")
-        assert rows("SELECT count(*) FROM workflow_outputs WHERE value='\"restricted\"'::jsonb") == [(2,)]
+        assert rows("SELECT count(*) FROM workflow_outputs WHERE value ->> 'status' = 'restricted'") == [(2,)]
 
     with scratch(mz) as db:
         db.execute("CREATE SCHEMA app")

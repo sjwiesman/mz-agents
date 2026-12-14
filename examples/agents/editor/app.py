@@ -35,7 +35,7 @@ class Desk(BaseModel):
     status: str
 
 
-app = App("editor-1")
+app = App("editor-2")
 editions = app.view("app.editions", "story", Edition)
 stories = app.view("app.stories", "story", Copy)
 reviews = app.view("app.reviews", "story", Review)
@@ -51,7 +51,7 @@ editor = Agent(
     writer,
     Edition,
     Headline,
-    "Write a factual headline under 100 characters for the supplied museum announcement.",
+    "You're the museum's news editor. Keep headlines concise and stick to the facts in the announcement.",
     limits=Limits(turns=1, calls=0),
 )
 
@@ -59,7 +59,8 @@ editor = Agent(
 @app.compute(reads=[stories], loops=[editor])
 async def compose(ctx: Ctx, edition: Edition) -> Draft:
     story = ctx.rows(stories)[edition.story]
-    decision = await run_agent(ctx, editor, story.body, bindings=edition)
+    prompt = f"Could you write a headline for our newsletter?\n\n{story.body}"
+    decision = await run_agent(ctx, editor, prompt, bindings=edition)
     return Draft(story=edition.story, edition=edition.edition, revision=story.revision, title=decision.output.title)
 
 

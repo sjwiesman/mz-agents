@@ -26,21 +26,15 @@ class Finding(BaseModel):
     room: str
 
 
-app = App("catalog-2")
+app = App("catalog-3")
 guides = app.view("app.guides", "museum", Guide)
 entries = app.view("app.entries", "entry_id", Entry)
 
 
 @app.observable(version=provider.VERSION, calls=Budget("catalog", 6, 600_000), timeout_ms=provider.TIMEOUT_MS)
 async def researcher(request: Request) -> Reply:
-    # Only the link needs a routing decision. Once the tool returns a
-    # room, remove lookup from the provider request to require a final answer.
-    if request.history:
-        entry = Entry.model_validate(request.history[-1].result)
-        if entry.kind == "room":
-            request = request.model_copy(
-                update={"tools": {}, "instructions": "Set room to the exact content of the last tool result."}
-            )
+    if request.history and Entry.model_validate(request.history[-1].result).kind == "room":
+        request = request.model_copy(update={"tools": {}})
     return await provider.complete(request)
 
 
@@ -54,9 +48,12 @@ guide_agent = Agent(
     researcher,
     Guide,
     Finding,
-    "On turn 1 call lookup with slug 'featured'. On turn 2, follow the link from the tool result and "
-    "call lookup with the slug in content. When it is a room, return content verbatim as room.",
-    (Tool("lookup", Lookup, lookup, "Read one entry from this museum's catalog."),),
+    "You're a museum guide. Give visitors the room number as it appears on the gallery sign.",
+    (
+        Tool(
+            "lookup", Lookup, lookup, "Find a catalog entry by slug. It lists a room number or a link to another entry."
+        ),
+    ),
     # Each entry contains all the information needed for the next hop.
     limits=Limits(turns=3, calls=2, history=1),
 )
@@ -64,4 +61,4 @@ guide_agent = Agent(
 
 @app.workflow(over=guides, reads=[entries], loops=[guide_agent])
 async def directions(ctx: Ctx, guide: Guide) -> Finding:
-    return (await run_agent(ctx, guide_agent, "Where is the featured exhibit?", bindings=guide)).output
+    return (await run_agent(ctx, guide_agent, "Which room is today's featured exhibit in?", bindings=guide)).output

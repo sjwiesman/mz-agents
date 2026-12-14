@@ -20,15 +20,16 @@ async def shipping(req: Request):
     return finish(text=f"Your shipment is {status['status']}.")
 
 
-async def support(req: Request):
-    if req.prompt in ("current", "overdue"):
-        return finish(urgent=req.prompt == "overdue")
-    if req.turn <= 2:
-        return call(("balance", "region")[req.turn - 1])
+async def support(req: Request, *, checks=("balance", "region")):
+    if req.output["title"] == "Finding":
+        return finish(urgent="overdue" in req.prompt)
+    used = {item.call.tool for item in req.history}
+    for tool in checks:
+        if tool not in used:
+            assert tool in req.tools
+            return call(tool)
     urgent = any(item.result == {"urgent": True} for item in req.history)
-    if req.turn == 3 and urgent:
-        return call("review", reason="urgent")
-    return finish(review=urgent)
+    return finish(needs_review=urgent, summary="Service incident" if urgent else "No issues found")
 
 
 async def editor(req: Request):
@@ -56,10 +57,7 @@ async def catalog(req: Request):
 
 
 async def mailbox(req: Request):
-    import json
-
-    prompt = json.loads(req.prompt)
-    if prompt["previous_reply"]:
-        assert prompt["previous_reply"] == "CEDAR-27"
+    if "project code" in req.prompt:
+        assert "CEDAR-27" in req.prompt
         return finish(text="You said CEDAR-27")
-    return finish(text="LILAC-53" if "LILAC-53" in req.prompt else "CEDAR-27")
+    return finish(text="LILAC-53 planning" if "LILAC-53" in req.prompt else "CEDAR-27 kickoff")

@@ -30,7 +30,7 @@ class Advice(BaseModel):
     recommendation: Literal["review", "ready"]
 
 
-app = App("booking-1")
+app = App("booking-2")
 trips = app.view("app.trips", "trip", Trip)
 
 
@@ -80,9 +80,16 @@ concierge = Agent(
     coordinator,
     Trip,
     Advice,
-    "Call hold_bundle once. If its result has complete=true recommend 'ready'. "
-    "If complete=false recommend 'review'. Never retry.",
-    (Tool("hold_bundle", Reserve, hold_bundle, "Place the two authorized, reversible travel holds."),),
+    "You're a travel concierge. An itinerary is ready when both the train and hotel are on hold. "
+    "A partial reservation needs review.",
+    (
+        Tool(
+            "hold_bundle",
+            Reserve,
+            hold_bundle,
+            "Put the selected train and hotel on temporary hold without purchasing either.",
+        ),
+    ),
     limits=Limits(turns=2, calls=1),
 )
 
@@ -91,6 +98,7 @@ concierge = Agent(
 async def advise(ctx: Ctx, trip: Trip) -> str:
     if not trip.authorized:
         return "withdrawn"
-    decision = await run_agent(ctx, concierge, "Check the itinerary.", bindings=trip)
+    prompt = "Could you hold the train and hotel I picked for the weekend and let me know if I'm all set?"
+    decision = await run_agent(ctx, concierge, prompt, bindings=trip)
     # Advice is informational. Only provider receipts establish actual holdings.
     return decision.output.recommendation

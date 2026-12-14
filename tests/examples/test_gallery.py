@@ -1,6 +1,7 @@
 """Run the public scenarios against Materialize without credentials or network model calls."""
 
 import asyncio
+from functools import partial
 
 import pytest
 
@@ -33,12 +34,13 @@ def test_workflow(mz, demo):
     [
         (shipping, answers.shipping),
         (supervisor, answers.support),
+        (supervisor, partial(answers.support, checks=("region", "balance"))),
         (booking, answers.booking),
         (catalog, answers.catalog),
         (editor, answers.editor),
         (mailbox, answers.mailbox),
     ],
-    ids=["shipping", "supervisor", "booking", "catalog", "editor", "mailbox"],
+    ids=["shipping", "supervisor", "region-first", "booking", "catalog", "editor", "mailbox"],
 )
 def test_agent(mz, monkeypatch, demo, answer):
     monkeypatch.setattr(provider, "complete", answer)

@@ -9,7 +9,7 @@ from examples.sandbox import sandbox
 from mz_workflows import App, Budget, Ctx
 from mz_workflows.agents import Agent, Limits, Reply, Request, Tool, run_agent
 
-app = App("shipping-3")
+app = App("shipping-4")
 
 
 class Order(BaseModel):
@@ -53,7 +53,7 @@ agent = Agent(
     model,
     Order,
     Message,
-    "Call lookup once. Then write a short customer update with the pickup location and bay number in digits.",
+    "You're a shipping assistant. Give customers a short, accurate update based on their current tracking information.",
     (Tool("lookup", Lookup, lookup, "Get the current shipment status."),),
     Limits(turns=2, calls=1),
 )
@@ -61,7 +61,7 @@ agent = Agent(
 
 @app.workflow(over=orders, loops=[agent], reads=[shipments])
 async def status(ctx: Ctx, row: Order) -> Tracking:
-    decision = await run_agent(ctx, agent, "What is the shipment status?", bindings=row)
+    decision = await run_agent(ctx, agent, "Is my package ready to pick up? Where should I go?", bindings=row)
     # Downstream consumers need the exact status even when the model paraphrases it.
     shipment = ctx.rows(shipments)[row.order_id]
     return Tracking(status=shipment.status, message=decision.output.text)

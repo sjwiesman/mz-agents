@@ -33,12 +33,12 @@ uv run python -m examples.workflows.reviews.demo
 | [Invoices](workflows/invoices/app.py) · [scenario](workflows/invoices/demo.py) | Quantities, deadlines and permission change. | Reuse an equal finding, withdraw a hold and reuse a permanent receipt. |
 | [Dunning](workflows/dunning/app.py) · [scenario](workflows/dunning/demo.py) | One customer pays early. Finance moves a reminder and extends the grace period on an overdue invoice. | Each reminder goes out once. A longer grace period or a payment lifts an active hold. |
 | [Claims](workflows/claims/app.py) · [scenario](workflows/claims/demo.py) | Two requests compete for a seat on the live journal. | Each caller gets a durable result. Retrying the winning ID recovers the original win. |
-| [Ordered archive](workflows/ordered/app.py) · [scenario](workflows/ordered/demo.py) | Several scans arrive on one ordered stream. | Every position waits for the preceding receipt. A duplicate does not advance the stream. |
+| [Ordered archive](workflows/ordered/app.py) · [scenario](workflows/ordered/demo.py) | The locker scan arrives before the van scan. The van scan arrives twice. | Each export waits for the preceding position and its receipt. The duplicate has no effect. |
 | [Batch](workflows/batch/app.py) · [scenario](workflows/batch/demo.py) | Two workers inspect four document pages. One page changes and another is withdrawn. | Five checks. Even a late edit to the withdrawn page leaves three valid reports. |
 | [Reviews](workflows/reviews/app.py) · [scenario](workflows/reviews/demo.py) | A task moves to another reviewer. Each reviewer votes. | Only the current reviewer gets a reminder. Only the first authorized vote on the active assignment closes the task. |
 | [Saga](workflows/saga/app.py) · [scenario](workflows/saga/demo.py) | Each row in the orders view requests one trip. The car rental fails on two trips and one hotel refuses cancellation. | Inverses run in reverse order and stop at the first blocked compensation. |
 
-Most examples read application views directly. The optional journal supplies acceptance order for claims, the ordered archive, review assignments and votes, and mailbox messages. The saga reads one immutable order per trip. Its Python code sets the booking order within each trip.
+Only Claims uses the optional journal to choose the first accepted request. Ordered Archive and Mailbox consume positions assigned by the source. The review service publishes assignments and votes in ticket order. The saga reads one immutable order per trip. Its Python code sets the booking order within each trip.
 
 ## Run an agent with an OpenAI API token
 
@@ -68,9 +68,11 @@ uv run --extra openai --env-file .env python -m examples.agents.mailbox.demo
 | [Editor](agents/editor/app.py) · [scenario](agents/editor/demo.py) | 2 | A source correction races approval of a frozen headline. Publication requires a new edition and a matching review. |
 | [Booking](agents/booking/app.py) · [scenario](agents/booking/demo.py) | 4 | A tool awaits two tentative holds. A refused room leaves the train held. Withdrawing permission releases it. |
 | [Supervisor](agents/supervisor/app.py) · [scenario](agents/supervisor/demo.py) | 8 shared | A specialist and supervisor share one budget. A regional change reuses billing. Revocation clears the hold without asking either model. |
-| [Mailbox](agents/mailbox/app.py) · [scenario](agents/mailbox/demo.py) | 3 | A new worker answers a follow-up with the previous reply. A second thread can reuse an ID. All three replies stay queryable. |
+| [Mailbox](agents/mailbox/app.py) · [scenario](agents/mailbox/demo.py) | 3 | A new worker answers a follow-up with the previous reply. Each thread starts at position one. Replaying a message leaves exactly three replies in the transcript. |
 
-The demo checks for the key at startup. Only the model provider uses it. The [adapter](../src/mz_workflows/agents/openai.py) sends selected prompts, instructions, schemas and tool exchanges. Keep credentials out of bindings, tool results and input rows. Outputs and provider answers are stored in the scratch database. Model responses can vary, so a run can fail a scenario check. The tests substitute [model answers](../tests/examples/answers.py) at the provider boundary and exercise the same tools and runtime without spending tokens.
+The prompts describe what the user wants. The model chooses which tools to use, and the application controls permissions and budgets. For example, the supervisor can ask about billing or service first.
+
+Each demo checks for the key at startup. Only the model provider uses it. The [adapter](../src/mz_workflows/agents/openai.py) sends selected prompts, instructions, schemas and tool exchanges. Keep credentials out of bindings, tool results and input rows. Outputs and provider answers are stored in the scratch database. Model responses can vary, so a run can fail a scenario check. The tests substitute [model answers](../tests/examples/answers.py) at the provider boundary and exercise the same tools and runtime without spending tokens.
 
 ```sh
 MZ_REQUIRED=1 uv run pytest -q tests/examples
@@ -78,6 +80,7 @@ MZ_REQUIRED=1 uv run pytest -q tests/examples
 
 ### What the live runs exposed
 
+- **A recommendation can leave the ticket untouched.** In one run the supervisor recommended a review in its answer without staging a request. The supervisor now returns one recommendation and a staff note. The workflow checks the recommendation against live records before it changes the hold.
 - **A valid string can still be the wrong value.** The shipment model wrapped the requested status in a sentence. Both strings satisfied the schema. The workflow reads the status directly and gives the generated message its own field. Use deterministic checks for business invariants.
 - **A turn limit can end a conversation without a decision.** One live catalog run reached its third turn with lookup still available and failed to produce an accepted answer. The provider now removes lookup once a room is known. The booking agent also removes its write tool after the first result. The SDK still checks limits before executing any further tool.
 - **A drained queue can be misleading.** A reservation can leave dispatch while a response is outstanding. The [scenario runner](sandbox.py) checks unresolved writes and pending observations along with dispatch, then reads both outputs and validity in the same transaction. This is a check for these finite demos. A sleeping or budget-blocked workflow may legitimately remain unfinished.
@@ -90,7 +93,7 @@ These are comparisons of application contracts. The linked projects supply the r
 
 [Temporal's signal example](https://github.com/temporalio/samples-python/blob/main/hello/hello_signal.py) sends several names to a running workflow and then tells it to exit. [Restate's event processor](https://github.com/restatedev/examples/blob/main/python/patterns-use-cases/eventtransactions/app.py) routes events by key and processes a key's events sequentially.
 
-**Parcels** drives two workflows from the same append-only scan table. The display picks the highest ordinal. It goes directly from unknown to the locker. The archive gives each event its own stable driver key. Keeping those rows makes all three events independently actionable, even if the worker was offline. If the third export must wait for the second acknowledgment, use [Ordered archive](workflows/ordered/app.py). The absence of a receipt blocks the next commit, even after worker replacement. It uses acceptance order. For producer-defined order supply producer positions and wait for missing ones.
+**Parcels** drives two workflows from the same append-only scan table. The display picks the highest ordinal. It goes directly from unknown to the locker. The archive gives each event its own stable driver key. Keeping those rows makes all three events independently actionable, even if the worker was offline. If the third export must wait for the second acknowledgment, use [Ordered archive](workflows/ordered/app.py). The absence of a receipt blocks the next commit, even after worker replacement. The scanner numbers each parcel’s scans starting at one. A missing number pauses only that parcel.
 
 ### Who owns a scarce resource?
 
