@@ -172,3 +172,51 @@ def test_limits_and_budget(mz):
                 assert rows("SELECT used FROM budget_usage WHERE bucket='shared'") == [(1,)]
 
     asyncio.run(run())
+
+
+def test_late_answer_after_rebinding(mz):
+    """A model reply for an old binding cannot select a tool for the new one."""
+    app = App("rebind")
+    driver = app.view("app.driver", "id", Input)
+    targets = []
+    requests = []
+
+    @app.action("maintain", key=lambda target: target.id)
+    async def assign(op: Operation[Input, str]) -> str:
+        targets.append(op.target)
+        return op.target.mode if op.target else "released"
+
+    async def apply(ctx: Ctx, bound: Input, args: Empty):
+        return await ctx.maintain(assign, bound)
+
+    async def run():
+        @app.observable()
+        async def model(req: Request) -> Reply:
+            requests.append(req)
+            if len(requests) == 1:
+                # The first reply arrives after the application has changed
+                # the target under the same owner and the same prompt.
+                change("case", "replacement")
+                return Reply(answer=Call(tool="obsolete", arguments={}))
+            if req.turn == 1:
+                return Reply(answer=Call(tool="assign", arguments={}))
+            return Reply(answer=Final(output={"receipt": req.history[-1].result}))
+
+        agent = Agent("routing", model, Input, Done, "assign", tools=(Tool("assign", Empty, apply),))
+
+        @app.workflow(over=driver, loops=[agent], observes=[model], actions=[assign])
+        async def route(ctx: Ctx, row: Input) -> str:
+            return (await run_agent(ctx, agent, "route", bindings=row)).output.receipt
+
+        async with deployed(mz, app) as (_, change, rows, drain), connection(app) as worker:
+            change("case", "original")
+            await drain(worker)
+            assert [req.turn for req in requests] == [1, 1, 2]
+            assert requests[0].scope != requests[1].scope == requests[2].scope
+            assert targets == [Input(id="case", mode="replacement")]
+            assert rows("SELECT value FROM workflow_outputs") == [("replacement",)]
+            change("case", None)
+            await drain(worker)
+            assert targets[-1] is None
+
+    asyncio.run(run())

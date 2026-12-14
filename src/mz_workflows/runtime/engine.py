@@ -101,30 +101,23 @@ async def append(db: DB, job: Work, proofs: list[Proof]) -> None:
 async def repair(db: DB, job: Work, blocked: Proof | None = None) -> list[Proof]:
     """Copy the SQL-selected bindings. A blocked child ends its callers' traces."""
     path = await (
-        await db.execute("SELECT eid, pos, is_root, replacement FROM repair_path WHERE owner = %s", (job.owner,))
+        await db.execute(
+            "SELECT eid,pos,is_root,replacement,fn,args,result,bindings "
+            "FROM repair_path WHERE owner=%s ORDER BY is_root",
+            (job.owner,),
+        )
     ).fetchall()
-    ids = {eid: uuid4().hex for eid, _, _, _ in path}
+    ids = {row[0]: uuid4().hex for row in path}
     if blocked is not None:
         assert job.eid is not None
         ids[job.eid] = blocked.eid
     proofs = []
-    for eid, pos, is_root, replacement in sorted(path, key=lambda r: r[2]):
-        if blocked is not None and job.eid == eid:
-            continue
-        item = await one(db, "SELECT fn,args,result FROM by_id WHERE eid=%s", eid)
-        if item is None:
-            raise ProtocolError("missing proof")
-        p = Proof(*item, eid=ids[eid])
-        p.children = dict(
-            await (await db.execute("SELECT pos,child FROM calls_by_node WHERE eid=%s", (eid,))).fetchall()
-        )
+    for eid, pos, is_root, replacement, fn, args, result, bindings in path:
+        p = Proof(fn, args, result if blocked is None else None, eid=ids[eid])
+        p.children = {int(i): child for i, child in bindings.items() if blocked is None or int(i) <= pos}
         p.children[pos] = replacement or ids[p.children[pos]]
-        # Internal spans carry only structural edges. Copying a changed
-        # path must never expand the payloads of either sibling subtree.
-        if p.fn == SPAN and Span.decode(p.args).width > 1:
-            if blocked is not None:
-                p.result = None
-                p.children = {i: c for i, c in p.children.items() if i <= pos}
+        # An internal range has no local witnesses or declarations.
+        if fn == SPAN and Span.decode(args).width > 1:
             proofs.append(p)
             continue
         p.reads = await (
@@ -163,9 +156,7 @@ async def repair(db: DB, job: Work, blocked: Proof | None = None) -> list[Proof]
             else:
                 p.receipts = [r for r in p.receipts if r[0] < pos]
         if blocked is not None:
-            p.result = None
             p.reads = [read for read in p.reads if read[0] < pos]
-            p.children = {i: child for i, child in p.children.items() if i <= pos}
         proofs.append(p)
     return proofs
 

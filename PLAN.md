@@ -1,6 +1,6 @@
 # Materialized workflow implementation
 
-Follow the [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md). Stage 0 proves the logical graph. Stage 1 runs read-only workflows. Stage 2 implements actions, receipts and absolute timers. Stage 3 completes the seven primitives and adds provider budgets, bounded retries and maintenance. Stage 4 adds incremental loops over the same node graph. Stage 5 implements [agents](README.md#run-a-materialized-agent) and measures the runtime.
+Follow the [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md). Stage 0 proves the logical graph. Stage 1 runs read-only workflows. Stage 2 implements actions, receipts and absolute timers. Stage 3 completes the seven primitives and adds provider budgets, bounded retries and maintenance. Stage 4 adds incremental loops over the same node graph. Stage 5 implements [agents](README.md#run-a-materialized-agent) and [measures the runtime](docs/plans/2026-12-13-scaling.md).
 
 ## Regression inventory
 

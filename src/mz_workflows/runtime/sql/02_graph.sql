@@ -422,15 +422,36 @@ CREATE INDEX sealable_idx ON sealable (owner);
 -- it. This also lets the writer carry a blocked helper back to its caller.
 -- A later mismatch can keep the copied root invalid until the next repair.
 CREATE VIEW repair_path AS
+WITH path AS (
+    -- Collect only the direct child IDs of callers on the active path.
+    -- The children of a proof are immutable and recorded together. A
+    -- position map keeps the binding unambiguous without pulling in any
+    -- payload from the sibling subtrees.
+    SELECT
+        d.owner,
+        d.eid,
+        a.pos,
+        CASE WHEN a.action = 'repair' THEN a.replacement END AS replacement,
+        jsonb_object_agg(c.pos::text, c.child) AS bindings
+    FROM demanded d
+    JOIN next_action a USING (eid)
+    JOIN children c USING (eid)
+    WHERE a.action IN ('descend', 'repair')
+    GROUP BY d.owner, d.eid, a.pos, a.action, a.replacement
+)
 SELECT
-    d.owner,
-    d.eid,
-    a.pos,
-    d.eid = l.eid AS is_root,
-    CASE WHEN a.action = 'repair' THEN a.replacement END AS replacement
-FROM demanded d
-JOIN next_action a USING (eid)
-JOIN latest l ON d.owner = l.owner;
+    p.owner,
+    p.eid,
+    p.pos,
+    p.eid = l.eid AS is_root,
+    p.replacement,
+    e.fn,
+    e.args,
+    e.result,
+    p.bindings
+FROM path p
+JOIN evaluations e USING (eid)
+JOIN latest l ON p.owner = l.owner;
 
 CREATE INDEX repair_idx ON repair_path (owner);
 
