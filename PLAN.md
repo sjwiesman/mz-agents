@@ -4,6 +4,8 @@ Follow the [implementation checklist](docs/plans/2026-12-13-materialize-implemen
 
 ## Optimistic admission
 
+The [live subscription experiment](docs/plans/2026-12-14-native-order.md) tests blind appends, SQL conflict resolution and cleanup of rejected proposals separately from the deployed runtime. Run `uv run python -m scripts.prefix_demo`.
+
 [The design and measurements](docs/plans/2026-12-14-optimistic-admission.md) explain SQL certification, shared budgets and maintenance across runtimes. See the [protocol](docs/protocol.md#worker-concurrency), [concurrent writers](tests/engine/test_optimistic.py) and [offline recovery](docs/protocol.md#abandoned-writers).
 
 ## Coordination

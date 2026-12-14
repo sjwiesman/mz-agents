@@ -1,0 +1,125 @@
+-- A proposal is one atomic insert with one row per touched key. The caller
+-- uses a fresh ticket and reads both the current prefix and the keys at one
+-- pin. All writes are conditional on the versions at that pin. Read-only
+-- dependencies can invalidate the proposal without advancing their keys.
+CREATE TABLE accesses (
+    ticket text NOT NULL,
+    seen bigint NOT NULL,
+    scope text NOT NULL,
+    k text NOT NULL,
+    writes bool NOT NULL,
+    val text
+);
+
+-- Only the identity needs to cross the subscription. A multi-key proposal
+-- generates one positive update. Cleanup of a loser generates a negative one.
+CREATE VIEW submitted AS
+SELECT DISTINCT ticket FROM accesses;
+
+CREATE DEFAULT INDEX ON submitted;
+CREATE INDEX access_delete ON accesses (ticket);
+
+-- A single live relay records the native mz_timestamp for every ticket
+-- strictly below a progress frontier. One NULL ticket records the greatest
+-- closed timestamp in the insert. This survives removal of an all-loser
+-- batch. The relay never chooses an order within a timestamp or a winner.
+CREATE TABLE assignments (ticket text, epoch bigint NOT NULL);
+
+CREATE VIEW closed_prefix AS
+SELECT coalesce(max(epoch), 0) AS epoch
+FROM assignments WHERE ticket IS NULL;
+
+CREATE DEFAULT INDEX ON closed_prefix;
+CREATE INDEX assignment_delete ON assignments (ticket);
+CREATE INDEX stamp_delete ON assignments (epoch);
+
+CREATE VIEW pending_tickets AS
+SELECT ticket FROM submitted
+EXCEPT
+SELECT ticket FROM assignments;
+
+CREATE DEFAULT INDEX ON pending_tickets;
+
+CREATE VIEW ordered_accesses AS
+SELECT ticket, epoch, seen, scope, k, writes, val
+FROM accesses JOIN assignments USING (ticket);
+
+CREATE INDEX ordered_key ON ordered_accesses (scope, k);
+
+-- Edges only point backwards in (epoch, ticket) order. Reject a proposal
+-- when a surviving predecessor changed any accessed key since its pin.
+-- A rejected writer contributes no changes to ANY key. For example, with
+-- A(x), B(x,y), C(y) at the same prefix, losing B to A lets C survive.
+-- Taking the first writer per key independently would discard C.
+CREATE VIEW survivors AS
+WITH MUTUALLY RECURSIVE
+    committed (ticket text, epoch bigint, scope text, k text) AS (
+        SELECT a.ticket, a.epoch, a.scope, a.k
+        FROM ordered_accesses a
+        WHERE a.writes AND a.seen >= 0 AND a.seen < a.epoch
+          AND NOT EXISTS (
+            SELECT 1 FROM aborted b WHERE a.ticket = b.ticket
+        )
+    ),
+    aborted (ticket text) AS (
+        SELECT DISTINCT a.ticket
+        FROM ordered_accesses a
+        JOIN committed c USING (scope, k)
+        WHERE a.seen < c.epoch
+          AND (c.epoch, c.ticket) < (a.epoch, a.ticket)
+    )
+SELECT DISTINCT ticket, epoch FROM committed;
+
+CREATE INDEX survivors_idx ON survivors (ticket);
+
+-- A pending proposal has no decision. Only a closed winner can change
+-- a published value or expose an immutable request to an external caller.
+CREATE VIEW decisions AS
+SELECT DISTINCT a.ticket, a.epoch, s.ticket IS NOT NULL AS accepted
+FROM ordered_accesses a LEFT JOIN survivors s USING (ticket);
+
+CREATE INDEX decisions_idx ON decisions (ticket);
+
+CREATE VIEW committed_writes AS
+SELECT a.*
+FROM ordered_accesses a JOIN survivors s USING (ticket, epoch)
+WHERE a.writes;
+
+CREATE VIEW heads AS
+SELECT DISTINCT ON (scope, k) scope, k, val, ticket, epoch
+FROM committed_writes
+ORDER BY scope, k, epoch DESC, ticket DESC;
+
+CREATE INDEX heads_idx ON heads (scope, k);
+
+-- The exercise uses each ticket as a unique operation ID. The business
+-- identity is a separate key checked for absence by the proposing client.
+-- New owner outputs can supersede old ones without erasing past requests.
+CREATE VIEW outbox AS
+SELECT ticket AS operation, k AS resource, val AS payload
+FROM committed_writes
+WHERE scope = 'send';
+
+CREATE INDEX outbox_idx ON outbox (operation);
+
+-- Delete all rows of a rejected transaction in one statement. A partial
+-- removal could drop its conflicting read and resurrect its other writes.
+-- Remove the assignment only after its entire payload is gone. Never
+-- remove a survivor or an unassigned ticket in this experiment.
+CREATE VIEW losers AS
+SELECT ticket FROM decisions WHERE NOT accepted;
+
+CREATE DEFAULT INDEX ON losers;
+
+CREATE VIEW retire_assignments AS
+SELECT ticket FROM assignments WHERE ticket IS NOT NULL
+EXCEPT
+SELECT ticket FROM submitted;
+
+CREATE DEFAULT INDEX ON retire_assignments;
+
+CREATE VIEW retire_stamps AS
+SELECT a.epoch FROM assignments a, closed_prefix p
+WHERE a.ticket IS NULL AND a.epoch < p.epoch;
+
+CREATE DEFAULT INDEX ON retire_stamps;
