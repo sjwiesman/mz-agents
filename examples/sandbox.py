@@ -21,6 +21,13 @@ from mz_workflows.sdk.worker import serve
 class Demo:
     db: psycopg.Connection
     worker: asyncio.Task
+    address: str
+
+    async def restart(self, app):
+        """Replace the WebSocket worker without retaining Python state."""
+        self.worker.cancel()
+        await asyncio.gather(self.worker, return_exceptions=True)
+        self.worker = asyncio.create_task(serve(app, self.address))
 
     def rows(self, query: LiteralString):
         return self.db.execute(query).fetchall()
@@ -74,11 +81,11 @@ async def sandbox(app, setup):
                 setup(db)
                 install(db, app)
                 async with listen(app, make_conninfo(url, dbname=name), timeout=40) as address:
-                    worker = asyncio.create_task(serve(app, address))
+                    demo = Demo(db, asyncio.create_task(serve(app, address)), address)
                     try:
-                        yield Demo(db, worker)
+                        yield demo
                     finally:
-                        worker.cancel()
-                        await asyncio.gather(worker, return_exceptions=True)
+                        demo.worker.cancel()
+                        await asyncio.gather(demo.worker, return_exceptions=True)
         finally:
             admin.execute(sql.SQL("DROP DATABASE {} CASCADE").format(database))

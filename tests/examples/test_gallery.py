@@ -9,6 +9,7 @@ from examples.agents.booking import demo as booking
 from examples.agents.catalog import demo as catalog
 from examples.agents.editor import demo as editor
 from examples.agents.live import demo as shipping
+from examples.agents.mailbox import demo as mailbox
 from examples.agents.supervisor import demo as supervisor
 from examples.workflows.inspection import demo as inspection
 from examples.workflows.parcels import demo as parcels
@@ -29,8 +30,9 @@ def test_workflow(mz, demo):
         (booking, answers.booking),
         (catalog, answers.catalog),
         (editor, answers.editor),
+        (mailbox, answers.mailbox),
     ],
-    ids=["shipping", "supervisor", "booking", "catalog", "editor"],
+    ids=["shipping", "supervisor", "booking", "catalog", "editor", "mailbox"],
 )
 def test_agent(mz, monkeypatch, demo, answer):
     monkeypatch.setattr(provider, "complete", answer)

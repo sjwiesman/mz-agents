@@ -53,3 +53,13 @@ async def catalog(req: Request):
         return call("lookup", slug=entry["content"])
     assert not req.tools
     return finish(room=entry["content"])
+
+
+async def mailbox(req: Request):
+    import json
+
+    prompt = json.loads(req.prompt)
+    if prompt["previous_reply"]:
+        assert prompt["previous_reply"] == "CEDAR-27"
+        return finish(text="You said CEDAR-27")
+    return finish(text="LILAC-53" if "LILAC-53" in req.prompt else "CEDAR-27")
