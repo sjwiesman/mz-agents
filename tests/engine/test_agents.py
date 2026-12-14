@@ -7,8 +7,8 @@ import pytest
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
-from examples.agents.supervisor import app as example
-from examples.agents.supervisor.demo import setup
+from examples.agents.incidents import app as example
+from examples.agents.incidents.demo import setup
 from mz_workflows import App, Budget, Ctx
 from mz_workflows.agents import Agent, Call, Final, Limits, Reply, Request, Tool, run_agent
 from mz_workflows.protocol.session import ProtocolError
@@ -16,7 +16,7 @@ from mz_workflows.runtime import engine
 from mz_workflows.runtime.install import install
 from mz_workflows.runtime.prefix import feed, publish as close_prefix
 from tests.engine.test_effects import connection
-from tests.examples.answers import support
+from tests.examples.answers import incidents
 from tests.reference.db import scratch
 
 
@@ -77,17 +77,18 @@ async def deployed(mz, app):
             yield tick, change, rows, drain
 
 
-def test_supervisor(mz, monkeypatch):
+def test_incident_correlation(mz, monkeypatch):
     calls = []
     runs = []
-    for provider in (example.billing_model, example.supervisor_model):
+    monkeypatch.setattr(example.provider, "complete", incidents)
+    for provider in (example.intake_model, example.desk_model):
 
-        async def logged(req, provider=provider):
+        async def logged(req, provider=provider, body=provider.body):
             calls.append((provider.name, req.turn))
-            return await support(req)
+            return await body(req)
 
         monkeypatch.setattr(provider, "body", logged)
-    for fn in (example.support, example.ask_billing):
+    for fn in (example.correlate, example.diagnose):
 
         async def tracked(ctx, row, fn=fn, body=fn.body):
             runs.append(fn.name)
@@ -106,32 +107,33 @@ def test_supervisor(mz, monkeypatch):
                 await steps(socket, stop)
 
         def result():
-            return rows("SELECT value ->> 'status' FROM workflow_outputs WHERE workflow='support'")[0][0]
+            return rows("SELECT value FROM workflow_outputs WHERE owner='correlate:T1'")[0][0]
 
         await drain()
-        assert result() == "clear"
-        assert calls.count(("billing_model", 1)) == 1
+        assert result()["incident"] is None
+        assert calls.count(("intake_model", 1)) == 1
         calls.clear()
         runs.clear()
-        db.execute("INSERT INTO app.reports VALUES (1,2)")
+        db.execute("INSERT INTO app.updates VALUES ('west', 2, 'INC-42', 'Checking PDF workers', 2)")
         await drain()
         assert not runs and not calls
-        db.execute("INSERT INTO app.reports VALUES (2,4)")
+        db.execute("INSERT INTO app.updates VALUES ('west', 3, 'INC-42', 'PDF exports stall', 4)")
         await drain()
-        assert result() == "held"
-        assert calls == [("supervisor_model", 3)]
-        assert "ask_billing" not in runs
+        assert result()["incident"] == "INC-42"
+        assert calls == [("desk_model", 2)]
+        assert "diagnose" not in runs
         calls.clear()
-        # A new ticket binding makes the model request cold. Revocation
-        # precedes dispatch and must discard the entire pending request.
-        db.execute("INSERT INTO app.tickets VALUES ('t2','t2','customer','west')")
-        await drain(lambda: rows("SELECT owner FROM needed_calls WHERE owner='support:t2'"))
-        db.execute("INSERT INTO app.grants VALUES (1,false)")
+
+        # A new binding needs a fresh model answer. Revoking access before
+        # dispatch must discard that request and release the existing link.
+        db.execute("INSERT INTO app.incoming VALUES ('T2','studio','west','Password reset failed')")
+        await drain(lambda: rows("SELECT owner FROM needed_calls WHERE owner='correlate:T2'"))
+        db.execute("INSERT INTO app.grants VALUES ('studio', 2, false)")
         assert not rows("SELECT * FROM needed_calls")
         await drain()
-        assert result() == "restricted" and not calls
+        assert result() is None and not calls
         assert not rows("SELECT * FROM confirmed WHERE target IS NOT NULL")
-        assert rows("SELECT count(*) FROM workflow_outputs WHERE value ->> 'status' = 'restricted'") == [(2,)]
+        assert rows("SELECT value FROM workflow_outputs WHERE workflow='correlate'") == [(None,), (None,)]
 
     with scratch(mz) as db:
         db.execute("CREATE SCHEMA app")

@@ -1,8 +1,8 @@
 # Which decisions should stay live?
 
-Start with [inspection](workflows/inspection/app.py) for a workflow or [the catalog](agents/catalog/app.py) for an agent. Both change an input **after the result is already visible**. Watch which work disappears and which work must run again.
+Start with [inspection](workflows/inspection/app.py) for a workflow or [school pickup](agents/pickup/app.py) for an agent. Both change an input **after the result is already visible**. Watch which work disappears and which work must run again.
 
-These examples use real Materialize, a WebSocket worker and synthetic business data. Each command creates a fresh database and drops it on exit. The agents use OpenAI. Calendar, archive, travel and publishing operations are local stand-ins. No example buys a ticket, sends a message or publishes anything externally.
+These examples use real Materialize, a WebSocket worker and synthetic business data. Each command creates a fresh database and drops it on exit. The agents use OpenAI. The calendar, task list, incident board, notification service and other action providers are local stand-ins. No example buys a ticket, sends a message or publishes anything externally.
 
 See the [coordination guide](../docs/coordination.md) for the guarantees, installation requirements and failure policies behind each pattern.
 
@@ -38,52 +38,75 @@ uv run python -m examples.workflows.reviews.demo
 | [Reviews](workflows/reviews/app.py) · [scenario](workflows/reviews/demo.py) | A task moves to another reviewer. Each reviewer votes. | Only the current reviewer gets a reminder. Only the first authorized vote on the active assignment closes the task. |
 | [Saga](workflows/saga/app.py) · [scenario](workflows/saga/demo.py) | Each row in the orders view requests one trip. The car rental fails on two trips and one hotel refuses cancellation. | Inverses run in reverse order and stop at the first blocked compensation. |
 
-Only Claims uses the optional journal to choose the first accepted request. Ordered Archive and Mailbox consume positions assigned by the source. The review service publishes assignments and votes in ticket order. The saga reads one immutable order per trip. Its Python code sets the booking order within each trip.
+Only Claims uses the optional journal to choose the first accepted request. Ordered Archive consumes positions assigned by the scanner. The review service publishes assignments and votes in ticket order. The saga reads one immutable order per trip. Its Python code sets the booking order within each trip.
 
 ## Run an agent with an OpenAI API token
 
-Use an [OpenAI API key](https://platform.openai.com/api-keys) with access to `gpt-4.1-mini`. Put the following line in the repository's local `.env`, replacing the placeholder. Git and Docker ignore this file. The examples also accept `OPEN_AI`. Set only one key.
+Each demo inserts records that a business or household already receives. An agent interprets the parts that need judgment. Materialize tracks the facts that could change the decision, including changes that need no model call.
+
+Follow the [local setup](../README.md#try-it-locally) and put an [OpenAI API key](https://platform.openai.com/api-keys) with access to `gpt-4.1-mini` in the repository’s ignored `.env` file.
 
 ```dotenv
 OPENAI_API_KEY=your_api_key_here
 ```
 
-Run any one of these commands from the repository root. If the variable is already exported in your shell, omit `--env-file .env`.
+Run one scenario at a time. Omit `--env-file .env` if the key is already exported.
 
 ```sh
-uv run --extra openai --env-file .env python -m examples.agents.live.demo
-uv run --extra openai --env-file .env python -m examples.agents.catalog.demo
-uv run --extra openai --env-file .env python -m examples.agents.editor.demo
-uv run --extra openai --env-file .env python -m examples.agents.booking.demo
-uv run --extra openai --env-file .env python -m examples.agents.supervisor.demo
-uv run --extra openai --env-file .env python -m examples.agents.mailbox.demo
+uv run --extra openai --env-file .env python -m examples.agents.pickup.demo
+uv run --extra openai --env-file .env python -m examples.agents.incidents.demo
+uv run --extra openai --env-file .env python -m examples.agents.bookshop.demo
 ```
 
-**Each run makes billable requests.** The [shared provider](agents/provider.py) prints the tool choice or final answer and token count per call. Each request allows 256 output tokens. The table lists the rolling ten-minute request budgets in each scratch database. Rerunning a demo creates a fresh budget and cache. A request budget limits attempts. Token charges depend on the input and output of each call.
+**Each run makes billable requests.** Each [provider request](agents/provider.py) allows 256 output tokens. The budgets below limit request attempts per ten minutes in each scratch database. Starting a new demo creates a fresh budget and cache. The demos print actual token usage and check results against synthetic data. A different model decision can fail a scenario check.
 
-| Example | Budget | What to watch |
-| --- | ---: | --- |
-| [Shipment](agents/live/demo.py) | 2 | One bound lookup. The workflow returns the database status and the model's customer update separately. |
-| [Catalog](agents/catalog/app.py) · [scenario](agents/catalog/demo.py) | 6 | A changing link redirects the model's next lookup. The old branch stops triggering work. |
-| [Editor](agents/editor/app.py) · [scenario](agents/editor/demo.py) | 2 | A source correction races approval of a frozen headline. Publication requires a new edition and a matching review. |
-| [Booking](agents/booking/app.py) · [scenario](agents/booking/demo.py) | 4 | A tool awaits two tentative holds. A refused room leaves the train held. Withdrawing permission releases it. |
-| [Supervisor](agents/supervisor/app.py) · [scenario](agents/supervisor/demo.py) | 8 shared | A specialist and supervisor share one budget. A regional change reuses billing. Revocation clears the hold without asking either model. |
-| [Mailbox](agents/mailbox/app.py) · [scenario](agents/mailbox/demo.py) | 3 | A new worker answers a follow-up with the previous reply. Each thread starts at position one. Replaying a message leaves exactly three replies in the transcript. |
+### School pickup
 
-The prompts describe what the user wants. The model chooses which tools to use, and the application controls permissions and budgets. For example, the supervisor can ask about billing or service first.
+[Workflow](agents/pickup/app.py) · [Scenario](agents/pickup/demo.py) · Budget of 3 requests
 
-Each demo checks for the key at startup. Only the model provider uses it. The [adapter](../src/mz_workflows/agents/openai.py) sends selected prompts, instructions, schemas and tool exchanges. Keep credentials out of bindings, tool results and input rows. Outputs and provider answers are stored in the scratch database. Model responses can vary, so a run can fail a scenario check. The tests substitute [model answers](../tests/examples/answers.py) at the provider boundary and exercise the same tools and runtime without spending tokens.
+> Choir rehearsal is running late. Instead of 4 pm, collect singers at 5 pm by the gym doors.
+
+The model extracts the entrance and the new time. The workflow reads only the selected route, adds five minutes for parking and checks for meetings that overlap the trip. All times use the school’s local clock. The only writes are a private calendar block and a task to arrange coverage.
+
+| Incoming change | Calendar and tasks | New model calls in the live run |
+| --- | --- | ---: |
+| School notice | Block 4:40 to 5:00 | 1 |
+| Gym drive rises from 15 to 35 minutes | Move departure to 4:20. Flag the overlap with a meeting ending at 4:30. | 0 |
+| Pickup moves to the library at 5:15 | Move departure to 5:00. Clear the coverage task. | 1 |
+| Gym traffic worsens again | The workflow no longer reads that route. | 0 |
+| Rehearsal is cancelled | Remove the calendar block. | 0 |
+
+The demo checks that even the evaluation ID stays unchanged on the last gym traffic update. The calendar feed excludes the agent’s own blocks. Otherwise the agent could mistake its reservation for a conflict.
+
+### Incident desk
+
+[Workflow](agents/incidents/app.py) · [Scenario](agents/incidents/demo.py) · Budget of 10 requests shared across agents
+
+> Every PDF export hangs at 99%. The slides look fine in the browser.
+
+An intake agent extracts a symptom from the report. The incident desk can look up the public impact in the affected region. The ticket stays independent while engineers investigate. Once they confirm stalled PDF exports, the desk attaches the report to `INC-42`. An unrelated sign-in failure remains separate.
+
+A severity correction that leaves the public advisory unchanged costs no new model calls. When the advisory changes, the desk can reuse the extracted symptom and its earlier lookup choice. The application checks access before sending any report and constrains each link to the ticket’s region and current incident. Revoking permission removes the link and clears the findings. It cannot recall text already sent to a model.
+
+### Secondhand bookshop
+
+[Workflow](agents/bookshop/app.py) · [Scenario](agents/bookshop/demo.py) · Budget of 4 requests
+
+> Must include the original foldout map. Worn covers are fine.
+
+The collector wants *Walking the Coast* for up to $40. SQL screens inventory by title, price and availability. The model reads the condition notes only for eligible copies. A fine binding with an empty map pocket fails. A scuffed copy with its folding map intact qualifies.
+
+The bookseller sees the match on a shortlist during quiet hours. A sale removes it before the alert can fire. When the sale falls through, the same copy qualifies again. The shop sends one listing alert. Further price changes move the listing on and off the shortlist without another message. The demo simulates morning by moving the notification deadline into the past.
+
+The model receives the preference and condition notes. Subscriber identity and delivery timing stay in application code. See the [quiet hours contract](../docs/coordination.md#quiet-hours-and-standing-requests) for the difference between a reversible shortlist and an admitted notification.
+
+### Test locally without provider calls
+
+The [gallery tests](../tests/examples/test_gallery.py) substitute [model answers](../tests/examples/answers.py) and still run the workflows, tools, SQL, timers and actions on Materialize.
 
 ```sh
-MZ_REQUIRED=1 uv run pytest -q tests/examples
+MZ_REQUIRED=1 uv run pytest -q tests/examples/test_gallery.py::test_agent
 ```
-
-### What the live runs exposed
-
-- **A recommendation can leave the ticket untouched.** In one run the supervisor recommended a review in its answer without staging a request. The supervisor now returns one recommendation and a staff note. The workflow checks the recommendation against live records before it changes the hold.
-- **A valid string can still be the wrong value.** The shipment model wrapped the requested status in a sentence. Both strings satisfied the schema. The workflow reads the status directly and gives the generated message its own field. Use deterministic checks for business invariants.
-- **A turn limit can end a conversation without a decision.** One live catalog run reached its third turn with lookup still available and failed to produce an accepted answer. The provider now removes lookup once a room is known. The booking agent also removes its write tool after the first result. The SDK still checks limits before executing any further tool.
-- **A drained queue can be misleading.** A reservation can leave dispatch while a response is outstanding. The [scenario runner](sandbox.py) checks unresolved writes and pending observations along with dispatch, then reads both outputs and validity in the same transaction. This is a check for these finite demos. A sleeping or budget-blocked workflow may legitimately remain unfinished.
 
 ## How the examples compare
 
@@ -107,33 +130,18 @@ A workflow per team with the same maintain key would create **two independent re
 
 Change sample 2 from failing to passing. Both flags at 2 and 3 disappear. After sample 3 the incoming state for sample 4 matches again, so the remaining proofs survive. The demo checks their IDs. If the state were a running sum, one correction could change every later state. Prefer SQL for a simple aggregate. [Batch](workflows/batch/demo.py) runs independent jobs on two workers under a single runtime. Separate runtimes can evaluate the same owner speculatively. Only one can publish a given successor. Admissions on disjoint keys can overlap. Withdrawing the map removes just its result. The source keeps the withdrawal so later edits cannot restart the job. Stopping a call already running at a provider needs provider cooperation.
 
-### Should a recommendation be continuously researched?
+### When should a search run again?
 
-[DBOS's Hacker News research agent](https://docs.dbos.dev/typescript/examples/hacker-news-agent) follows related queries until it can synthesize a report. **Catalog** narrows the search to a public collection whose records are already in Materialize. Each hop needs just the previous tool result. The guide can forget an exchange in the prompt while retaining the read as a dependency.
+[DBOS’s Hacker News research agent](https://docs.dbos.dev/typescript/examples/hacker-news-agent) follows related queries until it can synthesize a report. [Bookshop](agents/bookshop/app.py) has a standing search. Each arriving listing can qualify independently, and earlier matches can disappear. That works when inventory changes reach Materialize. A remote website needs a feed or an observation with an explicit freshness policy.
 
-| Change | Additional model answers | Why |
-| --- | ---: | --- |
-| Ask for the featured exhibit | 3 | Look up the feature, follow the link, return the room |
-| Move that exhibit | 1 | Only the room-dependent answer changes |
-| Feature another collection | 2 | Choose a different lookup and answer from its result |
-| Move the old exhibit | 0 | The current decision no longer reads it |
+### Where does human review belong?
 
-The [scenario](agents/catalog/demo.py) checks the persisted answer count and the final evaluation ID. A remote website cannot invalidate a lookup by itself. Ingest its changes or use an observation with an explicit freshness policy. One-exchange history works here because each result is self-contained. For synthesis, increase `Limits.history` to cover all needed calls or pass a bounded collection of selected evidence into a final agent.
-
-### What exactly did the reviewer approve?
-
-[LittleHorse's user task](https://github.com/littlehorse-enterprises/lh-developer-hub/tree/main/examples/lh-server/python/16-user-tasks) creates a task a user can find and complete. [DBOS's agent inbox](https://docs.dbos.dev/python/examples/agent-inbox) waits for an approval message with a timeout. **Editor** makes review a join between current facts. A sealed step fixes what a reviewer saw. The live source revision, edition, approved title and vote must still agree before the workflow can commit.
-
-The editor inserts votes to simulate a reviewer. [Reviews](workflows/reviews/demo.py) adds an indexed inbox, assignment generations, reminder deadlines and escalation to another reviewer. A trusted application must authenticate votes and authorize routing. A dedicated user-task product still has an advantage if you need a ready-made UI and identity integration. A correction after admission cannot retract a published edition.
+[LittleHorse’s user task](https://github.com/littlehorse-enterprises/lh-developer-hub/tree/main/examples/lh-server/python/16-user-tasks) creates a task a user can find and complete. [DBOS’s agent inbox](https://docs.dbos.dev/python/examples/agent-inbox) waits for an approval message with a timeout. [Reviews](workflows/reviews/demo.py) uses an indexed inbox, assignment generations and reminder deadlines. A trusted application must authenticate voters and authorize routing. A dedicated task product has an advantage when you need a ready-made UI and identity integration.
 
 ### Should partial success stay in place?
 
-[Restate's booking saga](https://github.com/restatedev/examples/blob/main/python/patterns-use-cases/sagas/app.py) registers compensation functions and runs them in reverse on terminal failure. [Temporal's Saga example](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/hello/HelloSaga.java) also registers explicit compensation.
+[Restate’s booking saga](https://github.com/restatedev/examples/blob/main/python/patterns-use-cases/sagas/app.py) and [Temporal’s saga](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/hello/HelloSaga.java) register explicit compensation. [Saga](workflows/saga/app.py) attaches compensation to the booking action. The room cancellation must succeed before the rail cancellation starts. A nonrefundable purchase can still require manual resolution. For reversible resources that should follow the latest state, use `maintain` as in [Pickup](agents/pickup/app.py).
 
-**Booking** deliberately keeps a useful rail reservation when the room fails. The model can request only the two authorized holds. The workflow catches a definitive refusal, and a later decision omits both holds when the traveler withdraws. The scenario checks provider receipts separately from model advice. `ctx.all` waits for outcomes and provides no atomicity or ordered rollback. [Saga](workflows/saga/app.py) uses a custom compensation registered on the booking action. The room cancellation must succeed before the rail cancellation starts. A lost acknowledgment suspends progress. A nonrefundable purchase can still require manual resolution.
+### Which findings can other agents reuse?
 
-### Is the specialist a live finding or a conversation?
-
-[LittleHorse's orchestrator and workers](https://github.com/littlehorse-enterprises/lh-examples/tree/main/agentic-patterns/orchestrator-workers) generate content with parallel workers. [Temporal's customer service agent](https://github.com/temporalio/samples-python/tree/main/openai_agents/customer_service) resumes conversations by ID. **Supervisor** makes a different promise. Each ticket depends on a private billing finding and a shared regional result. Equal findings can stop recomputation. Access revocation is a live input to the outer decision.
-
-Use a nested `compute` when only this decision needs the finding. Give an independent specialist its own keyed workflow when multiple consumers need it. For durable conversations, [Mailbox](agents/mailbox/app.py) preserves every message with an indexed transcript and carries one prior answer as model context. It assumes an authorized source. Routing, retention and user authentication remain application concerns. The [engine test](../tests/engine/test_agents.py) checks exactly which specialist calls run after a correction.
+[LittleHorse’s orchestrator and workers](https://github.com/littlehorse-enterprises/lh-examples/tree/main/agentic-patterns/orchestrator-workers) generate content with parallel workers. [Incident desk](agents/incidents/app.py) separates a private symptom extracted by `ctx.compute` from a regional finding published by an independent workflow. One advisory can inform many tickets. The [engine test](../tests/engine/test_agents.py) checks exactly which model calls run after a correction and verifies that revocation cancels a pending model request.

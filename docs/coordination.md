@@ -62,11 +62,13 @@ The [archive action](../examples/workflows/ordered/app.py) uses the parcel and p
 
 The workflow returns the length of the confirmed prefix. During repair the previous prefix is available in `decision_status.last_value`. A terminal refusal stops this archive. Continuing past it would require an explicit rejection policy. Long streams retain evidence and are subject to the [loop position and frame limits](../README.md#reuse-a-loop-across-changes).
 
-## Conversation mailbox
+## Quiet hours and standing requests
 
-The [mailbox](../examples/agents/mailbox/app.py) uses one ordered cursor per conversation. The chat service assigns immutable positions starting at one. The indexed messages view collapses duplicate deliveries and the loop waits at a gap. The previous reply is the bounded context for the next turn. The read-only agent is sealed with the message and previous reply as arguments. The workflow awaits delivery of that exact answer before continuing. The [demo](../examples/agents/mailbox/demo.py) projects the immutable confirmed messages and replies into an indexed transcript. This is independent of how many turns are included in a prompt.
+The [bookshop](../examples/agents/bookshop/app.py) uses one driver per watch and physical copy. SQL selects available copies of the right title under the price ceiling. The model interprets the condition notes against the collector’s requirements. `ctx.step` seals this assessment for the exact pair and text. A different description requires fresh evidence.
 
-A stable turn ID prevents the completion of one request from becoming two published posts. A lost model reply can still consume paid provider capacity. A real messaging service must support idempotency and receipt recovery. The example assumes trusted, authorized, synthetic inputs. Check current permission before using any protected context, outside a seal. If permission is lost, exclude the affected history or stop. Never assume that sealing an answer keeps its contents authorized. One previous reply is insufficient when a question needs older evidence.
+A matching copy appears on the shop’s shortlist through `maintain`. The workflow waits for the end of quiet hours. If a sale removes the driver, the shortlist entry clears and the pending alert disappears. On a return, the workflow reuses the assessment. It commits a notification under the watch and copy IDs, so repeated price crossings cannot send it twice. Assign new IDs to new watches and physical copies.
+
+Keep permission, availability and delivery time outside the sealed step. The source must report sales and permission changes promptly. Once an alert is admitted, a later sale cannot recall it.
 
 ## Reverse compensation
 
@@ -139,4 +141,4 @@ WHERE ticket = 'museum/2';
 
 For each vote, SQL checks the reviewer and assignment in effect at the vote's position. A vote from a previous assignment is stale even if that reviewer returns. The first eligible approval or rejection closes the ticket permanently. Compare the winning request ID to the caller's ID. The source must deliver a complete prefix in order across both tables. A missing earlier assignment could otherwise let a stale vote close the ticket. Retries must repeat the same position and content.
 
-A real application must validate each event before insertion, derive reviewer identity from the authenticated session, restrict routing to authorized principals and filter inbox access. Bind the ticket to immutable content and recheck publication conditions as in the [editor](../examples/agents/editor/app.py). A workflow engine cannot identify the person behind an unauthenticated vote.
+A real application must validate each event before insertion, derive reviewer identity from the authenticated session, restrict routing to authorized principals and filter inbox access. Bind the ticket to immutable content and recheck publication conditions before any commit. A workflow engine cannot identify the person behind an unauthenticated vote.

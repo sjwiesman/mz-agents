@@ -20,7 +20,7 @@ The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps,
 
 ## Explore the examples
 
-The [example guide](examples/README.md) has ten workflows and six OpenAI agents. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
+The [example guide](examples/README.md) has eleven workflows and three OpenAI agent demos. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
 
 | Question | Start here |
 | --- | --- |
@@ -29,9 +29,9 @@ The [example guide](examples/README.md) has ten workflows and six OpenAI agents.
 | What happens when an invoice is paid or its grace period changes? | [Dunning](examples/workflows/dunning/app.py) |
 | Can a trial become permanent without another provider call? | [Workspaces](examples/workflows/workspaces/app.py) |
 | How do I preserve every event when the latest state changes? | [Parcels](examples/workflows/parcels/app.py) |
-| Does an agent stop reading an abandoned branch? | [Catalog](examples/agents/catalog/app.py) |
-| What happens if the source changes during human review? | [Editor](examples/agents/editor/app.py) |
-| What happens when only one of two holds succeeds? | [Booking](examples/agents/booking/app.py) |
+| Can traffic move a school pickup block without asking the model again? | [Pickup](examples/agents/pickup/app.py) |
+| Which support reports belong to the current outage? | [Incident desk](examples/agents/incidents/app.py) |
+| Can a shop withdraw a match before a collector gets an alert? | [Bookshop](examples/agents/bookshop/app.py) |
 
 ## Coordinate durable work
 
@@ -41,7 +41,7 @@ The [coordination plan](docs/plans/2026-12-13-materialize-coordination.md) separ
 | --- | --- |
 | Choose the first claim | [Claim](examples/workflows/claims/demo.py) a fresh resource generation through the shared ordering feed. |
 | Wait for every preceding acknowledgment | [Read scans in source order](examples/workflows/ordered/app.py) with `ctx.loop` and await each commit. |
-| Resume a conversation | [Seal each answer](examples/agents/mailbox/app.py), acknowledge delivery, then advance. |
+| Respect quiet hours | [Shortlist a match](examples/agents/bookshop/app.py) while it is available and wait before sending the alert. |
 | Reverse a partial itinerary | [Run an immutable saga](examples/workflows/saga/app.py) with a typed inverse for each forward receipt. |
 | Route a human review | [Query the review inbox](examples/workflows/reviews/demo.py) by reviewer, escalate it and accept the first eligible vote. |
 | Distribute independent jobs | [Run two workers](examples/workflows/batch/demo.py) and aggregate current results in SQL. |
@@ -202,62 +202,56 @@ Set `timeout_ms=2000` on an action or observable to limit each call to two secon
 
 ## Run a materialized agent
 
-Every agent demo makes billable requests to OpenAI using synthetic inputs. Put `OPENAI_API_KEY=your_api_key_here` in the repository's ignored `.env` file. Then run the [support supervisor](examples/agents/supervisor/app.py) against the same local Materialize instance. The [agent guide](examples/README.md#run-an-agent-with-an-openai-api-token) lists the commands and budgets for all six agents.
+A school posts a rehearsal change. A support ticket arrives. A used book drops below a collector’s price limit. Each event changes a view, which gives a workflow a reason to run. The agent works from the records that changed. Its standing instructions live in code.
+
+Start with [Pickup](examples/agents/pickup/demo.py). Follow the [local setup](#try-it-locally), put `OPENAI_API_KEY=your_api_key_here` in the ignored `.env` file and run the demo. OpenAI calls are billable. The data is synthetic and the calendar and task providers are local stand-ins.
 
 ```sh
-uv run --extra openai --env-file .env python -m examples.agents.supervisor.demo
+uv run --extra openai --env-file .env python -m examples.agents.pickup.demo
 ```
 
-The ticket starts clear. A regional incident causes a review hold. Revoking permission releases it. A billing specialist runs through `ctx.compute` and its own `run_agent`. A separate workflow publishes a regional finding for all tickets in that region. Changing severity without changing the finding skips the supervisor. Changing the finding reuses the earlier billing result.
+The school moves choir pickup to 5 pm. With a 15-minute drive and five minutes to park, the calendar block starts at 4:40. Traffic adds 20 minutes. The block moves to 4:20, overlapping a meeting, so the workflow adds a private task to arrange coverage. The model has still read the notice only once.
 
-An `Agent` is a named loop transition. Give it a registered observable that accepts a `Request` and returns a `Reply` containing one `Call` or `Final`. Registering `loops=[supervisor]` includes its model in the enclosing function’s observations. Declare any additional reads, observations, helper calls and actions used by its tools explicitly. The following excerpt uses the supervisor's models and tools.
+In the [workflow](examples/agents/pickup/app.py), the school notice supplies the model input. The entrance it extracts determines which traffic estimate to track.
 
 ```python
-from mz_workflows.agents import Agent, Limits, Tool, run_agent
+@app.workflow(over=notices, reads=[traffic, calendar], loops=[planner], maintain=[mark_calendar, flag_conflict])
+async def pickup(ctx: Ctx, notice: Notice) -> Block | None:
+    plan = (await run_agent(ctx, planner, notice.text, bindings=notice)).output.pickup
+    if plan is None:
+        return None
 
-supervisor = Agent(
-    "supervisor",
-    supervisor_model,
-    Ticket,
-    Recommendation,
-    "You're a support lead. An urgent billing issue or regional service incident warrants human review. "
-    "Otherwise the ticket can stay in the normal queue.",
-    tools=(
-        Tool("balance", NoArgs, check_balance, "Ask the billing team about the customer's payment status."),
-        Tool("region", NoArgs, check_region, "Find active service issues in the customer's region."),
-    ),
-    limits=Limits(turns=3, calls=2, proposals=0),
-)
-
-# Inside the workflow, after checking the ticket's permission
-prompt = (
-    "Could you check this customer's billing and local service issues? "
-    "Does this ticket need human review? Let me know why."
-)
-decision = await run_agent(ctx, supervisor, prompt, bindings=ticket)
+    # The school, commute estimates and calendar all use the same local clock.
+    drive = ctx.rows(traffic)[plan.entrance]
+    schedule = ctx.rows(calendar).get(notice.day)
+    arrival = datetime.fromisoformat(f"{notice.day}T{plan.local_time}")
+    leave = arrival - timedelta(minutes=drive.minutes + 5)
+    conflict = schedule is not None and any(m.start < arrival and m.end > leave for m in schedule.meetings)
+    if conflict:
+        ctx.maintain(flag_conflict, notice.event)
+    block = Block(
+        event=notice.event,
+        entrance=plan.entrance,
+        leave_at=leave.isoformat(timespec="minutes"),
+        pickup_at=arrival.isoformat(timespec="minutes"),
+        conflict=conflict,
+    )
+    return await ctx.maintain(mark_calendar, block)
 ```
 
-**Keep authorization in the workflow.** The supervisor can ask for either finding first. It returns a recommendation and a short explanation. The workflow checks that recommendation against the current billing and service records before changing the hold. The ticket determines the account, region and hold key. The model cannot redirect the hold.
+A new notice moves pickup to the library. The task clears and the gym route drops out of the decision. Cancelling rehearsal removes the block. The [agent guide](examples/README.md#run-an-agent-with-an-openai-api-token) covers all three demos, including live model budgets and what to look for in the output.
 
-A tool without a handler stages a proposal and returns an acknowledgment to the model. Validate the final output and the entire proposal set before declaring an action. Bindings are stored with the workflow. The OpenAI adapter sends only the selected prompt, schemas, instructions and exchanges. Never put credentials into workflow inputs.
+### Model calls, tools and authorization
 
-A handler receives `(ctx, bindings, validated_arguments)`. It can read or compute a finding. In a workflow it can also explicitly await a maintain or commit and return the receipt to the next model turn. Check authority before granting this access. A later failure preserves admitted commits and does not automatically undo a hold. [The agent scenarios](tests/examples/test_gallery.py) exercise both paths.
+An `Agent` is a named loop transition. Registering `loops=[planner]` includes its model observable in the enclosing function. Each request yields a tool call or a typed final result. Declare the views, helpers and actions used by tools on the enclosing function. The [incident desk](examples/agents/incidents/app.py) uses an intake agent inside `ctx.compute` and a regional lookup in the coordinating agent. An incident change can reuse the intake finding.
 
-Check live access before calling the agent. A denied or missing grant should return a safe decision. A changed grant invalidates the dependent path, including a pending model request. A provider call that already passed its final check can still finish. Use an access revision in the bindings when an authorization change should start a distinct conversation.
+Check access before calling a model. Bindings stay in the workflow. The [OpenAI adapter](src/mz_workflows/agents/openai.py) sends selected input, instructions, schemas and tool exchanges. It disables client retries and response storage. The application validates each returned object against its local Pydantic schema. Keep credentials out of inputs and tool results. A provider call that has already passed its last authorization check can still finish.
+
+A tool without a handler stages a proposal. Validate the decision and proposal set before declaring actions. A tool with a handler can read data or, with the right grants, await an action. An admitted commit survives a later failure. The [agent tests](tests/engine/test_agents.py) exercise these boundaries.
 
 `Limits` bounds turns, calls, proposals and the serialized request size. A final answer on the last turn succeeds. A tool request there fails before the tool runs. History defaults to all exchanges. Choose `history=4` for just the four most recent completed tool exchanges, or zero for none. Omitted exchanges remain dependencies of the reached prefix. Full history increases both prompt and storage costs. See the [scaling results](docs/plans/2026-12-13-scaling.md) for the measured costs and remaining SQL overhead.
 
 `decision.units` sums the usage in the selected answers. Enforce spending across runs and specialists with a shared `Budget` on the model observables. The default charge counts attempts. For token accounting, reserve an upper bound with `units=` on the budget and return `Measured(reply, reply.units)` from a provider annotated `Measured[Reply]`. A cache hit adds no provider charge. A per-run turn limit alone cannot bound repeated decisions.
-
-### Inspect one model call and its tool result
-
-The [shipment demo](examples/agents/live/demo.py) uses the [OpenAI Responses API](https://developers.openai.com/api/docs/guides/structured-outputs) and a synthetic lookup. A first model turn asks for the shipment. A second writes a customer update. The authoritative status comes directly from the indexed view. Each request allows 256 output tokens.
-
-```sh
-uv run --extra openai --env-file .env python -m examples.agents.live.demo
-```
-
-The adapter disables client retries and response storage. The application validates each returned object against its local Pydantic schema. CI runs [the example scenarios](tests/examples/test_gallery.py) with test answers substituted at the model boundary.
 
 ## Run an application
 
