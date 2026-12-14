@@ -1,4 +1,5 @@
 ------------------------------- MODULE Model -------------------------------
+(* Certification.tla models overlapping proposals and durable finality. *)
 (* Journal.tla checks atomic ordering and exclusive first positions. *)
 (* Pool.tla checks overlapping owner leases, reservations and pruning. *)
 (* This module models the case lifecycle described in ../MODEL.md.             *)

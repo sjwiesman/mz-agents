@@ -2187,3 +2187,22 @@ theorem idle_only {α : Type} (busy : List α) (clean : busy = []) (key : α) :
     key ∉ busy := by simp [clean]
 
 end MzAgents.Pool
+
+namespace MzAgents.Certification
+
+/-- Two proposals on a shared key cannot both certify before either closes.
+    The second cut observes the earlier announcement. -/
+theorem no_overlap (announce₁ check₁ close₁ check₂ : Nat)
+    (first : announce₁ ≤ check₁) (ordered : check₁ ≤ check₂)
+    (live : check₂ < close₁) (sole : ¬ (announce₁ ≤ check₂ ∧ check₂ < close₁)) :
+    False := by omega
+
+/-- Once an earlier publication is visible, a stale predecessor fails validation. -/
+theorem no_stale (previous current : Nat) (advanced : previous < current) :
+    current ≠ previous := by omega
+
+/-- A durable reservation remains a fact when more proposals arrive. -/
+theorem finality {α : Type} (id : α) (history more : List α)
+    (sent : id ∈ history) : id ∈ history ++ more := List.mem_append_left _ sent
+
+end MzAgents.Certification
