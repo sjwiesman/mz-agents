@@ -1,5 +1,7 @@
 # What can Materialize coordinate?
 
+The [optimistic admission design](2026-12-14-optimistic-admission.md) supersedes the single-runtime assumptions in this plan. The journal remains a separate application input.
+
 A materialized view can answer a question over the facts available at a timestamp. A workflow can append a new fact after checking that answer. The distinction matters when a decision must survive changes to its premises. In that case the application needs an immutable record of the decision and its inputs.
 
 All six workload families have expressible versions. None requires another workflow language. Two missing pieces are an ordered, durable input relation for applications without one, and bounded concurrent execution across independent owners. Keep the seven workflow operations and the existing protocol.

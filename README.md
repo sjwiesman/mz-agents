@@ -224,7 +224,7 @@ uv run python -m mz_workflows.cli run my_app:app
 uv run python -m mz_workflows.cli serve my_app:app
 ```
 
-Use `run my_app:app --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. Run exactly one runtime per installation. See the [concurrency rules](docs/protocol.md#worker-concurrency).
+Use `run my_app:app --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. Multiple runtimes can share an installation. Run a second with `--port 8889` and connect a matching worker with `serve my_app:app --connect ws://127.0.0.1:8889/connect`. Each runtime sees the same hints. Private evaluations can run twice. [Keyed certification](docs/protocol.md#worker-concurrency) protects publication, reservations and shared budgets. Use a fresh installation and matching workers for this protocol.
 
 Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and helpers free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all helper inputs explicitly.
 
@@ -238,6 +238,6 @@ The last accepted value stays visible during repair. Consumers needing current d
 
 Duplicate keys block the affected key. A null key blocks the projection. Supply `readiness="schema.coverage"` when empty data could indicate a backfill or outage. That view must contain exactly one row with `ready = true` before the engine can rely on presence or absence. Without this optional check the projection is assumed complete.
 
-To reclaim unreachable history, stop the runtime and run `uv run mz-workflows maintain --limit 128`. The command drains bounded batches against `MZ_URL`. It can be interrupted and restarted. Keep the database for the lifetime of its commitments and seals.
+To reclaim unreachable history, run `uv run mz-workflows maintain --limit 128`. The command drains bounded batches against `MZ_URL`. A failed writer can leave a ticket blocking conflicting work. Follow [offline recovery](docs/protocol.md#abandoned-writers) before releasing one. Keep the database for the lifetime of its commitments and seals.
 
 The [protocol](docs/protocol.md) explains the transaction boundaries and current limits. See [PLAN.md](PLAN.md) for tests and measurements.

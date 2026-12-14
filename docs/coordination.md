@@ -85,7 +85,7 @@ The limit admits connections. It does not spawn processes. Each active connectio
 
 Use one driver per independent job. The [batch demo](../examples/workflows/batch/demo.py) uses two local WebSocket workers and an indexed aggregate. An edit to one page requires just one new provider answer. An individual loop's dependent transitions remain ordered. `ctx.all` still describes a wait set within one owner. It gives no guarantee of simultaneous dispatch.
 
-One runtime serializes reservation checks, protects shared budgets and holds off maintenance until active steps finish. Run a single writer for the installation. No distributed lease, remote cancellation or minimum throughput follows from this limit. See [the protocol](protocol.md#worker-concurrency) for wakeups, disconnects and capacity.
+Separate runtime processes can subscribe to the same installation. Each rechecks SQL after announcing the exact keys it needs. Independent owners and provider calls can overlap. Competing writes to one owner, resource or budget bucket must pass certification. A database session loss can leave an [abandoned ticket](protocol.md#abandoned-writers). More runtimes increase speculative work as well as execution capacity. See [the protocol](protocol.md#worker-concurrency) for wakeups, disconnects and capacity.
 
 ## Human review inbox
 
