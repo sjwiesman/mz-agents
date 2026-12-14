@@ -15,53 +15,56 @@ with psycopg.connect(url, autocommit=True) as db:
 
 
 # After workflow installation and runtime startup
-async def scan(url):
+async def claim_seat(url):
     with psycopg.connect(url, autocommit=True) as db:
-        return await journal.append(db, "parcel/P", "scan-7", "locker")
+        return await journal.claim(db, "show-19/seat-42", "checkout-a", "customer-7")
 ```
 
-The first position is 1. A fresh request advances just that stream. The body is exact text. For structured requests, choose a stable encoding. Reusing an ID and identical text returns its position even after a lost response. Reusing it with different text raises `ValueError`. A transport error leaves the outcome uncertain until the same request is retried. Do not generate a new ID on retry.
+The underlying `journal.append` returns a position starting at 1. A fresh request advances just that stream. The body is exact text. For structured requests, choose a stable encoding. Reusing an ID and identical text recovers the same position even after a lost response. Reusing it with different text raises `ValueError`. A transport error leaves the outcome uncertain until the same request is retried. Do not generate a new ID on retry.
 
 [Submit](../src/mz_workflows/runtime/journal.py) with `journal.submit(db, stream, request_id, body)` for a blind write. It returns a fresh proposal ticket immediately after insertion. `await journal.append(...)` also waits for the indexed permanent binding on that connection. Use separate idle autocommit connections for concurrent callers. The ordering subscription must already be live. The application needs no connected SDK worker to establish positions.
 
 Each request writes its stream and request ID against the initial prefix. The first survivor binds the body. SQL ranks bindings per stream by native timestamp and ticket. New requests append to the order. A checkpoint preserves the original ordering pair and body. Journal history grows indefinitely and ranking can be expensive for long streams. Keep the log private to trusted writers.
 
-The [SDK projections](../src/mz_workflows/journal.py) expose all local streams in this database. Use one journal per trust boundary, with appropriate application authorization. A workflow over `Journal.entries` receives every entry, including any written for other uses. Use dedicated databases or explicitly filtered application views to separate workloads. The examples use separate databases.
+The [SDK projections](../src/mz_workflows/journal.py) expose all local streams in this database. Use one journal per trust boundary, with appropriate application authorization. A workflow over `Journal.entries` receives every entry, including any written for other uses. Use dedicated databases or explicitly filtered application views to separate workloads. Only the [claims example](../examples/workflows/claims/demo.py) uses the journal.
 
 ## First claim
 
-```python
-won = await journal.claim(db, "show-19/seat-42", "checkout-a", "customer-7")
-```
-
-Dedicate the stream to this resource and generation. The request at position one is the permanent winner. Every caller gets a stable result for its ID once its binding becomes visible. Two concurrent requests may finish in a different order from their acceptance order. A retry of the winner returns true. Admission of later requests records their losses. To sell a released seat again, the application must authorize a **new generation** and retire the old one from use.
+In `claim_seat`, the seat ID identifies the resource and `checkout-a` identifies the request. Dedicate the stream to this resource and generation. The request at position one is the permanent winner. Every caller gets a stable result for its ID once its binding becomes visible. Two concurrent requests may finish in a different order from their acceptance order. A retry of the winner returns true. Admission of later requests records their losses. To sell a released seat again, the application must authorize a **new generation** and retire the old one from use.
 
 This decides ownership only where this database is the authority. A sale at a second box office that does not consult the journal is outside the guarantee. Use an external conditional transaction if that box office is authoritative. For a continuously revisable ranking, use [Studios](../examples/workflows/studios/app.py) instead.
 
 ## Ordered processing
 
+The [scanner](../examples/workflows/ordered/demo.py) assigns consecutive positions starting at one per parcel. Each position identifies one immutable scan. Repeated deliveries must include the original position and payload. The indexed scans view collapses identical copies and the parcels view exposes one stable driver per parcel.
+
 ```python
-from mz_workflows import Continue, Stop
-from mz_workflows.journal import Journal
-
-log = Journal(app)
+parcels = app.view("app.parcels", "parcel", Parcel)
+scans = app.view("app.scans", "scan_id", Scan)
 
 
-async def apply(ctx, i: int, count: int, stream: str) -> Continue[int] | Stop[int]:
-    entry = log.get(ctx, stream, i + 1)
-    if entry is None:
-        return Stop(count)
-    await ctx.commit(deliver, entry)
-    return Continue(count + 1)
+async def archive(ctx: Ctx, i: int, acknowledged: int, parcel: str) -> Continue[int] | Stop[int]:
+    scan = ctx.rows(scans).get(f"{parcel}/{i + 1}")
+    if scan is None:
+        return Stop(acknowledged)
+    receipt = await ctx.commit(deliver, scan)
+    if receipt != i + 1:
+        raise ValueError("archive receipt does not match its position")
+    return Continue(receipt)
+
+
+@app.workflow(over=parcels, reads=[scans], loops=[archive], commit=[deliver])
+async def progress(ctx: Ctx, row: Parcel) -> int:
+    return await ctx.loop("archive", init=0, inputs=row.parcel, transition=archive)
 ```
 
-Register the transition on a workflow over `log.streams`, grant reads of `log.entries` and give `deliver` a commit key containing the stream and position. See the [complete example](../examples/workflows/ordered/app.py). The driver projects only the stream name. Its payload stays equal on append. The loop wakes on the absent tail and reuses earlier receipts. The workflow output is the current completed prefix. During repair the previous prefix is available in `decision_status.last_value`.
+The [archive action](../examples/workflows/ordered/app.py) uses the parcel and position as its commit key. If scans 1 and 3 arrive together, the loop commits 1 and records the absence of 2. When 2 arrives, it resumes there and awaits the receipt before exporting 3. An opaque event ID alone cannot reveal a missing predecessor.
 
-The order is local acceptance order. For a producer-defined order use the producer's sequence numbers and read the next exact number. A gap then stops the loop until that row arrives. A stable opaque event ID alone cannot reveal a missing predecessor. The experiment requires definitive replies. A terminal refusal requires an explicit policy such as recording a rejection and continuing. The ordered example deliberately fails closed. Long streams require retained evidence and are subject to the [loop position and frame limits](../README.md#reuse-a-loop-across-changes).
+The workflow returns the length of the confirmed prefix. During repair the previous prefix is available in `decision_status.last_value`. A terminal refusal stops this archive. Continuing past it would require an explicit rejection policy. Long streams retain evidence and are subject to the [loop position and frame limits](../README.md#reuse-a-loop-across-changes).
 
 ## Conversation mailbox
 
-The [mailbox](../examples/agents/mailbox/app.py) uses one ordered cursor per thread. The previous reply is the bounded context for the next turn. The read-only agent is sealed with the message and previous reply as arguments. The workflow awaits delivery of that exact answer before continuing. The [demo](../examples/agents/mailbox/demo.py) projects the immutable confirmed messages and replies into an indexed transcript. This is independent of how many turns are included in a prompt.
+The [mailbox](../examples/agents/mailbox/app.py) uses one ordered cursor per conversation. The chat service assigns immutable positions starting at one. The indexed messages view collapses duplicate deliveries and the loop waits at a gap. The previous reply is the bounded context for the next turn. The read-only agent is sealed with the message and previous reply as arguments. The workflow awaits delivery of that exact answer before continuing. The [demo](../examples/agents/mailbox/demo.py) projects the immutable confirmed messages and replies into an indexed transcript. This is independent of how many turns are included in a prompt.
 
 A stable turn ID prevents the completion of one request from becoming two published posts. A lost model reply can still consume paid provider capacity. A real messaging service must support idempotency and receipt recovery. The example assumes trusted, authorized, synthetic inputs. Check current permission before using any protected context, outside a seal. If permission is lost, exclude the affected history or stop. Never assume that sealing an answer keeps its contents authorized. One previous reply is insufficient when a question needs older evidence.
 
@@ -120,7 +123,7 @@ One runtime consumes the ordering feed and dispatches each authorized operation 
 
 ## Human review inbox
 
-The [review demo](../examples/workflows/reviews/demo.py) gives each immutable edition a separate stream. An authorized router appends an assignment with a reviewer and a reminder deadline. The journal position becomes the assignment generation. Escalation appends a new assignment. The [reminder workflow](../examples/workflows/reviews/app.py) sleeps until the current deadline and commits once for that generation. Reassignment or closure can suppress a pending notification. A message already admitted may still arrive.
+The [review demo](../examples/workflows/reviews/demo.py) uses a ticket per immutable edition. The review service publishes assignments and votes in a shared order per ticket. Each assignment’s position is its generation. A vote carries both its own position and the generation the voter saw. Escalation inserts another assignment with a new generation and deadline. The [reminder workflow](../examples/workflows/reviews/app.py) sleeps until the current deadline and commits once for that generation. Reassignment or closure can suppress a pending notification. A message already admitted may still arrive.
 
 Keep the reminder deadline in the driver as RFC 3339 text with a complete offset, such as `2030-01-01T00:00:00Z`. The worker decodes it to a timezone-aware Python datetime for `sleep_until`. The action payload contains only the ticket, generation and reviewer. The [wire codec](../src/mz_workflows/protocol/framed.py) requires JSON-compatible values here, so encode any timestamp needed by an external provider as text.
 
@@ -134,6 +137,6 @@ FROM app.decisions
 WHERE ticket = 'museum/2';
 ```
 
-For each vote, SQL checks the reviewer and assignment in effect at the vote's position. A vote from a previous assignment is stale even if that reviewer returns. The first eligible approval or rejection closes the ticket permanently. Compare the winning request ID to the caller's ID. A successful append only confirms receipt. Inspect the journal for late or rejected attempts.
+For each vote, SQL checks the reviewer and assignment in effect at the vote's position. A vote from a previous assignment is stale even if that reviewer returns. The first eligible approval or rejection closes the ticket permanently. Compare the winning request ID to the caller's ID. The source must deliver a complete prefix in order across both tables. A missing earlier assignment could otherwise let a stale vote close the ticket. Retries must repeat the same position and content.
 
-The example uses a dedicated journal with synthetic, well-formed events. A real application must validate each event before append, derive reviewer identity from the authenticated session, restrict routing to authorized principals and filter inbox access. Bind the ticket to immutable content and recheck publication conditions as in the [editor](../examples/agents/editor/app.py). A workflow engine cannot identify the person behind an unauthenticated vote.
+A real application must validate each event before insertion, derive reviewer identity from the authenticated session, restrict routing to authorized principals and filter inbox access. Bind the ticket to immutable content and recheck publication conditions as in the [editor](../examples/agents/editor/app.py). A workflow engine cannot identify the person behind an unauthenticated vote.

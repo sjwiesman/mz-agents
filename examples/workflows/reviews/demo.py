@@ -1,34 +1,23 @@
 """Escalate a review and accept only the first vote on the current assignment."""
 
 import asyncio
-import json
 
 from examples.sandbox import sandbox
 from examples.workflows.reviews.app import app
-from mz_workflows.runtime import journal
 
 
 def setup(db):
-    journal.install(db)
-    # Each stream names an immutable edition. A trusted router can assign
-    # it again. The position distinguishes two visits to the same reviewer.
+    # The review service publishes changes in ticket order. Assignments and
+    # votes share that order. The assignment's position is its generation.
     db.execute("""
-        CREATE VIEW app.assignments AS
-        SELECT stream AS ticket, ordinal AS generation,
-               body::jsonb ->> 'reviewer' AS reviewer,
-               -- Preserve the RFC 3339 offset expected by the SDK decoder.
-               body::jsonb ->> 'remind_at' AS remind_at
-        FROM journal.entries
-        WHERE body::jsonb ->> 'kind' = 'assign'
+        CREATE TABLE app.assignments (
+            ticket text, generation bigint, reviewer text, remind_at text
+        )
     """)
     db.execute("""
-        CREATE VIEW app.votes AS
-        SELECT stream AS ticket, ordinal, request_id,
-               body::jsonb ->> 'reviewer' AS reviewer,
-               (body::jsonb ->> 'generation')::bigint AS generation,
-               body::jsonb ->> 'kind' AS verdict
-        FROM journal.entries
-        WHERE body::jsonb ->> 'kind' IN ('approve', 'reject')
+        CREATE TABLE app.votes (
+            ticket text, ordinal bigint, request_id text, reviewer text, generation bigint, verdict text
+        )
     """)
     # Judge each vote at its own position. Looking up today's assignment
     # here could invalidate a closed ticket when a late handoff arrives.
@@ -37,7 +26,8 @@ def setup(db):
         SELECT DISTINCT ON (v.ticket) v.*
         FROM app.votes v
         JOIN app.assignments a USING (ticket, generation, reviewer)
-        WHERE a.generation < v.ordinal
+        WHERE v.verdict IN ('approve', 'reject')
+          AND a.generation < v.ordinal
           AND NOT EXISTS (
               SELECT 1 FROM app.assignments newer
               WHERE newer.ticket = v.ticket
@@ -59,28 +49,28 @@ def setup(db):
 
 async def main():
     async with sandbox(app, setup) as demo:
-        # The application authenticates the actor, authorizes routing and
-        # validates event bodies before appending. These inputs are synthetic.
-        async def record(request, kind, reviewer, **fields):
-            body = json.dumps(dict(kind=kind, reviewer=reviewer, **fields), sort_keys=True)
-            return await journal.append(demo.db, "museum/2", request, body)
-
-        first = await record("route", "assign", "Ana", remind_at="2100-01-01T00:00:00Z")
+        demo.db.execute("INSERT INTO app.assignments VALUES ('museum/2', 1, 'Ana', '2100-01-01T00:00:00Z')")
         await demo.expect({})
-        assert demo.rows("SELECT ticket, generation FROM app.inbox WHERE reviewer = 'Ana'") == [("museum/2", first)]
+        assert demo.rows("SELECT ticket, generation FROM app.inbox WHERE reviewer = 'Ana'") == [("museum/2", 1)]
 
-        second = await record("escalate", "assign", "Bo", remind_at="2000-01-01T00:00:00Z")
-        await record("late", "approve", "Ana", generation=first)
-        await record("wrong", "reject", "Ana", generation=second)
-        await demo.expect({"remind:museum/2": f"sent/museum/2/{second}"})
-        assert demo.rows("SELECT reviewer, generation FROM app.inbox") == [("Bo", second)]
+        demo.db.execute("INSERT INTO app.assignments VALUES ('museum/2', 2, 'Bo', '2000-01-01T00:00:00Z')")
+        demo.db.execute("""
+            INSERT INTO app.votes VALUES
+                ('museum/2', 3, 'late', 'Ana', 1, 'approve'),
+                ('museum/2', 4, 'wrong', 'Ana', 2, 'reject')
+        """)
+        await demo.expect({"remind:museum/2": "sent/museum/2/2"})
+        assert demo.rows("SELECT reviewer, generation FROM app.inbox") == [("Bo", 2)]
         assert not demo.rows("SELECT * FROM app.decisions")
         print("The first timer was withdrawn. Only Bo got a reminder.")
 
-        vote = await record("vote", "approve", "Bo", generation=second)
-        assert await record("vote", "approve", "Bo", generation=second) == vote
-        await record("change", "reject", "Bo", generation=second)
-        await record("race", "assign", "Ana", remind_at="2000-01-01T00:00:00Z")
+        demo.db.execute("""
+            INSERT INTO app.votes VALUES
+                ('museum/2', 5, 'vote', 'Bo', 2, 'approve'),
+                ('museum/2', 5, 'vote', 'Bo', 2, 'approve'),
+                ('museum/2', 6, 'change', 'Bo', 2, 'reject')
+        """)
+        demo.db.execute("INSERT INTO app.assignments VALUES ('museum/2', 7, 'Ana', '2000-01-01T00:00:00Z')")
         await demo.expect({})
         assert not demo.rows("SELECT * FROM app.inbox")
         assert demo.rows("SELECT request_id, verdict FROM app.decisions") == [("vote", "approve")]

@@ -7,7 +7,7 @@ import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
 
-from examples.workflows.ordered.app import app
+from examples.workflows.claims.app import app
 from mz_workflows.runtime import journal
 from mz_workflows.runtime.cycle import checkpoint
 from mz_workflows.runtime.install import install

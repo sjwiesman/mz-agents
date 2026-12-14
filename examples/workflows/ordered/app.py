@@ -1,28 +1,40 @@
-"""One incremental cursor per stream. Each receipt authorizes its own successor."""
+"""Archive each parcel's scans in source order, waiting at the first gap."""
+
+from pydantic import BaseModel
 
 from mz_workflows import ActionCtx, App, Continue, Ctx, Stop
-from mz_workflows.journal import Entry, Journal, Stream
-
-app = App("ordered-1")
-log = Journal(app)
 
 
-@app.action(key=lambda item: f"{item.stream}/{item.ordinal}")
-async def deliver(op: ActionCtx, target: Entry) -> int:
-    print(f"Archived {op.key} at {target.body}")
+class Parcel(BaseModel):
+    parcel: str
+
+
+class Scan(Parcel):
+    ordinal: int
+    location: str
+
+
+app = App("ordered-2")
+parcels = app.view("app.parcels", "parcel", Parcel)
+scans = app.view("app.scans", "scan_id", Scan)
+
+
+@app.action(key=lambda scan: f"{scan.parcel}/{scan.ordinal}")
+async def deliver(op: ActionCtx, target: Scan) -> int:
+    print(f"Archived {op.key} at {target.location}")
     return target.ordinal
 
 
-async def archive(ctx: Ctx, i: int, acknowledged: int, stream: str) -> Continue[int] | Stop[int]:
-    current = log.get(ctx, stream, i + 1)
-    if current is None:
+async def archive(ctx: Ctx, i: int, acknowledged: int, parcel: str) -> Continue[int] | Stop[int]:
+    scan = ctx.rows(scans).get(f"{parcel}/{i + 1}")
+    if scan is None:
         return Stop(acknowledged)
-    receipt = await ctx.commit(deliver, current)
+    receipt = await ctx.commit(deliver, scan)
     if receipt != i + 1:
         raise ValueError("archive receipt does not match its position")
     return Continue(receipt)
 
 
-@app.workflow(over=log.streams, reads=[log.entries], loops=[archive], commit=[deliver])
-async def progress(ctx: Ctx, row: Stream) -> int:
-    return await ctx.loop("archive", init=0, inputs=row.stream, transition=archive)
+@app.workflow(over=parcels, reads=[scans], loops=[archive], commit=[deliver])
+async def progress(ctx: Ctx, row: Parcel) -> int:
+    return await ctx.loop("archive", init=0, inputs=row.parcel, transition=archive)
