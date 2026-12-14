@@ -110,32 +110,37 @@ FROM reads_by_node w
 LEFT JOIN inputs i ON w.source = i.source AND w.k = i.k
 LEFT JOIN unavailable_sources b ON b.source = w.source;
 
--- The same local witnesses seed invalidity and select the repair slot.
--- A missing observation must wait for refresh. A changed available value
--- can be consumed by a new invocation immediately.
-CREATE VIEW local_issues AS
-SELECT eid, pos, false AS blocked FROM effect_issues
-UNION ALL
-SELECT eid, pos, blocked FROM observation_issues;
-
-CREATE VIEW direct_mismatches AS
-SELECT eid, pos FROM local_issues
-UNION ALL
-SELECT eid, pos FROM observed WHERE unavailable OR changed;
-
-CREATE INDEX direct_idx ON direct_mismatches (eid);
-
--- Helper calls refer to immutable child IDs. Output reads follow the
--- producer's current accepted proof, which can change on an equal return.
-CREATE VIEW dependencies AS
-SELECT eid, child
-FROM children
-
-UNION ALL
-
-SELECT eid, producer
+-- A witness can be stale locally or depend on another proof, or both.
+-- An unavailable input must wait. A stale producer also repairs under
+-- its own driver. Only an ordinary child can be repaired by this caller.
+CREATE VIEW witnesses AS
+SELECT eid, pos, unavailable OR changed AS stale, unavailable AS blocked,
+       producer AS dependency, true AS external
 FROM observed
-WHERE producer IS NOT NULL;
+
+UNION ALL
+
+SELECT eid, pos, true, blocked, NULL, false FROM observation_issues
+
+UNION ALL
+
+SELECT eid, pos, true, false, NULL, false FROM effect_issues
+
+UNION ALL
+
+-- A settled seal wakes the caller through effect_issues. Only the final
+-- call loses its dependency. An earlier use of the same child stays live.
+SELECT c.eid, c.pos, false, false, c.child, false
+FROM children c
+WHERE NOT EXISTS (
+    SELECT 1 FROM proposals_by_node p JOIN step_values USING (step_key)
+    WHERE p.eid = c.eid AND p.pos = c.pos
+);
+
+CREATE INDEX witnesses_idx ON witnesses (eid);
+
+CREATE VIEW dependencies AS
+SELECT eid, dependency AS child FROM witnesses WHERE dependency IS NOT NULL;
 
 -- Propagate invalidity upwards through both edge kinds. UNION keeps one
 -- row per affected evaluation even when several paths reach the same caller.
@@ -144,7 +149,7 @@ CREATE VIEW invalid_evaluations AS
 WITH MUTUALLY RECURSIVE
     bad (eid text) AS (
         SELECT eid
-        FROM direct_mismatches
+        FROM witnesses WHERE stale
 
         UNION
 
@@ -194,33 +199,14 @@ JOIN spans s USING (eid);
 
 CREATE INDEX span_lookup_idx ON reusable_spans (seed, lo, width, incoming);
 
--- Recover the position of each affected read or call. A stale producer
--- repairs under its own driver, so its consumer waits. A stale helper
--- belongs to the caller and can be repaired along the current call path.
+-- Use the same witness for validity and for the first repair position.
+-- A changed output whose producer is still invalid must wait even if
+-- the previously consumed bytes already differ.
 CREATE VIEW issues AS
-SELECT eid, pos, blocked FROM local_issues
-
-UNION ALL
-
-SELECT
-    o.eid,
-    o.pos,
-    o.unavailable OR b.eid IS NOT NULL AS blocked
-FROM observed o
-LEFT JOIN invalid_evaluations b ON o.producer = b.eid
-WHERE o.unavailable OR o.changed OR b.eid IS NOT NULL
-
-UNION ALL
-
-SELECT c.eid, c.pos, false
-FROM children c
-JOIN invalid_evaluations b ON c.child = b.eid
--- Once the seal exists, its terminal slot wakes the caller directly.
--- An earlier ordinary use of this very same helper still needs repair.
-WHERE NOT EXISTS (
-    SELECT 1 FROM proposals_by_node p JOIN step_values USING (step_key)
-    WHERE p.eid = c.eid AND p.pos = c.pos
-);
+SELECT w.eid, w.pos, w.blocked OR (w.external AND b.eid IS NOT NULL) AS blocked
+FROM witnesses w
+LEFT JOIN invalid_evaluations b ON w.dependency = b.eid
+WHERE w.stale OR b.eid IS NOT NULL;
 
 -- A changed guard can remove every later call. Only the first affected
 -- slot is justified by the unchanged prefix of the recorded execution.

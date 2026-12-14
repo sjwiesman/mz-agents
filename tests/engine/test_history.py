@@ -169,6 +169,9 @@ def test_pause_and_detached_repair_survive_collection(mz):
             await tick()
             assert not db.execute("SELECT * FROM workflow_outputs").fetchall()
             assert original <= set(db.execute("SELECT eid FROM nodes").fetchall())
+            assert original <= set(db.execute("SELECT eid FROM reachability WHERE NOT active").fetchall())
+            assert not db.execute("SELECT eid FROM members EXCEPT SELECT eid FROM retained").fetchall()
+            assert db.execute("SELECT kind FROM ready").fetchall() == [("observe",)]
             event(db, "33", 2, forest.Cell(value=4), source="app.cells")
             event(db, "0", 3, forest.Cell(value=2), source="app.cells")
             forest.ran.clear()

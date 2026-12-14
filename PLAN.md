@@ -4,13 +4,20 @@
 
 [One native ordering feed and one dispatch feed](docs/protocol.md#worker-concurrency) drive the installed runtime. It uses the same resolver for graph proofs, reservations, settlement and optional journal writes. See the [implementation decision](docs/plans/2026-12-14-blind-writes.md) for limits and measurements. The [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md) record the earlier stages.
 
+## Simplifications in the installed engine
+
+- Actions and observables accept `timeout_ms`. Automatic retries and operation-shaped action handlers remain in the comparison fixtures. Registering an agent in `loops` includes its model. Each tool still needs the enclosing function’s explicit grants.
+- [Saga verification](src/mz_workflows/saga.py) derives compensation from owned receipts. Ordinary resource checks reject duplicate requests. SQL sees the transfer delay on a declaration. A missing delay forbids transfer, zero permits immediate transfer, and a positive delay measures continuous ownership.
+- [Graph repair](src/mz_workflows/runtime/sql/graph.sql) uses the same positioned witnesses for invalidation and repair. One indexed lookup returns the affected path. [Reachability](src/mz_workflows/runtime/sql/nodes.sql) distinguishes active membership from retained work in one recursive traversal.
+- [Admission](src/mz_workflows/runtime/sql/requests.sql) checks a set of quota charges atomically. Step sealing and promotion share a local copy after a fresh authorization read. [Replay tests](tests/engine/test_freezes.py) cover an earlier live use of the same helper and a changed guard.
+
 ## Shared actions and sagas
 
 [Action lifecycles](README.md#declare-actions) share the resource key across workflows. [Lifecycle scenarios](tests/engine/test_lifecycle.py) exercise promotion, exclusive ownership, settlement and cleanup. [Sagas](docs/coordination.md#reverse-compensation) compile to sequential commits, with the original operation identifying each compensation. Shared maintenance by multiple owners and provider-specific promotion remain open research questions.
 
 ## Experiments
 
-The [local freeze study](docs/plans/2026-12-14-freezes.md) compares step sealing and resource promotion. Use a common local copy at the existing delivery gate. A combined transaction saves a resolver round but moves the cancellation cutoff earlier and adds transitive dependency checks. Keep it in the [executable reference](tests/engine/test_freezes.py) pending a decision on that behavior. Run `uv run python -m scripts.freeze_bench`.
+The [local freeze study](docs/plans/2026-12-14-freezes.md) compares step sealing and resource promotion. The common local copy runs at the existing delivery gate. A combined transaction saves a resolver round but moves the cancellation cutoff earlier and adds transitive dependency checks. The combined path stays in the [executable reference](tests/engine/test_freezes.py) to preserve the later cancellation cutoff in the installed engine. Run `uv run python -m scripts.freeze_bench`.
 
 The [successful-history experiment](docs/plans/2026-12-14-history.md) checkpoints a closed prefix, keeps the graph needed for repair and measures competing reservations across rolling budget buckets. Run `uv run python -m scripts.history_bench`. The current benchmark checks that four fitting requests share a bucket with no lost proposals.
 

@@ -199,7 +199,7 @@ async def invoke(db: DB, socket: ServerConnection, app: App, job: Work) -> list[
                         raise ProtocolError("mixed fetch")
                     answers = pb.Values()
                     for declaration in fetch.effects:
-                        resource, _, _ = ledger.bind(ledger.function(fetch.fn), declaration)
+                        resource = ledger.bind(ledger.function(fetch.fn), declaration).resource
                         hit = await one(
                             db,
                             "SELECT r.operation,r.result,r.refusal,c.owner FROM effect_results r "

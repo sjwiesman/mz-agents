@@ -169,3 +169,43 @@ def test_body_exception_does_not_start_compensation():
 
     with pytest.raises(EffectFailed, match="application exception"):
         asyncio.run(evaluate(app, job, exchange))
+
+
+def test_saga_grants_stay_internal_and_reject_duplicate_resources():
+    app = App("permissions")
+    commands = app.view("app.commands", "id", Command)
+
+    @app.action(key=str)
+    async def take(name: str) -> str:
+        return name
+
+    @take.undo
+    async def release(receipt: str) -> None:
+        pass
+
+    @app.saga(over=commands, actions=[take])
+    async def purchase(saga: Saga, command: Command) -> str:
+        await saga.commit(take, command.name)
+        return await saga.commit(take, command.name)
+
+    inverse = next(action for action in purchase.committed if action.inverse_of)
+    with pytest.raises(ValueError, match="requires a saga"):
+        app.workflow(over=commands, commit=[inverse])
+
+    async def wrong(saga: Saga, name: str) -> str:
+        return await saga.commit(take, name)
+
+    with pytest.raises(ValueError, match="driver model"):
+        app.saga(over=commands, actions=[take])(wrong)
+
+    job = pb.Invoke(fn=purchase.name, owner="purchase:a", args='{"name":"a"}')
+    ledger = Ledger(app, job)
+
+    async def exchange(request):
+        [declaration] = request.effects
+        answer = ledger.answer(declaration, ("op", '"a"', None, job.owner))
+        return pb.Frame(values=pb.Values(answers=[answer]))
+
+    trace = asyncio.run(evaluate(app, job, exchange))
+    with pytest.raises(ProtocolError, match="duplicate resource"):
+        ledger.verify(trace)

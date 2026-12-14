@@ -100,16 +100,16 @@ async def invoke(db: DB, socket: ServerConnection, app: App, job: Work) -> list[
                         raise ProtocolError("mixed fetch")
                     answers = pb.Values()
                     for declaration in fetch.effects:
-                        resource, kind, _ = ledger.bind(ledger.function(fetch.fn), declaration)
+                        bound = ledger.bind(ledger.function(fetch.fn), declaration)
                         hit = await one(
                             db,
                             "SELECT operation,result,refusal,acquired_by FROM effect_results "
                             "WHERE resource=%s AND target=%s "
                             "AND (reader IS NULL OR reader=%s) AND (mode IS NULL OR mode=%s)",
-                            resource,
-                            declaration.payload,
+                            bound.resource,
+                            bound.payload,
                             job.owner,
-                            kind,
+                            bound.kind,
                         )
                         answers.answers.append(ledger.answer(declaration, hit))
                     for query in fetch.observations:

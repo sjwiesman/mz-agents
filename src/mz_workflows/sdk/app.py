@@ -10,7 +10,7 @@ from typing import Any, get_type_hints
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol.framed import digest, same
-from mz_workflows.sdk.policy import Budget, Observable, integer, receipt_type
+from mz_workflows.sdk.policy import Budget, Observable, Quotes, integer, quotes, receipt_type
 from mz_workflows.sdk.spans import Transition
 
 DEFAULT_TIMEOUT_MS = 10_000
@@ -114,14 +114,21 @@ class Action[T, R]:
     def compensate(self, body):
         return self._attach("compensator", body)
 
-    def bind(self, owner: str, raw: str) -> tuple[str, str]:
+    def identify(self, raw: str) -> tuple[T, str]:
         value = self.payload.validate_json(raw, strict=True)
         if value is None or encode(self.payload, value) != raw:
             raise ValueError("invalid target")
         key = self.key(value)
         if not isinstance(key, str) or not key:
             raise ValueError("action keys must be nonempty text")
-        return digest("resource", [self.name, key]), key
+        return value, key
+
+    def bind(self, owner: str, raw: str) -> tuple[str, str, Quotes]:
+        value, key = self.identify(raw)
+        return digest("resource", [self.name, key]), key, self.charges(owner, value)
+
+    def charges(self, owner: str, value: T) -> Quotes:
+        return quotes(owner, value, budget=self.budget, calls=self.calls)
 
     def outcome(self, clearing: bool) -> TypeAdapter:
         return TypeAdapter(type(None)) if clearing else self.result
@@ -141,7 +148,10 @@ class Function:
 
     maintained: tuple[Action, ...] = ()
     committed: tuple[Action, ...] = ()
-    saga: bool = False
+
+    @property
+    def compensating(self) -> bool:
+        return any(a.inverse_of is not None for a in self.committed)
 
     def allows(self, action: Action, kind: str) -> bool:
         if kind == "maintain":
@@ -250,6 +260,9 @@ class App:
         return register
 
     def workflow(self, *, over: View, reads=(), calls=(), maintain=(), commit=(), observes=(), loops=()):
+        commit = tuple(commit)
+        if any(a.inverse_of for a in commit):
+            raise ValueError("compensation requires a saga")
         return self._register(over, reads, calls, observes, loops, maintain, commit)
 
     def saga(self, *, over: View, actions):
@@ -260,7 +273,7 @@ class App:
     def compute(self, *, reads=(), calls=(), observes=(), loops=()):
         return self._register(None, reads, calls, observes, loops)
 
-    def _register(self, driver, reads, calls, observes, loops, maintain=(), commit=(), *, saga=False):
+    def _register(self, driver, reads, calls, observes, loops, maintain=(), commit=()):
         loops = tuple(loops)
 
         def register(body) -> Function:
@@ -278,8 +291,6 @@ class App:
             if any(a.remover is None for a in maintain):
                 raise ValueError("maintain requires an undo handler")
             for action in (*maintain, *commit):
-                if action.inverse_of and not saga:
-                    raise ValueError("compensation requires a saga")
                 if self.actions.get(action.name) is not action:
                     raise ValueError("unregistered action")
             for v in reads:
@@ -292,8 +303,14 @@ class App:
                 raise ValueError("only registered helpers are callable")
             hints = get_type_hints(body)
             params = list(inspect.signature(body).parameters.values())
-            if not params or any(p.kind != p.POSITIONAL_OR_KEYWORD or p.default is not p.empty for p in params):
+            if (
+                "return" not in hints
+                or not params
+                or any(p.kind != p.POSITIONAL_OR_KEYWORD or p.default is not p.empty for p in params)
+            ):
                 raise ValueError("expected ctx and required positional arguments")
+            if any(p.name not in hints for p in params[1:]):
+                raise ValueError("expected annotated arguments")
             types = tuple(hints[p.name] for p in params[1:])
             if driver and types != (driver.model,):
                 raise ValueError("workflow must take the declared driver model")
@@ -315,7 +332,6 @@ class App:
                 TypeAdapter(hints["return"]),
                 tuple(maintain),
                 tuple(commit),
-                saga,
             )
             self.functions[name] = fn
             return fn
@@ -342,7 +358,6 @@ class App:
                 sorted(c.name for c in f.calls),
                 sorted(a.name for a in f.maintained),
                 sorted(a.name for a in f.committed),
-                f.saga,
                 sorted(o.name for o in f.observes),
                 [[k, t.state.json_schema(), t.inputs.json_schema()] for k, t in sorted(f.loops.items())],
                 f.args.json_schema(),

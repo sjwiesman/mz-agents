@@ -32,9 +32,6 @@ FROM (
     FROM nodes WHERE body->>'fn' = '$span'
 ) ranges;
 
-CREATE VIEW known_seeds AS SELECT DISTINCT seed FROM spans;
-CREATE INDEX seeds_idx ON known_seeds (seed);
-
 -- Positions preserve execution order across reads, calls and waits.
 -- The same projections support pinned fetches and path-only repair.
 CREATE VIEW children AS
@@ -58,24 +55,39 @@ ORDER BY owner, seq DESC;
 -- bound by an upcoming repair. Advancing the owner conflicts with any
 -- proposal pinned to the previous set of reusable nodes.
 CREATE VIEW retained_roots AS
-SELECT owner, seq, eid FROM latest
-UNION
-SELECT owner, seq, eid FROM standing;
+SELECT owner, seq, eid, true AS active FROM latest
+UNION ALL
+SELECT s.owner, s.seq, s.eid, false
+FROM standing s JOIN latest l USING (owner)
+WHERE s.eid <> l.eid;
 
-CREATE VIEW retained AS
+-- Follow exact identities once for both membership and retention.
+-- A subtree can be reachable in both roles. Sharing a passive ancestor
+-- must never promote its declarations to the active decision.
+CREATE VIEW reachability AS
 WITH MUTUALLY RECURSIVE
-    keep (eid text) AS (
-        SELECT eid FROM retained_roots
+    reach (owner text, eid text, active bool) AS (
+        SELECT owner, eid, active FROM retained_roots
         UNION
-        SELECT n.eid FROM nodes n JOIN latest l
+        SELECT l.owner, n.eid, false FROM nodes n JOIN latest l
           ON n.body->>'owner' = l.owner
          AND (n.body->>'recorded_at_seq')::bigint = l.seq
         UNION
-        SELECT c.child FROM keep k JOIN children c USING (eid)
+        SELECT r.owner, c.child, r.active FROM reach r JOIN children c USING (eid)
     )
-SELECT * FROM keep;
+SELECT * FROM reach;
 
+CREATE INDEX reachability_idx ON reachability (eid);
+
+CREATE VIEW members AS SELECT owner, eid FROM reachability WHERE active;
+CREATE INDEX members_idx ON members (owner, eid);
+
+CREATE VIEW retained AS SELECT DISTINCT eid FROM reachability;
 CREATE INDEX retained_idx ON retained (eid);
+
+-- A discarded seed cannot supply a cache hit, even before collection.
+CREATE VIEW known_seeds AS SELECT DISTINCT seed FROM spans JOIN retained USING (eid);
+CREATE INDEX seeds_idx ON known_seeds (seed);
 
 CREATE VIEW evaluations AS
 SELECT eid, body->>'key' AS node_key, body->>'fn' AS fn,
@@ -170,19 +182,6 @@ SELECT eid, 2147483647 FROM (
 ) ready
 UNION ALL
 SELECT eid, 2147483647 FROM proposals_by_node JOIN step_values USING (step_key);
-
--- Membership follows exact child identities. A changed path can keep
--- the other subtrees intact even if it returns the same final value.
-CREATE VIEW members AS
-WITH MUTUALLY RECURSIVE
-    member (owner text, eid text) AS (
-        SELECT owner, eid FROM latest
-        UNION
-        SELECT m.owner, c.child FROM member m JOIN children c USING (eid)
-    )
-SELECT * FROM member;
-
-CREATE INDEX members_idx ON members (owner, eid);
 
 CREATE VIEW collisions AS
 SELECT owner, resource FROM members JOIN declarations_by_node USING (eid)

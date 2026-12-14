@@ -86,7 +86,7 @@ class Ledger:
             raise ProtocolError("unreachable callable")
         return self.app.functions[name]
 
-    def bind(self, fn: Function, declaration: pb.Declaration) -> tuple[str, str, str]:
+    def bind(self, fn: Function, declaration: pb.Declaration, pos: int = 0) -> Declaration:
         action = self.app.actions.get(declaration.action)
         if not fn.driver or not action:
             raise ProtocolError("unauthorized action")
@@ -97,8 +97,23 @@ class Ledger:
             kind != "maintain" or not fn.allows(action, "commit") or declaration.promote_after_ms <= 0
         ):
             raise ProtocolError("unauthorized promotion")
-        resource, key = action.bind(self.invoke.owner, declaration.payload)
-        return resource, kind, key
+        # Zero permits immediate transfer of an exact hold. A compensating
+        # command can reuse a permanent receipt but never adopt a hold.
+        delay = declaration.promote_after_ms if declaration.HasField("promote_after_ms") else None
+        if kind == "commit" and not fn.compensating:
+            delay = 0
+        resource, key, costs = action.bind(self.invoke.owner, declaration.payload)
+        return Declaration(
+            pos,
+            resource,
+            kind,
+            action.name,
+            key,
+            declaration.payload,
+            costs,
+            promote_ms=delay,
+            can_update=action.updater is not None,
+        )
 
     def answer(self, declaration: pb.Declaration, row: tuple | None) -> pb.Answer:
         answer = pb.Answer(handle=uuid4().hex)
@@ -108,7 +123,7 @@ class Ledger:
             else:
                 answer.result = row[1]
                 root = self.app.functions.get(self.invoke.fn)
-                if row[3] == self.invoke.owner and root and root.saga:
+                if row[3] == self.invoke.owner and root and root.compensating:
                     answer.acquired_operation = row[0]
         self.answers[answer.handle] = (declaration, row[0] if row else None, answer)
         return answer
@@ -229,33 +244,12 @@ class Ledger:
                         self.use_observation(fn, proof, slot.observation, pos, False)
                     case "declare":
                         d = slot.declare
-                        resource, kind, key = self.bind(fn, d)
-                        if resource in resources:
+                        bound = self.bind(fn, d, pos)
+                        if bound.resource in resources:
                             raise ProtocolError("duplicate resource")
-                        resources.add(resource)
+                        resources.add(bound.resource)
                         declared[d.SerializeToString(deterministic=True)] = len(proof.declarations)
-                        action = self.app.actions[d.action]
-                        value_arg = action.payload.validate_json(d.payload, strict=True)
-                        if action.inverse_of:
-                            value_arg = action.inverse_of.payload.validate_json(value_arg.target, strict=True)
-                        # A zero delay authorizes immediate transfer of an exact hold.
-                        # A saga can reuse a permanent receipt but never adopt a hold.
-                        delay = d.promote_after_ms if d.HasField("promote_after_ms") else None
-                        if kind == "commit" and not fn.saga:
-                            delay = 0
-                        proof.declarations.append(
-                            Declaration(
-                                pos,
-                                resource,
-                                kind,
-                                d.action,
-                                key,
-                                d.payload,
-                                quotes(self.invoke.owner, value_arg, budget=action.budget, calls=action.calls),
-                                promote_ms=delay,
-                                can_update=action.updater is not None,
-                            )
-                        )
+                        proof.declarations.append(bound)
                     case "receipt":
                         _, operation = self.resolve(slot.receipt, declared, pending=False)
                         assert operation is not None
@@ -285,7 +279,7 @@ class Ledger:
                         blocked = child.result is None
                     case _:
                         raise ProtocolError("empty slot")
-            if fn.saga:
+            if fn.compensating:
                 verify_saga(self.app, trace, self.answers)
             check_edges(trace, fn, proof.children, self.ranges)
             if trace.gap:

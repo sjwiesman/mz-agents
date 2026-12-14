@@ -8,7 +8,7 @@ from pydantic import TypeAdapter
 
 from mz_workflows.protocol.framed import digest
 from mz_workflows.sdk.app import Action, App as SDK
-from mz_workflows.sdk.policy import integer, receipt_type
+from mz_workflows.sdk.policy import Quotes, integer, receipt_type
 
 
 @dataclass(frozen=True)
@@ -44,10 +44,10 @@ class FixtureAction(Action):
 
     kind: str
 
-    def bind(self, owner: str, raw: str) -> tuple[str, str]:
-        _, key = super().bind(owner, raw)
+    def bind(self, owner: str, raw: str) -> tuple[str, str, Quotes]:
+        _, key, charges = super().bind(owner, raw)
         scope = owner if self.kind == "maintain" else None
-        return digest(self.kind, [self.name, scope, key]), key
+        return digest(self.kind, [self.name, scope, key]), key, charges
 
     def outcome(self, clearing: bool) -> TypeAdapter:
         return self.result

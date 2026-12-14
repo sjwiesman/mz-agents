@@ -1,6 +1,7 @@
 """Sequential, receipt-driven compensation over immutable workflow commands."""
 
 import inspect
+from functools import wraps
 from typing import Literal, get_type_hints
 
 from pydantic import BaseModel, TypeAdapter
@@ -8,6 +9,7 @@ from pydantic import BaseModel, TypeAdapter
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, View
+from mz_workflows.sdk.policy import Quotes, quotes
 from mz_workflows.sdk.worker import Ctx
 
 
@@ -79,14 +81,22 @@ def verify_saga(app: App, trace: pb.Trace, answers: dict[str, tuple[pb.Declarati
         raise ProtocolError("incomplete saga prefix")
 
 
+class Compensation(Action[Acquisition, None]):
+    def charges(self, owner: str, value: Acquisition) -> Quotes:
+        """Meter the original target without repeating the business charge."""
+        assert self.inverse_of
+        target = self.inverse_of.payload.validate_json(value.target, strict=True)
+        return quotes(owner, target, calls=self.calls)
+
+
 def inverse(action: Action) -> Action:
     async def perform(ctx: ActionCtx, acquired: Acquisition):
-        _, key = action.bind(ctx.owner, acquired.target)
+        _, key = action.identify(acquired.target)
         undo = action.compensator or action.remover
         assert undo
         return await undo(ActionCtx(ctx.id, ctx.owner, key), action.result.validate_json(acquired.receipt, strict=True))
 
-    return Action(
+    return Compensation(
         action.name + "$compensate",
         lambda a: a.operation,
         perform,
@@ -140,18 +150,12 @@ def register_saga(app: App, over: View, actions: tuple[Action, ...]):
         inverses[action] = app.actions.setdefault(undo.name, undo)
 
     def register(body):
-        params = list(inspect.signature(body).parameters.values())
         hints = get_type_hints(body)
-        if (
-            not inspect.iscoroutinefunction(body)
-            or "return" not in hints
-            or len(params) != 2
-            or hints.get(params[1].name) is not over.model
-            or any(p.kind != p.POSITIONAL_OR_KEYWORD or p.default is not p.empty for p in params)
-        ):
-            raise ValueError("expected an async saga with a driver argument")
+        if not inspect.iscoroutinefunction(body) or "return" not in hints:
+            raise ValueError("expected an annotated async saga")
         success = Succeeded[hints["return"]]  # ty: ignore[invalid-type-form]
 
+        @wraps(body)
         async def run(ctx, command):
             saga = Saga(ctx)
             try:
@@ -159,8 +163,7 @@ def register_saga(app: App, over: View, actions: tuple[Action, ...]):
             except _Refused as failure:
                 return await saga._unwind(failure, inverses)
 
-        run.__name__ = body.__name__
-        run.__annotations__ = {"command": over.model, "return": success | Compensated | Blocked}
-        return app._register(over, (), (), (), (), commit=(*actions, *inverses.values()), saga=True)(run)
+        run.__annotations__ = {**hints, "return": success | Compensated | Blocked}
+        return app._register(over, (), (), (), (), commit=(*actions, *inverses.values()))(run)
 
     return register

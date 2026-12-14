@@ -88,6 +88,8 @@ def test_static_engine_and_query_shapes(mz: str) -> None:
                 "SELECT eid,pos,replacement,body FROM repair_path WHERE owner=%s ORDER BY is_root",
                 ("review:1",),
             ),
+            ("SELECT * FROM witnesses WHERE eid=%s", ("proof",)),
+            ("SELECT * FROM reachability WHERE eid=%s", ("proof",)),
             ("SELECT * FROM ready WHERE owner=%s AND resource=%s", ("review:1", "x")),
             ("SELECT * FROM dispatch WHERE owner=%s LIMIT 1", ("review:1",)),
             ("SELECT *,mz_now()::text FROM delivery WHERE operation=%s LIMIT 1", ("review:1",)),
