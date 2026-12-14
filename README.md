@@ -26,6 +26,7 @@ The [example guide](examples/README.md) has ten workflows and six OpenAI agents.
 | --- | --- |
 | Can I correct one sample without replaying the batch? | [Inspection](examples/workflows/inspection/app.py) |
 | Can two teams share one reservation? | [Studios](examples/workflows/studios/app.py) |
+| What happens when an invoice is paid or its grace period changes? | [Dunning](examples/workflows/dunning/app.py) |
 | Can a trial become permanent without another provider call? | [Workspaces](examples/workflows/workspaces/app.py) |
 | How do I preserve every event when the latest state changes? | [Parcels](examples/workflows/parcels/app.py) |
 | Does an agent stop reading an abandoned branch? | [Catalog](examples/agents/catalog/app.py) |

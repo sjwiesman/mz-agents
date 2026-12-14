@@ -16,6 +16,7 @@ uv run python -m examples.workflows.studios.demo
 uv run python -m examples.workflows.workspaces.demo
 uv run python -m examples.workflows.parcels.demo
 uv run python -m examples.workflows.invoices.demo
+uv run python -m examples.workflows.dunning.demo
 uv run python -m examples.workflows.claims.demo
 uv run python -m examples.workflows.ordered.demo
 uv run python -m examples.workflows.batch.demo
@@ -30,6 +31,7 @@ uv run python -m examples.workflows.reviews.demo
 | [Workspaces](workflows/workspaces/app.py) · [scenario](workflows/workspaces/demo.py) | A trial becomes paid before its 90-day deadline. Another trial is closed. | Promotion keeps the original receipt. Only the unpromoted workspace is removed. |
 | [Parcels](workflows/parcels/app.py) · [scenario](workflows/parcels/demo.py) | Two scans arrive together, followed by a late scan and a duplicate. | One display update and three distinct archive requests. The archive has no ordering guarantee. |
 | [Invoices](workflows/invoices/app.py) · [scenario](workflows/invoices/demo.py) | Quantities, deadlines and permission change. | Reuse an equal finding, withdraw a hold and reuse a permanent receipt. |
+| [Dunning](workflows/dunning/app.py) · [scenario](workflows/dunning/demo.py) | One customer pays early. Finance moves a reminder and extends the grace period on an overdue invoice. | Each reminder goes out once. A longer grace period or a payment lifts an active hold. |
 | [Claims](workflows/claims/app.py) · [scenario](workflows/claims/demo.py) | Two requests compete for a seat on the live journal. | Each caller gets a durable result. Retrying the winning ID recovers the original win. |
 | [Ordered archive](workflows/ordered/app.py) · [scenario](workflows/ordered/demo.py) | Several scans arrive on one ordered stream. | Every position waits for the preceding receipt. A duplicate does not advance the stream. |
 | [Batch](workflows/batch/app.py) · [scenario](workflows/batch/demo.py) | Two workers inspect four document pages. One page changes and another is withdrawn. | Five checks. Even a late edit to the withdrawn page leaves three valid reports. |
