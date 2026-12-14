@@ -2,7 +2,7 @@
 
 A materialized view can answer a question over the facts available at a timestamp. A workflow can append a new fact after checking that answer. The distinction matters when a decision must survive changes to its premises. In that case the application needs an immutable record of the decision and its inputs.
 
-All five workload families have expressible versions. None requires another workflow language. Two missing pieces are an ordered, durable input relation for applications without one, and bounded concurrent execution across independent owners. Keep the seven workflow operations and the existing protocol.
+All six workload families have expressible versions. None requires another workflow language. Two missing pieces are an ordered, durable input relation for applications without one, and bounded concurrent execution across independent owners. Keep the seven workflow operations and the existing protocol.
 
 ## Limits and choice of authority
 
@@ -12,6 +12,7 @@ All five workload families have expressible versions. None requires another work
 | Immediate exclusive claim | A durable, immutable first position per resource generation. Return the outcome to each submitting caller. | Authority over the resource. Overlapping requests have no objective global arrival order. A separate ticket inventory needs its own conditional write. |
 | Parallel jobs | Many independently eligible keys, shared capacity, pinned work per key and completion facts | Executors. SQL cannot make a successor independent of its predecessor, guarantee a deadline or preempt a remote side effect. |
 | Ordered compensation | Immutable forward receipts, definitive refusals and a reverse sequence of new obligations | A meaningful inverse supplied by each provider. An unacknowledged write and a lost reply after success can look identical. Only external evidence or a suitable provider contract can disambiguate them. |
+| Review inbox | One indexed queue per assignee, immutable assignment generations, a deadline and an accepted decision | An authenticated actor, trusted routing policy and a notification channel. A database cannot prove who clicked a button. |
 | Durable conversation | Addressed messages, replies, a next position and explicit context passed from turn to turn | Identity, authorization, retention policy and context selection. A view cannot reconstruct a deleted transcript or infer which messages the model needs. |
 
 [Materialize transactions](https://materialize.com/docs/sql/begin/) separate multi-statement reads and writes. [Read-write tables](https://materialize.com/docs/sql/create-table/user-populated/) have no unique constraints. Avoid check-then-insert in application code. A single [INSERT from a query](https://materialize.com/docs/sql/insert/) can use local read-write tables, including indexed views over those tables. It serializes competing writes and can stall other writes. Measure that cost before using it for high-volume ingress. A [subscription snapshot](https://materialize.com/docs/sql/subscribe/) reconstructs outstanding work, not the history of rows it no longer contains.
@@ -43,6 +44,17 @@ Provide a library over awaited commits for a fixed, immutable command. Derive di
 Keep one runtime per schema. Let a configurable number of matching WebSocket connections serve different owners simultaneously, with one exchange per socket. Dispatch from one indexed subscription with bounded buffering. Coalesce hints, preserve a wakeup that races an idle check and recheck SQL after disconnect. Do not lease two steps of one owner concurrently. Each connection owns a separate database pin. Serialize the final provider capacity and resource check through durable reservation, then release that lock before network I/O. Preserve the maintenance exclusion for the lifetime of every pin and in-flight attempt. Default to one worker.
 
 Test overlap with a rendezvous, enforce the cap, serialize the last shared budget unit and a contested commit key, interrupt a worker, check late replies, and verify maintenance exclusion. Model duplicate leases and stale capacity reads as safety violations. A parent can read keyed output views for aggregation. This provides parallel jobs across owners. A single owner's wait group still expresses dependencies, with no promise of simultaneous starts.
+
+### 6. Review inbox
+
+Give each immutable document edition its own journal stream. A trusted service appends assignments and escalations with reminder deadlines. The assignment position is a fencing token. Require a vote to cite the current position and match its reviewer, even if a reviewer is assigned again later. Accept only the first eligible vote. Later escalation cannot reopen that edition. Keep rejected input for audit. Expose open assignments through an index on reviewer and completed decisions through a separate index on edition. An append receipt means the vote was recorded. The decision view tells the caller whether it counted.
+
+Schedule a reminder with `sleep_until` and commit once per assignment if the task is still open. Withdrawal suppresses a pending reminder. An admitted notification can still arrive late. Test escalation before a deadline, a stale vote, an impersonated vote, one due reminder, closure, retry and late reassignment. Authentication belongs at ingress. This example needs no runtime approval endpoint. An inbox UI and a real delivery provider are separate integrations.
+
+### Other boundaries in the comparisons
+
+* A cancellation can withdraw one child by removing its driver from the live projection. Derive that removal from an append-only cancellation, keep siblings eligible and leave durable receipts intact. Verify the aggregate loses only that page and no subsequent edit can restart the withdrawn job. Remote preemption needs cooperation from the executor.
+* Research over several sources can already retain more tool exchanges with the agent's history limit, or pass explicitly selected evidence to a separate synthesis step. Choose the evidence and token budget together. A remote edit still needs an ingested change or a refresh. The catalog deliberately bounds its history because every hop is self-contained.
 
 ## Verification and deployment
 
