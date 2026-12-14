@@ -85,11 +85,33 @@ def test_scope_refresh_and_step(mz):
     async def run():
         nonlocal value
         async with deployed(mz, app) as (db, change, rows, drain):
+            # A short TTL can expire during publication. Check every call
+            # against its generation and predecessor's actual expiry.
+            await db.execute("""
+                CREATE VIEW app.refreshes AS
+                SELECT a.fingerprint, a.generation, p.started_ms, prev.expires_ms AS prior_expiry
+                FROM mw.answers a
+                JOIN mw.provider_attempts p ON p.job = a.fingerprint || ':' || a.generation::text
+                LEFT JOIN mw.answers prev ON prev.fingerprint = a.fingerprint
+                    AND prev.generation = a.generation - 1
+            """)
+            await db.execute("CREATE INDEX refreshes_idx ON app.refreshes (fingerprint, generation)")
+
+            def check_calls():
+                attempts = rows("SELECT * FROM app.refreshes")
+                assert observed == ["same"] * len(attempts)
+                assert len({(fp, gen) for fp, gen, _, _ in attempts}) == len(attempts)
+                assert sum(gen == 1 for _, gen, _, _ in attempts) == 2
+                for _, gen, start, expiry in attempts:
+                    if gen > 1:
+                        assert expiry is not None and start >= expiry
+                return len(attempts)
+
             async with connection(app) as worker:
                 change("a", "freeze")
                 change("b", "live")
                 await drain(worker)
-                assert observed == ["same", "same"]
+                initial = check_calls()
                 assert rows("SELECT count(*) FROM step_values") == [(1,)]
                 assert rows("SELECT count(*) FROM answer_heads") == [(2,)]
                 assert rows("SELECT value FROM workflow_outputs") == [(3,), (3,)]
@@ -99,12 +121,13 @@ def test_scope_refresh_and_step(mz):
                 assert rows("SELECT owner FROM needed_calls") == [("decide:b",)]
                 assert rows("SELECT row_key FROM decision_status WHERE NOT valid") == [("b",)]
                 await drain(worker)
-                assert len(observed) == 3 and computed == before
+                assert check_calls() == initial + 1 and computed == before
                 value = 9
                 await until(lambda: rows("SELECT owner FROM needed_calls"))
                 await drain(worker)
                 assert rows("SELECT row_key,value FROM workflow_outputs ORDER BY row_key") == [("a", 3), ("b", 9)]
-                assert len(observed) == 4
+                refreshed = check_calls()
+                assert refreshed >= initial + 2
                 await until(lambda: rows("SELECT owner FROM needed_calls"))
                 [(fingerprint, seq)] = rows("SELECT fingerprint,generation FROM needed_calls")
                 await engine.save_answer(db, {"resource": fingerprint, "seq": seq - 1}, "+111", 10000)
@@ -112,14 +135,14 @@ def test_scope_refresh_and_step(mz):
                 change("b", "deny")
                 assert not rows("SELECT * FROM needed_calls")
                 await drain(worker)
-                assert len(observed) == 4
+                assert len(observed) == refreshed
                 assert rows("SELECT value FROM workflow_outputs WHERE row_key='b'") == [(0,)]
                 change("a", None)
                 await drain(worker)
                 change("a", "freeze")
                 await drain(worker)
                 assert rows("SELECT value FROM workflow_outputs WHERE row_key='a'") == [(3,)]
-                assert len(observed) == 4
+                assert len(observed) == refreshed
 
     asyncio.run(run())
 
