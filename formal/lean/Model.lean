@@ -2254,3 +2254,33 @@ theorem exact_reply {α : Type} {phase : Phase α} {log : List α}
   induction history <;> simp_all [expected]
 
 end MzAgents.Cycle
+
+namespace MzAgents.NativeGraph
+
+/-- A selected batch may link its new nodes to each other and to prior
+    winners. Prior immutable edges stay inside the prior winners. -/
+def Closed {α : Type} (edge : α → α → Prop) (nodes : α → Prop) : Prop :=
+  ∀ a b, nodes a → edge a b → nodes b
+
+theorem append_closed {α : Type} {edge : α → α → Prop} {old batch : α → Prop}
+    (prior : Closed edge old)
+    (links : ∀ a b, batch a → edge a b → old b ∨ batch b) :
+    Closed edge (fun a => old a ∨ batch a) := by
+  intro a b ha hab
+  cases ha with
+  | inl h => exact Or.inl (prior a b h hab)
+  | inr h => exact links a b h hab
+
+/-- The member view follows exact child identities from a selected root. -/
+inductive Member {α : Type} (edge : α → α → Prop) (root : α) : α → Prop where
+  | start : Member edge root root
+  | child {a b} : Member edge root a → edge a b → Member edge root b
+
+theorem no_losing_descendant {α : Type} {edge : α → α → Prop} {wins : α → Prop}
+    {root node : α} (closed : Closed edge wins) (selected : wins root)
+    (reachable : Member edge root node) : wins node := by
+  induction reachable with
+  | start => exact selected
+  | child _ link ih => exact closed _ _ ih link
+
+end MzAgents.NativeGraph

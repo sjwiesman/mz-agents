@@ -14,47 +14,63 @@ from websockets.asyncio.server import ServerConnection
 from mz_workflows import App
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError, decode
-from mz_workflows.runtime.engine import Work, invoke, one
+from mz_workflows.runtime import engine
+from mz_workflows.runtime.engine import header, one
+from mz_workflows.runtime.evidence import node_key
+from mz_workflows.runtime.install import SQL
 from mz_workflows.sdk.app import encode
+from mz_workflows.sdk.spans import SPAN
 from tests.engine.test_effects import connection
 from tests.reference.db import insert
 from tests.reference.prefix import Key, Proposal, connect, feed, relay, submit
+
+SCHEMA = ("prefix.sql", "cycle.sql", "nodes.sql", str(SQL / "02_graph.sql"), "requests.sql")
 
 
 def install(db: Connection, app: App):
     insert(db, "drivers", [(fn.name, fn.driver.name) for fn in app.functions.values() if fn.driver])
     insert(db, "limits", app.limits())
+    insert(db, "observation_limits", [(q.name, q.ttl_ms) for q in app.observables.values()])
 
 
 async def evaluate(db: AsyncConnection, socket: ServerConnection, app: App, owner: str) -> Proposal | None:
     """The driver, dynamic row fetches, receipts and closed prefix share one pin."""
     await db.execute("BEGIN READ ONLY")
     try:
-        row = await one(
-            db,
-            "SELECT workflow,source,k,payload,epoch,mz_now()::text FROM evaluate,closed_prefix WHERE owner=%s",
-            owner,
-        )
-        if not row:
+        work = await engine.graph_work(db, socket, app, owner)
+        if not work:
             return None
-        fn, source, key, payload, seen, stamp = row
-        reads: set[Key] = set()
-        if payload is None:
-            body = dict(departed=True, reads=[[source, key, None]], receipts=[], declarations=[], result=None)
-        else:
-            job = Work(owner, fn, key, 0, "invoke", fn, payload, None, stamp)
-            [proof] = await invoke(db, socket, app, job)
-            if proof.children or proof.observations or proof.deadline is not None or proof.proposal:
-                raise ValueError("the cycle reference supports root row reads and actions")
-            reads.update(("resource", d.resource) for d in proof.declarations)
-            body = dict(
-                departed=False,
-                reads=[[source, k, val] for _, source, k, val, _ in proof.reads],
-                receipts=[op for _, op in proof.receipts],
-                declarations=[d._asdict() for d in proof.declarations],
-                result=proof.result,
+        job, proofs = work
+        prefix = await one(db, "SELECT epoch FROM closed_prefix")
+        assert prefix and proofs
+        ticket = uuid4().hex
+        nodes = []
+        reads: set[Key] = {("proof", owner)}
+        for p in proofs:
+            reads.update(("resource", d.resource) for d in p.declarations)
+            reads.update(("resource", q.fingerprint) for q in p.observations)
+            nodes.append(
+                {
+                    **vars(p),
+                    "key": node_key(owner, p.fn, p.args),
+                    "owner": owner,
+                    "recorded_at_seq": job.seq,
+                    "observations": [q._asdict() for q in p.observations],
+                    "declarations": [d._asdict() for d in p.declarations],
+                    "children": list(p.children.items()),
+                    "span": header(owner, p) if p.fn == SPAN else None,
+                }
             )
-        return Proposal(uuid4().hex, seen, {("proof", owner): json.dumps(body)}, frozenset(reads))
+        # All new evidence shares one write key, regardless of tree size.
+        # Standalone child results read the root version without advancing it.
+        writes = {("nodes", ticket): json.dumps(nodes, separators=(",", ":"))}
+        root = proofs[-1]
+        if root.fn == job.workflow:
+            reads.remove(("proof", owner))
+            writes["proof", owner] = json.dumps(
+                dict(eid=root.eid, workflow=job.workflow, key=job.key, departed=job.action == "withdraw")
+            )
+        return Proposal(ticket, prefix[0], writes, frozenset(reads))
     finally:
         await db.execute("ROLLBACK")
 
@@ -104,16 +120,26 @@ async def deliver(db: AsyncConnection, socket: ServerConnection, app: App, opera
         return None
     if not row["authorized"]:
         return Reply(operation, "skipped", 0)
-    request = pb.Act(
-        operation=operation,
-        owner=row["owner"],
-        action=row["action"],
-        key=row["subkey"],
-        target=row["target"],
-        previous=row["previous"],
-        receipt=row["receipt"],
-    )
-    frame = pb.Frame(id=operation, act=request)
+    if row["kind"] == "seal":
+        return Reply(operation, "result", 0, result=row["target"])
+    if row["kind"] == "observe":
+        query = pb.Query(name=row["action"], args=row["target"])
+        frame = pb.Frame(
+            id=operation, observe=pb.Observe(query=query, fingerprint=row["resource"], generation=row["epoch"])
+        )
+        schema = app.observables[row["action"]].result
+    else:
+        request = pb.Act(
+            operation=operation,
+            owner=row["owner"],
+            action=row["action"],
+            key=row["subkey"],
+            target=row["target"],
+            previous=row["previous"],
+            receipt=row["receipt"],
+        )
+        frame = pb.Frame(id=operation, act=request)
+        schema = app.actions[row["action"]].result
     await socket.send(frame.SerializeToString())
     outcome = decode(await socket.recv(), "outcome", pin=frame).outcome
     status = outcome.WhichOneof("status")
@@ -124,7 +150,6 @@ async def deliver(db: AsyncConnection, socket: ServerConnection, app: App, opera
         return Reply(operation, status, units, refusal=outcome.refusal)
     if status != "result":
         raise ProtocolError("the experiment requires a definitive provider response")
-    schema = app.actions[row["action"]].result
     receipt = encode(schema, schema.validate_json(outcome.result, strict=True))
     return Reply(operation, status, units, result=receipt)
 
@@ -161,9 +186,14 @@ async def apply(db: AsyncConnection, url: str, proposal: Proposal) -> bool:
         await listener.close()
 
 
-async def workflow_loop(url: str, app: App):
+async def workflow_loop(url: str, app: App, shard: int = 0, workers: int = 1):
+    # Stable routing avoids duplicate execution for independent work.
+    # Correctness still rests on the resolver if subscriptions overlap.
     async with await connect(url) as db, await connect(url) as sub, connection(app) as socket:
-        async for _, diff, kind, owner, resource in sub.cursor().stream("SUBSCRIBE work"):
+        async for _, diff, kind, owner, resource in sub.cursor().stream(
+            "SUBSCRIBE (SELECT * FROM hints WHERE mod(crc32(owner || resource)::bigint, %s) = %s)",
+            (workers, shard),
+        ):
             if diff < 0:
                 continue
             # Both a losing reservation and a winning proof with stale
@@ -205,10 +235,14 @@ async def provider_loop(url: str, app: App):
 async def running(url: str, app: App, workers: int = 1) -> AsyncGenerator[None]:
     """Start on an empty installation. All workers and subscriptions remain live."""
     async with await connect(url) as clock, feed(url) as stream, asyncio.TaskGroup() as group:
-        tasks = [group.create_task(relay(clock, stream)), group.create_task(provider_loop(url, app))]
-        tasks.extend(group.create_task(workflow_loop(url, app)) for _ in range(workers))
+        pump = group.create_task(relay(clock, stream))
+        tasks = [group.create_task(provider_loop(url, app))]
+        tasks.extend(group.create_task(workflow_loop(url, app, i, workers)) for i in range(workers))
         try:
             yield
         finally:
+            # Keep the ordering stream available while the producers exit.
             for task in tasks:
                 task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            pump.cancel()

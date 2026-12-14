@@ -4,6 +4,8 @@ Follow the [implementation checklist](docs/plans/2026-12-13-materialize-implemen
 
 ## Optimistic admission
 
+The [general graph experiment](docs/plans/2026-12-14-native-graph.md) runs the shared node and loop planner over native-order transactions. It includes measured repair costs, a suspension regression and a recommendation about adoption. Run `uv run python -m scripts.graph_bench` for the comparison.
+
 The [workflow and reservation cycle](docs/plans/2026-12-14-reservation-cycle.md) uses the same SQL resolver for a workflow proof, an action reservation and its settlement. Run `uv run python -m scripts.cycle_demo` to watch an awaited hold change, a commit receipt get reused and the hold get released.
 
 The [live subscription experiment](docs/plans/2026-12-14-native-order.md) tests blind appends, SQL conflict resolution and cleanup of rejected proposals separately from the deployed runtime. Run `uv run python -m scripts.prefix_demo`.

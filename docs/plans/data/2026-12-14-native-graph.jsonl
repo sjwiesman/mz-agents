@@ -1,0 +1,45 @@
+{"engine": "native", "size": 32, "iteration": 0, "calls": 32, "added": 59, "rounds": 1, "wire": 23312, "ms": 475.3}
+{"engine": "native", "size": 32, "iteration": 1, "calls": 1, "added": 6, "rounds": 2, "wire": 809, "ms": 676.5}
+{"engine": "native", "size": 32, "iteration": 2, "calls": 1, "added": 6, "rounds": 2, "wire": 809, "ms": 477.6}
+{"engine": "native", "size": 32, "iteration": 3, "calls": 1, "added": 6, "rounds": 2, "wire": 809, "ms": 509.4}
+{"engine": "native", "size": 32, "iteration": 4, "calls": 1, "added": 6, "rounds": 2, "wire": 809, "ms": 510.6}
+{"engine": "native", "size": 32, "iteration": 5, "calls": 1, "added": 6, "rounds": 2, "wire": 809, "ms": 477.3}
+{"engine": "native", "size": 128, "iteration": 0, "calls": 128, "added": 249, "rounds": 1, "wire": 96924, "ms": 854.8}
+{"engine": "native", "size": 128, "iteration": 1, "calls": 1, "added": 8, "rounds": 2, "wire": 811, "ms": 456.3}
+{"engine": "native", "size": 128, "iteration": 2, "calls": 1, "added": 8, "rounds": 2, "wire": 811, "ms": 527.3}
+{"engine": "native", "size": 128, "iteration": 3, "calls": 1, "added": 8, "rounds": 2, "wire": 811, "ms": 449.7}
+{"engine": "native", "size": 128, "iteration": 4, "calls": 1, "added": 8, "rounds": 2, "wire": 811, "ms": 554.9}
+{"engine": "native", "size": 128, "iteration": 5, "calls": 1, "added": 8, "rounds": 2, "wire": 811, "ms": 497.0}
+{"engine": "native", "size": 512, "iteration": 0, "calls": 512, "added": 1015, "rounds": 10, "wire": 654464, "ms": 6993.2}
+{"engine": "native", "size": 512, "iteration": 1, "calls": 1, "added": 10, "rounds": 2, "wire": 818, "ms": 491.1}
+{"engine": "native", "size": 512, "iteration": 2, "calls": 1, "added": 10, "rounds": 2, "wire": 818, "ms": 478.0}
+{"engine": "native", "size": 512, "iteration": 3, "calls": 1, "added": 10, "rounds": 2, "wire": 818, "ms": 512.0}
+{"engine": "native", "size": 512, "iteration": 4, "calls": 1, "added": 10, "rounds": 2, "wire": 818, "ms": 569.7}
+{"engine": "native", "size": 512, "iteration": 5, "calls": 1, "added": 10, "rounds": 2, "wire": 818, "ms": 506.3}
+{"engine": "deployed", "size": 32, "iteration": 0, "calls": 32, "added": 59, "rounds": 2, "wire": 23312, "ms": 2378.9}
+{"engine": "deployed", "size": 32, "iteration": 1, "calls": 1, "added": 6, "rounds": 3, "wire": 809, "ms": 762.1}
+{"engine": "deployed", "size": 32, "iteration": 2, "calls": 1, "added": 6, "rounds": 3, "wire": 809, "ms": 731.9}
+{"engine": "deployed", "size": 32, "iteration": 3, "calls": 1, "added": 6, "rounds": 3, "wire": 809, "ms": 763.8}
+{"engine": "deployed", "size": 32, "iteration": 4, "calls": 1, "added": 6, "rounds": 3, "wire": 809, "ms": 754.4}
+{"engine": "deployed", "size": 32, "iteration": 5, "calls": 1, "added": 6, "rounds": 3, "wire": 809, "ms": 768.6}
+{"engine": "deployed", "size": 128, "iteration": 0, "calls": 128, "added": 249, "rounds": 2, "wire": 96924, "ms": 1121.3}
+{"engine": "deployed", "size": 128, "iteration": 1, "calls": 1, "added": 8, "rounds": 3, "wire": 811, "ms": 770.6}
+{"engine": "deployed", "size": 128, "iteration": 2, "calls": 1, "added": 8, "rounds": 3, "wire": 811, "ms": 745.2}
+{"engine": "deployed", "size": 128, "iteration": 3, "calls": 1, "added": 8, "rounds": 3, "wire": 811, "ms": 866.4}
+{"engine": "deployed", "size": 128, "iteration": 4, "calls": 1, "added": 8, "rounds": 3, "wire": 811, "ms": 824.6}
+{"engine": "deployed", "size": 128, "iteration": 5, "calls": 1, "added": 8, "rounds": 3, "wire": 811, "ms": 734.3}
+{"engine": "deployed", "size": 512, "iteration": 0, "calls": 512, "added": 1015, "rounds": 11, "wire": 654464, "ms": 7609.9}
+{"engine": "deployed", "size": 512, "iteration": 1, "calls": 1, "added": 10, "rounds": 3, "wire": 818, "ms": 788.6}
+{"engine": "deployed", "size": 512, "iteration": 2, "calls": 1, "added": 10, "rounds": 3, "wire": 818, "ms": 787.6}
+{"engine": "deployed", "size": 512, "iteration": 3, "calls": 1, "added": 10, "rounds": 3, "wire": 818, "ms": 747.1}
+{"engine": "deployed", "size": 512, "iteration": 4, "calls": 1, "added": 10, "rounds": 3, "wire": 818, "ms": 775.3}
+{"engine": "deployed", "size": 512, "iteration": 5, "calls": 1, "added": 10, "rounds": 3, "wire": 818, "ms": 774.2}
+{"workers": 4, "partitioned": false, "owners": 16, "size": 8, "iteration": 1, "calls": 512, "ms": 6427.4}
+{"workers": 4, "partitioned": false, "owners": 16, "size": 8, "iteration": 2, "calls": 512, "ms": 7428.8}
+{"workers": 4, "partitioned": false, "owners": 16, "size": 8, "iteration": 3, "calls": 512, "ms": 8578.2}
+{"workers": 1, "partitioned": true, "owners": 16, "size": 8, "iteration": 1, "calls": 128, "ms": 4759.4}
+{"workers": 1, "partitioned": true, "owners": 16, "size": 8, "iteration": 2, "calls": 128, "ms": 4509.5}
+{"workers": 1, "partitioned": true, "owners": 16, "size": 8, "iteration": 3, "calls": 128, "ms": 4648.5}
+{"workers": 4, "partitioned": true, "owners": 16, "size": 8, "iteration": 1, "calls": 128, "ms": 1889.6}
+{"workers": 4, "partitioned": true, "owners": 16, "size": 8, "iteration": 2, "calls": 128, "ms": 1872.6}
+{"workers": 4, "partitioned": true, "owners": 16, "size": 8, "iteration": 3, "calls": 128, "ms": 2381.8}

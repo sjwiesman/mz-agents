@@ -14,7 +14,7 @@ from tests.reference.prefix import connect, feed, maintain, publish, submit
 
 
 def test_live_subscriptions(mz):
-    with scratch(mz, "prefix.sql", "cycle.sql") as db:
+    with scratch(mz, *cycle.SCHEMA) as db:
         asyncio.run(demonstrate(db, make_conninfo(mz, dbname=db.info.dbname)))
 
 
@@ -70,7 +70,7 @@ class Lab:
 
 @asynccontextmanager
 async def lab(mz, **kwargs):
-    with scratch(mz, "prefix.sql", "cycle.sql") as db:
+    with scratch(mz, *cycle.SCHEMA) as db:
         url = make_conninfo(mz, dbname=db.info.dbname)
         calls = []
         app = application(calls, **kwargs)
@@ -251,7 +251,7 @@ def test_concurrent_calls_shared_commit_and_withdrawal(mz):
             assert calls[-1].owner == "fulfill:a" and calls[-1].receipt == "held-tea"
             assert db.execute("SELECT count(*) FROM operations WHERE kind='commit'").fetchone() == (1,)
 
-    with scratch(mz, "prefix.sql", "cycle.sql") as db:
+    with scratch(mz, *cycle.SCHEMA) as db:
         asyncio.run(run(db, make_conninfo(mz, dbname=db.info.dbname)))
 
 
@@ -289,13 +289,26 @@ def test_rolling_window_and_refusal(mz):
 
 
 def test_cycle_indexes(mz):
-    with scratch(mz, "prefix.sql", "cycle.sql") as db:
+    with scratch(mz, *cycle.SCHEMA) as db:
         for query, index in [
             ("SUBSCRIBE work", "work_idx"),
             ("SUBSCRIBE (SELECT operation FROM reservations)", "reservation_idx"),
-            ("SELECT * FROM current_inputs WHERE source='s' AND k='x'", "current_inputs_idx"),
+            ("SELECT * FROM current_inputs WHERE source='s' AND k='x'", "current_idx"),
             ("SELECT * FROM effect_results WHERE resource='r' AND target='t'", "effect_results_idx"),
-            ("SELECT * FROM evaluate,closed_prefix WHERE owner='a'", "evaluate_idx"),
+            ("SUBSCRIBE (SELECT * FROM hints WHERE mod(crc32(owner || resource)::bigint, 4) = 2)", "hints_idx"),
+            ("SELECT * FROM work WHERE owner='a'", "work_idx"),
+            ("SELECT * FROM reusable WHERE node_key='a'", "reuse_idx"),
+            ("SELECT * FROM known_seeds WHERE seed='a'", "seeds_idx"),
+            ("SELECT * FROM repair_path WHERE owner='a'", "repair_idx"),
+            ("SELECT * FROM span_plan WHERE owner='a' AND eid='e'", "span_plan_idx"),
+            ("SELECT * FROM step_values WHERE step_key='s'", "seals_idx"),
+            ("SELECT * FROM current_answers WHERE fingerprint='q'", "answers_idx"),
+            ("SELECT * FROM observations_by_node WHERE eid='e'", "observations_idx"),
+            ("SELECT * FROM declarations_by_node WHERE eid='e'", "declarations_idx"),
+            ("SELECT * FROM receipts_by_node WHERE eid='e'", "receipts_idx"),
+            ("SELECT * FROM reads_by_node WHERE eid='e'", "reads_idx"),
+            ("SELECT * FROM timers_by_node WHERE eid='e'", "timers_idx"),
+            ("SELECT * FROM proposals_by_node WHERE eid='e'", "proposals_idx"),
             ("SELECT * FROM ready,closed_prefix WHERE owner='a' AND resource='r'", "ready_idx"),
             ("SELECT * FROM delivery WHERE operation='x'", "delivery_idx"),
             ("SELECT * FROM operations,closed_prefix WHERE operation='x' AND settlement IS NULL", "operations_idx"),
@@ -310,7 +323,7 @@ def test_unchanged_work_after_stale_proof(mz, monkeypatch):
         calls = []
         app = application(calls)
         cycle.install(db, app)
-        original = cycle.invoke
+        original = cycle.engine.invoke
         evaluations = []
 
         async def revoke_after_pin(*args):
@@ -320,7 +333,7 @@ def test_unchanged_work_after_stale_proof(mz, monkeypatch):
                 event(db, "tea", 2, Policy(enabled=False), source="demo.policy")
             return proofs
 
-        monkeypatch.setattr(cycle, "invoke", revoke_after_pin)
+        monkeypatch.setattr(cycle.engine, "invoke", revoke_after_pin)
         async with cycle.running(url, app):
             event(db, "tea", 1, Policy(enabled=True), source="demo.policy")
             event(db, "a", 1, Order(item="tea", notice="one"))
@@ -330,7 +343,7 @@ def test_unchanged_work_after_stale_proof(mz, monkeypatch):
             assert evaluations == [None, '"disabled"']
             assert not calls and not db.execute("SELECT * FROM reservations").fetchall()
 
-    with scratch(mz, "prefix.sql", "cycle.sql") as db:
+    with scratch(mz, *cycle.SCHEMA) as db:
         asyncio.run(run(db, make_conninfo(mz, dbname=db.info.dbname)))
 
 

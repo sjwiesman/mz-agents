@@ -101,7 +101,7 @@ async def demonstrate(db, url):
 
 def main():
     url = os.getenv("MZ_URL", DEFAULT_URL)
-    with scratch(url, "prefix.sql", "cycle.sql") as db:
+    with scratch(url, *cycle.SCHEMA) as db:
         asyncio.run(demonstrate(db, make_conninfo(url, dbname=db.info.dbname)))
 
 

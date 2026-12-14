@@ -19,7 +19,7 @@ def scratch(url: str, *scripts: str) -> Generator[psycopg.Connection]:
         try:
             with psycopg.connect(url, dbname=name, autocommit=True) as conn:
                 for script in scripts:
-                    ddl = Path(__file__).with_name(script).read_text()
+                    ddl = (Path(__file__).parent / script).read_text()
                     for statement in ddl.split(";"):
                         if statement.strip():
                             conn.execute(cast(LiteralString, statement))
