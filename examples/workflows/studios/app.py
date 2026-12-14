@@ -16,7 +16,7 @@ winners = app.view("app.winners", "studio", Allocation, readiness="app.coverage"
 
 @app.action("maintain", key=lambda allocation: allocation.studio)
 async def reserve(op: Operation[Allocation, str]) -> str:
-    # A real calendar replaces op.previous using the same slot and checks op.sequence.
+    # A real calendar replaces op.previous in the same slot and deduplicates by op.id.
     return op.target.team if op.target else "released"
 
 

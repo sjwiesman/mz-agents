@@ -32,7 +32,7 @@ message Act {
   string owner = 1;
   string action = 2;
   string key = 3;
-  int64 sequence = 4;
+  reserved 4;
   optional string target = 5;
   optional string previous = 6;
   optional string receipt = 7;

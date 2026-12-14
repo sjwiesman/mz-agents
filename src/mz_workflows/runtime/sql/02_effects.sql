@@ -93,10 +93,18 @@ CREATE TABLE outcomes (
     billed bigint
 );
 
-CREATE VIEW operation_history AS
+CREATE VIEW internal_operations AS
 SELECT *
 FROM operations
 LEFT JOIN outcomes USING (operation);
+
+-- Public evidence includes the durable operation identity. Local ranks
+-- are private to selection of the latest request and applied state.
+CREATE VIEW operation_history AS
+SELECT operation, resource, owner, kind, action, subkey, target, previous, receipt,
+       budget, bucket, cost, meter, pool, reserve, started_ms,
+       result, refusal, evidence, final_attempt, billed
+FROM internal_operations;
 
 CREATE INDEX history_idx ON operation_history (operation);
 
@@ -112,14 +120,16 @@ CREATE INDEX unresolved_idx ON unresolved (operation);
 -- for a clear so that clearing A never exposes an older value.
 CREATE VIEW operation_heads AS
 SELECT DISTINCT ON (resource) *
-FROM operation_history
+FROM internal_operations
 ORDER BY resource, seq DESC;
 
 CREATE INDEX heads_idx ON operation_heads (resource);
 
 CREATE VIEW confirmed AS
-SELECT DISTINCT ON (resource) *
-FROM operation_history
+SELECT DISTINCT ON (resource) operation, resource, owner, kind, action, subkey, target, previous, receipt,
+       budget, bucket, cost, meter, pool, reserve, started_ms,
+       result, refusal, evidence, final_attempt, billed
+FROM internal_operations
 WHERE result IS NOT NULL
 ORDER BY resource, seq DESC;
 

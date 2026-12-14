@@ -384,7 +384,6 @@ async def reserve(db: DB, owner: str) -> tuple[dict, str, pb.Frame] | bool:
             owner=owner,
             action=row["action"],
             key=row["subkey"],
-            sequence=row["seq"],
             target=row["target"],
             previous=row["previous"],
             receipt=row["receipt"],

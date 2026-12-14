@@ -42,9 +42,9 @@ async def main():
         db.execute("INSERT INTO app.refreshes VALUES (4,3,true)")
         await demo.expect({})
         assert demo.rows("""
-            SELECT seq, previous::jsonb ->> 'team', target::jsonb ->> 'team'
-            FROM operation_history ORDER BY seq
-        """) == [(1, None, "jazz"), (2, "jazz", "folk"), (3, "folk", None)]
+            SELECT previous::jsonb ->> 'team', target::jsonb ->> 'team'
+            FROM operation_history ORDER BY started_ms
+        """) == [(None, "jazz"), ("jazz", "folk"), ("folk", None)]
         print("A complete empty snapshot releases the reservation.")
 
 

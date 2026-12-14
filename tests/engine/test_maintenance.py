@@ -29,7 +29,7 @@ def test_retention(mz, monkeypatch):
         sent.append(op)
         if op.target == "lost":
             raise TimeoutError
-        return str(op.sequence)
+        return op.id
 
     @app.action("commit", key=str, budget=Budget("mail", 1, 60000))
     async def send(op: Operation[str, str]) -> str:

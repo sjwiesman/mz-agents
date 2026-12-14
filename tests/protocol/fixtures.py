@@ -11,9 +11,7 @@ OUT = Path(__file__).with_name("frames.txt")
 def frames() -> str:
     pin = pb.Frame(id="r", read_at="42", invoke=pb.Invoke(owner="review:i", fn="review", args='{"qty":10}'))
     declaration = pb.Declaration(action="hold", payload='"i"')
-    act = pb.Frame(
-        id="attempt", act=pb.Act(operation="op", owner="review:i", action="hold", key="i", target='"i"', sequence=1)
-    )
+    act = pb.Frame(id="attempt", act=pb.Act(operation="op", owner="review:i", action="hold", key="i", target='"i"'))
     query = pb.Query(name="price", args='["vendor"]')
     span = pb.Lookup(caller="review", fn="$span", args='["review","page","scope","pages","0","10",1,0,1,"0"]')
     cases = {

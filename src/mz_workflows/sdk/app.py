@@ -40,12 +40,11 @@ class EffectFailed(Exception):
 
 @dataclass(frozen=True)
 class Operation[T, R]:
-    """The provider must deduplicate by id and respect resource sequence order."""
+    """Use id to deduplicate retries and return the original receipt."""
 
     id: str
     owner: str
     key: str
-    sequence: int
     target: T | None
     previous: T | None
     receipt: R | None
@@ -299,5 +298,5 @@ class App:
             for _, o in sorted(self.observables.items())
         ]
         return digest(
-            "json-v4", [self.build, views, functions, actions, observables, sorted(self.policies()), self.limits()]
+            "json-v5", [self.build, views, functions, actions, observables, sorted(self.policies()), self.limits()]
         )

@@ -105,7 +105,7 @@ UNION ALL
 SELECT
     resource, seq, owner, kind, action, subkey, target, previous, receipt,
     NULL::text, '', 0, meter, pool, reserve, operation
-FROM unresolved
+FROM internal_operations WHERE evidence IS NULL
 
 UNION ALL
 

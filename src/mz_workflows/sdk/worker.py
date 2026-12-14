@@ -317,7 +317,6 @@ async def perform(app: App, frame: pb.Frame) -> pb.Outcome:
         request.operation,
         request.owner,
         request.key,
-        request.sequence,
         action.payload.validate_json(request.target, strict=True) if request.HasField("target") else None,
         action.payload.validate_json(request.previous, strict=True) if request.HasField("previous") else None,
         action.result.validate_json(request.receipt, strict=True) if request.HasField("receipt") else None,

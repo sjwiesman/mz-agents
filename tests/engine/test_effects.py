@@ -38,7 +38,7 @@ def application(sent, calls):
             raise TimeoutError
         if op.target == "a/refuse":
             raise EffectFailed("declined")
-        return f"{op.key}-{op.sequence}"
+        return op.id
 
     @app.action("commit", key=lambda value: value.split("/")[0])
     async def send(op: Operation[str, str | None]) -> str | None:
@@ -147,6 +147,7 @@ def test_gates_and_lifetime(mz):
             assert not rows("SELECT * FROM eligible")
             await drain()
             assert [o.target for o in sent] == ["a"]
+            first_hold = sent[-1].id
             event(3, "empty")
             assert await tick() and await tick()
             assert rows("SELECT target FROM eligible") == [(None,)]
@@ -157,10 +158,10 @@ def test_gates_and_lifetime(mz):
             event(5, "a/refuse")
             await drain()
             assert rows("SELECT value FROM workflow_outputs") == [("declined",)]
-            assert sent[-1].previous == "a" and sent[-1].receipt == "a-1"
+            assert sent[-1].previous == "a" and sent[-1].receipt == first_hold
             event(6, "a")
             await drain()
-            assert rows("SELECT value FROM workflow_outputs") == [("a-1",)]
+            assert rows("SELECT value FROM workflow_outputs") == [(first_hold,)]
             event(7, "a/new")
             await drain()
             assert sent[-1].previous == "a" and sent[-1].target == "a/new"
@@ -181,7 +182,8 @@ def test_gates_and_lifetime(mz):
             assert sorted(o.key for o in sent if o.target is None) == ["a", "b"]
             event(11, "a")
             await drain()
-            assert rows("SELECT value FROM workflow_outputs") == [("a-5",)]
+            assert rows("SELECT value FROM workflow_outputs") == [(sent[-1].id,)]
+            assert sent[-1].id != first_hold
             assert len({o.id for o in sent}) == len(sent)
             event(12, "send/one")
             await drain()

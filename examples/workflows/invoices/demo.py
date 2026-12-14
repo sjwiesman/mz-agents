@@ -87,7 +87,7 @@ async def demonstrate(url: str) -> None:
             db.execute("INSERT INTO billing.events VALUES (%s,%s,%s,%s)", (key, rev, active, deadline.isoformat()))
 
         def requests(key: str):
-            return [(a, seq) for a, k, _, seq in map(json.loads, log.read_text().splitlines()) if k == key]
+            return [a for a, k, _ in map(json.loads, log.read_text().splitlines()) if k == key]
 
         def output(key: str):
             return db.execute(
@@ -117,7 +117,7 @@ async def demonstrate(url: str) -> None:
         async with controlled(url, log) as (writer, socket):
             while await step(writer, socket, app, owner):
                 pass
-            assert requests("race") == [("set", 1)]
+            assert requests("race") == ["set"]
             invoice("race", 2, -1)
             progressed = await step(writer, socket, app, owner)
             assert progressed
@@ -136,7 +136,7 @@ async def demonstrate(url: str) -> None:
             assert not sent
             while await step(writer, socket, app, owner):
                 pass
-            assert requests("race") == [("set", 1)]
+            assert requests("race") == ["set"]
             print("Eligibility changed before admission. Both the stale reminder and the stale clear were blocked.")
 
         invoice("race", 4, -1, False)
@@ -144,36 +144,36 @@ async def demonstrate(url: str) -> None:
         invoice("early", 1, 3600)
         async with running(url, log) as worker:
             await settle(worker)
-            assert requests("early") == [("set", 1)]
+            assert requests("early") == ["set"]
             db.execute("INSERT INTO billing.deliveries VALUES ('early',1)")
             await settle(worker)
-            assert not output("early") and requests("early") == [("set", 1)]
+            assert not output("early") and requests("early") == ["set"]
             db.execute("INSERT INTO billing.deliveries VALUES ('early',5)")
             await settle(worker)
             assert output("early") == [("report", "matched"), ("review", "matched")]
-            assert requests("early") == [("set", 1), ("clear", 2)]
+            assert requests("early") == ["set", "clear"]
             print("4 → 5 → 10 received. One hold, one clear, no reminder. Both views report matched.")
 
             invoice("late", 1, 3600)
             await settle(worker)
-            assert requests("late") == [("set", 1)] and not output("late")
+            assert requests("late") == ["set"] and not output("late")
             invoice("late", 2, 1.5)
             await settle(worker, wake=True)
             assert output("late") == [("report", "sent-late"), ("review", "sent-late")]
-            assert requests("late") == [("set", 1), ("reminder", 1)]
+            assert requests("late") == ["set", "reminder"]
             invoice("late", 3, -1, False)
             await settle(worker)
             assert not output("late")
             invoice("late", 4, -1)
             await settle(worker)
-            assert requests("late") == [("set", 1), ("reminder", 1), ("clear", 2), ("set", 3)]
+            assert requests("late") == ["set", "reminder", "clear", "set"]
             print(
                 "The moved deadline fired. The returning invoice reused its reminder receipt and reacquired its hold."
             )
 
             invoice("lost", 1, 3600)
             await settle(worker)
-            assert requests("lost") == [("set", 1)]
+            assert requests("lost") == ["set"]
             operation = db.execute("SELECT operation FROM unresolved").fetchall()
             assert operation == [(json.loads(log.read_text().splitlines()[-1])[2],)]
 
@@ -181,7 +181,7 @@ async def demonstrate(url: str) -> None:
         async with running(url, log) as worker:
             await settle(worker)
             assert db.execute("SELECT operation FROM unresolved").fetchall() == operation
-            assert requests("lost") == [("set", 1)]
+            assert requests("lost") == ["set"]
             print("Lost response. The original operation remains parked across restart and withdrawal.")
 
 

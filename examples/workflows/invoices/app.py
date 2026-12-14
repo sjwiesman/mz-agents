@@ -32,7 +32,7 @@ terms = app.view("billing.terms", "id", Terms)
 
 def record(action: str, op: Operation[str, str]) -> None:
     with open(os.environ["INVOICE_REQUESTS"], "a") as log:
-        print(json.dumps([action, op.key, op.id, op.sequence]), file=log)
+        print(json.dumps([action, op.key, op.id]), file=log)
 
 
 @app.action("maintain", key=lambda invoice: invoice)
@@ -40,7 +40,7 @@ async def hold(op: Operation[str, str]) -> str:
     record("set" if op.target else "clear", op)
     if op.target == "lost":
         raise TimeoutError("scripted lost response")
-    return f"hold-{op.sequence}"
+    return op.id
 
 
 @app.action("commit", key=lambda invoice: invoice)

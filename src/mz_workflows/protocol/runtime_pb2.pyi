@@ -73,11 +73,10 @@ class Answer(_message.Message):
     def __init__(self, handle: _Optional[str] = ..., result: _Optional[str] = ..., refusal: _Optional[str] = ...) -> None: ...
 
 class Act(_message.Message):
-    __slots__ = ("owner", "action", "key", "sequence", "target", "previous", "receipt", "operation")
+    __slots__ = ("owner", "action", "key", "target", "previous", "receipt", "operation")
     OWNER_FIELD_NUMBER: _ClassVar[int]
     ACTION_FIELD_NUMBER: _ClassVar[int]
     KEY_FIELD_NUMBER: _ClassVar[int]
-    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     TARGET_FIELD_NUMBER: _ClassVar[int]
     PREVIOUS_FIELD_NUMBER: _ClassVar[int]
     RECEIPT_FIELD_NUMBER: _ClassVar[int]
@@ -85,12 +84,11 @@ class Act(_message.Message):
     owner: str
     action: str
     key: str
-    sequence: int
     target: str
     previous: str
     receipt: str
     operation: str
-    def __init__(self, owner: _Optional[str] = ..., action: _Optional[str] = ..., key: _Optional[str] = ..., sequence: _Optional[int] = ..., target: _Optional[str] = ..., previous: _Optional[str] = ..., receipt: _Optional[str] = ..., operation: _Optional[str] = ...) -> None: ...
+    def __init__(self, owner: _Optional[str] = ..., action: _Optional[str] = ..., key: _Optional[str] = ..., target: _Optional[str] = ..., previous: _Optional[str] = ..., receipt: _Optional[str] = ..., operation: _Optional[str] = ...) -> None: ...
 
 class Outcome(_message.Message):
     __slots__ = ("result", "refusal", "unknown", "retryable", "usage")
