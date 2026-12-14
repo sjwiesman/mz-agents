@@ -10,6 +10,8 @@
 
 ## Experiments
 
+The [local freeze study](docs/plans/2026-12-14-freezes.md) compares step sealing and resource promotion. Use a common local copy at the existing delivery gate. A combined transaction saves a resolver round but moves the cancellation cutoff earlier and adds transitive dependency checks. Keep it in the [executable reference](tests/engine/test_freezes.py) pending a decision on that behavior. Run `uv run python -m scripts.freeze_bench`.
+
 The [successful-history experiment](docs/plans/2026-12-14-history.md) checkpoints a closed prefix, keeps the graph needed for repair and measures competing reservations across rolling budget buckets. Run `uv run python -m scripts.history_bench`. The current benchmark checks that four fitting requests share a bucket with no lost proposals.
 
 The [general graph experiment](docs/plans/2026-12-14-native-graph.md) runs the shared node and loop planner over native-order transactions. It includes measured repair costs, a suspension regression and a recommendation about adoption. Run `uv run python -m scripts.graph_bench` to exercise trace and installed input adapters.
