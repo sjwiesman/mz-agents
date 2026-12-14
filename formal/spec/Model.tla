@@ -1,4 +1,5 @@
 ------------------------------- MODULE Model -------------------------------
+(* Cycle.tla checks the uninterrupted native-order reference. *)
 (* Cut.tla checks speculative readers across maintenance. *)
 (* Certification.tla models overlapping proposals and durable finality. *)
 (* Journal.tla checks atomic ordering and exclusive first positions. *)

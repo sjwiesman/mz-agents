@@ -2214,3 +2214,43 @@ theorem sweep_cut (pin removed cutoff : Nat) (old : pin ≤ removed) (last : rem
     ¬ (cutoff < pin) := by omega
 
 end MzAgents.Certification
+
+namespace MzAgents.Cycle
+
+/-- A single budget projection of the closed transaction order. A skipped
+    reservation settles to zero. Conflict retries contribute no new charge. -/
+inductive Usage (limit : Nat) : Nat → Prop where
+  | empty : Usage limit 0
+  | reserve {used quote} (before : Usage limit used) (fits : used + quote ≤ limit) :
+      Usage limit (used + quote)
+  | settle {other quote actual} (before : Usage limit (other + quote)) (bounded : actual ≤ quote) :
+      Usage limit (other + actual)
+  | expire {other actual} (before : Usage limit (other + actual)) : Usage limit other
+
+theorem capacity {limit used : Nat} (history : Usage limit used) : used ≤ limit := by
+  induction history <;> omega
+
+/-- Project a history onto one surviving reservation. A reply is retained
+    across any number of losing settlement proposals. -/
+inductive Phase (α : Type) where
+  | reserved
+  | skipped
+  | answered (reply : α)
+  | settled (reply : α)
+
+inductive Run {α : Type} : Phase α → List α → Prop where
+  | start : Run .reserved []
+  | skip {log} (ready : Run .reserved log) : Run .skipped log
+  | send {log} (ready : Run .reserved log) (r : α) : Run (.answered r) (r :: log)
+  | conflict {log r} (pending : Run (.answered r) log) : Run (.answered r) log
+  | settle {log r} (pending : Run (.answered r) log) : Run (.settled r) log
+
+def expected {α : Type} : Phase α → List α
+  | .reserved | .skipped => []
+  | .answered r | .settled r => [r]
+
+theorem exact_reply {α : Type} {phase : Phase α} {log : List α}
+    (history : Run phase log) : log = expected phase := by
+  induction history <;> simp_all [expected]
+
+end MzAgents.Cycle

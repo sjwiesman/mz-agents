@@ -64,6 +64,6 @@ The [benchmark](../../scripts/prefix_bench.py) uses two concurrent clients and o
 
 Each column is a separate median over five samples after one warmup, so the medians need not sum. These are small local batches. They exclude workflow evaluation, retry work and provider calls. On one hot key 127 clients would have to reconsider their decisions even though their appends completed.
 
-## Before adopting this in the runtime
+## Workflow integration
 
-The next useful experiment is a complete reservation and reply cycle for one workflow. Model the owner and resource versions, commitment identity, budget buckets and attempt as a single proposal. Verify that the provider sees only a closed reservation, then race settlement against a new evaluation. Include a changing external input and expiration between the pin and dispatch. The current example models one permanent budget unit. Rolling windows, provider uncertainty, proof reclamation and open-ended history of successful writes need separate treatment. Contended keys can make the recursive predecessor join expensive as successful history grows.
+The [reservation cycle](2026-12-14-reservation-cycle.md) exercises a complete workflow over this resolver. It covers rolling budgets, proof replacement, external expiration before dispatch and settlement after an owner changes. The experiment assumes definitive provider replies and retains successful writes. Contended keys can make the recursive predecessor join expensive as successful history grows.
