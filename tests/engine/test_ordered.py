@@ -48,6 +48,21 @@ def test_unknown_predecessor(mz, monkeypatch):
             assert journal.append(db, "P", "s4", "porch") == 4
             assert not rows("SELECT * FROM dispatch")
             assert sent == [1, 2, 3, 4]
+
+            def prefix():
+                return dict(
+                    rows("""
+                    SELECT k, eid FROM members JOIN reads_by_node USING (eid)
+                    WHERE source='journal.entries' AND k IN ('P/1', 'P/2', 'P/3', 'P/4')
+                """)
+                )
+
+            previous = prefix()
+            assert len(previous) == 4
+            journal.append(db, "P", "s5", "mailroom")
+            await until(lambda: rows("SELECT value FROM workflow_outputs") == [(5,)])
+            assert prefix() == previous
+            assert sent == [1, 2, 3, 4, 5]
         await task
 
     with scratch(mz) as db:
