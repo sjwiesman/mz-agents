@@ -4,12 +4,17 @@ import asyncio
 import random
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import Literal
 from uuid import uuid4
 
 from psycopg import AsyncConnection, sql
 from psycopg.pq import TransactionStatus
 
 type Keys = set[tuple[str, str]]
+
+
+class Contended(Exception):
+    """An uncommitted step can yield its slot until SQL restores its hint."""
 
 
 async def announce(db: AsyncConnection, ticket: str, keys: Keys) -> None:
@@ -51,7 +56,9 @@ async def proposal(db: AsyncConnection, keys: Keys) -> AsyncGenerator[str]:
 
 
 @asynccontextmanager
-async def certify(db: AsyncConnection, keys: Keys, *, outer: bool = False) -> AsyncGenerator[None]:
+async def certify(
+    db: AsyncConnection, keys: Keys, *, phase: Literal["owner", "reserve", "settle", "sweep"]
+) -> AsyncGenerator[None]:
     """Only validation can authorize a write. Recheck all mutable inputs inside."""
     if not keys:
         yield
@@ -59,18 +66,17 @@ async def certify(db: AsyncConnection, keys: Keys, *, outer: bool = False) -> As
     delay = 0.04
     retry = False
     while True:
-        # A sweep drains existing writers. Only outermost proposals wait
-        # at its entrance, so that those writers can finish settlement.
+        # Only a settlement with a reply in hand or a sweep retries here.
+        # An uncommitted owner can relinquish all its tickets instead.
         if retry:
             await asyncio.sleep(random.uniform(0, delay))
             delay = min(0.5, delay * 2)
-            if outer and await present(db, "sweep"):
-                continue
             occupied = [await present(db, scope, key) for scope, key in keys]
             if any(occupied):
                 continue
         async with proposal(db, keys) as ticket:
-            if outer:
+            # A sweep drains existing owners. Their nested writes may finish.
+            if phase == "owner":
                 row = await (
                     await db.execute(
                         "SELECT 1 FROM certified WHERE ticket=%s AND NOT EXISTS "
@@ -84,6 +90,11 @@ async def certify(db: AsyncConnection, keys: Keys, *, outer: bool = False) -> As
             if valid:
                 yield
                 return
+        if phase in ("owner", "reserve"):
+            # Desynchronize peers that observed each other before either
+            # could certify. Closure restores the owner's subscription hint.
+            await asyncio.sleep(random.uniform(0, delay))
+            raise Contended
         retry = True
 
 
@@ -95,7 +106,7 @@ async def present(db: AsyncConnection, scope: str, key: str = "") -> bool:
 @asynccontextmanager
 async def sweep(db: AsyncConnection) -> AsyncGenerator[None]:
     """Drain writers and invalidate speculative pins older than the last delete."""
-    async with certify(db, {("sweep", "")}):
+    async with certify(db, {("sweep", "")}, phase="sweep"):
         while await (await db.execute("SELECT 1 FROM outstanding WHERE scope <> 'sweep' LIMIT 1")).fetchone():
             await asyncio.sleep(0.05)
         try:

@@ -49,9 +49,11 @@ class Demo:
                         worker.result()
                         raise RuntimeError("worker disconnected")
                 with self.db.transaction():
-                    # Admission removes dispatchable work before a receipt arrives.
+                    # Certification retracts a hint before the corresponding
+                    # write is visible. Check in-flight tickets at this pin.
                     if not self.rows("""
                         SELECT owner FROM dispatch
+                        UNION ALL SELECT ticket FROM outstanding
                         UNION ALL SELECT owner FROM unresolved
                         UNION ALL SELECT owner FROM needed_calls
                         LIMIT 1

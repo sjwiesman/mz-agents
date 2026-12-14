@@ -90,6 +90,7 @@ def test_static_engine_and_query_shapes(mz: str) -> None:
                 ("review:1",),
             ),
             ("SELECT * FROM eligible WHERE owner=%s", ("review:1",)),
+            ("SELECT * FROM ready_requests WHERE owner=%s LIMIT 1", ("review:1",)),
             ("SELECT *,mz_now()::text FROM provider_work WHERE owner=%s LIMIT 1", ("review:1",)),
             ("SELECT step_key,result FROM sealable WHERE owner=%s LIMIT 1", ("review:1",)),
             ("SELECT result FROM step_values WHERE step_key=%s", ("seal",)),

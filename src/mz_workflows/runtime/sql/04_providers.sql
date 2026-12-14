@@ -176,20 +176,41 @@ WHERE blocked IS NULL;
 
 CREATE INDEX eligible_idx ON eligible (owner);
 
+-- Encode bucket pairs here so both the dispatcher and the executor use
+-- the same conflict keys, even when values contain delimiters.
 CREATE VIEW provider_work AS
-SELECT *
-FROM capacity
+SELECT c.*,
+       CASE WHEN budget IS NOT NULL THEN jsonb_build_array(budget, bucket)::text END AS business_key,
+       CASE WHEN meter IS NOT NULL THEN jsonb_build_array(meter, pool)::text END AS meter_key,
+       CASE WHEN target IS NULL THEN 'cleanup' ELSE 'provider' END AS meter_lane
+FROM capacity c
 WHERE blocked IS NULL OR blocked IN ('impossible', 'exhausted');
 
 CREATE INDEX provider_work_idx ON provider_work (owner);
 
--- Notifications are hints. A reconnect takes the same snapshot as a cold
--- start. The writer checks graph work before each separate admission.
+-- Suppress occupied resources and buckets only when selecting hints. The
+-- final authorization reads provider_work while holding its own tickets.
+CREATE VIEW ready_requests AS
+SELECT p.*
+FROM provider_work p
+WHERE NOT EXISTS (SELECT 1 FROM outstanding WHERE scope = 'resource' AND k = p.resource)
+  AND NOT EXISTS (SELECT 1 FROM outstanding WHERE scope = 'business' AND k = p.business_key)
+  AND NOT EXISTS (SELECT 1 FROM outstanding WHERE scope = p.meter_lane AND k = p.meter_key);
+
+CREATE INDEX ready_requests_idx ON ready_requests (owner);
+
+-- An announcement retracts its owner's hints. Closing the last conflicting
+-- ticket restores any remaining work, so a losing executor can give up
+-- its slot without polling or missing the next opportunity to make progress.
 CREATE VIEW dispatch AS
-SELECT owner FROM work
-UNION ALL
-SELECT owner FROM sealable
-UNION ALL
-SELECT owner FROM provider_work;
+SELECT d.owner
+FROM (
+    SELECT owner FROM work
+    UNION ALL
+    SELECT owner FROM sealable
+    UNION ALL
+    SELECT owner FROM ready_requests
+) d
+WHERE NOT EXISTS (SELECT 1 FROM outstanding WHERE scope = 'owner' AND k = d.owner);
 
 CREATE INDEX dispatch_idx ON dispatch (owner);

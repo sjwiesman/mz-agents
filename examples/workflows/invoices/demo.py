@@ -50,7 +50,7 @@ async def running(url: str, log: Path):
 
 @asynccontextmanager
 async def controlled(url: str, log: Path):
-    """Pause the single writer at exact boundaries between graph work and admission."""
+    """Pause this executor between graph work and admission."""
     ready = asyncio.Future[ServerConnection]()
 
     async def accept(socket):
@@ -99,8 +99,12 @@ async def demonstrate(url: str) -> None:
         async def settle(worker, *, wake=False):
             async with asyncio.timeout(30):
                 while (
-                    db.execute("SELECT owner FROM dispatch LIMIT 1").fetchone()
-                    or db.execute("SELECT operation FROM unresolved WHERE owner <> 'review:lost'").fetchone()
+                    db.execute("""
+                        SELECT owner FROM dispatch
+                        UNION ALL SELECT ticket FROM outstanding
+                        UNION ALL SELECT operation FROM unresolved WHERE owner <> 'review:lost'
+                        LIMIT 1
+                    """).fetchone()
                     or (
                         db.execute("SELECT operation FROM unresolved WHERE owner = 'review:lost'").fetchone()
                         and not requests("lost")

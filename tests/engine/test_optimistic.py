@@ -5,7 +5,7 @@ import asyncio
 from psycopg.conninfo import make_conninfo
 
 from mz_workflows import App, Budget, Ctx, Operation
-from mz_workflows.runtime import engine, maintenance
+from mz_workflows.runtime import certification, engine, maintenance
 from mz_workflows.sdk import worker
 from tests.engine.test_effects import connection
 from tests.engine.test_parallel import wait_for
@@ -66,7 +66,7 @@ def test_two_runtimes(mz, monkeypatch):
                     change("c", "quota")
                     change("d", "quota")
                     await wait_for(lambda: len(rows("SELECT * FROM workflow_outputs")) == 3)
-                    await wait_for(lambda: not rows("SELECT * FROM dispatch"))
+                    await wait_for(lambda: rows("SELECT blocked FROM capacity") == [("business",)])
                     assert rows("SELECT used FROM budget_usage WHERE lane='business'") == [(1,)]
                     assert len(sent) == 2 and sent[-1].key in ("c", "d")
                     assert rows("SELECT count(*) FROM operation_history") == [(2,)]
@@ -79,6 +79,50 @@ def test_two_runtimes(mz, monkeypatch):
                         t.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
             assert not rows("SELECT * FROM outstanding")
+
+    asyncio.run(run())
+
+
+def test_occupied_owner_yields_socket(mz, monkeypatch):
+    app = App("occupied")
+    driver = app.view("app.driver", "id", Input)
+    evaluating = asyncio.Event()
+    release = asyncio.Event()
+    original = worker.evaluate
+
+    @app.workflow(over=driver)
+    async def decide(ctx: Ctx, row: Input) -> str:
+        return row.mode
+
+    async def paused(app, job, *args):
+        if job.owner == "decide:a":
+            evaluating.set()
+            await release.wait()
+        return await original(app, job, *args)
+
+    monkeypatch.setattr(worker, "evaluate", paused)
+
+    async def run():
+        async with deployed(mz, app) as (db, change, rows, _):
+            url = make_conninfo(mz, dbname=db.info.dbname)
+            change("a", "busy")
+            async with engine.listen(app, url, workers=1) as address, asyncio.timeout(25):
+                peer = asyncio.create_task(worker.serve(app, address))
+                try:
+                    await evaluating.wait()
+                    # A different executor occupies a after the subscription
+                    # delivered its hint. Only one worker is available for b.
+                    async with certification.proposal(db, {("owner", "decide:a")}):
+                        change("b", "free")
+                        release.set()
+                        await wait_for(lambda: rows("SELECT value FROM workflow_outputs") == [("free",)])
+                        assert not rows("SELECT * FROM dispatch WHERE owner='decide:a'")
+                    await wait_for(lambda: len(rows("SELECT * FROM workflow_outputs")) == 2)
+                    assert not peer.done()
+                finally:
+                    release.set()
+                    peer.cancel()
+                    await asyncio.gather(peer, return_exceptions=True)
 
     asyncio.run(run())
 

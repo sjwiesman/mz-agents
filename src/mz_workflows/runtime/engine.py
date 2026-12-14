@@ -16,7 +16,7 @@ from websockets.exceptions import ConnectionClosed
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError, decode, reply
-from mz_workflows.runtime.certification import Keys, certify
+from mz_workflows.runtime.certification import Contended, Keys, certify
 from mz_workflows.runtime.dispatch import Dispatch
 from mz_workflows.runtime.evidence import Declaration, Ledger, Observation, Proof, node_key
 from mz_workflows.sdk.app import App, encode
@@ -307,7 +307,7 @@ async def settle(db: DB, app: App, row: dict, attempt: str, outcome: pb.Outcome)
 async def provider(db: DB, owner: str, resource: str | None = None) -> dict | None:
     async with db.cursor(row_factory=dict_row) as cur:
         if resource is None:
-            await cur.execute("SELECT * FROM provider_work WHERE owner=%s LIMIT 1", (owner,))
+            await cur.execute("SELECT * FROM ready_requests WHERE owner=%s LIMIT 1", (owner,))
         else:
             await cur.execute(
                 "SELECT *,mz_now()::text AS stamp FROM provider_work WHERE owner=%s AND resource=%s LIMIT 1",
@@ -318,11 +318,10 @@ async def provider(db: DB, owner: str, resource: str | None = None) -> dict | No
 
 def charges(row: dict) -> Keys:
     keys = set()
-    if row["budget"]:
-        keys.add(("business", digest("bucket", [row["budget"], row["bucket"]])))
-    if row["meter"]:
-        lane = "provider" if row["target"] is not None else "cleanup"
-        keys.add((lane, digest("bucket", [row["meter"], row["pool"]])))
+    if row["business_key"] is not None:
+        keys.add(("business", row["business_key"]))
+    if row["meter_key"] is not None:
+        keys.add((row["meter_lane"], row["meter_key"]))
     return keys
 
 
@@ -414,9 +413,9 @@ async def admit(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
     # The executor retains authority over the owner and resource through
     # settlement. A budget bucket only needs exclusion until the durable
     # reservation is visible. Independent providers can overlap their calls.
-    async with certify(db, {("owner", owner), ("resource", hint["resource"])}, outer=True):
+    async with certify(db, {("owner", owner), ("resource", hint["resource"])}, phase="owner"):
         keys = charges(hint)
-        async with certify(db, keys):
+        async with certify(db, keys, phase="reserve"):
             reserved = await reserve(db, owner, hint)
         if isinstance(reserved, bool):
             return reserved
@@ -429,7 +428,7 @@ async def admit(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
                 return True
         await socket.send(frame.SerializeToString())
         answer = decode(await socket.recv(), "outcome", pin=frame)
-        async with certify(db, keys):
+        async with certify(db, keys, phase="settle"):
             await settle(db, app, row, attempt, answer.outcome)
         return True
 
@@ -492,7 +491,7 @@ async def step(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
         await db.execute("ROLLBACK")
     if work is None:
         if await one(db, "SELECT 1 FROM sealable WHERE owner=%s LIMIT 1", owner):
-            async with certify(db, {("owner", owner)}, outer=True):
+            async with certify(db, {("owner", owner)}, phase="owner"):
                 seal = await one(db, "SELECT step_key,result FROM sealable WHERE owner=%s LIMIT 1", owner)
                 if seal:
                     await insert(db, "seals", [seal])
@@ -502,7 +501,7 @@ async def step(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
     # Private evaluation never needs exclusive ownership. A concurrent
     # successor invalidates our predecessor. Proofs for obsolete inputs
     # remain subject to SQL witness validation before publication.
-    async with certify(db, {("owner", owner)}, outer=True):
+    async with certify(db, {("owner", owner)}, phase="owner"):
         cut = await one(db, "SELECT stamp FROM last_sweep")
         if cut and cut[0] is not None and int(job.read_at) <= cut[0]:
             return True
@@ -550,6 +549,8 @@ async def drive(db_url: str, socket: ServerConnection, app: App, timeout: float,
             try:
                 async with asyncio.timeout(timeout):
                     revisit = await step(db, socket, app, owner)
+            except Contended:
+                revisit = False
             finally:
                 dispatch.finish(owner, revisit)
 
