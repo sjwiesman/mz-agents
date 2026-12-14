@@ -49,19 +49,17 @@ class Demo:
                         worker.result()
                         raise RuntimeError("worker disconnected")
                 with self.db.transaction():
-                    # Certification retracts a hint before the corresponding
-                    # write is visible. Check in-flight tickets at this pin.
+                    # Closed but still necessary work produces another dispatch.
                     if not self.rows("""
                         SELECT owner FROM dispatch
-                        UNION ALL SELECT ticket FROM outstanding
-                        UNION ALL SELECT owner FROM unresolved
-                        UNION ALL SELECT owner FROM needed_calls
+                        UNION ALL SELECT ticket FROM pending_tickets
                         LIMIT 1
                     """):
                         actual = self.rows("""
-                            SELECT workflow || ':' || row_key, value, valid
-                            FROM workflow_outputs LEFT JOIN decision_status USING (workflow, row_key)
+                            SELECT workflow || ':' || row_key, last_value, valid FROM decision_status
                         """)
+                        current = dict(self.rows("SELECT owner, value FROM workflow_outputs"))
+                        assert current == {k: v for k, v, valid in actual if valid}
                         break
                 await asyncio.sleep(0.1)
         values = {key: value for key, value, _ in actual}

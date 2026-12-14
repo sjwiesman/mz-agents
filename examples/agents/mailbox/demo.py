@@ -10,11 +10,11 @@ from mz_workflows.runtime import journal
 
 def setup(db):
     journal.install(db)
-    journal.append(db, "alice", "a", "My project is CEDAR-27. Repeat its name.")
 
 
 async def main():
     async with sandbox(app, setup) as demo:
+        await journal.append(demo.db, "alice", "a", "My project is CEDAR-27. Repeat its name.")
         # Each committed response stays independently addressable. The workflow
         # output supplies the current answer, while the view supplies the history.
         demo.db.execute("""
@@ -34,9 +34,9 @@ async def main():
         await demo.restart(app)
         # Request IDs belong to a stream. The duplicate Alice request after
         # restart recovers the original position without another generation.
-        journal.append(demo.db, "bob", "a", "My project is LILAC-53. Repeat its name.")
-        journal.append(demo.db, "alice", "b", "What is the name of my project?")
-        retry = journal.append(demo.db, "alice", "b", "What is the name of my project?")
+        await journal.append(demo.db, "bob", "a", "My project is LILAC-53. Repeat its name.")
+        await journal.append(demo.db, "alice", "b", "What is the name of my project?")
+        retry = await journal.append(demo.db, "alice", "b", "What is the name of my project?")
         assert retry == 2
         replies = await demo.outputs()
         assert "CEDAR-27" in replies["thread:alice"] and "LILAC-53" in replies["thread:bob"]

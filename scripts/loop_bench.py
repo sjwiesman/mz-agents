@@ -20,11 +20,11 @@ from pydantic import BaseModel
 
 from mz_workflows import App, Continue, Ctx, Operation, Stop, agents
 from mz_workflows.agents import Agent, Call, Final, Limits, Reply, Request, Tool, run_agent
-from mz_workflows.cli import DEFAULT_URL
 from mz_workflows.protocol import framed
-from mz_workflows.runtime import engine
-from mz_workflows.runtime.install import install
-from mz_workflows.runtime.maintenance import maintain
+from tests.baseline import engine
+from tests.baseline.cli import DEFAULT_URL
+from tests.baseline.install import install
+from tests.baseline.maintenance import maintain
 from tests.engine.test_effects import connection
 from tests.engine.test_loop_cost import Meter
 from tests.reference.db import scratch
@@ -385,7 +385,8 @@ async def run(url, series, n, container, report):
 
 async def retention(url, n, report):
     """Measure the standing suffix while an earlier observation blocks the current attempt."""
-    from tests.engine.test_loops import app as forest, lab, ran
+    from tests.baseline.forest import lab
+    from tests.engine.test_loops import app as forest, ran
 
     async with lab(url, forest, size=n) as (rows, edit, tick, drain), connection(forest, batch_size=n) as socket:
         worker = Meter(socket)

@@ -7,8 +7,8 @@ from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
 from mz_workflows import App, Budget, Ctx, EffectFailed, Measured, ObservationFailed, Operation, Retry, Retryable
-from mz_workflows.runtime import engine
-from mz_workflows.runtime.install import install
+from tests.baseline import engine
+from tests.baseline.install import install
 from tests.engine.test_effects import connection
 from tests.reference.db import scratch
 
@@ -382,7 +382,7 @@ def test_unknown_survives_refusal_and_window(mz):
 
 
 def test_expiry_between_evaluation_and_send(mz):
-    from mz_workflows.runtime.maintenance import maintain
+    from tests.baseline.maintenance import maintain
 
     app = App("expiry")
     driver = app.view("app.driver", "id", Input)

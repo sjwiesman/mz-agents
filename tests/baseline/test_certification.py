@@ -6,8 +6,8 @@ from typing import LiteralString, cast
 
 from psycopg.conninfo import make_conninfo
 
-from mz_workflows.runtime import certification as occ, engine
-from mz_workflows.runtime.install import SQL
+from tests.baseline import certification as occ, engine
+from tests.baseline.install import SQL
 from tests.reference.db import scratch
 
 

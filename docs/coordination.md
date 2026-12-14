@@ -4,7 +4,7 @@ A workflow still has one owner per driver key. Changing how you key the inputs c
 
 ## Record only what the application needs
 
-If the source already supplies stable ordered events, project those events directly. If the application needs to establish a local acceptance order, install the optional [journal schema](../src/mz_workflows/runtime/journal.sql) once in a fresh database **before** installing the workflow. It lives outside `mw`. The application writer must use a trusted connection. The SDK worker never opens one.
+If the source already supplies stable ordered events, project those events directly. If the application needs to establish a local acceptance order, install the optional [journal schema](../src/mz_workflows/runtime/journal.sql) once in a fresh database **before** installing the workflow. It bootstraps the shared `mw` log and exposes indexed projections in `journal`. The application writer must use a trusted connection. The SDK worker never opens one.
 
 ```python
 import psycopg
@@ -12,22 +12,29 @@ from mz_workflows.runtime import journal
 
 with psycopg.connect(url, autocommit=True) as db:
     journal.install(db)  # once for this database
-    position = journal.append(db, "parcel/P", "scan-7", "locker")
+
+
+# After workflow installation and runtime startup
+async def scan(url):
+    with psycopg.connect(url, autocommit=True) as db:
+        return await journal.append(db, "parcel/P", "scan-7", "locker")
 ```
 
 The first position is 1. A fresh request advances just that stream. The body is exact text. For structured requests, choose a stable encoding. Reusing an ID and identical text returns its position even after a lost response. Reusing it with different text raises `ValueError`. A transport error leaves the outcome uncertain until the same request is retried. Do not generate a new ID on retry.
 
-The [append statement](../src/mz_workflows/runtime/journal.py) reads an indexed head and an indexed ID binding in one local conditional insert. It requires an idle autocommit connection. [Materialize documents restrictions on INSERT from SELECT](https://materialize.com/docs/sql/insert/), including interference with other writes. Do not use this helper as a general high-volume ingestion path. No direct inserts, updates or deletes may bypass the helper. A separate writer with arbitrary table permissions could break uniqueness. Keep the data for as long as positions or retries matter. Runtime maintenance never prunes the journal.
+[Submit](../src/mz_workflows/runtime/journal.py) with `journal.submit(db, stream, request_id, body)` for a blind write. It returns a fresh proposal ticket immediately after insertion. `await journal.append(...)` also waits for the indexed permanent binding on that connection. Use separate idle autocommit connections for concurrent callers. The ordering subscription must already be live. The application needs no connected SDK worker to establish positions.
+
+Each request writes its stream and request ID against the initial prefix. The first survivor binds the body. SQL ranks bindings per stream by native timestamp and ticket. New requests append to the order. A checkpoint preserves the original ordering pair and body. Journal history grows indefinitely and ranking can be expensive for long streams. Keep the log private to trusted writers.
 
 The [SDK projections](../src/mz_workflows/journal.py) expose all local streams in this database. Use one journal per trust boundary, with appropriate application authorization. A workflow over `Journal.entries` receives every entry, including any written for other uses. Use dedicated databases or explicitly filtered application views to separate workloads. The examples use separate databases.
 
 ## First claim
 
 ```python
-won = journal.claim(db, "show-19/seat-42", "checkout-a", "customer-7")
+won = await journal.claim(db, "show-19/seat-42", "checkout-a", "customer-7")
 ```
 
-Dedicate the stream to this resource and generation. The request at position one is the permanent winner. Every caller gets a stable result for its ID in one database round trip on a fresh request, even without a running worker. Two concurrent requests may finish in a different order from their acceptance order. A retry of the winner returns true. Admission of later requests records their losses. To sell a released seat again, the application must authorize a **new generation** and retire the old one from use.
+Dedicate the stream to this resource and generation. The request at position one is the permanent winner. Every caller gets a stable result for its ID once its binding becomes visible. Two concurrent requests may finish in a different order from their acceptance order. A retry of the winner returns true. Admission of later requests records their losses. To sell a released seat again, the application must authorize a **new generation** and retire the old one from use.
 
 This decides ownership only where this database is the authority. A sale at a second box office that does not consult the journal is outside the guarantee. Use an external conditional transaction if that box office is authoritative. For a continuously revisable ranking, use [Studios](../examples/workflows/studios/app.py) instead.
 
@@ -48,9 +55,9 @@ async def apply(ctx, i: int, count: int, stream: str) -> Continue[int] | Stop[in
     return Continue(count + 1)
 ```
 
-Register the transition on a workflow over `log.streams`, grant reads of `log.entries` and give `deliver` a commit key containing the stream and position. See the [complete example](../examples/workflows/ordered/app.py). The driver projects only the stream name. Its payload stays equal on append. The loop wakes on the absent tail and reuses earlier receipts. The workflow output is the last published prefix. During repair check `decision_status.valid` before treating it as current.
+Register the transition on a workflow over `log.streams`, grant reads of `log.entries` and give `deliver` a commit key containing the stream and position. See the [complete example](../examples/workflows/ordered/app.py). The driver projects only the stream name. Its payload stays equal on append. The loop wakes on the absent tail and reuses earlier receipts. The workflow output is the current completed prefix. During repair the previous prefix is available in `decision_status.last_value`.
 
-The order is local acceptance order. For a producer-defined order use the producer's sequence numbers and read the next exact number. A gap then stops the loop until that row arrives. A stable opaque event ID alone cannot reveal a missing predecessor. Unknown outcomes wait for [reconciliation](protocol.md#provider-requests-and-recovery). A terminal refusal requires an explicit policy such as recording a rejection and continuing. The ordered example deliberately fails closed. Long streams require retained evidence and are subject to the [loop position and frame limits](../README.md#reuse-a-loop-across-changes).
+The order is local acceptance order. For a producer-defined order use the producer's sequence numbers and read the next exact number. A gap then stops the loop until that row arrives. A stable opaque event ID alone cannot reveal a missing predecessor. The experiment requires definitive replies. A terminal refusal requires an explicit policy such as recording a rejection and continuing. The ordered example deliberately fails closed. Long streams require retained evidence and are subject to the [loop position and frame limits](../README.md#reuse-a-loop-across-changes).
 
 ## Conversation mailbox
 
@@ -85,7 +92,7 @@ The limit admits connections. It does not spawn processes. Each active connectio
 
 Use one driver per independent job. The [batch demo](../examples/workflows/batch/demo.py) uses two local WebSocket workers and an indexed aggregate. An edit to one page requires just one new provider answer. An individual loop's dependent transitions remain ordered. `ctx.all` still describes a wait set within one owner. It gives no guarantee of simultaneous dispatch.
 
-Separate runtime processes can subscribe to the same installation. Each rechecks SQL after announcing the exact keys it needs. Independent owners and provider calls can overlap. Competing writes to one owner, resource or budget bucket must pass certification. A database session loss can leave an [abandoned ticket](protocol.md#abandoned-writers). More runtimes increase speculative work as well as execution capacity. See [the protocol](protocol.md#worker-concurrency) for wakeups, disconnects and capacity.
+One runtime consumes the ordering feed and dispatches each authorized operation once. Independent owners and provider calls can overlap. Materialize selects a compatible set of reservations across all their resources and quotas. See [the protocol](protocol.md#worker-concurrency).
 
 ## Human review inbox
 

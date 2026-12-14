@@ -10,8 +10,9 @@ from pydantic import BaseModel
 
 from mz_workflows import App, Continue, Ctx, Operation, Stop
 from mz_workflows.runtime import engine
+from mz_workflows.runtime.cycle import checkpoint
 from mz_workflows.runtime.install import install
-from mz_workflows.runtime.maintenance import maintain
+from mz_workflows.runtime.prefix import feed, maintain, publish
 from tests.engine.test_effects import connection
 from tests.reference.db import scratch
 
@@ -103,15 +104,28 @@ async def lab(mz, app, size=13):
         def rows(query, *args):
             return db.execute(query, args).fetchall()
 
-        async with await engine.connect(url) as writer:
+        async with await engine.connect(url) as writer, feed(url) as stream:
 
             async def tick(worker):
-                return await engine.step(writer, worker, app, "decide:i")
+                # Step a single SQL notification through a controlled cut.
+                # A reservation and its provider answer count as one exchange.
+                hints = rows("SELECT * FROM dispatch ORDER BY kind, resource LIMIT 1")
+                if not hints:
+                    return False
+                hint = hints[0]
+                await engine.step(writer, worker, app, hint)
+                await publish(writer, await anext(stream))
+                if hint[0] == "reserve":
+                    [delivery] = rows("SELECT * FROM dispatch WHERE kind='deliver'")
+                    await engine.step(writer, worker, app, delivery)
+                    await publish(writer, await anext(stream))
+                return True
 
             async def drain(worker, limit=200, *, prune=False):
                 for _ in range(limit):
                     if not await tick(worker):
                         if prune:
+                            await checkpoint(writer)
                             while await maintain(writer):
                                 pass
                         return
@@ -179,7 +193,7 @@ def test_fixture(mz, batch_size):
             assert len([o for o in sent if o.target is None]) == 7
             if batch_size:
                 await drain(worker, prune=True)
-                assert set(rows("SELECT eid FROM by_id")) == set(rows("SELECT eid FROM members"))
+                assert set(rows("SELECT eid FROM evaluations")) == set(rows("SELECT eid FROM members"))
                 rng = Random(41)
                 for _ in range(12):
                     await check({rng.randrange(13): rng.choice([-1, 2, 3, 15]), 5: rng.randrange(1, 17)})

@@ -2,7 +2,7 @@
 
 import asyncio
 
-from mz_workflows.runtime.dispatch import Dispatch
+from tests.baseline.dispatch import Dispatch
 
 
 def test_hints():

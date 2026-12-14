@@ -2,7 +2,9 @@
 
 A row in a Materialize view drives an async Python function. Its return is published in an indexed materialized view. Other workflows can read that output, and SQL tracks when the evidence behind it changes.
 
-The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps, external observations, absolute timers and two kinds of actions. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. See the [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) for implementation status and cost measurements.
+The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps, external observations, absolute timers and two kinds of actions. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. The [engine](docs/protocol.md#worker-concurrency) appends proposals blindly. Materialize decides which survive, which proofs remain valid and which effects may run.
+
+**Research scope.** Start one uninterrupted runtime per installation and connect as many stateless workers as needed. Providers must give definitive answers. Runtime failure, replaying a subscription and upgrading a running installation are outside the model.
 
 | Primitive | Use it to |
 | --- | --- |
@@ -35,7 +37,7 @@ The [coordination plan](docs/plans/2026-12-13-materialize-coordination.md) separ
 
 | Requirement | Implementation |
 | --- | --- |
-| Accept a first claim immediately | [Claim](examples/workflows/claims/demo.py) a fresh resource generation with one conditional insert. |
+| Choose the first claim | [Claim](examples/workflows/claims/demo.py) a fresh resource generation through the shared ordering feed. |
 | Wait for every preceding acknowledgment | [Fold a journal](examples/workflows/ordered/app.py) in order using `ctx.loop` and awaited commits. |
 | Resume a conversation | [Seal each answer](examples/agents/mailbox/app.py), acknowledge delivery, then advance. |
 | Reverse a partial itinerary | [Run an immutable saga](examples/workflows/saga/app.py) with a typed inverse for each forward receipt. |
@@ -75,7 +77,7 @@ async def review(ctx: Ctx, invoice: Invoice) -> str:
     return "short"
 ```
 
-At four units out of ten the invoice is short. Sleeping publishes the hold. Deliver one more unit and only the helper runs. At ten the decision returns `"matched"` and releases the hold. If the invoice stays short until the deadline, the workflow checks permission and awaits a reminder receipt. The demo uses scripted providers and verifies their request log across withdrawal and restart.
+At four units out of ten the invoice is short. Sleeping publishes the hold. Deliver one more unit and only the helper runs. At ten the decision returns `"matched"` and releases the hold. If the invoice stays short until the deadline, the workflow checks permission and awaits a reminder receipt. The demo uses scripted providers and verifies their request log across withdrawal and reappearance.
 
 ## Reuse a loop across changes
 
@@ -118,7 +120,7 @@ from mz_workflows import Budget, Retry
 rates = Budget("rates", limit=100, window_ms=60_000)
 
 
-@app.observable(version="1", ttl_ms=60_000, calls=rates, retry=Retry(max_attempts=2))
+@app.observable(version="1", ttl_ms=60_000, calls=rates, retry=Retry(timeout_ms=5000))
 async def rate(po: str) -> int:
     return await lookup_rate(po)
 
@@ -142,8 +144,8 @@ A workflow may also declare `observes=[rate]` directly. Observations share answe
 Register an async handler with `@app.action("maintain", key=...)` or `@app.action("commit", key=...)` and give the workflow permission through `actions=[...]`. The handler takes one `Operation[Target, Receipt]` and returns a typed receipt. See [hold and remind](examples/workflows/invoices/app.py). The key function must deterministically produce nonempty text. Include tenant and business generation in the key whenever they distinguish obligations.
 
 - A maintained resource belongs to one workflow, driver key and action subkey. The handler receives the previous confirmed value and receipt, the requested target, and an operation ID. Support setting, replacing and clearing in that handler. A clear has `op.target is None`. Use the owner and subkey to address the resource. The provider must deduplicate the same operation ID across all possible deliveries. Use a provider revision from the prior receipt for conditional replacement when available.
-- A commit belongs to the action and business key across all drivers. Admission fixes its payload. Reusing that key with a different payload blocks the request and exposes it in `mw.conflicts`.
-- Use `op.id` as the provider idempotency key. Raise `EffectFailed` only for a definitive refusal. A timeout or lost reply leaves an attempt in `mw.unresolved` and prevents competing operations. The default is one attempt. See [recovery](docs/protocol.md#provider-requests-and-recovery).
+- A commit belongs to the action and business key across all drivers. A definitive answer fixes its payload. Reusing that key with a different payload blocks the request.
+- Use `op.id` as the provider idempotency key. Raise `EffectFailed` only for a definitive refusal. An indeterminate response stops the experiment. See [settlement](docs/protocol.md#provider-requests-and-settlement).
 
 **Await when you need the receipt.** Only explicitly awaited requests can start before a return or future timer. A later accepted decision omitting an awaited maintain still requests cleanup. An admitted commit survives omission. Failure during a replacement preserves applied resources, including any acquired by earlier awaits.
 
@@ -155,9 +157,9 @@ Pass an absolute timezone-aware datetime to `sleep_until`. Materialize wakes the
 
 Use `budget=` on an action for a rolling business limit and `calls=` on an action or observation to meter provider attempts. The same budget name shares capacity within its lane. By default one request costs one unit in a common partition. Supply `partition=lambda owner, request: request.vendor` and `units=lambda request: request.cents` to limit business value per vendor. For observations the functions receive the observation arguments, with the owner prepended only for partitioning. Use exact nonnegative integers.
 
-An admission consumes its business charge once. Each attempt reserves provider capacity, including a retry. Cache hits consume neither. A handler can return `Measured(value, units)` with return annotation `Measured[T]` to settle actual usage. Reserve an upper bound for a hard limit. Estimates provide approximate limits. A lost report consumes the full reservation. Clearing a maintained resource uses separate provider capacity.
+Same-pin requests can share the remaining capacity. A winning reservation charges all applicable lanes at once. Cache hits and skipped deliveries cost nothing. Return `Measured(value, units)` with annotation `Measured[T]` to settle actual usage. A provider must stay within its reservation. Completed charges expire from settlement time. Clearing a maintained resource uses separate provider capacity.
 
-`Retry(max_attempts=3, backoff_ms=500, timeout_ms=2000)` allows up to three tries with increasing delays. Raise `Retryable` only for a definite transient refusal. An uncertain write stays parked unless you set `dedup_ms` to a real provider guarantee covering deduplication **and return of the original result** for the same ID. The full timeout must fit inside the remaining window. Keep the handler timeout below the runtime’s work-item timeout, which defaults to 30 seconds. Observation failures after retry exhaustion use a bounded cooldown, configurable with `cooldown_ms`.
+Use `Retry(timeout_ms=2000)` to set a provider timeout. Keep it below the runtime’s work-item timeout, which defaults to 30 seconds. Installation rejects automatic retries, custom backoff, deduplication windows and custom cooldowns. A nondefinitive answer stops the experiment.
 
 ## Run a materialized agent
 
@@ -194,7 +196,7 @@ decision = await run_agent(ctx, supervisor, "Triage this ticket.", bindings=tick
 
 **Keep writes staged by default.** A tool without a handler returns a staged acknowledgment to the model. Validate the final output and the entire proposal set before declaring an action. The supervisor binds the account, region and hold key from the ticket. The model can supply only the tool's declared fields. Bindings are stored with the workflow. The OpenAI adapter sends only the selected prompt, schemas, instructions and exchanges. Never put credentials into workflow inputs.
 
-A handler receives `(ctx, bindings, validated_arguments)`. It can read or compute a finding. In a workflow it can also explicitly await a maintain or commit and return the receipt to the next model turn. Check authority before granting this access. A later failure preserves admitted commits and does not automatically undo a hold. [The admission tests](tests/engine/test_agents.py) exercise both paths.
+A handler receives `(ctx, bindings, validated_arguments)`. It can read or compute a finding. In a workflow it can also explicitly await a maintain or commit and return the receipt to the next model turn. Check authority before granting this access. A later failure preserves admitted commits and does not automatically undo a hold. [The agent scenarios](tests/examples/test_gallery.py) exercise both paths.
 
 Check live access before calling the agent. A denied or missing grant should return a safe decision. A changed grant invalidates the dependent path, including a pending model request. A provider call that already passed its final check can still finish. Use an access revision in the bindings when an authorization change should start a distinct conversation.
 
@@ -224,20 +226,18 @@ uv run python -m mz_workflows.cli run my_app:app
 uv run python -m mz_workflows.cli serve my_app:app
 ```
 
-Use `run my_app:app --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. Multiple runtimes can share an installation. Run a second with `--port 8889` and connect a matching worker with `serve my_app:app --connect ws://127.0.0.1:8889/connect`. Each runtime sees the same hints. Private evaluations can run twice. [Keyed certification](docs/protocol.md#worker-concurrency) protects publication, reservations and shared budgets. Use a fresh installation and matching workers for this protocol.
+Use `run my_app:app --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Wait for the runtime to print its socket address before submitting journal entries. Application input views may already contain rows.
 
 Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and helpers free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all helper inputs explicitly.
 
 ```sql
-SELECT workflow, row_key, value, valid
-FROM mw.workflow_outputs
-JOIN mw.decision_status USING (workflow, row_key);
+SELECT workflow, row_key, value FROM mw.workflow_outputs;
 ```
 
-The last accepted value stays visible during repair. Consumers needing current data must check `valid`. Workflow code reads a producer with `ctx.rows(producer).get(key)` and inherits its validity dependency. A successful null is a present row. Use indexing or supply a distinct default to distinguish absence. An authoritative driver removal withdraws the output.
+Invalidation immediately retracts the current return. For reporting during repair, query `mw.decision_status(workflow, row_key, last_value, valid)`. Workflow code reads a producer with `ctx.rows(producer).get(key)` and inherits its validity dependency. A successful null is a present row. Use indexing or supply a distinct default to distinguish absence. An authoritative driver removal withdraws the output.
 
 Duplicate keys block the affected key. A null key blocks the projection. Supply `readiness="schema.coverage"` when empty data could indicate a backfill or outage. That view must contain exactly one row with `ready = true` before the engine can rely on presence or absence. Without this optional check the projection is assumed complete.
 
-To reclaim unreachable history, run `uv run mz-workflows maintain --limit 128`. The command drains bounded batches against `MZ_URL`. A failed writer can leave a ticket blocking conflicting work. Follow [offline recovery](docs/protocol.md#abandoned-writers) before releasing one. Keep the database for the lifetime of its commitments and seals.
+To reclaim unreachable history, run `uv run mz-workflows maintain --limit 128`. The command checkpoints the retained graph and drains obsolete rows in batches. Keep the database for the lifetime of its commitments and seals.
 
 The [protocol](docs/protocol.md) explains the transaction boundaries and current limits. See [PLAN.md](PLAN.md) for tests and measurements.

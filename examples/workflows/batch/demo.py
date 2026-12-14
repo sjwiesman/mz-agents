@@ -26,8 +26,8 @@ async def main():
         demo.db.execute("""
             CREATE VIEW app.summary AS
             SELECT count(*) AS pages_checked, sum(value::text::int) AS missing
-            FROM mw.workflow_outputs JOIN mw.decision_status USING (workflow, row_key)
-            WHERE workflow = 'check' AND valid
+            FROM mw.workflow_outputs
+            WHERE workflow = 'check'
         """)
         demo.db.execute("CREATE DEFAULT INDEX ON app.summary")
         await demo.expect({"check:cover": 1, "check:map": 0, "check:index": 0, "check:credits": 0})

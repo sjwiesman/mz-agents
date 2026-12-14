@@ -36,7 +36,8 @@ Dispatch(i) ==
     /\ UNCHANGED <<live, admitted, meter, seen, published>>
 
 \* The reply remains bound to operation i. One independent provider
-\* transaction may advance the shared meter after the reply was pinned.
+\* transaction may advance the shared meter after the reply was pinned. Settlement
+\* advances the resource regardless of the shared meter.
 Prepare(i) ==
     /\ state[i] = "sent"
     /\ state' = [state EXCEPT ![i] = "prepared"]
@@ -51,7 +52,7 @@ Settle(i) ==
     /\ state[i] = "prepared"
     /\ i \in live \/ "owner" \notin Off
     /\ LET stale == seen[i] # meter
-       IN /\ state' = [state EXCEPT ![i] = IF stale THEN "sent" ELSE "settled"]
+       IN /\ state' = [state EXCEPT ![i] = "settled"]
           /\ calls' = [calls EXCEPT ![i] = IF stale /\ "resend" \in Off THEN @ + 1 ELSE @]
     /\ UNCHANGED <<live, admitted, meter, seen, published>>
 

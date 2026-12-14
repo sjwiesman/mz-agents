@@ -156,16 +156,18 @@ def test_writes_during_pin_and_before_publication(mz: str, monkeypatch) -> None:
                 assert left.qty == right.qty
                 return right.qty
 
-            original = engine.append
+            original = engine.submit
 
-            async def raced(conn, job, proofs):
-                await original(conn, job, proofs)
-                recorded.append(proofs[-1].result)
+            async def raced(conn, proposal):
+                import json
+
+                await original(conn, proposal)
+                recorded.append(json.loads(proposal.writes["nodes", proposal.ticket])[-1]["result"])
                 if len(recorded) == 2:
                     db.execute("INSERT INTO app.events VALUES ('a',5),('b',5)")
                 assert not db.execute("SELECT * FROM workflow_outputs").fetchall()
 
-            monkeypatch.setattr(engine, "append", raced)
+            monkeypatch.setattr(engine, "submit", raced)
             setup(db, app)
             db.execute("INSERT INTO app.events VALUES ('b',4)")
             url = make_conninfo(mz, dbname=db.info.dbname)
@@ -211,7 +213,8 @@ def test_helper_discovers_unavailable_input(mz: str) -> None:
                 await settle(db, worker)
                 db.execute("INSERT INTO app.events VALUES ('a',1)")
                 await settle(db, worker)
-                assert db.execute("SELECT value FROM workflow_outputs").fetchall() == [(4,)]
+                assert db.execute("SELECT last_value FROM decision_status").fetchall() == [(4,)]
+                assert not db.execute("SELECT value FROM workflow_outputs").fetchall()
                 assert db.execute("SELECT valid FROM decision_status").fetchall() == [(False,)]
                 db.execute("INSERT INTO app.ready VALUES (true)")
                 await settle(db, worker)
@@ -256,7 +259,7 @@ def test_readiness_withdrawal_and_successful_null(mz: str) -> None:
                 published = [("reader", '"null"'), ("review", "null")]
                 assert values() == published
                 db.execute("INSERT INTO app.stages VALUES (2,false,false)")
-                assert values() == published
+                assert not values()
                 assert db.execute("SELECT valid FROM decision_status").fetchall() == [(False,)] * 2
                 assert not db.execute("SELECT * FROM work").fetchall()
                 db.execute("INSERT INTO app.stages VALUES (3,true,false)")

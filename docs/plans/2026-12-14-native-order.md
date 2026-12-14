@@ -1,5 +1,7 @@
 # Optimistic transactions on one live subscription
 
+> Historical experiment. See the [installed engine](2026-12-14-blind-writes.md) for current behavior. The original implementation and results are available at `3ce6b64`.
+
 This is an executable reference on Materialize. The deployed runtime still uses [keyed certification](2026-12-14-optimistic-admission.md). The reference tests whether a writer can submit a whole transaction without checking any other writer's status, then let indexed views select the survivors and expose irreversible requests.
 
 ## Run it
@@ -18,11 +20,11 @@ The [demo](../../scripts/prefix_demo.py) pauses the ordering relay. Two clients 
 
 [McSherry's transaction model](https://github.com/frankmcsherry/blog/blob/master/posts/2025-04-27.md) resolves conflicting reads and writes in the data plane. The extra requirement for workflows is knowing when a result can safely trigger an external call. The [earlier reference](../../tests/reference/occ.sql) relies on explicit seals from two trusted producers. Here any number of clients can append independently.
 
-1. Start a single [relay](../../tests/reference/prefix.py) on a fresh, empty installation. Wait for the first progress row before enabling clients. The relay consumes the indexed `submitted` view with `SNAPSHOT=false` and `PROGRESS`.
+1. Start a single [relay](../../src/mz_workflows/runtime/prefix.py) on a fresh, empty installation. Wait for the first progress row before enabling clients. The relay consumes the indexed `submitted` view with `SNAPSHOT=false` and `PROGRESS`.
 2. A client reads `closed_prefix` and all application keys in one strict read-only transaction. It records absences as dependencies too. The prefix is the last **published** batch timestamp. Substituting the current wall clock or the reader's logical time could skip a conflicting write still waiting in the feed.
 3. The client appends one row per key in a single `INSERT VALUES`. Each proposal has a fresh ticket, a common observed prefix, a complete set of accessed keys and at least one write. A key can be both read and written. The client needs no lock, epoch allocation, permission from another writer or synchronous response from the relay.
 4. At progress time `t`, the relay publishes all as-yet-unpublished tickets with native timestamp **strictly less than** `t`. A row at exactly `t` can still arrive. One blind insert records the original timestamp of each ticket and the greatest timestamp in that insert. Several complete timestamps can share one insert. Only ticket IDs and timestamps travel through the relay. See [Materialize's progress semantics](https://materialize.com/docs/sql/subscribe/#progress).
-5. The [static SQL](../../tests/reference/prefix.sql) orders transactions by `(epoch, ticket)`. A proposal loses if a surviving predecessor wrote any key it accessed after its observed prefix. This also protects writes to previously absent keys. A losing transaction contributes zero writes. The indexed `heads` view supplies the current value per key. The indexed `outbox` exposes immutable requests from survivors only.
+5. The [static SQL](../../src/mz_workflows/runtime/sql/prefix.sql) orders transactions by `(epoch, ticket)`. A proposal loses if a surviving predecessor wrote any key it accessed after its observed prefix. This also protects writes to previously absent keys. A losing transaction contributes zero writes. The indexed `heads` view supplies the current value per key. The indexed `outbox` exposes immutable requests from survivors only.
 
 The relay has one continuous subscription and one ordered output connection. It never reads a budget or chooses a winner. Pausing it delays finality. There is no claim of unlimited buffering or wait-free database I/O. Materialize still has normal transaction, flow control and maintenance costs. The experiment assumes an uninterrupted runtime and a trusted relay. A stream ending aborts the experiment. No restart, leader election or resumption protocol is included.
 

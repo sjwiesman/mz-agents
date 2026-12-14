@@ -6,11 +6,12 @@ from typing import LiteralString, cast
 
 from psycopg.conninfo import make_conninfo
 
+from mz_workflows.runtime import graph
+from mz_workflows.runtime.prefix import connect, feed, maintain, publish, submit
 from scripts.cycle_demo import Order, Policy, application, demonstrate, event, until
 from tests.engine.test_effects import connection
 from tests.reference import cycle
 from tests.reference.db import scratch
-from tests.reference.prefix import connect, feed, maintain, publish, submit
 
 
 def test_live_subscriptions(mz):
@@ -64,7 +65,7 @@ class Lab:
         op = await self.reserve(key)
         await self.win(op)
         answer = await self.deliver(op)
-        await self.win(await cycle.settle(self.writer, answer))
+        await self.win(cycle.settle(answer))
         await self.win(await self.evaluate(key))
 
 
@@ -96,7 +97,7 @@ def test_last_unit_and_replies(mz):
             assert a.seen == b.seen
             await submit(t.writer, a, b)
             assert not t.rows("SELECT * FROM delivery")
-            assert not t.rows("SELECT * FROM workflow_outputs")
+            assert not t.rows("SELECT owner,value FROM workflow_outputs")
             assert t.rows("SELECT lane,used FROM budget_usage") == [("provider", 2)]
             assert await cycle.deliver(t.writer, t.socket, t.app, a.ticket) is None
             [winner] = await t.close(a, b)
@@ -108,28 +109,28 @@ def test_last_unit_and_replies(mz):
             assert len(t.calls) == 3 and t.calls[-1].id == winner.ticket
             # Two independently prepared settlements must advance the receipt
             # and the provider meter exactly once.
-            first = await cycle.settle(t.writer, answer)
-            second = await cycle.settle(t.writer, answer)
+            first = cycle.settle(answer)
+            second = cycle.settle(answer)
             assert first and second
             await submit(t.writer, first, second)
             assert not t.rows("SELECT * FROM effect_results WHERE operation=%s", winner.ticket)
             assert len(await t.close(first, second)) == 1
-            assert await cycle.settle(t.writer, answer) is None
+            assert await cycle.deliver(t.writer, t.socket, t.app, answer.operation) is None
             assert dict(t.rows("SELECT lane,used FROM budget_usage")) == {"business": 1, "provider": 4}
-            assert not t.rows("SELECT * FROM workflow_outputs")
+            assert not t.rows("SELECT owner,value FROM workflow_outputs")
             key = t.calls[-1].key
             await t.win(await t.evaluate(key))
             expected = [("fulfill:" + key, "held-tea/sent-" + key)]
-            assert t.rows("SELECT * FROM workflow_outputs") == expected
+            assert t.rows("SELECT owner,value FROM workflow_outputs") == expected
             while await maintain(t.writer, 1):
-                assert t.rows("SELECT * FROM workflow_outputs") == expected
+                assert t.rows("SELECT owner,value FROM workflow_outputs") == expected
             assert t.rows("SELECT count(*) FROM operations") == [(3,)]
             assert not t.rows("SELECT * FROM losers")
 
     asyncio.run(run())
 
 
-def test_settlement_conflict_and_superseded_owner(mz):
+def test_independent_settlement_and_superseded_owner(mz):
     async def run():
         async with lab(mz) as t:
             for key in "ab":
@@ -139,21 +140,16 @@ def test_settlement_conflict_and_superseded_owner(mz):
             first = await t.reserve("a")
             await t.win(first)
             answer = await t.deliver(first)
-            stale = await cycle.settle(t.writer, answer)
-            # An unrelated order consumes capacity from the same meter
-            # after the reply was prepared. Retrying must reuse that reply.
+            settlement = cycle.settle(answer)
+            # Spending from the same meter cannot invalidate a refund.
             other = await t.reserve("b")
             await t.win(other)
-            assert stale
-            await submit(t.writer, stale)
-            assert not await t.close(stale)
             assert not t.rows("SELECT * FROM effect_results")
             assert t.rows("SELECT used FROM budget_usage") == [(6,)]
             t.policy("a", 2, False)
             replacement = await t.evaluate("a")
-            retried = await cycle.settle(t.writer, answer)
-            await t.win(replacement, retried)
-            assert t.rows("SELECT * FROM workflow_outputs") == [("fulfill:a", "disabled")]
+            await t.win(replacement, settlement)
+            assert t.rows("SELECT owner,value FROM workflow_outputs") == [("fulfill:a", "disabled")]
             assert t.rows("SELECT used FROM budget_usage") == [(4,)]
             assert len(t.calls) == 1
             # The obsolete receipt must survive for cleanup. It must never
@@ -163,7 +159,7 @@ def test_settlement_conflict_and_superseded_owner(mz):
             assert dict(t.rows("SELECT lane,used FROM budget_usage")) == {"cleanup": 3, "provider": 4}
             cleared = await t.deliver(clear)
             assert t.calls[-1].target is None and t.calls[-1].receipt == "held-a"
-            await t.win(await cycle.settle(t.writer, cleared))
+            await t.win(cycle.settle(cleared))
             assert not t.rows("SELECT * FROM effect_results")
             assert not t.rows("SELECT * FROM ready WHERE owner='fulfill:a'")
             assert [op.target for op in t.calls] == ["a", None]
@@ -180,12 +176,12 @@ def test_external_change_and_expiry(mz):
             t.policy("tea", 2, False)
             await t.win(pinned)
             assert not t.rows("SELECT * FROM ready")
-            assert not t.rows("SELECT * FROM workflow_outputs")
+            assert not t.rows("SELECT owner,value FROM workflow_outputs")
             t.policy("tea", 3)
             # Restoring identical evidence permits reuse of the original proof.
             hold = await t.reserve("a")
             await t.win(hold)
-            await t.win(await cycle.settle(t.writer, await t.deliver(hold)))
+            await t.win(cycle.settle(await t.deliver(hold)))
             await t.win(await t.evaluate("a"))
             notify = await t.reserve("a")
             await t.win(notify)
@@ -196,14 +192,14 @@ def test_external_change_and_expiry(mz):
             await until(lambda: t.rows("SELECT authorized FROM delivery") == [(False,)])
             skipped = await t.deliver(notify)
             assert skipped.status == "skipped" and len(t.calls) == 1
-            await t.win(await cycle.settle(t.writer, skipped))
+            await t.win(cycle.settle(skipped))
             assert t.rows("SELECT lane,used FROM budget_usage") == [("provider", 1)]
             assert not t.rows("SELECT * FROM resource_heads WHERE kind='commit'")
             t.policy("tea", 5)
             fresh = await t.reserve("a")
             assert fresh.ticket != notify.ticket
             await t.win(fresh)
-            await t.win(await cycle.settle(t.writer, await t.deliver(fresh)))
+            await t.win(cycle.settle(await t.deliver(fresh)))
             await t.win(await t.evaluate("a"))
             assert t.rows("SELECT value FROM workflow_outputs") == [("held-tea/sent-one",)]
             assert [op.target for op in t.calls] == ["tea", "one"]
@@ -267,7 +263,7 @@ def test_rolling_window_and_refusal(mz):
             assert not t.rows("SELECT * FROM ready")
             refusal = await t.deliver(first)
             assert refusal.status == "refusal"
-            await t.win(await cycle.settle(t.writer, refusal))
+            await t.win(cycle.settle(refusal))
             assert not t.rows("SELECT * FROM ready")
             [(deadline,)] = t.rows("SELECT settled_at + 1600 FROM operations WHERE operation=%s", first.ticket)
             await t.win(await t.evaluate("a"))
@@ -277,7 +273,7 @@ def test_rolling_window_and_refusal(mz):
             assert int(now) >= deadline
             second = await t.reserve("b")
             await t.win(second)
-            await t.win(await cycle.settle(t.writer, await t.deliver(second)))
+            await t.win(cycle.settle(await t.deliver(second)))
             await t.win(await t.evaluate("b"))
             assert t.rows("SELECT value FROM workflow_outputs ORDER BY owner") == [
                 ("declined",),
@@ -328,7 +324,7 @@ def test_unchanged_work_after_stale_proof(mz, monkeypatch):
         calls = []
         app = application(calls)
         cycle.install(db, app)
-        original = cycle.engine.invoke
+        original = graph.invoke
         evaluations = []
 
         async def revoke_after_pin(*args):
@@ -338,7 +334,7 @@ def test_unchanged_work_after_stale_proof(mz, monkeypatch):
                 event(db, "tea", 2, Policy(enabled=False), source="demo.policy")
             return proofs
 
-        monkeypatch.setattr(cycle.engine, "invoke", revoke_after_pin)
+        monkeypatch.setattr(graph, "invoke", revoke_after_pin)
         async with cycle.running(url, app):
             event(db, "tea", 1, Policy(enabled=True), source="demo.policy")
             event(db, "a", 1, Order(item="tea", notice="one"))
@@ -390,7 +386,7 @@ def test_open_reservation_outlives_meter_window(mz):
             await until(lambda: int(t.rows("SELECT mz_now()::text FROM closed_prefix")[0][0]) >= stamp + 500)
             assert t.rows("SELECT lane,used FROM budget_usage") == [("provider", 3)]
             assert not t.rows("SELECT * FROM ready")
-            await t.win(await cycle.settle(t.writer, await t.deliver(winner)))
+            await t.win(cycle.settle(await t.deliver(winner)))
             await until(lambda: bool(t.rows("SELECT * FROM ready")))
             [(next_owner,)] = t.rows("SELECT owner FROM ready")
             assert {owner, next_owner} == {"fulfill:a", "fulfill:b"}

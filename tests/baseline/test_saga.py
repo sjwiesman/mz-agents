@@ -5,10 +5,9 @@ import asyncio
 from psycopg.conninfo import make_conninfo
 
 from examples.workflows.saga.app import app, release
-from examples.workflows.saga.demo import setup
 from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.runtime import engine
-from mz_workflows.runtime.install import install
+from tests.baseline import engine, journal
+from tests.baseline.install import install
 from tests.engine.test_effects import connection
 from tests.reference.db import scratch
 
@@ -46,6 +45,7 @@ def test_interrupted_inverse(mz, monkeypatch):
         assert db.execute("SELECT count(*) FROM operation_history").fetchone() == (5,)
 
     with scratch(mz) as db:
-        setup(db)
+        journal.install(db)
+        journal.append(db, "orders", "trip", "express,inn,sold-out")
         install(db, app)
         asyncio.run(run(db))

@@ -1,5 +1,7 @@
 # Optimistic admission on Materialize
 
+> Historical experiment. See the [installed engine](2026-12-14-blind-writes.md) for current behavior. The original implementation and results are available at `3ce6b64`.
+
 ## Contract
 
 Several runtimes on distinct connections can read the same dispatch hint. A worker may evaluate a pure function speculatively. Only a successful, durable reservation authorizes its submitting executor to send one attempt. A later contender can never retract the reservation. Replies and recovery keep the existing operation ID. Uncertainty never authorizes another operation on that resource.
@@ -21,7 +23,7 @@ A batch resolver with a recoverable upper frontier remains a separate experiment
 
 ## Implementation and scope
 
-[Certification SQL](../../src/mz_workflows/runtime/sql/00_certification.sql) groups conflicts by key. The indexed result for a ticket means that its **originating executor** may proceed at this cut. It can disappear as soon as another announcement arrives. Only immutable operation and reservation records authorize external sends. A subscription to the current set of certified tickets would give the wrong answer.
+[Certification SQL](../../tests/baseline/sql/00_certification.sql) groups conflicts by key. The indexed result for a ticket means that its **originating executor** may proceed at this cut. It can disappear as soon as another announcement arrives. Only immutable operation and reservation records authorize external sends. A subscription to the current set of certified tickets would give the wrong answer.
 
 For example, suppose A and B both see one remaining budget unit. If they announce the same bucket before either checks, both can lose. If A passes first, B sees A until A finishes its write. If B checks after A closes, the new usage is visible to B's mandatory reread. In all cases B must validate capacity again before spending. The proof relies on strict serializable sessions and the absence of out-of-band writes. No per-process lock can establish this order across independent runtimes.
 
@@ -34,7 +36,7 @@ For example, suppose A and B both see one remaining budget unit. If they announc
 | Settle | Same owner and resource, reacquired buckets | Retain the reply while waiting for capacity accounting. Close after appending the answer or settlement. |
 | Reclaim | Sweep | Exclude new writers, drain active writers, delete bounded batches, then record a cutoff. |
 
-The [dispatch view](../../src/mz_workflows/runtime/sql/04_providers.sql) suppresses hints for occupied owners and unavailable provider requests. An unsuccessful proposal before reservation can yield its socket. Closing the last conflicting ticket restores any remaining work. This reduces head-of-line blocking. All subscribers can still race on new work. The queue coalesces duplicates only within a runtime.
+The [dispatch view](../../tests/baseline/sql/04_providers.sql) suppresses hints for occupied owners and unavailable provider requests. An unsuccessful proposal before reservation can yield its socket. Closing the last conflicting ticket restores any remaining work. This reduces head-of-line blocking. All subscribers can still race on new work. The queue coalesces duplicates only within a runtime.
 
 This is distributed exclusion on the conflicting keys. It provides neither lock-free progress nor fairness. The collection barrier spans the installation. A lost connection can strand a ticket and block conflicting work indefinitely. [Offline recovery](../protocol.md#abandoned-writers) requires fencing every writer first. A timeout cannot prove that a suspended writer will never resume. Recovering a ticket leaves any uncertain operation intact.
 
@@ -50,7 +52,7 @@ Two trusted producers each append one batch and a seal in a single transaction p
 
 [Certification](../../formal/spec/Certification.tla) checks overlap, stale predecessors and persistence before dispatch. [Cut](../../formal/spec/Cut.tla) checks writer entrance, draining and cutoff publication. The [Lean model](../../formal/lean/Model.lean) states the corresponding interval and retention obligations. These checks assume trusted writers, unique ticket IDs and strict snapshots. They do not model provider internals or predict throughput.
 
-The [intent tests](../../tests/engine/test_certification.py) check indexed lookups, partial overlap, session loss and recovery. The [multi-runtime tests](../../tests/engine/test_optimistic.py) compete on one predecessor, one shared commit and one budget unit. They count physical successors, exercise a busy socket and suspend a reader across collection. [Parallel tests](../../tests/engine/test_parallel.py) cover lost replies, provider overlap and independent pinned timestamps.
+The [intent tests](../../tests/baseline/test_certification.py) check indexed lookups, partial overlap, session loss and recovery. The [multi-runtime tests](../../tests/baseline/test_optimistic.py) compete on one predecessor, one shared commit and one budget unit. They count physical successors, exercise a busy socket and suspend a reader across collection. [Parallel tests](../../tests/engine/test_parallel.py) cover lost replies, provider overlap and independent pinned timestamps.
 
 ## Local measurements
 

@@ -5,13 +5,13 @@ from random import Random
 
 from psycopg.conninfo import make_conninfo
 
+from mz_workflows.runtime.prefix import Proposal, connect, feed, maintain, publish, submit
 from scripts.cycle_demo import Order, Policy, application, event, until
 from tests.engine import test_loops as forest
 from tests.engine.test_cycle import lab
 from tests.engine.test_effects import connection
 from tests.reference import cycle
-from tests.reference.db import insert, scratch
-from tests.reference.prefix import Proposal, connect, feed, maintain, publish, snapshot, submit
+from tests.reference.db import insert, scratch, snapshot
 
 
 async def compact(writer):
@@ -110,14 +110,14 @@ def test_pending_delivery_and_duplicate_settlement(mz):
             assert dict(t.rows("SELECT lane,used FROM budget_usage")) == {"business": 1, "provider": 4}
             assert t.rows("SELECT operation,authorized FROM delivery") == [(request.ticket, True)]
             reply = await t.deliver(request)
-            first, late = await cycle.settle(t.writer, reply), await cycle.settle(t.writer, reply)
+            first, late = cycle.settle(reply), cycle.settle(reply)
             assert first and late
             await t.win(first)
             await t.win(await t.evaluate("a"))
             await compact(t.clock)
             await submit(t.writer, late)
             assert not await t.close(late)
-            assert await cycle.settle(t.writer, reply) is None
+            assert await cycle.deliver(t.writer, t.socket, t.app, reply.operation) is None
             assert t.rows("SELECT value FROM workflow_outputs") == [("held-tea/sent-notice",)]
             assert dict(t.rows("SELECT lane,used FROM budget_usage")) == {"business": 1, "provider": 3}
             assert not t.rows("SELECT * FROM delivery")
@@ -128,7 +128,7 @@ def test_pending_delivery_and_duplicate_settlement(mz):
             await compact(t.clock)
             released = await t.deliver(clear)
             assert t.calls[-1].receipt == "held-tea"
-            await t.win(await cycle.settle(t.writer, released))
+            await t.win(cycle.settle(released))
             await compact(t.clock)
             # The superseded hold still contributes to the open window.
             assert dict(t.rows("SELECT lane,used FROM budget_usage")) == {"business": 1, "provider": 3, "cleanup": 1}

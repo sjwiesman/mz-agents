@@ -1,5 +1,3 @@
-RESET search_path;
-
 -- Only the current graph can publish or authorize actions. An ambiguous
 -- declaration blocks the owner, including release of prior holdings.
 CREATE VIEW live AS
@@ -11,7 +9,20 @@ WHERE NOT EXISTS (SELECT 1 FROM invalid_evaluations i WHERE i.eid = l.eid)
 CREATE INDEX live_idx ON live (owner);
 
 CREATE MATERIALIZED VIEW workflow_outputs AS
-SELECT owner, result::jsonb AS value FROM live WHERE result IS NOT NULL;
+SELECT l.owner, a.workflow, a.row_key, l.result AS encoded, l.result::jsonb AS value
+FROM live l JOIN latest a USING (owner)
+WHERE l.result IS NOT NULL;
+
+CREATE INDEX output_key_idx ON workflow_outputs (workflow, row_key);
+
+-- A suspended or invalidated owner can still have a previous return.
+-- This is the opt-in diagnostic projection for last known values.
+CREATE VIEW decision_status AS
+SELECT s.workflow, s.row_key, s.result::jsonb AS last_value, o.owner IS NOT NULL AS valid
+FROM standing s LEFT JOIN workflow_outputs o USING (owner)
+WHERE s.result IS NOT NULL;
+
+CREATE INDEX status_idx ON decision_status (workflow, row_key);
 
 CREATE INDEX outputs_idx ON workflow_outputs (owner);
 
@@ -20,11 +31,11 @@ CREATE INDEX outputs_idx ON workflow_outputs (owner);
 CREATE VIEW decided AS
 SELECT l.* FROM live l
 WHERE result IS NOT NULL OR departed OR EXISTS (
-    SELECT 1 FROM demanded d JOIN timers USING (eid) WHERE d.owner = l.owner
+    SELECT 1 FROM demanded d JOIN timers_by_node USING (eid) WHERE d.owner = l.owner
 );
 
 CREATE VIEW desired AS
-SELECT m.owner, d.* FROM members m JOIN declarations d USING (eid);
+SELECT m.owner, d.* FROM members m JOIN declarations_by_node d USING (eid);
 
 CREATE VIEW wanted AS
 SELECT d.owner, l.proof, d.resource, d.kind, d.action, d.subkey, d.payload AS target,
@@ -36,7 +47,7 @@ UNION ALL
 
 SELECT a.owner, l.proof, a.resource, a.kind, a.action, a.subkey, NULL::text,
        NULL::text, ''::text, 0::bigint, a.meter, a.pool, a.reserve
-FROM applied a JOIN decided l USING (owner)
+FROM confirmed a JOIN decided l USING (owner)
 WHERE a.kind = 'maintain' AND a.target IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM desired d WHERE d.resource = a.resource)
 
@@ -64,7 +75,7 @@ CREATE VIEW differences AS
 SELECT w.*, a.target AS previous, CASE WHEN a.target IS NOT NULL THEN a.result END AS receipt
 FROM wanted w
 LEFT JOIN resource_heads h USING (resource)
-LEFT JOIN applied a USING (resource)
+LEFT JOIN confirmed a USING (resource)
 WHERE h.operation IS NULL OR (
     w.kind = 'observe' AND h.settlement IS NOT NULL
 ) OR (
@@ -72,9 +83,21 @@ WHERE h.operation IS NULL OR (
     AND w.target IS DISTINCT FROM h.target AND w.target IS DISTINCT FROM a.target
 );
 
+-- Freeze an absolute spending ceiling at the reservation pin. An absent
+-- limit has no ceiling and contributes no debit. Keys include the lane,
+-- budget and exact partition, including the separate lane for releases.
 CREATE VIEW ready AS
-SELECT d.*
+SELECT d.*,
+       jsonb_build_array('business'::text, d.budget, d.bucket)::text AS business_key,
+       jsonb_build_array(CASE WHEN d.target IS NULL THEN 'cleanup' ELSE 'provider' END,
+                         d.meter, d.pool)::text AS provider_key,
+       coalesce(bt.total, 0) + b.capacity - coalesce(u.used, 0) AS business_ceiling,
+       coalesce(mt.total, 0) + m.capacity - coalesce(v.used, 0) AS provider_ceiling
 FROM differences d
+LEFT JOIN admitted_totals bt ON bt.k = jsonb_build_array('business'::text, d.budget, d.bucket)::text
+LEFT JOIN admitted_totals mt ON mt.k = jsonb_build_array(
+    CASE WHEN d.target IS NULL THEN 'cleanup' ELSE 'provider' END, d.meter, d.pool
+)::text
 LEFT JOIN limits b ON b.budget = d.budget
 LEFT JOIN limits m ON m.budget = d.meter
 LEFT JOIN budget_usage u ON u.lane = 'business' AND u.budget = d.budget AND u.bucket = d.bucket
@@ -103,3 +126,36 @@ UNION ALL
 SELECT 'reserve', owner, resource FROM ready;
 
 CREATE INDEX hints_idx ON hints (owner, resource);
+
+-- An eligibility row can remain unchanged after a loss, a stale proof,
+-- or a detached child repair. Change its subscription identity on closure
+-- so a worker never has to wait for a verdict or hold an owner lock.
+-- Dropping a historical token can cause a harmless extra indexed probe.
+CREATE VIEW attempts_by_hint AS
+SELECT DISTINCT ON (kind, owner, resource) kind, owner, resource, ticket
+FROM (
+    SELECT 'evaluate'::text AS kind, val::jsonb->0->>'owner' AS owner,
+           ''::text AS resource, ticket, epoch
+    FROM ordered_accesses WHERE scope = 'nodes'
+    UNION ALL
+    SELECT 'reserve', val::jsonb->>'owner', val::jsonb->>'resource', ticket, epoch
+    FROM ordered_accesses WHERE scope = 'reserve'
+) issued
+ORDER BY kind, owner, resource, epoch DESC, ticket DESC;
+
+-- An open operation enters exactly once. Authorization can change while
+-- queued but cannot produce a second delivery notification. Never join a
+-- provider notification to the changing attempt token.
+CREATE VIEW dispatch AS
+SELECT kind, owner, resource, ticket
+FROM hints LEFT JOIN attempts_by_hint USING (kind, owner, resource)
+UNION ALL
+SELECT 'deliver', owner, resource, operation
+FROM operations WHERE settlement IS NULL;
+
+CREATE INDEX dispatch_idx ON dispatch (owner);
+
+CREATE VIEW operation_history AS
+SELECT *, epoch AS started_ms FROM operations WHERE kind IN ('commit', 'maintain');
+
+CREATE INDEX history_idx ON operation_history (owner);

@@ -14,6 +14,7 @@ from mz_workflows.sdk.policy import Budget, Observable, Retry, integer, receipt_
 from mz_workflows.sdk.spans import Transition
 
 DEFAULT_RETRY = Retry()
+DEFAULT_COOLDOWN_MS = 60000
 
 
 def encode(schema: TypeAdapter[Any], value: Any) -> str:
@@ -122,7 +123,7 @@ class App:
         *,
         version: str = "1",
         ttl_ms: int | None = None,
-        cooldown_ms: int = 60000,
+        cooldown_ms: int = DEFAULT_COOLDOWN_MS,
         retry: Retry = DEFAULT_RETRY,
         calls: Budget | None = None,
     ):

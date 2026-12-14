@@ -11,10 +11,10 @@ from pydantic import BaseModel
 
 from mz_workflows import App, Budget, Ctx, Operation
 from mz_workflows.cli import DEFAULT_URL
+from mz_workflows.runtime.prefix import Proposal, connect, feed, maintain, publish, submit
 from tests.engine.test_effects import connection
 from tests.reference import cycle
 from tests.reference.db import insert, scratch
-from tests.reference.prefix import Proposal, connect, feed, maintain, publish, submit
 
 OWNERS = 4
 INTERVAL = 4
@@ -143,7 +143,7 @@ async def measure(mz, shared, compact, waves=16):
                 while answers:
                     proposals = []
                     for answer in answers:
-                        proposal = await cycle.settle(writer, answer)
+                        proposal = cycle.settle(answer)
                         assert proposal
                         proposals.append(proposal)
                     won = await decide(proposals)
@@ -152,7 +152,7 @@ async def measure(mz, shared, compact, waves=16):
                 assert all(c.previous == (wave - 1 or None) and c.receipt == c.previous for c in calls[-OWNERS:])
                 if wave % INTERVAL:
                     continue
-                assert losses == INTERVAL * shared * (shared - 1)
+                assert losses == 0
                 start = perf_counter()
                 if compact:
                     await cycle.checkpoint(clock)

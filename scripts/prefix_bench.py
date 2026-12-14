@@ -9,8 +9,9 @@ from time import perf_counter
 from psycopg.conninfo import make_conninfo
 
 from mz_workflows.cli import DEFAULT_URL
-from tests.reference.db import scratch
-from tests.reference.prefix import Proposal, connect, feed, maintain, publish, snapshot, submit
+from mz_workflows.runtime.install import SQL
+from mz_workflows.runtime.prefix import Proposal, connect, feed, maintain, publish, submit
+from tests.reference.db import scratch, snapshot
 
 
 async def measure(url):
@@ -66,5 +67,5 @@ async def measure(url):
 
 if __name__ == "__main__":
     url = os.getenv("MZ_URL", DEFAULT_URL)
-    with scratch(url, "prefix.sql") as db:
+    with scratch(url, str(SQL / "prefix.sql"), "outbox.sql") as db:
         asyncio.run(measure(make_conninfo(url, dbname=db.info.dbname)))

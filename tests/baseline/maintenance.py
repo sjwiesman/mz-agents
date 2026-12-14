@@ -2,7 +2,7 @@
 
 from psycopg import AsyncConnection, sql
 
-from mz_workflows.runtime.certification import sweep as barrier
+from tests.baseline.certification import sweep as barrier
 
 
 async def candidates(db: AsyncConnection, view: str, limit: int) -> list[tuple]:

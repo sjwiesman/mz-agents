@@ -13,12 +13,10 @@ from uuid import uuid4
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
-from websockets.asyncio.server import ServerConnection, serve
 
 from examples.workflows.invoices.app import app
 from mz_workflows.cli import DEFAULT_URL
-from mz_workflows.protocol.session import decode
-from mz_workflows.runtime.engine import admit, connect, listen, step
+from mz_workflows.runtime.engine import listen
 from mz_workflows.runtime.install import install
 
 
@@ -48,23 +46,6 @@ async def running(url: str, log: Path):
         yield worker
 
 
-@asynccontextmanager
-async def controlled(url: str, log: Path):
-    """Pause this executor between graph work and admission."""
-    ready = asyncio.Future[ServerConnection]()
-
-    async def accept(socket):
-        hello = decode(await socket.recv(), "hello")
-        assert hello.hello.manifest == app.manifest
-        ready.set_result(socket)
-        await socket.wait_closed()
-
-    async with serve(accept, "127.0.0.1", 0) as server, await connect(url) as db:
-        address = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/connect"
-        async with provider(address, log), asyncio.timeout(30):
-            yield db, await ready
-
-
 async def demonstrate(url: str) -> None:
     with psycopg.connect(url, autocommit=True) as db, TemporaryDirectory() as directory:
         log = Path(directory) / "requests"
@@ -91,59 +72,22 @@ async def demonstrate(url: str) -> None:
 
         def output(key: str):
             return db.execute(
-                "SELECT workflow, value FROM workflow_outputs JOIN decision_status USING (workflow,row_key)"
-                " WHERE row_key=%s AND valid ORDER BY workflow",
+                "SELECT workflow, value FROM workflow_outputs WHERE row_key=%s ORDER BY workflow",
                 (key,),
             ).fetchall()
 
         async def settle(worker, *, wake=False):
             async with asyncio.timeout(30):
-                while (
-                    db.execute("""
+                while db.execute("""
                         SELECT owner FROM dispatch
-                        UNION ALL SELECT ticket FROM outstanding
-                        UNION ALL SELECT operation FROM unresolved WHERE owner <> 'review:lost'
+                        UNION ALL SELECT ticket FROM pending_tickets
                         LIMIT 1
-                    """).fetchone()
-                    or (
-                        db.execute("SELECT operation FROM unresolved WHERE owner = 'review:lost'").fetchone()
-                        and not requests("lost")
-                    )
-                    or (wake and len(output("late")) != 2)
-                ):
+                    """).fetchone() or (wake and len(output("late")) != 2):
                     if worker.returncode is not None:
                         raise RuntimeError("worker disconnected")
                     await asyncio.sleep(0.03)
 
-        db.execute("INSERT INTO billing.terms VALUES ('early',true),('late',true),('race',true)")
-        invoice("race", 1, 3600)
-        owner = "review:race"
-        async with controlled(url, log) as (writer, socket):
-            while await step(writer, socket, app, owner):
-                pass
-            assert requests("race") == ["set"]
-            invoice("race", 2, -1)
-            progressed = await step(writer, socket, app, owner)
-            assert progressed
-            assert db.execute("SELECT action FROM eligible WHERE owner=%s", (owner,)).fetchall() == [("remind",)]
-            db.execute("INSERT INTO billing.deliveries VALUES ('race',10)")
-            sent = await admit(writer, socket, app, owner)
-            assert not sent
-
-            while db.execute("SELECT action FROM work WHERE owner=%s", (owner,)).fetchone():
-                progressed = await step(writer, socket, app, owner)
-                assert progressed
-            assert db.execute("SELECT target FROM eligible WHERE owner=%s", (owner,)).fetchall() == [(None,)]
-            invoice("race", 3, 3600)
-            db.execute("INSERT INTO billing.deliveries VALUES ('race',-10)")
-            sent = await admit(writer, socket, app, owner)
-            assert not sent
-            while await step(writer, socket, app, owner):
-                pass
-            assert requests("race") == ["set"]
-            print("Eligibility changed before admission. Both the stale reminder and the stale clear were blocked.")
-
-        invoice("race", 4, -1, False)
+        db.execute("INSERT INTO billing.terms VALUES ('early',true),('late',true)")
         db.execute("INSERT INTO billing.deliveries VALUES ('early',4)")
         invoice("early", 1, 3600)
         async with running(url, log) as worker:
@@ -174,19 +118,6 @@ async def demonstrate(url: str) -> None:
             print(
                 "The moved deadline fired. The returning invoice reused its reminder receipt and reacquired its hold."
             )
-
-            invoice("lost", 1, 3600)
-            await settle(worker)
-            assert requests("lost") == ["set"]
-            operation = db.execute("SELECT operation FROM unresolved").fetchall()
-            assert operation == [(json.loads(log.read_text().splitlines()[-1])[2],)]
-
-        invoice("lost", 2, -1, False)
-        async with running(url, log) as worker:
-            await settle(worker)
-            assert db.execute("SELECT operation FROM unresolved").fetchall() == operation
-            assert requests("lost") == ["set"]
-            print("Lost response. The original operation remains parked across restart and withdrawal.")
 
 
 def main() -> None:

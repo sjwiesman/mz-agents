@@ -1,10 +1,11 @@
 import asyncio
 from typing import LiteralString, cast
 
+import pytest
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
-from mz_workflows import App
+from mz_workflows import App, Retry
 from mz_workflows.runtime.engine import listen
 from mz_workflows.runtime.install import adapter, ddl, install
 from mz_workflows.sdk.worker import serve
@@ -28,6 +29,15 @@ def application(schema: str = "app") -> App:
 
 def test_install(mz: str) -> None:
     with scratch(mz) as db:
+        unsupported = application()
+
+        @unsupported.observable(retry=Retry(max_attempts=2))
+        async def lookup(key: str) -> str:
+            return key
+
+        with pytest.raises(ValueError, match="single definitive"):
+            install(db, unsupported)
+        assert not db.execute("SHOW SCHEMAS LIKE 'mw'").fetchall()
         db.execute("CREATE SCHEMA app")
         db.execute("CREATE TABLE app.invoices (id text, qty int)")
         db.execute("CREATE TABLE app.coverage (ready bool)")
@@ -89,24 +99,24 @@ def test_static_engine_and_query_shapes(mz: str) -> None:
                 "FROM repair_path WHERE owner=%s ORDER BY is_root",
                 ("review:1",),
             ),
-            ("SELECT * FROM eligible WHERE owner=%s", ("review:1",)),
-            ("SELECT * FROM ready_requests WHERE owner=%s LIMIT 1", ("review:1",)),
-            ("SELECT *,mz_now()::text FROM provider_work WHERE owner=%s LIMIT 1", ("review:1",)),
+            ("SELECT * FROM ready WHERE owner=%s AND resource=%s", ("review:1", "x")),
+            ("SELECT * FROM dispatch WHERE owner=%s LIMIT 1", ("review:1",)),
+            ("SELECT *,mz_now()::text FROM delivery WHERE operation=%s LIMIT 1", ("review:1",)),
             ("SELECT step_key,result FROM sealable WHERE owner=%s LIMIT 1", ("review:1",)),
             ("SELECT result FROM step_values WHERE step_key=%s", ("seal",)),
             ("SELECT step_key FROM proposals_by_node WHERE eid=%s", ("proof",)),
             ("SELECT * FROM observations_by_node WHERE eid=%s", ("proof",)),
             ("SELECT payload FROM current_answers WHERE fingerprint=%s", ("q",)),
-            ("SELECT generation,mz_now()::text FROM needed_calls WHERE fingerprint=%s", ("q",)),
+            ("SELECT owner,mz_now()::text FROM needed_calls WHERE fingerprint=%s", ("q",)),
             ("SELECT used FROM budget_usage WHERE lane=%s AND budget=%s AND bucket=%s", ("provider", "b", "p")),
-            ("SELECT action FROM unresolved WHERE operation=%s", ("op",)),
+            ("SELECT action FROM operations WHERE operation=%s", ("op",)),
             ("SELECT * FROM effect_results WHERE resource=%s AND target=%s", ("r", "v")),
             ("SELECT * FROM declarations_by_node WHERE eid=%s", ("proof",)),
             ("SELECT * FROM receipts_by_node WHERE eid=%s", ("proof",)),
             ("SELECT * FROM timers_by_node WHERE eid=%s", ("proof",)),
-            ("SELECT fn,args,result FROM by_id WHERE eid=%s", ("proof",)),
+            ("SELECT fn,args,result FROM evaluations WHERE eid=%s", ("proof",)),
             ("SELECT pos,source,k,expected,blocked FROM reads_by_node WHERE eid=%s", ("proof",)),
-            ("SELECT pos,child FROM calls_by_node WHERE eid=%s", ("proof",)),
+            ("SELECT pos,child FROM children WHERE eid=%s", ("proof",)),
             ("SELECT source FROM unavailable_sources WHERE source=%s", ("app.invoices",)),
             ("SELECT payload,invalid FROM current_inputs WHERE source=%s AND k=%s", ("app.invoices", "1")),
             ("SELECT seed FROM known_seeds WHERE seed=%s", ("s",)),
@@ -117,8 +127,8 @@ def test_static_engine_and_query_shapes(mz: str) -> None:
             ("SELECT valid FROM decision_status WHERE workflow=%s AND row_key=%s", ("review", "1")),
         ]:
             row = db.execute(cast(LiteralString, "EXPLAIN PLAN FOR " + query), args).fetchone()
-            assert row and "Index Lookup" in row[0], row
+            assert row and "Index Lookup" in row[0], (query, row)
         plan = db.execute("EXPLAIN PLAN FOR SUBSCRIBE work").fetchone()
         assert plan and "work_idx" in plan[0], plan
-        plan = db.execute("EXPLAIN PLAN FOR SUBSCRIBE dispatch").fetchone()
+        plan = db.execute("EXPLAIN PLAN FOR SUBSCRIBE dispatch WITH (PROGRESS)").fetchone()
         assert plan and "dispatch_idx" in plan[0], plan

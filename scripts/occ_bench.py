@@ -15,9 +15,9 @@ from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
 from mz_workflows import App, Ctx, Operation
-from mz_workflows.cli import DEFAULT_URL
-from mz_workflows.runtime import certification, engine
-from mz_workflows.runtime.install import install
+from tests.baseline import certification, engine
+from tests.baseline.cli import DEFAULT_URL
+from tests.baseline.install import install
 from tests.reference.db import scratch
 
 app = App("occ-bench")
@@ -52,7 +52,7 @@ async def process(command, *args, url=None):
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
-        "mz_workflows.cli",
+        "tests.baseline.cli",
         command,
         "scripts.occ_bench:app",
         *args,

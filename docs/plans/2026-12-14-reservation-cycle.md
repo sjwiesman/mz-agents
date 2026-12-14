@@ -1,5 +1,7 @@
 # From a workflow read to a settled receipt
 
+> Historical experiment. See the [installed engine](2026-12-14-blind-writes.md) for current behavior. The original implementation and results are available at `3ce6b64`.
+
 The [native-order resolver](2026-12-14-native-order.md) can handle a whole action cycle with three kinds of proposal. The key distinction is **who can authorize a send and who can accept its reply**. A current workflow proof authorizes the send. Once authorized, the immutable operation owns the reply, even if the workflow changes its mind.
 
 ## Run the experiment
@@ -24,7 +26,7 @@ The same commit receipt serves both orders. The disabled decision can publish be
 
 ## One resolver, three transactions
 
-The [driver](../../tests/reference/cycle.py) pins each decision to a closed prefix and appends every touched key in one blind insert. Writers can append while the ordering relay is paused. The relay records whole native timestamps once subscription progress passes them. [Recursive SQL](../../tests/reference/prefix.sql) rejects the whole proposal if any touched key has a surviving earlier write since its pin. Only a winner advances versions.
+The [driver](../../src/mz_workflows/runtime/cycle.py) pins each decision to a closed prefix and appends every touched key in one blind insert. Writers can append while the ordering relay is paused. The relay records whole native timestamps once subscription progress passes them. [Recursive SQL](../../src/mz_workflows/runtime/sql/prefix.sql) rejects the whole proposal if any touched key has a surviving earlier write since its pin. Only a winner advances versions.
 
 | Proposal | Read dependencies | Writes, also checked for conflicts |
 | --- | --- | --- |
@@ -34,7 +36,7 @@ The [driver](../../tests/reference/cycle.py) pins each decision to a closed pref
 
 A resource identifies either a hold local to an owner or a shared commit key. Bucket keys protect aggregate reads. Even if two different resources both fit the last unit at the pin, only one transaction can advance that bucket. The other worker must read capacity again. Expiration can only reduce usage, so it needs no version write. Limits stay fixed.
 
-[Operation views](../../tests/reference/cycle.sql), [proofs](../../tests/reference/nodes.sql) and [request views](../../tests/reference/requests.sql) derive eligibility. The evaluator reads the driver, dynamic fetches, receipt answers and prefix at one Materialize timestamp. The SDK evidence verifier binds answers to the invocation. A waiting proof enables its awaited requests. Settled answers wake the evaluator. A completed proof, a future sleep or a witnessed driver withdrawal can release omitted holds. A suspended evaluation cannot infer a release from an omission.
+[Operation views](../../src/mz_workflows/runtime/sql/cycle.sql), [proofs](../../src/mz_workflows/runtime/sql/nodes.sql) and [request views](../../src/mz_workflows/runtime/sql/requests.sql) derive eligibility. The evaluator reads the driver, dynamic fetches, receipt answers and prefix at one Materialize timestamp. The SDK evidence verifier binds answers to the invocation. A waiting proof enables its awaited requests. Settled answers wake the evaluator. A completed proof, a future sleep or a witnessed driver withdrawal can release omitted holds. A suspended evaluation cannot infer a release from an omission.
 
 `workflow_outputs` contains only completed, currently valid results. Invalidating evidence retracts the value immediately, even while a replacement is pending. This is a current-value experiment. The deployed runtime retains the last published value under its own publication rules.
 

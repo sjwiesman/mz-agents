@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from psycopg.conninfo import make_conninfo
 
 from mz_workflows import App, Budget, Ctx, Measured
+from mz_workflows.runtime.prefix import connect, feed, publish, submit
 from scripts.cycle_demo import event, until
 from scripts.graph_bench import native
 from tests.engine import test_loop_waits as nested, test_loops as forest
@@ -14,7 +15,6 @@ from tests.engine.test_effects import connection
 from tests.engine.test_read_path import Invoice, Receipt, invoice_app
 from tests.reference import cycle
 from tests.reference.db import scratch
-from tests.reference.prefix import connect, feed, publish, submit
 
 
 @asynccontextmanager

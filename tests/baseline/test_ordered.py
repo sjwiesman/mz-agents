@@ -5,12 +5,11 @@ import asyncio
 from psycopg.conninfo import make_conninfo
 
 from examples.workflows.ordered.app import app, deliver
-from examples.workflows.ordered.demo import setup
 from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.runtime import engine, journal
-from mz_workflows.runtime.install import install
 from mz_workflows.sdk.worker import serve
-from tests.engine.test_providers import until
+from tests.baseline import engine, journal
+from tests.baseline.install import install
+from tests.baseline.test_providers import until
 from tests.reference.db import scratch
 
 
@@ -66,7 +65,9 @@ def test_unknown_predecessor(mz, monkeypatch):
         await task
 
     with scratch(mz) as db:
-        setup(db)
+        journal.install(db)
+        for i, scan in enumerate(("depot", "van", "locker"), 1):
+            journal.append(db, "P", f"s{i}", scan)
         install(db, app)
         db.execute("CREATE INDEX test_reports ON reported(status)")
         asyncio.run(run(db))

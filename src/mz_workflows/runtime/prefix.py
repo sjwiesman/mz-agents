@@ -1,8 +1,9 @@
 """Optimistic writes over an uninterrupted Materialize subscription."""
 
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from itertools import batched
 
 from psycopg import AsyncConnection, sql
 
@@ -27,6 +28,7 @@ class Proposal:
 async def connect(url: str) -> AsyncConnection:
     db = await AsyncConnection.connect(url, autocommit=True)
     try:
+        await db.execute("SET search_path=mw, public")
         await db.execute("SET transaction_isolation='strict serializable'")
         return db
     except BaseException:
@@ -34,29 +36,23 @@ async def connect(url: str) -> AsyncConnection:
         raise
 
 
-async def snapshot(db: AsyncConnection, keys: set[Key]) -> tuple[int, dict[Key, str]]:
-    """Pin the visible prefix and application state together, including absences."""
-    values = {}
-    await db.execute("BEGIN READ ONLY")
-    try:
-        [(epoch,)] = await (await db.execute("SELECT epoch FROM closed_prefix")).fetchall()
-        for key in keys:
-            row = await (await db.execute("SELECT val FROM heads WHERE scope=%s AND k=%s", key)).fetchone()
-            if row:
-                values[key] = row[0]
-    finally:
-        await db.execute("ROLLBACK")
-    return epoch, values
+async def append(db: AsyncConnection, table: str, rows: Iterable[tuple]) -> int:
+    """Bind payloads outside the SQL text and publish all chunks atomically."""
+    count = 0
+    async with db.transaction():
+        for batch in batched(rows, 512, strict=False):
+            group = sql.SQL("({})").format(sql.SQL(",").join(sql.Placeholder() for _ in batch[0]))
+            statement = sql.SQL("INSERT INTO {} VALUES ").format(sql.Identifier(table))
+            await db.execute(statement + sql.SQL(",").join([group] * len(batch)), [v for row in batch for v in row])
+            count += len(batch)
+    return count
 
 
 async def submit(db: AsyncConnection, *proposals: Proposal) -> None:
-    """One blind insert. No eligibility reads, coordination or decision wait."""
+    """One atomic blind append. No eligibility reads, coordination or decision wait."""
     if not proposals or len({p.ticket for p in proposals}) != len(proposals):
         raise ValueError("expected distinct tickets")
-    values = sql.SQL(",").join(
-        sql.SQL("({}, {}, {}, {}, {}, {})").format(*map(sql.Literal, row)) for p in proposals for row in p.rows()
-    )
-    await db.execute(sql.SQL("INSERT INTO accesses VALUES {}").format(values))
+    await append(db, "accesses", (row for p in proposals for row in p.rows()))
 
 
 async def closed(updates: AsyncIterator[tuple]) -> AsyncGenerator[Batch]:
@@ -91,10 +87,7 @@ async def feed(url: str) -> AsyncGenerator[AsyncIterator[Batch]]:
 async def publish(db: AsyncConnection, batch: Batch) -> None:
     """One relay appends whole closed timestamps in order, including the marker."""
     high = max(epoch for _, epoch in batch)
-    values = sql.SQL(",").join(
-        sql.SQL("({}, {})").format(sql.Literal(ticket), sql.Literal(epoch)) for ticket, epoch in batch
-    )
-    await db.execute(sql.SQL("INSERT INTO assignments VALUES {},(NULL,{})").format(values, sql.Literal(high)))
+    await append(db, "assignments", [*batch, (None, high)])
 
 
 async def relay(db: AsyncConnection, stream: AsyncIterator[Batch]) -> None:

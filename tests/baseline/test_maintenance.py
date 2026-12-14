@@ -5,8 +5,8 @@ import asyncio
 import pytest
 
 from mz_workflows import App, Budget, Ctx, Operation
-from mz_workflows.runtime import engine, maintenance
-from tests.engine.test_providers import Input, connection, deployed
+from tests.baseline import engine, maintenance
+from tests.baseline.test_providers import Input, connection, deployed
 
 
 def test_retention(mz, monkeypatch):

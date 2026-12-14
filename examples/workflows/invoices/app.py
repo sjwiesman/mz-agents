@@ -38,8 +38,6 @@ def record(action: str, op: Operation[str, str]) -> None:
 @app.action("maintain", key=lambda invoice: invoice)
 async def hold(op: Operation[str, str]) -> str:
     record("set" if op.target else "clear", op)
-    if op.target == "lost":
-        raise TimeoutError("scripted lost response")
     return op.id
 
 

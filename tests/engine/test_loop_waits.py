@@ -79,10 +79,10 @@ def test_nested_waits(mz):
                 edit({5: 3})
                 assert await tick(socket)
                 assert rows("SELECT provider FROM needed_calls") == [("quote",)]
-                assert rows("SELECT target::jsonb FROM requested") == [("5/3",)]
+                assert rows("SELECT target::jsonb FROM ready WHERE kind='maintain'") == [("5/3",)]
                 edit({5: 4, 9: 7})
                 assert not rows("SELECT * FROM needed_calls")
-                assert not rows("SELECT * FROM requested")
+                assert not rows("SELECT * FROM ready WHERE kind='maintain'")
                 assert not sent and not observed
             # Replace the worker between answers. No private cache survives.
             rng = Random(19)
@@ -100,11 +100,11 @@ def test_nested_waits(mz):
             async with connection(app) as socket:
                 edit({9: 0})
                 await drain(socket)
-                assert rows("SELECT owner FROM duplicate_declarations") == [("decide:i",)]
+                assert rows("SELECT owner FROM collisions") == [("decide:i",)]
                 assert not sent
                 edit({9: 1})
                 await drain(socket)
-                assert rows("SELECT owner FROM ambiguous_waits") == [("decide:i",)]
+                assert rows("SELECT owner FROM collisions") == [("decide:i",)]
                 assert not sent
                 edit({5: -1})
                 await drain(socket)
@@ -131,18 +131,19 @@ def test_nested_waits(mz):
                     observed.clear()
                     edit({5: value})
                     assert not rows("SELECT * FROM needed_calls")
-                    assert not rows("SELECT * FROM requested")
+                    assert not rows("SELECT * FROM ready WHERE kind='maintain'")
                     assert await tick(socket)
-                    assert rows("SELECT target::jsonb FROM requested") == [(f"5/{value}",)]
+                    assert rows("SELECT target::jsonb FROM ready WHERE kind='maintain'") == [(f"5/{value}",)]
                     assert rows("SELECT provider FROM needed_calls") == [("quote",)]
                     for _ in range(count):
                         assert await tick(socket)
                     assert len(sent) + len(observed) == count
                     assert [op.target for op in sent] in ([], [f"5/{value}"])
                     assert observed in ([], [value])
-                    assert len(rows("SELECT * FROM requested")) == 1 - len(sent)
+                    assert len(rows("SELECT * FROM ready WHERE kind='maintain'")) == 1 - len(sent)
                     assert len(rows("SELECT * FROM needed_calls")) == 1 - len(observed)
-                    assert rows("SELECT value FROM workflow_outputs") == [("sent/held/5/4/41",)]
+                    assert not rows("SELECT value FROM workflow_outputs")
+                    assert rows("SELECT last_value FROM decision_status") == [("sent/held/5/4/41",)]
                 sent.clear()
                 observed.clear()
                 edit({5: 4})

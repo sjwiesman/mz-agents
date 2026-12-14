@@ -1,29 +1,22 @@
--- Install this optional application schema before registering projections.
--- Only the conditional append statement writes entries. Both the position
--- and request ID bindings are permanent within a stream.
+-- A request ID is an immutable first write. Native epochs order requests
+-- across writers. The ticket breaks ties inside a single closed timestamp.
+-- Checkpoints preserve both parts of that order for every permanent binding.
 CREATE SCHEMA journal;
 
-CREATE TABLE journal.records (
-    stream text NOT NULL,
-    request_id text NOT NULL,
-    body text NOT NULL,
-    ordinal bigint NOT NULL
-);
-
--- The same immutable event supports point reads by position or retry ID.
 CREATE VIEW journal.entries AS
-SELECT stream, request_id, body, ordinal,
-       stream || '/' || ordinal::text AS entry_key
-FROM journal.records;
+SELECT stream, request_id, body, ordinal, stream || '/' || ordinal::text AS entry_key
+FROM (
+    SELECT k::jsonb->>0 AS stream, k::jsonb->>1 AS request_id, val AS body,
+           row_number() OVER (PARTITION BY k::jsonb->>0 ORDER BY epoch, ticket) AS ordinal
+    FROM mw.heads
+    WHERE scope = 'journal'
+) ranked;
 
 CREATE INDEX journal_position_idx ON journal.entries (stream, ordinal);
 CREATE INDEX journal_request_idx ON journal.entries (stream, request_id);
 
--- A head is also a stable driver for the stream. A workflow projecting
--- only stream sees new entries through its read of the first missing key.
 CREATE VIEW journal.heads AS
 SELECT stream, max(ordinal) AS last_ordinal
-FROM journal.records
-GROUP BY stream;
+FROM journal.entries GROUP BY stream;
 
 CREATE INDEX journal_head_idx ON journal.heads (stream);

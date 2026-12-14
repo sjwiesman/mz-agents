@@ -9,15 +9,15 @@ from mz_workflows.runtime import journal
 
 def setup(db):
     journal.install(db)
-    journal.append(db, "orders", "trip", "express,inn,sold-out")
 
 
 async def main():
     async with sandbox(app, setup) as demo:
+        await journal.append(demo.db, "orders", "trip", "express,inn,sold-out")
         outcomes = {"book:orders/1": {"status": "compensated", "completed": 2, "undone": 2}}
         await demo.expect(outcomes)
-        journal.append(demo.db, "orders", "ok", "express,inn,compact")
-        journal.append(demo.db, "orders", "manual", "express,locked,sold-out")
+        await journal.append(demo.db, "orders", "ok", "express,inn,compact")
+        await journal.append(demo.db, "orders", "manual", "express,locked,sold-out")
         outcomes["book:orders/2"] = {"status": "succeeded", "completed": 3, "undone": 0}
         outcomes["book:orders/3"] = {"status": "blocked", "completed": 2, "undone": 0}
         await demo.expect(outcomes)

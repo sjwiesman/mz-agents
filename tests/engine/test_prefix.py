@@ -7,9 +7,10 @@ from typing import LiteralString, cast
 import pytest
 from psycopg.conninfo import make_conninfo
 
+from mz_workflows.runtime.install import SQL
+from mz_workflows.runtime.prefix import Proposal, closed, connect, feed, maintain, publish, submit
 from scripts.prefix_demo import run
-from tests.reference.db import scratch
-from tests.reference.prefix import Proposal, closed, connect, feed, maintain, publish, snapshot, submit
+from tests.reference.db import scratch, snapshot
 
 
 def test_strict_frontier():
@@ -34,7 +35,7 @@ def test_strict_frontier():
 
 
 def test_paused_relay(mz):
-    with scratch(mz, "prefix.sql") as db:
+    with scratch(mz, str(SQL / "prefix.sql"), "outbox.sql") as db:
         asyncio.run(run(make_conninfo(mz, dbname=db.info.dbname)))
 
 
@@ -77,7 +78,7 @@ def test_cascade_and_cleanup(mz):
             await publish(clock, await anext(stream))
             assert (await snapshot(writer, {x}))[1] == {x: "fresh"}
 
-    with scratch(mz, "prefix.sql") as db:
+    with scratch(mz, str(SQL / "prefix.sql"), "outbox.sql") as db:
         asyncio.run(check(make_conninfo(mz, dbname=db.info.dbname)))
 
 
@@ -124,12 +125,12 @@ def test_serial_equivalence(mz):
                     assert db.execute("SELECT count(*) FROM submitted").fetchone() == (len(winners),)
             assert 0 < len(winners) < 192
 
-    with scratch(mz, "prefix.sql") as db:
+    with scratch(mz, str(SQL / "prefix.sql"), "outbox.sql") as db:
         asyncio.run(check(make_conninfo(mz, dbname=db.info.dbname)))
 
 
 def test_indexed_paths(mz):
-    with scratch(mz, "prefix.sql") as db:
+    with scratch(mz, str(SQL / "prefix.sql"), "outbox.sql") as db:
         for query, name in [
             ("SUBSCRIBE submitted WITH (SNAPSHOT=false, PROGRESS)", "submitted_primary_idx"),
             ("SUBSCRIBE outbox WITH (SNAPSHOT=false, PROGRESS)", "outbox_idx"),

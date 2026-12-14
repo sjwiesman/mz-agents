@@ -9,16 +9,15 @@ from mz_workflows.runtime import journal
 
 def setup(db):
     journal.install(db)
-    # No worker or workflow schema exists at this point.
-    green = journal.claim(db, "seat/42", "request-a", "green")
-    blue = journal.claim(db, "seat/42", "request-b", "blue")
-    retry = journal.claim(db, "seat/42", "request-a", "green")
-    assert green and not blue and retry
-    print("Green wins. Blue loses. A retry after a lost reply returns the original win.")
 
 
 async def main():
     async with sandbox(app, setup) as demo:
+        green = await journal.claim(demo.db, "seat/42", "request-a", "green")
+        blue = await journal.claim(demo.db, "seat/42", "request-b", "blue")
+        retry = await journal.claim(demo.db, "seat/42", "request-a", "green")
+        assert green and not blue and retry
+        print("Green wins. Blue loses. A retry after a lost reply returns the original win.")
         await demo.expect({"decision:seat/42/1": "won", "decision:seat/42/2": "lost"})
         print("The worker independently projects both decisions.")
 

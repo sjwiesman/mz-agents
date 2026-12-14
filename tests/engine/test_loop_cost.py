@@ -61,16 +61,16 @@ def test_boundaries(mz):
                 # A blocked first leaf adds an open path. The old suffix
                 # stays in one role even when its own evidence changes.
                 ran.clear()
-                active = set(rows("SELECT eid FROM candidates"))
+                active = set(rows("SELECT eid FROM retained"))
                 edit({0: 0})
                 assert await tick(worker)
                 assert ran == [0]
                 assert rows("SELECT provider FROM needed_calls") == [("permission",)]
-                paused = set(rows("SELECT eid FROM candidates"))
+                paused = set(rows("SELECT eid FROM retained"))
                 assert active <= paused and len(paused - active) == 2
                 edit({pos: 6})
-                assert paused == set(rows("SELECT eid FROM candidates"))
-                assert after == set(rows("SELECT eid FROM members"))
+                assert paused == set(rows("SELECT eid FROM retained"))
+                assert after <= set(rows("SELECT eid FROM retained"))
                 assert not rows("SELECT owner FROM work")
                 assert rows("SELECT provider FROM needed_calls") == [("permission",)]
                 edit({0: 2})

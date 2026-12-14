@@ -1,30 +1,11 @@
--- The source is independent of the proposal log. Each key has unique,
--- increasing revisions. A null payload withdraws a row. Expiration removes
--- the newest revision without revealing an older value.
-CREATE TABLE events (
-    source text, k text, revision bigint, payload text, expires_ms bigint
-);
+CREATE TABLE deployment (manifest text);
+CREATE VIEW installed AS SELECT * FROM deployment;
+CREATE DEFAULT INDEX ON installed;
 
 CREATE TABLE drivers (workflow text, source text);
 CREATE TABLE limits (budget text, capacity bigint, window_ms bigint);
 
-CREATE VIEW input_heads AS
-SELECT DISTINCT ON (source, k) *
-FROM events
-ORDER BY source, k, revision DESC;
-
 CREATE TABLE observation_limits (provider text, ttl_ms bigint);
-
-CREATE VIEW workflows AS SELECT * FROM drivers;
-
-CREATE VIEW input_rows AS
-SELECT source, k, payload
-FROM input_heads
-WHERE payload IS NOT NULL AND expires_ms IS NULL
-UNION ALL
-SELECT source, k, payload
-FROM input_heads
-WHERE payload IS NOT NULL AND mz_now() < expires_ms::mz_timestamp;
 
 -- A reservation is one immutable attempt. Its ticket is the operation ID.
 -- The submitted value freezes the provider arguments and both charges.
@@ -63,20 +44,21 @@ ORDER BY resource, epoch DESC, operation DESC;
 
 CREATE INDEX resource_heads_idx ON resource_heads (resource);
 
-CREATE VIEW applied AS
+CREATE VIEW confirmed AS
 SELECT DISTINCT ON (resource) *
 FROM operations
 WHERE status = 'result' AND kind IN ('maintain', 'commit')
 ORDER BY resource, epoch DESC, operation DESC;
 
-CREATE INDEX applied_idx ON applied (resource);
+CREATE INDEX confirmed_resource_idx ON confirmed (resource);
+CREATE INDEX confirmed_idx ON confirmed (owner);
 
 -- A refusal is an answer for its exact target. A failed update leaves
 -- the previous successful holding intact. During a provider call neither
 -- value may be consumed until the outcome is known.
 CREATE VIEW effect_results AS
 SELECT a.resource, a.target, a.operation, a.result, a.refusal
-FROM applied a JOIN resource_heads h USING (resource)
+FROM confirmed a JOIN resource_heads h USING (resource)
 WHERE h.settlement IS NOT NULL AND a.target IS NOT NULL
 UNION ALL
 SELECT resource, target, operation, result, refusal
@@ -133,9 +115,8 @@ CREATE INDEX answers_idx ON current_answers (fingerprint);
 
 -- A seal is an authorized local copy of a child answer. The next invocation
 -- consumes the frozen bytes without retaining a live edge to the child.
-CREATE VIEW seals AS
+CREATE VIEW step_values AS
 SELECT resource AS step_key, result FROM operations
 WHERE kind = 'seal' AND status = 'result';
 
-CREATE VIEW step_values AS SELECT * FROM seals;
 CREATE INDEX seals_idx ON step_values (step_key);

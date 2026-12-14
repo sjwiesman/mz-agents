@@ -61,26 +61,26 @@ async def main():
     async with sandbox(app, setup) as demo:
         # The application authenticates the actor, authorizes routing and
         # validates event bodies before appending. These inputs are synthetic.
-        def record(request, kind, reviewer, **fields):
+        async def record(request, kind, reviewer, **fields):
             body = json.dumps(dict(kind=kind, reviewer=reviewer, **fields), sort_keys=True)
-            return journal.append(demo.db, "museum/2", request, body)
+            return await journal.append(demo.db, "museum/2", request, body)
 
-        first = record("route", "assign", "Ana", remind_at="2100-01-01T00:00:00Z")
+        first = await record("route", "assign", "Ana", remind_at="2100-01-01T00:00:00Z")
         await demo.expect({})
         assert demo.rows("SELECT ticket, generation FROM app.inbox WHERE reviewer = 'Ana'") == [("museum/2", first)]
 
-        second = record("escalate", "assign", "Bo", remind_at="2000-01-01T00:00:00Z")
-        record("late", "approve", "Ana", generation=first)
-        record("wrong", "reject", "Ana", generation=second)
+        second = await record("escalate", "assign", "Bo", remind_at="2000-01-01T00:00:00Z")
+        await record("late", "approve", "Ana", generation=first)
+        await record("wrong", "reject", "Ana", generation=second)
         await demo.expect({"remind:museum/2": f"sent/museum/2/{second}"})
         assert demo.rows("SELECT reviewer, generation FROM app.inbox") == [("Bo", second)]
         assert not demo.rows("SELECT * FROM app.decisions")
         print("The first timer was withdrawn. Only Bo got a reminder.")
 
-        vote = record("vote", "approve", "Bo", generation=second)
-        assert record("vote", "approve", "Bo", generation=second) == vote
-        record("change", "reject", "Bo", generation=second)
-        record("race", "assign", "Ana", remind_at="2000-01-01T00:00:00Z")
+        vote = await record("vote", "approve", "Bo", generation=second)
+        assert await record("vote", "approve", "Bo", generation=second) == vote
+        await record("change", "reject", "Bo", generation=second)
+        await record("race", "assign", "Ana", remind_at="2000-01-01T00:00:00Z")
         await demo.expect({})
         assert not demo.rows("SELECT * FROM app.inbox")
         assert demo.rows("SELECT request_id, verdict FROM app.decisions") == [("vote", "approve")]

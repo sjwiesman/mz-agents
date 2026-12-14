@@ -6,9 +6,9 @@ from datetime import datetime
 from psycopg.conninfo import make_conninfo
 
 from mz_workflows import App, Budget, Ctx, Operation
-from mz_workflows.runtime.engine import listen
 from mz_workflows.sdk.worker import serve
-from tests.engine.test_providers import Input, deployed, until
+from tests.baseline.engine import listen
+from tests.baseline.test_providers import Input, deployed, until
 
 
 def test_cold_restart(mz):

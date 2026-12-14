@@ -4,7 +4,7 @@
 CREATE VIEW keep_operations AS
 SELECT operation FROM resource_heads
 UNION
-SELECT operation FROM applied
+SELECT operation FROM confirmed
 UNION
 -- A skipped in-flight replacement can reveal an earlier refusal.
 SELECT operation FROM (
@@ -27,7 +27,13 @@ WHERE c.settled_at IS NULL OR p.epoch < c.settled_at + l.window_ms;
 CREATE VIEW checkpoint_image AS
 SELECT ticket, epoch, scope, k, val
 FROM heads
-WHERE scope NOT IN ('proof', 'nodes', 'reserve', 'settle', 'send')
+WHERE scope NOT IN ('proof', 'nodes', 'reserve', 'settle', 'quota')
+
+UNION ALL
+
+SELECT h.ticket, h.epoch, 'quota', h.k, jsonb_build_array(t.total)::text
+FROM heads h JOIN admitted_totals t USING (k)
+WHERE h.scope = 'quota'
 
 UNION ALL
 
@@ -52,10 +58,6 @@ UNION ALL
 
 SELECT w.ticket, w.epoch, w.scope, w.k, w.val
 FROM committed_writes w JOIN keep_operations o ON w.k = o.operation
-WHERE w.scope IN ('reserve', 'settle')
-
-UNION ALL
-
-SELECT ticket, epoch, scope, k, val FROM committed_writes WHERE scope = 'send';
+WHERE w.scope IN ('reserve', 'settle');
 
 CREATE INDEX image_idx ON checkpoint_image (scope, k);

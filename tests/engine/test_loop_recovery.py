@@ -89,16 +89,16 @@ def test_nested_repair(mz, monkeypatch):
                 # separately. Neither stale proof may reach publication.
                 for change, late in [({"driver": 6}, {5: 3}), ({5: 4}, {5: 5})]:
                     edit(change)
-                    original = engine.append
+                    original = engine.submit
 
-                    async def race(db, job, proofs, late=late, original=original):
+                    async def race(db, proposal, late=late, original=original):
                         edit(late)
-                        await original(db, job, proofs)
+                        await original(db, proposal)
 
                     with monkeypatch.context() as patch:
-                        patch.setattr(engine, "append", race)
+                        patch.setattr(engine, "submit", race)
                         assert await tick(socket)
-                    assert not rows("SELECT * FROM publishable")
+                    assert not rows("SELECT * FROM workflow_outputs")
                     await drain(socket)
                     assert rows("SELECT value FROM workflow_outputs") == [(1,)]
                 values = [2, 2, 2, 4, 2, 5]

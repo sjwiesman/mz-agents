@@ -81,15 +81,14 @@ FROM nodes JOIN retained USING (eid);
 
 CREATE INDEX evaluations_idx ON evaluations (eid);
 
-CREATE VIEW witnesses AS
+CREATE VIEW reads_by_node AS
 SELECT eid, (r.value->>0)::int AS pos, r.value->>1 AS source,
        r.value->>2 AS k, r.value->>3 AS expected, (r.value->>4)::bool AS blocked
 FROM nodes, jsonb_array_elements(body->'reads') r;
 
-CREATE VIEW reads_by_node AS SELECT * FROM witnesses;
 CREATE INDEX reads_idx ON reads_by_node (eid);
 
-CREATE VIEW declarations AS
+CREATE VIEW declarations_by_node AS
 SELECT eid, (d.value->>'pos')::int AS pos, d.value->>'resource' AS resource,
        d.value->>'kind' AS kind, d.value->>'action' AS action, d.value->>'key' AS subkey,
        d.value->>'payload' AS payload, d.value->>'budget' AS budget, d.value->>'bucket' AS bucket,
@@ -97,7 +96,6 @@ SELECT eid, (d.value->>'pos')::int AS pos, d.value->>'resource' AS resource,
        (d.value->>'reserve')::bigint AS reserve, (d.value->>'awaited')::bool AS awaited
 FROM nodes, jsonb_array_elements(body->'declarations') d;
 
-CREATE VIEW declarations_by_node AS SELECT * FROM declarations;
 CREATE INDEX declarations_idx ON declarations_by_node (eid);
 
 CREATE VIEW receipts_by_node AS
@@ -106,47 +104,44 @@ FROM nodes, jsonb_array_elements(body->'receipts') r;
 
 CREATE INDEX receipts_idx ON receipts_by_node (eid);
 
-CREATE VIEW observation_reads AS
+CREATE VIEW observations_by_node AS
 SELECT eid, (q.value->>'pos')::int AS pos, q.value->>'fingerprint' AS fingerprint,
        q.value->>'name' AS provider, q.value->>'args' AS args, q.value->>'expected' AS expected,
        q.value->>'meter' AS meter, q.value->>'pool' AS pool, (q.value->>'reserve')::bigint AS reserve
 FROM nodes, jsonb_array_elements(body->'observations') q;
 
-CREATE VIEW observations_by_node AS SELECT * FROM observation_reads;
 CREATE INDEX observations_idx ON observations_by_node (eid);
 
 CREATE VIEW observation_state AS
-SELECT q.*, a.payload FROM observation_reads q LEFT JOIN current_answers a USING (fingerprint);
+SELECT q.*, a.payload FROM observations_by_node q LEFT JOIN current_answers a USING (fingerprint);
 
 CREATE VIEW observation_issues AS
 SELECT eid, pos, payload IS NULL AS blocked
 FROM observation_state
 WHERE expected IS NOT NULL AND expected IS DISTINCT FROM payload;
 
-CREATE VIEW proposals AS
+CREATE VIEW proposals_by_node AS
 SELECT eid, body->>'proposal' AS step_key FROM nodes WHERE body->>'proposal' IS NOT NULL;
 
-CREATE VIEW proposals_by_node AS SELECT * FROM proposals;
 CREATE INDEX proposals_idx ON proposals_by_node (eid);
 
-CREATE VIEW timers AS
+CREATE VIEW timers_by_node AS
 SELECT eid, (body->>'deadline')::bigint AS deadline_ms
 FROM nodes WHERE body->>'deadline' IS NOT NULL;
 
-CREATE VIEW timers_by_node AS SELECT * FROM timers;
 CREATE INDEX timers_idx ON timers_by_node (eid);
 
 -- Pending members of a mixed await disappear independently. Its terminal
 -- slot becomes actionable only when the entire group has answers.
 CREATE VIEW pending AS
-SELECT d.* FROM declarations d
+SELECT d.* FROM declarations_by_node d
 LEFT JOIN effect_results r ON d.resource = r.resource AND d.payload = r.target
 WHERE d.awaited AND r.operation IS NULL;
 
 CREATE VIEW waiting_nodes AS
-SELECT eid FROM declarations WHERE awaited
+SELECT eid FROM declarations_by_node WHERE awaited
 UNION
-SELECT eid FROM observation_reads WHERE expected IS NULL;
+SELECT eid FROM observations_by_node WHERE expected IS NULL;
 
 CREATE VIEW incomplete_nodes AS
 SELECT eid FROM pending
@@ -159,13 +154,13 @@ UNION ALL
 SELECT w.eid, w.pos FROM receipts_by_node w
 LEFT JOIN effect_results r USING (operation) WHERE r.operation IS NULL
 UNION ALL
-SELECT eid, 2147483647 FROM timers WHERE mz_now() >= deadline_ms::mz_timestamp
+SELECT eid, 2147483647 FROM timers_by_node WHERE mz_now() >= deadline_ms::mz_timestamp
 UNION ALL
 SELECT eid, 2147483647 FROM (
     SELECT eid FROM waiting_nodes EXCEPT SELECT eid FROM incomplete_nodes
 ) ready
 UNION ALL
-SELECT eid, 2147483647 FROM proposals JOIN seals USING (step_key);
+SELECT eid, 2147483647 FROM proposals_by_node JOIN step_values USING (step_key);
 
 -- Membership follows exact child identities. A changed path can keep
 -- the other subtrees intact even if it returns the same final value.
@@ -181,21 +176,15 @@ SELECT * FROM member;
 CREATE INDEX members_idx ON members (owner, eid);
 
 CREATE VIEW collisions AS
-SELECT owner, resource FROM members JOIN declarations USING (eid)
+SELECT owner, resource FROM members JOIN declarations_by_node USING (eid)
 GROUP BY owner, resource HAVING count(*) > 1;
 
 CREATE INDEX collisions_idx ON collisions (owner);
 
--- The shared graph consumes candidate bytes and checks the producer's
--- full evidence transitively. Public outputs are projected after that
--- check. Root selection is already atomic, so no publication job is due.
-CREATE VIEW acceptances AS SELECT owner, seq FROM latest;
-
-CREATE SCHEMA candidate;
-CREATE VIEW candidate.workflow_outputs AS
-SELECT s.workflow, s.row_key, s.result AS encoded
+-- A consumer must check the producer's transitive evidence at its pin.
+-- Keep the candidate separate from the final output to avoid a SQL cycle.
+CREATE VIEW candidate_outputs AS
+SELECT s.workflow, s.row_key, s.result AS encoded, s.eid
 FROM standing s JOIN latest l USING (owner, eid)
 WHERE s.result IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM collisions c WHERE c.owner = s.owner);
-
-SET search_path = public, candidate;

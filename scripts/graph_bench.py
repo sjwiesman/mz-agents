@@ -1,4 +1,4 @@
-"""Compare the same SDK loop and indexed repair path on two admission mechanisms."""
+"""Compare the same SDK loop and indexed repair path with trace and application inputs."""
 
 import asyncio
 import json
@@ -9,13 +9,13 @@ from time import perf_counter
 from psycopg.conninfo import make_conninfo
 
 from mz_workflows.cli import DEFAULT_URL
+from mz_workflows.runtime.prefix import connect, feed, relay
 from scripts.cycle_demo import until
 from tests.engine.test_effects import connection
 from tests.engine.test_loop_cost import Meter
 from tests.engine.test_loops import Cell, Driver, app, cold, lab, ran
 from tests.reference import cycle
 from tests.reference.db import insert, scratch
-from tests.reference.prefix import connect, feed, relay
 
 
 @asynccontextmanager
@@ -93,7 +93,7 @@ async def measure(mz, sizes, repeats, *, reference):
                 print(
                     json.dumps(
                         dict(
-                            engine="native" if reference else "deployed",
+                            engine="trace" if reference else "installed",
                             size=size,
                             iteration=iteration,
                             calls=len(ran),
@@ -107,7 +107,7 @@ async def measure(mz, sizes, repeats, *, reference):
                 )
 
 
-async def fanout(mz, workers, *, partitioned):
+async def fanout(mz, workers):
     """Measure speculative work through publication of each independent cohort."""
     size = 8
     count = 16
@@ -115,62 +115,44 @@ async def fanout(mz, workers, *, partitioned):
         cycle.install(db, app)
         url = make_conninfo(mz, dbname=db.info.dbname)
         insert(db, "events", [("app.cells", str(i), 1, Cell(value=2).model_dump_json(), None) for i in range(size)])
-        async with await connect(url) as clock, feed(url) as stream, asyncio.TaskGroup() as group:
-            tasks = [group.create_task(relay(clock, stream))]
-            for i in range(workers):
-                job = cycle.workflow_loop(url, app, i, workers) if partitioned else cycle.workflow_loop(url, app)
-                tasks.append(group.create_task(job))
-            try:
-                for run in range(4):
-                    ran.clear()
-                    batch = [
-                        ("app.driver", str(run * count + i), 1, Driver(size=size, revision=1).model_dump_json(), None)
-                        for i in range(count)
-                    ]
-                    start = perf_counter()
-                    insert(db, "events", batch)
-                    await until(
-                        lambda n=(run + 1) * count: (
-                            db.execute("SELECT count(*) FROM workflow_outputs").fetchone() == (n,)
-                        )
+        async with cycle.running(url, app, workers=workers):
+            for run in range(4):
+                ran.clear()
+                batch = [
+                    ("app.driver", str(run * count + i), 1, Driver(size=size, revision=1).model_dump_json(), None)
+                    for i in range(count)
+                ]
+                start = perf_counter()
+                insert(db, "events", batch)
+                await until(
+                    lambda n=(run + 1) * count: db.execute("SELECT count(*) FROM workflow_outputs").fetchone() == (n,)
+                )
+                elapsed = perf_counter() - start
+                calls = len(ran)
+                assert db.execute("SELECT DISTINCT value FROM workflow_outputs").fetchall() == [(cold([2] * size)[0],)]
+                assert calls == count * size
+                if run:
+                    print(
+                        json.dumps(
+                            dict(
+                                workers=workers,
+                                owners=count,
+                                size=size,
+                                iteration=run,
+                                calls=calls,
+                                ms=round(elapsed * 1000, 1),
+                            )
+                        ),
+                        flush=True,
                     )
-                    elapsed = perf_counter() - start
-                    calls = len(ran)
-                    assert db.execute("SELECT DISTINCT value FROM workflow_outputs").fetchall() == [
-                        (cold([2] * size)[0],)
-                    ]
-                    assert calls >= count * size
-                    if partitioned:
-                        assert calls == count * size
-                    if run:
-                        print(
-                            json.dumps(
-                                dict(
-                                    workers=workers,
-                                    partitioned=partitioned,
-                                    owners=count,
-                                    size=size,
-                                    iteration=run,
-                                    calls=calls,
-                                    ms=round(elapsed * 1000, 1),
-                                )
-                            ),
-                            flush=True,
-                        )
-            finally:
-                # Stop producers before closing the ordering subscription.
-                for task in tasks[1:]:
-                    task.cancel()
-                await asyncio.gather(*tasks[1:], return_exceptions=True)
-                tasks[0].cancel()
 
 
 async def main():
     mz = os.getenv("MZ_URL", DEFAULT_URL)
     for reference in [True, False]:
         await measure(mz, [32, 128, 512], 5, reference=reference)
-    for workers, partitioned in [(1, True), (4, False), (4, True)]:
-        await fanout(mz, workers, partitioned=partitioned)
+    for workers in (1, 4):
+        await fanout(mz, workers)
 
 
 if __name__ == "__main__":

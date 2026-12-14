@@ -1,1 +1,1 @@
-"""The sole writer and Materialize connection owner."""
+"""Materialize ordering, proof collection and delivery over a live subscription."""

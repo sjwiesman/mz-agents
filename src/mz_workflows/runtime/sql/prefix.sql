@@ -71,6 +71,17 @@ WHERE epoch > cut;
 
 CREATE INDEX ordered_key ON ordered_accesses (scope, k);
 
+-- A quota write carries [units, ceiling]. The ceiling is the cumulative
+-- admitted amount at the pin plus available capacity then. Refunds and
+-- time expiry can only create room. Never subtract them from this counter.
+CREATE VIEW debits AS
+SELECT ticket, epoch, k, (val::jsonb->>0)::numeric AS units,
+       (val::jsonb->>1)::numeric AS ceiling
+FROM ordered_accesses WHERE scope = 'quota';
+
+CREATE VIEW frozen_totals AS
+SELECT k, (val::jsonb->>0)::numeric AS total FROM frozen WHERE scope = 'quota';
+
 -- Edges only point backwards in (epoch, ticket) order. Reject a proposal
 -- when a surviving predecessor changed any accessed key since its pin.
 -- A rejected writer contributes no changes to ANY key. For example, with
@@ -86,19 +97,35 @@ WITH MUTUALLY RECURSIVE
             SELECT 1 FROM aborted b WHERE a.ticket = b.ticket
         )
     ),
+    admitted (ticket text, epoch bigint, k text, units numeric) AS (
+        SELECT d.ticket, d.epoch, d.k, d.units
+        FROM debits d JOIN committed c USING (ticket, epoch, k)
+        WHERE c.scope = 'quota'
+    ),
     aborted (ticket text) AS (
         -- A frozen predecessor cannot itself lose to a tail proposal.
         SELECT a.ticket
         FROM ordered_accesses a JOIN frozen f USING (scope, k)
-        WHERE a.seen < f.epoch
+        WHERE a.scope <> 'quota' AND a.seen < f.epoch
 
         UNION
 
         SELECT a.ticket
         FROM ordered_accesses a
         JOIN committed c USING (scope, k)
-        WHERE a.seen < c.epoch
+        WHERE a.scope <> 'quota' AND a.seen < c.epoch
           AND (c.epoch, c.ticket) < (a.epoch, a.ticket)
+
+        UNION
+
+        -- Only earlier survivors spend capacity. Failure in either lane
+        -- removes this entire request from every lane and resource.
+        SELECT d.ticket
+        FROM debits d
+        LEFT JOIN frozen_totals f USING (k)
+        LEFT JOIN admitted p ON d.k = p.k AND (p.epoch, p.ticket) < (d.epoch, d.ticket)
+        GROUP BY d.ticket, d.k, d.units, d.ceiling, f.total
+        HAVING coalesce(f.total, 0) + coalesce(sum(p.units), 0) + d.units > d.ceiling
     )
 SELECT DISTINCT ticket, epoch FROM committed;
 
@@ -119,22 +146,20 @@ SELECT a.ticket, a.epoch, a.scope, a.k, a.val
 FROM ordered_accesses a JOIN survivors s USING (ticket, epoch)
 WHERE a.writes;
 
+-- This counter is monotone even when usage drops. The checkpoint replaces
+-- its entire prefix with one amount, preserving all outstanding quotes.
+CREATE VIEW admitted_totals AS
+SELECT k, sum((val::jsonb->>0)::numeric) AS total
+FROM committed_writes WHERE scope = 'quota' GROUP BY k;
+
+CREATE INDEX total_idx ON admitted_totals (k);
+
 CREATE VIEW heads AS
 SELECT DISTINCT ON (scope, k) scope, k, val, ticket, epoch
 FROM committed_writes
 ORDER BY scope, k, epoch DESC, ticket DESC;
 
 CREATE INDEX heads_idx ON heads (scope, k);
-
--- The exercise uses each ticket as a unique operation ID. The business
--- identity is a separate key checked for absence by the proposing client.
--- New owner outputs can supersede old ones without erasing past requests.
-CREATE VIEW outbox AS
-SELECT ticket AS operation, k AS resource, val AS payload
-FROM committed_writes
-WHERE scope = 'send';
-
-CREATE INDEX outbox_idx ON outbox (operation);
 
 -- Delete all rows of a rejected transaction in one statement. A partial
 -- removal could drop its conflicting read and resurrect its other writes.

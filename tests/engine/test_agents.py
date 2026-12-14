@@ -1,6 +1,7 @@
 """Model turns, authorization and admission over the installed engine."""
 
 import asyncio
+from contextlib import asynccontextmanager
 
 import pytest
 from psycopg.conninfo import make_conninfo
@@ -13,10 +14,67 @@ from mz_workflows.agents import Agent, Call, Final, Limits, Reply, Request, Tool
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime import engine
 from mz_workflows.runtime.install import install
+from mz_workflows.runtime.prefix import feed, publish as close_prefix
 from tests.engine.test_effects import connection
-from tests.engine.test_providers import Input, deployed
 from tests.examples.answers import support
 from tests.reference.db import scratch
+
+
+class Input(BaseModel):
+    id: str
+    mode: str
+
+
+@asynccontextmanager
+async def controlled(db, url, app):
+    """Expose every dispatch and close exactly one proposal before the next step."""
+    async with await engine.connect(url) as writer, feed(url) as stream:
+
+        async def tick(worker, owner=None):
+            if owner:
+                row = db.execute("SELECT * FROM dispatch WHERE owner=%s LIMIT 1", (owner,)).fetchone()
+            else:
+                row = db.execute("SELECT * FROM dispatch LIMIT 1").fetchone()
+            if not row:
+                return False
+            await engine.step(writer, worker, app, row)
+            await close_prefix(writer, await anext(stream))
+            return True
+
+        async def drain(worker, stop=None):
+            for _ in range(100):
+                if stop and stop():
+                    return
+                if not await tick(worker):
+                    assert stop is None
+                    return
+            raise AssertionError("did not settle")
+
+        yield tick, drain
+
+
+@asynccontextmanager
+async def deployed(mz, app):
+    with scratch(mz) as db:
+        db.execute("CREATE SCHEMA app")
+        db.execute("CREATE TABLE app.events (id text,rev int,mode text)")
+        db.execute("""CREATE VIEW app.driver AS SELECT id,mode FROM (
+            SELECT DISTINCT ON (id) * FROM app.events ORDER BY id, rev DESC
+        ) latest WHERE mode IS NOT NULL""")
+        install(db, app)
+        url = make_conninfo(mz, dbname=db.info.dbname)
+        async with controlled(db, url, app) as (tick, drain):
+            rev = 0
+
+            def change(key, mode):
+                nonlocal rev
+                rev += 1
+                db.execute("INSERT INTO app.events VALUES (%s,%s,%s)", (key, rev, mode))
+
+            def rows(query, *args):
+                return db.execute(query, args).fetchall()
+
+            yield tick, change, rows, drain
 
 
 def test_supervisor(mz, monkeypatch):
@@ -44,16 +102,8 @@ def test_supervisor(mz, monkeypatch):
             return db.execute(query).fetchall()
 
         async def drain(stop=None):
-            async with await engine.connect(url) as writer, connection(example.app) as socket:
-                for _ in range(100):
-                    if stop and stop():
-                        return
-                    next_owner = rows("SELECT owner FROM dispatch LIMIT 1")
-                    if not next_owner:
-                        assert stop is None
-                        return
-                    assert await engine.step(writer, socket, example.app, next_owner[0][0])
-                raise AssertionError("did not settle")
+            async with controlled(db, url, example.app) as (_, steps), connection(example.app) as socket:
+                await steps(socket, stop)
 
         def result():
             return rows("SELECT value FROM workflow_outputs WHERE workflow='support'")[0][0]
@@ -149,13 +199,13 @@ def test_limits_and_budget(mz):
         return decision.output.receipt
 
     async def run():
-        async with deployed(mz, app) as (db, change, rows, drain):
+        async with deployed(mz, app) as (tick, change, rows, drain):
             for mode in ("stage", "early"):
                 change(mode, mode)
                 async with connection(app) as worker:
                     with pytest.raises(ProtocolError, match="ValueError"):
                         for _ in range(22):
-                            assert await engine.step(db, worker, app, "decide:" + mode)
+                            assert await tick(worker, "decide:" + mode)
                 assert sent == ([] if mode == "stage" else ["early"])
                 assert not rows("SELECT * FROM workflow_outputs")
                 change(mode, None)
@@ -168,11 +218,12 @@ def test_limits_and_budget(mz):
                 assert sent == ["early", "ok"]
                 for key in ("a", "b"):
                     change(key, "race")
-                    assert await engine.step(db, worker, app, "decide:" + key)
-                assert len(rows("SELECT * FROM eligible")) == 2
+                    assert await tick(worker, "decide:" + key)
+                assert len(rows("SELECT * FROM ready")) == 2
                 await drain(worker)
                 assert issued.count("race") == 1
-                assert rows("SELECT blocked FROM capacity") == [("provider",)]
+                assert rows("SELECT count(*) FROM needed_calls") == [(1,)]
+                assert not rows("SELECT * FROM ready")
                 assert rows("SELECT used FROM budget_usage WHERE bucket='shared'") == [(1,)]
 
     asyncio.run(run())

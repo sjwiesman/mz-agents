@@ -6,7 +6,8 @@ from typing import LiteralString, cast
 import psycopg
 from psycopg import sql
 
-from mz_workflows.sdk.app import App
+from mz_workflows.sdk.app import DEFAULT_COOLDOWN_MS, App
+from mz_workflows.sdk.policy import Retry
 
 SQL = Path(__file__).with_name("sql")
 
@@ -42,40 +43,49 @@ def adapter(app: App) -> sql.Composed:
     return sql.SQL("CREATE VIEW input_rows AS ") + sql.SQL(" UNION ALL ").join(arms)
 
 
+SCRIPTS = ("prefix.sql", "cycle.sql", "nodes.sql", "graph.sql", "requests.sql", "history.sql")
+
+
+def statements(script: str):
+    for statement in (SQL / script).read_text().split(";"):
+        if statement.strip():
+            yield sql.SQL(cast(LiteralString, statement))
+
+
+def bootstrap(conn: psycopg.Connection) -> None:
+    """Install the shared log before any application projections over it."""
+    conn.execute("CREATE SCHEMA mw")
+    conn.execute("SET search_path = mw")
+    for statement in statements("prefix.sql"):
+        conn.execute(statement)
+
+
 def ddl(app: App) -> list[sql.SQL | sql.Composed]:
-    projection = adapter(app)
-    statements: list[sql.SQL | sql.Composed] = [sql.SQL("CREATE SCHEMA mw"), sql.SQL("SET search_path = mw")]
-    for script in (
-        "00_certification.sql",
-        "01_facts.sql",
-        "01_observations.sql",
-        "02_effects.sql",
-        "02_graph.sql",
-        "03_admission.sql",
-        "04_providers.sql",
-        "05_retention.sql",
-    ):
-        if script == "02_graph.sql":
-            statements.append(projection)
-        for statement in (SQL / script).read_text().split(";"):
-            if statement.strip():
-                statements.append(sql.SQL(cast(LiteralString, statement)))
-    return statements
+    return [adapter(app), *(statement for script in SCRIPTS[1:] for statement in statements(script))]
 
 
 def install(conn: psycopg.Connection, app: App) -> None:
     if not conn.autocommit:
         raise ValueError("installation requires autocommit")
+    for provider in (*app.actions.values(), *app.observables.values()):
+        retry = provider.retry
+        if retry != Retry(timeout_ms=retry.timeout_ms):
+            raise ValueError(f"{provider.name} requires a single definitive provider attempt")
+    if any(o.cooldown_ms != DEFAULT_COOLDOWN_MS for o in app.observables.values()):
+        raise ValueError("observation cooldown requires retry support")
     drivers = [(fn.name, fn.driver.name) for fn in app.functions.values() if fn.driver]
     if not drivers:
         raise ValueError("at least one workflow is required")
+    if not conn.execute("SHOW SCHEMAS LIKE 'mw'").fetchone():
+        bootstrap(conn)
+    conn.execute("SET search_path = mw")
     for statement in ddl(app):
         conn.execute(statement)
     with conn.transaction():
-        for policy in app.policies():
-            conn.execute("INSERT INTO policies VALUES (%s,%s,%s,%s,%s,%s,%s,%s)", policy)
         for limit in app.limits():
-            conn.execute("INSERT INTO budget_limits VALUES (%s,%s,%s)", limit)
+            conn.execute("INSERT INTO limits VALUES (%s,%s,%s)", limit)
+        for q in app.observables.values():
+            conn.execute("INSERT INTO observation_limits VALUES (%s,%s)", (q.name, q.ttl_ms))
         for name, source in drivers:
-            conn.execute("INSERT INTO workflows VALUES (%s,%s)", (name, source))
+            conn.execute("INSERT INTO drivers VALUES (%s,%s)", (name, source))
         conn.execute("INSERT INTO deployment VALUES (%s)", (app.manifest,))

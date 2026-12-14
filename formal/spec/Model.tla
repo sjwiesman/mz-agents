@@ -1,7 +1,8 @@
 ------------------------------- MODULE Model -------------------------------
+(* Quota.tla checks simultaneous weighted admission with shared lanes. *)
 (* History.tla checks prefix compaction with stale pins and concurrent tails. *)
 (* NativeGraph.tla checks proof selection and passive reuse during suspension. *)
-(* Cycle.tla checks the uninterrupted native-order reference. *)
+(* Cycle.tla checks the uninterrupted native-order runtime. *)
 (* Cut.tla checks speculative readers across maintenance. *)
 (* Certification.tla models overlapping proposals and durable finality. *)
 (* Journal.tla checks atomic ordering and exclusive first positions. *)
