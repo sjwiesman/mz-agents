@@ -3,7 +3,7 @@
 from pydantic import BaseModel, Field
 
 from examples.agents import provider
-from mz_workflows import App, Budget, Ctx, Operation
+from mz_workflows import ActionCtx, App, Budget, Ctx
 from mz_workflows.agents import Agent, Limits, Reply, Request, run_agent
 
 
@@ -63,12 +63,12 @@ async def compose(ctx: Ctx, edition: Edition) -> Draft:
     return Draft(story=edition.story, edition=edition.edition, revision=story.revision, title=decision.output.title)
 
 
-@app.action("commit", key=lambda draft: f"{draft.story}/{draft.edition}")
-async def publish(op: Operation[Draft, str]) -> str:
+@app.action(key=lambda draft: f"{draft.story}/{draft.edition}")
+async def publish(op: ActionCtx, target: Draft) -> str:
     return f"published/{op.key}"
 
 
-@app.workflow(over=editions, reads=[stories, reviews], calls=[compose], actions=[publish])
+@app.workflow(over=editions, reads=[stories, reviews], calls=[compose], commit=[publish])
 async def desk(ctx: Ctx, row: Edition) -> Desk:
     draft = await ctx.step(compose, row)
     # The frozen draft is exactly what a reviewer saw. A correction requires

@@ -4,9 +4,10 @@ import asyncio
 from datetime import UTC, datetime
 from random import Random
 
-from mz_workflows import App, Continue, Ctx, Operation, Stop
+from mz_workflows import Continue, Ctx, Stop
 from tests.engine.test_effects import connection
 from tests.engine.test_loops import Cell, Driver, lab, ran, sent
+from tests.reference.actions import App, Operation
 
 app = App("waits")
 driver = app.view("app.driver", "id", Driver)

@@ -3,7 +3,7 @@
 from pydantic import BaseModel
 
 from examples.agents import provider
-from mz_workflows import App, Budget, Ctx, Operation
+from mz_workflows import ActionCtx, App, Budget, Ctx
 from mz_workflows.agents import Agent, Limits, Reply, Request, Tool, run_agent
 
 
@@ -105,9 +105,14 @@ supervisor = Agent(
 )
 
 
-@app.action("maintain", key=str)
-async def hold(op: Operation[str, str]) -> str:
+@app.action(key=str)
+async def hold(op: ActionCtx, target: str) -> str:
     return op.id
+
+
+@hold.undo
+async def release(receipt: str) -> None:
+    print("Released review", receipt)
 
 
 @app.workflow(
@@ -115,7 +120,7 @@ async def hold(op: Operation[str, str]) -> str:
     reads=[access, regional],
     calls=[ask_billing],
     observes=[supervisor_model],
-    actions=[hold],
+    maintain=[hold],
     loops=[supervisor],
 )
 async def support(ctx: Ctx, ticket: Ticket) -> str:

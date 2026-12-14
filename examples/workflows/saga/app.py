@@ -1,10 +1,9 @@
-"""A fixed itinerary that needs ordered cancellation on definitive failure."""
+"""An itinerary that needs ordered cancellation on definitive failure."""
 
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, EffectFailed, Operation
+from mz_workflows import ActionCtx, App, EffectFailed, Saga
 from mz_workflows.journal import Entry, Journal
-from mz_workflows.saga import SagaResult, Stage, run_saga
 
 
 class Booking(BaseModel):
@@ -23,30 +22,31 @@ app = App("itinerary-1")
 orders = Journal(app)
 
 
-@app.action("commit", key=lambda b: f"{b.trip}/{b.leg}")
-async def reserve(op: Operation[Booking, Voucher]) -> Voucher:
-    assert op.target
-    if op.target.item == "sold-out":
+@app.action(key=lambda b: f"{b.trip}/{b.leg}")
+async def reserve(ctx: ActionCtx, booking: Booking) -> Voucher:
+    if booking.item == "sold-out":
         raise EffectFailed("unavailable")
-    return Voucher(key=op.key, reference=op.id, refundable=op.target.item != "locked")
+    return Voucher(key=ctx.key, reference=ctx.id, refundable=booking.item != "locked")
 
 
-@app.action("commit", key=lambda voucher: voucher.key)
-async def release(op: Operation[Voucher, str]) -> str:
-    assert op.target
-    if not op.target.refundable:
+@reserve.undo
+async def release(voucher: Voucher) -> None:
+    print("Released temporary hold", voucher.key)
+
+
+@reserve.compensate
+async def cancel(voucher: Voucher) -> None:
+    if not voucher.refundable:
         raise EffectFailed("manual cancellation required")
-    print("Cancelled", op.key)
-    return op.target.reference
+    print("Cancelled booking", voucher.key)
 
 
-@app.workflow(over=orders.entries, actions=[reserve, release])
-async def book(ctx: Ctx, order: Entry) -> SagaResult:
-    # The ordinal is unique within the stream. Include both in every
-    # obligation so independent streams can reuse the same request ID.
+@app.saga(over=orders.entries, actions=[reserve])
+async def book(saga: Saga, order: Entry) -> list[str]:
+    trip = f"{order.stream}/{order.ordinal}"
     rail, room, car = order.body.split(",")
-    plan = [
-        Stage(reserve, Booking(trip=f"{order.stream}/{order.ordinal}", leg=leg, item=item), release)
-        for leg, item in (("rail", rail), ("room", room), ("car", car))
-    ]
-    return await run_saga(ctx, plan)
+    booked = []
+    for leg, item in zip(("rail", "room", "car"), (rail, room, car), strict=True):
+        voucher = await saga.commit(reserve, Booking(trip=trip, leg=leg, item=item))
+        booked.append(voucher.key)
+    return booked

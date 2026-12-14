@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel
 
-from mz_workflows import App, Continue, Ctx, Operation, Stop
+from mz_workflows import App, Continue, Ctx, Stop
 
 
 class Batch(BaseModel):
@@ -23,9 +23,14 @@ batches = app.view("app.batches", "batch", Batch)
 readings = app.view("app.readings", "sample", Reading)
 
 
-@app.action("maintain", key=str)
-async def flag(op: Operation[str, str]) -> str:
-    return "flagged" if op.target else "cleared"
+@app.action(key=str)
+async def flag(target: str) -> str:
+    return "flagged"
+
+
+@flag.undo
+async def remove(receipt: str) -> None:
+    print("Removed", receipt)
 
 
 async def inspect(ctx: Ctx, i: int, state: Progress, batch: str) -> Continue[Progress] | Stop[Progress]:
@@ -40,7 +45,7 @@ async def inspect(ctx: Ctx, i: int, state: Progress, batch: str) -> Continue[Pro
     return Continue(Progress(inspected=i + 1, previous_failed=sample.failed))
 
 
-@app.workflow(over=batches, reads=[readings], actions=[flag], loops=[inspect])
+@app.workflow(over=batches, reads=[readings], maintain=[flag], loops=[inspect])
 async def progress(ctx: Ctx, row: Batch) -> int:
     result = await ctx.loop("checks", init=Progress(), inputs=row.batch, transition=inspect)
     return result.inspected

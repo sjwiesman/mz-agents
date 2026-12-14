@@ -88,7 +88,7 @@ async def append(db: DB, job: Work, proofs: list[Proof]) -> None:
         await insert(db, "observation_reads", [(p.eid, *r) for p in proofs for r in p.observations])
         await insert(db, "spans", [(*header(job.owner, p), job.owner, job.seq) for p in proofs if p.fn == SPAN])
         await insert(db, "proposals", [(p.eid, p.proposal) for p in proofs if p.proposal])
-        await insert(db, "declarations", [(p.eid, *d) for p in proofs for d in p.declarations])
+        await insert(db, "declarations", [(p.eid, *d[:13]) for p in proofs for d in p.declarations])
         await insert(db, "receipt_reads", [(p.eid, *r) for p in proofs for r in p.receipts])
         await insert(db, "timers", [(p.eid, p.deadline) for p in proofs if p.deadline is not None])
         root = proofs[-1]
@@ -180,7 +180,9 @@ async def invoke(db: DB, socket: ServerConnection, app: App, job: Work) -> list[
                         resource, _, _ = ledger.bind(ledger.function(fetch.fn), declaration)
                         hit = await one(
                             db,
-                            "SELECT operation,result,refusal FROM effect_results WHERE resource=%s AND target=%s",
+                            "SELECT r.operation,r.result,r.refusal,c.owner FROM effect_results r "
+                            "LEFT JOIN confirmed c USING (resource,operation) "
+                            "WHERE r.resource=%s AND r.target=%s",
                             resource,
                             declaration.payload,
                         )

@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, Operation
+from mz_workflows import App, Ctx
 
 
 class Scan(BaseModel):
@@ -16,22 +16,32 @@ latest = app.view("app.latest", "parcel", Scan)
 events = app.view("app.events", "event_id", Scan)
 
 
-@app.action("maintain", key=lambda scan: scan.parcel)
-async def display(op: Operation[Scan, str]) -> str:
-    return op.target.location if op.target else "removed"
+@app.action(key=lambda scan: scan.parcel)
+async def display(target: Scan) -> str:
+    return target.location
 
 
-@app.action("commit", key=lambda scan: scan.event_id)
-async def export_scan(op: Operation[Scan, str]) -> str:
+@display.update
+async def replace(receipt: str, target: Scan) -> str:
+    return target.location
+
+
+@display.undo
+async def remove(receipt: str) -> None:
+    print("Removed", receipt)
+
+
+@app.action(key=lambda scan: scan.event_id)
+async def export_scan(target: Scan) -> str:
     # The archive accepts the immutable event ID as its business key.
-    return f"archived/{op.key}"
+    return f"archived/{target.event_id}"
 
 
-@app.workflow(over=latest, actions=[display])
+@app.workflow(over=latest, maintain=[display])
 async def track(ctx: Ctx, scan: Scan) -> str:
     return await ctx.maintain(display, scan)
 
 
-@app.workflow(over=events, actions=[export_scan])
+@app.workflow(over=events, commit=[export_scan])
 async def audit(ctx: Ctx, scan: Scan) -> str:
     return await ctx.commit(export_scan, scan)

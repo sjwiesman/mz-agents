@@ -9,11 +9,12 @@ from time import perf_counter
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
-from mz_workflows import App, Budget, Ctx, Operation
+from mz_workflows import Budget, Ctx
 from mz_workflows.cli import DEFAULT_URL
 from mz_workflows.runtime.prefix import Proposal, connect, feed, maintain, publish, submit
 from tests.engine.test_effects import connection
 from tests.reference import cycle
+from tests.reference.actions import App, Operation
 from tests.reference.db import insert, scratch
 
 OWNERS = 4

@@ -2,7 +2,7 @@
 
 A row in a Materialize view drives an async Python function. Its return is published in an indexed materialized view. Other workflows can read that output, and SQL tracks when the evidence behind it changes.
 
-The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps, external observations, absolute timers and two kinds of actions. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. The [engine](docs/protocol.md#worker-concurrency) appends proposals blindly. Materialize decides which survive, which proofs remain valid and which effects may run.
+The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps, external observations, absolute timers and actions with two lifecycles. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. The [engine](docs/protocol.md#worker-concurrency) appends proposals blindly. Materialize decides which survive, which proofs remain valid and which effects may run.
 
 **Research scope.** Start one uninterrupted runtime per installation and connect as many stateless workers as needed. Providers must give definitive answers. Runtime failure, replaying a subscription and upgrading a running installation are outside the model.
 
@@ -20,12 +20,13 @@ The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps,
 
 ## Explore the examples
 
-The [example guide](examples/README.md) has nine workflows and six OpenAI agents. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
+The [example guide](examples/README.md) has ten workflows and six OpenAI agents. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
 
 | Question | Start here |
 | --- | --- |
 | Can I correct one sample without replaying the batch? | [Inspection](examples/workflows/inspection/app.py) |
 | Can two teams share one reservation? | [Studios](examples/workflows/studios/app.py) |
+| Can a trial become permanent without another provider call? | [Workspaces](examples/workflows/workspaces/app.py) |
 | How do I preserve every event when the latest state changes? | [Parcels](examples/workflows/parcels/app.py) |
 | Does an agent stop reading an abandoned branch? | [Catalog](examples/agents/catalog/app.py) |
 | What happens if the source changes during human review? | [Editor](examples/agents/editor/app.py) |
@@ -65,7 +66,7 @@ async def fully_received(ctx: Ctx, po: str, qty: int) -> bool:
     return receipt is not None and receipt.qty >= qty
 
 
-@app.workflow(over=invoices, calls=[fully_received], reads=[terms], actions=[hold, remind])
+@app.workflow(over=invoices, calls=[fully_received], reads=[terms], maintain=[hold], commit=[remind])
 async def review(ctx: Ctx, invoice: Invoice) -> str:
     if await ctx.compute(fully_received, invoice.po, invoice.qty):
         return "matched"
@@ -141,11 +142,47 @@ A workflow may also declare `observes=[rate]` directly. Observations share answe
 
 ## Declare actions
 
-Register an async handler with `@app.action("maintain", key=...)` or `@app.action("commit", key=...)` and give the workflow permission through `actions=[...]`. The handler takes one `Operation[Target, Receipt]` and returns a typed receipt. See [hold and remind](examples/workflows/invoices/app.py). The key function must deterministically produce nonempty text. Include tenant and business generation in the key whenever they distinguish obligations.
+Define the provider operation once. Give each workflow the lifecycle permissions it needs. In the [workspace example](examples/workflows/workspaces/app.py), trials can be cancelled. A paying customer keeps the workspace they already have.
 
-- A maintained resource belongs to one workflow, driver key and action subkey. The handler receives the previous confirmed value and receipt, the requested target, and an operation ID. Support setting, replacing and clearing in that handler. A clear has `op.target is None`. Use the owner and subkey to address the resource. The provider must deduplicate the same operation ID across all possible deliveries. Use a provider revision from the prior receipt for conditional replacement when available.
-- A commit belongs to the action and business key across all drivers. A definitive answer fixes its payload. Reusing that key with a different payload blocks the request.
-- Use `op.id` as the provider idempotency key. Raise `EffectFailed` only for a definitive refusal. An indeterminate response stops the experiment. See [settlement](docs/protocol.md#provider-requests-and-settlement).
+```python
+from datetime import timedelta
+from mz_workflows import ActionCtx, Ctx
+
+
+@app.action(key=str)
+async def provision(ctx: ActionCtx, workspace: str) -> str:
+    return await provider.create(workspace, idempotency_key=ctx.id)
+
+
+@provision.undo
+async def remove(receipt: str) -> None:
+    await provider.remove(receipt)
+
+
+@app.workflow(over=subscriptions, maintain=[provision], commit=[provision])
+async def access(ctx: Ctx, row: Subscription) -> str | None:
+    if row.plan == "closed":
+        return None
+    if row.plan == "paid":
+        return await ctx.commit(provision, row.workspace)
+    return await ctx.maintain(provision, row.workspace, promote_after=timedelta(days=90))
+```
+
+The action name and the nonempty text returned by `key(target)` identify one resource across all workflows. Include tenant and business generation when they distinguish resources. The full target determines whether a receipt matches. Declare a key once per decision, including across loop iterations.
+
+| Current state | `maintain` | `commit` |
+| --- | --- | --- |
+| Absent | Create a reversible hold. | Create a permanent commitment. |
+| Held by this owner | Reuse the receipt or update a changed target. | Promote an exact match. A changed target waits. |
+| Held by another owner | Wait. | Wait. |
+| Permanent | Reuse an exact match. | Reuse an exact match. |
+
+A permanent resource cannot be demoted, automatically released or changed. A mismatched request stays unresolved. Use the result of an awaited call when the workflow output must depend on confirmation.
+
+- Commit-only actions need only the create handler. Maintenance requires `@action.undo` taking the latest receipt and returning `None`. Implement `@action.update` taking that receipt and the new target, returning a replacement receipt. Without it, a changed target waits and the hold stays intact. See [Studios](examples/workflows/studios/app.py).
+- Every handler may take a leading `ctx: ActionCtx`. Its `id` identifies this provider operation, `owner` identifies the declaring workflow row and `key` is the resource key. Use `ctx.id` for deduplication. Raise `EffectFailed` only for a definitive refusal. An indeterminate response stops the experiment. See [settlement](docs/protocol.md#provider-requests-and-settlement).
+- `promote_after` needs both permissions and a positive duration. The await returns the hold receipt immediately upon confirmation. Materialize measures elapsed time from the first successful hold settlement. Updates preserve that start. Successful cleanup resets it. At the deadline the same owner must still authorize the exact held target. Promotion copies the receipt locally and spends no additional quota. If the provider itself must finalize a purchase, model that as a separate commit.
+- A [saga](docs/coordination.md#reverse-compensation) can register `@action.compensate` for business-specific reversal. Regular maintenance always uses `undo`.
 
 **Await when you need the receipt.** Only explicitly awaited requests can start before a return or future timer. A later accepted decision omitting an awaited maintain still requests cleanup. An admitted commit survives omission. Failure during a replacement preserves applied resources, including any acquired by earlier awaits.
 

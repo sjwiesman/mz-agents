@@ -8,12 +8,13 @@ import pytest
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
-from mz_workflows import App, Continue, Ctx, Operation, Stop
+from mz_workflows import Continue, Ctx, Stop
 from mz_workflows.runtime import engine
 from mz_workflows.runtime.cycle import checkpoint
 from mz_workflows.runtime.install import install
 from mz_workflows.runtime.prefix import feed, maintain, publish
 from tests.engine.test_effects import connection
+from tests.reference.actions import App, Operation
 from tests.reference.db import scratch
 
 

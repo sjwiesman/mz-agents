@@ -23,12 +23,16 @@ class Invoke(_message.Message):
     def __init__(self, owner: _Optional[str] = ..., fn: _Optional[str] = ..., args: _Optional[str] = ...) -> None: ...
 
 class Declaration(_message.Message):
-    __slots__ = ("action", "payload")
+    __slots__ = ("action", "payload", "kind", "promote_after_ms")
     ACTION_FIELD_NUMBER: _ClassVar[int]
     PAYLOAD_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    PROMOTE_AFTER_MS_FIELD_NUMBER: _ClassVar[int]
     action: str
     payload: str
-    def __init__(self, action: _Optional[str] = ..., payload: _Optional[str] = ...) -> None: ...
+    kind: str
+    promote_after_ms: int
+    def __init__(self, action: _Optional[str] = ..., payload: _Optional[str] = ..., kind: _Optional[str] = ..., promote_after_ms: _Optional[int] = ...) -> None: ...
 
 class Query(_message.Message):
     __slots__ = ("name", "args")
@@ -63,14 +67,16 @@ class Fetch(_message.Message):
     def __init__(self, fn: _Optional[str] = ..., source: _Optional[str] = ..., key: _Optional[str] = ..., effects: _Optional[_Iterable[_Union[Declaration, _Mapping]]] = ..., observations: _Optional[_Iterable[_Union[Query, _Mapping]]] = ...) -> None: ...
 
 class Answer(_message.Message):
-    __slots__ = ("handle", "result", "refusal")
+    __slots__ = ("acquired_operation", "handle", "result", "refusal")
+    ACQUIRED_OPERATION_FIELD_NUMBER: _ClassVar[int]
     HANDLE_FIELD_NUMBER: _ClassVar[int]
     RESULT_FIELD_NUMBER: _ClassVar[int]
     REFUSAL_FIELD_NUMBER: _ClassVar[int]
+    acquired_operation: str
     handle: str
     result: str
     refusal: str
-    def __init__(self, handle: _Optional[str] = ..., result: _Optional[str] = ..., refusal: _Optional[str] = ...) -> None: ...
+    def __init__(self, acquired_operation: _Optional[str] = ..., handle: _Optional[str] = ..., result: _Optional[str] = ..., refusal: _Optional[str] = ...) -> None: ...
 
 class Act(_message.Message):
     __slots__ = ("owner", "action", "key", "target", "previous", "receipt", "operation")

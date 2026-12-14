@@ -1,17 +1,16 @@
 """One incremental cursor per stream. Each receipt authorizes its own successor."""
 
-from mz_workflows import App, Continue, Ctx, Operation, Stop
+from mz_workflows import ActionCtx, App, Continue, Ctx, Stop
 from mz_workflows.journal import Entry, Journal, Stream
 
 app = App("ordered-1")
 log = Journal(app)
 
 
-@app.action("commit", key=lambda item: f"{item.stream}/{item.ordinal}")
-async def deliver(op: Operation[Entry, int]) -> int:
-    assert op.target is not None
-    print(f"Archived {op.key} at {op.target.body}")
-    return op.target.ordinal
+@app.action(key=lambda item: f"{item.stream}/{item.ordinal}")
+async def deliver(op: ActionCtx, target: Entry) -> int:
+    print(f"Archived {op.key} at {target.body}")
+    return target.ordinal
 
 
 async def archive(ctx: Ctx, i: int, acknowledged: int, stream: str) -> Continue[int] | Stop[int]:
@@ -24,6 +23,6 @@ async def archive(ctx: Ctx, i: int, acknowledged: int, stream: str) -> Continue[
     return Continue(receipt)
 
 
-@app.workflow(over=log.streams, reads=[log.entries], loops=[archive], actions=[deliver])
+@app.workflow(over=log.streams, reads=[log.entries], loops=[archive], commit=[deliver])
 async def progress(ctx: Ctx, row: Stream) -> int:
     return await ctx.loop("archive", init=0, inputs=row.stream, transition=archive)

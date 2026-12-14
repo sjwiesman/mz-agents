@@ -10,7 +10,7 @@ OUT = Path(__file__).with_name("frames.txt")
 
 def frames() -> str:
     pin = pb.Frame(id="r", read_at="42", invoke=pb.Invoke(owner="review:i", fn="review", args='{"qty":10}'))
-    declaration = pb.Declaration(action="hold", payload='"i"')
+    declaration = pb.Declaration(kind="maintain", promote_after_ms=90000, action="hold", payload='"i"')
     act = pb.Frame(id="attempt", act=pb.Act(operation="op", owner="review:i", action="hold", key="i", target='"i"'))
     query = pb.Query(name="price", args='["vendor"]')
     span = pb.Lookup(caller="review", fn="$span", args='["review","page","scope","pages","0","10",1,0,1,"0"]')
@@ -46,6 +46,9 @@ def frames() -> str:
         ).SerializeToString(),
         "measured": reply(act, outcome=pb.Outcome(result="null", usage=2)),
         "retryable": reply(act, outcome=pb.Outcome(retryable="busy")),
+        "acquired": reply(
+            pin, values=pb.Values(answers=[pb.Answer(handle="a", result="null", acquired_operation="op")])
+        ),
         "requests": reply(pin, fetch=pb.Fetch(fn="review", effects=[declaration])),
         "answers": reply(pin, values=pb.Values(answers=[pb.Answer(handle="a", result="null"), pb.Answer(handle="b")])),
         "wait": reply(

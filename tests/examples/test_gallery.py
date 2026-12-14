@@ -14,10 +14,13 @@ from examples.agents.supervisor import demo as supervisor
 from examples.workflows.inspection import demo as inspection
 from examples.workflows.parcels import demo as parcels
 from examples.workflows.studios import demo as studios
+from examples.workflows.workspaces import demo as workspaces
 from tests.examples import answers
 
 
-@pytest.mark.parametrize("demo", [parcels, studios, inspection], ids=["parcels", "studios", "inspection"])
+@pytest.mark.parametrize(
+    "demo", [parcels, studios, inspection, workspaces], ids=["parcels", "studios", "inspection", "workspaces"]
+)
 def test_workflow(mz, demo):
     asyncio.run(demo.main())
 

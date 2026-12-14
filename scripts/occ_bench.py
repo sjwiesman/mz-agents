@@ -14,10 +14,11 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, Operation
+from mz_workflows import Ctx
 from tests.baseline import certification, engine
 from tests.baseline.cli import DEFAULT_URL
 from tests.baseline.install import install
+from tests.reference.actions import App, Operation
 from tests.reference.db import scratch
 
 app = App("occ-bench")

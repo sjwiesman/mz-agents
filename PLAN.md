@@ -4,6 +4,10 @@
 
 [One native ordering feed and one dispatch feed](docs/protocol.md#worker-concurrency) drive the installed runtime. It uses the same resolver for graph proofs, reservations, settlement and optional journal writes. See the [implementation decision](docs/plans/2026-12-14-blind-writes.md) for limits and measurements. The [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md) record the earlier stages.
 
+## Shared actions and sagas
+
+[Action lifecycles](README.md#declare-actions) share the resource key across workflows. [Lifecycle scenarios](tests/engine/test_lifecycle.py) exercise promotion, exclusive ownership, settlement and cleanup. [Sagas](docs/coordination.md#reverse-compensation) compile to sequential commits, with the original operation identifying each compensation. Shared maintenance by multiple owners and provider-specific promotion remain open research questions.
+
 ## Experiments
 
 The [successful-history experiment](docs/plans/2026-12-14-history.md) checkpoints a closed prefix, keeps the graph needed for repair and measures competing reservations across rolling budget buckets. Run `uv run python -m scripts.history_bench`. The current benchmark checks that four fitting requests share a bucket with no lost proposals.
@@ -22,7 +26,7 @@ The [coordination plan](docs/plans/2026-12-13-materialize-coordination.md) and [
 
 ## Application examples
 
-The [example guide](examples/README.md) compares fifteen scenarios with published workflows and agents. The [coordination tests](tests/examples/test_coordination.py) run the ordered and concurrent workflows. The [gallery tests](tests/examples/test_gallery.py) exercise the new scenarios, the shipment lookup and the supervisor with local model fixtures on Materialize. [Agent engine tests](tests/engine/test_agents.py) also cover worker replacement and late answers.
+The [example guide](examples/README.md) compares sixteen scenarios with published workflows and agents. The [coordination tests](tests/examples/test_coordination.py) run the ordered and concurrent workflows. The [gallery tests](tests/examples/test_gallery.py) exercise the new scenarios, the shipment lookup and the supervisor with local model fixtures on Materialize. [Agent engine tests](tests/engine/test_agents.py) also cover worker replacement and late answers.
 
 ## Regression inventory
 

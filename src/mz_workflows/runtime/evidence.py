@@ -32,6 +32,9 @@ class Declaration(NamedTuple):
     pool: str
     reserve: int
     awaited: bool = False
+    promote_ms: int | None = None
+    can_update: bool = True
+    saga: bool = False
 
 
 class Observation(NamedTuple):
@@ -65,6 +68,7 @@ class Ledger:
     def __init__(self, app: App, invoke: pb.Invoke, read_at: int = 0):
         self.read_at = read_at
         self.answers: dict[str, tuple[pb.Declaration, str | None]] = {}
+        self.outcomes: dict[str, pb.Answer] = {}
         self.app, self.invoke = app, invoke
         self.allowed = {Span.decode(invoke.args).base if invoke.fn == SPAN else invoke.fn}
         self.ranges: Ranges = {}
@@ -83,10 +87,17 @@ class Ledger:
 
     def bind(self, fn: Function, declaration: pb.Declaration) -> tuple[str, str, str]:
         action = self.app.actions.get(declaration.action)
-        if not fn.driver or not action or action not in fn.actions:
+        if not fn.driver or not action:
             raise ProtocolError("unauthorized action")
+        kind = declaration.kind
+        if not fn.allows(action, kind):
+            raise ProtocolError("unauthorized lifecycle")
+        if declaration.HasField("promote_after_ms") and (
+            kind != "maintain" or not fn.allows(action, "commit") or declaration.promote_after_ms <= 0
+        ):
+            raise ProtocolError("unauthorized promotion")
         resource, key = action.bind(self.invoke.owner, declaration.payload)
-        return resource, action.kind, key
+        return resource, kind, key
 
     def answer(self, declaration: pb.Declaration, row: tuple | None) -> pb.Answer:
         answer = pb.Answer(handle=uuid4().hex)
@@ -95,17 +106,59 @@ class Ledger:
                 answer.refusal = row[2]
             else:
                 answer.result = row[1]
+                root = self.app.functions.get(self.invoke.fn)
+                if row[3] == self.invoke.owner and root and root.saga:
+                    answer.acquired_operation = row[0]
+        self.outcomes[answer.handle] = answer
         self.answers[answer.handle] = (declaration, row[0] if row else None)
         return answer
 
-    def resolve(self, token: str, declared: dict[tuple[str, str], int], *, pending: bool) -> tuple[int, str | None]:
+    def resolve(self, token: str, declared: dict[bytes, int], *, pending: bool) -> tuple[int, str | None]:
         if token not in self.answers:
             raise ProtocolError("unknown receipt")
         d, operation = self.answers[token]
-        key = (d.action, d.payload)
+        key = d.SerializeToString(deterministic=True)
         if key not in declared or pending != (operation is None):
             raise ProtocolError("unbound or mismatched outcome")
         return declared[key], operation
+
+    def verify_saga(self, trace: pb.Trace) -> None:
+        """An inverse needs the top owned receipt and a witnessed forward refusal."""
+        stack = []
+        unwinding = stopped = False
+        pending = None
+        for slot in trace.slots:
+            if stopped:
+                raise ProtocolError("continued after refused compensation")
+            if slot.HasField("declare") and pending is None:
+                pending = slot.declare
+                action = self.app.actions[pending.action]
+                if action.inverse_of:
+                    acquired = action.payload.validate_json(pending.payload, strict=True)
+                    if (
+                        not unwinding
+                        or not stack
+                        or stack.pop()
+                        != (action.inverse_of.name, acquired.operation, acquired.target, acquired.receipt)
+                    ):
+                        raise ProtocolError("unearned compensation")
+                elif unwinding:
+                    raise ProtocolError("continued after refusal")
+            elif slot.HasField("receipt") and pending is not None and pending == self.answers[slot.receipt][0]:
+                outcome = self.outcomes[slot.receipt]
+                if outcome.HasField("refusal"):
+                    stopped = unwinding
+                    unwinding = True
+                elif outcome.acquired_operation and not unwinding:
+                    stack.append((pending.action, outcome.acquired_operation, pending.payload, outcome.result))
+                pending = None
+            else:
+                raise ProtocolError("expected sequential saga commits")
+        if pending is not None:
+            if len(trace.waits) != 1 or self.answers.get(trace.waits[0], (None,))[0] != pending:
+                raise ProtocolError("unawaited saga commit")
+        elif trace.waits or (unwinding and stack and not stopped):
+            raise ProtocolError("incomplete saga prefix")
 
     def question(self, caller: str, query: pb.Query) -> Observation:
         obs = self.app.observables.get(query.name)
@@ -200,7 +253,7 @@ class Ledger:
                 check_question(fn, span)
             value = trace.result if trace.HasField("result") else None
             proof = Proof(trace.fn, trace.args, value)
-            declared: dict[tuple[str, str], int] = {}
+            declared: dict[bytes, int] = {}
             resources = set()
             blocked = False
             for pos, slot in enumerate(trace.slots):
@@ -218,9 +271,11 @@ class Ledger:
                         if resource in resources:
                             raise ProtocolError("duplicate resource")
                         resources.add(resource)
-                        declared[d.action, d.payload] = len(proof.declarations)
+                        declared[d.SerializeToString(deterministic=True)] = len(proof.declarations)
                         action = self.app.actions[d.action]
                         value_arg = action.payload.validate_json(d.payload, strict=True)
+                        if action.inverse_of:
+                            value_arg = action.inverse_of.payload.validate_json(value_arg.target, strict=True)
                         proof.declarations.append(
                             Declaration(
                                 pos,
@@ -231,6 +286,9 @@ class Ledger:
                                 d.payload,
                                 *quote(action.budget, self.invoke.owner, value_arg),
                                 *quote(action.calls, self.invoke.owner, value_arg),
+                                promote_ms=d.promote_after_ms if d.HasField("promote_after_ms") else None,
+                                can_update=action.updater is not None,
+                                saga=fn.saga,
                             )
                         )
                     case "receipt":
@@ -262,6 +320,8 @@ class Ledger:
                         blocked = child.result is None
                     case _:
                         raise ProtocolError("empty slot")
+            if fn.saga:
+                self.verify_saga(trace)
             check_edges(trace, fn, proof.children, self.ranges)
             if trace.gap:
                 blocked = proof.gap = True

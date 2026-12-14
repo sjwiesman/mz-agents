@@ -4,12 +4,13 @@ import asyncio
 
 from psycopg.conninfo import make_conninfo
 
-from mz_workflows import App, Budget, Ctx, Operation
+from mz_workflows import Budget, Ctx
 from mz_workflows.sdk import worker
 from tests.baseline import certification, engine, maintenance
 from tests.baseline.test_parallel import wait_for
 from tests.baseline.test_providers import Input, deployed
 from tests.engine.test_effects import connection
+from tests.reference.actions import App, Operation
 
 
 def test_two_runtimes(mz, monkeypatch):

@@ -5,7 +5,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
-from typing import Any, Literal, get_args, get_origin, get_type_hints
+from typing import Any, get_type_hints
 
 from pydantic import BaseModel, TypeAdapter
 
@@ -40,6 +40,15 @@ class EffectFailed(Exception):
 
 
 @dataclass(frozen=True)
+class ActionCtx:
+    """The provider deduplication ID, declaring workflow row and business key."""
+
+    id: str
+    owner: str
+    key: str
+
+
+@dataclass(frozen=True)
 class Operation[T, R]:
     """Use id to deduplicate retries and return the original receipt."""
 
@@ -51,10 +60,28 @@ class Operation[T, R]:
     receipt: R | None
 
 
+def handler(body):
+    """Normalize an optional leading context and validate the public signature."""
+    params = list(inspect.signature(body).parameters.values())
+    hints = get_type_hints(body)
+    if (
+        not inspect.iscoroutinefunction(body)
+        or "return" not in hints
+        or any(p.kind != p.POSITIONAL_OR_KEYWORD or p.default is not p.empty or p.name not in hints for p in params)
+    ):
+        raise ValueError("expected an annotated async handler with required positional arguments")
+    types = tuple(hints[p.name] for p in params)
+    contextual = types[:1] == (ActionCtx,)
+
+    async def invoke(ctx, *args):
+        return await (body(ctx, *args) if contextual else body(*args))
+
+    return invoke, types[int(contextual) :], receipt_type(hints["return"])
+
+
 @dataclass(eq=False)
 class Action[T, R]:
     name: str
-    kind: str
     key: Callable[[T], str]
     body: Callable[[Operation[T, R]], Coroutine[Any, Any, R]]
     payload: TypeAdapter[T]
@@ -63,6 +90,31 @@ class Action[T, R]:
     budget: Budget | None
     calls: Budget | None
     retry: Retry
+    types: tuple[Any, Any] | None = None
+    updater: Callable | None = None
+    remover: Callable | None = None
+    compensator: Callable | None = None
+    inverse_of: Action | None = None
+
+    def _attach(self, field: str, body):
+        if self.types is None or getattr(self, field) is not None:
+            raise ValueError("invalid or duplicate action handler")
+        target, receipt = self.types
+        call, args, result = handler(body)
+        expected = ((receipt, target), receipt) if field == "updater" else ((receipt,), type(None))
+        if (args, result) != expected:
+            raise ValueError(f"expected {field} signature {expected}")
+        setattr(self, field, call)
+        return body
+
+    def update(self, body):
+        return self._attach("updater", body)
+
+    def undo(self, body):
+        return self._attach("remover", body)
+
+    def compensate(self, body):
+        return self._attach("compensator", body)
 
     def bind(self, owner: str, raw: str) -> tuple[str, str]:
         value = self.payload.validate_json(raw, strict=True)
@@ -71,8 +123,10 @@ class Action[T, R]:
         key = self.key(value)
         if not isinstance(key, str) or not key:
             raise ValueError("action keys must be nonempty text")
-        scope = owner if self.kind == "maintain" else None
-        return digest(self.kind, [self.name, scope, key]), key
+        return digest("resource", [self.name, key]), key
+
+    def outcome(self, clearing: bool) -> TypeAdapter:
+        return TypeAdapter(type(None)) if clearing else self.result
 
 
 @dataclass(eq=False)
@@ -82,11 +136,19 @@ class Function:
     driver: View | None
     reads: tuple[View | Function, ...]
     calls: tuple[Function, ...]
-    actions: tuple[Action, ...]
     observes: tuple[Observable, ...]
     loops: dict[str, Transition]
     args: TypeAdapter[Any]
     result: TypeAdapter[Any]
+
+    maintained: tuple[Action, ...] = ()
+    committed: tuple[Action, ...] = ()
+    saga: bool = False
+
+    def allows(self, action: Action, kind: str) -> bool:
+        if kind == "maintain":
+            return action in self.maintained
+        return kind == "commit" and action in self.committed
 
     @property
     def source(self) -> str:
@@ -161,7 +223,6 @@ class App:
 
     def action(
         self,
-        kind: Literal["maintain", "commit"],
         *,
         key: Callable[[Any], str],
         budget: Budget | None = None,
@@ -170,36 +231,50 @@ class App:
     ):
         def register(body) -> Action:
             name = body.__name__
-            params = list(inspect.signature(body).parameters.values())
-            if (
-                kind not in ("maintain", "commit")
-                or not callable(key)
-                or name in self.actions
-                or not inspect.iscoroutinefunction(body)
-                or len(params) != 1
-                or params[0].kind != params[0].POSITIONAL_OR_KEYWORD
-            ):
-                raise ValueError("expected a unique async action with one Operation argument")
-            hints = get_type_hints(body)
-            annotation = hints.get(params[0].name)
-            if get_origin(annotation) is not Operation:
-                raise ValueError("expected Operation[Target, Receipt]")
-            payload, receipt = get_args(annotation)
-            if receipt_type(hints.get("return", object())) != receipt:
-                raise ValueError("action must return the declared receipt type")
-            action = Action(name, kind, key, body, TypeAdapter(payload), TypeAdapter(receipt), budget, calls, retry)
+            create, args, result = handler(body)
+            if not name.isidentifier() or name in self.actions or not callable(key) or len(args) != 1:
+                raise ValueError("expected a unique async action with one target")
+
+            async def perform(op: Operation):
+                ctx = ActionCtx(op.id, op.owner, op.key)
+                if op.target is None:
+                    if not action.remover:
+                        raise ValueError("missing undo handler")
+                    return await action.remover(ctx, op.receipt)
+                if op.previous is not None:
+                    if not action.updater:
+                        raise ValueError("missing update handler")
+                    return await action.updater(ctx, op.receipt, op.target)
+                return await create(ctx, op.target)
+
+            action = Action(
+                name,
+                key,
+                perform,
+                TypeAdapter(args[0]),
+                TypeAdapter(result),
+                budget,
+                calls,
+                retry,
+                (args[0], result),
+            )
             self.actions[name] = action
             return action
 
         return register
 
-    def workflow(self, *, over: View, reads=(), calls=(), actions=(), observes=(), loops=()):
-        return self._register(over, reads, calls, actions, observes, loops)
+    def workflow(self, *, over: View, reads=(), calls=(), maintain=(), commit=(), observes=(), loops=()):
+        return self._register(over, reads, calls, observes, loops, maintain, commit)
+
+    def saga(self, *, over: View, actions):
+        from mz_workflows.saga import register_saga
+
+        return register_saga(self, over, tuple(actions))
 
     def compute(self, *, reads=(), calls=(), observes=(), loops=()):
-        return self._register(None, reads, calls, (), observes, loops)
+        return self._register(None, reads, calls, observes, loops)
 
-    def _register(self, driver, reads, calls, actions, observes, loops):
+    def _register(self, driver, reads, calls, observes, loops, maintain=(), commit=(), *, saga=False):
         def register(body) -> Function:
             name = body.__name__
             if name in self.functions or not name.isidentifier() or not inspect.iscoroutinefunction(body):
@@ -208,11 +283,13 @@ class App:
                 raise ValueError("unknown driver")
             if any(self.observables.get(o.name) is not o for o in observes):
                 raise ValueError("unregistered observation")
-            for action in actions:
+            if any(a.remover is None for a in maintain):
+                raise ValueError("maintain requires an undo handler")
+            for action in (*maintain, *commit):
+                if action.inverse_of and not saga:
+                    raise ValueError("compensation requires a saga")
                 if self.actions.get(action.name) is not action:
                     raise ValueError("unregistered action")
-                if action.kind == "maintain" and any(action in f.actions for f in self.functions.values()):
-                    raise ValueError("maintain requires one owning workflow")
             for v in reads:
                 if isinstance(v, View):
                     if self.views.get(v.name) is not v:
@@ -240,11 +317,13 @@ class App:
                 driver,
                 tuple(reads),
                 tuple(calls),
-                tuple(actions),
                 tuple(observes),
                 transitions,
                 TypeAdapter(tuple[types]),  # ty: ignore[invalid-type-form]  # Runtime positional schema.
                 TypeAdapter(hints["return"]),
+                tuple(maintain),
+                tuple(commit),
+                saga,
             )
             self.functions[name] = fn
             return fn
@@ -253,7 +332,9 @@ class App:
 
     def policies(self):
         for a in self.actions.values():
-            yield (a.kind, a.name, None, None, *vars(a.retry).values())
+            for kind in ("commit", "maintain"):
+                if any(f.allows(a, kind) for f in self.functions.values()):
+                    yield (kind, a.name, None, None, *vars(a.retry).values())
         for o in self.observables.values():
             yield ("observe", o.name, o.ttl_ms, o.cooldown_ms, *vars(o.retry).values())
 
@@ -275,7 +356,9 @@ class App:
                 f.driver.name if f.driver else None,
                 sorted(f.inputs()),
                 sorted(c.name for c in f.calls),
-                sorted(a.name for a in f.actions),
+                sorted(a.name for a in f.maintained),
+                sorted(a.name for a in f.committed),
+                f.saga,
                 sorted(o.name for o in f.observes),
                 [[k, t.state.json_schema(), t.inputs.json_schema()] for k, t in sorted(f.loops.items())],
                 f.args.json_schema(),
@@ -286,7 +369,8 @@ class App:
         actions = [
             [
                 a.name,
-                a.kind,
+                [bool(a.updater), bool(a.remover), bool(a.compensator)],
+                a.inverse_of.name if a.inverse_of else None,
                 a.payload.json_schema(),
                 a.result.json_schema(),
                 a.budget and a.budget.name,
@@ -299,5 +383,5 @@ class App:
             for _, o in sorted(self.observables.items())
         ]
         return digest(
-            "json-v5", [self.build, views, functions, actions, observables, sorted(self.policies()), self.limits()]
+            "json-v6", [self.build, views, functions, actions, observables, sorted(self.policies()), self.limits()]
         )

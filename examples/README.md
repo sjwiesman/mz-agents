@@ -13,6 +13,7 @@ From the repository root, follow the [local setup](../README.md#try-it-locally) 
 ```sh
 uv run python -m examples.workflows.inspection.demo
 uv run python -m examples.workflows.studios.demo
+uv run python -m examples.workflows.workspaces.demo
 uv run python -m examples.workflows.parcels.demo
 uv run python -m examples.workflows.invoices.demo
 uv run python -m examples.workflows.claims.demo
@@ -26,6 +27,7 @@ uv run python -m examples.workflows.reviews.demo
 | --- | --- | --- |
 | [Inspection](workflows/inspection/app.py) · [scenario](workflows/inspection/demo.py) | Eight samples arrive with a gap. A late sample fills it, then gets corrected. | The correction replaces exactly two leaves. The flag at position 7 keeps its original operation. |
 | [Studios](workflows/studios/app.py) · [scenario](workflows/studios/demo.py) | A schedule refresh is temporarily empty, two teams change priority, then a complete snapshot is empty. | A stale output keeps the booking. One replacement changes the winner. Only authoritative absence releases the studio. |
+| [Workspaces](workflows/workspaces/app.py) · [scenario](workflows/workspaces/demo.py) | A trial becomes paid before its 90-day deadline. Another trial is closed. | Promotion keeps the original receipt. Only the unpromoted workspace is removed. |
 | [Parcels](workflows/parcels/app.py) · [scenario](workflows/parcels/demo.py) | Two scans arrive together, followed by a late scan and a duplicate. | One display update and three distinct archive requests. The archive has no ordering guarantee. |
 | [Invoices](workflows/invoices/app.py) · [scenario](workflows/invoices/demo.py) | Quantities, deadlines and permission change. | Reuse an equal finding, withdraw a hold and reuse a permanent receipt. |
 | [Claims](workflows/claims/app.py) · [scenario](workflows/claims/demo.py) | Two requests compete for a seat on the live journal. | Each caller gets a durable result. Retrying the winning ID recovers the original win. |
@@ -121,7 +123,7 @@ The editor inserts votes to simulate a reviewer. [Reviews](workflows/reviews/dem
 
 [Restate's booking saga](https://github.com/restatedev/examples/blob/main/python/patterns-use-cases/sagas/app.py) registers compensation functions and runs them in reverse on terminal failure. [Temporal's Saga example](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/hello/HelloSaga.java) also registers explicit compensation.
 
-**Booking** deliberately keeps a useful rail reservation when the room fails. The model can request only the two authorized holds. The workflow catches a definitive refusal, and a later decision omits both holds when the traveler withdraws. The scenario checks provider receipts separately from model advice. `ctx.all` waits for outcomes and provides no atomicity or ordered rollback. [Saga](workflows/saga/app.py) demonstrates the alternative with explicit inverse commits. The room cancellation must succeed before the rail cancellation starts. A lost acknowledgment suspends progress. A nonrefundable purchase can still require manual resolution.
+**Booking** deliberately keeps a useful rail reservation when the room fails. The model can request only the two authorized holds. The workflow catches a definitive refusal, and a later decision omits both holds when the traveler withdraws. The scenario checks provider receipts separately from model advice. `ctx.all` waits for outcomes and provides no atomicity or ordered rollback. [Saga](workflows/saga/app.py) uses a custom compensation registered on the booking action. The room cancellation must succeed before the rail cancellation starts. A lost acknowledgment suspends progress. A nonrefundable purchase can still require manual resolution.
 
 ### Is the specialist a live finding or a conversation?
 

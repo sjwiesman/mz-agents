@@ -7,7 +7,12 @@ message Invoke {
   string fn = 2;
   string args = 3;
 }
-message Declaration { string action = 1; string payload = 2; }
+message Declaration {
+  string action = 1;
+  string payload = 2;
+  string kind = 3;
+  optional int64 promote_after_ms = 4;
+}
 message Query { string name = 1; string args = 2; }
 message Observe {
   Query query = 1;
@@ -22,6 +27,8 @@ message Fetch {
   repeated Query observations = 5;
 }
 message Answer {
+  // Only for a saga's own successful forward commit.
+  string acquired_operation = 4;
   string handle = 1;
   oneof terminal {
     string result = 2;

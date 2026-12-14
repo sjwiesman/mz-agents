@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from mz_workflows import App, Continue, Ctx, Operation, Stop
+from mz_workflows import App, Continue, Ctx, Stop
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.evidence import Ledger
@@ -98,13 +98,18 @@ restricted = App("readonly")
 view = restricted.view("a.driver", "id", Row)
 
 
-@restricted.action("maintain", key=str)
-async def hold(op: Operation[str, str]) -> str:
+@restricted.action(key=str)
+async def hold(target: str) -> str:
     return "held"
 
 
-@restricted.action("commit", key=str)
-async def send(op: Operation[str, str]) -> str:
+@hold.undo
+async def clear(receipt: str) -> None:
+    pass
+
+
+@restricted.action(key=str)
+async def send(target: str) -> str:
     return "sent"
 
 
@@ -125,7 +130,7 @@ async def helper(ctx: Ctx, mode: int) -> int:
     return await ctx.loop("outer", init=0, inputs=mode, transition=nest)
 
 
-@restricted.workflow(over=view, calls=[helper], actions=[hold, send])
+@restricted.workflow(over=view, calls=[helper], maintain=[hold], commit=[send])
 async def caller(ctx: Ctx, row: Row) -> int:
     mode = row.qty or 0
     return await (ctx.step if mode < 2 else ctx.compute)(helper, mode)

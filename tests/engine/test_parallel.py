@@ -4,7 +4,7 @@ import asyncio
 
 from psycopg.conninfo import make_conninfo
 
-from mz_workflows import App, Ctx, Operation
+from mz_workflows import ActionCtx, App, Ctx
 from mz_workflows.runtime import engine
 from scripts.cycle_demo import until
 from tests.engine.test_agents import Input
@@ -17,12 +17,12 @@ def test_workers_do_not_wait_for_verdicts(mz, monkeypatch):
     jobs = app.view("app.jobs", "id", Input)
     sent = []
 
-    @app.action("commit", key=str)
-    async def issue(op: Operation[str, str]) -> str:
+    @app.action(key=str)
+    async def issue(op: ActionCtx, value: str) -> str:
         sent.append(op.id)
         return op.id
 
-    @app.workflow(over=jobs, actions=[issue])
+    @app.workflow(over=jobs, commit=[issue])
     async def run(ctx: Ctx, row: Input) -> str:
         return await ctx.commit(issue, row.mode)
 

@@ -1,4 +1,5 @@
 ------------------------------- MODULE Model -------------------------------
+(* Life.tla checks shared resource ownership, promotion and reverse compensation. *)
 (* Quota.tla checks simultaneous weighted admission with shared lanes. *)
 (* History.tla checks prefix compaction with stale pins and concurrent tails. *)
 (* NativeGraph.tla checks proof selection and passive reuse during suspension. *)

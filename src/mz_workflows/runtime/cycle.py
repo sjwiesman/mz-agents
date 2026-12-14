@@ -102,6 +102,8 @@ async def deliver(db: AsyncConnection, socket: ServerConnection, app: App, opera
         return None
     if not row["authorized"]:
         return Reply(operation, row["resource"], row["epoch"], "skipped", 0)
+    if row["kind"] == "promote":
+        return Reply(operation, row["resource"], row["epoch"], "result", 0, result=row["receipt"])
     if row["kind"] == "seal":
         return Reply(operation, row["resource"], row["epoch"], "result", 0, result=row["target"])
     if row["kind"] == "observe":
@@ -121,7 +123,8 @@ async def deliver(db: AsyncConnection, socket: ServerConnection, app: App, opera
             receipt=row["receipt"],
         )
         frame = pb.Frame(id=operation, act=request)
-        schema = app.actions[row["action"]].result
+        action = app.actions[row["action"]]
+        schema = action.outcome(row["target"] is None)
     await socket.send(frame.SerializeToString())
     outcome = decode(await socket.recv(), "outcome", pin=frame).outcome
     status = outcome.WhichOneof("status")

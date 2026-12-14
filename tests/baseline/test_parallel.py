@@ -5,11 +5,12 @@ from collections import Counter
 
 from psycopg.conninfo import make_conninfo
 
-from mz_workflows import App, Budget, Ctx, Operation, Retry
+from mz_workflows import Budget, Ctx, Retry
 from mz_workflows.sdk.worker import serve
 from tests.baseline import engine
 from tests.baseline.maintenance import maintain
 from tests.baseline.test_providers import Input, deployed
+from tests.reference.actions import App, Operation
 
 
 async def wait_for(predicate):

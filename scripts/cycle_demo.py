@@ -6,9 +6,10 @@ import os
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
-from mz_workflows import App, Budget, Ctx, EffectFailed, Measured, Operation
+from mz_workflows import Budget, Ctx, EffectFailed, Measured
 from mz_workflows.cli import DEFAULT_URL
 from tests.reference import cycle
+from tests.reference.actions import App, Operation
 from tests.reference.db import scratch
 
 

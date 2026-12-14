@@ -6,10 +6,11 @@ from contextlib import asynccontextmanager
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
-from mz_workflows import App, Budget, Ctx, EffectFailed, Measured, ObservationFailed, Operation, Retry, Retryable
+from mz_workflows import Budget, Ctx, EffectFailed, Measured, ObservationFailed, Retry, Retryable
 from tests.baseline import engine
 from tests.baseline.install import install
 from tests.engine.test_effects import connection
+from tests.reference.actions import App, Operation
 from tests.reference.db import scratch
 
 

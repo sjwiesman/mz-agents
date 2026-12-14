@@ -5,7 +5,7 @@ import json
 from pydantic import BaseModel, Field
 
 from examples.agents import provider
-from mz_workflows import App, Budget, Continue, Ctx, Operation, Stop
+from mz_workflows import ActionCtx, App, Budget, Continue, Ctx, Stop
 from mz_workflows.agents import Agent, Limits, Reply, Request, run_agent
 from mz_workflows.journal import Entry, Journal, Stream
 
@@ -44,8 +44,8 @@ async def respond(ctx: Ctx, message: Entry, previous: str) -> Answer:
     return (await run_agent(ctx, assistant, prompt, bindings=message)).output
 
 
-@app.action("commit", key=lambda post: f"{post.message.stream}/{post.message.ordinal}")
-async def post_reply(op: Operation[Post, str]) -> str:
+@app.action(key=lambda post: f"{post.message.stream}/{post.message.ordinal}")
+async def post_reply(op: ActionCtx, target: Post) -> str:
     # A real delivery service must recognize the same operation on recovery.
     return op.id
 
@@ -59,6 +59,6 @@ async def turn(ctx: Ctx, i: int, previous: str, stream: str) -> Continue[str] | 
     return Continue(answer.text)
 
 
-@app.workflow(over=inbox.streams, reads=[inbox.entries], loops=[turn], calls=[respond], actions=[post_reply])
+@app.workflow(over=inbox.streams, reads=[inbox.entries], loops=[turn], calls=[respond], commit=[post_reply])
 async def thread(ctx: Ctx, row: Stream) -> str:
     return await ctx.loop("turns", init="", inputs=row.stream, transition=turn)

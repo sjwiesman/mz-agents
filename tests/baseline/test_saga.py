@@ -4,7 +4,7 @@ import asyncio
 
 from psycopg.conninfo import make_conninfo
 
-from examples.workflows.saga.app import app, release
+from examples.workflows.saga.app import app, reserve
 from mz_workflows.protocol import runtime_pb2 as pb
 from tests.baseline import engine, journal
 from tests.baseline.install import install
@@ -15,13 +15,12 @@ from tests.reference.db import scratch
 def test_interrupted_inverse(mz, monkeypatch):
     seen = []
 
-    async def lost(op):
+    async def lost(op, voucher):
         seen.append(op.key)
         if len(seen) == 1:
             raise TimeoutError("lost acknowledgment")
-        return op.key
 
-    monkeypatch.setattr(release, "body", lost)
+    monkeypatch.setattr(reserve, "compensator", lost)
 
     async def run(db):
         url = make_conninfo(mz, dbname=db.info.dbname)
@@ -38,7 +37,7 @@ def test_interrupted_inverse(mz, monkeypatch):
         assert not db.execute("SELECT * FROM workflow_outputs").fetchall()
         [(operation,)] = db.execute("SELECT operation FROM unresolved").fetchall()
         async with await engine.connect(url) as writer:
-            await engine.resolve(writer, app, operation, pb.Outcome(result='"cancelled"'), evidence="desk")
+            await engine.resolve(writer, app, operation, pb.Outcome(result="null"), evidence="desk")
         await drain()
         assert seen == ["orders/1/room", "orders/1/rail"]
         assert db.execute("SELECT value ->> 'status' FROM workflow_outputs").fetchall() == [("compensated",)]

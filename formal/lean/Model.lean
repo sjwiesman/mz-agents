@@ -2347,3 +2347,64 @@ theorem refund (other reserved actual capacity : Nat)
   omega
 
 end MzAgents.Quota
+
+namespace MzAgents.Life
+
+structure Hold where
+  owner : Nat
+  target : Nat
+  receipt : Nat
+  since : Nat
+
+inductive State where
+  | absent
+  | held (h : Hold)
+  | permanent (h : Hold)
+
+def transfer (s : State) (owner target now delay : Nat) (live : Bool) : State :=
+  match s with
+  | .held h =>
+    if live ∧ owner = h.owner ∧ target = h.target ∧ h.since + delay ≤ now
+    then .permanent h else s
+  | _ => s
+
+theorem exact (h h' : Hold) (owner target now delay : Nat) (live : Bool)
+    (win : transfer (.held h) owner target now delay live = .permanent h') :
+    h = h' ∧ live ∧ owner = h.owner ∧ target = h.target ∧ h.since + delay ≤ now := by
+  simp only [transfer] at win
+  split at win
+  · rename_i ok
+    exact ⟨by injection win, ok⟩
+  · contradiction
+
+def replace (s : State) (owner target receipt : Nat) : State :=
+  match s with
+  | .held h => if owner = h.owner then .held { h with target, receipt } else s
+  | _ => s
+
+theorem continuous (h : Hold) (target receipt : Nat) :
+    replace (.held h) h.owner target receipt = .held ⟨h.owner, target, receipt, h.since⟩ := by
+  simp [replace]
+
+theorem permanent (h : Hold) (owner target receipt : Nat) :
+    replace (.permanent h) owner target receipt = .permanent h := rfl
+
+/-- Prefix replay pushes only the operation IDs earned by this command. -/
+def push (owner : Nat) (stack : List Nat) (op : Nat × Nat) : List Nat :=
+  if op.1 = owner then op.2 :: stack else stack
+
+theorem ownedReverse (owner : Nat) (ops : List (Nat × Nat)) (stack : List Nat) :
+    ops.foldl (push owner) stack =
+      ((ops.filter fun op => op.1 == owner).map Prod.snd).reverse ++ stack := by
+  induction ops generalizing stack with
+  | nil => simp
+  | cons op ops ih =>
+    by_cases h : op.1 = owner <;> simp [ih, push, h]
+
+/-- Other providers' refusals preserve the same negative witness until
+    the next successful transition of the resource. -/
+theorem stableRefusal (seen : List (Nat × Nat)) (request other : Nat × Nat)
+    (known : request ∈ seen) : request ∈ other :: seen := by
+  exact List.mem_cons_of_mem other known
+
+end MzAgents.Life

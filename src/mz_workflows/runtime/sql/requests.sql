@@ -37,26 +37,48 @@ WHERE result IS NOT NULL OR departed OR EXISTS (
 CREATE VIEW desired AS
 SELECT m.owner, d.* FROM members m JOIN declarations_by_node d USING (eid);
 
-CREATE VIEW wanted AS
-SELECT d.owner, l.proof, d.resource, d.kind, d.action, d.subkey, d.payload AS target,
-       d.budget, d.bucket, d.cost, d.meter, d.pool, d.reserve
+CREATE VIEW authorized_actions AS
+SELECT d.*, l.proof
 FROM desired d JOIN live l USING (owner)
-WHERE d.awaited OR EXISTS (SELECT 1 FROM decided x WHERE x.owner = l.owner)
+WHERE d.awaited OR EXISTS (SELECT 1 FROM decided x WHERE x.owner = l.owner);
+
+-- Promotion needs a live matching declaration and an exact current hold.
+-- A saga may reuse permanent work but cannot adopt a reversible resource.
+-- The temporal filter schedules the deadline without a Python timer.
+CREATE VIEW promotable AS
+SELECT d.owner, d.proof, d.resource, d.action, d.subkey, d.payload,
+       CASE WHEN d.kind = 'commit' THEN 0 ELSE a.since_ms + d.promote_ms END AS due_ms
+FROM authorized_actions d JOIN confirmed a USING (owner, resource)
+WHERE a.kind = 'maintain' AND a.target = d.payload
+  AND ((d.kind = 'commit' AND NOT d.saga) OR d.promote_ms IS NOT NULL);
+
+CREATE VIEW wanted AS
+SELECT d.owner, d.proof, d.resource, d.kind, d.action, d.subkey, d.payload AS target,
+       d.budget, d.bucket, d.cost, d.meter, d.pool, d.reserve, d.can_update
+FROM authorized_actions d
 
 UNION ALL
 
+-- Local receipt transfer has no provider or business charge.
+SELECT owner, proof, resource, 'promote', action, subkey, payload,
+       NULL, '', 0, NULL, '', 0, false
+FROM promotable WHERE mz_now() >= due_ms::mz_timestamp
+
+UNION ALL
+
+-- Another owner's blocked request must never suppress our cleanup.
 SELECT a.owner, l.proof, a.resource, a.kind, a.action, a.subkey, NULL::text,
-       NULL::text, ''::text, 0::bigint, a.meter, a.pool, a.reserve
+       NULL::text, ''::text, 0::bigint, a.meter, a.pool, a.reserve, false
 FROM confirmed a JOIN decided l USING (owner)
 WHERE a.kind = 'maintain' AND a.target IS NOT NULL
-  AND NOT EXISTS (SELECT 1 FROM desired d WHERE d.resource = a.resource)
+  AND NOT EXISTS (SELECT 1 FROM desired d WHERE d.owner = a.owner AND d.resource = a.resource)
 
 UNION ALL
 
 -- Expired answers invalidate their callers. The shared graph selects
 -- the first demanded question whose earlier guards are still valid.
 SELECT n.owner, l.eid, n.fingerprint, 'observe', n.provider, '', n.args,
-       NULL, '', 0, n.meter, n.pool, n.reserve
+       NULL, '', 0, n.meter, n.pool, n.reserve, false
 FROM needed_calls n JOIN latest l USING (owner)
 
 UNION ALL
@@ -64,23 +86,38 @@ UNION ALL
 -- A step passes the same fresh dispatch check as a remote operation.
 -- The executor copies the proposed answer locally and charges nothing.
 SELECT s.owner, l.proof, s.step_key, 'seal', '', '', s.result,
-       NULL, '', 0, NULL, '', 0
+       NULL, '', 0, NULL, '', 0, false
 FROM sealable s JOIN live l USING (owner);
 
 CREATE INDEX wanted_idx ON wanted (owner, resource);
 
--- Select the difference against settled state. An existing commit identity
--- is permanent even if a different owner proposes different arguments.
+-- Each resource admits one operation at a time. Only its owner can
+-- change a hold. Permanent results and definitive commit refusals are
+-- terminal. A failed replacement leaves the previous receipt available.
 CREATE VIEW differences AS
-SELECT w.*, a.target AS previous, CASE WHEN a.target IS NOT NULL THEN a.result END AS receipt
+SELECT w.*, a.target AS previous, CASE WHEN a.target IS NOT NULL THEN a.result END AS receipt,
+       a.since_ms AS held_since,
+       CASE WHEN w.kind = 'promote' THEN a.operation END AS receipt_operation
 FROM wanted w
 LEFT JOIN resource_heads h USING (resource)
 LEFT JOIN confirmed a USING (resource)
 WHERE h.operation IS NULL OR (
-    w.kind = 'observe' AND h.settlement IS NOT NULL
-) OR (
-    w.kind = 'maintain' AND h.settlement IS NOT NULL
-    AND w.target IS DISTINCT FROM h.target AND w.target IS DISTINCT FROM a.target
+    h.settlement IS NOT NULL AND (
+        w.kind IN ('observe', 'promote')
+        OR (
+            w.kind IN ('maintain', 'commit') AND h.kind = 'maintain'
+            AND NOT EXISTS (
+                SELECT 1 FROM current_refusals f
+                WHERE f.resource = w.resource AND f.kind = w.kind AND f.owner = w.owner
+                  AND f.target IS NOT DISTINCT FROM w.target
+            )
+            AND (
+                a.target IS NULL
+                OR (a.kind = 'maintain' AND w.kind = 'maintain' AND w.owner = a.owner
+                    AND w.target IS DISTINCT FROM a.target AND (w.target IS NULL OR w.can_update))
+            )
+        )
+    )
 );
 
 -- Freeze an absolute spending ceiling at the reservation pin. An absent
@@ -114,6 +151,7 @@ CREATE INDEX ready_idx ON ready (owner, resource);
 CREATE VIEW delivery AS
 SELECT o.*, EXISTS (
     SELECT 1 FROM wanted w WHERE w.proof = o.proof AND w.resource = o.resource
+      AND w.owner = o.owner AND w.kind = o.kind
       AND w.target IS NOT DISTINCT FROM o.target
 ) AS authorized
 FROM operations o WHERE o.settlement IS NULL;
@@ -156,6 +194,6 @@ FROM operations WHERE settlement IS NULL;
 CREATE INDEX dispatch_idx ON dispatch (owner);
 
 CREATE VIEW operation_history AS
-SELECT *, epoch AS started_ms FROM operations WHERE kind IN ('commit', 'maintain');
+SELECT *, epoch AS started_ms FROM operations WHERE kind IN ('commit', 'maintain', 'promote');
 
 CREATE INDEX history_idx ON operation_history (owner);

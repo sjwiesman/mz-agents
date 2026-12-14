@@ -93,7 +93,10 @@ SELECT eid, (d.value->>'pos')::int AS pos, d.value->>'resource' AS resource,
        d.value->>'kind' AS kind, d.value->>'action' AS action, d.value->>'key' AS subkey,
        d.value->>'payload' AS payload, d.value->>'budget' AS budget, d.value->>'bucket' AS bucket,
        (d.value->>'cost')::bigint AS cost, d.value->>'meter' AS meter, d.value->>'pool' AS pool,
-       (d.value->>'reserve')::bigint AS reserve, (d.value->>'awaited')::bool AS awaited
+       (d.value->>'reserve')::bigint AS reserve, (d.value->>'awaited')::bool AS awaited,
+       (d.value->>'promote_ms')::bigint AS promote_ms,
+       (d.value->>'can_update')::bool AS can_update, (d.value->>'saga')::bool AS saga,
+       body->>'owner' AS declarer
 FROM nodes, jsonb_array_elements(body->'declarations') d;
 
 CREATE INDEX declarations_idx ON declarations_by_node (eid);
@@ -136,6 +139,8 @@ CREATE INDEX timers_idx ON timers_by_node (eid);
 CREATE VIEW pending AS
 SELECT d.* FROM declarations_by_node d
 LEFT JOIN effect_results r ON d.resource = r.resource AND d.payload = r.target
+    AND (r.reader IS NULL OR r.reader = d.declarer)
+    AND (r.mode IS NULL OR r.mode = d.kind)
 WHERE d.awaited AND r.operation IS NULL;
 
 CREATE VIEW waiting_nodes AS

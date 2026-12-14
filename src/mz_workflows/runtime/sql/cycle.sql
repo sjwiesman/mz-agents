@@ -15,6 +15,7 @@ SELECT
     ticket AS operation, epoch, body->>'owner' AS owner,
     body->>'proof' AS proof, body->>'resource' AS resource,
     body->>'kind' AS kind, body->>'action' AS action, body->>'subkey' AS subkey,
+    (body->>'held_since')::bigint AS held_since, body->>'receipt_operation' AS receipt_operation,
     body->>'target' AS target, body->>'previous' AS previous, body->>'receipt' AS receipt,
     body->>'budget' AS budget, body->>'bucket' AS bucket, (body->>'cost')::bigint AS cost,
     body->>'meter' AS meter, body->>'pool' AS pool, (body->>'reserve')::bigint AS reserve
@@ -44,25 +45,43 @@ ORDER BY resource, epoch DESC, operation DESC;
 
 CREATE INDEX resource_heads_idx ON resource_heads (resource);
 
+-- Carry the start of uninterrupted ownership across replacements. A
+-- release ends it even when the next request has the same owner and key.
 CREATE VIEW confirmed AS
-SELECT DISTINCT ON (resource) *
+SELECT DISTINCT ON (resource) *,
+       CASE WHEN target IS NOT NULL THEN coalesce(held_since, settled_at) END AS since_ms
 FROM operations
-WHERE status = 'result' AND kind IN ('maintain', 'commit')
+WHERE status = 'result' AND kind IN ('maintain', 'commit', 'promote')
 ORDER BY resource, epoch DESC, operation DESC;
 
 CREATE INDEX confirmed_resource_idx ON confirmed (resource);
 CREATE INDEX confirmed_idx ON confirmed (owner);
 
--- A refusal is an answer for its exact target. A failed update leaves
--- the previous successful holding intact. During a provider call neither
--- value may be consumed until the outcome is known.
+-- A competing refusal does not change the resource. Keep each negative
+-- answer against the same applied state so owners cannot wake each other
+-- into a cycle of failed acquisitions. A success changes that state.
+CREATE VIEW current_refusals AS
+SELECT o.*
+FROM operations o LEFT JOIN confirmed a USING (resource)
+WHERE o.kind IN ('maintain', 'commit') AND o.status = 'refusal'
+  AND (a.operation IS NULL OR o.epoch > a.epoch);
+
+-- NULL reader or mode means any owner or lifecycle can reuse the result.
+-- A local promotion leaves the underlying holding visible until it settles.
+-- Promotion also preserves the provider operation ID across checkpoints.
+-- The original reader stays valid while waiting commit readers wake up.
 CREATE VIEW effect_results AS
-SELECT a.resource, a.target, a.operation, a.result, a.refusal
+SELECT a.resource, a.target, coalesce(a.receipt_operation, a.operation) AS operation,
+       a.result, a.refusal,
+       CASE WHEN a.kind = 'maintain' THEN a.owner END AS reader,
+       CASE WHEN a.kind = 'maintain' THEN a.kind END AS mode,
+       CASE WHEN a.kind = 'commit' THEN a.owner END AS acquired_by
 FROM confirmed a JOIN resource_heads h USING (resource)
-WHERE h.settlement IS NOT NULL AND a.target IS NOT NULL
+WHERE (h.settlement IS NOT NULL OR h.kind = 'promote') AND a.target IS NOT NULL
 UNION ALL
-SELECT resource, target, operation, result, refusal
-FROM resource_heads WHERE kind IN ('maintain', 'commit') AND status = 'refusal' AND target IS NOT NULL;
+SELECT resource, target, operation, result, refusal,
+       CASE WHEN kind = 'maintain' THEN owner END, kind, NULL
+FROM current_refusals WHERE target IS NOT NULL;
 
 CREATE INDEX effect_results_idx ON effect_results (resource, target);
 

@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from examples.agents import provider
-from mz_workflows import App, Budget, Ctx, EffectFailed, Operation
+from mz_workflows import App, Budget, Ctx, EffectFailed
 from mz_workflows.agents import Agent, Limits, Reply, Request, Tool, run_agent
 
 
@@ -17,6 +17,7 @@ class Trip(BaseModel):
 
 
 class Hold(BaseModel):
+    trip: str
     leg: Literal["room", "rail"]
     item: str
 
@@ -33,20 +34,32 @@ app = App("booking-1")
 trips = app.view("app.trips", "trip", Trip)
 
 
-@app.action("maintain", key=lambda hold: hold.leg)
-async def reserve(op: Operation[Hold, str]) -> str:
-    if op.target is None:
-        return "released"
-    if op.target.item == "sold-out":
+@app.action(key=lambda hold: f"{hold.trip}/{hold.leg}")
+async def reserve(target: Hold) -> str:
+    return available(target)
+
+
+def available(target: Hold) -> str:
+    if target.item == "sold-out":
         raise EffectFailed("no rooms")
-    return f"held/{op.target.item}"
+    return f"held/{target.item}"
+
+
+@reserve.update
+async def replace(receipt: str, target: Hold) -> str:
+    return available(target)
+
+
+@reserve.undo
+async def remove(receipt: str) -> None:
+    print("Removed", receipt)
 
 
 async def hold_bundle(ctx: Ctx, trip: Trip, args: Reserve):
     try:
         rail, room = await ctx.all(
-            ctx.maintain(reserve, Hold(leg="rail", item=trip.train)),
-            ctx.maintain(reserve, Hold(leg="room", item=trip.hotel)),
+            ctx.maintain(reserve, Hold(trip=trip.trip, leg="rail", item=trip.train)),
+            ctx.maintain(reserve, Hold(trip=trip.trip, leg="room", item=trip.hotel)),
         )
     except EffectFailed:
         # The successful leg remains declared for review. A later decision
@@ -74,7 +87,7 @@ concierge = Agent(
 )
 
 
-@app.workflow(over=trips, actions=[reserve], loops=[concierge], observes=[coordinator])
+@app.workflow(over=trips, maintain=[reserve], loops=[concierge], observes=[coordinator])
 async def advise(ctx: Ctx, trip: Trip) -> str:
     if not trip.authorized:
         return "withdrawn"

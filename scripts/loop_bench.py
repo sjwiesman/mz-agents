@@ -18,7 +18,7 @@ import psycopg
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
-from mz_workflows import App, Continue, Ctx, Operation, Stop, agents
+from mz_workflows import Continue, Ctx, Stop, agents
 from mz_workflows.agents import Agent, Call, Final, Limits, Reply, Request, Tool, run_agent
 from mz_workflows.protocol import framed
 from tests.baseline import engine
@@ -27,6 +27,7 @@ from tests.baseline.install import install
 from tests.baseline.maintenance import maintain
 from tests.engine.test_effects import connection
 from tests.engine.test_loop_cost import Meter
+from tests.reference.actions import App, Operation
 from tests.reference.db import scratch
 
 counts = Counter()

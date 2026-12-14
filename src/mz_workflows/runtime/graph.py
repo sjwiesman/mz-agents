@@ -91,7 +91,8 @@ async def repair(db: DB, job: Work, blocked: Proof | None = None) -> list[Proof]
             ).fetchall()
             declarations = await (
                 await db.execute(
-                    "SELECT pos,resource,kind,action,subkey,payload,budget,bucket,cost,meter,pool,reserve,awaited "
+                    "SELECT pos,resource,kind,action,subkey,payload,budget,bucket,cost,meter,pool,"
+                    "reserve,awaited,promote_ms,can_update,saga "
                     "FROM declarations_by_node WHERE eid=%s",
                     (eid,),
                 )
@@ -129,12 +130,16 @@ async def invoke(db: DB, socket: ServerConnection, app: App, job: Work) -> list[
                         raise ProtocolError("mixed fetch")
                     answers = pb.Values()
                     for declaration in fetch.effects:
-                        resource, _, _ = ledger.bind(ledger.function(fetch.fn), declaration)
+                        resource, kind, _ = ledger.bind(ledger.function(fetch.fn), declaration)
                         hit = await one(
                             db,
-                            "SELECT operation,result,refusal FROM effect_results WHERE resource=%s AND target=%s",
+                            "SELECT operation,result,refusal,acquired_by FROM effect_results "
+                            "WHERE resource=%s AND target=%s "
+                            "AND (reader IS NULL OR reader=%s) AND (mode IS NULL OR mode=%s)",
                             resource,
                             declaration.payload,
+                            job.owner,
+                            kind,
                         )
                         answers.answers.append(ledger.answer(declaration, hit))
                     for query in fetch.observations:

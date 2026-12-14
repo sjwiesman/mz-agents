@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, Operation
+from mz_workflows import App, Ctx
 
 
 class Allocation(BaseModel):
@@ -14,12 +14,21 @@ app = App("studios-1")
 winners = app.view("app.winners", "studio", Allocation, readiness="app.coverage")
 
 
-@app.action("maintain", key=lambda allocation: allocation.studio)
-async def reserve(op: Operation[Allocation, str]) -> str:
-    # A real calendar replaces op.previous in the same slot and deduplicates by op.id.
-    return op.target.team if op.target else "released"
+@app.action(key=lambda allocation: allocation.studio)
+async def reserve(target: Allocation) -> str:
+    return target.team
 
 
-@app.workflow(over=winners, actions=[reserve])
+@reserve.update
+async def replace(receipt: str, target: Allocation) -> str:
+    return target.team
+
+
+@reserve.undo
+async def remove(receipt: str) -> None:
+    print("Removed", receipt)
+
+
+@app.workflow(over=winners, maintain=[reserve])
 async def schedule(ctx: Ctx, winner: Allocation) -> str:
     return await ctx.maintain(reserve, winner)

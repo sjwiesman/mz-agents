@@ -24,8 +24,8 @@ async def main():
             return dict(demo.rows("SELECT subkey, result::jsonb FROM confirmed WHERE target IS NOT NULL"))
 
         await demo.expect({"advise:weekend": "review"})
-        assert holds() == {"rail": "held/express"}
-        assert demo.rows("SELECT subkey FROM operation_history WHERE refusal IS NOT NULL") == [("room",)]
+        assert holds() == {"weekend/rail": "held/express"}
+        assert demo.rows("SELECT subkey FROM operation_history WHERE refusal IS NOT NULL") == [("weekend/room",)]
         print("Room refused. The rail hold remains for review.")
 
         demo.db.execute("INSERT INTO app.requests VALUES ('weekend',2,'sold-out','express',false)")
@@ -36,7 +36,7 @@ async def main():
 
         demo.db.execute("INSERT INTO app.requests VALUES ('weekend',3,'inn','express',true)")
         await demo.expect({"advise:weekend": "ready"})
-        assert holds() == {"rail": "held/express", "room": "held/inn"}
+        assert holds() == {"weekend/rail": "held/express", "weekend/room": "held/inn"}
         assert demo.rows("SELECT count(*) FROM answer_heads") == [(4,)]
         print("With a different hotel both holds succeed. No tickets have been purchased.")
 

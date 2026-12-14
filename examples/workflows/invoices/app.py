@@ -6,7 +6,7 @@ from datetime import datetime
 
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, Operation
+from mz_workflows import ActionCtx, App, Ctx
 
 
 class Invoice(BaseModel):
@@ -30,19 +30,24 @@ receipts = app.view("billing.receipts", "po", Receipt)
 terms = app.view("billing.terms", "id", Terms)
 
 
-def record(action: str, op: Operation[str, str]) -> None:
+def record(action: str, op: ActionCtx) -> None:
     with open(os.environ["INVOICE_REQUESTS"], "a") as log:
         print(json.dumps([action, op.key, op.id]), file=log)
 
 
-@app.action("maintain", key=lambda invoice: invoice)
-async def hold(op: Operation[str, str]) -> str:
-    record("set" if op.target else "clear", op)
+@app.action(key=lambda invoice: invoice)
+async def hold(op: ActionCtx, target: str) -> str:
+    record("set", op)
     return op.id
 
 
-@app.action("commit", key=lambda invoice: invoice)
-async def remind(op: Operation[str, str]) -> str:
+@hold.undo
+async def clear(op: ActionCtx, receipt: str) -> None:
+    record("clear", op)
+
+
+@app.action(key=lambda invoice: invoice)
+async def remind(op: ActionCtx, target: str) -> str:
     record("reminder", op)
     return f"sent-{op.key}"
 
@@ -53,7 +58,7 @@ async def fully_received(ctx: Ctx, po: str, qty: int) -> bool:
     return receipt is not None and receipt.qty >= qty
 
 
-@app.workflow(over=invoices, calls=[fully_received], reads=[terms], actions=[hold, remind])
+@app.workflow(over=invoices, calls=[fully_received], reads=[terms], maintain=[hold], commit=[remind])
 async def review(ctx: Ctx, invoice: Invoice) -> str:
     if await ctx.compute(fully_received, invoice.po, invoice.qty):
         return "matched"

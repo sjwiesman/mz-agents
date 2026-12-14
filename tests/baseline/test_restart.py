@@ -5,10 +5,11 @@ from datetime import datetime
 
 from psycopg.conninfo import make_conninfo
 
-from mz_workflows import App, Budget, Ctx, Operation
+from mz_workflows import Budget, Ctx
 from mz_workflows.sdk.worker import serve
 from tests.baseline.engine import listen
 from tests.baseline.test_providers import Input, deployed, until
+from tests.reference.actions import App, Operation
 
 
 def test_cold_restart(mz):

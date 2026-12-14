@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from examples.agents.supervisor import app as example
 from examples.agents.supervisor.demo import setup
-from mz_workflows import App, Budget, Ctx, Operation
+from mz_workflows import App, Budget, Ctx
 from mz_workflows.agents import Agent, Call, Final, Limits, Reply, Request, Tool, run_agent
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime import engine
@@ -154,10 +154,10 @@ def test_limits_and_budget(mz):
     sent = []
     issued = []
 
-    @app.action("commit", key=str)
-    async def publish(op: Operation[str, str]) -> str:
-        sent.append(op.target)
-        return f"sent/{op.target}"
+    @app.action(key=str)
+    async def publish(target: str) -> str:
+        sent.append(target)
+        return f"sent/{target}"
 
     async def deliver(ctx: Ctx, bound: Input, args: Empty):
         return await ctx.commit(publish, bound.id)
@@ -189,7 +189,7 @@ def test_limits_and_budget(mz):
     async def specialist(ctx: Ctx, row: Input) -> str:
         return (await run_agent(ctx, agent, "race", bindings=row)).output.receipt
 
-    @app.workflow(over=driver, loops=[agent], calls=[specialist], observes=[model], actions=[publish])
+    @app.workflow(over=driver, loops=[agent], calls=[specialist], observes=[model], commit=[publish])
     async def decide(ctx: Ctx, row: Input) -> str:
         if row.mode == "race":
             return await ctx.compute(specialist, row)
@@ -236,10 +236,14 @@ def test_late_answer_after_rebinding(mz):
     targets = []
     requests = []
 
-    @app.action("maintain", key=lambda target: target.id)
-    async def assign(op: Operation[Input, str]) -> str:
-        targets.append(op.target)
-        return op.target.mode if op.target else "released"
+    @app.action(key=lambda target: target.id)
+    async def assign(target: Input) -> str:
+        targets.append(target)
+        return target.mode
+
+    @assign.undo
+    async def clear(receipt: str) -> None:
+        targets.append(None)
 
     async def apply(ctx: Ctx, bound: Input, args: Empty):
         return await ctx.maintain(assign, bound)
@@ -259,7 +263,7 @@ def test_late_answer_after_rebinding(mz):
 
         agent = Agent("routing", model, Input, Done, "assign", tools=(Tool("assign", Empty, apply),))
 
-        @app.workflow(over=driver, loops=[agent], observes=[model], actions=[assign])
+        @app.workflow(over=driver, loops=[agent], observes=[model], maintain=[assign])
         async def route(ctx: Ctx, row: Input) -> str:
             return (await run_agent(ctx, agent, "route", bindings=row)).output.receipt
 

@@ -56,7 +56,16 @@ class Rows:
 class EffectHandle[R]:
     """A declaration can be awaited repeatedly within the same execution."""
 
-    def __init__(self, ctx: "Ctx", action: Action[Any, R] | Observable[R], payload: str):
+    def __init__(
+        self,
+        ctx: "Ctx",
+        action: Action[Any, R] | Observable[R],
+        payload: str,
+        declaration: pb.Declaration | None = None,
+    ):
+        self.request = declaration or pb.Query(name=action.name, args=payload)
+        self.key = (declaration is None, self.request.SerializeToString(deterministic=True))
+        self.acquired_operation = ""
         self.ctx, self.trace = ctx, ctx.trace
         self.action, self.payload = action, payload
 
@@ -85,7 +94,7 @@ class Ctx:
         self.batch = batch
         self.names: set[str] = set()
         self.read_at = read_at
-        self.answers: dict[tuple[bool, str, str], pb.Answer] = {}
+        self.answers: dict[tuple[bool, bytes], pb.Answer] = {}
         self.fn, self.result, self.exchange = fn, result, exchange
         self.reads: dict[tuple[str, str], pb.Values] = {}
         self.computed: dict[tuple[str, str], tuple[pb.Slot, str | None]] = {}
@@ -103,18 +112,26 @@ class Ctx:
             self.trace.deadline_ms = deadline
             raise _Blocked()
 
-    def maintain[T, R](self, action: Action[T, R], value: T) -> EffectHandle[R]:
-        return self._declare("maintain", action, value)
+    def maintain[T, R](
+        self, action: Action[T, R], value: T, *, promote_after: timedelta | None = None
+    ) -> EffectHandle[R]:
+        delay = None
+        if promote_after is not None:
+            if not self.fn.allows(action, "commit"):
+                raise ProtocolError("promotion requires commit authority")
+            delay = integer(-((-promote_after) // timedelta(milliseconds=1)), minimum=1)
+        return self._declare("maintain", action, value, delay)
 
     def commit[T, R](self, action: Action[T, R], value: T) -> EffectHandle[R]:
         return self._declare("commit", action, value)
 
-    def _declare[T, R](self, kind: str, action: Action[T, R], value: T) -> EffectHandle[R]:
-        if action not in self.fn.actions or action.kind != kind:
+    def _declare[T, R](self, kind: str, action: Action[T, R], value: T, delay: int | None = None) -> EffectHandle[R]:
+        if not self.fn.allows(action, kind):
             raise ProtocolError(f"unauthorized {kind}")
         raw = encode(action.payload, value)
-        self.trace.slots.add(declare=pb.Declaration(action=action.name, payload=raw))
-        return EffectHandle(self, action, raw)
+        declaration = pb.Declaration(action=action.name, payload=raw, kind=kind, promote_after_ms=delay)
+        self.trace.slots.add(declare=declaration)
+        return EffectHandle(self, action, raw, declaration)
 
     def observe[R](self, fn: Observable[R], *args: Any) -> EffectHandle[R]:
         if fn not in self.fn.observes:
@@ -140,15 +157,15 @@ class Ctx:
         for handle in handles:
             if handle.ctx is not self or handle.trace is not self.trace:
                 raise ProtocolError("handle belongs to a different execution")
-            keys.append((isinstance(handle.action, Observable), handle.action.name, handle.payload))
-        missing = dict.fromkeys(k for k in keys if k not in self.answers)
+            keys.append(handle.key)
+        missing = {h.key: h.request for h in handles if h.key not in self.answers}
         if missing:
-            effects = [k for k in missing if not k[0]]
-            observations = [k for k in missing if k[0]]
+            effects = {k: v for k, v in missing.items() if isinstance(v, pb.Declaration)}
+            observations = {k: v for k, v in missing.items() if isinstance(v, pb.Query)}
             request = pb.Fetch(
                 fn=self.fn.name,
-                effects=[pb.Declaration(action=a, payload=p) for _, a, p in effects],
-                observations=[pb.Query(name=a, args=p) for _, a, p in observations],
+                effects=effects.values(),
+                observations=observations.values(),
             )
             batch = self.exchange(request).values
             self.answers.update(zip(effects, batch.answers, strict=True))
@@ -170,6 +187,7 @@ class Ctx:
             answer = self.answers[key]
             if answer.HasField("refusal"):
                 raise (ObservationFailed if key[0] else EffectFailed)(answer.refusal)
+            h.acquired_operation = answer.acquired_operation
             results.append(h.action.result.validate_json(answer.result, strict=True))
         return tuple(results)
 
@@ -337,9 +355,10 @@ async def call_provider(provider: Action | Observable, *args: Any) -> pb.Outcome
     except Exception:  # noqa: BLE001
         # A transport or handler failure gives no evidence of non-delivery.
         return pb.Outcome(unknown=True)
+    schema = provider.outcome(args[0].target is None) if isinstance(provider, Action) else provider.result
     if isinstance(receipt, Measured):
-        return pb.Outcome(result=encode(provider.result, receipt.value), usage=integer(receipt.units))
-    return pb.Outcome(result=encode(provider.result, receipt))
+        return pb.Outcome(result=encode(schema, receipt.value), usage=integer(receipt.units))
+    return pb.Outcome(result=encode(schema, receipt))
 
 
 async def serve(app: App, url: str, *, batch_size: int = 128) -> None:

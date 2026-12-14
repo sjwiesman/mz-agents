@@ -110,7 +110,11 @@ def test_static_engine_and_query_shapes(mz: str) -> None:
             ("SELECT owner,mz_now()::text FROM needed_calls WHERE fingerprint=%s", ("q",)),
             ("SELECT used FROM budget_usage WHERE lane=%s AND budget=%s AND bucket=%s", ("provider", "b", "p")),
             ("SELECT action FROM operations WHERE operation=%s", ("op",)),
-            ("SELECT * FROM effect_results WHERE resource=%s AND target=%s", ("r", "v")),
+            (
+                "SELECT operation,result,refusal,acquired_by FROM effect_results WHERE resource=%s AND target=%s "
+                "AND (reader IS NULL OR reader=%s) AND (mode IS NULL OR mode=%s)",
+                ("r", "v", "review:1", "maintain"),
+            ),
             ("SELECT * FROM declarations_by_node WHERE eid=%s", ("proof",)),
             ("SELECT * FROM receipts_by_node WHERE eid=%s", ("proof",)),
             ("SELECT * FROM timers_by_node WHERE eid=%s", ("proof",)),

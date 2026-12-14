@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 from pydantic import BaseModel, TypeAdapter
 
-from mz_workflows import App, Ctx, Operation
+from mz_workflows import App, Ctx
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import same
 from mz_workflows.protocol.session import ProtocolError, decode
@@ -94,8 +94,8 @@ def test_nested_helpers_cannot_declare_writes() -> None:
     app = App("test")
     view = app.view("a.v", "id", Row)
 
-    @app.action("commit", key=str)
-    async def forbidden(op: Operation[str, str]) -> str:
+    @app.action(key=str)
+    async def forbidden(target: str) -> str:
         return "sent"
 
     @app.compute()
@@ -118,24 +118,27 @@ def test_suspension_evidence():
     app = App("effects")
     driver = app.view("a.v", "id", Row)
 
-    @app.action("maintain", key=lambda value: "same")
-    async def set_value(op: Operation[str, str]) -> str:
+    @app.action(key=lambda value: "same")
+    async def set_value(target: str) -> str:
         return "ok"
 
-    @app.workflow(over=driver, actions=[set_value])
+    @set_value.undo
+    async def clear(receipt: str) -> None:
+        pass
+
+    @app.workflow(over=driver, maintain=[set_value])
     async def root(ctx: Ctx, row: Row) -> str:
         return await ctx.maintain(set_value, "value")
 
-    with pytest.raises(ValueError, match="one owning"):
-        app.workflow(over=driver, actions=[set_value])(second_root)
+    app.workflow(over=driver, maintain=[set_value])(second_root)
 
     invoke = pb.Invoke(fn="root", owner="root:x", args='{"qty":1}')
     ledger = Ledger(app, invoke, 42)
-    d = pb.Declaration(action="set_value", payload='"value"')
+    d = pb.Declaration(kind="maintain", action="set_value", payload='"value"')
     slot = pb.Slot(declare=d)
     absent = ledger.answer(d, None).handle
     other = ledger.answer(pb.Declaration(action=d.action, payload='"other"'), None).handle
-    ok = ledger.answer(d, ("op", '"done"', None)).handle
+    ok = ledger.answer(d, ("op", '"done"', None, None)).handle
 
     def verify(**kwargs):
         return ledger.verify(pb.RoundResult(nodes=[pb.Trace(fn="root", args=invoke.args, **kwargs)]))[0]

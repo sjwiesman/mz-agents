@@ -8,12 +8,13 @@ from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 from websockets.asyncio.server import ServerConnection
 
-from mz_workflows import App, Ctx, EffectFailed, Operation
+from mz_workflows import Ctx, EffectFailed
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from tests.baseline import engine
 from tests.baseline.install import install
 from tests.engine.test_effects import connection
+from tests.reference.actions import App, Operation
 from tests.reference.db import scratch
 
 

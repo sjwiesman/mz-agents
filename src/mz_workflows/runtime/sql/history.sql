@@ -6,6 +6,9 @@ SELECT operation FROM resource_heads
 UNION
 SELECT operation FROM confirmed
 UNION
+-- A contested resource can have multiple refused owners on one version.
+SELECT operation FROM current_refusals
+UNION
 -- A skipped in-flight replacement can reveal an earlier refusal.
 SELECT operation FROM (
     SELECT DISTINCT ON (resource) operation FROM operations

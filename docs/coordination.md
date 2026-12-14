@@ -67,16 +67,39 @@ A stable turn ID prevents the completion of one request from becoming two publis
 
 ## Reverse compensation
 
-Use [`run_saga`](../src/mz_workflows/saga.py) over a fixed sequence of `Stage(forward, target, inverse)`. Both actions must be commits. A successful forward returns the exact argument needed by its inverse. Scope keys by business command and stage. Keep the plan, key functions, driver and action versions stable until resolution. Model any change of plan as a different command. A live, removable driver can disappear before the rollback completes.
+Use [`@app.saga`](../examples/workflows/saga/app.py) for an immutable command whose earlier commits must be compensated when a later provider definitively refuses. Write sequential Python and use the actual returned receipts to choose later requests.
 
-| Result | Meaning |
+```python
+from mz_workflows import Saga
+
+@reserve.compensate
+async def cancel(voucher: Voucher) -> None:
+    await provider.cancel_booking(voucher.reference)
+
+
+@app.saga(over=orders.entries, actions=[reserve])
+async def book(saga: Saga, order: Entry) -> list[str]:
+    trip = f"{order.stream}/{order.ordinal}"
+    rail, room, car = order.body.split(",")
+    booked = []
+    for leg, item in zip(("rail", "room", "car"), (rail, room, car), strict=True):
+        voucher = await saga.commit(reserve, Booking(trip=trip, leg=leg, item=item))
+        booked.append(voucher.key)
+    return booked
+```
+
+Keep each command present and unchanged through resolution. A journal entry works well. Use a new driver key for a new command. The application must enforce immutability. Scope each action key by command and stage, especially when another consumer would be harmed by cancellation. The saga context exposes only sequential `commit`. Use ordinary workflows for mutable reads, parallel awaits and reversible state.
+
+An action must supply `compensate(receipt)` or `undo(receipt)`. A custom compensation takes precedence during saga reversal. For example, cancelling a purchase can require a refund even when releasing a temporary hold is free. The inverse receives the original receipt and may take an `ActionCtx` with a fresh operation ID and the original business key. It uses the provider call budget for the original target and incurs no second business charge.
+
+| Typed output | Meaning |
 | --- | --- |
-| `succeeded` | All forward actions succeeded. |
-| `compensated` | A forward action definitively refused. Every earlier success has a confirmed inverse. |
-| `blocked` | An inverse definitively refused. The zero-based outstanding index is `completed - undone - 1`. Escalate before taking any further action. |
-| No new result | A required outcome may still be missing. Inspect unresolved operations and admission capacity. |
+| `Succeeded(value)` | All requested commits succeeded. The workflow output contains the typed return under `value`. |
+| `Compensated(failed_action, reason)` | A forward provider refused. All earlier acquisitions owned by this command have confirmed inverses. |
+| `Blocked(failed_action, compensation, reason)` | An inverse refused. The named compensation needs intervention. Earlier acquisitions stay in place. |
+| No current output | The saga may be waiting for a receipt, capacity or another owner's hold. |
 
-On replay the function rebuilds its stack from receipts. It waits for each inverse before starting the next. A crash or timeout is never treated as proof that a request failed. Compensation is a new business operation. It cannot unpublish a message or provide isolation from other readers. For independently reversible desired state use [maintain](../README.md#declare-actions).
+Each replay reconstructs the prefix from permanent receipts. A matching commit acquired elsewhere is reusable but gives the saga no right to reverse it. Sagas cannot promote holds. The first definitive refusal starts compensation in reverse order, one awaited commit per original operation. A suspension, an application exception or an uncertain provider response never starts reversal. Compensation is a new business operation. It cannot change history or isolate other consumers from intermediate results. A permanent receipt proves what was committed, even after a separate compensation.
 
 ## Concurrent jobs
 
