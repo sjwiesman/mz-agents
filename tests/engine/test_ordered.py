@@ -1,0 +1,57 @@
+"""An unknown head stops later messages through worker loss and recovery."""
+
+import asyncio
+
+from psycopg.conninfo import make_conninfo
+
+from examples.workflows.ordered.app import app, deliver
+from examples.workflows.ordered.demo import setup
+from mz_workflows.protocol import runtime_pb2 as pb
+from mz_workflows.runtime import engine, journal
+from mz_workflows.runtime.install import install
+from mz_workflows.sdk.worker import serve
+from tests.engine.test_providers import until
+from tests.reference.db import scratch
+
+
+def test_unknown_predecessor(mz, monkeypatch):
+    sent = []
+
+    async def provider(op):
+        sent.append(op.target.ordinal)
+        if op.target.ordinal == 2:
+            raise TimeoutError("provider applied it but lost the receipt")
+        return op.target.ordinal
+
+    monkeypatch.setattr(deliver, "body", provider)
+
+    async def run(db):
+        url = make_conninfo(mz, dbname=db.info.dbname)
+
+        def rows(query):
+            return db.execute(query).fetchall()
+
+        async with engine.listen(app, url) as address:
+            task = asyncio.create_task(serve(app, address))
+            await until(lambda: rows("SELECT attempt FROM reported WHERE status='unknown'"))
+            journal.append(db, "P", "s4", "porch")
+            assert not rows("SELECT * FROM dispatch")
+            assert sent == [1, 2]
+        await task
+        [(operation,)] = rows("SELECT operation FROM unresolved")
+        async with await engine.connect(url) as writer:
+            await engine.resolve(writer, app, operation, pb.Outcome(result="2"), evidence="archive/2")
+
+        async with engine.listen(app, url) as address:
+            task = asyncio.create_task(serve(app, address))
+            await until(lambda: rows("SELECT value FROM workflow_outputs") == [(4,)])
+            assert journal.append(db, "P", "s4", "porch") == 4
+            assert not rows("SELECT * FROM dispatch")
+            assert sent == [1, 2, 3, 4]
+        await task
+
+    with scratch(mz) as db:
+        setup(db)
+        install(db, app)
+        db.execute("CREATE INDEX test_reports ON reported(status)")
+        asyncio.run(run(db))
