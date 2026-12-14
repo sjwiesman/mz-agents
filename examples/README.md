@@ -1,8 +1,8 @@
 # Which decisions should stay live?
 
-Start with [inspection](workflows/inspection/app.py) for a workflow or [school pickup](agents/pickup/app.py) for an agent. Both change an input **after the result is already visible**. Watch which work disappears and which work must run again.
+Start with [inspection](workflows/inspection/app.py) for a workflow or [freight recovery](agents/freight/app.py) for an agent. Both change an input **after the result is already visible**. Watch which work disappears and which work must run again.
 
-These examples use real Materialize, a WebSocket worker and synthetic business data. Each command creates a fresh database and drops it on exit. The agents use OpenAI. The calendar, task list, incident board, notification service and other action providers are local stand-ins. No example buys a ticket, sends a message or publishes anything externally.
+These examples use real Materialize, a WebSocket worker and synthetic business data. Each command creates a fresh database and drops it on exit. The agents use OpenAI. Carrier reservations, ledger submissions, dispatch blocks and other actions use local stand-ins. The demos send synthetic model inputs to OpenAI. They never move money or cargo.
 
 See the [coordination guide](../docs/coordination.md) for the guarantees, installation requirements and failure policies behind each pattern.
 
@@ -42,7 +42,7 @@ Only Claims uses the optional journal to choose the first accepted request. Orde
 
 ## Run an agent with an OpenAI API token
 
-Each demo inserts records that a business or household already receives. An agent interprets the parts that need judgment. Materialize tracks the facts that could change the decision, including changes that need no model call.
+The agents consume structured records from Materialize. The examples separate decisions that depend on operational facts from judgments that require reading carrier terms, remittance text or lab reports. Each run checks the resulting actions as well as the workflow outputs.
 
 Follow the [local setup](../README.md#try-it-locally) and put an [OpenAI API key](https://platform.openai.com/api-keys) with access to `gpt-4.1-mini` in the repository’s ignored `.env` file.
 
@@ -53,59 +53,71 @@ OPENAI_API_KEY=your_api_key_here
 Run one scenario at a time. Omit `--env-file .env` if the key is already exported.
 
 ```sh
-uv run --extra openai --env-file .env python -m examples.agents.pickup.demo
-uv run --extra openai --env-file .env python -m examples.agents.incidents.demo
-uv run --extra openai --env-file .env python -m examples.agents.bookshop.demo
+uv run --extra openai --env-file .env python -m examples.agents.freight.demo
+uv run --extra openai --env-file .env python -m examples.agents.cash_application.demo
+uv run --extra openai --env-file .env python -m examples.agents.quality.demo
 ```
 
 **Each run makes billable requests.** Each [provider request](agents/provider.py) allows 256 output tokens. The budgets below limit request attempts per ten minutes in each scratch database. Starting a new demo creates a fresh budget and cache. The demos print actual token usage and check results against synthetic data. A different model decision can fail a scenario check.
 
-### School pickup
+### Freight recovery
 
-[Workflow](agents/pickup/app.py) · [Scenario](agents/pickup/demo.py) · Budget of 3 requests
+[Workflow](agents/freight/app.py) · [SQL and scenario](agents/freight/demo.py) · Budget of 8 requests
 
-> Choir rehearsal is running late. Instead of 4 pm, collect singers at 5 pm by the gym doors.
+One standby trailer serves the Chicago to Memphis lane. Rail closes at minute 120 of the shift. The truck departs at minute 180, has an 18,000 kg limit and costs an extra $800. Materialize selects the latest tracking and capacity records, eliminates infeasible loads and ranks the rest by net avoided penalty. The model sees only the shipping instructions and the carrier’s service description.
 
-The model extracts the entrance and the new time. The workflow reads only the selected route, adds five minutes for parking and checks for meetings that overlap the trip. All times use the school’s local clock. The only writes are a private calendar block and a task to arrange coverage.
+| Load | First ETA | Net avoided penalty | Initial disposition |
+| --- | ---: | ---: | --- |
+| HX | 130 | $9,100 | Overweight at 22,000 kg. Excluded by SQL. |
+| A1 | 128 | $4,200 | The carrier requires a transfer that breaks the original seal. |
+| B2 | 145 | $2,300 | Compatible. Receives the standby reservation. |
+| C3 | 110 | $3,300 | Still on time for rail. |
 
-| Incoming change | Calendar and tasks | New model calls in the live run |
-| --- | --- | ---: |
-| School notice | Block 4:40 to 5:00 | 1 |
-| Gym drive rises from 15 to 35 minutes | Move departure to 4:20. Flag the overlap with a meeting ending at 4:30. | 0 |
-| Pickup moves to the library at 5:15 | Move departure to 5:00. Clear the coverage task. | 1 |
-| Gym traffic worsens again | The workflow no longer reads that route. | 0 |
-| Rehearsal is cancelled | Remove the calendar block. | 0 |
+C3 slips to minute 150. The loop reuses A1’s assessment and checks C3. It transfers the reservation from B2 to C3. When B2 misses the truck cutoff, the evaluation ID stays unchanged because B2 was below the selected rank. Further updates return the trailer to B2 and eventually release it. Three model assessments cover the whole run.
 
-The demo checks that even the evaluation ID stays unchanged on the last gym traffic update. The calendar feed excludes the agent’s own blocks. Otherwise the agent could mistake its reservation for a conflict.
+The demo assumes one dedicated recovery slot per lane and one lane per load. Conflicting or uncertain terms never receive the slot. The indexed workflow output retains the first exception and its reason for the dispatcher. The action represents a tentative reservation. Carrier acceptance and physical dispatch remain outside the example.
 
-### Incident desk
+### Cash application
 
-[Workflow](agents/incidents/app.py) · [Scenario](agents/incidents/demo.py) · Budget of 10 requests shared across agents
+[Workflow](agents/cash_application/app.py) · [SQL and scenario](agents/cash_application/demo.py) · Budget of 5 requests
 
-> Every PDF export hangs at 99%. The slides look fine in the browser.
+Payment P91 arrives for $14,500. Its bank memo identifies two invoices, a credit note and a third invoice deferred to the next run. The agent extracts just the references in scope. The workflow checks that they appear in the memo, belong to the correct account and currency, and have the expected debit or credit sign.
 
-An intake agent extracts a symptom from the report. The incident desk can look up the public impact in the affected region. The ticket stays independent while engineers investigate. Once they confirm stalled PDF exports, the desk attaches the report to `INC-42`. An unrelated sign-in failure remains separate.
+| Source update | Exception queue or ledger effect |
+| --- | --- |
+| INV-481 is $10,000 and INV-482 is $5,000. CR-19 has yet to arrive. | Open one missing-document exception. |
+| CR-19 arrives for −$400. | The payment is $100 short. Update the same exception. |
+| CR-19 changes to −$500. | The balance matches. Present the exact allocation for review. |
+| Approval arrives while the invoice split changes to $9,900 and $5,100. | Keep the exception open. The approval covers the old revisions. |
+| The preparer signs the replacement. | Retain the independent review requirement. |
+| A second operator signs the replacement, then repeats the signoff. | Queue one simulated posting request and close the exception. |
 
-A severity correction that leaves the public advisory unchanged costs no new model calls. When the advisory changes, the desk can reuse the extracted symptom and its earlier lookup choice. The application checks access before sending any report and constrains each link to the ticket’s region and current incident. Revoking permission removes the link and clears the findings. It cannot recall text already sent to a model.
+The bank memo is interpreted once. [Negative tests](../tests/examples/test_cash_application.py) keep invented, duplicate and ambiguous references, account mismatches and currency mismatches in review. The model never supplies amounts or chooses ledger accounts. The [approval contract](../docs/coordination.md#independent-approval-of-cash-allocations) describes the trusted inputs and the checks a real ledger would need to perform.
 
-### Secondhand bookshop
+### Manufacturing quality containment
 
-[Workflow](agents/bookshop/app.py) · [Scenario](agents/bookshop/demo.py) · Budget of 4 requests
+[Workflow](agents/quality/app.py) · [SQL and scenario](agents/quality/demo.py) · Budget of 10 requests shared across agents
 
-> Must include the original foldout map. Worn covers are fine.
+A liner defect on roll R1 affects material that split into lots A and B. Both lots went into PACK1, and B also went into PACK2. Materialize follows the production records recursively with `WITH MUTUALLY RECURSIVE`. The dispatch workflow maintains one block per exposed shipment. It needs no model response.
 
-The collector wants *Walking the Coast* for up to $40. SQL screens inventory by title, price and availability. The model reads the condition notes only for eligible copies. A fine binding with an empty map pocket fails. A scuffed copy with its folding map intact qualifies.
+The intake agent extracts the observed defect from a report that also speculates about a worn roller. A routing agent has access to the signed lab findings for that lot. Draft edits leave the published result unchanged. Signed evidence identifies a defect in the incoming liner and transfers corrective work from inspection to supplier quality. Only the routing agent’s final model turn runs again.
 
-The bookseller sees the match on a shortlist during quiet hours. A sale removes it before the alert can fire. When the sale falls through, the same copy qualifies again. The shop sends one listing alert. Further price changes move the listing on and off the shortlist without another message. The demo simulates morning by moving the notification deadline into the past.
+| Event | Blocked shipments | Reason |
+| --- | --- | --- |
+| Open Q1 on R1 | S1, S2 | Two paths to S1 yield one hold. |
+| A late consumption record links A to PACK3 | S1, S2, S3 | The production graph expands without model work. |
+| Open Q2 on R2 | S1, S2, S3 | R2 also contributed to PACK2. |
+| Release Q1 | S2 | Q2 preserves the original hold and operation ID. |
+| Release Q2 | None | No open case still reaches a shipment. |
 
-The model receives the preference and condition notes. Subscriber identity and delivery timing stay in application code. See the [quiet hours contract](../docs/coordination.md#quiet-hours-and-standing-requests) for the difference between a reversible shortlist and an admitted notification.
+The source supplies immutable production edges and authorized case releases. The model can route an investigation among three teams. It has no release capability. This demo assumes complete production records for dispatch decisions. A missing edge can hide exposure until the source supplies it.
 
 ### Test locally without provider calls
 
 The [gallery tests](../tests/examples/test_gallery.py) substitute [model answers](../tests/examples/answers.py) and still run the workflows, tools, SQL, timers and actions on Materialize.
 
 ```sh
-MZ_REQUIRED=1 uv run pytest -q tests/examples/test_gallery.py::test_agent
+MZ_REQUIRED=1 uv run pytest -q tests/examples/test_gallery.py::test_agent tests/examples/test_cash_application.py
 ```
 
 ## How the examples compare
@@ -132,7 +144,7 @@ Change sample 2 from failing to passing. Both flags at 2 and 3 disappear. After 
 
 ### When should a search run again?
 
-[DBOS’s Hacker News research agent](https://docs.dbos.dev/typescript/examples/hacker-news-agent) follows related queries until it can synthesize a report. [Bookshop](agents/bookshop/app.py) has a standing search. Each arriving listing can qualify independently, and earlier matches can disappear. That works when inventory changes reach Materialize. A remote website needs a feed or an observation with an explicit freshness policy.
+[DBOS’s Hacker News research agent](https://docs.dbos.dev/typescript/examples/hacker-news-agent) follows related queries until it can synthesize a report. [Freight recovery](agents/freight/app.py) searches a continuously ranked queue until it finds a compatible load. The workflow needs a current feed of carrier terms and terminal ETAs. A remote website needs a feed or an observation with an explicit freshness policy.
 
 ### Where does human review belong?
 
@@ -140,8 +152,8 @@ Change sample 2 from failing to passing. Both flags at 2 and 3 disappear. After 
 
 ### Should partial success stay in place?
 
-[Restate’s booking saga](https://github.com/restatedev/examples/blob/main/python/patterns-use-cases/sagas/app.py) and [Temporal’s saga](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/hello/HelloSaga.java) register explicit compensation. [Saga](workflows/saga/app.py) attaches compensation to the booking action. The room cancellation must succeed before the rail cancellation starts. A nonrefundable purchase can still require manual resolution. For reversible resources that should follow the latest state, use `maintain` as in [Pickup](agents/pickup/app.py).
+[Restate’s booking saga](https://github.com/restatedev/examples/blob/main/python/patterns-use-cases/sagas/app.py) and [Temporal’s saga](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/hello/HelloSaga.java) register explicit compensation. [Saga](workflows/saga/app.py) attaches compensation to the booking action. The room cancellation must succeed before the rail cancellation starts. A nonrefundable purchase can still require manual resolution. The [standby trailer](agents/freight/app.py) uses `maintain` because the reservation must track the current winner.
 
 ### Which findings can other agents reuse?
 
-[LittleHorse’s orchestrator and workers](https://github.com/littlehorse-enterprises/lh-examples/tree/main/agentic-patterns/orchestrator-workers) generate content with parallel workers. [Incident desk](agents/incidents/app.py) separates a private symptom extracted by `ctx.compute` from a regional finding published by an independent workflow. One advisory can inform many tickets. The [engine test](../tests/engine/test_agents.py) checks exactly which model calls run after a correction and verifies that revocation cancels a pending model request.
+[LittleHorse’s orchestrator and workers](https://github.com/littlehorse-enterprises/lh-examples/tree/main/agentic-patterns/orchestrator-workers) generate content with parallel workers. [Quality containment](agents/quality/app.py) separates a private defect assessment from a signed lab result published by a workflow. Multiple investigations can read the same result. The [engine test](../tests/engine/test_agents.py) checks exactly which model calls run after a correction and verifies that closing a case cancels a pending request.

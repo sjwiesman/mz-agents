@@ -29,9 +29,9 @@ The [example guide](examples/README.md) has eleven workflows and three OpenAI ag
 | What happens when an invoice is paid or its grace period changes? | [Dunning](examples/workflows/dunning/app.py) |
 | Can a trial become permanent without another provider call? | [Workspaces](examples/workflows/workspaces/app.py) |
 | How do I preserve every event when the latest state changes? | [Parcels](examples/workflows/parcels/app.py) |
-| Can traffic move a school pickup block without asking the model again? | [Pickup](examples/agents/pickup/app.py) |
-| Which support reports belong to the current outage? | [Incident desk](examples/agents/incidents/app.py) |
-| Can a shop withdraw a match before a collector gets an alert? | [Bookshop](examples/agents/bookshop/app.py) |
+| Which load gets the last trailer when a train connection fails? | [Freight recovery](examples/agents/freight/app.py) |
+| Does an approval survive a change to the invoice split? | [Cash application](examples/agents/cash_application/app.py) |
+| Which outbound shipments contain material from a defective lot? | [Quality containment](examples/agents/quality/app.py) |
 
 ## Coordinate durable work
 
@@ -41,7 +41,7 @@ The [coordination plan](docs/plans/2026-12-13-materialize-coordination.md) separ
 | --- | --- |
 | Choose the first claim | [Claim](examples/workflows/claims/demo.py) a fresh resource generation through the shared ordering feed. |
 | Wait for every preceding acknowledgment | [Read scans in source order](examples/workflows/ordered/app.py) with `ctx.loop` and await each commit. |
-| Respect quiet hours | [Shortlist a match](examples/agents/bookshop/app.py) while it is available and wait before sending the alert. |
+| Require independent signoff | [Bind approval to each allocation line](examples/agents/cash_application/app.py) before committing a posting request. |
 | Reverse a partial itinerary | [Run an immutable saga](examples/workflows/saga/app.py) with a typed inverse for each forward receipt. |
 | Route a human review | [Query the review inbox](examples/workflows/reviews/demo.py) by reviewer, escalate it and accept the first eligible vote. |
 | Distribute independent jobs | [Run two workers](examples/workflows/batch/demo.py) and aggregate current results in SQL. |
@@ -202,48 +202,56 @@ Set `timeout_ms=2000` on an action or observable to limit each call to two secon
 
 ## Run a materialized agent
 
-A school posts a rehearsal change. A support ticket arrives. A used book drops below a collector’s price limit. Each event changes a view, which gives a workflow a reason to run. The agent works from the records that changed. Its standing instructions live in code.
+The Chicago to Memphis lane has one standby trailer. Four loads are approaching the rail cutoff. The [freight desk](examples/agents/freight/demo.py) combines terminal ETAs, load weights, delivery deadlines, carrier capacity and late penalties. A tracking update can change which loads qualify for recovery.
 
-Start with [Pickup](examples/agents/pickup/demo.py). Follow the [local setup](#try-it-locally), put `OPENAI_API_KEY=your_api_key_here` in the ignored `.env` file and run the demo. OpenAI calls are billable. The data is synthetic and the calendar and task providers are local stand-ins.
+After [local setup](#try-it-locally), put `OPENAI_API_KEY=your_api_key_here` in the ignored `.env` file and run the dispatcher. Model calls are billable. All operational records are synthetic and the carrier adapter simulates reservations locally.
 
 ```sh
-uv run --extra openai --env-file .env python -m examples.agents.pickup.demo
+uv run --extra openai --env-file .env python -m examples.agents.freight.demo
 ```
 
-The school moves choir pickup to 5 pm. With a 15-minute drive and five minutes to park, the calendar block starts at 4:40. Traffic adds 20 minutes. The block moves to 4:20, overlapping a meeting, so the workflow adds a private task to arrange coverage. The model has still read the notice only once.
-
-In the [workflow](examples/agents/pickup/app.py), the school notice supplies the model input. The entrance it extracts determines which traffic estimate to track.
+Materialize ranks feasible loads by the penalty avoided after paying the trucking premium. The highest-ranked shipment requires the original seal to remain intact. The backup carrier unloads and reloads every pallet. The model flags that conflict, so the loop advances to the next load.
 
 ```python
-@app.workflow(over=notices, reads=[traffic, calendar], loops=[planner], maintain=[mark_calendar, flag_conflict])
-async def pickup(ctx: Ctx, notice: Notice) -> Block | None:
-    plan = (await run_agent(ctx, planner, notice.text, bindings=notice)).output.pickup
-    if plan is None:
-        return None
+@app.compute(loops=[screen])
+async def assess(ctx: Ctx, terms: Terms) -> Clearance:
+    return (await run_agent(ctx, screen, terms.model_dump_json(), bindings=terms)).output
 
-    # The school, commute estimates and calendar all use the same local clock.
-    drive = ctx.rows(traffic)[plan.entrance]
-    schedule = ctx.rows(calendar).get(notice.day)
-    arrival = datetime.fromisoformat(f"{notice.day}T{plan.local_time}")
-    leave = arrival - timedelta(minutes=drive.minutes + 5)
-    conflict = schedule is not None and any(m.start < arrival and m.end > leave for m in schedule.meetings)
-    if conflict:
-        ctx.maintain(flag_conflict, notice.event)
-    block = Block(
-        event=notice.event,
-        entrance=plan.entrance,
-        leave_at=leave.isoformat(timespec="minutes"),
-        pickup_at=arrival.isoformat(timespec="minutes"),
-        conflict=conflict,
+
+async def select_load(ctx: Ctx, i: int, state: Selection, lane: str) -> Continue[Selection] | Stop[Selection]:
+    candidate = ctx.rows(queue).get(f"{lane}/{i + 1}")
+    if candidate is None:
+        return Stop(state)
+
+    # Time, weight and cost affect rank. Only changes to handling terms need a new assessment.
+    terms = Terms(shipping_instructions=candidate.instructions, carrier_service=candidate.service)
+    result = await ctx.compute(assess, terms)
+    if result.disposition != "compatible":
+        # Retain the highest-value exception without growing the loop state with the queue.
+        exception = state.first_exception or ExceptionDetail(load_id=candidate.load_id, reason=result.reason)
+        return Continue(Selection(first_exception=exception))
+    return Stop(
+        Selection(
+            first_exception=state.first_exception,
+            load_id=candidate.load_id,
+            net_savings_cents=candidate.net_savings_cents,
+        )
     )
-    return await ctx.maintain(mark_calendar, block)
+
+
+@app.workflow(over=lanes, reads=[queue], loops=[select_load], calls=[assess], maintain=[standby])
+async def recover(ctx: Ctx, row: Lane) -> Selection:
+    winner = await ctx.loop("ranked", init=Selection(), inputs=row.lane, transition=select_load)
+    if winner.load_id is not None:
+        await ctx.maintain(standby, Reservation(lane=row.lane, load_id=winner.load_id))
+    return winner
 ```
 
-A new notice moves pickup to the library. The task clears and the gym route drops out of the decision. Cancelling rehearsal removes the block. The [agent guide](examples/README.md#run-an-agent-with-an-openai-api-token) covers all three demos, including live model budgets and what to look for in the output.
+One lane owns one reservation. The decision also records the highest-ranked exception and the reason it was skipped. A newly delayed shipment with higher exposure can displace the current load. Once the loop selects a load, changes strictly below its rank leave that decision intact. The [agent guide](examples/README.md#run-an-agent-with-an-openai-api-token) includes the dispatch trace, a treasury approval race and a production lot investigation.
 
 ### Model calls, tools and authorization
 
-An `Agent` is a named loop transition. Registering `loops=[planner]` includes its model observable in the enclosing function. Each request yields a tool call or a typed final result. Declare the views, helpers and actions used by tools on the enclosing function. The [incident desk](examples/agents/incidents/app.py) uses an intake agent inside `ctx.compute` and a regional lookup in the coordinating agent. An incident change can reuse the intake finding.
+An `Agent` is a named loop transition. Registering `loops=[screen]` includes its model observable in the enclosing function. Each request yields a tool call or a typed final result. Declare the views, helpers and actions used by tools on the enclosing function. [Quality containment](examples/agents/quality/app.py) uses an intake agent inside `ctx.compute` and a lab lookup in the routing agent. A signed result can change the investigation team without reinterpreting the original defect report.
 
 Check access before calling a model. Bindings stay in the workflow. The [OpenAI adapter](src/mz_workflows/agents/openai.py) sends selected input, instructions, schemas and tool exchanges. It disables client retries and response storage. The application validates each returned object against its local Pydantic schema. Keep credentials out of inputs and tool results. A provider call that has already passed its last authorization check can still finish.
 

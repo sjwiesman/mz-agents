@@ -39,7 +39,7 @@ The [coordination plan](docs/plans/2026-12-13-materialize-coordination.md) and [
 
 ## Application examples
 
-The [example guide](examples/README.md) compares workflow and agent scenarios with published workflows and agents. The [coordination tests](tests/examples/test_coordination.py) run the ordered and concurrent workflows. The [gallery tests](tests/examples/test_gallery.py) run school pickup, incident correlation and book matching with local model fixtures on Materialize. [Agent engine tests](tests/engine/test_agents.py) also cover worker replacement and late answers.
+The [example guide](examples/README.md) compares workflow and agent scenarios with published workflows and agents. The [coordination tests](tests/examples/test_coordination.py) run the ordered and concurrent workflows. The [gallery tests](tests/examples/test_gallery.py) run freight recovery, cash application and quality containment with local model fixtures on Materialize. [Agent engine tests](tests/engine/test_agents.py) also cover worker replacement and late answers.
 
 ## Regression inventory
 
@@ -52,7 +52,7 @@ The [last prototype tree](https://github.com/sjwiesman/mz-agents/tree/9372e89) p
 | Gate, commit, takeback, rules and argument replacement | [Ownership traces](tests/engine/test_node_ownership.py), [reservation tests](tests/engine/test_cycle.py) |
 | Seals, budgets, TTL and maintenance | [Quota tests](tests/engine/test_quota.py), [graph](tests/engine/test_native_graph.py) and [collection](tests/engine/test_history.py) |
 | Replay, forest oracle, nested loops and scaling | [SQL costs](tests/engine/test_span_cost.py), [wire costs](tests/engine/test_loop_cost.py), [cold comparison](tests/engine/test_loops.py), [nested waits](tests/engine/test_loop_waits.py) and [recovery](tests/engine/test_loop_recovery.py) |
-| Policy, toolbox and examples | [Agent harness](src/mz_workflows/agents/__init__.py), [typed tools](tests/protocol/test_agents.py) and [incident correlation](tests/engine/test_agents.py) |
+| Policy, toolbox and examples | [Agent harness](src/mz_workflows/agents/__init__.py), [typed tools](tests/protocol/test_agents.py) and [quality routing](tests/engine/test_agents.py) |
 | Client events, approval, DDIR, held peeks, legacy integrations and rollout | Retired with their mechanisms |
 
 Run the [invoice demo](README.md#try-it-locally) after each read-path change. Run the engine suites one file at a time.

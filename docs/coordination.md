@@ -62,13 +62,15 @@ The [archive action](../examples/workflows/ordered/app.py) uses the parcel and p
 
 The workflow returns the length of the confirmed prefix. During repair the previous prefix is available in `decision_status.last_value`. A terminal refusal stops this archive. Continuing past it would require an explicit rejection policy. Long streams retain evidence and are subject to the [loop position and frame limits](../README.md#reuse-a-loop-across-changes).
 
-## Quiet hours and standing requests
+## Independent approval of cash allocations
 
-The [bookshop](../examples/agents/bookshop/app.py) uses one driver per watch and physical copy. SQL selects available copies of the right title under the price ceiling. The model interprets the condition notes against the collector’s requirements. `ctx.step` seals this assessment for the exact pair and text. A different description requires fresh evidence.
+The [cash application workflow](../examples/agents/cash_application/app.py) uses an immutable payment ID as the driver key. `ctx.step` retains the model’s interpretation of the remittance. Every referenced ledger row remains a live keyed read. The model has no access to balances, signoffs or the posting action.
 
-A matching copy appears on the shop’s shortlist through `maintain`. The workflow waits for the end of quiet hours. If a sale removes the driver, the shortlist entry clears and the pending alert disappears. On a return, the workflow reuses the assessment. It commits a notification under the watch and copy IDs, so repeated price crossings cannot send it twice. Assign new IDs to new watches and physical copies.
+The workflow maintains one exception item per payment. A missing credit can turn into a residual balance and then a balanced allocation awaiting approval. The reviewer sees the document IDs, revisions and signed amounts in cents. The approval feed binds a reviewer to a SHA-256 fingerprint of that exact allocation, including account, currency and payment amount. The source authenticates reviewers and supplies one ordered signoff history per payment. The workflow rejects self-approval by the preparer.
 
-Keep permission, availability and delivery time outside the sealed step. The source must report sales and permission changes promptly. Once an alert is admitted, a later sale cannot recall it.
+The [scenario](../examples/agents/cash_application/demo.py) changes the split across two invoices in the same transaction as a reviewer approves the old split. The total still matches. The revised fingerprint keeps the item in review. An independent signoff on the replacement admits one posting request keyed by payment ID. A posting acknowledgment removes the driver.
+
+This example assumes unique document IDs, immutable bank receipts and trusted signoff records. An approval fingerprint identifies the reviewed data and provides no authentication. The simulated ledger accepts a request locally. An external ledger must deduplicate payment IDs and atomically validate document revisions and balances, especially when two payments target the same invoice. A change after admission cannot recall an earlier request.
 
 ## Reverse compensation
 

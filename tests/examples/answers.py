@@ -1,4 +1,4 @@
-"""Synthetic model answers. The real workers execute the tools, timers and actions."""
+"""Synthetic model answers. Every SQL projection, lookup and action runs on the real engine."""
 
 import json
 
@@ -9,32 +9,35 @@ def finish(**output):
     return Reply(answer=Final(output=output))
 
 
-async def pickup(req: Request):
-    if "library" in req.prompt:
-        return finish(pickup={"entrance": "library", "local_time": "17:15"})
-    assert "gym" in req.prompt
-    return finish(pickup={"entrance": "gym", "local_time": "17:00"})
+async def freight(req: Request):
+    terms = json.loads(req.prompt)
+    assert set(terms) == {"shipping_instructions", "carrier_service"}
+    assert "cross-dock" in terms["carrier_service"]
+    if "seal" in terms["shipping_instructions"]:
+        return finish(disposition="conflict", reason="Transfer breaks the original seal")
+    return finish(disposition="compatible", reason="Pallet transfer allowed")
 
 
-async def bookshop(req: Request):
-    notes = json.loads(req.prompt)
-    assert set(notes) == {"preference", "condition"}
-    return finish(matches="map intact" in notes["condition"], reason=notes["condition"])
+async def cash_application(req: Request):
+    record = json.loads(req.prompt)
+    assert set(record) == {"memo"}
+    assert "INV-489 deferred" in record["memo"]
+    return finish(documents=["INV-481", "INV-482", "CR-19"], ambiguous=False)
 
 
-async def incidents(req: Request):
-    if req.output["title"] == "Symptom":
-        if "PDF" in req.prompt:
-            return finish(feature="PDF export", failure="stalls at 99%")
-        return finish(feature="sign in", failure="reset email missing")
+async def quality(req: Request):
+    record = json.loads(req.prompt)
+    if "report" in record:
+        assert set(record) == {"report"}
+        if "liner" in record["report"]:
+            return finish(component="liner", symptom="peeling")
+        return finish(component="ink", symptom="rubs off")
+    assert set(record) == {"component", "symptom"}
     if not req.history:
-        return Reply(answer=Call(tool="current_incident", arguments={}))
+        return Reply(answer=Call(tool="lab_evidence", arguments={}))
     assert not req.tools
-    status = req.history[0].result
-    assert isinstance(status, dict)
-    symptom = json.loads(req.prompt)
-    assert set(symptom) == {"feature", "failure"}
-    impact = status["impact"]
-    if symptom["feature"] == "PDF export" and isinstance(impact, str) and "PDF" in impact:
-        return finish(incident=status["incident"], reason="PDF exports stall")
-    return finish(incident=None, reason="No matching incident")
+    evidence = req.history[0].result
+    assert isinstance(evidence, dict)
+    if evidence["signed_findings"]:
+        return finish(team="supplier_quality", rationale="Defect confirmed on incoming stock")
+    return finish(team="inspection", rationale="No signed findings")
