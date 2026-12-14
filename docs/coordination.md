@@ -77,18 +77,19 @@ async def cancel(voucher: Voucher) -> None:
     await provider.cancel_booking(voucher.reference)
 
 
-@app.saga(over=orders.entries, actions=[reserve])
-async def book(saga: Saga, order: Entry) -> list[str]:
-    trip = f"{order.stream}/{order.ordinal}"
-    rail, room, car = order.body.split(",")
+orders = app.view("app.orders", "trip", Order)
+
+
+@app.saga(over=orders, actions=[reserve])
+async def book(saga: Saga, order: Order) -> list[str]:
     booked = []
-    for leg, item in zip(("rail", "room", "car"), (rail, room, car), strict=True):
-        voucher = await saga.commit(reserve, Booking(trip=trip, leg=leg, item=item))
+    for leg, item in (("rail", order.rail), ("room", order.room), ("car", order.car)):
+        voucher = await saga.commit(reserve, Booking(trip=order.trip, leg=leg, item=item))
         booked.append(voucher.key)
     return booked
 ```
 
-Keep each command present and unchanged through resolution. A journal entry works well. Use a new driver key for a new command. The application must enforce immutability. Scope each action key by command and stage, especially when another consumer would be harmed by cancellation. The saga context exposes only sequential `commit`. Use ordinary workflows for mutable reads, parallel awaits and reversible state.
+The [orders view](../examples/workflows/saga/demo.py) exposes one immutable row per trip. The application must keep it present and unchanged through resolution and use a fresh trip ID for each new command. Scope each action key by command and stage, especially when another consumer would be harmed by cancellation. The saga context exposes only sequential `commit`. Use ordinary workflows for mutable reads, parallel awaits and reversible state.
 
 An action must supply `compensate(receipt)` or `undo(receipt)`. A custom compensation takes precedence during saga reversal. For example, cancelling a purchase can require a refund even when releasing a temporary hold is free. The inverse receives the original receipt and may take an `ActionCtx` with a fresh operation ID and the original business key. It uses the provider call budget for the original target and incurs no second business charge.
 

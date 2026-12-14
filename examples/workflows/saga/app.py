@@ -3,7 +3,13 @@
 from pydantic import BaseModel
 
 from mz_workflows import ActionCtx, App, EffectFailed, Saga
-from mz_workflows.journal import Entry, Journal
+
+
+class Order(BaseModel):
+    trip: str
+    rail: str
+    room: str
+    car: str
 
 
 class Booking(BaseModel):
@@ -18,8 +24,8 @@ class Voucher(BaseModel):
     refundable: bool
 
 
-app = App("itinerary-1")
-orders = Journal(app)
+app = App("itinerary-2")
+orders = app.view("app.orders", "trip", Order)
 
 
 @app.action(key=lambda b: f"{b.trip}/{b.leg}")
@@ -41,12 +47,10 @@ async def cancel(voucher: Voucher) -> None:
     print("Cancelled booking", voucher.key)
 
 
-@app.saga(over=orders.entries, actions=[reserve])
-async def book(saga: Saga, order: Entry) -> list[str]:
-    trip = f"{order.stream}/{order.ordinal}"
-    rail, room, car = order.body.split(",")
+@app.saga(over=orders, actions=[reserve])
+async def book(saga: Saga, order: Order) -> list[str]:
     booked = []
-    for leg, item in zip(("rail", "room", "car"), (rail, room, car), strict=True):
-        voucher = await saga.commit(reserve, Booking(trip=trip, leg=leg, item=item))
+    for leg, item in (("rail", order.rail), ("room", order.room), ("car", order.car)):
+        voucher = await saga.commit(reserve, Booking(trip=order.trip, leg=leg, item=item))
         booked.append(voucher.key)
     return booked

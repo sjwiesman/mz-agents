@@ -34,7 +34,9 @@ uv run python -m examples.workflows.reviews.demo
 | [Ordered archive](workflows/ordered/app.py) · [scenario](workflows/ordered/demo.py) | Several scans arrive on one ordered stream. | Every position waits for the preceding receipt. A duplicate does not advance the stream. |
 | [Batch](workflows/batch/app.py) · [scenario](workflows/batch/demo.py) | Two workers inspect four document pages. One page changes and another is withdrawn. | Five checks. Even a late edit to the withdrawn page leaves three valid reports. |
 | [Reviews](workflows/reviews/app.py) · [scenario](workflows/reviews/demo.py) | A task moves to another reviewer. Each reviewer votes. | Only the current reviewer gets a reminder. Only the first authorized vote on the active assignment closes the task. |
-| [Saga](workflows/saga/app.py) · [scenario](workflows/saga/demo.py) | The third booking refuses. One cancellation also refuses on a separate trip. | Inverses run in reverse order and stop at the first blocked compensation. |
+| [Saga](workflows/saga/app.py) · [scenario](workflows/saga/demo.py) | Each row in the orders view requests one trip. The car rental fails on two trips and one hotel refuses cancellation. | Inverses run in reverse order and stop at the first blocked compensation. |
+
+Most examples read application views directly. The optional journal supplies acceptance order for claims, the ordered archive, review assignments and votes, and mailbox messages. The saga reads one immutable order per trip. Its Python code sets the booking order within each trip.
 
 ## Run an agent with an OpenAI API token
 
