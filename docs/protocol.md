@@ -1,6 +1,6 @@
 # Pinned function evaluation
 
-The [protobuf contract](../proto/mz_workflows/protocol/runtime.proto) runs over binary WebSocket frames at `/connect`. One runtime serializes all admissions for an installed build. Each active connection has one invocation in flight. The runtime caps frames at 8 MiB and defaults to a 30 second timeout per work item. Reconnect a matching worker to resume from the subscription snapshot.
+The [protobuf contract](../proto/mz_workflows/protocol/runtime.proto) runs over binary WebSocket frames at `/connect`. One runtime serializes all admissions for an installed build. Each active connection has one invocation in flight. The runtime caps frames at 8 MiB and defaults to a 30 second timeout per work item. A replacement worker resumes from the runtime's queue. Restarting the runtime takes a new subscription snapshot.
 
 1. The worker sends a manifest digest in `Hello`. It covers the explicit build ID, schemas, inputs, capabilities and codec version. It does not authenticate the worker.
 2. The runtime subscribes to the indexed `mw.dispatch` view combining graph work, seal proposals and provider work. Every positive diff is a hint. A fresh strict serializable read-only transaction reads that owner's current work and timestamp together. Repairs, departures and publication require no Python function.

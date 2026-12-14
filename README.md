@@ -18,7 +18,7 @@ The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps,
 
 ## Explore the examples
 
-The [example guide](examples/README.md) has four workflows and five OpenAI agents. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
+The [example guide](examples/README.md) has nine workflows and six OpenAI agents. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
 
 | Question | Start here |
 | --- | --- |
@@ -28,6 +28,21 @@ The [example guide](examples/README.md) has four workflows and five OpenAI agent
 | Does an agent stop reading an abandoned branch? | [Catalog](examples/agents/catalog/app.py) |
 | What happens if the source changes during human review? | [Editor](examples/agents/editor/app.py) |
 | What happens when only one of two holds succeeds? | [Booking](examples/agents/booking/app.py) |
+
+## Coordinate durable work
+
+The [coordination plan](docs/plans/2026-12-13-materialize-coordination.md) separates information the application must supply from work the runtime can perform.
+
+| Requirement | Implementation |
+| --- | --- |
+| Accept a first claim immediately | [Claim](examples/workflows/claims/demo.py) a fresh resource generation with one conditional insert. |
+| Wait for every preceding acknowledgment | [Fold a journal](examples/workflows/ordered/app.py) in order using `ctx.loop` and awaited commits. |
+| Resume a conversation | [Seal each answer](examples/agents/mailbox/app.py), acknowledge delivery, then advance. |
+| Reverse a partial itinerary | [Run an immutable saga](examples/workflows/saga/app.py) with a typed inverse for each forward receipt. |
+| Route a human review | [Query the review inbox](examples/workflows/reviews/demo.py) by reviewer, escalate it and accept the first eligible vote. |
+| Distribute independent jobs | [Run two workers](examples/workflows/batch/demo.py) and aggregate current results in SQL. |
+
+Read the [usage contracts](docs/coordination.md) before choosing a pattern. The optional journal is for applications that need local durable ordering. Existing applications can continue to drive workflows directly from their own views.
 
 ## Try it locally
 
@@ -146,7 +161,7 @@ An admission consumes its business charge once. Each attempt reserves provider c
 
 ## Run a materialized agent
 
-Every agent demo makes billable requests to OpenAI using synthetic inputs. Put `OPENAI_API_KEY=your_api_key_here` in the repository's ignored `.env` file. Then run the [support supervisor](examples/agents/supervisor/app.py) against the same local Materialize instance. The [agent guide](examples/README.md#run-an-agent-with-an-openai-api-token) lists the commands and budgets for all five agents.
+Every agent demo makes billable requests to OpenAI using synthetic inputs. Put `OPENAI_API_KEY=your_api_key_here` in the repository's ignored `.env` file. Then run the [support supervisor](examples/agents/supervisor/app.py) against the same local Materialize instance. The [agent guide](examples/README.md#run-an-agent-with-an-openai-api-token) lists the commands and budgets for all six agents.
 
 ```sh
 uv run --extra openai --env-file .env python -m examples.agents.supervisor.demo
@@ -209,7 +224,9 @@ uv run python -m mz_workflows.cli run my_app:app
 uv run python -m mz_workflows.cli serve my_app:app
 ```
 
-Only the runtime and installer use `MZ_URL`. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and helpers free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all helper inputs explicitly.
+Use `run my_app:app --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. Run exactly one runtime per installation. See the [concurrency rules](docs/protocol.md#worker-concurrency).
+
+Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and helpers free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all helper inputs explicitly.
 
 ```sql
 SELECT workflow, row_key, value, valid

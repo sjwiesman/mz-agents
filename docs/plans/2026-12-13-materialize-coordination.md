@@ -61,3 +61,16 @@ Schedule a reminder with `sleep_until` and commit once per assignment if the tas
 Run engine suites serially against the pinned Materialize image. Use real competing connections for claims and real WebSocket sessions for worker concurrency. Check indexed query plans, durable table contents through indexed views, and exact counts and order of external calls. Check the active TLC configurations, their negative controls, Lean, formatting and type checking. Keep live model calls out of CI. Read the examples alongside the [original comparisons](../../examples/README.md#how-the-examples-compare).
 
 Use a single writer runtime and the default concurrency of one to opt out of parallelism. The journal is additive. Retain its facts for the lifetime of order, idempotency and conversation guarantees. There is no cross-system atomic transaction, distributed writer election, automatic migration, or throughput guarantee.
+
+## Implementation evidence
+
+| Guarantee | Check |
+| --- | --- |
+| Contested requests have stable positions | [Eight concurrent connections](../../tests/engine/test_journal.py) race four retries and four distinct messages. The test also checks indexed plans and rejection of conflicting payloads. |
+| Recovered work reuses the ordered prefix | [The ordered recovery test](../../tests/engine/test_ordered.py) loses the second receipt, appends while blocked, reconciles and checks that the next append preserves all four prior leaf identifiers. |
+| Conversation state survives worker replacement | [Mailbox](../../examples/agents/mailbox/demo.py) verifies independent threads, replies and replay. [The gallery](../../tests/examples/test_gallery.py) substitutes only the provider response. |
+| Compensation waits for evidence | [The interrupted inverse](../../tests/engine/test_saga.py) withholds the room receipt until reconciliation. The rail cancellation waits. |
+| Workers overlap safely | [Engine tests](../../tests/engine/test_parallel.py) hold two pinned reads through an edit, race a shared key and budget, interrupt a worker and block maintenance. [Queue tests](../../tests/protocol/test_dispatch.py) exercise bounds and wakeups. |
+| Application SQL owns task lifecycles | [Coordination scenarios](../../tests/examples/test_coordination.py) exercise withdrawal, review handoff and closure, claims, ordered delivery and compensation. |
+
+The [formal model](../../formal/MODEL.md) states the assumptions behind local append and worker coordination. The [usage guide](../coordination.md) explains the costs and failure modes. See the [test commands](../../PLAN.md#regression-inventory) for reproducing the runtime checks.

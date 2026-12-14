@@ -2,9 +2,13 @@
 
 Follow the [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md). Stage 0 proves the logical graph. Stage 1 runs read-only workflows. Stage 2 implements actions, receipts and absolute timers. Stage 3 completes the seven primitives and adds provider budgets, bounded retries and maintenance. Stage 4 adds incremental loops over the same node graph. Stage 5 implements [agents](README.md#run-a-materialized-agent) and [measures the runtime](docs/plans/2026-12-13-scaling.md).
 
+## Coordination
+
+The [coordination plan](docs/plans/2026-12-13-materialize-coordination.md) and [usage contracts](docs/coordination.md) cover an optional ordered journal, exclusive claims, ordered delivery, agent mailboxes, review inboxes, compensating commits and a bounded worker pool. See [concurrent append](tests/engine/test_journal.py), [ordered recovery](tests/engine/test_ordered.py), [inverse recovery](tests/engine/test_saga.py) and [parallel execution](tests/engine/test_parallel.py).
+
 ## Application examples
 
-The [example guide](examples/README.md) compares nine scenarios with published workflows and agents. The [gallery tests](tests/examples/test_gallery.py) exercise the new scenarios, the shipment lookup and the supervisor with local model fixtures on Materialize. [Agent engine tests](tests/engine/test_agents.py) also cover worker replacement and late answers.
+The [example guide](examples/README.md) compares fifteen scenarios with published workflows and agents. The [coordination tests](tests/examples/test_coordination.py) run the ordered and concurrent workflows. The [gallery tests](tests/examples/test_gallery.py) exercise the new scenarios, the shipment lookup and the supervisor with local model fixtures on Materialize. [Agent engine tests](tests/engine/test_agents.py) also cover worker replacement and late answers.
 
 ## Regression inventory
 
