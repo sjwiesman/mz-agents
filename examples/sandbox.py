@@ -20,14 +20,18 @@ from mz_workflows.sdk.worker import serve
 @dataclass
 class Demo:
     db: psycopg.Connection
-    worker: asyncio.Task
+    workers: list[asyncio.Task]
     address: str
 
+    async def stop(self):
+        for worker in self.workers:
+            worker.cancel()
+        await asyncio.gather(*self.workers, return_exceptions=True)
+
     async def restart(self, app):
-        """Replace the WebSocket worker without retaining Python state."""
-        self.worker.cancel()
-        await asyncio.gather(self.worker, return_exceptions=True)
-        self.worker = asyncio.create_task(serve(app, self.address))
+        """Replace all WebSocket workers without retaining Python state."""
+        await self.stop()
+        self.workers = [asyncio.create_task(serve(app, self.address)) for _ in self.workers]
 
     def rows(self, query: LiteralString):
         return self.db.execute(query).fetchall()
@@ -40,9 +44,10 @@ class Demo:
         """
         async with asyncio.timeout(90):
             while True:
-                if self.worker.done():
-                    self.worker.result()
-                    raise RuntimeError("worker disconnected")
+                for worker in self.workers:
+                    if worker.done():
+                        worker.result()
+                        raise RuntimeError("worker disconnected")
                 with self.db.transaction():
                     # Admission removes dispatchable work before a receipt arrives.
                     if not self.rows("""
@@ -68,7 +73,7 @@ class Demo:
 
 
 @asynccontextmanager
-async def sandbox(app, setup):
+async def sandbox(app, setup, *, workers=1):
     url = os.getenv("MZ_URL", DEFAULT_URL)
     name = f"demo_{uuid4().hex}"
     database = sql.Identifier(name)
@@ -80,12 +85,11 @@ async def sandbox(app, setup):
                 db.execute("CREATE SCHEMA app")
                 setup(db)
                 install(db, app)
-                async with listen(app, make_conninfo(url, dbname=name), timeout=40) as address:
-                    demo = Demo(db, asyncio.create_task(serve(app, address)), address)
+                async with listen(app, make_conninfo(url, dbname=name), timeout=40, workers=workers) as address:
+                    demo = Demo(db, [asyncio.create_task(serve(app, address)) for _ in range(workers)], address)
                     try:
                         yield demo
                     finally:
-                        demo.worker.cancel()
-                        await asyncio.gather(demo.worker, return_exceptions=True)
+                        await demo.stop()
         finally:
             admin.execute(sql.SQL("DROP DATABASE {} CASCADE").format(database))
