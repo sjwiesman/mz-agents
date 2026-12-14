@@ -114,3 +114,20 @@ async def mark_cut(db: AsyncConnection) -> None:
     row = await (await db.execute("SELECT mz_now()::text FROM last_sweep")).fetchone()
     assert row
     await db.execute("INSERT INTO sweep_cuts VALUES (%s)", (int(row[0]),))
+
+
+async def recover_abandoned(db: AsyncConnection, ticket: str) -> bool:
+    """Release one abandoned announcement after fencing its writer offline.
+
+    The operator must stop all writers and ensure their database sessions
+    have ended. This operation never settles, retries or deletes a request.
+    """
+    if not ticket or not db.autocommit or db.info.transaction_status != TransactionStatus.IDLE:
+        raise ValueError("recovery requires a ticket and an idle autocommit session")
+    rows = await (await db.execute("SELECT scope FROM outstanding WHERE ticket=%s", (ticket,))).fetchall()
+    if not rows:
+        return False
+    if ("sweep",) in rows:
+        await mark_cut(db)
+    await close(db, ticket)
+    return True

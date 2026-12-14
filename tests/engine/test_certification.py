@@ -39,3 +39,28 @@ def test_concurrent_proposals(mz):
     with scratch(mz) as db:
         setup(db)
         asyncio.run(run(make_conninfo(mz, dbname=db.info.dbname)))
+
+
+def test_abandoned_writer(mz):
+    async def run(url):
+        async with await engine.connect(url) as crashed:
+            await occ.announce(crashed, "dead", {("owner", "a")})
+            assert await occ.eligible(crashed, "dead")
+        async with await engine.connect(url) as live:
+            async with occ.proposal(live, {("owner", "a")}) as contender:
+                assert not await occ.eligible(live, contender)
+            async with occ.proposal(live, {("owner", "b")}) as independent:
+                assert await occ.eligible(live, independent)
+        async with await engine.connect(url) as recovery:
+            assert await occ.recover_abandoned(recovery, "dead")
+            assert not await occ.recover_abandoned(recovery, "dead")
+            await occ.announce(recovery, "interrupted", {("sweep", "")})
+            assert await engine.one(recovery, "SELECT stamp FROM last_sweep") == (None,)
+            assert await occ.recover_abandoned(recovery, "interrupted")
+            cut = await engine.one(recovery, "SELECT stamp FROM last_sweep")
+            assert cut and cut[0] > 0
+            assert not await engine.one(recovery, "SELECT * FROM outstanding")
+
+    with scratch(mz) as db:
+        setup(db)
+        asyncio.run(run(make_conninfo(mz, dbname=db.info.dbname)))

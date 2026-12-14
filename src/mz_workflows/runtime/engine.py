@@ -394,12 +394,6 @@ async def reserve(db: DB, owner: str, hint: dict) -> tuple[dict, str, pb.Frame] 
             id=attempt, observe=pb.Observe(query=query, fingerprint=row["resource"], generation=row["seq"])
         )
     else:
-        if row["uncertain"]:
-            # The durable reservation can itself take time. Do not start
-            # delivery when the remaining guarantee no longer fits the call.
-            stamp = await one(db, "SELECT mz_now()::text FROM installed")
-            if stamp is None or int(stamp[0]) >= row["until_ms"]:
-                return True
         request = pb.Act(
             operation=row["job"],
             owner=owner,
@@ -427,6 +421,12 @@ async def admit(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
         if isinstance(reserved, bool):
             return reserved
         row, attempt, frame = reserved
+        if frame.HasField("act") and row["uncertain"]:
+            # Both reservation and bucket closure can consume the remaining
+            # deduplication window. Check after the final coordination write.
+            stamp = await one(db, "SELECT mz_now()::text FROM installed")
+            if stamp is None or int(stamp[0]) >= row["until_ms"]:
+                return True
         await socket.send(frame.SerializeToString())
         answer = decode(await socket.recv(), "outcome", pin=frame)
         async with certify(db, keys):

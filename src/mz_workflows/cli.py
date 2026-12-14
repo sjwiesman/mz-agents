@@ -8,6 +8,7 @@ from importlib import import_module
 import psycopg
 
 from mz_workflows import App
+from mz_workflows.runtime.certification import recover_abandoned
 from mz_workflows.runtime.engine import connect, listen
 from mz_workflows.runtime.install import install
 from mz_workflows.runtime.maintenance import maintain
@@ -28,6 +29,12 @@ async def cleanup(url: str, limit: int) -> None:
             pass
 
 
+async def recover(url: str, ticket: str) -> None:
+    async with await connect(url) as db:
+        released = await recover_abandoned(db, ticket)
+        print("Released abandoned ticket" if released else "Ticket is already absent")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="mz-workflows")
     actions = parser.add_subparsers(dest="command", required=True)
@@ -41,10 +48,20 @@ def main() -> None:
             if name == "run":
                 command.add_argument("--port", type=int, default=8888)
                 command.add_argument("--workers", type=int, default=1, help="Maximum active worker connections")
-    command = actions.add_parser("maintain", help="Reclaim unreachable history with the runtime stopped")
+    command = actions.add_parser(
+        "recover",
+        help="Release a named abandoned ticket offline",
+        description="Stop all writers and drain their database sessions first. Releasing a live ticket is unsafe.",
+    )
+    command.add_argument("ticket", help="Exact ticket from mw.outstanding")
+    command.add_argument("--url", default=os.getenv("MZ_URL", DEFAULT_URL))
+    command = actions.add_parser("maintain", help="Reclaim unreachable history in certified batches")
     command.add_argument("--url", default=os.getenv("MZ_URL", DEFAULT_URL))
     command.add_argument("--limit", type=int, default=128)
     opts = parser.parse_args()
+    if opts.command == "recover":
+        asyncio.run(recover(opts.url, opts.ticket))
+        return
     if opts.command == "maintain":
         asyncio.run(cleanup(opts.url, opts.limit))
         return
