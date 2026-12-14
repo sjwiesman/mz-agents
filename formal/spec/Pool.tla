@@ -11,7 +11,7 @@ Init == /\ owner = [w \in Workers |-> 0]
         /\ charged = {}
         /\ cleaning = FALSE
 
-\* The owner stays exclusive from the first pin through reply or loss.
+\* A certified writer retains the owner through reply or loss.
 Start(w, k) ==
     /\ w \notin Busy /\ ~cleaning
     /\ "owner" \in Off \/ \A v \in Busy : owner[v] # k

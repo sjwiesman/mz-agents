@@ -1,4 +1,5 @@
 ------------------------------- MODULE Model -------------------------------
+(* Cut.tla checks speculative readers across maintenance. *)
 (* Certification.tla models overlapping proposals and durable finality. *)
 (* Journal.tla checks atomic ordering and exclusive first positions. *)
 (* Pool.tla checks overlapping owner leases, reservations and pruning. *)

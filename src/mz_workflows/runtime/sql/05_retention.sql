@@ -1,4 +1,4 @@
--- A single writer runs maintenance between complete work items. Each
+-- A certified sweep excludes writes and invalidates older pins. Each
 -- selection is safe to repeat after process loss. Deleting publication
 -- references first protects the empty heads that prevent resurrection.
 CREATE VIEW retire_acceptances AS

@@ -46,6 +46,7 @@ def ddl(app: App) -> list[sql.SQL | sql.Composed]:
     projection = adapter(app)
     statements: list[sql.SQL | sql.Composed] = [sql.SQL("CREATE SCHEMA mw"), sql.SQL("SET search_path = mw")]
     for script in (
+        "00_certification.sql",
         "01_facts.sql",
         "01_observations.sql",
         "02_effects.sql",

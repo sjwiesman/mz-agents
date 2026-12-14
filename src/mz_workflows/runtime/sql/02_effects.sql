@@ -82,7 +82,7 @@ CREATE TABLE operations (
     started_ms bigint
 );
 
--- Only definitive answers close attempts. The single writer records one
+-- Only definitive answers close attempts. The certified executor records one
 -- outcome per operation. Evidence identifies the provider or recovery source.
 CREATE TABLE outcomes (
     operation text,

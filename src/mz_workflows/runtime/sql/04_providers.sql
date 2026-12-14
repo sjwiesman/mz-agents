@@ -167,8 +167,8 @@ LEFT JOIN budget_usage v
 
 CREATE INDEX capacity_idx ON capacity (owner);
 
--- Only the single writer consumes this relation. Rechecking after each
--- reservation serializes contenders for the final unit of a shared limit.
+-- Concurrent readers can see the same capacity. Only a fresh lookup by
+-- the certified resource and budget writer can authorize a reservation.
 CREATE VIEW eligible AS
 SELECT *
 FROM capacity

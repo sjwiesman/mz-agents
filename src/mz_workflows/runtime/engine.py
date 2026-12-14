@@ -1,4 +1,4 @@
-"""Serial admission of materialized work. Each notification triggers a fresh indexed lookup."""
+"""Optimistic publication and admission of materialized work. Each notification triggers a fresh indexed lookup."""
 
 import asyncio
 from collections.abc import AsyncGenerator
@@ -16,7 +16,8 @@ from websockets.exceptions import ConnectionClosed
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError, decode, reply
-from mz_workflows.runtime.dispatch import Dispatch, writer
+from mz_workflows.runtime.certification import Keys, certify
+from mz_workflows.runtime.dispatch import Dispatch
 from mz_workflows.runtime.evidence import Declaration, Ledger, Observation, Proof, node_key
 from mz_workflows.sdk.app import App, encode
 from mz_workflows.sdk.spans import SPAN, Boundary, Span
@@ -303,13 +304,33 @@ async def settle(db: DB, app: App, row: dict, attempt: str, outcome: pb.Outcome)
         await insert(db, "settlements", [(attempt, status, units)])
 
 
-async def reserve(db: DB, owner: str) -> tuple[dict, str, pb.Frame] | bool:
-    """Check eligibility and append the reservation in a single writer lane."""
+async def provider(db: DB, owner: str, resource: str | None = None) -> dict | None:
     async with db.cursor(row_factory=dict_row) as cur:
-        await cur.execute("SELECT *,mz_now()::text AS stamp FROM provider_work WHERE owner=%s LIMIT 1", (owner,))
-        row = await cur.fetchone()
-    if not row:
-        return False
+        if resource is None:
+            await cur.execute("SELECT * FROM provider_work WHERE owner=%s LIMIT 1", (owner,))
+        else:
+            await cur.execute(
+                "SELECT *,mz_now()::text AS stamp FROM provider_work WHERE owner=%s AND resource=%s LIMIT 1",
+                (owner, resource),
+            )
+        return await cur.fetchone()
+
+
+def charges(row: dict) -> Keys:
+    keys = set()
+    if row["budget"]:
+        keys.add(("business", digest("bucket", [row["budget"], row["bucket"]])))
+    if row["meter"]:
+        lane = "provider" if row["target"] is not None else "cleanup"
+        keys.add((lane, digest("bucket", [row["meter"], row["pool"]])))
+    return keys
+
+
+async def reserve(db: DB, owner: str, hint: dict) -> tuple[dict, str, pb.Frame] | bool:
+    """Only a fresh read of the certified resource and buckets can authorize a send."""
+    row = await provider(db, owner, hint["resource"])
+    if not row or charges(row) != charges(hint):
+        return True
     attempt = uuid4().hex
     now = int(row["stamp"])
     reading = row["kind"] == "observe"
@@ -393,19 +414,24 @@ async def reserve(db: DB, owner: str) -> tuple[dict, str, pb.Frame] | bool:
 
 
 async def admit(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
-    shared = writer(db)
-    async with shared.admission:
-        reserved = await reserve(db, owner)
-    if isinstance(reserved, bool):
-        return reserved
-    # A durable reservation consumes capacity and excludes a competing
-    # admission. Independent owners can now wait for providers in parallel.
-    row, attempt, frame = reserved
-    await socket.send(frame.SerializeToString())
-    answer = decode(await socket.recv(), "outcome", pin=frame)
-    async with shared.admission:
-        await settle(db, app, row, attempt, answer.outcome)
-    return True
+    hint = await provider(db, owner)
+    if not hint:
+        return False
+    # The executor retains authority over the owner and resource through
+    # settlement. A budget bucket only needs exclusion until the durable
+    # reservation is visible. Independent providers can overlap their calls.
+    async with certify(db, {("owner", owner), ("resource", hint["resource"])}, outer=True):
+        keys = charges(hint)
+        async with certify(db, keys):
+            reserved = await reserve(db, owner, hint)
+        if isinstance(reserved, bool):
+            return reserved
+        row, attempt, frame = reserved
+        await socket.send(frame.SerializeToString())
+        answer = decode(await socket.recv(), "outcome", pin=frame)
+        async with certify(db, keys):
+            await settle(db, app, row, attempt, answer.outcome)
+        return True
 
 
 async def compose(db: DB, socket: ServerConnection, app: App, job: Work) -> list[Proof]:
@@ -459,27 +485,39 @@ async def graph_work(db: DB, socket: ServerConnection, app: App, owner: str) -> 
 
 
 async def step(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
-    async with writer(db).work(owner):
-        return await _step(db, socket, app, owner)
-
-
-async def _step(db: DB, socket: ServerConnection, app: App, owner: str) -> bool:
     await db.execute("BEGIN READ ONLY")
     try:
         work = await graph_work(db, socket, app, owner)
     finally:
         await db.execute("ROLLBACK")
     if work is None:
-        seal = await one(db, "SELECT step_key,result FROM sealable WHERE owner=%s LIMIT 1", owner)
-        if seal:
-            await insert(db, "seals", [seal])
+        if await one(db, "SELECT 1 FROM sealable WHERE owner=%s LIMIT 1", owner):
+            async with certify(db, {("owner", owner)}, outer=True):
+                seal = await one(db, "SELECT step_key,result FROM sealable WHERE owner=%s LIMIT 1", owner)
+                if seal:
+                    await insert(db, "seals", [seal])
             return True
         return await admit(db, socket, app, owner)
     job, proofs = work
-    if job.action == "publish":
-        await insert(db, "acceptances", [(job.owner, job.seq)])
-    else:
-        await append(db, job, proofs)
+    # Private evaluation never needs exclusive ownership. A concurrent
+    # successor invalidates our predecessor. Proofs for obsolete inputs
+    # remain subject to SQL witness validation before publication.
+    async with certify(db, {("owner", owner)}, outer=True):
+        cut = await one(db, "SELECT stamp FROM last_sweep")
+        if cut and cut[0] is not None and int(job.read_at) <= cut[0]:
+            return True
+        if job.action in ("publish", "withdraw"):
+            current = await one(db, "SELECT seq,action,eid FROM work WHERE owner=%s", owner)
+            if current != (job.seq, job.action, job.eid):
+                return True
+        else:
+            current = await one(db, "SELECT seq FROM latest WHERE owner=%s", owner)
+            if (current or (0,))[0] != job.seq:
+                return True
+        if job.action == "publish":
+            await insert(db, "acceptances", [(job.owner, job.seq)])
+        else:
+            await append(db, job, proofs)
     return True
 
 

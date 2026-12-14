@@ -1,19 +1,8 @@
-"""Bounded reclamation between work items of the single runtime writer."""
-
-from contextlib import asynccontextmanager
+"""Bounded reclamation protected by a certified sweep and a read cutoff."""
 
 from psycopg import AsyncConnection, sql
 
-from mz_workflows.runtime.dispatch import writer
-
-
-@asynccontextmanager
-async def barrier(db: AsyncConnection):
-    """Stop new steps, then wait for every pin, reservation and reply."""
-    shared = writer(db)
-    async with shared.entrance:
-        await shared.idle.wait()
-        yield
+from mz_workflows.runtime.certification import sweep as barrier
 
 
 async def candidates(db: AsyncConnection, view: str, limit: int) -> list[tuple]:
@@ -32,6 +21,12 @@ async def maintain(db: AsyncConnection, *, limit: int = 128) -> int:
     if limit <= 0 or not db.autocommit:
         raise ValueError("maintenance requires a positive limit and autocommit")
     async with barrier(db):
+        # Closing a sweep creates a fresh ticket, so these housekeeping
+        # rows alone must not keep an otherwise completed drain running.
+        for table in ("intents", "closures", "sweep_cuts"):
+            rows = await candidates(db, "retire_" + table, max(64, limit))
+            if rows:
+                await delete_ids(db, table, ("stamp" if table == "sweep_cuts" else "ticket",), rows)
         # Resume a previously marked batch before selecting more IDs.
         nodes = await candidates(db, "pruning_nodes", limit)
         if not nodes:

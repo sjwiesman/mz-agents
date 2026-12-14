@@ -2206,3 +2206,11 @@ theorem finality {α : Type} (id : α) (history more : List α)
     (sent : id ∈ history) : id ∈ history ++ more := List.mem_append_left _ sent
 
 end MzAgents.Certification
+
+namespace MzAgents.Certification
+
+/-- A read before removal cannot pass validation after the end of the sweep. -/
+theorem sweep_cut (pin removed cutoff : Nat) (old : pin ≤ removed) (last : removed ≤ cutoff) :
+    ¬ (cutoff < pin) := by omega
+
+end MzAgents.Certification

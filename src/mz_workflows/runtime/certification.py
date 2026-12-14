@@ -13,8 +13,6 @@ type Keys = set[tuple[str, str]]
 
 
 async def announce(db: AsyncConnection, ticket: str, keys: Keys) -> None:
-    if not keys or not db.autocommit or db.info.transaction_status != TransactionStatus.IDLE:
-        raise ValueError("certification requires keys and an idle autocommit session")
     rows = sql.SQL(",").join(
         sql.SQL("({}, {}, {})").format(sql.Literal(ticket), sql.Literal(scope), sql.Literal(key)) for scope, key in keys
     )
@@ -35,6 +33,8 @@ async def eligible(db: AsyncConnection, ticket: str) -> bool:
 @asynccontextmanager
 async def proposal(db: AsyncConnection, keys: Keys) -> AsyncGenerator[str]:
     """Keep the announcement visible until the last write is durable."""
+    if not keys or not db.autocommit or db.info.transaction_status != TransactionStatus.IDLE:
+        raise ValueError("certification requires keys and an idle autocommit session")
     ticket = uuid4().hex
     try:
         await announce(db, ticket, keys)
@@ -42,17 +42,75 @@ async def proposal(db: AsyncConnection, keys: Keys) -> AsyncGenerator[str]:
     finally:
         # A broken connection leaves a conservative outstanding intent.
         if not db.closed and db.info.transaction_status == TransactionStatus.IDLE:
-            await close(db, ticket)
+            task = asyncio.create_task(close(db, ticket))
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await task
+                raise
 
 
 @asynccontextmanager
-async def certify(db: AsyncConnection, keys: Keys) -> AsyncGenerator[None]:
+async def certify(db: AsyncConnection, keys: Keys, *, outer: bool = False) -> AsyncGenerator[None]:
     """Only validation can authorize a write. Recheck all mutable inputs inside."""
-    delay = 0.01
+    if not keys:
+        yield
+        return
+    delay = 0.04
+    retry = False
     while True:
+        # A sweep drains existing writers. Only outermost proposals wait
+        # at its entrance, so that those writers can finish settlement.
+        if retry:
+            await asyncio.sleep(random.uniform(0, delay))
+            delay = min(0.5, delay * 2)
+            if outer and await present(db, "sweep"):
+                continue
+            occupied = [await present(db, scope, key) for scope, key in keys]
+            if any(occupied):
+                continue
         async with proposal(db, keys) as ticket:
-            if await eligible(db, ticket):
+            if outer:
+                row = await (
+                    await db.execute(
+                        "SELECT 1 FROM certified WHERE ticket=%s AND NOT EXISTS "
+                        "(SELECT 1 FROM outstanding WHERE scope='sweep' AND k='')",
+                        (ticket,),
+                    )
+                ).fetchone()
+                valid = row is not None
+            else:
+                valid = await eligible(db, ticket)
+            if valid:
                 yield
                 return
-        await asyncio.sleep(random.uniform(0, delay))
-        delay = min(0.5, delay * 2)
+        retry = True
+
+
+async def present(db: AsyncConnection, scope: str, key: str = "") -> bool:
+    cursor = await db.execute("SELECT 1 FROM outstanding WHERE scope=%s AND k=%s LIMIT 1", (scope, key))
+    return await cursor.fetchone() is not None
+
+
+@asynccontextmanager
+async def sweep(db: AsyncConnection) -> AsyncGenerator[None]:
+    """Drain writers and invalidate speculative pins older than the last delete."""
+    async with certify(db, {("sweep", "")}):
+        while await (await db.execute("SELECT 1 FROM outstanding WHERE scope <> 'sweep' LIMIT 1")).fetchone():
+            await asyncio.sleep(0.05)
+        try:
+            yield
+        finally:
+            try:
+                await mark_cut(db)
+            except BaseException:
+                # Until the cut is durable a speculative pre-delete proof
+                # could be revived. Leave the sweep visible for recovery.
+                await db.close()
+                raise
+
+
+async def mark_cut(db: AsyncConnection) -> None:
+    row = await (await db.execute("SELECT mz_now()::text FROM last_sweep")).fetchone()
+    assert row
+    await db.execute("INSERT INTO sweep_cuts VALUES (%s)", (int(row[0]),))

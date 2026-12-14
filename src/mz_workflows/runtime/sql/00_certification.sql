@@ -27,7 +27,6 @@ CREATE INDEX outstanding_by_ticket ON outstanding (ticket);
 CREATE VIEW contested AS
 SELECT scope, k
 FROM outstanding
-WHERE scope <> 'pin'
 GROUP BY scope, k
 HAVING count(*) > 1;
 
@@ -56,3 +55,21 @@ CREATE DEFAULT INDEX ON retire_intents;
 CREATE DEFAULT INDEX ON retire_closures;
 CREATE INDEX del_intents ON intents (ticket);
 CREATE INDEX del_closures ON closures (ticket);
+
+-- A sweep publishes its end cut after the last deletion. An older
+-- speculative reader might reference a retired proof and must retry.
+-- A new reader after the cut sees every deletion in the batch.
+CREATE TABLE sweep_cuts (stamp bigint NOT NULL);
+
+CREATE VIEW last_sweep AS
+SELECT max(stamp) AS stamp FROM sweep_cuts;
+
+CREATE DEFAULT INDEX ON last_sweep;
+
+CREATE VIEW retire_sweep_cuts AS
+SELECT stamp FROM sweep_cuts
+EXCEPT
+SELECT stamp FROM last_sweep;
+
+CREATE DEFAULT INDEX ON retire_sweep_cuts;
+CREATE INDEX del_sweep_cuts ON sweep_cuts (stamp);

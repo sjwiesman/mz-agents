@@ -1,11 +1,6 @@
 """Bound local notification buffering without deciding which jobs are eligible."""
 
 import asyncio
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
-from weakref import WeakValueDictionary
-
-from psycopg import AsyncConnection
 
 
 class Dispatch:
@@ -53,41 +48,3 @@ class Dispatch:
             self._enqueue(owner)
         self.dirty.discard(owner)
         self.ready.task_done()
-
-
-class Writer:
-    """One local admission order, independent pins and exclusive maintenance."""
-
-    def __init__(self):
-        self.admission = asyncio.Lock()
-        self.entrance = asyncio.Lock()
-        self.idle = asyncio.Event()
-        self.idle.set()
-        self.owners: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-        self.active = 0
-
-    @asynccontextmanager
-    async def work(self, owner: str) -> AsyncGenerator[None]:
-        async with self.owners.setdefault(owner, asyncio.Lock()):
-            async with self.entrance:
-                self.active += 1
-                self.idle.clear()
-            try:
-                yield
-            finally:
-                self.active -= 1
-                if not self.active:
-                    self.idle.set()
-
-
-_writers: WeakValueDictionary[tuple, Writer] = WeakValueDictionary()
-
-
-def writer(db: AsyncConnection) -> Writer:
-    """Connections for one runtime share an event loop and one database address."""
-    key = (asyncio.get_running_loop(), db.info.host, db.info.port, db.info.dbname)
-    current = _writers.get(key)
-    if current is None:
-        current = Writer()
-        _writers[key] = current
-    return current
