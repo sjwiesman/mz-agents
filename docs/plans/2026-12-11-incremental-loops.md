@@ -698,13 +698,12 @@ for engine in local materialize ddir; do
 done
 export JAVA="$(command -v java)"
 test -r formal/.tools/tla2tools.jar
-JOBS=1 WORKERS=2 formal/spec/check.sh Replay Publication
-JOBS=1 WORKERS=2 formal/spec/check.sh
+formal/spec/check.sh Replay Span
+JOBS=1 formal/spec/check.sh
 formal/lean/check.sh
-formal/lean/check.sh axioms
 ```
 
-Inspect the TLC verdict column for every configuration. The script can exit successfully even when it prints `UNEXPECTED`. No unexpected verdict, tool error, new axiom or admitted proof is allowed. Keep the JSONL, seeds, query plans and failure traces with the review. Stop only the disposable service created for this validation when finished.
+The formal runners fail on unexpected verdicts, tool errors, new axioms or admitted proofs. Keep the JSONL, seeds, query plans and failure traces with the review. Stop only the disposable service created for this validation when finished.
 
 ## 11. Definition of done
 

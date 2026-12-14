@@ -22,7 +22,7 @@ Truncating a loop to its waiting prefix originally discarded the only reuse path
 
 The [integration tests](../../tests/engine/test_native_graph.py) also cover a losing subtree, an equal helper result feeding three workflows, a changed result propagating downstream, a changed loop state that converges after two leaves, an early stop, and a nested loop with observation, hold, step, commit and cleanup. A separate timer test refreshes an observation, first to equal bytes and then to a different value. The live computation changes while the sealed answer stays fixed.
 
-[Formal checks](../../formal/MODEL.md#native-order-proof-graphs) establish closure of reachable winning nodes under explicit edge assumptions, and check a bounded model of selection, suspension and rebinding. A proof connecting every SQL transition to these models remains open.
+[Formal checks](../../formal/MODEL.md#graph) establish closure of reachable winning nodes under explicit edge assumptions, and check a bounded model of selection, suspension and rebinding. A proof connecting every SQL transition to these models remains open.
 
 ## Measurements
 

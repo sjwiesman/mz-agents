@@ -3,6 +3,33 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  formal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install formal tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y elan zstd
+          (cd formal/lean && elan toolchain install "$(cat lean-toolchain)")
+          mkdir -p formal/.tools
+          curl --fail --location --retry 3 -o formal/.tools/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  formal/.tools/tla2tools.jar' | sha256sum --check
+      - run: formal/lean/check.sh
+      - run: formal/spec/check.sh
+      - name: Preserve TLC traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tlc-logs
+          path: formal/spec/out/*.log
+          if-no-files-found: ignore
+
   workflows:
     runs-on: ubuntu-latest
     services:
@@ -28,7 +55,7 @@ jobs:
       - run: uv run pytest -q tests/protocol
       - name: Wait for Materialize
         run: |
-          for attempt in {1..90}; do
+          for _ in {1..90}; do
             if uv run python -c "import psycopg; from tests.conftest import MZ_URL; psycopg.connect(MZ_URL).close()"; then
               exit 0
             fi

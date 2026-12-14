@@ -50,7 +50,7 @@ Two trusted producers each append one batch and a seal in a single transaction p
 
 ## Verification
 
-[Certification](../../formal/spec/Certification.tla) checks overlap, stale predecessors and persistence before dispatch. [Cut](../../formal/spec/Cut.tla) checks writer entrance, draining and cutoff publication. The [Lean model](../../formal/lean/Model.lean) states the corresponding interval and retention obligations. These checks assume trusted writers, unique ticket IDs and strict snapshots. They do not model provider internals or predict throughput.
+[Certification](https://github.com/sjwiesman/mz-agents/blob/78c90ebb25b1fda406d5b9c1105fc1f590215cb7/formal/spec/Certification.tla) checks overlap, stale predecessors and persistence before dispatch. [Cut](https://github.com/sjwiesman/mz-agents/blob/78c90ebb25b1fda406d5b9c1105fc1f590215cb7/formal/spec/Cut.tla) checks writer entrance, draining and cutoff publication. The [Lean model](https://github.com/sjwiesman/mz-agents/blob/78c90ebb25b1fda406d5b9c1105fc1f590215cb7/formal/lean/Model.lean) states the corresponding interval and retention obligations. These checks assume trusted writers, unique ticket IDs and strict snapshots. They do not model provider internals or predict throughput.
 
 The [intent tests](../../tests/baseline/test_certification.py) check indexed lookups, partial overlap, session loss and recovery. The [multi-runtime tests](../../tests/baseline/test_optimistic.py) compete on one predecessor, one shared commit and one budget unit. They count physical successors, exercise a busy socket and suspend a reader across collection. [Parallel tests](../../tests/engine/test_parallel.py) cover lost replies, provider overlap and independent pinned timestamps.
 

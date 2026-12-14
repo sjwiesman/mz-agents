@@ -4,6 +4,8 @@
 
 [One native ordering feed and one dispatch feed](docs/protocol.md#worker-concurrency) drive the installed runtime. It uses the same resolver for graph proofs, reservations, settlement and optional journal writes. See the [implementation decision](docs/plans/2026-12-14-blind-writes.md) for limits and measurements. The [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md) record the earlier stages.
 
+The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof, bounded counterexamples and engine tests. Run `formal/spec/check.sh` and `formal/lean/check.sh` for the installed semantics. Both commands accept `--research` for the separate freeze experiment.
+
 ## Simplifications in the installed engine
 
 - Actions and observables accept `timeout_ms`. Automatic retries and operation-shaped action handlers remain in the comparison fixtures. Registering an agent in `loops` includes its model. Each tool still needs the enclosing function’s explicit grants.

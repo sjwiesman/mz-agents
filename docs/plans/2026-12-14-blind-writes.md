@@ -33,7 +33,7 @@ The [first history benchmark](2026-12-14-history.md) treated a meter as an ordin
 
 For a lane with ten units of capacity, suppose four are active and twenty have ever been reserved. The new quote ceiling is twenty-six. Three concurrent proposals costing three each can admit two requests. A request that loses on its resource or another quota spends nothing. Refunds only lower active usage. A delayed proposal retains its old ceiling through a refund or a checkpoint. Each new quote can use the newly freed room. Settlement needs only the operation and resource.
 
-[Formal checks](../../formal/MODEL.md#shared-quota-admission) cover safety and compaction of this counter. [The SQL comparison](../../tests/engine/test_quota.py) checks a randomized serial oracle, overlapping lanes, resource conflicts and delayed proposals after a skipped delivery and a partial refund.
+[Formal checks](../../formal/MODEL.md#quota) cover safety and compaction of this counter. [The SQL comparison](../../tests/engine/test_quota.py) checks a randomized serial oracle, overlapping lanes, resource conflicts and delayed proposals after a skipped delivery and a partial refund.
 
 ### Four owners on one meter
 

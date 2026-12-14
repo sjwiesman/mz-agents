@@ -3,31 +3,31 @@
 \* The resource reservation serializes promotion with update and release.
 EXTENDS Naturals, Sequences, FiniteSets
 CONSTANT Off
-VARIABLES denied, attempts, phase, owner, receipt, age, live, transfer, bad, frozen,
+VARIABLES denied, attempts, phase, owner, receipt, age, live, omitted, transfer, bad, frozen,
           prefix, stack, refused, reversed, stopped
-resource == <<denied, attempts, phase, owner, receipt, age, live, transfer, bad, frozen>>
+resource == <<denied, attempts, phase, owner, receipt, age, live, omitted, transfer, bad, frozen>>
 saga == <<prefix, stack, refused, reversed, stopped>>
 vars == <<resource, saga>>
 People == {"A", "B"}
 Init ==
     /\ denied = {} /\ attempts = 0
     /\ phase = "absent" /\ owner = "" /\ receipt = 0 /\ age = 0
-    /\ live = TRUE /\ transfer = "" /\ bad = FALSE /\ frozen = 0
+    /\ live = TRUE /\ omitted = FALSE /\ transfer = "" /\ bad = FALSE /\ frozen = 0
     /\ prefix = 0 /\ stack = <<>> /\ refused = FALSE
     /\ reversed = <<>> /\ stopped = FALSE
 Reject(p) ==
-    /\ phase = "absent" /\ live /\ p \notin denied /\ attempts < 3
+    /\ phase = "absent" /\ live /\ ~omitted /\ p \notin denied /\ attempts < 3
     /\ denied' = IF "forget" \in Off THEN {p} ELSE denied \cup {p}
     /\ attempts' = attempts + 1
     /\ UNCHANGED <<phase, owner, receipt, age, live, transfer, bad, frozen, saga>>
 Create(p) ==
     /\ p \notin denied /\ denied' = {} /\ attempts' = 0
-    /\ phase = "absent" /\ live
+    /\ phase = "absent" /\ live /\ ~omitted
     /\ owner' = p /\ phase' = "held" /\ age' = 0 /\ receipt' = 1
     /\ UNCHANGED <<transfer, bad, live, frozen, saga>>
 Update ==
     /\ UNCHANGED <<denied, attempts>>
-    /\ phase = "held" /\ live /\ transfer = "" /\ receipt = 1
+    /\ phase = "held" /\ live /\ ~omitted /\ transfer = "" /\ receipt = 1
     /\ receipt' = 2
     /\ UNCHANGED <<phase, owner, age, live, transfer, bad, frozen, saga>>
 Tick ==
@@ -40,13 +40,14 @@ Invalidate ==
     /\ UNCHANGED <<phase, owner, receipt, age, transfer, bad, frozen, saga>>
 Release ==
     /\ UNCHANGED <<denied, attempts>>
-    /\ ~live /\ transfer = ""
+    /\ (live /\ omitted) \/ "invalid" \in Off
+    /\ transfer = ""
     /\ (phase = "held" \/ (phase = "permanent" /\ "release" \in Off))
     /\ phase' = "absent" /\ owner' = "" /\ receipt' = 0 /\ age' = 0
     /\ UNCHANGED <<live, transfer, bad, frozen, saga>>
 Reserve(p) ==
     /\ UNCHANGED <<denied, attempts>>
-    /\ live /\ phase = "held" /\ transfer = ""
+    /\ live /\ ~omitted /\ phase = "held" /\ transfer = ""
     /\ (p = owner \/ "owner" \in Off)
     /\ (age = 2 \/ "early" \in Off)
     /\ transfer' = p
@@ -54,10 +55,10 @@ Reserve(p) ==
 Finish ==
     /\ UNCHANGED <<denied, attempts>>
     /\ transfer # "" /\ transfer' = ""
-    /\ LET accept == live \/ "stale" \in Off
+    /\ LET accept == (live /\ ~omitted) \/ "stale" \in Off
        IN /\ phase' = IF accept THEN "permanent" ELSE phase
           /\ frozen' = IF accept THEN receipt ELSE frozen
-          /\ bad' = (accept /\ (~live \/ transfer # owner \/ age < 2))
+          /\ bad' = (accept /\ (~live \/ omitted \/ transfer # owner \/ age < 2))
     /\ UNCHANGED <<owner, receipt, age, live, saga>>
 \* Three forward receipts. The second is a reuse by a different command.
 Forward ==
@@ -74,9 +75,14 @@ Undo ==
 Block ==
     /\ refused /\ Len(stack) > 0 /\ ~stopped /\ stopped' = TRUE
     /\ UNCHANGED <<prefix, stack, reversed, refused, resource>>
-Next == (\E p \in People : Create(p) \/ Reserve(p) \/ Reject(p))
+Decide ==
+    /\ live /\ omitted' = ~omitted
+    /\ UNCHANGED <<denied, attempts, phase, owner, receipt, age, live, transfer, bad, frozen, saga>>
+Change == (\E p \in People : Create(p) \/ Reserve(p) \/ Reject(p))
         \/ Update \/ Tick \/ Invalidate \/ Release \/ Finish
         \/ Forward \/ Fail \/ Undo \/ Block
+Next == Decide \/ (Change /\ UNCHANGED omitted)
+Withdrawn == [][(phase = "held" /\ phase' = "absent") => (live /\ omitted)]_vars
 Spec == Init /\ [][Next]_vars
 Authorized == ~bad
 NoRepeat == attempts <= Cardinality(People)

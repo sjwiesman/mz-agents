@@ -10,7 +10,7 @@ dispatcher chooses who gets a free credit.** Work waiting for a credit describes
 needs. It need not remember which limit happened to block it.
 
 Keep the existing SDK, wire messages and outbox states. Assume one runtime per engine as
-in [H2 and DD8](../../formal/MODEL.md). Follow the current [protocol](../protocol.md)
+in [H2 and DD8](https://github.com/sjwiesman/mz-agents/blob/78c90ebb25b1fda406d5b9c1105fc1f590215cb7/formal/MODEL.md). Follow the current [protocol](../protocol.md)
 for retries, including the window from the first attempt. Changing how clean refusals
 return to the gate is separate work described in the [architecture guide](../guide/operations/architecture.md#not-yet-in-the-engine).
 

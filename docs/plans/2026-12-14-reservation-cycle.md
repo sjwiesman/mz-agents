@@ -54,7 +54,7 @@ An open operation reserves its full quote for as long as it remains open. On suc
 
 The [cycle tests](../../tests/engine/test_cycle.py) drive live subscriptions and also pause individual cuts to force specific races. They check competing reservations, duplicate and conflicting settlements, stale proofs, TTL expiry, overlapping sends, shared commits, withdrawal, refusal, open and settled windows, indexed plans and removal of rejected transactions. If [maintenance](2026-12-14-history.md) retires a verdict before its subscriber reads it, the worker rechecks indexed eligibility. Only an open operation can resubmit a settlement.
 
-The [formal checks](../../formal/MODEL.md#native-order-reservation-cycle) cover a bounded interleaving model and two inductive projections. They complement the executable tests. Equivalence between every SQL transition and the models remains unproved.
+The [formal checks](../../formal/MODEL.md#effects) cover a bounded interleaving model and two inductive projections. They complement the executable tests. Equivalence between every SQL transition and the models remains unproved.
 
 ## Scope
 
