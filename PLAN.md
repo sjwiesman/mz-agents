@@ -39,7 +39,7 @@ The [coordination plan](docs/plans/2026-12-13-materialize-coordination.md) and [
 
 ## Application examples
 
-The [example guide](examples/README.md) compares workflow and agent scenarios with published workflows and agents. The [coordination tests](tests/examples/test_coordination.py) run the ordered and concurrent workflows. The [gallery tests](tests/examples/test_gallery.py) run freight recovery, cash application and quality containment with local model fixtures on Materialize. [Agent engine tests](tests/engine/test_agents.py) also cover worker replacement and late answers.
+The [example guide](examples/README.md) compares workflow and agent scenarios with published workflows and agents. The [coordination tests](tests/examples/test_coordination.py) run the ordered and concurrent workflows. The [gallery tests](tests/examples/test_gallery.py) run freight recovery, cash application, quality containment and contact governance with local model fixtures on Materialize. [Agent engine tests](tests/engine/test_agents.py) also cover worker replacement and late answers.
 
 ## Regression inventory
 

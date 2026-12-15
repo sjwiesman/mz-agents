@@ -41,3 +41,15 @@ async def quality(req: Request):
     if evidence["signed_findings"]:
         return finish(team="supplier_quality", rationale="Defect confirmed on incoming stock")
     return finish(team="inspection", rationale="No signed findings")
+
+
+async def consent(req: Request):
+    record = json.loads(req.prompt)
+    if "reason" in record:
+        assert set(record) == {"reason"}
+        if "cost" in record["reason"]:
+            return finish(category="price")
+        return finish(category="low_usage")
+    assert set(record) == {"plan", "notes"}
+    assert "SSO" in record["notes"]
+    return finish(angle="adoption", note="Offer SSO setup help and identify a new champion before the annual quote.")

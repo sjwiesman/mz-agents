@@ -20,7 +20,7 @@ The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps,
 
 ## Explore the examples
 
-The [example guide](examples/README.md) has eleven workflows and three OpenAI agent demos. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
+The [example guide](examples/README.md) has eleven workflows and four OpenAI agent demos. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
 
 | Question | Start here |
 | --- | --- |
@@ -32,6 +32,7 @@ The [example guide](examples/README.md) has eleven workflows and three OpenAI ag
 | Which load gets the last trailer when a train connection fails? | [Freight recovery](examples/agents/freight/app.py) |
 | Does an approval survive a change to the invoice split? | [Cash application](examples/agents/cash_application/app.py) |
 | Which outbound shipments contain material from a defective lot? | [Quality containment](examples/agents/quality/app.py) |
+| Which pending outreach stops when a customer opts out? | [Contact governance](examples/agents/consent/app.py) |
 
 ## Coordinate durable work
 
@@ -247,7 +248,7 @@ async def recover(ctx: Ctx, row: Lane) -> Selection:
     return winner
 ```
 
-One lane owns one reservation. The decision also records the highest-ranked exception and the reason it was skipped. A newly delayed shipment with higher exposure can displace the current load. Once the loop selects a load, changes strictly below its rank leave that decision intact. The [agent guide](examples/README.md#run-an-agent-with-an-openai-api-token) includes the dispatch trace, a treasury approval race and a production lot investigation.
+One lane owns one reservation. The decision also records the highest-ranked exception and the reason it was skipped. A newly delayed shipment with higher exposure can displace the current load. Once the loop selects a load, changes strictly below its rank leave that decision intact. The [agent guide](examples/README.md#run-an-agent-with-an-openai-api-token) includes the dispatch trace, a treasury approval race, a production lot investigation and a consent revocation across three programs.
 
 ### Model calls, tools and authorization
 

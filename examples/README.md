@@ -56,6 +56,7 @@ Run one scenario at a time. Omit `--env-file .env` if the key is already exporte
 uv run --extra openai --env-file .env python -m examples.agents.freight.demo
 uv run --extra openai --env-file .env python -m examples.agents.cash_application.demo
 uv run --extra openai --env-file .env python -m examples.agents.quality.demo
+uv run --extra openai --env-file .env python -m examples.agents.consent.demo
 ```
 
 **Each run makes billable requests.** Each [provider request](agents/provider.py) allows 256 output tokens. The budgets below limit request attempts per ten minutes in each scratch database. Starting a new demo creates a fresh budget and cache. The demos print actual token usage and check results against synthetic data. A different model decision can fail a scenario check.
@@ -111,6 +112,24 @@ The intake agent extracts the observed defect from a report that also speculates
 | Release Q2 | None | No open case still reaches a shipment. |
 
 The source supplies immutable production edges and authorized case releases. The model can route an investigation among three teams. It has no release capability. This demo assumes complete production records for dispatch decisions. A missing edge can hide exposure until the source supplies it.
+
+### Contact governance
+
+[Workflows](agents/consent/app.py) · [SQL and scenario](agents/consent/demo.py) · Budget of 6 requests shared across agents
+
+Three programs contact the same customers. A renewal agent drafts a call brief for under-used accounts that renew within 30 days. A retention agent classifies a cancellation reason, and the workflow picks the offer from a fixed menu. A plain workflow schedules a satisfaction survey after a support ticket closes. Each program is a SQL-defined business event, so 500 healthy customers start no work at all.
+
+One SQL view combines the preference center with the complaint queue. Marketing needs a recorded opt-in and no open complaint. Service contact needs only the absence of a complaint. Each workflow reads the policy before it calls a model, so a customer without an opt-in costs no model call.
+
+| Event | Pending for C1 | Model calls |
+| --- | --- | ---: |
+| C1 renews soon, asks to cancel over price and closes ticket T7 | Renewal call, discount hold, survey | 3 |
+| C2 accepts a pause | Unchanged. C2's hold becomes a commitment. | 3 |
+| C1 opts out of marketing | Survey | 3 |
+| Complaints open for C1 and C2 | None. C2's accepted pause stays. | 3 |
+| C1's complaint closes and C1 opts back in, in one transaction | Renewal call, discount hold, survey | 3 |
+
+The opt-out cancels both marketing holds together, without any cancellation code in the programs. Opting back in restores them with the memoized model answers. One query over `confirmed` lists every pending action for a customer, whichever agent declared it. The demo treats the preference center and complaint queue as complete. A real deployment needs a readiness view for each feed, because a missing row denies contact.
 
 ### Test locally without provider calls
 
