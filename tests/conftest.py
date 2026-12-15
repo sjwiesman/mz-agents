@@ -12,7 +12,7 @@ import os
 import psycopg
 import pytest
 
-from mz_workflows.testing import DEFAULT_URL
+DEFAULT_URL = "postgresql://materialize@localhost:16875/materialize"
 
 MZ_URL = os.environ.get("MZ_URL", DEFAULT_URL)
 

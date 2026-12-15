@@ -1,102 +1,98 @@
-"""Dunning, live: an invoice chased through its reminders to a suspension and then
-paid, and an invoice paid after its first reminder.
+"""Exercise a real timer, payment between reminders and a change to the live policy."""
 
-    python -m examples.workflows.dunning.demo [--keep]
-"""
+import asyncio
+from datetime import UTC, datetime, timedelta
 
-from __future__ import annotations
-
-from examples.harness import Demo, main, running_demo
-from examples.workflows.dunning import app
-
-SETUP = """
-CREATE SCHEMA billing;
-CREATE TABLE billing.invoices (invoice_id text, customer_id text, amount_cents int, due_at timestamptz);
-CREATE TABLE billing.payments (invoice_id text, paid_at timestamptz);
-CREATE VIEW billing.unpaid_invoices AS
-    SELECT i.* FROM billing.invoices i
-    WHERE NOT EXISTS (SELECT 1 FROM billing.payments p WHERE p.invoice_id = i.invoice_id);
-CREATE TABLE billing.dunning_policy (policy_id text, reminders interval[], suspend_after interval);
-INSERT INTO billing.dunning_policy VALUES ('default', ARRAY['1 day', '3 days', '7 days']::interval[], '14 days');
-"""
+from examples.sandbox import sandbox
+from examples.workflows.dunning.app import app
 
 
-def sent(action: str, invoice_id: str) -> list[dict]:
-    return [a for name, a in app.SENT if name == action and a["invoice_id"] == invoice_id]
+def setup(db):
+    db.execute("CREATE SCHEMA billing")
+    db.execute("""
+        CREATE TABLE billing.invoices (
+            invoice_id text, revision int, customer_id text, amount_cents int, due_at text
+        )
+    """)
+    db.execute("CREATE TABLE billing.payments (invoice_id text)")
+    db.execute("""
+        CREATE VIEW billing.unpaid_invoices AS
+        SELECT DISTINCT ON (invoice_id) invoice_id, customer_id, amount_cents, due_at
+        FROM billing.invoices i
+        WHERE NOT EXISTS (SELECT 1 FROM billing.payments p WHERE p.invoice_id = i.invoice_id)
+        ORDER BY invoice_id, revision DESC
+    """)
+    db.execute("CREATE INDEX unpaid_idx ON billing.unpaid_invoices (invoice_id)")
+    db.execute("""
+        CREATE TABLE billing.policy_versions (
+            policy_id text, revision int, reminder_days int[], suspend_after_days int
+        )
+    """)
+    db.execute("""
+        CREATE VIEW billing.dunning_policy AS
+        SELECT DISTINCT ON (policy_id) policy_id, reminder_days, suspend_after_days
+        FROM billing.policy_versions ORDER BY policy_id, revision DESC
+    """)
+    db.execute("CREATE INDEX policy_idx ON billing.dunning_policy (policy_id)")
+    db.execute("INSERT INTO billing.policy_versions VALUES ('default', 1, ARRAY[1,3,7], 14)")
 
 
-def reminders(invoice_id: str) -> list[int]:
-    return [a["n"] for a in sent("email.reminder", invoice_id)]
+async def main():
+    async with sandbox(app, setup) as demo:
 
+        def reminders():
+            return demo.rows("""
+                SELECT subkey FROM operation_history
+                WHERE action = 'send_reminder' AND status = 'result' ORDER BY subkey
+            """)
 
-def due(demo: Demo, invoice_id: str, ago: str) -> None:
-    demo.sql("UPDATE billing.invoices SET due_at = now() - %s::interval WHERE invoice_id = %s", [ago, invoice_id])
+        def holds():
+            return demo.rows("""
+                SELECT subkey FROM confirmed WHERE action = 'suspend' AND target IS NOT NULL
+            """)
 
+        # Only the first deadline needs to pass in real time.
+        due = datetime.now(UTC) - timedelta(days=1) + timedelta(seconds=2)
+        demo.db.execute("INSERT INTO billing.invoices VALUES ('early', 1, 'Globex', 30000, %s)", (due.isoformat(),))
+        async with asyncio.timeout(90):
+            while not reminders():
+                await asyncio.sleep(0.1)
+        demo.db.execute("INSERT INTO billing.payments VALUES ('early')")
+        await demo.expect({})
+        assert reminders() == [("early/1",)] and not holds()
+        print("Globex paid after one reminder. Its invoice left the schedule.")
 
-def departed(demo: Demo, invoice_id: str) -> bool:
-    """Whether the invoice's case ended because its row left the cases view (the engine's `departed` view)."""
-    return bool(demo.query("SELECT 1 FROM departed WHERE workflow = 'dunning' AND row_key = %s", [invoice_id]))
+        due = datetime.now(UTC) - timedelta(days=2, hours=12)
+        demo.db.execute("INSERT INTO billing.invoices VALUES ('late', 1, 'Acme', 120000, %s)", (due.isoformat(),))
+        await demo.expect({})
+        assert reminders() == [("early/1",), ("late/1",)]
+        demo.db.execute("INSERT INTO billing.policy_versions VALUES ('default', 2, ARRAY[1,2,7], 14)")
+        await demo.expect({})
+        assert reminders() == [("early/1",), ("late/1",), ("late/2",)] and not holds()
+        print("Moving the second reminder to day 2 made it due immediately.")
 
+        # A due date correction places the invoice past the remaining deadlines.
+        due = datetime.now(UTC) - timedelta(days=15)
+        demo.db.execute("INSERT INTO billing.invoices VALUES ('late', 2, 'Acme', 120000, %s)", (due.isoformat(),))
+        suspended = {"dun:late": "suspended"}
+        await demo.expect(suspended)
+        sent = [("early/1",), ("late/1",), ("late/2",), ("late/3",)]
+        assert reminders() == sent and holds() == [("late",)]
 
-def pay(demo: Demo, invoice_id: str) -> None:
-    demo.sql("INSERT INTO billing.payments VALUES (%s, now())", [invoice_id])
+        demo.db.execute("INSERT INTO billing.policy_versions VALUES ('default', 3, ARRAY[1,2,7], 30)")
+        await demo.expect(suspended, invalid=("dun:late",))
+        assert not holds() and reminders() == sent
+        print("Extending the grace period to day 30 lifted the hold while the invoice was still unpaid.")
 
-
-async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
-    app.SENT.clear()
-    async with running_demo("dunning", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
-        # The schedule holds production days (see SETUP). The demo waits for real time once, for the first
-        # reminder, and otherwise moves due dates back rather than wait days. Each state it checks lasts until
-        # it moves a date again, so a busy machine only makes the demo slower.
-        await story_of_inv1(demo, time_scale)
-        await story_of_inv2(demo)
-        assert reminders("inv-1") == [1, 2, 3]
-
-
-async def story_of_inv1(demo: Demo, time_scale: float) -> None:
-    seconds = max(3 / time_scale, 1.0)
-    demo.say(f"\ninv-1: Acme owes $1,200; its first reminder is due in {seconds:.1f}s")
-    demo.sql(
-        "INSERT INTO billing.invoices VALUES ('inv-1', 'acme', 120000, now() - '1 day'::interval + %s::interval)",
-        [f"{seconds:.3f} seconds"],
-    )
-    await demo.until(lambda: reminders("inv-1"), "inv-1's first reminder")
-    assert reminders("inv-1") == [1]
-    demo.say("   the timer fires a day after the due date: reminder 1")
-
-    due(demo, "inv-1", "3 days")
-    demo.say("   (the demo moves the due date back two days rather than wait)")
-    await demo.until(lambda: len(reminders("inv-1")) == 2, "inv-1's second reminder")
-    due(demo, "inv-1", "7 days")
-    await demo.until(lambda: len(reminders("inv-1")) == 3, "inv-1's third reminder")
-    assert reminders("inv-1") == [1, 2, 3] and sent("accounts.suspend", "inv-1") == []
-    demo.say("   day 3: reminder 2; day 7: reminder 3; no suspension yet")
-
-    due(demo, "inv-1", "14 days")
-    await demo.until(lambda: sent("accounts.suspend", "inv-1"), "inv-1's suspension")
-    await demo.until(lambda: demo.client.outcome("dunning", "inv-1") == "suspended", "inv-1's outcome")
-    demo.say("   day 14: Acme's account is suspended")
-
-    pay(demo, "inv-1")
-    demo.say("   Acme pays...")
-    await demo.until(lambda: sent("accounts.reinstate", "inv-1"), "inv-1's suspension to be lifted")
-    await demo.until(lambda: departed(demo, "inv-1"), "inv-1's case to end")
-    assert reminders("inv-1") == [1, 2, 3]
-    demo.say("   ...the invoice left the unpaid view, the case ended, and the suspension was lifted.")
-    demo.say("   The reminders were committed, so they stay sent.")
-
-
-async def story_of_inv2(demo: Demo) -> None:
-    demo.say("\ninv-2: Globex owes $300 and is already two days late")
-    demo.sql("INSERT INTO billing.invoices VALUES ('inv-2', 'globex', 30000, now() - '2 days'::interval)")
-    await demo.until(lambda: reminders("inv-2"), "inv-2's first reminder")
-    demo.say("   reminder 1 goes out at once; reminder 2 is due tomorrow")
-    pay(demo, "inv-2")
-    demo.say("   Globex pays early")
-    await demo.until(lambda: departed(demo, "inv-2"), "inv-2's case to end")
-    assert reminders("inv-2") == [1] and sent("accounts.suspend", "inv-2") == []
-    demo.say("   the case ended with the payment: no further reminders, no suspension")
+        demo.db.execute("INSERT INTO billing.policy_versions VALUES ('default', 4, ARRAY[1,2,7], 14)")
+        await demo.expect(suspended)
+        assert holds() == [("late",)]
+        demo.db.execute("INSERT INTO billing.payments VALUES ('late')")
+        await demo.expect({})
+        assert not holds() and reminders() == sent
+        assert not demo.rows("SELECT * FROM billing.unpaid_invoices")
+        print("Payment lifted the renewed hold. All four reminders stayed sent exactly once.")
 
 
 if __name__ == "__main__":
-    main(run)
+    asyncio.run(main())

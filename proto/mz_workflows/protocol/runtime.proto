@@ -1,0 +1,112 @@
+syntax = "proto3";
+package mz_workflows.protocol;
+
+message Hello { string manifest = 1; }
+message Invoke {
+  string owner = 1;
+  string fn = 2;
+  string args = 3;
+}
+message Declaration {
+  string action = 1;
+  string payload = 2;
+  string kind = 3;
+  optional int64 promote_after_ms = 4;
+}
+message Query { string name = 1; string args = 2; }
+message Observe {
+  Query query = 1;
+  string fingerprint = 2;
+  int64 generation = 3;
+}
+message Fetch {
+  string fn = 1;
+  string source = 2;
+  string key = 3;
+  repeated Declaration effects = 4;
+  repeated Query observations = 5;
+}
+message Answer {
+  // Only for a saga's own successful forward commit.
+  string acquired_operation = 4;
+  string handle = 1;
+  oneof terminal {
+    string result = 2;
+    string refusal = 3;
+  }
+}
+message Act {
+  string owner = 1;
+  string action = 2;
+  string key = 3;
+  reserved 4;
+  optional string target = 5;
+  optional string previous = 6;
+  optional string receipt = 7;
+  string operation = 8;
+}
+message Outcome {
+  oneof status {
+    string result = 1;
+    string refusal = 2;
+    bool unknown = 3;
+    string retryable = 4;
+  }
+  optional int64 usage = 5;
+}
+message Values {
+  string handle = 1;
+  optional string payload = 2;
+  bool blocked = 3;
+  repeated Answer answers = 4;
+  repeated Answer observations = 5;
+}
+message Lookup { string caller = 1; string fn = 2; string args = 3; bool step = 4; }
+message Found {
+  string handle = 1;
+  optional string result = 2;
+  // No range with this seed exists at this pin. The worker may discover
+  // additional ranges for the same seed without further lookups.
+  bool cold = 3;
+}
+message Slot {
+  oneof use {
+    string read = 1;
+    string cached = 2;
+    uint32 local = 3;
+    Declaration declare = 4;
+    string receipt = 5;
+    string observation = 6;
+    string sealed = 7;
+  }
+}
+message Trace {
+  string fn = 1;
+  string args = 2;
+  optional string result = 3;
+  repeated Slot slots = 4;
+  repeated string waits = 5;
+  optional int64 deadline_ms = 6;
+  repeated string missing = 7;
+  string proposal = 8;
+  // An unanswered range at the batch limit has only fn, args and gap.
+  bool gap = 9;
+}
+message RoundResult { repeated Trace nodes = 1; }
+message Frame {
+  string id = 1;
+  string read_at = 2;
+  oneof message {
+    Hello hello = 3;
+    Invoke invoke = 4;
+    Fetch fetch = 5;
+    Values values = 6;
+    Lookup lookup = 7;
+    Found found = 8;
+    RoundResult result = 9;
+    string failure = 10;
+    Act act = 11;
+    Outcome outcome = 12;
+    Observe observe = 13;
+  }
+}

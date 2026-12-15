@@ -1,46 +1,26 @@
 [project]
 name = "mz-workflows"
-version = "0.0.1"
-description = "Materialized workflows, and materialized agents built on them, on Materialize"
+version = "0.1.0"
+description = "Reactive Python workflows on Materialize"
 requires-python = ">=3.13"
 dependencies = [
-    "httpx>=0.27",
+    "greenlet>=3.5.6",
+    "protobuf>=7.35.1",
     "psycopg[binary]>=3.2",
-    "pydantic>=2.9",
-    "starlette>=0.40",
-    "uvicorn>=0.30",
+    "pydantic>=2.12",
+    "websockets>=15.0",
 ]
-
-[project.optional-dependencies]
-# Spans named invoke, admit, act and seal, sent to the tracer provider the application configures.
-otel = ["opentelemetry-api>=1.27"]
-# mz_workflows.agents.mcp: MCP server tools as tools and actions. Written against the 2.x SDK.
-mcp = ["mcp>=2.3"]
-# mz_workflows.agents.langchain: run a LangChain or LangGraph agent as a workflow's decision.
-langchain = ["langchain>=1.0", "langgraph>=1.0"]
-# mz_workflows.agents.openai_agents: run an OpenAI Agents SDK agent as a workflow's decision.
-openai-agents = [
-    "openai-agents>=0.26",
-]
-# mz_workflows.agents.anthropic: ask Claude for the model turns of mz_workflows.agents.run_agent.
-anthropic = ["anthropic>=2.14"]
-# mz_workflows.agents.openai: ask an OpenAI model for the model turns of mz_workflows.agents.run_agent.
-openai = ["openai>=2"]
 
 [project.scripts]
 mz-workflows = "mz_workflows.cli:main"
 
-[dependency-groups]
-dev = [
-    "hypothesis>=6.100",
-    "mcp>=2.3",
-    "langchain>=1.0",
-    "langgraph>=1.0",
-    "openai-agents>=0.26",
-    "opentelemetry-sdk>=1.27",
-    "pytest>=8",
-    "anthropic>=2.14",
+[project.optional-dependencies]
+openai = [
+    "openai>=2,<3",
 ]
+
+[dependency-groups]
+dev = ["pytest>=8", "grpcio-tools>=1.86"]
 
 [build-system]
 requires = ["hatchling"]
@@ -52,48 +32,19 @@ packages = ["src/mz_workflows"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-# Starlette 1.10's TestClient prefers the newer httpx2 package; httpx works.
-filterwarnings = ["ignore:Using `httpx` with `starlette.testclient` is deprecated"]
 
 [tool.ty.src]
-# The Temporal, Restate, DBOS and Inngest comparisons import SDKs this project does not depend on.
-# formal/ holds model-checking scripts.
-exclude = [
-    ".codex",
-    ".idea",
-    "docs",
-    "formal",
-    "comparisons/temporal",
-    "comparisons/restate",
-    "comparisons/dbos",
-    "comparisons/inngest",
-    "comparisons/races",
-]
+exclude = ["docs", "formal", ".codex", ".idea", "**/runtime_pb2.py", "**/runtime_pb2.pyi"]
 
 [tool.ruff]
 line-length = 120
 target-version = "py313"
-# docs/ holds review counterexamples kept as they were written. formal/ holds model-checking scripts.
-extend-exclude = [".codex", ".idea", "docs", "formal"]
+extend-exclude = ["docs", "formal", ".codex", ".idea", "runtime_pb2.py", "runtime_pb2.pyi"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "BLE", "UP", "SIM", "RUF"]
-ignore = [
-    # PEP 695 type parameters and `type` aliases create TypeVars and aliases pydantic and
-    # the SDK's generics see differently from Generic[T] and TypeAliasType.
-    "UP040",
-    "UP046",
-    "UP047",
-    # try/except/pass reads as plainly as contextlib.suppress and needs no import.
-    "SIM105",
-]
+ignore = ["UP040", "UP046", "SIM105"]
 
 [tool.ruff.lint.isort]
 combine-as-imports = true
-known-first-party = ["mz_workflows", "comparisons", "examples", "scripts", "tests"]
-# comparisons/{temporal,restate,dbos} share a name with the SDK each one imports.
-known-third-party = ["dbos", "restate", "temporalio"]
-
-[tool.ruff.lint.per-file-ignores]
-# __all__ is grouped by purpose under comments, not sorted.
-"src/mz_workflows/sdk/__init__.py" = ["RUF022"]
+known-first-party = ["mz_workflows", "examples", "tests"]

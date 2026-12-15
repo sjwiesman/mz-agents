@@ -1,1 +1,1 @@
-"""The mz-workflows runtime: the only process that talks to Materialize."""
+"""Materialize ordering, proof collection and delivery over a live subscription."""

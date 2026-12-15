@@ -1,9 +1,5 @@
-.tools/
-**/states/
-**/*.tlc-meta/
-**/.lake/
-**/*_TTrace_*.tla
-**/*_TTrace_*.bin
-tla/sealer/out/
+.tools
 **/out/
 **/.build/
+**/states/
+**/*_TTrace_*

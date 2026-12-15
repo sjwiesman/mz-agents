@@ -1,115 +1,291 @@
-# mz-workflows
+# Materialized workflows
 
-Workflows and agents whose actions stay in line with live data, built on [Materialize](https://materialize.com).
+A row in a Materialize view drives an async Python function. Its return is published in an indexed materialized view. Other workflows can read that output, and SQL tracks when the evidence behind it changes.
 
-> [!IMPORTANT]
-> mz-workflows is a research preview project. It has known performance bottlenecks that we have chosen not to address at this time.
+The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps, external observations, absolute timers and actions with two lifecycles. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. The [engine](docs/protocol.md#worker-concurrency) appends proposals blindly. Materialize decides which survive, which proofs remain valid and which effects may run.
 
-Code that acts on the business, by holding orders, issuing refunds, booking shipments or granting access, leaves its actions in the world after the data behind them changes. A refund should be reversed when a chargeback opens. An order held for a recall should be released when the recall is lifted. Usually you write that machinery yourself: detect which changes matter, wake the process, give it fresh context, work out which earlier actions no longer hold, and undo them safely. mz-workflows does it for you, in two layers.
+**Research scope.** Start one uninterrupted runtime per installation and connect as many stateless workers as needed. Providers must give definitive answers. Runtime failure, replaying a subscription and upgrading a running installation are outside the model.
 
-- A **materialized workflow** is an ordinary async Python function that reads live data and declares the actions its decision calls for. When the data changes, it decides again, and its actions are brought in line.
-- A **materialized agent** is a materialized workflow whose decision is made by a model, using `run_agent`. Your views and actions become the model's tools, and its tool calls become the workflow's reads and actions.
+| Primitive | Use it to |
+| --- | --- |
+| `ctx.rows` | Read a keyed projection or workflow output at the current pin, including absence. |
+| `ctx.compute` | Track a live, read-only helper whose result can cut off downstream recomputation. |
+| `ctx.step` | Seal a validated answer under this owner and these arguments. |
+| `ctx.observe` | Obtain a memoized external answer, including a model turn. |
+| `ctx.sleep_until` | Publish the reached declarations and wake at an absolute deadline. |
+| `ctx.maintain` | Keep a resource aligned with a decision while it is declared. |
+| `ctx.commit` | Admit an irreversible operation under a business key. |
 
-It is the idea behind materialized views, applied to actions: a materialized workflow keeps its actions current as its inputs change.
+`ctx.loop`, `ctx.all` and [`run_agent`](#run-a-materialized-agent) compose these operations.
 
-## Materialized workflows
+## Explore the examples
 
-```python
-@wf.run
-async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    if ctx.rows(payments)[ticket.order_id].open_chargeback:
-        return ctx.end(Remedy(kind="reply_only", rationale="a chargeback is in progress"))
-    remedy = await ctx.step(choose, ticket)               # a model and a person, fixed once chosen
-    if remedy.kind == "refund":
-        paid = Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents)
-        await ctx.maintain(refund, paid)
-    await ctx.sleep(timedelta(days=120), name="chargeback_window")
-    if remedy.kind == "refund":
-        ctx.commit(refund, paid)                          # the refund stays
-    return ctx.end(remedy)
-```
+The [example guide](examples/README.md) has eleven workflows and four OpenAI agent demos. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
 
-The workflow runs once for each row of a view (here, each ticket). Nothing in the code says "when a chargeback opens, reverse the refund". The function reads the chargeback flag; if it changes, the function runs again, no longer maintains the refund, and the refund is undone. After 120 days the refund is committed and becomes permanent.
+| Question | Start here |
+| --- | --- |
+| Can I correct one sample without replaying the batch? | [Inspection](examples/workflows/inspection/app.py) |
+| Can two teams share one reservation? | [Studios](examples/workflows/studios/app.py) |
+| What happens when an invoice is paid or its grace period changes? | [Dunning](examples/workflows/dunning/app.py) |
+| Can a trial become permanent without another provider call? | [Workspaces](examples/workflows/workspaces/app.py) |
+| How do I preserve every event when the latest state changes? | [Parcels](examples/workflows/parcels/app.py) |
+| Which load gets the last trailer when a train connection fails? | [Freight recovery](examples/agents/freight/app.py) |
+| Does an approval survive a change to the invoice split? | [Cash application](examples/agents/cash_application/app.py) |
+| Which outbound shipments contain material from a defective lot? | [Quality containment](examples/agents/quality/app.py) |
+| Which pending outreach stops when a customer opts out? | [Contact governance](examples/agents/consent/app.py) |
 
-- **`maintain`** means *this should be so for as long as I say it*. When a later run stops saying it, it is undone.
-- **`commit`** means *do this once*. Once sent, it stays.
+## Coordinate durable work
 
-Every read in a run happens at one timestamp, so a decision sees a transactionally consistent snapshot across all the views it reads. Answers from models, outside services and people are recorded, so a repeated run asks nobody twice. Every effect is sent once, under its business key. The decision can be a few lines of business logic, ask a person, or call a model.
+The [coordination plan](docs/plans/2026-12-13-materialize-coordination.md) separates information the application must supply from work the runtime can perform.
 
-## Materialized agents
+| Requirement | Implementation |
+| --- | --- |
+| Choose the first claim | [Claim](examples/workflows/claims/demo.py) a fresh resource generation through the shared ordering feed. |
+| Wait for every preceding acknowledgment | [Read scans in source order](examples/workflows/ordered/app.py) with `ctx.loop` and await each commit. |
+| Require independent signoff | [Bind approval to each allocation line](examples/agents/cash_application/app.py) before committing a posting request. |
+| Reverse a partial itinerary | [Run an immutable saga](examples/workflows/saga/app.py) with a typed inverse for each forward receipt. |
+| Route a human review | [Query the review inbox](examples/workflows/reviews/demo.py) by reviewer, escalate it and accept the first eligible vote. |
+| Distribute independent jobs | [Run two workers](examples/workflows/batch/demo.py) and aggregate current results in SQL. |
 
-When you want a model to choose what to read and what to do, hand it the workflow's views and actions as tools with `run_agent`:
+Read the [usage contracts](docs/coordination.md) before choosing a pattern. Only Claims uses the optional journal to arbitrate competing writes. The other examples read application views directly.
 
-```python
-from mz_workflows.agents import Commit, Maintain, Read, model, run_agent
-from mz_workflows.agents.anthropic import anthropic
+## Try it locally
 
-clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
+Use Python 3.13, uv and a local Materialize. The demo uses `MZ_URL`, defaulting to `postgresql://materialize@localhost:16875/materialize`. It creates a fresh database, runs a worker in another process and drops that database on exit.
 
-@wf.run
-async def review(ctx: Ctx, inv: Invoice) -> Verdict:
-    result = await run_agent(ctx, clerk, f"Review invoice={ctx.key}", instructions=SYSTEM, output=Verdict, tools=[
-        Read(purchase_orders, key=inv.po_id, fields=("qty", "unit_price_cents")),
-        Read(receipts, key=inv.po_id, fields=("received_qty",), missing={"received_qty": 0}),
-        Maintain(hold, bind={"invoice_id": ctx.key}),
-        Commit(email, bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id}, approval="ap"),
-    ])
-    return result.output
-```
-
-The agent is still a workflow, with the same guarantees:
-
-- A `Read` the model made is followed. When the receipts arrive, the body runs again and the model is asked again from the turn that saw them; a turn whose inputs did not change is not asked again.
-- `Maintain` and `Commit` are the workflow's `ctx.maintain` and `ctx.commit`. A hold the model stops asking for is released. `bind=` fixes fields the case decides, such as the business key, so the model cannot act on another invoice.
-- Nothing is sent while the model is still deciding: its requests are declared when the loop ends. A loop that does not finish asks for nothing new, and what the case last decided stands.
-
-`run_agent` supports Claude and OpenAI models. It is built on the workflow primitives, so you can drop down and write the same loop by hand. Agents written with LangChain, LangGraph or the OpenAI Agents SDK can also run as a workflow's decision, and an MCP server's tools can be offered as inputs and called from actions you write.
-
-## When it fits
-
-- A decision that must be revised when its facts change, such as a refund that must be reversed when a chargeback opens.
-- Waiting on a data condition, such as sending a survey once a shipment is delivered, with no poller to write.
-- Work whose membership changes, such as holding every order while it is on a recall list.
-- Effects that must not repeat.
-- Many cases that wait for hours or days.
-
-It is not a fit for fast chat loops, tight loops over many API pages, or designs that must act on every brief flip of a flag. [The user guide](docs/guide/index.md#when-it-fits) says more.
-
-## Examples
-
-The best way in is [`examples/`](examples/README.md). Each example is a workflow or an agent and a demo that plays scenarios against a scratch database, narrating and checking what happens.
-
-| Example | What it does |
-|---|---|
-| [`refunds`](examples/workflows/refunds/app.py) | A support agent whose refund approval is withdrawn when a chargeback opens |
-| [`late_orders`](examples/workflows/late_orders/app.py) | A model investigates a carrier delay, then reserves stock and books a replacement shipment, undone if the parcel recovers |
-| [`agents/invoices`](examples/agents/invoices/app.py) | A model offered views and actions as tools holds payment on an under-delivered invoice, and a rejected email comes back revised |
-| [`agents/hr`](examples/agents/hr/app.py) | A security policy written as a recursive view decides, live, what an HR assistant's model may read and change |
-| [`langchain_invoices`](examples/workflows/langchain_invoices/app.py) | A LangChain agent holds payment on an under-delivered invoice, and releases it when the goods arrive |
-| [`payables`](examples/workflows/payables/app.py) | An OpenAI Agents SDK clerk pays, holds or escalates invoices as receipts and bank details change |
-| [`mcp_helpdesk`](examples/workflows/mcp_helpdesk/app.py) | A late order gets a helpdesk ticket through an MCP server's tools |
-| [`incident_triage`](examples/workflows/incident_triage/app.py) | A model names an incident's cause and owner, and the page follows the on-call |
-| [`ar_sync`](examples/workflows/ar_sync/app.py) | AR payments mirrored into an accounting system until their period closes |
-| [`entitlements`](examples/workflows/entitlements/app.py) | Access that follows a subscription, and warehouse holds that follow a recall |
-
-[`examples/README.md`](examples/README.md) lists all of them, with what each one shows.
-
-## Try it
-
-You need Docker, [uv](https://docs.astral.sh/uv/) and Python 3.13. From a clone of this repository:
-
-```
+```sh
 docker run -d --name mz-workflows-dev -p 16875:6875 materialize/materialized:v26.47.0
-uv sync
-uv run python -m examples.workflows.refunds.demo
+scripts/enable_repeat_row.sh mz-workflows-dev
+uv sync --locked
+uv run python -m examples.workflows.invoices.demo
 ```
 
-The workflow examples' models are deterministic stand-ins, so no credentials are needed. They show how decisions and actions evolve as data changes, not how reliable a real model's decisions are. The agent examples ask a real model, named by `MZ_WORKFLOWS_MODEL`, and check what must hold whatever it decides.
+The [invoice app](examples/workflows/invoices/app.py) reads totals per purchase order. The following functions work with its registered projections.
 
-## Learn more
+```python
+@app.compute(reads=[receipts])
+async def fully_received(ctx: Ctx, po: str, qty: int) -> bool:
+    receipt = ctx.rows(receipts).get(po)
+    return receipt is not None and receipt.qty >= qty
 
-- [Getting started](docs/guide/getting-started.md): install, run a first workflow, and write a first test.
-- [Tutorial](docs/guide/tutorial.md): build the refund workflow step by step.
-- [Giving a model tools](docs/guide/programming/agents.md): materialized agents with `run_agent`.
-- [The user guide](docs/guide/index.md): concepts, programming, reference and operations.
-- [`comparisons/`](comparisons/README.md): the same scenarios in Temporal, Restate, DBOS and mz-workflows.
+
+@app.workflow(over=invoices, calls=[fully_received], reads=[terms], maintain=[hold], commit=[remind])
+async def review(ctx: Ctx, invoice: Invoice) -> str:
+    if await ctx.compute(fully_received, invoice.po, invoice.qty):
+        return "matched"
+    ctx.maintain(hold, invoice.id)
+    await ctx.sleep_until(invoice.remind_at)
+    permission = ctx.rows(terms).get(invoice.id)
+    if permission and permission.allowed:
+        return await ctx.commit(remind, invoice.id)
+    return "short"
+```
+
+At four units out of ten the invoice is short. Sleeping publishes the hold. Deliver one more unit and only the helper runs. At ten the decision returns `"matched"` and releases the hold. If the invoice stays short until the deadline, the workflow checks permission and awaits a reminder receipt. The demo uses scripted providers and verifies their request log across withdrawal and reappearance.
+
+## Reuse a loop across changes
+
+Suppose `jobs` drives one workflow per import and `pages` maps each page key to a row with a count. A transition gets the position, incoming state and explicit inputs. Register it on the function that runs it.
+
+```python
+from mz_workflows import Continue, Ctx, Stop
+
+
+async def count_page(ctx: Ctx, i: int, total: int, job_id: str) -> Continue[int] | Stop[int]:
+    page = ctx.rows(pages).get(f"{job_id}/{i}")
+    if page is None:
+        return Stop(total)
+    return Continue(total + page.count)
+
+
+@app.workflow(over=jobs, reads=[pages], loops=[count_page])
+async def count(ctx: Ctx, job: Job) -> int:
+    return await ctx.loop("pages", init=0, inputs=job.id, transition=count_page)
+```
+
+The missing page is a tracked read. When it appears, the loop resumes there. A correction to an earlier page reruns its transition. Once the state matches again, Materialize can reuse whole ranges of later pages. A driver change unrelated to `job.id` can reuse every transition.
+
+- Give each loop a unique name within its caller. Use a named async function with typed state and inputs, without captured variables. Pass every value that affects future transitions explicitly, including pending proposals. Keep state bounded when possible. A growing transcript costs its full size at each boundary.
+- Use the same state type for `init`, `Continue` and `Stop`. The first `Stop` returns its state. Nest loops by registering each transition on the same enclosing function. Depth is limited to 16 and positions to 0 through 2³⁰ − 1.
+- Transitions inherit the caller's permissions. A workflow transition can read rows, observe, compute, seal a step, sleep, maintain or commit. A loop in a helper stays read-only even when the workflow uses `step`. A skipped leaf keeps its declarations. A complete decision that stops earlier releases omitted holds. Give each declaration a unique business key across the decision.
+- Keep workflow code deterministic. Use only SDK operations to suspend. A fetched row resumes the current Python call at the same snapshot. A wait for an external answer ends the invocation and the affected code runs again when ready.
+
+See the [nested receipt example](tests/engine/test_loop_waits.py) and [range protocol](docs/protocol.md#incremental-ranges).
+
+## Choose which evidence stays live
+
+Use `await ctx.compute(fn, *args)` to track a helper independently. Use `await ctx.step(fn, *args)` to keep its first validated answer for the workflow key and exact helper call. Both use the same read-only helper registered with `@app.compute`. A step survives withdrawal and reappearance. Put a business revision in its arguments for a new decision. Always read live authorization and eligibility outside a sealed step.
+
+Register a read-only provider with `@app.observable`. The worker calls it separately from the pure workflow. A miss suspends the caller. For example, an app with a registered `invoices` view and an async `lookup_rate` provider can use the same helper for a current quote and a frozen quote.
+
+```python
+from mz_workflows import Budget
+
+rates = Budget("rates", limit=100, window_ms=60_000)
+
+
+@app.observable(version="1", ttl_ms=60_000, calls=rates, timeout_ms=5000)
+async def rate(po: str) -> int:
+    return await lookup_rate(po)
+
+
+@app.compute(observes=[rate])
+async def quote(ctx: Ctx, po: str) -> int:
+    return await ctx.observe(rate, po)
+
+
+@app.workflow(over=invoices, calls=[quote])
+async def compare(ctx: Ctx, invoice: Invoice) -> tuple[int, int]:
+    initial = await ctx.step(quote, invoice.po)
+    current = await ctx.compute(quote, invoice.po)
+    return initial, current
+```
+
+A workflow may also declare `observes=[rate]` directly. Observations share answers within the same owner, version and exact arguments. Include tenant and effective access scope in those keys. To share across owners, publish a keyed workflow output. By default answers have no expiry. A finite TTL blocks dependent admissions on expiry. Only demanded reads refresh. Equal answers restore validity without replay. A permanent provider error raised as `ObservationFailed` remains a typed error for that fingerprint.
+
+## Declare actions
+
+Define the provider operation once. Give each workflow the lifecycle permissions it needs. In the [workspace example](examples/workflows/workspaces/app.py), trials can be cancelled. A paying customer keeps the workspace they already have.
+
+```python
+from datetime import timedelta
+from mz_workflows import ActionCtx, Ctx
+
+
+@app.action(key=str)
+async def provision(ctx: ActionCtx, workspace: str) -> str:
+    return await provider.create(workspace, idempotency_key=ctx.id)
+
+
+@provision.undo
+async def remove(receipt: str) -> None:
+    await provider.remove(receipt)
+
+
+@app.workflow(over=subscriptions, maintain=[provision], commit=[provision])
+async def access(ctx: Ctx, row: Subscription) -> str | None:
+    if row.plan == "closed":
+        return None
+    if row.plan == "paid":
+        return await ctx.commit(provision, row.workspace)
+    return await ctx.maintain(provision, row.workspace, promote_after=timedelta(days=90))
+```
+
+The action name and the nonempty text returned by `key(target)` identify one resource across all workflows. Include tenant and business generation when they distinguish resources. The full target determines whether a receipt matches. Declare a key once per decision, including across loop iterations.
+
+| Current state | `maintain` | `commit` |
+| --- | --- | --- |
+| Absent | Create a reversible hold. | Create a permanent commitment. |
+| Held by this owner | Reuse the receipt or update a changed target. | Promote an exact match. A changed target waits. |
+| Held by another owner | Wait. | Wait. |
+| Permanent | Reuse an exact match. | Reuse an exact match. |
+
+A permanent resource cannot be demoted, automatically released or changed. A mismatched request stays unresolved. Use the result of an awaited call when the workflow output must depend on confirmation.
+
+- Commit-only actions need only the create handler. Maintenance requires `@action.undo` taking the latest receipt and returning `None`. Implement `@action.update` taking that receipt and the new target, returning a replacement receipt. Without it, a changed target waits and the hold stays intact. See [Studios](examples/workflows/studios/app.py).
+- Every handler may take a leading `ctx: ActionCtx`. Its `id` identifies this provider operation, `owner` identifies the declaring workflow row and `key` is the resource key. Use `ctx.id` for deduplication. Raise `EffectFailed` only for a definitive refusal. An indeterminate response stops the experiment. See [settlement](docs/protocol.md#provider-requests-and-settlement).
+- `promote_after` needs both permissions and a positive duration. The await returns the hold receipt immediately upon confirmation. Materialize measures elapsed time from the first successful hold settlement. Updates preserve that start. Successful cleanup resets it. At the deadline the same owner must still authorize the exact held target. Promotion copies the receipt locally and spends no additional quota. If the provider itself must finalize a purchase, model that as a separate commit.
+- A [saga](docs/coordination.md#reverse-compensation) can register `@action.compensate` for business-specific reversal. Regular maintenance always uses `undo`.
+
+**Await when you need the receipt.** Only explicitly awaited requests can start before a return or future timer. A later accepted decision omitting an awaited maintain still requests cleanup. An admitted commit survives omission. Failure during a replacement preserves applied resources, including any acquired by earlier awaits.
+
+Use `await ctx.all(a, b, a)` for independent observation and action handles. The SDK fetches each distinct answer once at the same timestamp and preserves argument order. It returns a tuple or raises the first definitive refusal in argument order after all answers arrive. A refusal leaves successful siblings in place. Use sequential awaits when a result determines whether another action may proceed. Compute helpers can only read.
+
+Pass an absolute timezone-aware datetime to `sleep_until`. Materialize wakes the workflow at the deadline or when its evidence changes. A future timer publishes declarations without producing a return value. A previous return stays visible for reporting with `valid = false`.
+
+## Bound provider work
+
+Use `budget=` on an action for a rolling business limit and `calls=` on an action or observation to meter provider attempts. The same budget name shares capacity within its lane. By default one request costs one unit in a common partition. Supply `partition=lambda owner, request: request.vendor` and `units=lambda request: request.cents` to limit business value per vendor. For observations the functions receive the observation arguments, with the owner prepended only for partitioning. Use exact nonnegative integers.
+
+Same-pin requests can share the remaining capacity. A winning reservation charges all applicable lanes at once. Cache hits and skipped deliveries cost nothing. Return `Measured(value, units)` with annotation `Measured[T]` to settle actual usage. A provider must stay within its reservation. Completed charges expire from settlement time. Clearing a maintained resource uses separate provider capacity.
+
+Set `timeout_ms=2000` on an action or observable to limit each call to two seconds. Keep it below the runtime’s work-item timeout, which defaults to 30 seconds. The runtime makes one attempt. A nondefinitive answer stops the experiment.
+
+## Run a materialized agent
+
+The Chicago to Memphis lane has one standby trailer. Four loads are approaching the rail cutoff. The [freight desk](examples/agents/freight/demo.py) combines terminal ETAs, load weights, delivery deadlines, carrier capacity and late penalties. A tracking update can change which loads qualify for recovery.
+
+After [local setup](#try-it-locally), put `OPENAI_API_KEY=your_api_key_here` in the ignored `.env` file and run the dispatcher. Model calls are billable. All operational records are synthetic and the carrier adapter simulates reservations locally.
+
+```sh
+uv run --extra openai --env-file .env python -m examples.agents.freight.demo
+```
+
+Materialize ranks feasible loads by the penalty avoided after paying the trucking premium. The highest-ranked shipment requires the original seal to remain intact. The backup carrier unloads and reloads every pallet. The model flags that conflict, so the loop advances to the next load.
+
+```python
+@app.compute(loops=[screen])
+async def assess(ctx: Ctx, terms: Terms) -> Clearance:
+    return (await run_agent(ctx, screen, terms.model_dump_json(), bindings=terms)).output
+
+
+async def select_load(ctx: Ctx, i: int, state: Selection, lane: str) -> Continue[Selection] | Stop[Selection]:
+    candidate = ctx.rows(queue).get(f"{lane}/{i + 1}")
+    if candidate is None:
+        return Stop(state)
+
+    # Time, weight and cost affect rank. Only changes to handling terms need a new assessment.
+    terms = Terms(shipping_instructions=candidate.instructions, carrier_service=candidate.service)
+    result = await ctx.compute(assess, terms)
+    if result.disposition != "compatible":
+        # Retain the highest-value exception without growing the loop state with the queue.
+        exception = state.first_exception or ExceptionDetail(load_id=candidate.load_id, reason=result.reason)
+        return Continue(Selection(first_exception=exception))
+    return Stop(
+        Selection(
+            first_exception=state.first_exception,
+            load_id=candidate.load_id,
+            net_savings_cents=candidate.net_savings_cents,
+        )
+    )
+
+
+@app.workflow(over=lanes, reads=[queue], loops=[select_load], calls=[assess], maintain=[standby])
+async def recover(ctx: Ctx, row: Lane) -> Selection:
+    winner = await ctx.loop("ranked", init=Selection(), inputs=row.lane, transition=select_load)
+    if winner.load_id is not None:
+        await ctx.maintain(standby, Reservation(lane=row.lane, load_id=winner.load_id))
+    return winner
+```
+
+One lane owns one reservation. The decision also records the highest-ranked exception and the reason it was skipped. A newly delayed shipment with higher exposure can displace the current load. Once the loop selects a load, changes strictly below its rank leave that decision intact. The [agent guide](examples/README.md#run-an-agent-with-an-openai-api-token) includes the dispatch trace, a treasury approval race, a production lot investigation and a consent revocation across three programs.
+
+### Model calls, tools and authorization
+
+An `Agent` is a named loop transition. Registering `loops=[screen]` includes its model observable in the enclosing function. Each request yields a tool call or a typed final result. Declare the views, helpers and actions used by tools on the enclosing function. [Quality containment](examples/agents/quality/app.py) uses an intake agent inside `ctx.compute` and a lab lookup in the routing agent. A signed result can change the investigation team without reinterpreting the original defect report.
+
+Check access before calling a model. Bindings stay in the workflow. The [OpenAI adapter](src/mz_workflows/agents/openai.py) sends selected input, instructions, schemas and tool exchanges. It disables client retries and response storage. The application validates each returned object against its local Pydantic schema. Keep credentials out of inputs and tool results. A provider call that has already passed its last authorization check can still finish.
+
+A tool without a handler stages a proposal. Validate the decision and proposal set before declaring actions. A tool with a handler can read data or, with the right grants, await an action. An admitted commit survives a later failure. The [agent tests](tests/engine/test_agents.py) exercise these boundaries.
+
+`Limits` bounds turns, calls, proposals and the serialized request size. A final answer on the last turn succeeds. A tool request there fails before the tool runs. History defaults to all exchanges. Choose `history=4` for just the four most recent completed tool exchanges, or zero for none. Omitted exchanges remain dependencies of the reached prefix. Full history increases both prompt and storage costs. See the [scaling results](docs/plans/2026-12-13-scaling.md) for the measured costs and remaining SQL overhead.
+
+`decision.units` sums the usage in the selected answers. Enforce spending across runs and specialists with a shared `Budget` on the model observables. The default charge counts attempts. For token accounting, reserve an upper bound with `units=` on the budget and return `Measured(reply, reply.units)` from a provider annotated `Measured[Reply]`. A cache hit adds no provider charge. A per-run turn limit alone cannot bound repeated decisions.
+
+## Run an application
+
+Create an `App` with a unique build ID. Change it whenever code or configuration changes. Register each input with a schema-qualified name, a stable non-null text key and a Pydantic model describing the projected columns. Register helpers and upstream workflows before their callers. Declare `reads` and `calls` explicitly. Give every function typed positional arguments and a return annotation.
+
+Install in a fresh database containing the application views. Installation owns a new `mw` schema. Run one runtime and one worker for that database in separate terminals. Replace `my_app:app` with an importable module and attribute.
+
+```sh
+uv run python -m mz_workflows.cli install my_app:app
+uv run python -m mz_workflows.cli run my_app:app
+uv run python -m mz_workflows.cli serve my_app:app
+```
+
+Use `run my_app:app --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Wait for the runtime to print its socket address before submitting journal entries. Application input views may already contain rows.
+
+Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and helpers free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all helper inputs explicitly.
+
+```sql
+SELECT workflow, row_key, value FROM mw.workflow_outputs;
+```
+
+Invalidation immediately retracts the current return. For reporting during repair, query `mw.decision_status(workflow, row_key, last_value, valid)`. Workflow code reads a producer with `ctx.rows(producer).get(key)` and inherits its validity dependency. A successful null is a present row. Use indexing or supply a distinct default to distinguish absence. An authoritative driver removal withdraws the output.
+
+Duplicate keys block the affected key. A null key blocks the projection. Supply `readiness="schema.coverage"` when empty data could indicate a backfill or outage. That view must contain exactly one row with `ready = true` before the engine can rely on presence or absence. Without this optional check the projection is assumed complete.
+
+To reclaim unreachable history, run `uv run mz-workflows maintain --limit 128`. Run **one maintainer per installation**. It checkpoints the retained graph and drains obsolete rows in batches of whole tickets, progress markers and old images. With `enable_repeat_row` enabled, the command writes exact negative copies of the retired rows. Otherwise it deletes by ID. Only the local setup script changes this system flag. Keep the database for the lifetime of its commitments and seals.
+
+The [protocol](docs/protocol.md) explains the transaction boundaries and current limits. See [PLAN.md](PLAN.md) for tests and measurements.
