@@ -4,6 +4,24 @@
 
 Build the [vendored DDIR server](vendor/README.md) with Rust and Cargo. Run `scripts/build_ddir.sh` and paste the printed export into your shell. The server builds from this checkout.
 
+## Where DDIR differs from SQL
+
+Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30). The [implementation plan](docs/plans/2026-12-15-ddir-runtime.md) tracks the remaining work.
+
+| Decision | SQL runtime | DDIR runtime |
+| --- | --- | --- |
+| Who chooses work | A subscription hints at a job. Python opens a new transaction and reads the work again. | [Assignment](src/mz_workflows/ddir/assignment.ddp) pairs a free slot with a current driver. Its output time is the snapshot pin. Queued demand has no pin yet. |
+| What `read_at` means | A Materialize read timestamp pins the worker's transaction. | `ctx.read_at` still counts source milliseconds for deadlines. The runtime privately pins DDIR epoch E. Every dynamic lookup uses `as-of E`. Several epochs can share one source time. |
+| How results commit | A relay writes timestamps back to tables. SQL resolves the surviving prefix and maintenance copies checkpoints. | The [resolver](src/mz_workflows/ddir/resolver.ddp) checks one closed batch against the prior heads. Successful writes feed the next epoch. A worker reply always enters a later epoch. |
+| How state expires | Maintenance deletes obsolete engine records in Materialize. | [Proofs and witnesses](src/mz_workflows/ddir/graph.ddp) are replaced in the dataflow. The runtime trims lookup history through the oldest outstanding pin. |
+| What SQL readers see | Input and output views share one Materialize timeline. | A [bridge](src/mz_workflows/ddir/bridge.py) publishes each epoch's changed answers atomically. A SQL query can see newer inputs alongside older workflow answers. |
+
+**Example.** A quote waits for a worker at epoch 10. West costs $4 when a worker takes it at 12. West rises to $5 at 13. Even a fetch sent after that change reads $4 at 12. The $12 quote for three boxes can win its write but fails the live evidence check. The next invocation publishes $15. [Run this scenario](tests/ddir/test_quote.py) with `MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_quote.py`.
+
+**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal and timers. Helpers, loop repair, workflow output dependencies, effects, capacity and permanent decisions are migration work. Unsupported workflow declarations fail during installation. Use a fresh installation for each run. A disconnected worker or a failed bridge ends the experiment.
+
+## SQL reference guide
+
 [Download the interactive guide](docs/workflows.html) and open the HTML file in a browser. In **Workflows**, run Python and follow a shipping order from an input row to an output view. In **Runtime**, change a price, trace a broken read through the graph, or race two writes and see how SQL picks the winner. The guide runs offline. It models the runtime and includes excerpts from the engine code.
 
 A row in a Materialize view drives an async Python function. Its return is published in an indexed materialized view. Other workflows can read that output, and SQL tracks when the evidence behind it changes.

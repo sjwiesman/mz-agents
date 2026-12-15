@@ -1,0 +1,28 @@
+-- When should a worker take its snapshot?
+--
+-- Demand can wait for a worker. An order that changes from West to East
+-- while it waits must start with East. Capture the payload and time in
+-- the same row, at the instant the dataflow assigns a free worker.
+let slots = input 7 : (int, ());
+let done = input 8 : ((int, int), ());
+let tick = input 9 : ((), int);
+
+-- A slot can be busy across many epochs. Only a completion for this exact
+-- (slot, assignment epoch) returns it to the pool. A delayed duplicate
+-- cannot free a slot already serving a different invocation.
+var busy : ((int, int), (List(int), List(int)));
+let held = busy - (busy | join(done, (id, (o, ())) -> (id, o)));
+let occupied = held | map(((slot, _), _) -> (slot, ()));
+let running = held | map((_, o) -> (o, ()));
+let free = slots - (slots | join(occupied, (slot, _) -> (slot, ())));
+let ready_jobs = demand - (demand | join(running, (o, (v, ())) -> (o, v)));
+
+-- Match one pair per epoch. If another pair might exist, the pump drives
+-- another epoch immediately, while the first worker is still running.
+-- Only the selected driver crosses the bridge. Demand stays in DDIR.
+let worker = free | map((slot, _) -> ((), slot)) | min;
+let job = ready_jobs | map((o, _) -> ((), o)) | min;
+let selected = worker | join(job) | join(tick, (_, ((slot, o), e)) -> (o, (slot, e)));
+let assigned = selected | join(ready_jobs, (o, (id, v)) -> (id, (o, v)));
+set busy = held + (assigned | map((id, (o, _)) -> (id, o)));
+output "assigned" = assigned;

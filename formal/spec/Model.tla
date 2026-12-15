@@ -1,5 +1,8 @@
 ------------------------------- MODULE Model --------------------------------
-\* Four native tickets. The first two share a timestamp. Each close exposes
+\* Each close seals one DDIR epoch. Feedback corresponds to taking the
+\* checkpoint after every close. A read pin precedes the write epoch even
+\* when both epochs share a source clock value.
+\* Four tickets. The first two share a timestamp. Each close exposes
 \* one complete timestamp, and any closed prefix can become the checkpoint.
 EXTENDS Integers, FiniteSets
 CONSTANT Off
@@ -118,6 +121,9 @@ Retire ==
     /\ UNCHANGED <<tx, last, cut, base>>
 Next == Close \/ Checkpoint \/ Retire
 Spec == Init /\ [][Next]_vars
+\* Epochs are indivisible. All tickets at an assignment cut see the
+\* same prefix even if the source clock advances between their fetches.
+ClosedCut == \A i \in 1..last : \A j \in (last+1)..4 : Epoch(i) < Epoch(j)
 Equivalent == Image = Serial(last)
 Converged == Round(Survivors) = Survivors
 Final == [][Winners' \cap (1..last) = Winners /\ Applied' \cap (1..last) = Applied]_vars

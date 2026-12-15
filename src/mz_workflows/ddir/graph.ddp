@@ -1,0 +1,128 @@
+-- When can we use a saved answer?
+--
+-- A driver is a row that asks a workflow to run. For example, order A17
+-- asks quote to price three boxes. Its owner is the pair (quote, A17).
+-- The worker can read more rows as it runs. We save those reads with the
+-- answer. Only a change to one of them can make the answer stale.
+--
+-- The resolver above decides who may replace a proof. It does not certify
+-- that the facts in that proof are still true. A worker may have read $4
+-- just before the price rose to $5. This file keeps the $12 answer out of
+-- the live output, even if its ticket wins.
+
+-- 1. Decide what a worker would see at each key.
+--
+-- Sources arrive as signed changes. A missing key is a valid answer. Two
+-- copies, even two identical copies, mean the source cannot answer yet.
+-- A source still loading blocks every key, including keys with no row.
+let rows = input 1 : ((List(int), List(int)), List(int));
+let blocked_sources = input 2 : (List(int), ()) | distinct;
+let drivers = input 3 : (List(int), List(int));
+let counts = rows | map((k, _) -> (k, ())) | count;
+let duplicates = counts | filter((_, n) -> (n, 1) ne) | map((k, _) -> (k, ()));
+let unique_rows = rows - (rows | join(duplicates, (k, (v, ())) -> (k, v)));
+
+-- Dynamic fetches peek at all three arrangements at the assignment epoch.
+-- Empty results on all three mean authoritative absence.
+output "rows" = unique_rows;
+output "duplicates" = duplicates;
+output "blocked" = blocked_sources;
+
+-- A driver can start work only if both checks passed. Keep a separate
+-- presence test for withdrawal. A blocked or duplicate driver cannot
+-- authorize dropping a prior answer.
+let by_source = unique_rows | map(((s, k), v) -> (s, (k, v)));
+let ready = by_source - (by_source | join(blocked_sources, (s, (kv, ())) -> (s, kv)));
+let eligible = ready | join(drivers, (_, ((k, v), fn)) -> ((fn, k), v));
+let present = counts
+    | map(((s, k), _) -> (s, k))
+    | join(drivers, (_, (k, fn)) -> ((fn, k), ()));
+let blocked_workflows = drivers
+    | join(blocked_sources, (_, (fn, ())) -> (fn, ()));
+
+-- 2. Install a winning proof as one unit.
+--
+-- A result carries (encoded answer, deadline in milliseconds). A witness
+-- carries (position, source, key, expected JSON, blocked). The driver is
+-- the first witness at position -1. Empty bytes mean no answer. Even JSON
+-- null is four bytes, so a missing row and a present null stay distinct.
+let returns = input 4 : (int, (List(int), int));
+let evidence = input 5 : (int, (int, List(int), List(int), List(int), int));
+let owners = resolve::accepted | map((t, (owner, _)) -> (t, owner));
+let accepted_roots = owners | join(returns, (_, (owner, result)) -> (owner, result));
+let accepted_reads = owners | join(evidence, (_, (owner, row)) -> (owner, row));
+let replaced_roots = accepted_roots | map((owner, _) -> (owner, ()));
+
+-- New evidence replaces all old evidence for the same owner. If a driver
+-- disappeared while Python ran, discard even the newly arrived proof.
+var roots : ((List(int), List(int)), (List(int), int));
+var reads : ((List(int), List(int)), (int, List(int), List(int), List(int), int));
+let candidates = roots - (roots | join(replaced_roots, (o, (v, ())) -> (o, v))) + accepted_roots;
+let known = candidates | map((o, _) -> (o, ()));
+let absent = known - (known | join(present, (o, _) -> (o, ())));
+let withdrawn = (absent | map(((fn, k), _) -> (fn, k)))
+    - (absent | map(((fn, k), _) -> (fn, k)) | join(blocked_workflows, (fn, (k, _)) -> (fn, k)));
+let gone = withdrawn | map((o, k) -> ((o, k), ()));
+let current_roots = candidates - (candidates | join(gone, (o, (v, ())) -> (o, v)));
+let next_reads = reads - (reads | join(replaced_roots, (o, (r, ())) -> (o, r))) + accepted_reads;
+let current_reads = next_reads - (next_reads | join(gone, (o, (r, ())) -> (o, r)));
+set roots = current_roots;
+set reads = current_reads;
+
+-- 3. Compare saved answers with the facts at this epoch.
+--
+-- Join by the key that was read. Changing East cannot touch a quote that
+-- read only West. Keep the position so an early change of destination can
+-- rerun the workflow even when a later West read is blocked.
+let questions = current_reads | map((o, (p, s, k, v, b)) -> ((s, k), (o, p, v, b)));
+let unavailable = (questions | join(duplicates, (_, ((o, p, _, _), _)) -> ((o, p), ())))
+    + (questions | map(((s, _), (o, p, _, _)) -> (s, (o, p)))
+        | join(blocked_sources, (_, (op, _)) -> (op, ()))) | distinct;
+let same_value = questions
+    | join(unique_rows, (_, ((o, p, v, b), actual)) -> ((o, p), (v, b, actual)))
+    | filter((_, (v, b, actual)) -> ((b, 0) eq, (v, actual) eq) all)
+    | map((op, _) -> (op, ()));
+let missing = questions - (questions | join(counts, (k, (q, _)) -> (k, q)));
+let same_absence = missing
+    | filter((_, (_, _, v, b)) -> ((b, 0) eq, (v len, 0) eq) all)
+    | map((_, (o, p, _, _)) -> ((o, p), ()));
+let positions = questions | map((_, (o, p, _, _)) -> ((o, p), ()));
+let mismatches = positions - same_value - same_absence;
+let issues = mismatches + unavailable | distinct;
+
+-- The source clock can stand still through several engine epochs. A timer
+-- wakes on equality. A change to an earlier read always takes precedence.
+let clock = input 6 : ((), int);
+let timers = current_roots
+    | filter((_, (_, due)) -> (due, 0) gt)
+    | map((o, (_, due)) -> ((), (o, due)));
+let awake = timers | join(clock, (_, ((o, due), now)) -> (o, (due, now)))
+    | filter((_, (due, now)) -> (due, now) le) | map((o, _) -> (o, ()));
+-- Once a timer is due, wait for the resulting work to finish. Only future
+-- deadlines need to drive another tick on a quiet source.
+output "next_timer" = timers | join(clock)
+    | filter((_, ((_, due), now)) -> (due, now) gt)
+    | map((_, ((_, due), _)) -> ((), due)) | min;
+let first = issues | map(((o, p), _) -> (o, p)) | min | map(op -> (op, ()));
+let waiting = first | join(unavailable, ((o, _), _) -> (o, ()));
+let invalid = (first | map(((o, _), _) -> (o, ()))) + awake | distinct;
+
+-- 4. Decide what to publish and what to run.
+--
+-- A prior complete result survives suspension only in the diagnostic view.
+-- A withdrawal clears both views. A newly restored witness can make a
+-- previous proof live again without any call to Python.
+let completed = current_roots | filter((_, (v, _)) -> (v len, 0) gt) | map((o, (v, _)) -> (o, v));
+let live = completed - (completed | join(invalid, (o, (v, ())) -> (o, v)));
+var previous : ((List(int), List(int)), List(int));
+let clear = (completed | map((o, _) -> (o, ()))) + gone;
+let standing = previous - (previous | join(clear, (o, (v, ())) -> (o, v))) + completed;
+set previous = standing;
+output "live" = live;
+output "standing" = standing;
+
+-- An invalid owner can run as soon as the first problem is answerable.
+-- Drivers with no proof start immediately. A sleeping proof waits quietly.
+let fresh = eligible - (eligible | join(known, (o, (v, ())) -> (o, v)));
+let changed_owners = invalid - waiting;
+let demand = fresh + (eligible | join(changed_owners, (o, (v, ())) -> (o, v)));

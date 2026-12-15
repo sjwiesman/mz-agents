@@ -112,3 +112,30 @@ theorem precedes_timeout (row deadline timeout : Nat)
   omega
 
 end MzAgents.Capacity
+
+namespace MzAgents.Assignment
+
+/-- A closed assignment remains readable after further input progress.
+    The trim floor accounts for both queued and active assignments. -/
+theorem readable (epoch frontier nextFrontier floor : Nat)
+    (closed : epoch < frontier) (progress : frontier ≤ nextFrontier)
+    (retained : floor ≤ epoch) :
+    floor ≤ epoch ∧ epoch < nextFrontier := by
+  omega
+
+/-- Each dynamic lookup takes the assignment epoch. Two assignments can
+    share a source clock value and still observe different inputs. -/
+structure Assignment where
+  epoch : Nat
+  millis : Nat
+
+def fetch {α : Type} (history : Nat → α) (job : Assignment) : α :=
+  history job.epoch
+
+theorem pin_across_progress {α : Type} (before after : Nat → α) (job : Assignment)
+    (upper : Nat) (closed : job.epoch < upper)
+    (sealed : ∀ t, t < upper → before t = after t) :
+    fetch before job = fetch after job :=
+  sealed job.epoch closed
+
+end MzAgents.Assignment

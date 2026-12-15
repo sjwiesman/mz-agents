@@ -1,6 +1,8 @@
 # Materialized workflow model
 
-A worker proposes immutable facts. Materialize orders proposals, derives which survive, and decides which surviving facts are current enough to use. **Winning a write and having authority to act are separate conditions.** A winning proof can go stale while an operation waits for delivery.
+On this branch [DDIR](../src/mz_workflows/ddir/resolver.ddp) resolves one closed epoch at a time. The image after a close feeds the next epoch directly. [Assignments](../src/mz_workflows/ddir/assignment.ddp) pin the closing state at epoch E before any invocation leaves the runtime. The SDK sees the corresponding source time in milliseconds. Many epochs may share that time. Each lookup stays at E while later writes continue, and the trace floor never exceeds the oldest in-flight assignment. A returned ticket enters a strictly later epoch. [Bridge tests](../tests/ddir/test_quote.py) cover delayed reads while another worker makes progress. Mirror publication is asynchronous with respect to application inputs.
+
+The remaining sections describe the SQL reference and the obligations for each feature as it moves to DDIR. A worker proposes immutable facts. Materialize orders proposals, derives which survive, and decides which surviving facts are current enough to use. **Winning a write and having authority to act are separate conditions.** A winning proof can go stale while an operation waits for delivery.
 
 Start with the [resolver theorem](lean/Model.lean) and the [bounded resolver](spec/Model.tla). The remaining models isolate the obligations of the graph, loops, effects, capacity and history. Each section links to the implementation and to tests of the actual SQL. Lean checks mathematical statements about the definitions here. TLC explores finite instances and interleavings. The correspondence to the implementation is reviewed by hand.
 
