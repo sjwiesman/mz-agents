@@ -20,10 +20,11 @@ The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps,
 
 ## Explore the examples
 
-The [example guide](examples/README.md) has eleven workflows and three OpenAI agent demos. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
+The [example guide](examples/README.md) has twelve workflows and three OpenAI agent demos. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
 
 | Question | Start here |
 | --- | --- |
+| Can I reserve inventory and credit atomically? | [Checkout](examples/workflows/checkout/app.py) |
 | Can I correct one sample without replaying the batch? | [Inspection](examples/workflows/inspection/app.py) |
 | Can two teams share one reservation? | [Studios](examples/workflows/studios/app.py) |
 | What happens when an invoice is paid or its grace period changes? | [Dunning](examples/workflows/dunning/app.py) |
@@ -191,6 +192,90 @@ A permanent resource cannot be demoted, automatically released or changed. A mis
 Use `await ctx.all(a, b, a)` for independent observation and action handles. The SDK fetches each distinct answer once at the same timestamp and preserves argument order. It returns a tuple or raises the first definitive refusal in argument order after all answers arrive. A refusal leaves successful siblings in place. Use sequential awaits when a result determines whether another action may proceed. Compute helpers can only read.
 
 Pass an absolute timezone-aware datetime to `sleep_until`. Materialize wakes the workflow at the deadline or when its evidence changes. A future timer publishes declarations without producing a return value. A previous return stays visible for reporting with `valid = false`.
+
+## Allocate shared capacity
+
+Use an allocation to take several resources together. In [checkout](examples/workflows/checkout/app.py), two orders can compete for the same item, the same buyer's credit, or both. The workflow awaits an ordinary action. Materialize executes it locally.
+
+```python
+inventory = app.view("app.inventory", "sku", Inventory)
+stock = app.capacity(over=inventory, limit="units")
+
+
+@app.allocation(key=lambda cart: cart.id)
+def reserve(cart: Cart):
+    for sku, units in cart.lines.items():
+        yield stock.consume(sku, units)
+
+
+@app.workflow(over=orders, maintain=[reserve], commit=[reserve])
+async def fulfill(ctx: Ctx, order: Order) -> str:
+    try:
+        if order.paid:
+            await ctx.commit(reserve, order.cart)
+            return "confirmed"
+        await ctx.maintain(reserve, order.cart)
+        return "reserved"
+    except EffectFailed:
+        return "declined" if order.paid else "backordered"
+```
+
+The capacity view supplies a nonnegative integer limit per text key. Supply excludes deductions made by this allocation system. For example, publish total receipts from a warehouse. The engine subtracts the units held and committed by workflows. A missing, invalid or ambiguous limit blocks increases until authoritative data arrives. A known zero can return a refusal.
+
+The allocation key identifies a cart. Each consumption key identifies a partition such as a SKU. The deterministic policy takes one typed target and yields one or more positive integer demands. Repeated keys add together. The runtime evaluates the policy from the target. SQL applies every adjustment atomically. A successful await returns that typed target as its receipt.
+
+| What happened | What the workflow sees |
+| --- | --- |
+| A hold cannot fit | `EffectFailed`. Keep declaring the hold to retry automatically when capacity returns. |
+| A replacement cannot fit | The previous quantities remain held. The refusal describes the proposed replacement. |
+| A commit cannot fit | A permanent refusal for this identity. A new attempt requires a new business key. |
+| Payment arrives | An exact target held by this owner promotes without consuming again. Confirm any resize before changing to commit. |
+| A hold is withdrawn | SQL releases the last confirmed quantities. A committed allocation stays charged. |
+
+A lower supply can leave availability negative. Existing holdings remain valid. Reductions and releases can still proceed. To inspect balances, query the indexed view `mw.capacity_usage` by `source`, `field` and `partition_key`. It returns `supply`, `used` and `available` at the published prefix.
+
+Allocation workflows can use direct view reads, loops, helpers, ordinary provider actions and nonexpiring observations. Registration rejects dependencies on other workflow outputs or expiring observations, including through helpers. The [ordering protocol](docs/protocol.md#allocation-actions) needs complete input coverage. Competing proposals resolve in native timestamp and ticket order. There is no FIFO or starvation guarantee.
+
+Use one allocation for an atomic group. Independent `ctx.all` siblings can succeed separately. If shipping depends on a reservation, await it first. In a saga an owned allocation against a gross limit has automatic compensation. Give each reversible stage its own immutable business key. A reused receipt confers no right to release another command's stock.
+
+Run `uv run python -m examples.workflows.checkout.demo` to try a restock, a promotion and a credit refusal.
+
+### When the warehouse reports remaining stock
+
+Use a fresh quantity observable if the warehouse already deducts purchases from the number it returns. **A successful purchase must mean the debit is visible to any read started afterwards.** An order acknowledgement that only queues shipment cannot provide that guarantee. An `EffectFailed` response must mean nothing was deducted.
+
+```python
+@app.observable(ttl_ms=30_000)
+async def available(sku: str) -> int:
+    return await warehouse.available(sku)
+
+
+inventory = app.capacity(over=available)
+
+
+@app.action(key=lambda order: order.id)
+async def purchase(order: Order) -> str:
+    return await warehouse.purchase(order)
+
+
+@app.allocation(applied_by=purchase)
+def stock(order: Order):
+    yield inventory.consume(order.sku, order.units)
+
+
+@app.workflow(over=orders, commit=[stock, purchase])
+async def fulfill(ctx: Ctx, order: Order) -> str:
+    await ctx.commit(stock, order)
+    return await ctx.commit(purchase, order)
+```
+
+`applied_by` gives the allocation the purchase's key and target type. It never calls the provider on its own. Await the allocation before the purchase. Keep the command available through both awaits. Withdrawing it between commitments can strand a charge because there is no definitive purchase outcome. Use a stable, unique business key. Use `maintain(stock, order)` for a reversible hold before committing the identical target.
+
+For ten items and a purchase of two, the resolver first records ten reported, two outstanding and eight available. A fresh read after the purchase reports eight and clears the two outstanding units in one ticket. Availability stays at eight. The permanent receipts survive. If another purchase crosses the read, the affected limit is unavailable until a clean sample arrives. A busy partition can wait through several reads. Other partitions continue.
+
+The observable takes one text key and returns a nonnegative integer. Its TTL schedules refresh for active demand, including backorders. A settled purchase triggers reconciliation even if the driver disappears. An invalid or unavailable response leaves the charge in place and the affected key waits for another read. Quantity observables require a TTL and do not support `calls=`. One paired allocation may cover several sampled keys. Keep gross view limits and local saga inverses out of that allocation. The warehouse must enforce its own stock limits if other channels can sell between reads.
+
+Run `uv run python -m examples.workflows.warehouse.demo` to buy two items, then the remaining eight. The [example](examples/workflows/warehouse/app.py) uses an in-process warehouse for the demo. The [stock study](docs/plans/2026-12-15-stock-only.md) explains why a passive feed of numbers is insufficient.
 
 ## Bound provider work
 

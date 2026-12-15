@@ -7,26 +7,26 @@ Start with the [resolver theorem](lean/Model.lean) and the [bounded resolver](sp
 ## Assumptions
 
 - One live runtime relays complete native timestamps from `SUBSCRIBE`. Progress strictly past a timestamp closes it. Every ticket at that timestamp becomes visible together. Ticket order breaks ties. No earlier ticket can arrive after closure.
-- Trusted writers use fresh tickets, one snapshot per evaluation, one atomic insert per proposal, one access per key and at least one write. A pin is nonnegative. Each quota lane has one nonnegative charge and one absolute ceiling.
-- Worker code is deterministic given explicit inputs, recorded reads and children. A read includes absence. Calls with effects are represented by declarations and receipts. The runtime checks authorization at delivery.
-- A provider's actual charge is bounded by its quote. An unresolved call can stay unresolved. Only the finite `Cycle` progress check assumes fair execution and eventual replies.
+- Trusted writers use fresh tickets, one snapshot per evaluation, one atomic insert per proposal, one access per key and at least one write. A pin is nonnegative. Provider charges are nonnegative with an absolute ceiling. Fixed local allocations have one signed adjustment per key. Only the verified lifecycle can reduce usage.
+- Worker code is deterministic given explicit inputs, recorded reads and children. A read includes absence. Calls with effects are represented by declarations and receipts. The runtime checks provider authorization at delivery. A local allocation validates its covered evidence during resolution.
+- A provider's actual charge is bounded by its quote. An unresolved call can stay unresolved. The finite `Cycle` progress check assumes fair execution and eventual replies. The `Hold` check assumes weak fairness for continuously enabled holds.
 - Failure recovery, resuming subscriptions, mixed code versions and provider internals are outside the model. The [earlier models](https://github.com/sjwiesman/mz-agents/tree/78c90ebb25b1fda406d5b9c1105fc1f590215cb7/formal) are available in Git history.
 
 ## Resolver
 
 [SQL](../src/mz_workflows/runtime/sql/prefix.sql) · [Lean](lean/Resolver.lean) · [TLC](spec/Model.tla) · [Materialize tests](../tests/engine/test_prefix.py)
 
-Sort closed tickets by `(epoch, ticket)`. A ticket survives exactly when all three conditions hold.
+Sort closed tickets by `(epoch, ticket)`. A ticket is fresh when its pin strictly precedes its epoch and every earlier surviving write to an ordinary key it accesses has epoch at most the pin. A charge fits if the signed sum on every checked lane, including that adjustment, is at most its ceiling.
 
-1. The pin precedes the ticket's epoch.
-2. For every ordinary key read or written, every earlier surviving write to that key has epoch at most the pin.
-3. For every quota lane, the sum of earlier surviving debits plus this charge fits its ceiling.
+- A stale ticket has no footprint. A fresh provider reservation that cannot fit also writes nothing.
+- A fresh local shortage writes the resource, reservation and refusal. It changes no lane. This decision advances the ordinary conflict keys and can invalidate a later reader.
+- A fresh request that fits writes all keys and adjusts every lane atomically.
 
-Only winners advance versions and debit lanes. For example, three proposals read the same initial state. A writes x, B writes x and y, C writes y. In that order A wins, B loses on x, and C wins. B leaves no footprint on y. The same rule applies if B loses on a quota lane.
+For example, three proposals read the same initial state. A writes x, B writes x and y, C writes y. In that order A wins, B loses on x, and C wins. B's stale proposal leaves no footprint on y.
 
 `sweep` evaluates all decisions against a candidate set of winners. Each decision depends only on earlier tickets, so each round fixes at least one more position. `unique` characterizes the fixed point. `converges` reaches it within the list length from any same-length vector of guesses. `serial` equates the full winner history with a serial fold over key versions and lane totals. [`equivalent`](lean/Model.lean) combines these results for any closed suffix. `finality` preserves every old verdict under extension. The round bound is for this mathematical iteration. Materialize can use a different execution schedule.
 
-TLC compares the recursive result and its checkpoint image against an independent serial oracle. It explores four tickets, a timestamp tie, two keys, two lanes, stale and invalid pins, and optional checkpoints between closes. The oracle retains all input tickets. The recursive calculation only consults the image and the tail. Mutations exercise a missing read, a losing predecessor that still writes or spends, an ignored tie, a non-strict pin, a missing quota check and a forgotten checkpoint.
+TLC compares the recursive result and its checkpoint image against an independent serial oracle. It explores four tickets, a timestamp tie, two keys, two lanes, signed changes, local refusals, stale and invalid pins, and optional checkpoints between closes. The oracle retains all input tickets. The recursive calculation only consults the image and the tail. Mutations exercise a missing read, a losing predecessor that still writes or spends, a missing denial, an ignored tie, a non-strict pin, a missing quota check and a forgotten checkpoint.
 
 ## Graph
 
@@ -80,13 +80,27 @@ Payload retention is a separate obligation. Keep the selected roots and their de
 
 A journal append is a blind write at pin zero to a key scoped by stream and request ID. The first surviving body wins. Ranking those bindings by native epoch and ticket gives a dense, one-based ordinal per stream. Lean proves uniqueness and preservation of prior positions under arbitrary subsequent appends. TLC checks two streams, duplicate requests, ties and stable published entries.
 
-## Research on signed capacity
+## Local allocations
 
-The [reference resolver](../tests/reference/capacity_resolver.sql) uses a separate experimental contract. Gross requirements are checked against room before any changes from the same allocation. A stale ticket binds nothing. A shortage can bind an explicit fallback with zero consumption. A provider reservation has no fallback and can wait. For an unchanged mark and limit, the difference of signed totals since the pin must equal the change to active load. The existing rolling provider rule uses the weaker one-sided bound in [Quota](lean/Quota.lean).
+[Admission SQL](../src/mz_workflows/runtime/sql/requests.sql) · [Accounting](lean/Capacity.lean) · [Lifecycle](spec/Hold.tla) · [Engine tests](../tests/engine/test_local_actions.py)
 
-[Capacity in Lean](lean/Capacity.lean) proves the threshold transformation, the conditional live-load equivalence, a bound on checked increases and signed checkpoint arithmetic. [Capacity in TLC](spec/Capacity.tla) interleaves pins and closes of four requests on two resources with a capacity revision. It compares verdicts and totals against an independent count of accepted requests. Mutations allow a stale choice, let a credit fund its own prerequisite, partially apply a loser or drop a credit. These checks cover the [experimental accounting](../docs/plans/2026-12-15-capacity.md). The installed resolver theorem covers nonnegative charges. Full refinement of the signed SQL, input coverage and lifecycle authorization remain open.
+The registered policy supplies only positive fixed units. The confirmed target supplies the previous contributions. Per partition adjustment equals target minus previous. A failed replacement changes no contribution. An exact promotion spends zero, and withdrawing a hold applies the negative of the confirmed target. An authorized inverse has a unique commitment identity and a single access to the resource that owns the inverse. The signed prefix therefore counts current usage. A later decrease in supply can produce negative availability without revoking any earlier decision.
 
-The [local action experiment](../docs/plans/2026-12-15-local-actions.md) settles a fixed inventory action locally. The replacement identity and transition bound in [Capacity](lean/Capacity.lean) apply to one item. [Hold](spec/Hold.tla) models two clients, dynamic supply, replacement, promotion, denial and withdrawal. Its usage equals the sum of confirmed contributions. An increase must fit. An exact promotion or release remains valid after supply falls. A continuously feasible waiter leaves the feasible waiting state under weak fairness. The [engine tests](../tests/engine/test_local_actions.py) cover the ordering feed, guards and receipts, including an overtaking schedule when feasibility is intermittent. The conditional model gives no guarantee against starvation under churn.
+The combined input feed covers direct views, driver absence, readiness and supply changes. Each closed timestamp installs a synthetic revision before same-time proposals. A version read fences an in-flight decision against an intervening change. Receipts and observation fingerprints use resource versions. Inputs that can expire independently or depend on transitive producer authority require additional coverage. The [protocol](../docs/protocol.md#allocation-actions) states the registration restrictions and trust boundary.
+
+The resolver theorem uses separate outcomes for skip, deny and accept. A denied transaction enters the survivor history with an empty lane set. Its ordinary writes remain visible. The signed checkpoint lemma and the replacement identity apply independently per key. [Hold](spec/Hold.tla) checks two clients, dynamic supply, replacement, promotion, denial and withdrawal. Its usage equals the sum of confirmed contributions. A continuously feasible waiter leaves the feasible waiting state under weak fairness. The overtaking test demonstrates why this gives no guarantee against starvation under churn.
+
+The [broader capacity model](spec/Capacity.tla) also compares gross prerequisites, signed changes and revisions against independent business outcomes. Arbitrary credits, business fallbacks and price revaluation remain [research extensions](../docs/plans/2026-12-15-capacity.md). The proofs assume authorized adjustments and complete input coverage. The worker, SQL implementation and relay are tested against these contracts.
+
+### Fresh remaining quantities
+
+[SQL](../src/mz_workflows/runtime/sql/requests.sql) · [Lean](lean/Reconciliation.lean) · [TLC](spec/Sample.tla) · [Materialize tests](../tests/engine/test_stock_only.py)
+
+An applied allocation commits a charge. A matching provider may begin after the exact acquisition. Success means every subsequent quantity read reflects the whole purchase. A refusal means no debit. Skips never discharge the charge. Each accepted refresh advances its local start pin from L to P. It publishes the observed quantity and subtracts the sum of matched terminal units in (L, P]. Limit and sample head are ordinary conflict keys, so two proposals prepared against the same version cannot both clear those units. Checkpoint replacement preserves both keys and the remaining signed total.
+
+A read starts without an open application. If an application with reservation epoch at or before publication has not settled by P, it might already be reflected. SQL suppresses both positive admission and shortage until the ambiguity clears. A later reservation cannot have reached the provider before publication. The source must expose completed debits to subsequent reads. Other external writers may still change stock after sampling.
+
+Lean checks interval addition, the overlap error bound and equality for clean reads. TLC interleaves two unit purchases, their physical changes and definitive outcomes with two sampling attempts. The accounting invariant checks duplicate releases. The clean-read invariant checks the visible balance against the covered purchases. Both mutations violate their intended invariant. The generic resolver model also includes a signed release with an ordinary key write. The tests cover overlap, partial visibility across partitions, receipt replay, refused delivery, and checkpoint replacement. Permanent identities still require storage.
 
 ## Running the checks
 
@@ -103,4 +117,4 @@ Set `TLA2TOOLS` to an existing jar's absolute path, `JAVA` to a Java executable,
 
 Lean compiles each imported proof module with warnings treated as errors. [Audit](lean/Audit.lean) checks elaborated declarations and rejects added axioms or theorem dependencies beyond `propext`, `Classical.choice` and `Quot.sound`.
 
-The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) has a separate suite. Its [witness](spec/Freeze.tla) demonstrates why checking before closure can disagree with a later delivery check. Run `formal/spec/check.sh --research` and `formal/lean/check.sh --research` to check the freeze, signed capacity and local hold experiments.
+The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) has a separate suite. Its [witness](spec/Freeze.tla) demonstrates why checking before closure can disagree with a later delivery check. Run `formal/spec/check.sh --research` and `formal/lean/check.sh --research` to check the freeze experiment.

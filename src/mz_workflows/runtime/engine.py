@@ -32,6 +32,8 @@ async def step(db: AsyncConnection, socket: ServerConnection, app: App, hint: Hi
     kind, owner, resource, token = hint
     if kind == "evaluate":
         proposal = await cycle.evaluate(db, socket, app, owner)
+    elif kind == "sample":
+        proposal = await cycle.sample(db, socket, app, resource)
     elif kind == "reserve":
         proposal = await cycle.reserve(db, owner, resource)
     else:
@@ -84,7 +86,7 @@ async def listen(
     async with await connect(db_url) as clock:
         if await one(clock, "SELECT manifest FROM installed") != (manifest,):
             raise ProtocolError("deployment mismatch")
-        async with feed(db_url) as stream, asyncio.TaskGroup() as tasks:
+        async with feed(db_url, guarded=bool(app.capacities)) as stream, asyncio.TaskGroup() as tasks:
             pump = tasks.create_task(relay(clock, stream))
             sub = tasks.create_task(subscribe(db_url, queue))
             try:

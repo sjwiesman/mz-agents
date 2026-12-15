@@ -109,6 +109,7 @@ SELECT eid, (d.value->>'pos')::int AS pos, d.value->>'resource' AS resource,
        d.value->>'payload' AS payload, d.value->'quotes' AS quotes, (d.value->>'awaited')::bool AS awaited,
        (d.value->>'promote_ms')::bigint AS promote_ms,
        (d.value->>'can_update')::bool AS can_update,
+       nullif(d.value->'allocation', 'null'::jsonb) AS allocation,
        body->>'owner' AS declarer
 FROM nodes, jsonb_array_elements(body->'declarations') d;
 

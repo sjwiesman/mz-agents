@@ -30,6 +30,7 @@ class Declaration(NamedTuple):
     awaited: bool = False
     promote_ms: int | None = None
     can_update: bool = True
+    allocation: dict[str, int] | None = None
 
 
 class Observation(NamedTuple):
@@ -112,7 +113,8 @@ class Ledger:
             declaration.payload,
             costs,
             promote_ms=delay,
-            can_update=action.updater is not None,
+            can_update=action.local or action.updater is not None,
+            allocation=self.app.demands(action, declaration.payload),
         )
 
     def answer(self, declaration: pb.Declaration, row: tuple | None) -> pb.Answer:

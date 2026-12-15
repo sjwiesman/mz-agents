@@ -167,7 +167,7 @@ async def repair(db: DB, job: Work, blocked: Proof | None = None) -> list[Proof]
                 )
             ).fetchall()
             p.declarations = [
-                Declaration(*d[:6], lanes(business=d[6:9], provider=d[9:12]), d[12] and blocked is None)
+                Declaration(*d[:6], lanes(business=d[6:9], provider=d[9:12]), awaited=d[12] and blocked is None)
                 for d in declarations
                 if blocked is None or d[0] < pos
             ]

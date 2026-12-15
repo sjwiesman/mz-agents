@@ -2,6 +2,11 @@ CREATE TABLE deployment (manifest text);
 CREATE VIEW installed AS SELECT * FROM deployment;
 CREATE DEFAULT INDEX ON installed;
 
+-- A NULL field selects a fresh quantity observable. Each provider is
+-- bound to one allocation, with an identical target and business key.
+CREATE TABLE applications (allocation text, provider text);
+CREATE TABLE capacities (prefix text, source text, field text);
+CREATE TABLE guarded_sources (source text);
 CREATE TABLE drivers (workflow text, source text);
 CREATE TABLE limits (budget text, capacity bigint, window_ms bigint);
 
@@ -9,7 +14,7 @@ CREATE TABLE observation_limits (provider text, ttl_ms bigint);
 
 -- A reservation is one immutable attempt. Its ticket is the operation ID.
 -- The submitted value freezes the provider arguments and all quotes.
--- A reply is a separate surviving transaction, keyed by that exact ID.
+-- Only local allocations can propose their own settlement atomically.
 CREATE VIEW reservations AS
 SELECT
     ticket AS operation, epoch, body->>'owner' AS owner,
@@ -17,7 +22,7 @@ SELECT
     body->>'kind' AS kind, body->>'action' AS action, body->>'subkey' AS subkey,
     (body->>'held_since')::bigint AS held_since, body->>'receipt_operation' AS receipt_operation,
     body->>'target' AS target, body->>'previous' AS previous, body->>'receipt' AS receipt,
-    body->'quotes' AS quotes
+    body->'quotes' AS quotes, nullif(body->'allocation', 'null'::jsonb) AS allocation
 FROM (
     SELECT ticket, epoch, val::jsonb AS body FROM committed_writes WHERE scope = 'reserve'
 ) r;
@@ -60,10 +65,11 @@ CREATE INDEX confirmed_idx ON confirmed (owner);
 -- answer against the same applied state so owners cannot wake each other
 -- into a cycle of failed acquisitions. A success changes that state.
 CREATE VIEW current_refusals AS
-SELECT o.*
+SELECT DISTINCT ON (o.resource, o.kind, o.owner, o.target) o.*
 FROM operations o LEFT JOIN confirmed a USING (resource)
 WHERE o.kind IN ('maintain', 'commit') AND o.status = 'refusal'
-  AND (a.operation IS NULL OR o.epoch > a.epoch);
+  AND (a.operation IS NULL OR o.epoch > a.epoch)
+ORDER BY o.resource, o.kind, o.owner, o.target, o.epoch DESC, o.operation DESC;
 
 -- NULL reader or mode means any owner or lifecycle can reuse the result.
 -- A local promotion leaves the underlying holding visible until it settles.

@@ -52,7 +52,7 @@ jobs:
           uv run python -m tests.protocol.vectors
           uv run python -m tests.protocol.fixtures
           git diff --exit-code
-      - run: uv run pytest -q tests/protocol
+      - run: uv run pytest -q tests/protocol tests/sdk
       - name: Wait for Materialize
         run: |
           for _ in {1..90}; do

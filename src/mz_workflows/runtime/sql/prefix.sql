@@ -71,9 +71,9 @@ WHERE epoch > cut;
 
 CREATE INDEX ordered_key ON ordered_accesses (scope, k);
 
--- A quota write carries [units, ceiling]. The ceiling is the cumulative
--- admitted amount at the pin plus available capacity then. Refunds and
--- time expiry can only create room. Never subtract them from this counter.
+-- Each quota write carries [units, ceiling]. Provider quotes use a
+-- conservative cumulative ceiling. Fixed allocations check the current
+-- supply and allow negative adjustments only from verified receipts.
 CREATE VIEW debits AS
 SELECT ticket, epoch, k, (val::jsonb->>0)::numeric AS units,
        (val::jsonb->>1)::numeric AS ceiling
@@ -82,28 +82,35 @@ FROM ordered_accesses WHERE scope = 'quota';
 CREATE VIEW frozen_totals AS
 SELECT k, (val::jsonb->>0)::numeric AS total FROM frozen WHERE scope = 'quota';
 
--- Edges only point backwards in (epoch, ticket) order. Reject a proposal
--- when a surviving predecessor changed any accessed key since its pin.
--- A rejected writer contributes no changes to ANY key. For example, with
--- A(x), B(x,y), C(y) at the same prefix, losing B to A lets C survive.
--- Taking the first writer per key independently would discard C.
-CREATE VIEW survivors AS
+-- A local action proposes its own settlement. Both outcomes bind the
+-- action and its receipt. Only success spends or restores units. Remote
+-- provider settlements refer to a different reservation ticket.
+CREATE VIEW local_tickets AS
+SELECT ticket FROM ordered_accesses WHERE scope = 'settle' AND k = ticket;
+
+-- Only earlier surviving writes can invalidate a candidate. Stale work
+-- writes nothing. A provider shortage waits. A local shortage publishes
+-- a refusal on its action keys and contributes no changes on any lane.
+CREATE VIEW validations AS
 WITH MUTUALLY RECURSIVE
     committed (ticket text, epoch bigint, scope text, k text) AS (
         SELECT a.ticket, a.epoch, a.scope, a.k
         FROM ordered_accesses a
-        WHERE a.writes AND a.seen >= 0 AND a.seen < a.epoch
-          AND NOT EXISTS (
-            SELECT 1 FROM aborted b WHERE a.ticket = b.ticket
-        )
+        WHERE a.writes
+          AND NOT EXISTS (SELECT 1 FROM stale s WHERE s.ticket = a.ticket)
+          AND ((a.scope IN ('reserve', 'settle', 'resource') AND a.ticket IN (SELECT ticket FROM local_tickets))
+               OR NOT EXISTS (SELECT 1 FROM short h WHERE h.ticket = a.ticket))
     ),
-    admitted (ticket text, epoch bigint, k text, units numeric) AS (
+    applied (ticket text, epoch bigint, k text, units numeric) AS (
         SELECT d.ticket, d.epoch, d.k, d.units
         FROM debits d JOIN committed c USING (ticket, epoch, k)
         WHERE c.scope = 'quota'
     ),
-    aborted (ticket text) AS (
-        -- A frozen predecessor cannot itself lose to a tail proposal.
+    stale (ticket text) AS (
+        SELECT ticket FROM ordered_accesses WHERE seen < 0 OR seen >= epoch
+
+        UNION
+
         SELECT a.ticket
         FROM ordered_accesses a JOIN frozen f USING (scope, k)
         WHERE a.scope <> 'quota' AND a.seen < f.epoch
@@ -111,43 +118,57 @@ WITH MUTUALLY RECURSIVE
         UNION
 
         SELECT a.ticket
-        FROM ordered_accesses a
-        JOIN committed c USING (scope, k)
+        FROM ordered_accesses a JOIN committed c USING (scope, k)
         WHERE a.scope <> 'quota' AND a.seen < c.epoch
           AND (c.epoch, c.ticket) < (a.epoch, a.ticket)
-
-        UNION
-
-        -- Only earlier survivors spend capacity. Failure in either lane
-        -- removes this entire request from every lane and resource.
+    ),
+    short (ticket text) AS (
+        -- A NULL ceiling denotes an unconditional signed adjustment.
+        -- The candidate's own credits cannot fund its prerequisites.
         SELECT d.ticket
         FROM debits d
         LEFT JOIN frozen_totals f USING (k)
-        LEFT JOIN admitted p ON d.k = p.k AND (p.epoch, p.ticket) < (d.epoch, d.ticket)
+        LEFT JOIN applied p ON d.k = p.k AND (p.epoch, p.ticket) < (d.epoch, d.ticket)
+        WHERE d.ceiling IS NOT NULL
         GROUP BY d.ticket, d.k, d.units, d.ceiling, f.total
         HAVING coalesce(f.total, 0) + coalesce(sum(p.units), 0) + d.units > d.ceiling
     )
-SELECT DISTINCT ticket, epoch FROM committed;
+SELECT DISTINCT a.ticket, a.epoch,
+    CASE WHEN EXISTS (SELECT 1 FROM stale s WHERE s.ticket = a.ticket) THEN 'retry'
+         WHEN NOT EXISTS (SELECT 1 FROM short h WHERE h.ticket = a.ticket) THEN 'accept'
+         WHEN EXISTS (SELECT 1 FROM committed c WHERE c.ticket = a.ticket) THEN 'deny'
+         ELSE 'wait' END AS verdict
+FROM ordered_accesses a;
+
+CREATE INDEX validations_key ON validations (ticket);
+
+CREATE VIEW survivors AS
+SELECT ticket, epoch FROM validations WHERE verdict IN ('accept', 'deny');
 
 CREATE INDEX survivors_idx ON survivors (ticket);
 
--- A pending proposal has no decision. Only a closed winner can change
--- a published value or expose an immutable request to an external caller.
 CREATE VIEW decisions AS
-SELECT DISTINCT a.ticket, a.epoch, s.ticket IS NOT NULL AS accepted
-FROM ordered_accesses a LEFT JOIN survivors s USING (ticket);
+SELECT ticket, epoch, verdict IN ('accept', 'deny') AS accepted FROM validations;
 
 CREATE INDEX decisions_idx ON decisions (ticket);
 
+-- The checkpoint stores the chosen body. Freezing both alternatives would
+-- allow an unrelated capacity change to reopen an old decision.
 CREATE VIEW committed_writes AS
 SELECT ticket, epoch, scope, k, val FROM frozen
 UNION ALL
-SELECT a.ticket, a.epoch, a.scope, a.k, a.val
-FROM ordered_accesses a JOIN survivors s USING (ticket, epoch)
-WHERE a.writes;
+SELECT a.ticket, a.epoch, a.scope, a.k,
+       CASE WHEN v.verdict = 'deny' AND a.scope = 'settle'
+            THEN '{"status":"refusal","refusal":"insufficient capacity","units":0}'
+            ELSE a.val END
+FROM ordered_accesses a JOIN validations v USING (ticket, epoch)
+WHERE a.writes AND (
+    v.verdict = 'accept'
+    OR (v.verdict = 'deny' AND a.scope IN ('resource', 'reserve', 'settle'))
+);
 
--- This counter is monotone even when usage drops. The checkpoint replaces
--- its entire prefix with one amount, preserving all outstanding quotes.
+-- Provider charges remain monotone across refunds. A capacity lane stores
+-- the signed sum of acquisitions and releases. Both compact to one total.
 CREATE VIEW admitted_totals AS
 SELECT k, sum((val::jsonb->>0)::numeric) AS total
 FROM committed_writes WHERE scope = 'quota' GROUP BY k;

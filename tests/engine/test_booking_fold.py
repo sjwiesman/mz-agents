@@ -54,7 +54,7 @@ class State(BaseModel):
 
 app = App("fold-study")
 active = app.view("mw.active_books", "symbol", Book)
-limits = app.view("mw.capacities", "symbol", Capacity)
+limits = app.view("mw.market_capacity", "symbol", Capacity)
 pages = app.view("mw.order_pages", "symbol", Page)
 slots = app.view("mw.order_slots", "slot", Order)
 
@@ -144,7 +144,7 @@ async def direct(writer, worker, ticket, symbol):
         if job.action != "invoke" or job.fn != "inline" or len(proofs) != 1:
             raise ValueError("expected a single root")
         root = proofs[0]
-        expected = {("mw." + name, symbol) for name in ("capacities", "order_pages")}
+        expected = {("mw." + name, symbol) for name in ("market_capacity", "order_pages")}
         if root.result is None or {(source, key) for _, source, key, _, _ in root.reads} != expected:
             raise ValueError("uncovered read or incomplete page")
         row = await graph.one(

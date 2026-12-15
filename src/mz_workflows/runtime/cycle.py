@@ -16,6 +16,7 @@ from mz_workflows.runtime.evidence import node_key
 from mz_workflows.runtime.graph import header, one
 from mz_workflows.runtime.prefix import Key, Proposal, append
 from mz_workflows.sdk.app import encode
+from mz_workflows.sdk.policy import integer
 from mz_workflows.sdk.spans import SPAN
 
 
@@ -61,6 +62,40 @@ async def evaluate(db: AsyncConnection, socket: ServerConnection, app: App, owne
         await db.execute("ROLLBACK")
 
 
+async def sample(db: AsyncConnection, socket: ServerConnection, app: App, key: str) -> Proposal | None:
+    """Read after pinning the exact applied units. Never reuse a memoized observation."""
+    row = await one(
+        db,
+        """
+        SELECT epoch, provider, partition_key, units
+        FROM samples CROSS JOIN closed_prefix WHERE k=%s
+    """,
+        key,
+    )
+    if not row:
+        return None
+    pin, name, partition, units = row
+    provider = app.observables[name]
+    ticket = uuid4().hex
+    query = pb.Query(name=name, args=encode(provider.args, (partition,)))
+    frame = pb.Frame(id=ticket, observe=pb.Observe(query=query, fingerprint=key, generation=pin))
+    await socket.send(frame.SerializeToString())
+    outcome = decode(await socket.recv(), "outcome", pin=frame).outcome
+    # An unavailable or malformed balance cannot settle anything or
+    # justify a refusal. The view retries after the provider's TTL.
+    writes = {("limit", key): "null"}
+    if outcome.HasField("result"):
+        try:
+            quantity = integer(provider.result.validate_json(outcome.result, strict=True))
+        except ValueError:
+            return Proposal(ticket, pin, writes)
+        writes["limit", key] = str(quantity)
+        writes["sample", key] = str(pin)
+        if units:
+            writes["quota", key] = json.dumps([-int(units), None])
+    return Proposal(ticket, pin, writes)
+
+
 async def reserve(db: AsyncConnection, owner: str, resource: str) -> Proposal | None:
     """All eligibility, quotes, prior receipts and capacity come from one SQL read."""
     async with db.cursor(row_factory=dict_row) as cur:
@@ -75,8 +110,22 @@ async def reserve(db: AsyncConnection, owner: str, resource: str) -> Proposal | 
     writes = {("resource", resource): op}
     for key, debit in row.pop("debits").items():
         writes["quota", key] = json.dumps(debit)
+    reads = {("proof", owner)}
+    guards = row.pop("guards")
+    row.pop("prior_allocation")
+    if row["allocation"] is not None:
+        if not guards or not any(scope == "quota" for scope, _ in writes):
+            raise ValueError("incomplete local authorization")
+        reads.update((scope, k) for scope, k in guards)
+        reads.update(("limit", k) for scope, k in writes if scope == "quota")
+        # Only the runtime proposes a local settlement. Its operation ID
+        # matches the ticket. A shortage substitutes a refusal in SQL.
+        result = row["target"] if row["allocation"] else "null"
+        writes["settle", op] = json.dumps({"status": "result", "result": result, "units": 0})
+    else:
+        del row["allocation"]
     writes["reserve", op] = json.dumps(row)
-    return Proposal(op, seen, writes, frozenset({("proof", owner)}))
+    return Proposal(op, seen, writes, frozenset(reads - writes.keys()))
 
 
 @dataclass(frozen=True)

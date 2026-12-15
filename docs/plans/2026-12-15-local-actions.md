@@ -2,7 +2,7 @@
 
 **Proceed for fixed, positive resource demands with declared input coverage.** An allocation uses the existing action identity, permissions, await, receipt, promotion and withdrawal rules. Materialize chooses the result and accounts for every item in the same transaction proposal. There is no provider call for the allocation. Keep provider budgets separate. Keep finalizing a workflow result independent of committing a resource.
 
-The [workflow fixtures](../../tests/reference/stock_app.py), [SQL](../../tests/reference/local_ready.sql), [ordering adapter](../../tests/reference/local_actions.py) and [tests](../../tests/engine/test_local_actions.py) are research code. They use the installed SDK, worker, WebSocket protocol and graph against a scratch schema. The adapter registers an ordinary action whose provider handlers fail if invoked. A trusted SQL projection implements one typed cart policy. The public decorators below are proposed. No installed API changed.
+The [checkout application](../../examples/workflows/checkout/app.py) and [workflow fixtures](../../tests/reference/stock_app.py) use the installed SDK, [SQL](../../src/mz_workflows/runtime/sql/requests.sql), [ordering feed](../../src/mz_workflows/runtime/prefix.py), worker and WebSocket protocol. The [tests](../../tests/engine/test_local_actions.py) use scratch databases. Only the optional priority comparison substitutes a scheduling view.
 
 ## What the user writes
 
@@ -54,7 +54,7 @@ The action key identifies the **cart**. The capacity key identifies the **SKU**.
 
 ### One input order
 
-An ordinary snapshot of an external view alone gives no protection against changes between the snapshot and publication. The [input experiment](../../tests/reference/local_inputs.sql) subscribes to one indexed union of submitted tickets, inventory rows and workflow drivers. It takes the initial snapshot on an empty engine with possibly populated application inputs. After that, progress at time T closes times strictly below T. The relay consolidates both signs of an update per key at each closed timestamp. A removal is a tombstone. Identical replacements with no net change need no invalidation.
+An ordinary snapshot of an external view alone gives no protection against changes between the snapshot and publication. The [input feed](../../src/mz_workflows/runtime/sql/requests.sql) subscribes to one indexed union of submitted tickets, inventory rows and workflow drivers. It takes the initial snapshot on an empty engine with possibly populated application inputs. After that, progress at time T closes times strictly below T. The relay consolidates both signs of an update per key at each closed timestamp. A removal is a tombstone. Identical replacements with no net change need no invalidation.
 
 The relay blindly appends a synthetic revision at the original timestamp, the assignments and the closure marker in one transaction. The revision uses the preceding integer tick as its pin. It sorts before action tickets at equal time. Its reserved ticket prefix excludes it from the feed of submitted work. The same indexed heads, checkpoints and maintenance rules cover these writes. The relay has no admission logic. This requires a complete, uninterrupted subscription and a common time domain.
 
@@ -62,9 +62,9 @@ A local proposal reads the published prefix, action eligibility and deltas toget
 
 ### One outcome per action
 
-For a SKU with prior confirmed quantity H and requested quantity N, the adjustment is N − H. The [resolver](../../tests/reference/capacity_resolver.sql) tests a positive adjustment against earlier accepted usage plus that adjustment. A nonpositive adjustment needs no limit check. Promotion copies a receipt with no stock writes. This accounting applies to replacing a hold. A separate transfer that spends and credits the same SKU still needs its gross prerequisite as shown in the [capacity study](2026-12-15-capacity.md).
+For a SKU with prior confirmed quantity H and requested quantity N, the adjustment is N − H. The [resolver](../../src/mz_workflows/runtime/sql/prefix.sql) tests a positive adjustment against earlier accepted usage plus that adjustment. A nonpositive adjustment needs no limit check. Promotion copies a receipt with no stock writes. This accounting applies to replacing a hold. A separate transfer that spends and credits the same SKU still needs its gross prerequisite as shown in the [capacity study](2026-12-15-capacity.md).
 
-A locally executed action proposes the reservation and its settlement under the same operation ID. A successful ticket publishes resource, operation, receipt and signed adjustments. A shortage publishes resource, operation and refusal with zero adjustment. A stale proposal publishes nothing. A local operation has no open delivery interval. The adapter trusts the registration and reserves its own IDs. A public implementation should validate the permitted write shape and local executor at deployment and proposal construction.
+A locally executed action proposes the reservation and its settlement under the same operation ID. A successful ticket publishes resource, operation, receipt and signed adjustments. A shortage publishes resource, operation and refusal with zero adjustment. A stale proposal publishes nothing. A local operation has no open delivery interval. The trusted runtime binds the registered policy to a typed request. A worker never proposes the settlement or any signed adjustment itself.
 
 The refusal remains readable while the matching hold is wanted and infeasible. When it fits again, the ready view emits work. The receipt stays readable until the action resolves. Another refusal replaces the old negative receipt for that owner and target. Success invalidates negative receipts on the previous resource state. This avoids a self-triggering stream of failed attempts. Missing supply has no price or limit at which to make a final decision. Releasing stock still works when the supplying row disappears.
 
@@ -97,8 +97,8 @@ Use the repository's test Materialize with the repeat-row flag enabled. Run the 
 ```sh
 MZ_REQUIRED=1 uv run pytest -q tests/engine/test_local_actions.py
 MZ_REQUIRED=1 uv run pytest -q tests/engine/test_capacity.py
-formal/lean/check.sh --research
-formal/spec/check.sh --research
+formal/lean/check.sh
+formal/spec/check.sh
 ```
 
-For an installed version, start with one declarative positive-unit action policy, one typed receipt and explicit guard coverage. Compile the policy to a trusted projection or validate its exact expansion. Only the executor derives negative deltas from verified prior receipts. Reject unsupported policies and incomplete evidence at registration. A user-defined Python generator, arbitrary signed credits, general marked-price replacement, and automatic inference of guard coverage are outside this validation. No new journal, Python admission lock, workflow sequence number or user-written recursive SQL is required for the tested cases.
+The installed policy is a deterministic Python function returning positive requirements. Only the executor derives negative deltas from verified prior receipts. Arbitrary signed credits, general marked-price replacement and automatic inference of transitive guard coverage are outside this validation. No new journal, Python admission lock, workflow sequence number or user-written recursive SQL is required for the tested cases.

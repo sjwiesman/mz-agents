@@ -4,7 +4,7 @@
 
 [One native ordering feed and one dispatch feed](docs/protocol.md#worker-concurrency) drive the installed runtime. It uses the same resolver for graph proofs, reservations, settlement and optional journal writes. See the [implementation decision](docs/plans/2026-12-14-blind-writes.md) for limits and measurements. The [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md) record the earlier stages.
 
-The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof, bounded counterexamples and engine tests. Run `formal/spec/check.sh` and `formal/lean/check.sh` for the installed semantics. Both commands accept `--research` for the separate freeze, capacity and hold experiments.
+The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof, bounded counterexamples and engine tests. Run `formal/spec/check.sh` and `formal/lean/check.sh` for the installed semantics. Both commands accept `--research` for the separate freeze experiment. The default checks cover allocation and reconciliation.
 
 ## Simplifications in the installed engine
 
@@ -17,9 +17,13 @@ The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof
 
 [Action lifecycles](README.md#declare-actions) share the resource key across workflows. [Lifecycle scenarios](tests/engine/test_lifecycle.py) exercise promotion, exclusive ownership, settlement and cleanup. [Sagas](docs/coordination.md#reverse-compensation) compile to sequential commits, with the original operation identifying each compensation. Shared maintenance by multiple owners and provider-specific promotion remain open research questions.
 
+[Fixed-unit allocations](README.md#allocate-shared-capacity) run as local actions. The [checkout example](examples/workflows/checkout/app.py) holds inventory and credit together. The [validation report](docs/plans/2026-12-15-local-actions.md) covers dynamic inputs, ownership, compensation and contention. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_local_actions.py`. Oldest-feasible priority is an experimental alternative to proposal order.
+
+[Externally applied allocations](README.md#when-the-warehouse-reports-remaining-stock) reconcile fresh quantity reads with provider settlement through the shared resolver. The [warehouse demo](examples/workflows/warehouse/demo.py) exercises the live path. The [stock study](docs/plans/2026-12-15-stock-only.md) compares this with passive stock reports. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_stock_only.py`.
+
 ## Experiments
 
-The [local action study](docs/plans/2026-12-15-local-actions.md) validates fixed inventory allocations using the action lifecycle, guarded indexed inputs and a shared ordering feed. It reproduces starvation in proposal order and compares oldest-feasible scheduling. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_local_actions.py`.
+The [inventory reconciliation study](docs/plans/2026-12-15-reconciliation.md) tests complete balance reports and per-order warehouse movements against the same allocation resolver. It separates outstanding quantities, warehouse cleanup and permanent action receipts. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_reconciliation.py`.
 
 The [capacity study](docs/plans/2026-12-15-capacity.md) evaluates [candidate SDK examples](tests/reference/capacity_examples.py) for inventory, transfers, trading and rolling provider limits. The [experimental resolver](tests/reference/capacity_resolver.sql) supports signed changes, separate prerequisites and permanent denials. Run `MZ_REQUIRED=1 uv run pytest -qs tests/engine/test_capacity.py`.
 

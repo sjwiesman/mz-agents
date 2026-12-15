@@ -13,7 +13,7 @@ Functions use Pydantic schemas and strict JSON decoding. Only deterministic, rou
 
 ## Worker concurrency
 
-Start [one ordering feed](../src/mz_workflows/runtime/prefix.py) before admitting writers. It subscribes to indexed `mw.submitted` with progress and no snapshot. When progress reaches *t*, all updates strictly below *t* are complete. The relay appends the original timestamps and a closed-prefix marker atomically. It ignores deletions and makes no admission decisions. Starting another feed, introducing a gap, or writing before startup violates the contract.
+Start [one ordering feed](../src/mz_workflows/runtime/prefix.py) before admitting writers. Applications without capacities subscribe to indexed `mw.submitted` with progress and no snapshot. Applications with capacities use the combined feed below. When progress reaches *t*, all updates strictly below *t* are complete. The relay appends the original timestamps and a closed-prefix marker atomically. It ignores retired ticket retractions and makes no admission decisions. Starting another feed, introducing a gap, or writing before startup violates the contract.
 
 The [resolver](../src/mz_workflows/runtime/sql/prefix.sql) orders closed proposals by native timestamp and then ticket. Each proposal carries its read prefix. A surviving predecessor on an ordinary key invalidates later readers and writers pinned before that predecessor. Losing proposals have no effects on any key. Quotas use a separate additive test described below. The [runtime](../src/mz_workflows/runtime/engine.py) streams indexed `mw.dispatch` to a common queue. Up to `--workers` sockets process items concurrently. There are no owner locks, announcement tickets, acquisition reads or per-proposal waits.
 
@@ -57,6 +57,28 @@ For a saga's own forward commit, `Answer.acquired_operation` identifies the conf
 An authorized reservation sends `Observe` outside the pin. Its native epoch identifies the generation. A definitive answer is cached under its exact fingerprint even if the caller has moved on. Equal refresh restores validity without changing the witnessed value. A definitive observation failure remains cached for that fingerprint.
 
 `Lookup.step` is available to a workflow and its transitions. A hit supplies an immutable answer. A miss gives the worker a proposal handle. The ordinary read-only evaluator supplies a matching completed helper as the last child. The trace suspends and the runtime checks the exact binding and fresh indexed `sealable` row before appending the seal. Once the seal settles, its terminal call no longer depends on the helper. Re-entry can consume the frozen answer while that helper is stale. An earlier guard or a separate live call to the same helper still takes precedence.
+
+## Allocation actions
+
+The manifest identifies local actions and capacity fields. An allocation uses ordinary action declarations and receipt handles. Its arguments cross the WebSocket in the same typed payload as a provider target. The runtime verifies the grant, applies the registered allocation function, and combines positive quantities by capacity and partition. The worker supplies no adjustment or refund. A quantity observable returns only the current balance requested by the runtime.
+
+The indexed `mw.native_inputs` feed includes a snapshot of preexisting inputs. It combines proposal IDs, keyed supply, guarded input rows and source readiness in one time domain. Consolidate each key's replacement at a closed timestamp, including removals. The relay inserts a synthetic revision at that timestamp with pin one tick earlier. Its reserved `!` prefix sorts before the hexadecimal proposal IDs and prevents feedback. The revisions, assignments and closed marker are inserted atomically. This assumes a fresh engine and an uninterrupted relay.
+
+The reservation reads the owner proof, driver, direct input keys, readiness, current receipt and observation dependencies, and limit versions. A simultaneous or earlier change to a protected input since the pin invalidates the attempt. Only active members contribute guards. Workflows depending on producer outputs or expiring observations cannot register allocation grants. A future timer establishes a decision until replaced and can schedule reevaluation. A business deadline needing a hard cutoff requires an ordered source revision.
+
+A local reservation includes a settlement keyed by its own ticket. Materialize resolves signed differences against the confirmed target, with the current supply as ceiling for each positive difference. Success publishes the receipt and all adjustments in one ticket. Shortage publishes the reservation, resource and refusal together without spending anything. Staleness publishes nothing. Neither local outcome emits an `Act` frame. The engine can retry an infeasible hold after every required increase fits. A failed replacement leaves the old receipt and all its charges intact. A permanent refusal remains terminal.
+
+The original held quantities supply automatic release and replacement. Promotion uses the same quantities and keeps the original operation identity for readers. A separately keyed saga inverse matches the verified owner's exact original commitment and receipt. Release and compensation require no new external credit authority. Signed counters live under a separate capacity namespace and compact by addition.
+
+### Sampling remaining capacity
+
+A sampled capacity registers a quantity observable and an explicit allocation to provider binding in the manifest. The binding authorizes matching by action, business key and exact encoded target. Only a permanent local acquisition or promotion enables the corresponding provider commit. The workflow must declare both. A held target alone grants no permission to deliver.
+
+The indexed `samples` view emits a partition for first use, expired demand or unreconciled provider outcomes. It waits for open deliveries. A `sample` dispatch rereads the eligible quantity and the closed timestamp in one query. The runtime sends an ordinary `Observe` frame with the partition argument, capacity key fingerprint, fresh ticket and pin as generation. The worker invokes the observable directly. This read bypasses the workflow observation cache and has no workflow witness.
+
+A successful response proposes the limit, starting pin and signed reduction together. Read errors publish an unavailable limit without advancing the coverage pin or changing usage. The next read waits for the TTL. Concurrent samples conflict on the limit key. The provider's successful settlement must imply that subsequent fresh reads include every debit. A definitive refusal implies no debit. Both clear their outstanding quantities at the next covering read. A skipped delivery never qualifies.
+
+An application reserved by publication time and still open or settled after the starting pin may have affected the observed quantity. SQL withholds the limit until another sample resolves the ambiguity. A changed limit version invalidates old quotes. Usage compacts to outstanding quantities and the checkpoint keeps the latest limit and coverage pin. Permanent action receipts remain available for replay.
 
 ## Provider requests and settlement
 

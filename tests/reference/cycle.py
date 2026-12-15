@@ -12,6 +12,7 @@ from mz_workflows.runtime.cycle import (
     deliver as deliver,
     evaluate as evaluate,
     reserve as reserve,
+    sample as sample,
     settle as settle,
 )
 from mz_workflows.runtime.engine import listen
@@ -25,6 +26,9 @@ SCHEMA = ("events.sql", *(str(SQL / script) for script in SCRIPTS))
 
 def install(db: Connection, app: App):
     insert(db, "deployment", [(app.manifest,)])
+    insert(db, "capacities", [(c.prefix, c.over.name, c.limit) for c in app.capacities.values()])
+    insert(db, "applications", app.applications())
+    insert(db, "guarded_sources", [(source,) for source in app.allocation_sources()])
     insert(db, "drivers", [(fn.name, fn.driver.name) for fn in app.functions.values() if fn.driver])
     insert(db, "limits", app.limits())
     insert(db, "observation_limits", [(q.name, q.ttl_ms) for q in app.observables.values()])

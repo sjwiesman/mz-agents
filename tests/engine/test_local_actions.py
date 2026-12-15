@@ -5,14 +5,13 @@ from contextlib import asynccontextmanager
 
 from psycopg.conninfo import make_conninfo
 
-from mz_workflows.runtime import engine
-from mz_workflows.runtime.prefix import connect, submit
+from mz_workflows.runtime.prefix import connect, feed, publish, submit
 from scripts.cycle_demo import event, until
 from tests.engine.test_booking import compact
 from tests.engine.test_effects import connection
 from tests.reference import cycle
 from tests.reference.db import scratch
-from tests.reference.local_actions import inputs, relay_one, reserve, schema
+from tests.reference.local_actions import schema
 from tests.reference.stock_app import Cart, Order, app, calls
 
 
@@ -26,13 +25,15 @@ class Lab:
         return self.db.execute(query, args).fetchall()
 
     def balances(self):
-        return dict(self.rows("SELECT k, available FROM stock_room"))
+        return dict(self.rows("SELECT partition_key, available FROM capacity_usage"))
 
     def outputs(self):
         return dict(self.rows("SELECT owner, value FROM workflow_outputs"))
 
     async def advance(self):
-        return await relay_one(self.writer, self.stream)
+        batch = await anext(self.stream)
+        await publish(self.writer, batch)
+        return batch
 
     async def supply(self, **amounts):
         self.revision += 1
@@ -60,11 +61,11 @@ class Lab:
     async def request(self, key):
         owner = "fulfill:" + key
         [(resource,)] = self.rows("SELECT resource FROM ready WHERE owner=%s", owner)
-        proposal = await reserve(self.writer, owner, resource)
+        proposal = await cycle.reserve(self.writer, owner, resource)
         assert proposal
         return proposal
 
-    async def drain(self, *, stop_before_actions=False):
+    async def drain(self, *, stop_before_actions=False, skip_samples=False):
         for _ in range(60):
             hints = self.rows("SELECT kind,owner,resource,ticket FROM dispatch ORDER BY owner,resource")
             proposals = []
@@ -73,8 +74,12 @@ class Lab:
                     p = await cycle.evaluate(self.writer, self.socket, self.app, owner)
                 elif stop_before_actions:
                     continue
+                elif kind == "sample":
+                    if skip_samples:
+                        continue
+                    p = await cycle.sample(self.writer, self.socket, self.app, resource)
                 elif kind == "reserve":
-                    p = await reserve(self.writer, owner, resource)
+                    p = await cycle.reserve(self.writer, owner, resource)
                 else:
                     assert kind == "deliver"
                     answer = await cycle.deliver(self.writer, self.socket, self.app, ticket)
@@ -96,7 +101,12 @@ async def lab(mz, tmp_path, *, priority=False):
         if priority:
             db.execute("INSERT INTO stock_reports VALUES ('X','main',0,0),('Y','main',0,2)")
         url = make_conninfo(mz, dbname=db.info.dbname)
-        async with asyncio.timeout(180), await connect(url) as writer, inputs(url) as stream, connection(app) as socket:
+        async with (
+            asyncio.timeout(180),
+            await connect(url) as writer,
+            feed(url, guarded=True) as stream,
+            connection(app) as socket,
+        ):
             t = Lab(db, app, writer, stream, socket, calls)
             if priority:
                 await t.advance()
@@ -190,7 +200,7 @@ def test_live_limits_and_authority(mz, tmp_path):
             await t.drive("c", {"Y": 2}, paid=True)
             await t.drain()
             assert t.balances()["Y"] is None
-            assert t.rows("SELECT used FROM stock_room WHERE k='Y'") == [(0,)]
+            assert t.rows("SELECT used FROM capacity_usage WHERE partition_key='Y'") == [(0,)]
             assert "fulfill:c" not in t.outputs()
             t.db.execute("INSERT INTO stock_reports VALUES ('Y','main',12,2),('Y','main',12,2)")
             assert not t.rows("SELECT * FROM inventory WHERE sku='Y'")
@@ -204,6 +214,16 @@ def test_live_limits_and_authority(mz, tmp_path):
             await t.drain()
             assert t.balances()["Y"] == 2
             assert t.outputs() == {"fulfill:a": "committed"}
+
+            # The absence of a separate input was part of the worker's proof.
+            await t.drive("d", {"Y": 2}, paid=True)
+            await t.drain(stop_before_actions=True)
+            proposed = await t.request("d")
+            await t.drive("d", {"Y": 2}, source="blocks")
+            assert await t.send(proposed) == {proposed.ticket: "retry"}
+            await t.drain()
+            assert t.outputs()["fulfill:d"] == "blocked"
+            assert t.balances()["Y"] == 2
 
     asyncio.run(run())
 
@@ -336,16 +356,8 @@ def test_oldest_feasible_priority(mz, tmp_path):
     asyncio.run(run())
 
 
-def test_live_dispatch(mz, tmp_path, monkeypatch):
+def test_live_dispatch(mz, tmp_path):
     """The continuous dispatch and ordering loops drive the full lifecycle."""
-
-    async def relay(writer, stream):
-        while True:
-            await relay_one(writer, stream)
-
-    monkeypatch.setattr(engine, "feed", inputs)
-    monkeypatch.setattr(engine, "relay", relay)
-    monkeypatch.setattr(engine.cycle, "reserve", reserve)
 
     async def run(db):
         cycle.install(db, app)
@@ -363,7 +375,7 @@ def test_live_dispatch(mz, tmp_path, monkeypatch):
             await until(lambda: output() == ("held",))
             event(db, "live", 2, Order(cart=cart, paid=True), source="app.orders")
             await until(lambda: output() == ("committed",))
-            assert db.execute("SELECT used FROM stock_room WHERE k='X'").fetchone() == (2,)
+            assert db.execute("SELECT used FROM capacity_usage WHERE partition_key='X'").fetchone() == (2,)
             assert db.execute("SELECT kind,status FROM operations ORDER BY epoch").fetchall() == [
                 ("maintain", "refusal"),
                 ("maintain", "result"),

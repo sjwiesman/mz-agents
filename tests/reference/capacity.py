@@ -14,7 +14,7 @@ HERE = Path(__file__).parent
 
 def resolver(tmp: Path) -> str:
     source = (SQL / "prefix.sql").read_text()
-    start = source.index("CREATE VIEW survivors AS")
+    start = source.index("CREATE VIEW local_tickets AS")
     end = source.index("CREATE VIEW admitted_totals AS", start)
     path = tmp / "capacity.sql"
     path.write_text(source[:start] + (HERE / "capacity_resolver.sql").read_text() + source[end:])

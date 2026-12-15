@@ -3,12 +3,12 @@
 CREATE VIEW active_books AS SELECT DISTINCT symbol FROM booking_window;
 CREATE INDEX active_book_key ON active_books (symbol);
 
-CREATE VIEW capacities AS
+CREATE VIEW market_capacity AS
 SELECT symbol, price::bigint, threshold::bigint,
        (cap - net * price - buys)::bigint AS buy,
        (cap + net * price - sells)::bigint AS sell
 FROM book_limits;
-CREATE INDEX capacity_key ON capacities (symbol);
+CREATE INDEX capacity_key ON market_capacity (symbol);
 
 -- A stable position witnesses the request ID as well as the quantity.
 -- Once an earlier window wins, position zero may name a different trade.

@@ -75,6 +75,14 @@ def install(conn: psycopg.Connection, app: App) -> None:
     for statement in ddl(app):
         conn.execute(statement)
     with conn.transaction():
+        for capacity in app.capacities.values():
+            conn.execute(
+                "INSERT INTO capacities VALUES (%s,%s,%s)", (capacity.prefix, capacity.over.name, capacity.limit)
+            )
+        for pair in app.applications():
+            conn.execute("INSERT INTO applications VALUES (%s,%s)", pair)
+        for source in sorted(app.allocation_sources()):
+            conn.execute("INSERT INTO guarded_sources VALUES (%s)", (source,))
         for limit in app.limits():
             conn.execute("INSERT INTO limits VALUES (%s,%s,%s)", limit)
         for q in app.observables.values():

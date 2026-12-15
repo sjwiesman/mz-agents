@@ -142,7 +142,9 @@ class Saga:
 
 
 def register_saga(app: App, over: View, actions: tuple[Action, ...]):
-    if any(app.actions.get(a.name) is not a or not (a.compensator or a.remover) for a in actions):
+    if any(a.applied_by for a in actions):
+        raise ValueError("externally applied allocations cannot be compensated locally")
+    if any(app.actions.get(a.name) is not a or not (a.allocation or a.compensator or a.remover) for a in actions):
         raise ValueError("each saga action requires compensation or undo")
     inverses = {}
     for action in actions:

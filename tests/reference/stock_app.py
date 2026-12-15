@@ -20,21 +20,18 @@ calls: list[str] = []
 app = App("stock-test")
 
 
-# The test schema binds this action's typed cart to allocation_legs.
-# No local operation may ever leave Materialize as a provider request.
-@app.action(key=lambda cart: cart.id)
-async def stock(cart: Cart) -> Cart:
-    raise AssertionError("unexpected stock dispatch")
+class Inventory(BaseModel):
+    supply: int
 
 
-@stock.update
-async def resize(receipt: Cart, cart: Cart) -> Cart:
-    raise AssertionError("unexpected stock replacement")
+inventory = app.view("app.inventory", "sku", Inventory)
+supply = app.capacity(over=inventory, limit="supply")
 
 
-@stock.undo
-async def release(receipt: Cart) -> None:
-    raise AssertionError("unexpected stock release")
+@app.allocation(key=lambda cart: cart.id)
+def stock(cart: Cart):
+    for sku, units in cart.items.items():
+        yield supply.consume(sku, units)
 
 
 @app.action(key=str)
@@ -51,10 +48,13 @@ async def void(receipt: str) -> None:
 
 
 orders = app.view("app.orders", "id", Order)
+blocks = app.view("app.blocks", "id", Cart)
 
 
-@app.workflow(over=orders, maintain=[stock], commit=[stock])
+@app.workflow(over=orders, reads=[blocks], maintain=[stock], commit=[stock])
 async def fulfill(ctx: Ctx, order: Order) -> str:
+    if ctx.rows(blocks).get(order.cart.id):
+        return "blocked"
     try:
         if order.paid:
             await ctx.commit(stock, order.cart)

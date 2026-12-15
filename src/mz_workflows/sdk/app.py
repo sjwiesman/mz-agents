@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterable
 from dataclasses import dataclass
 from typing import Any, get_type_hints
 
@@ -34,8 +34,35 @@ class View:
     readiness: str | None = None
 
 
+@dataclass(frozen=True)
+class Capacity:
+    """One fixed-unit limit per text key from a view or a fresh provider read."""
+
+    over: View | Observable[int]
+    limit: str | None
+
+    @property
+    def prefix(self) -> str:
+        return "capacity/" + digest("capacity", [self.over.name, self.limit]) + "/"
+
+    def consume(self, key: str, units: int) -> Demand:
+        return Demand(self, key, units)
+
+
+@dataclass(frozen=True)
+class Demand:
+    capacity: Capacity
+    key: str
+    units: int
+
+    def __post_init__(self):
+        if not isinstance(self.key, str) or not self.key:
+            raise ValueError("expected a nonempty capacity key")
+        integer(self.units, minimum=1)
+
+
 class EffectFailed(Exception):
-    """A definitive provider refusal. The requested write did not occur."""
+    """A definitive action refusal. The requested write did not occur."""
 
 
 @dataclass(frozen=True)
@@ -70,7 +97,7 @@ def handler(body):
 class Action[T, R]:
     name: str
     key: Callable[[T], str]
-    body: Callable[..., Coroutine[Any, Any, R]]
+    body: Callable[..., Coroutine[Any, Any, R]] | None
     payload: TypeAdapter[T]
     result: TypeAdapter[R]
 
@@ -82,8 +109,16 @@ class Action[T, R]:
     remover: Callable | None = None
     compensator: Callable | None = None
     inverse_of: Action | None = None
+    allocation: Callable[[T], Iterable[Demand]] | None = None
+    applied_by: Action | None = None
+
+    @property
+    def local(self) -> bool:
+        return self.allocation is not None or (self.inverse_of is not None and self.inverse_of.allocation is not None)
 
     async def invoke(self, ctx: ActionCtx, target: T | None, previous: T | None, receipt: R | None):
+        if self.local or self.body is None:
+            raise ValueError("allocations execute in Materialize")
         if target is None:
             if not self.remover:
                 raise ValueError("missing undo handler")
@@ -177,6 +212,7 @@ class App:
             raise ValueError("a build is required")
         self.build = build
         self.views: dict[str, View] = {}
+        self.capacities: dict[str, Capacity] = {}
         self.functions: dict[str, Function] = {}
         self.actions: dict[str, Action] = {}
         self.observables: dict[str, Observable] = {}
@@ -187,6 +223,87 @@ class App:
         view = View(name, key, model, readiness)
         self.views[name] = view
         return view
+
+    def capacity(self, *, over: View | Observable[int], limit: str | None = None) -> Capacity:
+        if isinstance(over, View):
+            if self.views.get(over.name) is not over:
+                raise ValueError("unknown capacity view")
+            field = over.model.model_fields.get(limit) if limit else None
+            if field is None or field.annotation is not int:
+                raise ValueError("capacity requires an integer limit field")
+        else:
+            if self.observables.get(over.name) is not over or limit is not None:
+                raise ValueError("expected a registered quantity observable without a limit field")
+            if over.ttl_ms is None or over.calls is not None:
+                raise ValueError("quantity reads require a TTL and cannot use a call budget")
+            hints = get_type_hints(over.body)
+            args = tuple(hints[k] for k in inspect.signature(over.body).parameters)
+            if args != (str,) or hints["return"] is not int:
+                raise ValueError("quantity reads require (key: str) -> int")
+        capacity = Capacity(over, limit)
+        return self.capacities.setdefault(capacity.prefix, capacity)
+
+    def allocation(self, *, key: Callable[[Any], str] | None = None, applied_by: Action | None = None):
+        """An applied allocation inherits the identity of its one definitive provider action."""
+        if applied_by is not None:
+            if (
+                key is not None
+                or self.actions.get(applied_by.name) is not applied_by
+                or applied_by.types is None
+                or applied_by.remover
+                or applied_by.compensator
+                or applied_by.updater
+            ):
+                raise ValueError("expected one unpaired, commit-only provider and no separate key")
+            key = applied_by.key
+
+        def register(body) -> Action:
+            name = body.__name__
+            params = list(inspect.signature(body).parameters.values())
+            hints = get_type_hints(body)
+            if (
+                not name.isidentifier()
+                or name in self.actions
+                or not callable(key)
+                or inspect.iscoroutinefunction(body)
+                or inspect.isasyncgenfunction(body)
+                or len(params) != 1
+                or params[0].kind != inspect.Parameter.POSITIONAL_OR_KEYWORD
+                or params[0].default is not inspect.Parameter.empty
+                or params[0].name not in hints
+            ):
+                raise ValueError("expected a unique synchronous allocation with one typed target")
+            payload = hints[params[0].name]
+            if applied_by and any(a.applied_by is applied_by for a in self.actions.values()):
+                raise ValueError("a provider can apply only one allocation")
+            if applied_by and (not applied_by.types or applied_by.types[0] != payload):
+                raise ValueError("allocation and provider must take the same target")
+            target = TypeAdapter(payload)
+            action = Action(name, key, None, target, target, None, None, 0, allocation=body, applied_by=applied_by)
+            self.actions[name] = action
+            return action
+
+        return register
+
+    def demands(self, action: Action, raw: str) -> dict[str, int] | None:
+        """Only a registered policy can charge capacity. SQL derives releases from prior receipts."""
+        if not action.local:
+            return None
+        if action.inverse_of:
+            return {}
+        assert action.allocation
+        value = action.payload.validate_json(raw, strict=True)
+        units: dict[str, int] = {}
+        for need in action.allocation(value):
+            if not isinstance(need, Demand) or self.capacities.get(need.capacity.prefix) is not need.capacity:
+                raise ValueError("expected consumption of a registered capacity")
+            if isinstance(need.capacity.over, Observable) != (action.applied_by is not None):
+                raise ValueError("sampled capacities require applied_by and cannot mix with view limits")
+            k = need.capacity.prefix + need.key
+            units[k] = integer(units.get(k, 0) + need.units, minimum=1)
+        if not units:
+            raise ValueError("empty allocation")
+        return units
 
     def observable(
         self,
@@ -260,8 +377,8 @@ class App:
         return register
 
     def workflow(self, *, over: View, reads=(), calls=(), maintain=(), commit=(), observes=(), loops=()):
-        commit = tuple(commit)
-        if any(a.inverse_of for a in commit):
+        maintain, commit = tuple(maintain), tuple(commit)
+        if any(a.inverse_of for a in (*maintain, *commit)):
             raise ValueError("compensation requires a saga")
         return self._register(over, reads, calls, observes, loops, maintain, commit)
 
@@ -288,7 +405,7 @@ class App:
             allowed = tuple(dict.fromkeys((*observes, *models)))
             if any(self.observables.get(o.name) is not o for o in allowed):
                 raise ValueError("unregistered observation")
-            if any(a.remover is None for a in maintain):
+            if any(a.remover is None and a.allocation is None for a in maintain):
                 raise ValueError("maintain requires an undo handler")
             for action in (*maintain, *commit):
                 if self.actions.get(action.name) is not action:
@@ -333,10 +450,38 @@ class App:
                 tuple(maintain),
                 tuple(commit),
             )
+            if any(a.local for a in (*maintain, *commit)):
+                self.guard_sources(fn)
             self.functions[name] = fn
             return fn
 
         return register
+
+    def guard_sources(self, root: Function) -> set[str]:
+        """Enumerate every external input that can authorize a local settlement."""
+        assert root.driver
+        sources = {root.driver.name}
+        pending, seen = [root], set()
+        while pending:
+            fn = pending.pop()
+            if fn in seen:
+                continue
+            seen.add(fn)
+            for view in fn.reads:
+                if not isinstance(view, View):
+                    raise ValueError("allocations require direct view inputs, including in helpers")
+                sources.add(view.name)
+            if any(obs.ttl_ms is not None for obs in fn.observes):
+                raise ValueError("allocations cannot depend on expiring observations")
+            pending.extend(fn.calls)
+        return sources
+
+    def allocation_sources(self) -> set[str]:
+        sources = set()
+        for fn in self.functions.values():
+            if any(a.local for a in (*fn.maintained, *fn.committed)):
+                sources.update(self.guard_sources(fn))
+        return sources
 
     def limits(self):
         limits = {}
@@ -346,6 +491,16 @@ class App:
             if b and limits.setdefault(b.name, (b.limit, b.window_ms)) != (b.limit, b.window_ms):
                 raise ValueError("inconsistent limits for shared budget")
         return [(name, *values) for name, values in sorted(limits.items())]
+
+    def applications(self) -> list[tuple[str, str]]:
+        pairs = []
+        for allocation in self.actions.values():
+            provider = allocation.applied_by
+            if provider:
+                if provider.remover or provider.compensator or provider.updater:
+                    raise ValueError("an application provider must remain commit-only")
+                pairs.append((allocation.name, provider.name))
+        return sorted(pairs)
 
     @property
     def manifest(self) -> str:
@@ -390,4 +545,10 @@ class App:
             ]
             for _, o in sorted(self.observables.items())
         ]
-        return digest("json-v7", [self.build, views, functions, actions, observables, self.limits()])
+        manifest = [self.build, views, functions, actions, observables, self.limits()]
+        local = sorted(a.name for a in self.actions.values() if a.local)
+        if self.capacities or local:
+            manifest.extend([sorted(self.capacities), local])
+        if pairs := self.applications():
+            manifest.append(pairs)
+        return digest("json-v7", manifest)

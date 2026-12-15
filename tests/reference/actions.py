@@ -40,6 +40,7 @@ class Retry:
 
 class FixtureAction(Action):
     async def invoke(self, ctx, target, previous, receipt):
+        assert self.body
         return await self.body(Operation(ctx.id, ctx.owner, ctx.key, target, previous, receipt))
 
     kind: str
