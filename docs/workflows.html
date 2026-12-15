@@ -2126,6 +2126,135 @@
           justify-self: end;
         }
       }
+      .birth {
+        width: 100%;
+        padding: 5px 0;
+      }
+      .birth pre {
+        background: #1c203d;
+        color: #f3f2ff;
+        border-radius: 12px;
+        padding: 12px 0;
+        overflow: auto;
+        font: 500 13px/1.5 var(--mono);
+        white-space: pre;
+        margin: 0;
+      }
+      .pythonLine {
+        display: block;
+        padding-inline: 15px;
+        min-height: 0.7em;
+        width: 100%;
+        border-left: 3px solid transparent;
+      }
+      .pythonLine.now {
+        background: #383966;
+        border-left-color: #b69aff;
+      }
+      .lineage,
+      .checks {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .lineage {
+        padding: 15px 0;
+        gap: 5px;
+      }
+      .lineage button {
+        display: block;
+        width: 22%;
+        font-weight: 680;
+        border: 1px solid #98a1c6;
+        background: white;
+        border-radius: 10px;
+        font-size: 14px;
+        padding: 9px 3px;
+        box-shadow: 0 3px #e0e4fc;
+      }
+      .lineage button.call {
+        background: #faf8ff;
+        border-color: #724cda;
+        box-shadow: 0 3px #dcd2ff;
+        color: #583ab6;
+      }
+      .lineage button.bad {
+        background: #fff6f1;
+        border-color: #bb542c;
+        color: #a34724;
+        box-shadow: 0 3px #ffdac4;
+      }
+      .lineage button:is(:hover, [aria-pressed='true']) {
+        outline: 3px solid #9875f866;
+        outline-offset: 2px;
+      }
+      .lineage button small,
+      .checks b {
+        display: block;
+        margin-top: 3px;
+        font: 600 12px/1.3 var(--mono);
+      }
+      .lineage span {
+        font-size: 19px;
+        color: #5c4dab;
+      }
+      .lineage:after {
+        content: '';
+        flex: 1;
+      }
+      .checks {
+        background: #ffffffb5;
+        border-radius: 8px;
+        border: 1px solid #d9dff8;
+        color: #525d7d;
+        font-size: 13px;
+        padding: 8px 2px;
+      }
+      .checks span {
+        flex: 1;
+        text-align: center;
+      }
+      .checks span + span {
+        border-left: 1px solid #d9dff8;
+      }
+      .checks b {
+        color: #2d3053;
+      }
+      @media (max-width: 660px) {
+        .birth pre {
+          font-size: 11px;
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+        }
+        .pythonLine {
+          padding-inline: 7px;
+        }
+        .lineage {
+          gap: 2px;
+        }
+        .lineage button,
+        .checks {
+          font-size: 11px;
+        }
+        .lineage span {
+          font-size: 14px;
+        }
+        .lineage button small,
+        .checks b {
+          font-size: 10px;
+        }
+      }
+      #records .batch {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        text-align: left;
+        background: #f4f5fe;
+        color: #272f4d;
+        font: 500 13px/1.5 var(--mono);
+        border-radius: 10px;
+        padding: 14px;
+        margin-top: 10px;
+      }
     </style>
   </head>
   <body>
@@ -3421,9 +3550,9 @@ CREATE INDEX ON shop.${name} (${cols.split(' ')[0]});${vals ? '\nINSERT INTO sho
         go(i)
       }
       function route() {
-        const match = location.hash.match(/^#runtime(?:-([1-8]))?$/)
+        const match = location.hash.match(/^#runtime(?:-(build|[1-8]))?$/)
         if (match) {
-          runtime.open(Number(match[1] || 1) - 1)
+          runtime.routeTo(match[1] || '1')
           return
         }
         go(Number(location.hash.match(/^#lesson-([1-8])$/)?.[1] || 1) - 1)
@@ -4228,6 +4357,24 @@ uv run mz-workflows run lesson:app</pre>
             path: 'sql/prefix.sql',
             line: 254,
             text: "CREATE VIEW retire_rows AS\nSELECT\n    't:' || a.ticket AS batch_key,\n    'accesses' AS kind,\n    a.ticket, a.seen AS ts, a.scope, a.k, a.writes, a.val, a.on_short,\n    NULL::bigint AS cut\nFROM retire_tickets JOIN accesses a USING (ticket)\n\nUNION ALL\n\n-- An assignment can also be left alone after a DELETE removes the payload.\n-- These cases are disjoint because retire_tickets requires a submitted row.\nSELECT\n    't:' || a.ticket, 'assignments',\n    a.ticket, a.epoch, NULL, NULL, NULL::bool, NULL, NULL, NULL::bigint\nFROM assignments a\nJOIN (\n    SELECT ticket FROM retire_tickets\n    UNION ALL\n    SELECT ticket FROM retire_assignments\n) r USING (ticket)\n\nUNION ALL\n\n-- Markers use a NULL ticket and are unique by epoch.\nSELECT\n    's:' || epoch::text, 'assignments',\n    NULL, epoch, NULL, NULL, NULL::bool, NULL, NULL, NULL::bigint\nFROM retire_stamps\n\nUNION ALL\n\n-- A retired image includes its all-NULL marker as well as the data rows.\nSELECT\n    'i:' || c.cut::text, 'checkpoints',\n    c.ticket, c.epoch, c.scope, c.k, NULL::bool, c.val, NULL, c.cut\nFROM checkpoints c JOIN retire_images USING (cut);",
+          },
+          capture: {
+            name: 'Trace',
+            path: 'evidence.py',
+            line: 298,
+            text: '                    case "read":\n                        if slot.read not in self.reads:\n                            raise ProtocolError("unknown read")\n                        fetch, values = self.reads[slot.read]\n                        if fetch.fn != fn.name:\n                            raise ProtocolError("read outside function")\n                        blocked = values.blocked\n                        expected = values.payload if values.HasField("payload") else None\n                        proof.reads.append((pos, fetch.source, fetch.key, expected, blocked))\n                    case "cached":\n                        if slot.cached not in self.cached or self.cached[slot.cached][0] != fn.name:\n                            raise ProtocolError("unauthorized child handle")\n                        proof.children[pos] = self.cached[slot.cached][1]\n                    case "local":\n                        if slot.local >= len(proofs):\n                            raise ProtocolError("forward or cyclic reference")\n                        child = proofs[slot.local]\n                        cold = child.fn == SPAN and self.ranges[child.eid][0].seed in self.cold\n                        if not cold and (fn.name, child.fn, child.args) not in self.misses:\n                            raise ProtocolError("unrequested child")\n                        referenced.add(slot.local)\n                        proof.children[pos] = child.eid',
+          },
+          batch: {
+            name: 'Write',
+            path: 'cycle.py',
+            line: 97,
+            text: '        ticket = uuid4().hex\n        nodes = []\n        reads: set[Key] = {("proof", owner)}\n        for p in proofs:\n            reads.update(("resource", d.resource) for d in p.declarations)\n            reads.update(("resource", q.fingerprint) for q in p.observations)\n            nodes.append(\n                {\n                    **vars(p),\n                    "key": node_key(owner, p.fn, p.args),\n                    "owner": owner,\n                    "recorded_at_seq": job.seq,\n                    "observations": [q._asdict() for q in p.observations],\n                    "declarations": [d._asdict() for d in p.declarations],\n                    "children": sorted(p.children.items()),\n                    "span": header(owner, p) if p.fn == SPAN else None,\n                }\n            )\n        # All new evidence shares one write key, regardless of tree size.\n        # Standalone child results read the root version without advancing it.\n        writes = {("nodes", ticket): json.dumps(nodes, separators=(",", ":"))}\n        root = proofs[-1]\n        if root.fn == job.workflow:\n            reads.remove(("proof", owner))\n            writes["proof", owner] = json.dumps(\n                dict(eid=root.eid, workflow=job.workflow, key=job.key, departed=job.action == "withdraw")\n            )\n        return Proposal(ticket, prefix[0], writes, frozenset(reads))',
+          },
+          unpack: {
+            name: 'Rows',
+            path: 'sql/nodes.sql',
+            line: 4,
+            text: "CREATE VIEW nodes AS\nSELECT w.ticket, w.epoch, n.value->>'eid' AS eid, n.value AS body\nFROM committed_writes w, jsonb_array_elements(w.val::jsonb) n\nWHERE w.scope = 'nodes';\n\nCREATE INDEX nodes_idx ON nodes (eid);\n\n-- A root write and its new nodes win together. A completed child repair\n-- can populate the cache without replacing the owner. The shared graph\n-- uses seq only for equality here. Its value is the native root epoch.\nCREATE VIEW attempts AS\nSELECT k AS owner, epoch AS seq, val::jsonb->>'eid' AS eid,\n       val::jsonb->>'workflow' AS workflow, val::jsonb->>'key' AS row_key,\n       (val::jsonb->>'departed')::bool AS departed\nFROM committed_writes WHERE scope = 'proof';\n\nCREATE VIEW latest AS\nSELECT DISTINCT ON (owner) * FROM attempts ORDER BY owner, seq DESC;\n",
           },
         }
         // A small executable model of prefix.sql. The displayed names are short
@@ -5588,6 +5735,210 @@ uv run mz-workflows run lesson:app</pre>
           )
         }
 
+        // Simulate two independent changes between Q's read and its publication.
+        // For a live workflow the rate is evidence inside a node. The root and
+        // the node batch, in contrast, are versioned writes in the resolver.
+        function buildLab() {
+          const p = spec.step,
+            rate = +spec.west,
+            other = spec.writer
+          const owner = 'quote:A17'
+          const prior =
+            other === 'none'
+              ? []
+              : [{ id: 'R', ticket: 'r', time: 18, seen: 10, write: ['nodes/R', 'proof/quote:' + other] }]
+          const q = { id: 'Q', ticket: 'q', time: 20, seen: 10, write: ['nodes/Q', 'proof/' + owner] }
+          const check = decide([...prior, q]).rows.at(-1)
+          const lost = !!check.stale,
+            outdated = rate !== 4
+          const decided = p >= 5,
+            visible = p === 6
+          const nodes = [
+            [
+              'Order A17',
+              '3 boxes',
+              'The driver row is an input. The runtime records its key and its whole value, including zone West.',
+            ],
+            [
+              'P · quote',
+              p < 3 ? 'running' : '$12',
+              'P is the top call, or root. Its input is the order. It uses H and returns 3 × $4. The business key quote:A17 can point to a new root on a later run.',
+            ],
+            [
+              'H · rate_for',
+              p < 1 ? '' : p < 3 ? 'running' : '$4',
+              'H is a child call with input West and answer $4. A fresh execution gets a fresh ID. Looking up the same question can reuse a valid answer.',
+            ],
+            [
+              'West',
+              p < 2 ? '' : p >= 4 && outdated ? '$5 now' : '$4',
+              'H saw $4 for West. This row is in the rates view. It is evidence, not another Python call. East has no edge.',
+            ],
+          ]
+          const on = p < 1 ? 2 : p < 2 ? 3 : 4
+          const lines = [
+            'async def quote(ctx, order):',
+            '    price = await ctx.compute(rate_for, order.zone)',
+            '    return order.boxes * price',
+            '',
+            'async def rate_for(ctx, zone):',
+            '    return ctx.rows(rates)[zone].price',
+          ]
+          const focus = [0, 1, 5, 2][p]
+          const graph = {
+            html:
+              '<div class="birth"><pre aria-label="Python bodies, types and decorators omitted">' +
+              lines
+                .map(
+                  (line, i) =>
+                    '<span class="pythonLine ' + (focus === i ? 'now' : '') + '">' + syntax(line) + '</span>',
+                )
+                .join('') +
+              '</pre>' +
+              '<div class="lineage" aria-label="Calls point to their inputs">' +
+              nodes
+                .map(([name, val], i) => {
+                  if (i >= on) return ''
+                  const bad =
+                    visible && ((outdated && i === 3) || (!lost && outdated && (i === 1 || i === 2)))
+                  return (
+                    (i ? '<span aria-hidden="true">' + (i === 1 ? '←' : '→') + '</span>' : '') +
+                    '<button data-vertex="v' +
+                    i +
+                    '" aria-pressed="false" class="' +
+                    (bad ? 'bad' : i === 1 || i === 2 ? 'call' : '') +
+                    '">' +
+                    name +
+                    '<small>' +
+                    val +
+                    '</small></button>'
+                  )
+                })
+                .join('') +
+              '</div>' +
+              '<div class="checks"><span>OCC<b>' +
+              (decided ? check.verdict : 'pending') +
+              '</b></span><span>Graph<b>' +
+              (decided ? (lost ? 'excluded' : 'saved') : 'draft') +
+              '</b></span><span>Output<b>' +
+              (visible ? (lost ? 'excluded' : outdated ? 'stale' : '$12') : 'unchecked') +
+              '</b></span></div></div>',
+            hints: Object.fromEntries(nodes.map(([name, , hint], i) => ['v' + i, [name, hint]])),
+          }
+          const story = [
+            [
+              'Start with one order',
+              'A17 has three boxes going West. Python starts ~quote~. Call this run P. P records the order it got. Only the order is known so far. The arrows point to what a call used.',
+              'Call rate_for',
+            ],
+            [
+              'Make a child call',
+              '~ctx.compute~ asks for the price in West. There is no saved answer, so Python runs ~rate_for~. Call it H. P uses H. That gives us our first link between two calls, P → H.',
+              'Read West',
+            ],
+            [
+              'Keep the fact H saw',
+              '~ctx.rows~ asks for West. The runtime looks it up at the same time as the order. It sends $4 and a handle for this read. H uses West, so we add H → West. East also has a rate. We never read it.',
+              'Return both answers',
+            ],
+            [
+              'Send the trace',
+              'H returns $4. P returns $12. The worker sends ~RoundResult~ with H first, then P. The runtime matches the handle to West and links P to H. Look inside both calls below. These records are still a draft.',
+              'Write ticket Q',
+            ],
+            [
+              'One ticket, two keys',
+              'The runtime writes ticket Q with two keys. One holds the calls. One picks the root for A17. OCC checks for other writes to these keys. Q saw writes through time 10. ' +
+                (other === 'none'
+                  ? 'No one else wrote a root.'
+                  : 'Ticket R wrote the root for ' + other + ' at 18.') +
+                ' West ' +
+                (outdated ? 'rose to $5.' : 'stayed at $4.'),
+              'Check the keys',
+            ],
+            [
+              lost ? 'Q loses both writes' : 'Q saves both writes',
+              lost
+                ? 'Q closes at 20. R already wrote the A17 root at 18. That beats Q’s limit of 10. The resolver drops both writes. Neither P nor H from Q can enter the graph, even if $4 still fits.'
+                : 'Q closes at 20. ' +
+                  (other === 'B22' ? 'R wrote a different root, B22. ' : '') +
+                  'No earlier win changed Q’s keys after 10. SQL accepts Q. It reads the saved calls as rows and their links as edges. The price is inside H. OCC did not check it.',
+              'Check the reads',
+            ],
+            [
+              lost ? 'Q has no live answer' : outdated ? 'Saved, but already stale' : 'The view shows $12',
+              lost
+                ? 'SQL can only follow the winning root from R. Q contributes no calls. Set the other writer to B22 to see what happens to the same draft when the keys do not clash.'
+                : outdated
+                  ? 'H recorded $4. West now costs $5. SQL marks H stale, then P. A17 has no output row. Q still won its write. Switch back to $4 before a repair runs. The same proof fits again.'
+                  : 'P still has the same order. H still sees $4. Both calls are valid, so A17 shows $12. Switch West to $5. The write still wins. Only the check on the saved reads changes.',
+            ],
+          ]
+          let rows
+          if (p <= 3) {
+            rows = table(
+              'Draft for quote:A17',
+              ['ID', 'Input', 'Uses', 'Result'],
+              [
+                ...(p >= 1 ? [['H', 'West', p >= 2 ? 'West = $4' : '…', p >= 3 ? '$4' : '…']] : []),
+                ['P', 'order A17', p ? 'A17, H' : 'A17', p >= 3 ? '$12' : '…'],
+              ],
+              'P and H are short names for run IDs. The code above shows the two function bodies. A Python variable like price does not get its own node.',
+            )
+          } else if (!visible) {
+            rows = table(
+              'Q · proposed writes',
+              ['Scope', 'Key', 'Value', 'Seen'],
+              [
+                ['nodes', 'Q', '[H, P]', 10],
+                ['proof', owner, 'root P', 10],
+              ],
+              'Each row is one write in mw.accesses. Both carry the same ticket. The nodes value contains the calls, their reads and their links. A change to West is checked separately.',
+              decided && lost ? 1 : -1,
+            )
+          } else {
+            rows = table(
+              'What Q adds to SQL',
+              ['View', 'Rows from Q'],
+              [
+                ['nodes', 'H, P'],
+                ['latest', 'quote:A17 → P'],
+                ['children', 'P → H'],
+                ['reads_by_node', 'P → A17, H → West $4'],
+                ['invalid_evaluations', outdated ? 'H, P' : 'none'],
+                ['workflow_outputs', outdated ? 'none' : 'A17 → $12'],
+              ].map(([name, what]) => [name, lost ? 'none' : what]),
+              lost
+                ? 'Only Q’s contribution is shown. R has its own calls and reads.'
+                : 'These are views over winning writes. SQL expands the saved batch and checks the reads as the input views change.',
+            )
+          }
+          if (p >= 3) {
+            const batch =
+              '[\n  {\n    "eid": "H",\n    "fn": "rate_for",\n    "args": "[\\"West\\"]",\n    "result": "4",\n    "reads": [\n      [\n        0,\n        "shop.rates",\n        "West",\n        "{\\"price\\":4}",\n        false\n      ]\n    ],\n    "children": []\n  },\n  {\n    "eid": "P",\n    "fn": "quote",\n    "args": "{\\"id\\":\\"A17\\",\\"boxes\\":3,\\"zone\\":\\"West\\"}",\n    "result": "12",\n    "reads": [\n      [\n        -1,\n        "shop.orders",\n        "A17",\n        "{\\"id\\":\\"A17\\",\\"boxes\\":3,\\"zone\\":\\"West\\"}",\n        false\n      ]\n    ],\n    "children": [\n      [\n        0,\n        "H"\n      ]\n    ]\n  }\n]'
+            rows.content +=
+              '<details><summary>Look inside the two calls</summary><p>These fields come from a run of this example. IDs are shortened. The read lists its position, source, key, value and whether the key was blocked. Position −1 is the order. The pair [0, "H"] is a link to H at the first call site.</p><pre class="batch">' +
+              esc(batch) +
+              '</pre></details>'
+          }
+          return scene(
+            story,
+            choose('Other writer', 'writer', [
+              ['none', 'None'],
+              ['A17', 'A17'],
+              ['B22', 'B22'],
+            ]) +
+              choose('West after read', 'west', [
+                [4, '$4'],
+                [5, '$5'],
+              ]),
+            graph,
+            rows,
+            'At the last step, switch the other writer and the price. Which one can keep P and H out of the graph?',
+            ['capture', 'batch', 'unpack'],
+          )
+        }
+
         const labs = [
           {
             short: 'One run',
@@ -5617,7 +5968,38 @@ uv run mz-workflows run lesson:app</pre>
             ],
           },
           {
-            short: 'Graph',
+            short: 'Build a graph',
+            title: 'Where does the graph come from?',
+            intro:
+              'A workflow leaves a record of the calls it made and the rows it read. That record gives us a graph. Let’s build one from scratch, then see whether it gets saved.',
+            task: buildLab,
+            base: { writer: 'none', west: 4 },
+            sample: 1,
+            notes: [
+              [
+                'What counts as a node?',
+                'A node records one run of a tracked call. It has a function, inputs, an ID, the reads it made, the child calls it used and its answer. It can also keep requests, receipts or a reason to wait. Here we take the quote from Live reads and put its price lookup in a helper marked ~@app.compute~. If we read the price right inside quote, there would be just one call node with two reads.',
+              ],
+              [
+                'What makes a link?',
+                '~calls=[rate_for]~ allows quote to use the helper. Running ~ctx.compute~ makes the link. A branch that skips the helper leaves no link to it. The read of West is a different kind of link. Its record, called a witness, says which key H read and what it saw. P and H are calls. A17 and West are input rows.',
+              ],
+              [
+                'Is there a separate graph database?',
+                'No. The runtime inserts ordinary rows into ~mw.accesses~. The resolver picks the winning writes. From ~mw.committed_writes~, SQL expands the batch into ~mw.nodes~ and reads the root link through ~mw.attempts~ and ~mw.latest~. The ~mw.children~ view gives one row per call link. The ~mw.reads_by_node~ view gives one row per input read.',
+              ],
+              [
+                'Does OCC walk the graph?',
+                'For this live quote, optimistic concurrency control (OCC) checks versions of two keys. The resolver can accept the whole batch without looking inside it. Then the graph views compare the saved reads with live data. A later child repair can save a new batch and check the root version without changing it. This stops a late repair from attaching work to an old root.',
+              ],
+              [
+                'Does every workflow use these two keys?',
+                'This example is a normal live return. A call with actions can also check resource keys. A completed ~finalize~ takes another path. It checks the input versions it depends on and binds the final result. It does not keep a live root for that result.',
+              ],
+            ],
+          },
+          {
+            short: 'Repair',
             title: 'Which calls need to run again?',
             intro:
               'A proof is a record of how a call got its answer. Follow the arrows from a call to what it used. Change one price to see where the proof breaks.',
@@ -5832,7 +6214,7 @@ uv run mz-workflows run lesson:app</pre>
             '<span>' +
             (tip
               ? '<strong>' + esc(tip[0]) + '</strong> · ' + nl(tip[1])
-              : current === 4
+              : labs[current].task === resolverLab
                 ? spec.step
                   ? 'Pick a verdict to see which earlier write counts.'
                   : 'Make a guess, then pick a verdict to see its cause.'
@@ -5905,8 +6287,13 @@ uv run mz-workflows run lesson:app</pre>
           source(0)
           window.scrollTo(0, 0)
         }
+        // Preserve the original lesson links when adding the graph walkthrough.
+        const routes = ['1', 'build', '2', '3', '4', '5', '6', '7', '8']
+        function routeTo(id) {
+          open(routes.indexOf(id))
+        }
         function visit(i = current) {
-          history.pushState({}, '', '#runtime-' + (i + 1))
+          history.pushState({}, '', '#runtime-' + routes[i])
           open(i)
         }
         function change(b) {
@@ -5923,7 +6310,7 @@ uv run mz-workflows run lesson:app</pre>
         }
         function step(i) {
           spec.step = i
-          if (current === 4) selected = ''
+          if (labs[current].task === resolverLab) selected = ''
           draw()
         }
         $('labNav').innerHTML = labs
@@ -5964,14 +6351,14 @@ uv run mz-workflows run lesson:app</pre>
           if (b) source(+b.dataset.source)
         }
         $('runtimeTrack').onclick = () => visit()
-        const related = [0, 0, 1, 2, 6, 6, 4, 5]
+        const related = [0, 1, 2, 3, 7, 7, 5, 6]
         $('related').onclick = () => visit(related[page])
         function linkLesson(i) {
           const n = related[i]
           $('related').innerHTML = 'Inside the runtime · ' + esc(labs[n].short) + icon('next')
         }
         $('workTrack').onclick = () => navigate(page ?? 0)
-        return { open, visit, linkLesson }
+        return { routeTo, visit, linkLesson }
       })()
     </script>
     <!-- Embedded runtime, fonts and license notices keep this file usable offline. -->
