@@ -3,19 +3,20 @@
 import asyncio
 
 from examples.sandbox import sandbox
-from examples.workflows.trading import app as trading
+from examples.workflows.trading import app as trading, schema
 from mz_workflows.runtime.approvals import respond
-from mz_workflows.runtime.prefix import connect, submit
+from mz_workflows.runtime.prefix import connect
 
 
 def setup(db):
-    trading.setup(db)
-    db.execute("INSERT INTO app.instruments VALUES ('ABC','ABC',1,100,40,5000)")
-    db.execute("INSERT INTO app.marks VALUES ('ABC',1,1)")
+    schema.simulate(db, "scripted.sql")
 
 
 async def main():
     async with sandbox(trading.app, setup, workers=2) as demo, await connect(demo.db.info.dsn) as reviewer:
+
+        def place(key, quantity):
+            demo.db.execute("INSERT INTO sim.orders (id, symbol, quantity) VALUES (%s, 'ABC', %s)", (key, quantity))
 
         def balances():
             return dict(demo.rows("SELECT partition_key, available FROM capacity_usage"))
@@ -28,16 +29,16 @@ async def main():
                     await asyncio.sleep(0.1)
             print(key, value, balances())
 
-        await submit(reviewer, trading.order("A", "ABC", 20))
+        place("A", 20)
         await expect("A", "booked")
-        await submit(reviewer, trading.order("B", "ABC", 50))
+        place("B", 50)
         async with asyncio.timeout(45):
             while not (pending := demo.rows("SELECT approval_id FROM approvals WHERE status='pending'")):
                 await asyncio.sleep(0.1)
         assert balances() == {"ABC/buy": 30, "ABC/sell": 120}
         print("B awaits approval. Only its buy side is reserved.", balances())
 
-        demo.db.execute("INSERT INTO app.marks VALUES ('ABC',2,2)")
+        demo.db.execute("INSERT INTO sim.ticks VALUES ('ABC',2,2)")
         async with asyncio.timeout(45):
             while balances()["ABC/buy"] != 10:
                 await asyncio.sleep(0.1)
@@ -46,9 +47,9 @@ async def main():
         await expect("B", "booked")
         assert balances() == {"ABC/buy": -40, "ABC/sell": 240}
 
-        await submit(reviewer, trading.order("C", "ABC", 1))
+        place("C", 1)
         await expect("C", "insufficient")
-        await submit(reviewer, trading.order("D", "ABC", -25))
+        place("D", -25)
         await expect("D", "expired")
         assert balances() == {"ABC/buy": -40, "ABC/sell": 240}
 

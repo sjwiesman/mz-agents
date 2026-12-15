@@ -7,12 +7,8 @@ from examples.workflows.claims.app import app
 from mz_workflows.runtime import journal
 
 
-def setup(db):
-    journal.install(db)
-
-
 async def main():
-    async with sandbox(app, setup) as demo:
+    async with sandbox(app, journal.install) as demo:
         green = await journal.claim(demo.db, "seat/42", "request-a", "green")
         blue = await journal.claim(demo.db, "seat/42", "request-b", "blue")
         retry = await journal.claim(demo.db, "seat/42", "request-a", "green")

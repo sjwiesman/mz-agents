@@ -1,21 +1,16 @@
 """Book trades against a shared exposure limit for each symbol.
 
 The scripted scenario and interactive desk run this same workflow.
-The trader supplies only an order ID, a symbol and a signed share count.
+The source database owns order IDs, timestamps, symbols and share counts.
+Materialize joins each order with its price and limits before dispatch.
 """
 
-import json
 from datetime import timedelta
-from pathlib import Path
-from typing import Literal, LiteralString, cast
-from uuid import uuid4
+from typing import Literal
 
-import psycopg
 from pydantic import BaseModel, PositiveInt
 
 from mz_workflows import App, Approval, Ctx, Marked
-from mz_workflows.runtime.install import bootstrap
-from mz_workflows.runtime.prefix import Proposal
 
 
 class Limit(BaseModel):
@@ -90,23 +85,3 @@ async def book(ctx: Ctx, trade: Trade) -> Receipt:
     # A refusal is final for this ID even if capacity opens up later.
     # A pending review publishes its result only when answered or expired.
     return ctx.finalize(trade.receipt("booked"), otherwise=trade.receipt("insufficient"), approval=review)
-
-
-def order(order_id: str, symbol: str, quantity: int) -> Proposal:
-    """Retry with the same order ID. The first accepted request owns it."""
-    # The random ticket identifies this attempt. The stable order ID names
-    # the business request. A zero read timestamp lets the resolver accept
-    # the insert only if that key has never been written.
-    body = json.dumps({"symbol": symbol, "quantity": quantity})
-    return Proposal(uuid4().hex, 0, {("trade", order_id): body})
-
-
-def script(db: psycopg.Connection, name: str) -> None:
-    for statement in Path(__file__).with_name(name).read_text().split(";"):
-        if statement.strip():
-            db.execute(cast(LiteralString, statement))
-
-
-def setup(db: psycopg.Connection) -> None:
-    bootstrap(db)
-    script(db, "inputs.sql")

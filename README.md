@@ -180,7 +180,7 @@ async def screen(ctx: Ctx, page: Page) -> list[bool]:
     return ctx.finalize([order.qty <= maximum for order in page.orders])
 ```
 
-Here `ctx.rows(screen)[order_id]` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The [two-worker example](tests/engine/test_finalize.py) calls `bootstrap` to create `mw.final_outputs`, defines the page view, then calls `install`.
+Here `ctx.rows(screen)[order_id]` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The [two-worker example](tests/engine/test_finalize.py) passes its page view definition to `install(db, app, setup=setup)`. The installer runs it after creating `mw.final_outputs` and before binding workflow inputs.
 
 Keep final workflows pure. They can use the driver, direct view reads and ordinary deterministic Python. Put timers, helpers, incremental loops, observations and actions in other workflows. A plain final decision consumes no capacity. Attach a [capacity policy](#bind-capacity-to-a-final-result) when the decision and its charges must win together.
 

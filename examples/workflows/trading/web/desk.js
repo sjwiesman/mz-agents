@@ -1,6 +1,8 @@
 const $ = (selector) => document.querySelector(selector);
 const state = { position: new Map(), trade: new Map(), tick: new Map(), portfolio: new Map() };
-const symbols = ["AAPL", "NVDA", "MSFT", "TSLA", "AMZN", "META"];
+// Source fields can contain markup, including in names and order IDs.
+const html = (value) =>
+  String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 const labels = {
   requested: "Queued",
   booked: "Booked",
@@ -31,7 +33,9 @@ const icons = {
   META: '<path d="M12 12C7 2 2 6 2 15S9 17 12 12 22 1 22 15 15 17 12 12Z" stroke="white" stroke-width="3" fill="none"/>',
 };
 const badge = (s) =>
-  `<span class="badge ${s}"><svg viewBox="0 0 24 24" aria-hidden="true">${icons[s]}</svg></span>`;
+  Object.hasOwn(icons, s)
+    ? `<span class="badge ${s}"><svg viewBox="0 0 24 24" aria-hidden="true">${icons[s]}</svg></span>`
+    : `<span class="badge" aria-hidden="true">${html(s.slice(0, 1))}</span>`;
 const number = (n) => n.toLocaleString("en-US");
 const money = (n) =>
   (n < 0 ? "−" : "") +
@@ -41,7 +45,7 @@ const signed = (n) => (n > 0 ? "+" : "") + money(n);
 const tone = (n) => (n > 0 ? "up" : n < 0 ? "down" : "");
 const utc = (ms) => new Date(ms).toISOString().slice(11, 19);
 const sideOf = (q) => (q > 0 ? "Buy" : "Sell");
-let selected = "AAPL",
+let selected,
   side = "buy",
   minutes = 15,
   chartType = "line",
@@ -205,11 +209,11 @@ function reviews(trades) {
   $("#pending").innerHTML = pending
     .map(
       (t) => `<div class="review">
-    <div class="row"><b class="${tone(t.qty)}">${sideOf(t.qty)} ${number(Math.abs(t.qty))} ${t.symbol}</b>
+    <div class="row"><b class="${tone(t.qty)}">${sideOf(t.qty)} ${number(Math.abs(t.qty))} ${html(t.symbol)}</b>
     <time data-deadline="${t.deadline}"></time></div>
     <div class="row muted">At ${money(t.price)}<span>${money(Math.abs(t.qty) * t.price)}</span></div>
-    <div class="actions"><button data-id="${t.approval}" data-vote="reject" class="reject">Reject</button>
-    <button data-id="${t.approval}" data-vote="approve" class="approve">Approve</button></div></div>`,
+    <div class="actions"><button data-id="${html(t.approval)}" data-vote="reject" class="reject">Reject</button>
+    <button data-id="${html(t.approval)}" data-vote="approve" class="approve">Approve</button></div></div>`,
     )
     .join("");
   clock();
@@ -226,8 +230,13 @@ function clock() {
 setInterval(clock, 250);
 
 function render() {
+  const rows = [...state.position.values()].sort((a, b) => a.symbol.localeCompare(b.symbol));
+  if (!position()) selected = rows[0]?.symbol;
   const p = position();
-  if (!p) return;
+  if (!p) {
+    ticket();
+    return;
+  }
   const portfolio = state.portfolio.get("total");
   for (const key of ["gross", "net", "pnl", "realized"]) {
     const el = $("#" + key),
@@ -244,19 +253,18 @@ function render() {
   $("#change").textContent =
     `${delta >= 0 ? "▲" : "▼"} ${money(Math.abs(delta))} (${((100 * delta) / p.reference).toFixed(2)}%)`;
   $("#change").className = tone(delta);
-  const rows = symbols.map((s) => state.position.get(s)).filter(Boolean);
-  if ($("#symbols").childElementCount !== rows.length)
-    $("#symbols").innerHTML = rows
-      .map(
-        (r) =>
-          `<button data-symbol="${r.symbol}">${badge(r.symbol)}${r.symbol}<span class="muted">${r.name}</span></button>`,
-      )
-      .join("");
+  const menu = rows
+    .map(
+      (r) =>
+        `<button data-symbol="${html(r.symbol)}">${badge(r.symbol)}${html(r.symbol)}<span class="muted">${html(r.name)}</span></button>`,
+    )
+    .join("");
+  if ($("#symbols").innerHTML !== menu) $("#symbols").innerHTML = menu;
   $("#positions tbody").innerHTML = rows
     .map((r) => {
       const percent = Math.round((100 * Math.abs(r.value)) / r.limit);
-      return `<tr data-symbol="${r.symbol}" class="${r.symbol === selected ? "selected" : ""}">
-      <td><button>${badge(r.symbol)}${r.symbol}</button></td><td>${number(r.shares)}</td>
+      return `<tr data-symbol="${html(r.symbol)}" class="${r.symbol === selected ? "selected" : ""}">
+      <td><button>${badge(r.symbol)}${html(r.symbol)}</button></td><td>${number(r.shares)}</td>
       <td>${money(r.price)}</td><td>${money(r.value)}</td>
       <td class="${tone(r.pnl)}">${signed(r.pnl)}</td>
       <td><span class="bar"><i style="width:${Math.min(100, percent)}%"></i></span><span>${percent}%</span></td></tr>`;
@@ -267,13 +275,11 @@ function render() {
 }
 
 function ledger() {
-  const trades = [...state.trade.values()].sort(
-    (a, b) => b.requested - a.requested || b.priority.localeCompare(a.priority),
-  );
+  const trades = [...state.trade.values()].sort((a, b) => b.requested - a.requested || b.id.localeCompare(a.id));
   $("#trades tbody").innerHTML = trades
     .map(
-      (t) => `<tr data-id="${t.id}">
-    <td><button>${utc(t.requested)}</button></td><td>${t.symbol}</td>
+      (t) => `<tr data-id="${html(t.id)}">
+    <td><button>${utc(t.requested)}</button></td><td>${html(t.symbol)}</td>
     <td class="${tone(t.qty)}">${sideOf(t.qty)}</td><td>${number(Math.abs(t.qty))}</td>
     <td>${t.price ? money(t.price) : "—"}</td><td>${t.price ? money(t.price * Math.abs(t.qty)) : "—"}</td>
     <td><span class="status ${colors[t.status]}">${labels[t.status]}</span></td></tr>`,
@@ -298,7 +304,7 @@ $(".help").onclick = () => {
   $("dialog h2").textContent = "Trading simulation";
   $("#details").innerHTML =
     `<p>Play both trader and reviewer. All prices and fills are simulated. No orders leave this demo.</p>
-    <p>Each symbol has a <b>${money(p.limit)} limit</b> in either direction. Larger orders above ${money(p.threshold)} reserve room while you have ${p.window / 1000} seconds to decide.</p>
+    <p>${html(p.symbol)} has a <b>${money(p.limit)} limit</b> in either direction. Larger orders above ${money(p.threshold)} reserve room while you have ${p.window / 1000} seconds to decide.</p>
     <p>The admission price stays fixed. Pending orders hold their original value. Booked shares use the latest mark for capacity. The table shows booked exposure only. Profit uses FIFO cost basis.</p>
     <p>Select any trade in history for its receipt.</p>`;
   dialog.showModal();
@@ -328,7 +334,7 @@ function receipt(id) {
   if (t.deadline) info.push(["Deadline", utc(t.deadline) + " UTC"]);
   if (t.reviewer) info.push(["Reviewer", t.reviewer]);
   if (t.completed) info.push(["Completed", utc(t.completed) + " UTC"]);
-  $("#details").innerHTML = info.map(([k, v]) => `<div class="row">${k}<b>${v}</b></div>`).join("");
+  $("#details").innerHTML = info.map(([k, v]) => `<div class="row">${k}<b>${html(v)}</b></div>`).join("");
   if (!dialog.open) dialog.showModal();
 }
 // Prices in the chart are indicative. The ticket uses the resolver's published mark.

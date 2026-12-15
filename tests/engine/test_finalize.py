@@ -7,7 +7,7 @@ from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
 from mz_workflows import App, Ctx, FinalPage
-from mz_workflows.runtime.install import bootstrap, install
+from mz_workflows.runtime.install import install
 from mz_workflows.runtime.prefix import connect, feed
 from scripts.cycle_demo import event, until
 from tests.engine.test_booking import compact
@@ -149,8 +149,8 @@ def test_atomic_publication(mz):
 
 def test_next_page_with_two_workers(mz):
     app = application()
-    with scratch(mz) as db:
-        bootstrap(db)
+
+    def setup(db):
         db.execute("CREATE SCHEMA app")
         db.execute("CREATE TABLE app.requests (id text, qty int)")
         db.execute('CREATE TABLE app.rules (region text, "limit" int)')
@@ -164,7 +164,9 @@ def test_next_page_with_two_workers(mz):
                 ) ORDER BY id LIMIT 2
             ) pending HAVING count(*) > 0
         """)
-        install(db, app)
+
+    with scratch(mz) as db:
+        install(db, app, setup=setup)
         db.execute("INSERT INTO app.rules VALUES ('é:1',2)")
         db.execute("INSERT INTO app.requests VALUES ('a',1),('b',2),('c',3),('d',4),('e',5)")
 

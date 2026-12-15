@@ -83,8 +83,7 @@ async def sandbox(app, setup, *, workers=1):
             with psycopg.connect(url, dbname=name, autocommit=True) as db:
                 db.execute("SET transaction_isolation='strict serializable'")
                 db.execute("CREATE SCHEMA app")
-                setup(db)
-                install(db, app)
+                install(db, app, setup=setup)
                 async with listen(app, make_conninfo(url, dbname=name), timeout=40, workers=workers) as address:
                     demo = Demo(db, [asyncio.create_task(serve(app, address)) for _ in range(workers)], address)
                     try:

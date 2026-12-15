@@ -4,14 +4,15 @@ A workflow still has one owner per driver key. Changing how you key the inputs c
 
 ## Record only what the application needs
 
-If the source already supplies stable ordered events, project those events directly. If the application needs to establish a local acceptance order, install the optional [journal schema](../src/mz_workflows/runtime/journal.sql) once in a fresh database **before** installing the workflow. It bootstraps the shared `mw` log and exposes indexed projections in `journal`. The application writer must use a trusted connection. The SDK worker never opens one.
+If the source already supplies stable ordered events, project those events directly. If the application needs to establish a local acceptance order, install the optional [journal schema](../src/mz_workflows/runtime/journal.sql) during workflow installation. Its indexed projections in `journal` read the shared `mw` log. The application writer must use a trusted connection. The SDK worker never opens one.
 
 ```python
 import psycopg
 from mz_workflows.runtime import journal
+from mz_workflows.runtime.install import install
 
 with psycopg.connect(url, autocommit=True) as db:
-    journal.install(db)  # once for this database
+    install(db, app, setup=journal.install)
 
 
 # After workflow installation and runtime startup

@@ -1,13 +1,14 @@
--- A request, admission and optional reviewer answer have separate native
--- times. Pending and terminal values both carry the frozen admission price.
+-- Requested time comes from the source. Admission and completion use the
+-- resolver clock. Pending and terminal receipts retain the admission price.
 CREATE VIEW app.trades AS
-SELECT r.*, a.approval_id, a.deadline, a.reviewer, f.epoch AS completed_at,
+SELECT r.id, r.requested_at, r.symbol, r.quantity,
+       a.approval_id, a.deadline, a.reviewer, f.epoch AS completed_at,
        f.ticket AS completion, coalesce(a.admitted_at, f.epoch) AS admitted_at,
        coalesce(f.value->>'status', a.status, 'requested') AS status,
        (coalesce(f.value, a.proposed)->>'price')::bigint AS price,
        (coalesce(f.value, a.proposed)->>'threshold')::bigint AS threshold,
        (coalesce(f.value, a.proposed)->>'ceiling')::bigint AS ceiling
-FROM app.trade_requests r
+FROM upstream.orders r
 LEFT JOIN mw.approvals a ON a.workflow = 'book' AND a.row_key = r.id
 LEFT JOIN mw.final_outputs f ON f.workflow = 'book' AND f.row_key = r.id;
 
@@ -47,7 +48,7 @@ SELECT i.symbol, i.company, i.reference_price, i.threshold, i.ceiling, i.window_
        coalesce(h.shares, 0) * b.price AS market_value,
        coalesce(h.shares * b.price - h.basis, 0) AS unrealized,
        coalesce(h.basis - h.cash_spent, 0) AS realized
-FROM app.instruments i
+FROM upstream.instruments i
 JOIN mw.capacities c ON c.source = 'app.limits'
 JOIN mw.capacity_balances b ON b.k = c.prefix || i.symbol || '/buy'
 JOIN mw.capacity_balances s ON s.k = c.prefix || i.symbol || '/sell'
@@ -75,7 +76,7 @@ SELECT 'position'::text AS kind, symbol AS id, jsonb_build_object(
 UNION ALL
 SELECT 'trade', id, jsonb_build_object(
     'id', id, 'symbol', symbol, 'qty', quantity, 'status', status,
-    'requested', requested_at, 'priority', priority, 'admitted', admitted_at,
+    'requested', requested_at, 'admitted', admitted_at,
     'completed', completed_at, 'price', price, 'approval', approval_id,
     'reviewer', reviewer, 'deadline', deadline, 'limit', ceiling, 'threshold', threshold
 ) FROM app.trades
@@ -85,7 +86,7 @@ SELECT 'portfolio', 'total', jsonb_build_object(
 ) FROM app.portfolio
 UNION ALL
 SELECT 'tick', symbol || '/' || at_ms::text, jsonb_build_array(symbol, at_ms, price)
-FROM app.marks
+FROM upstream.marks
 WHERE mz_now() < (at_ms + 901000)::mz_timestamp;
 
 CREATE INDEX ON app.feed (kind, id);

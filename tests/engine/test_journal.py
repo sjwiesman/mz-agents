@@ -57,6 +57,5 @@ def test_atomic_positions(mz):
             assert "journal_request_idx (lookup)" in text, text
 
     with scratch(mz) as db:
-        journal.install(db)
-        install(db, app)
+        install(db, app, setup=journal.install)
         asyncio.run(run(db))

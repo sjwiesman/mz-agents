@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from mz_workflows import App, Continue, Ctx, Stop
 from mz_workflows.runtime import cycle, graph
-from mz_workflows.runtime.install import bootstrap, install
+from mz_workflows.runtime.install import install
 from mz_workflows.runtime.prefix import Proposal, connect, feed, publish, submit
 from tests.engine.test_booking import answer, compact, market, ordered_batch, request, statuses
 from tests.engine.test_effects import connection
@@ -164,16 +164,17 @@ async def direct(writer, worker, ticket, symbol):
 
 
 def deploy(db):
-    def script(name):
+    def script(conn, name):
         for statement in (Path(__file__).parents[1] / "reference" / name).read_text().split(";"):
             if statement.strip():
-                db.execute(cast(LiteralString, statement))
+                conn.execute(cast(LiteralString, statement))
 
-    bootstrap(db)
-    for name in ("booking.sql", "booking_batch.sql", "booking_fold.sql"):
-        script(name)
-    install(db, app)
-    script("booking_publish.sql")
+    def setup(conn):
+        for name in ("booking.sql", "booking_batch.sql", "booking_fold.sql"):
+            script(conn, name)
+
+    install(db, app, setup=setup)
+    script(db, "booking_publish.sql")
 
 
 @pytest.mark.parametrize("ids", [[], ["a"], ["b", "a"], ["a", "a"], ["a", "foreign"]])

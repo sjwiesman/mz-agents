@@ -1,5 +1,6 @@
-"""Install into an empty mw schema in an application database."""
+"""Install the workflow engine and its input adapters in an application database."""
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import LiteralString, cast
 
@@ -51,27 +52,28 @@ def statements(script: str):
             yield sql.SQL(cast(LiteralString, statement))
 
 
-def bootstrap(conn: psycopg.Connection) -> None:
-    """Install the shared log before any application projections over it."""
-    conn.execute("CREATE SCHEMA mw")
-    conn.execute("SET search_path = mw")
-    for statement in statements("prefix.sql"):
-        conn.execute(statement)
-
-
 def ddl(app: App) -> list[sql.SQL | sql.Composed]:
     return [adapter(app), *(statement for script in SCRIPTS[1:] for statement in statements(script))]
 
 
-def install(conn: psycopg.Connection, app: App) -> None:
+def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Connection], None] | None = None) -> None:
+    """Create the mw schema and bind the app to its input views.
+
+    An optional setup can define driver views over the indexed decision
+    history. It runs after the prefix exists and before we bind inputs.
+    """
     if not conn.autocommit:
         raise ValueError("installation requires autocommit")
     drivers = [(fn.name, fn.driver.name) for fn in app.functions.values() if fn.driver]
     if not drivers:
         raise ValueError("at least one workflow is required")
-    if not conn.execute("SHOW SCHEMAS LIKE 'mw'").fetchone():
-        bootstrap(conn)
+    conn.execute("CREATE SCHEMA mw")
     conn.execute("SET search_path = mw")
+    for statement in statements("prefix.sql"):
+        conn.execute(statement)
+    if setup is not None:
+        setup(conn)
+        conn.execute("SET search_path = mw")
     for statement in ddl(app):
         conn.execute(statement)
     with conn.transaction():

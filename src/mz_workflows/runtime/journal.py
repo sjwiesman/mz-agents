@@ -11,16 +11,12 @@ from uuid import uuid4
 import psycopg
 from psycopg.pq import TransactionStatus
 
-from mz_workflows.runtime.install import bootstrap
-
 
 def install(db: psycopg.Connection) -> None:
-    """Install before defining application views that depend on the journal."""
-    bootstrap(db)
+    """Define the journal projections during application setup."""
     for sql in Path(__file__).with_suffix(".sql").read_text().split(";"):
         if sql.strip():
             db.execute(cast(LiteralString, sql))
-    db.execute("RESET search_path")
 
 
 def submit(db: psycopg.Connection, stream: str, request_id: str, body: str) -> str:
