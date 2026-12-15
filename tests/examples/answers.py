@@ -53,3 +53,16 @@ async def consent(req: Request):
     assert set(record) == {"plan", "notes"}
     assert "SSO" in record["notes"]
     return finish(angle="adoption", note="Offer SSO setup help and identify a new champion before the annual quote.")
+
+
+async def support(req: Request):
+    record = json.loads(req.prompt)
+    assert set(record) == {"today", "current", "message"}
+    assert record["today"].startswith("2026-12-14")
+    if "Thursday" in record["message"]:
+        return finish(remedy="replacement", needed_by="2026-12-17")
+    if "tomorrow" in record["message"]:
+        return finish(remedy="replacement", needed_by="2026-12-15")
+    if "refund" in record["message"]:
+        return finish(remedy="refund", needed_by=None)
+    return finish(**record["current"])

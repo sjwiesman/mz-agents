@@ -57,6 +57,7 @@ uv run --extra openai --env-file .env python -m examples.agents.freight.demo
 uv run --extra openai --env-file .env python -m examples.agents.cash_application.demo
 uv run --extra openai --env-file .env python -m examples.agents.quality.demo
 uv run --extra openai --env-file .env python -m examples.agents.consent.demo
+uv run --extra openai --env-file .env python -m examples.agents.support.demo
 ```
 
 **Each run makes billable requests.** Each [provider request](agents/provider.py) allows 256 output tokens. The budgets below limit request attempts per ten minutes in each scratch database. Starting a new demo creates a fresh budget and cache. The demos print actual token usage and check results against synthetic data. A different model decision can fail a scenario check.
@@ -130,6 +131,22 @@ One SQL view combines the preference center with the complaint queue. Marketing 
 | C1's complaint closes and C1 opts back in, in one transaction | Renewal call, discount hold, survey | 3 |
 
 The opt-out cancels both marketing holds together, without any cancellation code in the programs. Opting back in restores them with the memoized model answers. One query over `confirmed` lists every pending action for a customer, whichever agent declared it. The demo treats the preference center and complaint queue as complete. A real deployment needs a readiness view for each feed, because a missing row denies contact.
+
+### Support chat
+
+[Workflow](agents/support/app.py) · [SQL and scenario](agents/support/demo.py) · Budget of 4 requests
+
+A customer's tablet arrives with a cracked screen. Each chat message is a row. A loop reads the messages in order, and the model reads each one once to update a structured need: a replacement or a refund, and the last acceptable arrival date. The model never sees stock. A second loop walks the delivery options in SQL from cheapest to most expensive and stops at the first that arrives in time. The workflow holds that unit and publishes the offer the customer sees.
+
+| Event | Offer | Warehouse effect | Model calls |
+| --- | --- | --- | ---: |
+| "I need a new one by Thursday" | Dallas, Thursday. Columbus is cheaper but arrives Monday. | Hold the Dallas unit | 1 |
+| A cycle count zeroes Dallas while the customer clicks accept on the Dallas offer | Reno, Wednesday | Move the hold to Reno. Nothing ships. | 1 |
+| "Thanks, let me check with my partner first." | Unchanged | Same hold operation | 2 |
+| The customer accepts the Reno offer | Confirmed | Promote the hold and ship | 2 |
+| The chat closes | Withdrawn | The shipment stays | 2 |
+
+An acceptance carries the fingerprint of the offer the customer clicked. A click on an offer that changed has no effect, even when it arrives in the same transaction as the stock change. When no warehouse meets the deadline, the workflow offers a refund and holds nothing. The demo's warehouse feed reports units the desk can promise without deducting the desk's own holds. A UI would `SUBSCRIBE` to `mw.workflow_outputs` to show each offer as it changes.
 
 ### Test locally without provider calls
 
