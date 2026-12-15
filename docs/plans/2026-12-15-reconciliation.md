@@ -1,6 +1,6 @@
 # Reconciling purchases with live inventory
 
-**Keep the existing admission rule. Normalize each capacity input in an indexed view.** The engine can decide a purchase once and remember its receipt while the warehouse takes over accounting for the units. The [experiments](../../tests/engine/test_reconciliation.py) use the working tree's fixed-unit allocation engine unchanged. They exercise two source contracts. Neither requires a workflow journal, a checkout callback, a worker lock or a new action.
+**Keep the existing admission rule. Normalize each capacity input in an indexed view.** The engine can decide a purchase once and remember its receipt while the warehouse takes over accounting for the units. The [experiments](../../tests/engine/test_reconciliation.py) use the working tree's fixed-unit allocation engine unchanged. They exercise two source contracts. Neither requires a checkout callback, a worker lock or a new action.
 
 For a provider that applies each purchase synchronously and exposes fresh remaining quantities, use the [installed sampling path](2026-12-15-stock-only.md). The projections below cover systems that instead publish reports or warehouse postings.
 

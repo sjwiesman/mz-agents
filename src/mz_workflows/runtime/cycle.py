@@ -47,11 +47,16 @@ def finalize(fn: Function, job: graph.Work, root: Proof, pin: int) -> Proposal:
     for _, source, key, _, blocked in root.reads:
         if blocked:
             raise ProtocolError("blocked final input")
-        reads.add(("input", f"{len(source)}:{source}{key}"))
-        reads.add(("blocked", source))
+        if source.startswith("@"):
+            # A pending or absent output can publish before this ticket.
+            reads.add(("final", f"{source[1:]}:{key}"))
+        else:
+            reads.add(("input", f"{len(source)}:{source}{key}"))
+            reads.add(("blocked", source))
     condition = {}
     if isinstance(root, FinalProof) and (pending := root.pending) is not None:
         condition = dict(
+            status="pending",
             request=job.args,
             source=pending.source,
             accept=pending.accept,
@@ -63,7 +68,7 @@ def finalize(fn: Function, job: graph.Work, root: Proof, pin: int) -> Proposal:
         )
         for key, value in zip(keys, values, strict=True)
     }
-    return Proposal(uuid4().hex, pin, writes, frozenset(reads))
+    return Proposal(uuid4().hex, pin, writes, frozenset(reads), bind=frozenset(writes))
 
 
 async def evaluate(db: AsyncConnection, socket: ServerConnection, app: App, owner: str) -> Proposal | None:
@@ -170,6 +175,7 @@ async def reserve(db: AsyncConnection, owner: str, resource: str) -> Proposal | 
     for key, debit in row.pop("debits").items():
         writes["quota", key] = json.dumps(debit)
     reads = {("proof", owner)}
+    on_short = {}
     guards = row.pop("guards")
     row.pop("prior_allocation")
     if row["allocation"] is not None:
@@ -178,7 +184,7 @@ async def reserve(db: AsyncConnection, owner: str, resource: str) -> Proposal | 
         reads.update((scope, k) for scope, k in guards)
         for scope, k in writes:
             if scope == "quota":
-                reads.update({("limit", k), ("revision", k)})
+                reads.add(("limit", k))
         # Only the runtime proposes a local settlement. Its operation ID
         # matches the ticket. A shortage substitutes a refusal in SQL.
         result = row["target"] if row["allocation"] else "null"
@@ -186,7 +192,15 @@ async def reserve(db: AsyncConnection, owner: str, resource: str) -> Proposal | 
     else:
         del row["allocation"]
     writes["reserve", op] = json.dumps(row)
-    return Proposal(op, seen, writes, frozenset(reads - writes.keys()))
+    if ("settle", op) in writes:
+        # A refusal advances ownership and records the attempted target.
+        # It never changes capacity or displaces the last confirmed receipt.
+        on_short = {
+            ("resource", resource): op,
+            ("reserve", op): writes["reserve", op],
+            ("settle", op): json.dumps({"status": "refusal", "refusal": "insufficient capacity", "units": 0}),
+        }
+    return Proposal(op, seen, writes, frozenset(reads - writes.keys()), on_short=on_short)
 
 
 @dataclass(frozen=True)

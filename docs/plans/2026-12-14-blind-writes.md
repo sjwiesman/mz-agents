@@ -15,7 +15,7 @@ Consider two workers proposing changes to the same invoice. Each reads a single 
 | Evaluate or repair | Fresh batch ID, root version and referenced resources | A detached result reads the root version. A root replacement advances it. SQL checks transitive evidence continuously. |
 | Reserve | Owner proof read, resource write and fresh operation | All charged lanes must fit. Only one reservation can be open on a resource. |
 | Settle | Resource and exact operation at the reservation epoch | The worker returns a definitive result, refusal or local skip. A newer owner cannot suppress this receipt. |
-| Journal | Stream and request ID at prefix zero | Earliest binding wins. Rank surviving entries by their immutable ordering pairs. |
+| Exclusive claim | One capacity unit per resource generation | The first eligible proposal consumes the unit. Each request gets a permanent result. |
 
 The deployed runtime has three mutable relations for transaction history. Writers append to `accesses`. The relay appends to `assignments`. One maintainer copies a retained image into `checkpoints` and deletes obsolete rows selected by indexed views. Installation also records the manifest, drivers, limits and observation TTLs. Only the input projection depends on the application schema.
 
@@ -56,14 +56,14 @@ uv run python -c 'import asyncio,os; from scripts.history_bench import measure; 
 
 * The [graph](../../src/mz_workflows/runtime/sql/graph.sql) handles roots, helpers, loop leaves and internal ranges. Equality cuts off recomputation while new child identities preserve evidence. A passive tree remains available through suspension. Only current returns appear in the indexed materialized view.
 * Awaited actions, observation refresh, local step sealing and releases use the same reservation path. A future timer can establish the current desired set. Last known successful holdings survive incomplete work.
-* Claims, ordered workflows, reviews, conversations and saga compensation remain application patterns. A [journal](../../src/mz_workflows/runtime/journal.py) submission can return before ordering. Obtaining a position requires the feed and an indexed result. A caller cannot claim a seat synchronously before that feed starts.
+* [Claims](../../examples/workflows/claims/app.py) uses a permanent capacity decision. Ordered delivery, reviews, conversations and saga compensation remain application patterns.
 * Agents still use the public loop, reads and effects. The runtime has no knowledge of prompts, tools or subagents.
 
 ## Limits and next measurement
 
 Use one installation per experiment. Restart, upgrades, uncertain external effects and automatic retries are outside this contract. A provider must respect its declared upper bound. A worker limit controls socket concurrency. The runtime buffers hints in memory without coordinating owners. There is no guarantee of fairness or a bounded queue.
 
-Resolution selects a deterministic greedy set. A large early request can exclude several smaller ones. The recursive quota join compares prior winners on a shared key. Checkpointing bounds the tail but copies the full retained image. A journal ranks a growing partition and retains one binding per ID. Measure long hot partitions and large retained images before making a scaling claim. The correctness tests establish neither constant cost nor a general proof of the SQL implementation.
+Resolution selects a deterministic greedy set. A large early request can exclude several smaller ones. The recursive quota join compares prior winners on a shared key. Checkpointing bounds the tail but copies the full retained image. Each permanent result retains a binding for its business key. Measure long hot partitions and large retained images before making a scaling claim. The correctness tests establish neither constant cost nor a general proof of the SQL implementation.
 
 One scripted shipment run timed out with an evaluation still visible after its first observation. Seven instrumented runs completed both turns. The dispatch subscription now requests progress notifications, and the full nine-scenario gallery passed on rerun. The failure did not reproduce, so the root cause remains open. These agent checks used local model fixtures and real WebSocket workers.
 

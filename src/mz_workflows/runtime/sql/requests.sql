@@ -165,6 +165,31 @@ WHERE c.field IS NOT NULL AND NOT i.invalid AND i.k <> ''
       AND (i.payload::jsonb->>c.price_field) ~ '^[1-9][0-9]*$'
   ));
 
+-- An application projects at most one eligible row per admission. Capture
+-- the exact payload, including any application provenance. Unknown labels,
+-- duplicate keys and unavailable views cannot authorize a transition.
+CREATE VIEW eligible_resolutions AS
+SELECT f.ticket, f.k, f.epoch, f.body, i.payload::jsonb AS resolution,
+       i.payload::jsonb->>'outcome' = f.body->>'accept' AS accepted
+FROM final_bindings f JOIN grouped_inputs i
+    ON i.source = f.source AND i.k = f.ticket
+WHERE f.status = 'pending' AND NOT i.invalid
+  AND NOT EXISTS (SELECT 1 FROM blocked_sources b WHERE b.source = i.source)
+  AND jsonb_typeof(i.payload::jsonb->'outcome') = 'string'
+  AND (i.payload::jsonb->>'outcome' = f.body->>'accept'
+       OR f.body->'release'->>(i.payload::jsonb->>'outcome') IS NOT NULL);
+
+-- A resolution carries the complete replacement and its signed changes.
+-- The registered condition freezes all the authority needed to settle.
+-- No live price check is needed to honor an already admitted hold.
+CREATE VIEW resolution_adjustments AS
+SELECT r.ticket, jsonb_object_agg(leg.key, jsonb_build_array(
+           CASE WHEN r.accepted THEN (leg.value->>0)::numeric ELSE 0 END,
+           NULL::numeric, -(leg.value->>1)::numeric
+       )) AS adjustments
+FROM eligible_resolutions r, jsonb_each(r.body->'changes') leg
+GROUP BY r.ticket;
+
 -- One progress frontier orders the raw inputs and proposals. Each
 -- synthetic ticket starts with ! so that relaying a version cannot
 -- generate another input. The value witnesses changes, including ABA.
@@ -182,18 +207,20 @@ UNION ALL
 SELECT 'blocked', source, 'blocked'
 FROM blocked_sources JOIN guarded_sources USING (source)
 UNION ALL
--- An application projects at most one eligible row per admission. Capture
--- the exact payload, including any application provenance. Unknown labels,
--- duplicate keys and unavailable views cannot authorize a transition.
-SELECT 'resolution', f.ticket,
-       jsonb_build_object('row', i.payload, 'changes', f.body->'changes')::text
-FROM final_bindings f JOIN grouped_inputs i
-    ON i.source = f.source AND i.k = f.ticket
-WHERE f.status = 'pending' AND NOT i.invalid
-  AND NOT EXISTS (SELECT 1 FROM blocked_sources b WHERE b.source = i.source)
-  AND jsonb_typeof(i.payload::jsonb->'outcome') = 'string'
-  AND (i.payload::jsonb->>'outcome' = f.body->>'accept'
-       OR f.body->'release'->>(i.payload::jsonb->>'outcome') IS NOT NULL);
+-- A trusted positive projection can only replace its own pending version.
+-- Preserve the admission identity and provenance, dropping unused outcomes.
+SELECT 'resolution', r.ticket, jsonb_build_object(
+    'key', r.k, 'version', r.epoch, 'adjustments', coalesce(a.adjustments, '{}'::jsonb),
+    'body', jsonb_build_object(
+        'owner', r.body->>'owner', 'workflow', r.body->>'workflow', 'key', r.body->>'key',
+        'request', r.body->>'request', 'source', r.body->>'source',
+        'admission_id', r.ticket, 'admitted_at', r.epoch, 'resolution', r.resolution,
+        'status', CASE WHEN r.accepted THEN 'accepted' ELSE 'released' END,
+        'encoded', CASE WHEN r.accepted THEN r.body->>'encoded'
+                        ELSE r.body->'release'->>(r.resolution->>'outcome') END
+    )::text
+)::text
+FROM eligible_resolutions r LEFT JOIN resolution_adjustments a USING (ticket);
 
 CREATE DEFAULT INDEX ON native_inputs;
 
@@ -247,46 +274,21 @@ LEFT JOIN pending_applications p USING (k)
 WHERE r.field IS NULL AND p.overlap IS NOT TRUE
   AND mz_now() < (r.epoch + r.ttl_ms)::mz_timestamp;
 
--- A pending admission adds gross units to the quota counter. Its
--- immutable record stores [consumed units, deferred credits, entry price].
--- While pending, replace those units with the original monetary hold.
--- Acceptance activates the units and applies the deferred credits.
--- Release cancels the gross charge. Direct bookings need no correction.
-CREATE VIEW pending_adjustments AS
-SELECT leg.key AS k,
-       sum(CASE WHEN status = 'accepted' THEN (leg.value->>1)::numeric
-                ELSE (leg.value->>0)::numeric END) AS excluded,
-       sum(CASE WHEN status = 'pending'
-                THEN (leg.value->>0)::numeric * (leg.value->>2)::numeric
-                ELSE 0 END) AS held
-FROM final_bindings, jsonb_each(body->'changes') leg
-WHERE source IS NOT NULL
-GROUP BY leg.key;
-
--- All counters, including maintained allocations, count whole units.
--- Only an undeclared price defaults to one. Losing a required price
--- suspends increases but never prevents a release.
+-- Only live units reprice. Fixed holds keep their admission value until
+-- resolution. Missing supply blocks increases but never a release.
 CREATE VIEW capacity_balances AS
 WITH inputs AS (
     SELECT r.k, (u.amount::jsonb->>0)::numeric AS supply,
            CASE WHEN r.price_field IS NULL THEN 1
                 ELSE (u.amount::jsonb->>1)::numeric END AS price,
-           coalesce(t.total, 0) AS total, coalesce(a.excluded, 0) AS excluded,
-           coalesce(a.held, 0) AS held
+           coalesce(t.total, 0) AS total, coalesce(t.held, 0) AS held
     FROM reported_limits r LEFT JOIN usable_limits u USING (k)
     LEFT JOIN admitted_totals t USING (k)
-    LEFT JOIN pending_adjustments a USING (k)
 ), valued AS (
-    SELECT *, supply - held AS remaining,
-           held + CASE WHEN total = excluded THEN 0 ELSE (total - excluded) * price END AS used
+    SELECT *, held + CASE WHEN total = 0 THEN 0 ELSE total * price END AS used
     FROM inputs
 )
-SELECT k, supply, price, total, used, supply - used AS available,
-       -- Floor to whole units even for negative room. Remove the signed
-       -- remainder before division to avoid rounding a near-fit up.
-       excluded + (remaining - remaining % price) / price
-           - CASE WHEN remaining % price < 0 THEN 1 ELSE 0 END AS unit_ceiling
-FROM valued;
+SELECT *, supply - used AS available FROM valued;
 
 CREATE INDEX capacity_balance_key ON capacity_balances (k);
 
@@ -314,9 +316,13 @@ WITH local_owners AS (
     FROM evidence e JOIN reads_by_node r USING (eid)
 ), guards AS (
     SELECT owner, 'input'::text AS scope, length(source)::text || ':' || source || k AS k
-    FROM inputs_used
+    FROM inputs_used WHERE left(source, 1) <> '@'
     UNION
-    SELECT owner, 'blocked', source FROM inputs_used
+    SELECT owner, 'blocked', source FROM inputs_used WHERE left(source, 1) <> '@'
+    UNION
+    -- Final outputs have a stable business key even before publication.
+    SELECT owner, 'final', substring(source FROM 2) || ':' || k
+    FROM inputs_used WHERE left(source, 1) = '@'
     UNION
     SELECT e.owner, 'resource', r.resource
     FROM evidence e JOIN receipts_by_node w USING (eid)
@@ -381,10 +387,10 @@ CREATE INDEX samples_key ON samples (k);
 -- the same timestamp. The recursive resolver makes that final decision.
 CREATE VIEW allocation_checks AS
 SELECT owner, resource,
-       bool_and(delta <= 0 OR unit_ceiling IS NOT NULL) AS known,
-       bool_and(delta <= 0 OR coalesce(total + delta <= unit_ceiling, false)) AS fits,
+       bool_and(delta <= 0 OR supply IS NOT NULL) AS known,
+       bool_and(delta <= 0 OR coalesce(delta * price <= available, false)) AS fits,
        jsonb_object_agg(k, jsonb_build_array(delta,
-           CASE WHEN delta > 0 THEN unit_ceiling END)) AS debits
+           CASE WHEN delta > 0 THEN supply END, 0, price)) AS debits
 FROM allocation_legs LEFT JOIN capacity_balances USING (k)
 GROUP BY owner, resource;
 
@@ -455,7 +461,7 @@ FROM (
     -- Direct publication writes no nodes. Losing a page must renew
     -- the same owner's hint even if its driver has not changed.
     SELECT 'evaluate', (CASE WHEN scope = 'final' THEN val END)::jsonb->>'owner', '', ticket, epoch
-    FROM ordered_accesses WHERE scope = 'final' AND writes AND position(':' IN k) > 0
+    FROM ordered_accesses WHERE scope = 'final' AND writes AND left(ticket, 1) <> '!'
     UNION ALL
     SELECT 'reserve', val::jsonb->>'owner', val::jsonb->>'resource', ticket, epoch
     FROM ordered_accesses WHERE scope = 'reserve'

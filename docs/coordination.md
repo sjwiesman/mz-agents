@@ -2,38 +2,26 @@
 
 A workflow still has one owner per driver key. Changing how you key the inputs changes what can progress independently. For example, a parcel display has one owner per parcel, an ordered archive has one cursor per parcel, and a parallel exporter can give each event its own owner. Choose the boundary before writing Python.
 
-## Record only what the application needs
-
-If the source already supplies stable ordered events, project those events directly. If the application needs to establish a local acceptance order, install the optional [journal schema](../src/mz_workflows/runtime/journal.sql) during workflow installation. Its indexed projections in `journal` read the shared `mw` log. The application writer must use a trusted connection. The SDK worker never opens one.
-
-```python
-import psycopg
-from mz_workflows.runtime import journal
-from mz_workflows.runtime.install import install
-
-with psycopg.connect(url, autocommit=True) as db:
-    install(db, app, setup=journal.install)
-
-
-# After workflow installation and runtime startup
-async def claim_seat(url):
-    with psycopg.connect(url, autocommit=True) as db:
-        return await journal.claim(db, "show-19/seat-42", "checkout-a", "customer-7")
-```
-
-The underlying `journal.append` returns a position starting at 1. A fresh request advances just that stream. The body is exact text. For structured requests, choose a stable encoding. Reusing an ID and identical text recovers the same position even after a lost response. Reusing it with different text raises `ValueError`. A transport error leaves the outcome uncertain until the same request is retried. Do not generate a new ID on retry.
-
-[Submit](../src/mz_workflows/runtime/journal.py) with `journal.submit(db, stream, request_id, body)` for a blind write. It returns a fresh proposal ticket immediately after insertion. `await journal.append(...)` also waits for the indexed permanent binding on that connection. Use separate idle autocommit connections for concurrent callers. The ordering subscription must already be live. The application needs no connected SDK worker to establish positions.
-
-Each request writes its stream and request ID against the initial prefix. The first survivor binds the body. SQL ranks bindings per stream by native timestamp and ticket. New requests append to the order. A checkpoint preserves the original ordering pair and body. Journal history grows indefinitely and ranking can be expensive for long streams. Keep the log private to trusted writers.
-
-The [SDK projections](../src/mz_workflows/journal.py) expose all local streams in this database. Use one journal per trust boundary, with appropriate application authorization. A workflow over `Journal.entries` receives every entry, including any written for other uses. Use dedicated databases or explicitly filtered application views to separate workloads. Only the [claims example](../examples/workflows/claims/demo.py) uses the journal.
-
 ## First claim
 
-In `claim_seat`, the seat ID identifies the resource and `checkout-a` identifies the request. Dedicate the stream to this resource and generation. The request at position one is the permanent winner. Every caller gets a stable result for its ID once its binding becomes visible. Two concurrent requests may finish in a different order from their acceptance order. A retry of the winner returns true. Admission of later requests records their losses. To sell a released seat again, the application must authorize a **new generation** and retire the old one from use.
+The [seat example](../examples/workflows/claims/app.py) reads two indexed views. Each checkout has an immutable request ID and names a seat generation. Each seat generation has one available slot. The [demo](../examples/workflows/claims/demo.py) collapses identical retries in its input view. The source must prevent reuse of an ID for a different request.
 
-This decides ownership only where this database is the authority. A sale at a second box office that does not consult the journal is outside the guarantee. Use an external conditional transaction if that box office is authoritative. For a continuously revisable ranking, use [Studios](../examples/workflows/studios/app.py) instead.
+```python
+inventory = app.capacity(over=seats, limit="slots")
+
+
+def claim_one(request: Request):
+    yield inventory.consume(request.seat, 1)
+
+
+@app.workflow(over=requests, final=True, allocation=claim_one)
+async def claim(ctx: Ctx, request: Request) -> str:
+    return ctx.finalize("won", otherwise="lost")
+```
+
+The first valid proposal in resolver order consumes the slot. Every later eligible request gets its own permanent loss. Both answers survive a retry and remain queryable in `mw.final_outputs` by workflow and request ID. To sell a released seat again, authorize a new generation and retire the old one.
+
+Concurrent workers may finish in any order. If checkout order matters, the source must assign stable positions and the driver must expose only the next eligible request. If an external box office owns inventory, it must arbitrate the sale. For a continuously revisable ranking, use [Studios](../examples/workflows/studios/app.py).
 
 ## Ordered processing
 

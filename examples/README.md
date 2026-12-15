@@ -42,13 +42,13 @@ uv run python -m examples.workflows.reviews.demo
 | [Parcels](workflows/parcels/app.py) · [scenario](workflows/parcels/demo.py) | Two scans arrive together, followed by a late scan and a duplicate. | One display update and three distinct archive requests. The archive has no ordering guarantee. |
 | [Invoices](workflows/invoices/app.py) · [scenario](workflows/invoices/demo.py) | Quantities, deadlines and permission change. | Reuse an equal finding, withdraw a hold and reuse a permanent receipt. |
 | [Dunning](workflows/dunning/app.py) · [scenario](workflows/dunning/demo.py) | One customer pays early. Finance moves a reminder and extends the grace period on an overdue invoice. | Each reminder goes out once. A longer grace period or a payment lifts an active hold. |
-| [Claims](workflows/claims/app.py) · [scenario](workflows/claims/demo.py) | Two requests compete for a seat on the live journal. | Each caller gets a durable result. Retrying the winning ID recovers the original win. |
+| [Claims](workflows/claims/app.py) · [scenario](workflows/claims/demo.py) | Two requests compete for one seat using a capacity of one. | Each caller gets a durable result. Retrying the winning ID recovers the original win. |
 | [Ordered archive](workflows/ordered/app.py) · [scenario](workflows/ordered/demo.py) | The locker scan arrives before the van scan. The van scan arrives twice. | Each export waits for the preceding position and its receipt. The duplicate has no effect. |
 | [Batch](workflows/batch/app.py) · [scenario](workflows/batch/demo.py) | Two workers inspect four document pages. One page changes and another is withdrawn. | Five checks. Even a late edit to the withdrawn page leaves three valid reports. |
 | [Reviews](workflows/reviews/app.py) · [scenario](workflows/reviews/demo.py) | A task moves to another reviewer. Each reviewer votes. | Only the current reviewer gets a reminder. Only the first authorized vote on the active assignment closes the task. |
 | [Saga](workflows/saga/app.py) · [scenario](workflows/saga/demo.py) | Each row in the orders view requests one trip. The car rental fails on two trips and one hotel refuses cancellation. | Inverses run in reverse order and stop at the first blocked compensation. |
 
-Only Claims uses the optional journal to choose the first accepted request. Ordered Archive consumes positions assigned by the scanner. The review service publishes assignments and votes in ticket order. The saga reads one immutable order per trip. Its Python code sets the booking order within each trip.
+Claims gives the seat to the first valid proposal in resolver order. The order of checkout submissions alone does not determine the winner. Ordered Archive consumes positions assigned by the scanner. The review service publishes assignments and votes in ticket order. The saga reads one immutable order per trip. Its Python code sets the booking order within each trip.
 
 ## Run an agent with an OpenAI API token
 
@@ -144,7 +144,7 @@ These are comparisons of application contracts. The linked projects supply the r
 
 [Restate's virtual object](https://github.com/restatedev/examples/blob/main/python/basics/app/2_virtual_objects.py) serializes handlers for one object ID. **Studios** solves a different version of contention. SQL chooses the winner by priority with a stable tie breaker. The studio owns the reservation. Changing team changes the target under that same owner.
 
-A workflow per team with the same maintain key would create **two independent resources** because maintain keys include the owner. Use the studio pattern for a continuously revised allocation. Readiness requires a real completeness signal from the source. For an immediate first-accepted sale use [Claims](workflows/claims/demo.py) when the local database owns inventory. An external system of record must arbitrate its own claims.
+A workflow per team with the same maintain key would create **two independent resources** because maintain keys include the owner. Use the studio pattern for a continuously revised allocation. Readiness requires a real completeness signal from the source. For a permanent sale to the first valid proposal use [Claims](workflows/claims/demo.py) when the local database owns inventory. An external system of record must arbitrate its own claims.
 
 ### Is the expensive part dispatching jobs or repairing a result?
 

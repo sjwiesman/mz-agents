@@ -79,7 +79,7 @@ The live test forces a competing release before a page containing a rejection. B
 | `ctx.step`, `ctx.finalize` | Share the immutable value binding. Keep private step identity and fresh delivery validation. A final return publishes by declared business keys at the resolver cutoff. The [freeze study](2026-12-14-freezes.md) explains why collapsing those validation points changes behavior. Never freeze the symbol's lifetime or infer publication from a bare return. |
 | `ctx.first`, `ctx.sleep_until` | Keep the existing timer. For this application, reviewer and timer tickets race for one immutable answer slot. SQL compares the winner's native time with the deadline. For current-state waits a keyed read and timer suffice. A general first-occurrence race requires trustworthy occurrence timestamps, retained evidence and a closed frontier. Two currently true predicates contain too little information. Defer a generic primitive. |
 | `ctx.maintain`, `ctx.commit`, `ctx.all` | Keep external effects downstream of permanent decisions. Pending rows already represent holds in this application. A group of awaited effects does not give atomic business publication. |
-| Journal | No installation or replay. The resolver still orders intents and retains business facts. A dense application sequence would duplicate the acceptance order here. |
+| Ordering | The resolver orders intents and retains business facts. A dense application sequence would duplicate the acceptance order here. |
 
 ## Implementation plan and exit criteria
 

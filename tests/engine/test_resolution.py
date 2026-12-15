@@ -80,7 +80,7 @@ def test_first_eligible_row(mz):
                 pass
             await compact(writer)
             assert t.rows("SELECT row_key, value FROM final_outputs ORDER BY row_key") == [("a", "done"), ("b", None)]
-            assert t.rows("SELECT count(*) FROM heads WHERE scope='final'") == [(4,)]
+            assert t.rows("SELECT count(*) FROM heads WHERE scope='final'") == [(2,)]
 
     with scratch(mz, *cycle.SCHEMA) as db:
         cycle.install(db, app)
@@ -156,7 +156,7 @@ def test_review_conflicts(mz):
             event(db, "h", 2, None, source="app.next_requests")
             await t.advance()
             # An approval changes the exposure. A previously fitting
-            # increase must retry against the converted position.
+            # increase sees the converted position in the same prefix.
             quote = await trade("increase", 5)
 
             def resolve(proposal, revision, outcome):
@@ -165,7 +165,7 @@ def test_review_conflicts(mz):
 
             resolve(hold, 1, "approved")
             await t.advance()
-            assert await t.send(quote) == {quote.ticket: "retry"}
+            assert await t.send(quote) == {quote.ticket: "deny"}
             await t.drain()
             assert outcomes()["increase"] == "insufficient" and outcomes()["h"] == "booked"
             assert t.balances() == {"X/buy": -40, "X/sell": 240}
@@ -183,7 +183,7 @@ def test_review_conflicts(mz):
                 for p in (first, second):
                     resolve(p, 1, "rejected")
             await t.advance()
-            assert await t.send(denial) == {denial.ticket: "retry"}
+            assert await t.send(denial) == {denial.ticket: "accept"}
             await t.drain()
             assert outcomes()["more"] == "booked"
             assert outcomes()["first"] == outcomes()["second"] == "rejected"

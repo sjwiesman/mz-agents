@@ -9,13 +9,13 @@ from time import perf_counter
 import pytest
 from psycopg.conninfo import make_conninfo
 
+from mz_workflows.runtime.install import SQL
 from mz_workflows.runtime.prefix import Proposal, connect, feed, publish, submit
 from mz_workflows.sdk.policy import quotes
-from tests.engine import test_quota
 from tests.engine.test_booking import compact
 from tests.reference import cycle
 from tests.reference.allocation import Ctx
-from tests.reference.capacity import limits, prepare, resolve_hold, resolver
+from tests.reference.capacity import limits, prepare, resolve_hold
 from tests.reference.capacity_examples import (
     Order,
     Trade,
@@ -40,7 +40,7 @@ async def close(db, writer, stream, *proposals):
     return dict(db.execute("SELECT ticket,verdict FROM validations WHERE epoch=%s", (closed[0][1],)))
 
 
-def test_combined(mz, tmp_path):
+def test_combined(mz):
     ctx = Ctx()
     x, y, a = stock.key("X"), stock.key("Y"), credit.key("A")
     b, s = buy.key("X"), sell.key("X")
@@ -122,12 +122,12 @@ def test_combined(mz, tmp_path):
                 print(f"{name} {size} transfers on reused keys in {(perf_counter() - start) * 1000:.1f} ms")
                 assert (room()[x], room()[y]) == (0, 6)
 
-    with scratch(mz, cycle.SCHEMA[0], resolver(tmp_path), *cycle.SCHEMA[2:], "capacity_views.sql") as db:
+    with scratch(mz, *cycle.SCHEMA, "capacity_views.sql") as db:
         asyncio.run(run(make_conninfo(mz, dbname=db.info.dbname)))
 
 
 @pytest.mark.parametrize("shared", [True, False], ids=["alternating", "disjoint"])
-def test_transfer_batches(mz, tmp_path, shared):
+def test_transfer_batches(mz, shared):
     """Compare equal blind write volumes with different resource overlap."""
 
     def pair(i):
@@ -169,23 +169,11 @@ def test_transfer_batches(mz, tmp_path, shared):
                 )
                 assert expected.items() <= dict(db.execute("SELECT k, available FROM room").fetchall()).items()
 
-    with scratch(mz, resolver(tmp_path), "capacity_views.sql") as db:
+    with scratch(mz, str(SQL / "prefix.sql"), "capacity_views.sql") as db:
         asyncio.run(run(make_conninfo(mz, dbname=db.info.dbname)))
 
 
-@pytest.mark.parametrize(
-    "scenario",
-    [
-        test_quota.test_parallel_refunds_and_delayed_reservations,
-        test_quota.test_overlapping_buckets_against_serial_oracle,
-    ],
-)
-def test_installed_quota_contract(mz, tmp_path, monkeypatch, scenario):
-    monkeypatch.setattr(cycle, "SCHEMA", (cycle.SCHEMA[0], resolver(tmp_path), *cycle.SCHEMA[2:]))
-    scenario(mz)
-
-
-def test_signed_history(mz, tmp_path):
+def test_signed_history(mz):
     ctx = Ctx()
     b, s = buy.key("X"), sell.key("X")
     keys = [stock.key(k) for k in "XYZ"]
@@ -277,5 +265,5 @@ def test_signed_history(mz, tmp_path):
                 current = room()
                 assert {k: current[stock.key(k)] for k in remaining} == remaining
 
-    with scratch(mz, cycle.SCHEMA[0], resolver(tmp_path), *cycle.SCHEMA[2:], "capacity_views.sql") as db:
+    with scratch(mz, *cycle.SCHEMA, "capacity_views.sql") as db:
         asyncio.run(run(make_conninfo(mz, dbname=db.info.dbname)))

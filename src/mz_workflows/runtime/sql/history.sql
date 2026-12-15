@@ -35,7 +35,7 @@ WHERE scope NOT IN ('proof', 'nodes', 'reserve', 'settle', 'quota')
 
 UNION ALL
 
-SELECT h.ticket, h.epoch, 'quota', h.k, jsonb_build_array(t.total)::text
+SELECT h.ticket, h.epoch, 'quota', h.k, jsonb_build_array(t.total, NULL::numeric, t.held)::text
 FROM heads h JOIN admitted_totals t USING (k)
 WHERE h.scope = 'quota'
 

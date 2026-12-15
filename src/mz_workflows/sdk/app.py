@@ -475,8 +475,15 @@ class App:
 
     def _register(self, driver, reads, calls, observes, loops, maintain=(), commit=(), final=False, allocation=None):
         reads, calls, observes, loops = tuple(reads), tuple(calls), tuple(observes), tuple(loops)
-        if final and (calls or observes or loops or maintain or commit or any(not isinstance(v, View) for v in reads)):
-            raise ValueError("final workflows only support direct view reads")
+        if final and (
+            calls
+            or observes
+            or loops
+            or maintain
+            or commit
+            or any(not isinstance(v, View) and not (isinstance(v, Function) and v.final) for v in reads)
+        ):
+            raise ValueError("final workflows only support direct views and final outputs")
 
         def register(body) -> Function:
             name = body.__name__
@@ -556,8 +563,10 @@ class App:
                 continue
             seen.add(fn)
             for view in fn.reads:
+                if isinstance(view, Function) and view.final:
+                    continue
                 if not isinstance(view, View):
-                    raise ValueError("allocations require direct view inputs, including in helpers")
+                    raise ValueError("allocations require direct views or final outputs, including in helpers")
                 sources.add(view.name)
             if any(obs.ttl_ms is not None for obs in fn.observes):
                 raise ValueError("allocations cannot depend on expiring observations")

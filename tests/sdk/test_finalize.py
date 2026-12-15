@@ -54,8 +54,10 @@ def test_registration():
 
     with pytest.raises(ValueError, match="list result"):
         app.workflow(over=view, final=contract)(other)
+    app.workflow(over=view, reads=[review], final=True)(other)
+    live, producer = application(False)
     with pytest.raises(ValueError, match="direct view"):
-        app.workflow(over=view, reads=[review], final=True)(other)
+        live.workflow(over=live.views["app.pages"], reads=[producer], final=True)(other)
     with pytest.raises(ValueError, match="direct view"):
         app.workflow(over=view, calls=[review], final=True)(other)
 

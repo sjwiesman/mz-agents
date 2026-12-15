@@ -193,7 +193,7 @@ async def hot_key(mz, depth):
         # preceding version. Only setup uses synthetic assignments.
         db.execute(
             """
-            INSERT INTO accesses SELECT i::text, i-1, 'provider', 'hot', true, i::text
+            INSERT INTO accesses SELECT i::text, i-1, 'provider', 'hot', true, i::text, NULL::text
             FROM generate_series(1, %s::bigint) AS g(i)
         """,
             (depth,),

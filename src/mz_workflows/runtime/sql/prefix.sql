@@ -1,14 +1,16 @@
 -- A proposal is one atomic insert with one row per touched key. The caller
--- uses a fresh ticket and reads both the current prefix and the keys at one
--- pin. All writes are conditional on the versions at that pin. Read-only
--- dependencies can invalidate the proposal without advancing their keys.
+-- reads one snapshot. Each ordinary access specifies the greatest prior
+-- version it permits. The snapshot pin protects reads and replacements,
+-- zero requires absence, and a pending transition uses its admission epoch.
+-- A non-null on_short supplies the value to publish if any lane is short.
 CREATE TABLE accesses (
     ticket text NOT NULL,
     seen bigint NOT NULL,
     scope text NOT NULL,
     k text NOT NULL,
     writes bool NOT NULL,
-    val text
+    val text,
+    on_short text
 );
 
 -- Only the identity needs to cross the subscription. A multi-key proposal
@@ -64,34 +66,32 @@ CREATE INDEX frozen_idx ON frozen (scope, k);
 -- The image replaces whole timestamps. The tail may include proposals
 -- pinned long before the cut, even ones still in flight during the copy.
 CREATE VIEW ordered_accesses AS
-SELECT ticket, epoch, seen, scope, k, writes, val
+SELECT ticket, epoch, seen, scope, k, writes, val, on_short
 FROM accesses JOIN assignments USING (ticket)
 CROSS JOIN checkpoint_cut
 WHERE epoch > cut;
 
 CREATE INDEX ordered_key ON ordered_accesses (scope, k);
 
--- Each quota write carries [units, ceiling]. Provider quotes use a
--- conservative cumulative ceiling. Local allocations count signed units against
--- the current unit ceiling. Final decisions can credit a partition from a backed transfer.
+-- A lane accumulates two signed quantities, live units and fixed holds.
+-- Quotes carry [unit delta, maximum value after this change, hold delta,
+-- price]. Unit-priced lanes without holds need only the first two fields.
+-- A NULL ceiling authorizes an unconditional adjustment such as a release.
 CREATE VIEW debits AS
 SELECT ticket, epoch, k, (val::jsonb->>0)::numeric AS units,
-       (val::jsonb->>1)::numeric AS ceiling
+       (val::jsonb->>1)::numeric AS ceiling,
+       coalesce((val::jsonb->>2)::numeric, 0) AS held,
+       coalesce((val::jsonb->>3)::numeric, 1) AS price
 FROM ordered_accesses WHERE scope = 'quota';
 
 CREATE VIEW frozen_totals AS
-SELECT k, (val::jsonb->>0)::numeric AS total FROM frozen WHERE scope = 'quota';
+SELECT k, (val::jsonb->>0)::numeric AS total,
+       coalesce((val::jsonb->>2)::numeric, 0) AS held
+FROM frozen WHERE scope = 'quota';
 
--- A local action proposes its own settlement. Both outcomes bind the
--- action and its receipt. Only success spends or restores units. Remote
--- provider settlements refer to a different reservation ticket.
-CREATE VIEW local_tickets AS
-SELECT ticket FROM ordered_accesses WHERE scope = 'settle' AND k = ticket;
-
--- Only earlier surviving writes can invalidate a candidate. Stale work
--- writes nothing. A provider shortage waits. A local shortage publishes
--- a refusal on its action keys and contributes no changes on any lane.
--- A guarded final return similarly binds its declared shortage value.
+-- Only earlier surviving writes can invalidate a candidate. A fresh
+-- shortage publishes exactly the alternate writes, which never charge a
+-- lane. With no alternatives the request waits. Staleness cancels both.
 CREATE VIEW validations AS
 WITH MUTUALLY RECURSIVE
     committed (ticket text, epoch bigint, scope text, k text) AS (
@@ -99,12 +99,10 @@ WITH MUTUALLY RECURSIVE
         FROM ordered_accesses a
         WHERE a.writes
           AND NOT EXISTS (SELECT 1 FROM stale s WHERE s.ticket = a.ticket)
-          AND ((a.scope IN ('reserve', 'settle', 'resource') AND a.ticket IN (SELECT ticket FROM local_tickets))
-               OR a.scope = 'final'
-               OR NOT EXISTS (SELECT 1 FROM short h WHERE h.ticket = a.ticket))
+          AND (a.on_short IS NOT NULL OR NOT EXISTS (SELECT 1 FROM short h WHERE h.ticket = a.ticket))
     ),
-    applied (ticket text, epoch bigint, k text, units numeric) AS (
-        SELECT d.ticket, d.epoch, d.k, d.units
+    applied (ticket text, epoch bigint, k text, units numeric, held numeric) AS (
+        SELECT d.ticket, d.epoch, d.k, d.units, d.held
         FROM debits d JOIN committed c USING (ticket, epoch, k)
         WHERE c.scope = 'quota'
     ),
@@ -113,22 +111,17 @@ WITH MUTUALLY RECURSIVE
 
         UNION
 
-        -- A final key must be absent, even for a fresh pin. One
-        -- collision rejects every member of the proposed group.
-        -- Resolutions signal a revision on each affected lane. These writes
-        -- do not read the version, so independent resolutions never compete.
-        -- Quotes read that version and lose to any intervening resolution.
+        -- The same per-key bound applies on both sides of the checkpoint.
+        -- Concurrent adjustments compose through the prefix sum below.
         SELECT a.ticket
         FROM ordered_accesses a JOIN frozen f USING (scope, k)
-        WHERE a.scope <> 'quota' AND NOT (a.scope = 'revision' AND a.writes)
-          AND (a.seen < f.epoch OR (a.scope = 'final' AND a.writes))
+        WHERE a.scope <> 'quota' AND a.seen < f.epoch
 
         UNION
 
         SELECT a.ticket
         FROM ordered_accesses a JOIN committed c USING (scope, k)
-        WHERE a.scope <> 'quota' AND NOT (a.scope = 'revision' AND a.writes)
-          AND (a.seen < c.epoch OR (a.scope = 'final' AND a.writes))
+        WHERE a.scope <> 'quota' AND a.seen < c.epoch
           AND (c.epoch, c.ticket) < (a.epoch, a.ticket)
     ),
     short (ticket text) AS (
@@ -139,8 +132,9 @@ WITH MUTUALLY RECURSIVE
         LEFT JOIN frozen_totals f USING (k)
         LEFT JOIN applied p ON d.k = p.k AND (p.epoch, p.ticket) < (d.epoch, d.ticket)
         WHERE d.ceiling IS NOT NULL
-        GROUP BY d.ticket, d.k, d.units, d.ceiling, f.total
-        HAVING coalesce(f.total, 0) + coalesce(sum(p.units), 0) + d.units > d.ceiling
+        GROUP BY d.ticket, d.k, d.units, d.held, d.price, d.ceiling, f.total, f.held
+        HAVING (coalesce(f.total, 0) + coalesce(sum(p.units), 0) + d.units) * d.price
+             + coalesce(f.held, 0) + coalesce(sum(p.held), 0) + d.held > d.ceiling
     )
 SELECT DISTINCT a.ticket, a.epoch,
     CASE WHEN EXISTS (SELECT 1 FROM stale s WHERE s.ticket = a.ticket) THEN 'retry'
@@ -167,21 +161,15 @@ CREATE VIEW committed_writes AS
 SELECT ticket, epoch, scope, k, val FROM frozen
 UNION ALL
 SELECT a.ticket, a.epoch, a.scope, a.k,
-       CASE WHEN v.verdict = 'deny' AND a.scope = 'final'
-            THEN (CASE WHEN a.scope = 'final' THEN a.val END)::jsonb->>'denial'
-            WHEN v.verdict = 'deny' AND a.scope = 'settle'
-            THEN '{"status":"refusal","refusal":"insufficient capacity","units":0}'
-            ELSE a.val END
+       CASE WHEN v.verdict = 'deny' THEN a.on_short ELSE a.val END
 FROM ordered_accesses a JOIN validations v USING (ticket, epoch)
-WHERE a.writes AND (
-    v.verdict = 'accept'
-    OR (v.verdict = 'deny' AND a.scope IN ('resource', 'reserve', 'settle', 'final'))
-);
+WHERE a.writes AND (v.verdict = 'accept' OR (v.verdict = 'deny' AND a.on_short IS NOT NULL));
 
--- Provider charges remain monotone across refunds. A capacity lane stores
--- the signed sum of acquisitions and releases. Both compact to one total.
+-- Both coordinates compact by addition. No historical decision join is
+-- needed to price open holds, accepted transfers or released reservations.
 CREATE VIEW admitted_totals AS
-SELECT k, sum((val::jsonb->>0)::numeric) AS total
+SELECT k, sum((val::jsonb->>0)::numeric) AS total,
+       sum(coalesce((val::jsonb->>2)::numeric, 0)) AS held
 FROM committed_writes WHERE scope = 'quota' GROUP BY k;
 
 CREATE INDEX total_idx ON admitted_totals (k);
@@ -193,26 +181,19 @@ ORDER BY scope, k, epoch DESC, ticket DESC;
 
 CREATE INDEX heads_idx ON heads (scope, k);
 
--- Both decisions use the resolver's permanent final scope. Workflow keys
--- contain a colon. A conditional decision can also bind /<admission ticket>
--- exactly once. A shortage stores only the direct fallback, with no source.
--- Materialize the scope boundary before the self-join. Other scopes
--- carry opaque IDs that cannot be decoded as JSON.
-CREATE MATERIALIZED VIEW final_records AS
-SELECT k, ticket, epoch, val::jsonb AS body
-FROM heads WHERE scope = 'final';
-
-CREATE VIEW final_bindings AS
-SELECT f.ticket, f.epoch, f.body, f.body->>'workflow' AS workflow,
-       f.body->>'key' AS row_key, f.body->>'source' AS source,
-       r.ticket AS resolution_ticket, r.epoch AS resolved_at, r.body AS resolution,
-       CASE WHEN f.body->>'source' IS NULL THEN 'direct'
-            WHEN r.ticket IS NULL THEN 'pending'
-            WHEN r.body->>'outcome' = f.body->>'accept' THEN 'accepted'
-            ELSE 'released' END AS status
-FROM final_records f
-LEFT JOIN final_records r ON r.k = '/' || f.ticket AND f.body->>'source' IS NOT NULL
-WHERE position(':' IN f.k) > 0;
+-- Each business key has one current record. A direct result is terminal.
+-- An admitted condition can advance once, preserving the original ticket
+-- and time in its terminal body. Keep opaque IDs out of the JSON cast.
+CREATE MATERIALIZED VIEW final_bindings AS
+SELECT k, coalesce(body->>'admission_id', current_ticket) AS ticket,
+       coalesce((body->>'admitted_at')::bigint, current_epoch) AS epoch,
+       current_ticket, current_epoch, body, body->>'workflow' AS workflow,
+       body->>'key' AS row_key, body->>'source' AS source,
+       body->'resolution' AS resolution, coalesce(body->>'status', 'direct') AS status
+FROM (
+    SELECT k, ticket AS current_ticket, epoch AS current_epoch, val::jsonb AS body
+    FROM heads WHERE scope = 'final'
+) records;
 
 CREATE INDEX binding_by_workflow ON final_bindings (workflow, row_key);
 
@@ -227,14 +208,9 @@ FROM final_bindings WHERE status = 'pending';
 CREATE INDEX pending_decision_idx ON pending_decisions (admission_id);
 
 CREATE MATERIALIZED VIEW final_outputs AS
-SELECT workflow, row_key, encoded, encoded::jsonb AS value, ticket, epoch
-FROM (
-    SELECT workflow, row_key, coalesce(resolution_ticket, ticket) AS ticket,
-           coalesce(resolved_at, epoch) AS epoch,
-           CASE WHEN status = 'released' THEN body->'release'->>(resolution->>'outcome')
-                ELSE body->>'encoded' END AS encoded
-    FROM final_bindings WHERE status <> 'pending'
-) terminal;
+SELECT workflow, row_key, body->>'encoded' AS encoded, (body->>'encoded')::jsonb AS value,
+       current_ticket AS ticket, current_epoch AS epoch
+FROM final_bindings WHERE status <> 'pending';
 
 CREATE INDEX final_outputs_idx ON final_outputs (workflow, row_key);
 
@@ -279,7 +255,7 @@ CREATE VIEW retire_rows AS
 SELECT
     't:' || a.ticket AS batch_key,
     'accesses' AS kind,
-    a.ticket, a.seen AS ts, a.scope, a.k, a.writes, a.val,
+    a.ticket, a.seen AS ts, a.scope, a.k, a.writes, a.val, a.on_short,
     NULL::bigint AS cut
 FROM retire_tickets JOIN accesses a USING (ticket)
 
@@ -289,7 +265,7 @@ UNION ALL
 -- These cases are disjoint because retire_tickets requires a submitted row.
 SELECT
     't:' || a.ticket, 'assignments',
-    a.ticket, a.epoch, NULL, NULL, NULL::bool, NULL, NULL::bigint
+    a.ticket, a.epoch, NULL, NULL, NULL::bool, NULL, NULL, NULL::bigint
 FROM assignments a
 JOIN (
     SELECT ticket FROM retire_tickets
@@ -302,7 +278,7 @@ UNION ALL
 -- Markers use a NULL ticket and are unique by epoch.
 SELECT
     's:' || epoch::text, 'assignments',
-    NULL, epoch, NULL, NULL, NULL::bool, NULL, NULL::bigint
+    NULL, epoch, NULL, NULL, NULL::bool, NULL, NULL, NULL::bigint
 FROM retire_stamps
 
 UNION ALL
@@ -310,7 +286,7 @@ UNION ALL
 -- A retired image includes its all-NULL marker as well as the data rows.
 SELECT
     'i:' || c.cut::text, 'checkpoints',
-    c.ticket, c.epoch, c.scope, c.k, NULL::bool, c.val, c.cut
+    c.ticket, c.epoch, c.scope, c.k, NULL::bool, c.val, NULL, c.cut
 FROM checkpoints c JOIN retire_images USING (cut);
 
 CREATE INDEX retire_rows_idx ON retire_rows (batch_key);

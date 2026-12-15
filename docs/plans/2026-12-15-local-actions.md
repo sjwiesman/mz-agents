@@ -101,4 +101,4 @@ formal/lean/check.sh
 formal/spec/check.sh
 ```
 
-The installed policy is a deterministic Python function returning positive requirements. Only the executor derives negative deltas from verified prior receipts. Arbitrary signed credits, general marked-price replacement and automatic inference of transitive guard coverage are outside this validation. No new journal, Python admission lock, workflow sequence number or user-written recursive SQL is required for the tested cases.
+The installed policy is a deterministic Python function returning positive requirements. Only the executor derives negative deltas from verified prior receipts. Arbitrary signed credits, general marked-price replacement and automatic inference of transitive guard coverage are outside this validation. No Python admission lock, workflow sequence number or user-written recursive SQL is required for the tested cases.

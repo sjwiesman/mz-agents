@@ -3,7 +3,6 @@ import Graph
 import Loops
 import Effects
 import History
-import Journal
 import Quota
 import Capacity
 import Reconciliation
@@ -45,6 +44,20 @@ theorem complete_group (s : Image) (t : Tx) (won : verdict s t = .accept) :
     simp [applyVerdict, publish, hk, Nat.max_eq_left older]
   · contradiction
 
+/-- Every replacement carries the epoch of the pending admission. Once
+    the decision advances, no other candidate for that version can win. -/
+theorem stale_resolution (s : Image) (t : Tx) (k : Nat) (w : k ∈ t.writes)
+    (advanced : t.pin < s.version k) :
+    applyVerdict s t (verdict s t) = s := by
+  have stale : ¬ (t.pin < t.epoch ∧ ∀ i ∈ t.reads ++ t.writes, s.version i ≤ bound t i) := by
+    intro h
+    have v := h.2 k (List.mem_append_right _ w)
+    unfold bound at v
+    split at v <;> omega
+  unfold verdict choose
+  rw [if_neg stale]
+  rfl
+
 end MzAgents.Resolver
 
 namespace MzAgents.History
@@ -74,45 +87,23 @@ end MzAgents.Reconciliation
 
 namespace MzAgents.Capacity
 
-/-- The resolver counts units. A pending hold replaces its gross units
-    with a frozen value. Floor division remains exact for negative room. -/
-theorem priced_fit (total need excluded held limit price : Int) (positive : 0 < price) :
-    total + need ≤ excluded + (limit - held) / price ↔
-      (total + need - excluded) * price + held ≤ limit := by
-  have h := Int.le_ediv_iff_mul_le (a := total + need - excluded)
-    (b := limit - held) positive
-  omega
-
-/-- A pending admission at the same price changes the unit total but preserves
-    the absolute ceiling used by every outstanding quote. -/
-theorem pending_ceiling (limit held excluded consumed price : Int) (positive : 0 < price) :
-    excluded + consumed + (limit - (held + consumed * price)) / price =
-      excluded + (limit - held) / price := by
-  rw [← Int.sub_sub, Int.sub_mul_ediv_right _ _ (Int.ne_of_gt positive)]
+/-- A transfer checks the gross requirement even when it also credits
+    the very same partition. -/
+theorem gross (units held need credit price limit : Int) :
+    (units + (need - credit)) * price + held ≤ limit - credit * price ↔
+      (units + need) * price + held ≤ limit := by
+  rw [show units + (need - credit) = units + need - credit by omega, Int.sub_mul]
   omega
 
 theorem unpriced (units : Int) : units * 1 = units := Int.mul_one units
 
-inductive Resolution where
-  | pending | accepted | released
-
-def usage (consumed credited entry price : Int) (state : Resolution) : Int :=
-  let excluded := match state with
-    | .accepted => credited
-    | _ => consumed
-  let held := match state with
-    | .pending => consumed * entry
-    | _ => 0
-  (consumed - excluded) * price + held
-
-theorem held_at_entry (n c entry price : Int) :
-    usage n c entry price .pending = n * entry := by simp [usage]
-
-theorem convert_once (n c entry price : Int) :
-    usage n c entry price .accepted = (n - c) * price := by simp [usage]
-
-theorem release_all (n c entry price : Int) :
-    usage n c entry price .released = 0 := by simp [usage]
+/-- Both outcomes remove the original hold. Acceptance additionally
+    installs the net live units at the current price. -/
+theorem resolve_hold (units held n c entry price : Int) (accepted : Bool) :
+    (units + (if accepted then n - c else 0)) * price +
+        ((held + n * entry) + -(n * entry)) =
+      units * price + held + (if accepted then (n - c) * price else 0) := by
+  cases accepted <;> simp [Int.add_mul] <;> omega
 
 /-- An application with disjoint time windows can emit a timer row even
     while an earlier eligible row is still waiting for relay progress. -/

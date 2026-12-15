@@ -173,7 +173,7 @@ def test_live_limits_and_authority(mz, tmp_path):
             # proposes an action. Source revisions win the tie.
             async with t.writer.transaction():
                 await t.writer.cursor().executemany(
-                    "INSERT INTO accesses VALUES (%s,%s,%s,%s,%s,%s)", list(first.rows())
+                    "INSERT INTO accesses VALUES (%s,%s,%s,%s,%s,%s,%s)", list(first.rows())
                 )
                 await t.writer.execute("INSERT INTO stock_reports VALUES ('X','main',10,3)")
             batch = await t.advance()

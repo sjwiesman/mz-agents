@@ -29,7 +29,7 @@ async def can_retract(db: AsyncConnection) -> bool:
 
 # Cast every bind, including all-NULL columns in a batch of markers.
 _TYPES = {
-    "accesses": "text int8 text text bool text",
+    "accesses": "text int8 text text bool text text",
     "assignments": "text int8",
     "checkpoints": "int8 text int8 text text text",
 }
@@ -38,9 +38,9 @@ _TYPES = {
 async def retract(db: AsyncConnection, rows: list[tuple]) -> None:
     """Apply exact negative copies once. A repeated negative write corrupts multiplicities."""
     groups: dict[str, list[tuple]] = defaultdict(list)
-    for _, kind, ticket, ts, scope, key, writes, val, cut in rows:
+    for _, kind, ticket, ts, scope, key, writes, val, on_short, cut in rows:
         if kind == "accesses":
-            groups[kind].append((ticket, ts, scope, key, writes, val))
+            groups[kind].append((ticket, ts, scope, key, writes, val, on_short))
         elif kind == "assignments":
             groups[kind].append((ticket, ts))
         elif kind == "checkpoints":

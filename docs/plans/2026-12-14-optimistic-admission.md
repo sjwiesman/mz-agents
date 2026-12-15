@@ -40,7 +40,7 @@ The [dispatch view](../../tests/baseline/sql/04_providers.sql) suppresses hints 
 
 This is distributed exclusion on the conflicting keys. It provides neither lock-free progress nor fairness. The collection barrier spans the installation. A lost connection can strand a ticket and block conflicting work indefinitely. [Offline recovery](../protocol.md#abandoned-writers) requires fencing every writer first. A timeout cannot prove that a suspended writer will never resume. Recovering a ticket leaves any uncertain operation intact.
 
-The SDK and public history views expose an opaque operation ID. A retry uses that ID again. Resource order stays private. Journal positions belong to an optional application input and are unrelated to provider retries. Install a fresh database and use matching workers. The wire reserves the removed field number.
+The SDK and public history views expose an opaque operation ID. A retry uses that ID again. Resource order stays private. Application event positions come from the source and are independent of provider retries. Install a fresh database and use matching workers. The wire reserves the removed field number.
 
 ## Closed epochs
 

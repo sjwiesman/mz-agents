@@ -2,7 +2,7 @@
 
 ## Current engine
 
-[One native ordering feed and one dispatch feed](docs/protocol.md#worker-concurrency) drive the installed runtime. It uses the same resolver for graph proofs, reservations, settlement and optional journal writes. See the [implementation decision](docs/plans/2026-12-14-blind-writes.md) for limits and measurements. The [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md) record the earlier stages.
+[One native ordering feed and one dispatch feed](docs/protocol.md#worker-concurrency) drive the installed runtime. It uses the same resolver for graph proofs, reservations, settlement and permanent decisions. Each key carries its own version bound. A fresh shortage can publish an explicit subset of alternate writes without changing any balance. See the [implementation decision](docs/plans/2026-12-14-blind-writes.md) for limits and measurements. The [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md) record the earlier stages.
 
 The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof, bounded counterexamples and engine tests. Run `formal/spec/check.sh` and `formal/lean/check.sh` for the installed semantics. Both commands accept `--research` for the separate freeze experiment. The default checks cover allocation, reconciliation and final publication.
 
@@ -21,19 +21,19 @@ The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof
 
 [Externally applied allocations](README.md#when-the-warehouse-reports-remaining-stock) reconcile fresh quantity reads with provider settlement through the shared resolver. The [warehouse demo](examples/workflows/warehouse/demo.py) exercises the live path. The [stock study](docs/plans/2026-12-15-stock-only.md) compares this with passive stock reports. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_stock_only.py`.
 
-[Final decisions](README.md#publish-a-final-decision) publish single results and bounded ordered pages through the existing resolver. The [live tests](tests/engine/test_finalize.py) cover guard loss, withdrawal, competing writers, typed consumers, checkpoint replay and page advancement. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_finalize.py`. Per-member capacity decisions within ordered pages remain experimental.
+[Final decisions](README.md#publish-a-final-decision) publish single results and bounded ordered pages through the existing resolver. The [live tests](tests/engine/test_finalize.py) cover guard loss, withdrawal, competing writers, typed consumers, dependencies on other final decisions, checkpoint replay and page advancement. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_finalize.py`. Per-member capacity decisions within ordered pages remain experimental.
 
-A single final result can carry a [signed capacity policy](README.md#bind-capacity-to-a-final-result) and independently [wait for an outcome from a view](README.md#wait-for-a-view-before-publishing-a-decision). The [resolution tests](tests/engine/test_resolution.py) cover first publication, withdrawal, overlapping transfers, lost quotes, revaluation and checkpoint replay. The [trading demo](examples/workflows/trading/demo.py) implements approval and expiry in [application SQL](examples/workflows/trading/inputs.sql). The [desk tests](tests/engine/test_trading_desk.py) exercise competing votes and timeout with a delayed ordering relay.
+A single final result can carry a [signed capacity policy](README.md#bind-capacity-to-a-final-result) and independently [wait for an outcome from a view](README.md#wait-for-a-view-before-publishing-a-decision). One decision key advances from pending to terminal. The resolver sums live units and fixed holds separately, including conversions and releases inside the same timestamp. The [resolution tests](tests/engine/test_resolution.py) cover first publication, withdrawal, overlapping transfers, lost quotes, revaluation and checkpoint replay. The [trading demo](examples/workflows/trading/demo.py) implements approval and expiry in [application SQL](examples/workflows/trading/inputs.sql). The [desk tests](tests/engine/test_trading_desk.py) exercise competing votes and timeout with a delayed ordering relay.
 
 ## Experiments
 
 The [inventory reconciliation study](docs/plans/2026-12-15-reconciliation.md) tests complete balance reports and per-order warehouse movements against the same allocation resolver. It separates outstanding quantities, warehouse cleanup and permanent action receipts. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_reconciliation.py`.
 
-The [capacity study](docs/plans/2026-12-15-capacity.md) evaluates [candidate SDK examples](tests/reference/capacity_examples.py) for inventory, transfers, trading and rolling provider limits. The [experimental resolver](tests/reference/capacity_resolver.sql) supports signed changes, separate prerequisites and permanent denials. Run `MZ_REQUIRED=1 uv run pytest -qs tests/engine/test_capacity.py`.
+The [capacity study](docs/plans/2026-12-15-capacity.md) evaluates [candidate SDK examples](tests/reference/capacity_examples.py) for inventory, transfers, trading and rolling provider limits. The [value-based reference](tests/reference/capacity.py) uses the installed resolver to exercise signed changes, separate prerequisites and permanent denials. Run `MZ_REQUIRED=1 uv run pytest -qs tests/engine/test_capacity.py`.
 
 The [workflow admission study](docs/plans/2026-12-15-workflow-admission.md) recommends an ordered page as the driver, a keyed capacity read and atomic publication by trade ID. The [WebSocket comparison](tests/engine/test_booking_fold.py) checks plain Python and incremental loops against the ordered SQL reference. Run `MZ_REQUIRED=1 uv run pytest -qs tests/engine/test_booking_fold.py`.
 
-The [final decisions proposal](docs/plans/2026-12-15-final-decisions.md) tests journal-free trade booking, approvals and expiry over the installed resolver. The [executable reference](tests/engine/test_booking.py) compares ordinary conflict checks, parallel capacity checks and ordered SQL batches. Run `MZ_REQUIRED=1 uv run pytest -qs tests/engine/test_booking.py`.
+The [final decisions proposal](docs/plans/2026-12-15-final-decisions.md) tests trade booking, approvals and expiry over the installed resolver. The [executable reference](tests/engine/test_booking.py) compares ordinary conflict checks, parallel capacity checks and ordered SQL batches. Run `MZ_REQUIRED=1 uv run pytest -qs tests/engine/test_booking.py`.
 
 The [maintenance benchmark](docs/plans/2026-12-14-repeat-row.md) compares the installed bounded retraction path with batched ID deletion and a full scan of eligible rows. Run `uv run python -m scripts.repeat_row_bench` with `MZ_URL` pointing to a disposable, explicitly enabled instance.
 
@@ -51,7 +51,7 @@ The [keyed certification experiment](docs/plans/2026-12-14-optimistic-admission.
 
 ## Coordination
 
-The [coordination plan](docs/plans/2026-12-13-materialize-coordination.md) and [usage contracts](docs/coordination.md) cover an optional ordered journal, exclusive claims, ordered delivery, review inboxes, compensating commits and a bounded worker pool. See [concurrent append](tests/engine/test_journal.py), [the coordination gallery](tests/examples/test_coordination.py) and [parallel execution](tests/engine/test_parallel.py).
+The [usage contracts](docs/coordination.md) cover exclusive claims, ordered delivery, review inboxes, compensating commits and a bounded worker pool. The [seat claim](examples/workflows/claims/app.py) uses a final allocation against one available unit. Applications supply any required event ordering through views. See [the coordination gallery](tests/examples/test_coordination.py) and [parallel execution](tests/engine/test_parallel.py).
 
 ## Application examples
 

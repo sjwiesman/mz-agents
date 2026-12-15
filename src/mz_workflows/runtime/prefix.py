@@ -4,7 +4,7 @@ import json
 from collections import defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import batched
 
 from psycopg import AsyncConnection, sql
@@ -22,11 +22,20 @@ class Proposal:
     writes: dict[Key, str]
     reads: frozenset[Key] = frozenset()
 
+    # A binding requires absence even when the snapshot includes the key.
+    # Shortage may select alternate values for a subset of ordinary writes.
+    bind: frozenset[Key] = frozenset()
+    on_short: dict[Key, str] = field(default_factory=dict)
+
     def rows(self):
         if not self.writes:
             raise ValueError("a proposal requires at least one write")
+        special = self.bind | self.on_short.keys()
+        if not special <= self.writes.keys() or any(scope == "quota" for scope, _ in special):
+            raise ValueError("bindings and shortage alternatives require ordinary writes")
         for key in self.reads | self.writes.keys():
-            yield self.ticket, self.seen, *key, key in self.writes, self.writes.get(key)
+            bound = 0 if key in self.bind else self.seen
+            yield self.ticket, bound, *key, key in self.writes, self.writes.get(key), self.on_short.get(key)
 
 
 async def connect(url: str) -> AsyncConnection:
@@ -102,16 +111,17 @@ async def guarded_batches(updates: AsyncIterator[tuple]) -> AsyncGenerator[Guard
                     if weight > 0:
                         batch.append((k, epoch))
                 elif scope == "resolution":
-                    # Each positive row competes for its own permanent key
-                    # at the source timestamp. A late duplicate must never
-                    # invalidate another decision or the input revision batch.
                     if weight > 0:
                         candidate = json.loads(val)
                         ticket = f"!resolve/{epoch}/{k}"
-                        writes = {("revision", lane): "null" for lane in candidate["changes"] or {}}
-                        writes["final", "/" + k] = candidate["row"]
+                        # SQL supplies the immutable predecessor and all signed
+                        # adjustments. A duplicate loses on the decision key.
+                        writes = {
+                            ("quota", lane): json.dumps(delta) for lane, delta in candidate["adjustments"].items()
+                        }
+                        writes["final", candidate["key"]] = candidate["body"]
                         batch.append((ticket, epoch))
-                        batch.revisions.extend(Proposal(ticket, 0, writes).rows())
+                        batch.revisions.extend(Proposal(ticket, candidate["version"], writes).rows())
                 else:
                     touched.add((scope, k))
                     if weight > 0:
@@ -124,7 +134,7 @@ async def guarded_batches(updates: AsyncIterator[tuple]) -> AsyncGenerator[Guard
                 ticket = f"!{epoch}"
                 batch.append((ticket, epoch))
                 for scope, k in touched:
-                    batch.revisions.append((ticket, epoch - 1, scope, k, True, values.get((scope, k))))
+                    batch.revisions.append((ticket, epoch - 1, scope, k, True, values.get((scope, k)), None))
         if batch:
             yield batch
     raise ConnectionError("ordering feed ended")

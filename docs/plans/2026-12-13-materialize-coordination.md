@@ -1,6 +1,6 @@
 # What can Materialize coordinate?
 
-The [optimistic admission design](2026-12-14-optimistic-admission.md) supersedes the single-runtime assumptions in this plan. The journal remains a separate application input.
+The [optimistic admission design](2026-12-14-optimistic-admission.md) supersedes the single-runtime assumptions in this plan. The [current coordination guide](../coordination.md) describes how to use exclusive claims.
 
 A materialized view can answer a question over the facts available at a timestamp. A workflow can append a new fact after checking that answer. The distinction matters when a decision must survive changes to its premises. In that case the application needs an immutable record of the decision and its inputs.
 
@@ -11,7 +11,7 @@ All six workload families have expressible versions. None requires another workf
 | Requirement | What Materialize can represent | What must come from outside |
 | --- | --- | --- |
 | Every message in order | A log partitioned by key, a contiguous applied prefix, and an awaited receipt at each position | Every event and its intended order. Two histories with the same final row are indistinguishable after intermediate events are discarded. |
-| Immediate exclusive claim | A durable, immutable first position per resource generation. Return the outcome to each submitting caller. | Authority over the resource. Overlapping requests have no objective global arrival order. A separate ticket inventory needs its own conditional write. |
+| Immediate exclusive claim | One permanent winner per resource generation and a result for each request. | Authority over the resource. Overlapping requests have no objective global arrival order. A separate ticket inventory needs its own conditional write. |
 | Parallel jobs | Many independently eligible keys, shared capacity, pinned work per key and completion facts | Executors. SQL cannot make a successor independent of its predecessor, guarantee a deadline or preempt a remote side effect. |
 | Ordered compensation | Immutable forward receipts, definitive refusals and a reverse sequence of new obligations | A meaningful inverse supplied by each provider. An unacknowledged write and a lost reply after success can look identical. Only external evidence or a suitable provider contract can disambiguate them. |
 | Review inbox | One indexed queue per assignee, immutable assignment generations, a deadline and an accepted decision | An authenticated actor, trusted routing policy and a notification channel. A database cannot prove who clicked a button. |
@@ -23,11 +23,9 @@ All six workload families have expressible versions. None requires another workf
 
 Each item is independently reviewable. Use fresh databases for these examples. No new input adapter, agent scheduler or command client is required.
 
-### 1. Append and claim
+### 1. Exclusive claim
 
-Install an optional application journal before the workflow schema. Keep it out of the default dataflows. The runtime-side append helper accepts a stream, stable request ID and exact text. One conditional insert computes the next positive ordinal from that stream's indexed head and excludes existing IDs. Return the inserted position directly. If nothing was inserted, read the immutable ID binding, return the original position on equality and reject changed bytes. After a connection error retry with the same identity. A caller must not acknowledge an uncommitted position.
-
-Use a fresh stream per exclusive resource and generation. Position one wins. Every unsuccessful request gets a durable negative answer. No timer, worker, clock comparison or mutable ranking participates. Keep the journal private to this write path. Arbitrary direct inserts, rewriting history and trimming old IDs violate the contract. Test different connections racing, identical retries, mismatched payloads, independent keys, plans and a restart. Model serialization and mutation counterexamples explicitly.
+Read immutable checkout requests through an indexed view. Use one unit of capacity per resource generation and bind a permanent result per checkout ID. Race competing workers and retry both requests. The first valid proposal in resolver order wins. Applications that require submission order must supply stable positions and expose one eligible request at a time.
 
 ### 2. Ordered delivery
 
@@ -49,7 +47,7 @@ Test overlap with a rendezvous, enforce the cap, serialize the last shared budge
 
 ### 6. Review inbox
 
-Give each immutable document edition its own journal stream. A trusted service appends assignments and escalations with reminder deadlines. The assignment position is a fencing token. Require a vote to cite the current position and match its reviewer, even if a reviewer is assigned again later. Accept only the first eligible vote. Later escalation cannot reopen that edition. Keep rejected input for audit. Expose open assignments through an index on reviewer and completed decisions through a separate index on edition. An append receipt means the vote was recorded. The decision view tells the caller whether it counted.
+Group the upstream events by immutable document edition. A trusted service appends assignments and escalations with reminder deadlines. The assignment position is a fencing token. Require a vote to cite the current position and match its reviewer, even if a reviewer is assigned again later. Accept only the first eligible vote. Later escalation cannot reopen that edition. Keep rejected input for audit. Expose open assignments through an index on reviewer and completed decisions through a separate index on edition. An append receipt means the vote was recorded. The decision view tells the caller whether it counted.
 
 Schedule a reminder with `sleep_until` and commit once per assignment if the task is still open. Withdrawal suppresses a pending reminder. An admitted notification can still arrive late. Test escalation before a deadline, a stale vote, an impersonated vote, one due reminder, closure, retry and late reassignment. Authentication belongs at ingress. This example needs no runtime approval endpoint. An inbox UI and a real delivery provider are separate integrations.
 
@@ -60,19 +58,19 @@ Schedule a reminder with `sleep_until` and commit once per assignment if the tas
 
 ## Verification and deployment
 
-Run engine suites serially against the pinned Materialize image. Use real competing connections for claims and real WebSocket sessions for worker concurrency. Check indexed query plans, durable table contents through indexed views, and exact counts and order of external calls. Check the active TLC configurations, their negative controls, Lean, formatting and type checking. Keep live model calls out of CI. Read the examples alongside the [original comparisons](../../examples/README.md#how-the-examples-compare).
+Run engine suites serially against the pinned Materialize image. Use competing workers for claims and real WebSocket sessions for worker concurrency. Check indexed query plans, durable table contents through indexed views, and exact counts and order of external calls. Check the active TLC configurations, their negative controls, Lean, formatting and type checking. Keep live model calls out of CI. Read the examples alongside the [original comparisons](../../examples/README.md#how-the-examples-compare).
 
-Use a single writer runtime and the default concurrency of one to opt out of parallelism. The journal is additive. Retain its facts for the lifetime of order, idempotency and conversation guarantees. There is no cross-system atomic transaction, distributed writer election, automatic migration, or throughput guarantee.
+Use a single writer runtime and the default concurrency of one to opt out of parallelism. Retain upstream events for the lifetime of order, idempotency and conversation guarantees. There is no cross-system atomic transaction, distributed writer election, automatic migration, or throughput guarantee.
 
 ## Implementation evidence
 
 | Guarantee | Check |
 | --- | --- |
-| Contested requests have stable positions | [Eight concurrent connections](../../tests/engine/test_journal.py) race four retries and four distinct messages. The test also checks indexed plans and rejection of conflicting payloads. |
+| One checkout wins each seat generation | [Two workers](../../examples/workflows/claims/demo.py) compete for one available seat. The scenario checks retries of both requests and a third customer. |
 | Recovered work reuses the ordered prefix | [The ordered recovery test](../../tests/engine/test_ordered.py) loses the second receipt, appends while blocked, reconciles and checks that the next append preserves all four prior leaf identifiers. |
 | Conversation state survives worker replacement | [Mailbox](https://github.com/sjwiesman/mz-agents/blob/33e15c09282f44501316065d3291c115d9d99881/examples/agents/mailbox/demo.py) verifies independent threads, replies and replay. [The gallery](../../tests/examples/test_gallery.py) substitutes only the provider response. |
 | Compensation waits for evidence | [The interrupted inverse](../../tests/engine/test_saga.py) withholds the room receipt until reconciliation. The rail cancellation waits. |
 | Workers overlap safely | [Engine tests](../../tests/engine/test_parallel.py) hold two pinned reads through an edit, race a shared key and budget, interrupt a worker and block maintenance. [Queue tests](../../tests/protocol/test_dispatch.py) exercise bounds and wakeups. |
 | Application SQL owns task lifecycles | [Coordination scenarios](../../tests/examples/test_coordination.py) exercise withdrawal, review handoff and closure, claims, ordered delivery and compensation. |
 
-The [formal model](../../formal/MODEL.md) states the assumptions behind local append and worker coordination. The [usage guide](../coordination.md) explains the costs and failure modes. See the [test commands](../../PLAN.md#regression-inventory) for reproducing the runtime checks.
+The [formal model](../../formal/MODEL.md) states the assumptions behind admission and worker coordination. The [usage guide](../coordination.md) explains the costs and failure modes. See the [test commands](../../PLAN.md#regression-inventory) for reproducing the runtime checks.

@@ -22,6 +22,6 @@ CREATE VIEW ordered_accesses AS
 SELECT * FROM raw_accesses
 UNION ALL
 SELECT ticket, epoch, epoch - 1, 'quota', k, true,
-       jsonb_build_array(amount - previous, NULL::numeric)::text
+       jsonb_build_array(amount - previous, NULL::numeric)::text, NULL::text
 FROM stock_edges CROSS JOIN checkpoint_cut
 WHERE epoch > cut AND amount < previous;

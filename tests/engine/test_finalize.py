@@ -6,7 +6,7 @@ from dataclasses import replace
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, FinalPage
+from mz_workflows import App, Ctx, FinalPage, Until
 from mz_workflows.runtime.install import install
 from mz_workflows.runtime.prefix import connect, feed
 from scripts.cycle_demo import event, until
@@ -191,3 +191,82 @@ def test_next_page_with_two_workers(mz):
                 assert len({r[2] for r in rows}) == 3
 
         asyncio.run(run())
+
+
+def test_final_dependencies(mz):
+    """Admission, resolution and an absent read all contend on the same business key."""
+
+    class Outcome(BaseModel):
+        outcome: str
+
+    app = App("shipping")
+    orders = app.view("app.orders", "id", Request)
+    decisions = app.view("app.decisions", "ticket", Outcome)
+    shipments = app.view("app.shipments", "id", Request)
+    limits = app.view("app.limits", "id", Rule)
+    room = app.capacity(over=limits, limit="limit")
+
+    @app.workflow(over=orders, reads=[decisions], final=True)
+    async def authorize(ctx: Ctx, order: Request) -> bool:
+        return ctx.finalize(True, pending=Until(decisions, accept="send", release={"cancel": False}))
+
+    @app.workflow(over=shipments, reads=[authorize], final=True)
+    async def route(ctx: Ctx, order: Request) -> str:
+        return ctx.finalize("ship" if ctx.rows(authorize).get(order.id) else "stop")
+
+    @app.allocation(key=lambda order: order.id)
+    def reserve(order: Request):
+        yield room.consume("warehouse", order.qty)
+
+    @app.workflow(over=shipments, reads=[authorize], commit=[reserve])
+    async def allocate(ctx: Ctx, order: Request) -> str:
+        if ctx.rows(authorize).get(order.id):
+            return "approved"
+        await ctx.commit(reserve, order)
+        return "reserved"
+
+    async def run(db):
+        url = make_conninfo(mz, dbname=db.info.dbname)
+        async with (
+            asyncio.timeout(150),
+            await connect(url) as writer,
+            feed(url, guarded=True) as stream,
+            connection(app) as socket,
+        ):
+            t = Lab(db, app, writer, stream, socket, [])
+            key = "parcel:one"
+            order = Request(id=key, qty=1)
+            with db.transaction():
+                event(db, key, 1, order, source=orders.name)
+                event(db, key, 1, order, source=shipments.name)
+                event(db, "warehouse", 1, Rule(limit=5), source=limits.name)
+            await t.advance()
+
+            async def propose(name):
+                p = await cycle.evaluate(writer, socket, app, name + ":" + key)
+                assert p
+                return p
+
+            absent = await propose("route")
+            admission = await propose("authorize")
+            await t.send(admission)
+            assert await t.send(absent) == {absent.ticket: "retry"}
+            pending = await propose("route")
+            await t.send(await propose("allocate"))
+            owner = "allocate:" + key
+            [(resource,)] = t.rows("SELECT resource FROM ready WHERE owner=%s", owner)
+            stale = await cycle.reserve(writer, owner, resource)
+            assert stale and ("final", "authorize:" + key) in stale.reads
+            event(db, admission.ticket, 1, Outcome(outcome="send"), source=decisions.name)
+            await t.advance()
+            await compact(writer)
+            assert await t.send(pending, stale) == {pending.ticket: "retry", stale.ticket: "retry"}
+            await t.drain()
+            assert t.outputs() == {owner: "approved"}
+            assert t.balances() == {"warehouse": 5}
+            assert dict(t.rows("SELECT workflow,value FROM final_outputs")) == {"authorize": True, "route": "ship"}
+            assert t.rows("SELECT count(*) FROM heads WHERE scope='final'") == [(2,)]
+
+    with scratch(mz, *cycle.SCHEMA) as db:
+        cycle.install(db, app)
+        asyncio.run(run(db))

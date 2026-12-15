@@ -129,7 +129,10 @@ def test_one_frontier_closes_limits_and_actions():
         stream = guarded_batches(rows())
         batch = await anext(stream)
         assert sorted(batch) == [("!10", 10), ("!11", 11), ("abc", 10)]
-        assert batch.revisions == [("!10", 9, "limit", "x", True, "4"), ("!11", 10, "input", "order", True, None)]
+        assert batch.revisions == [
+            ("!10", 9, "limit", "x", True, "4", None),
+            ("!11", 10, "input", "order", True, None, None),
+        ]
         with pytest.raises(ConnectionError):
             await anext(stream)
 

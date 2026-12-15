@@ -1,12 +1,31 @@
-"""The journal settles a sale before any worker handles it."""
+"""An indivisible seat is a capacity of one. Each request gets a permanent answer."""
+
+from pydantic import BaseModel
 
 from mz_workflows import App, Ctx
-from mz_workflows.journal import Entry, Journal
-
-app = App("seats-1")
-seats = Journal(app)
 
 
-@app.workflow(over=seats.entries)
-async def decision(ctx: Ctx, request: Entry) -> str:
-    return "won" if request.ordinal == 1 else "lost"
+class Seat(BaseModel):
+    slots: int
+
+
+class Request(BaseModel):
+    seat: str
+    customer: str
+
+
+app = App("seats")
+seats = app.view("app.seats", "seat", Seat)
+requests = app.view("app.requests", "id", Request)
+inventory = app.capacity(over=seats, limit="slots")
+
+
+def claim_one(request: Request):
+    yield inventory.consume(request.seat, 1)
+
+
+@app.workflow(over=requests, final=True, allocation=claim_one)
+async def claim(ctx: Ctx, request: Request) -> str:
+    # A new sale needs a new seat generation. Repeating a request ID
+    # always refers to its original decision, including a loss.
+    return ctx.finalize("won", otherwise="lost")

@@ -42,14 +42,14 @@ The [coordination plan](docs/plans/2026-12-13-materialize-coordination.md) separ
 
 | Requirement | Implementation |
 | --- | --- |
-| Choose the first claim | [Claim](examples/workflows/claims/demo.py) a fresh resource generation through the shared ordering feed. |
+| Choose the first claim | [Claim](examples/workflows/claims/demo.py) one seat per generation with a capacity of one and a permanent result per request. |
 | Wait for every preceding acknowledgment | [Read scans in source order](examples/workflows/ordered/app.py) with `ctx.loop` and await each commit. |
 | Require independent signoff | [Bind approval to each allocation line](examples/agents/cash_application/app.py) before committing a posting request. |
 | Reverse a partial itinerary | [Run an immutable saga](examples/workflows/saga/app.py) with a typed inverse for each forward receipt. |
 | Route a human review | [Query the review inbox](examples/workflows/reviews/demo.py) by reviewer, escalate it and accept the first eligible vote. |
 | Distribute independent jobs | [Run two workers](examples/workflows/batch/demo.py) and aggregate current results in SQL. |
 
-Read the [usage contracts](docs/coordination.md) before choosing a pattern. Only Claims uses the optional journal to arbitrate competing writes. The other examples read application views directly.
+Read the [usage contracts](docs/coordination.md) before choosing a pattern. Claims awards the seat to the first valid proposal in resolver order. If source order matters, supply it through an indexed view.
 
 ## Try it locally
 
@@ -158,7 +158,7 @@ async def quote(ctx: Ctx, request: Request) -> int:
 
 The driver key identifies the decision within `quote`. Give a new request a new key. A list, a rejection and JSON null are all legitimate single results. The worker proposes a value synchronously. Publication happens later, when Materialize validates the driver, fetched keys and source readiness together. A withdrawal before that cutoff cancels the attempt. A changed rate causes another attempt if the request is still eligible.
 
-A downstream workflow declares `reads=[quote]` and uses `ctx.rows(quote).get(request_id)`. It sees absence until publication. SQL readers use the indexed materialized view directly.
+A downstream workflow declares `reads=[quote]` and uses `ctx.rows(quote).get(request_id)`. This also works inside another final workflow or one that allocates capacity. Missing and pending results both appear absent. A downstream workflow can permanently finalize a fallback on that absence. To require a published result, join the driver to `mw.final_outputs` in SQL before running the workflow. SQL readers use the indexed materialized view directly.
 
 ```sql
 SELECT row_key, value, epoch, ticket
@@ -182,7 +182,7 @@ async def screen(ctx: Ctx, page: Page) -> list[bool]:
 
 Here `ctx.rows(screen)[order_id]` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The [two-worker example](tests/engine/test_finalize.py) passes its page view definition to `install(db, app, setup=setup)`. The installer runs it after creating `mw.final_outputs` and before binding workflow inputs.
 
-Keep final workflows pure. They can use the driver, direct view reads and ordinary deterministic Python. Put timers, helpers, incremental loops, observations and actions in other workflows. A plain final decision consumes no capacity. Attach a [capacity policy](#bind-capacity-to-a-final-result) when the decision and its charges must win together.
+Keep final workflows pure. They can use the driver, direct view reads, other final results and ordinary deterministic Python. Put timers, helpers, incremental loops, observations and actions in other workflows. A plain final decision consumes no capacity. Attach a [capacity policy](#bind-capacity-to-a-final-result) when the decision and its charges must win together.
 
 ## Declare actions
 
@@ -275,7 +275,7 @@ The allocation key identifies a cart. Each consumption key identifies a partitio
 
 A lower supply can leave availability negative. Existing holdings remain valid. Reductions and releases can still proceed. To inspect balances, query the indexed view `mw.capacity_usage` by `source`, `field` and `partition_key`. It returns `supply`, `used` and `available` at the published prefix.
 
-Allocation workflows can use direct view reads, loops, helpers, ordinary provider actions and nonexpiring observations. Registration rejects dependencies on other workflow outputs or expiring observations, including through helpers. The [ordering protocol](docs/protocol.md#allocation-actions) needs complete input coverage. Competing proposals resolve in native timestamp and ticket order. There is no FIFO or starvation guarantee.
+Allocation workflows can use direct view reads, loops, helpers, ordinary provider actions and nonexpiring observations. They can read final workflow results. Registration rejects dependencies on revisable workflow outputs or expiring observations, including through helpers. The [ordering protocol](docs/protocol.md#allocation-actions) needs complete input coverage. Competing proposals resolve in native timestamp and ticket order. There is no FIFO or starvation guarantee.
 
 Use one allocation for an atomic group. Independent `ctx.all` siblings can succeed separately. If shipping depends on a reservation, await it first. In a saga an owned allocation against a gross limit has automatic compensation. Give each reversible stage its own immutable business key. A reused receipt confers no right to release another command's stock.
 
@@ -476,7 +476,7 @@ uv run python -m mz_workflows.cli run my_app:app
 uv run python -m mz_workflows.cli serve my_app:app
 ```
 
-Use `run my_app:app --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Wait for the runtime to print its socket address before submitting journal entries. Application input views may already contain rows.
+Use `run my_app:app --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
 
 Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and helpers free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all helper inputs explicitly.
 

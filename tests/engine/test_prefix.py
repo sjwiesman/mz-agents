@@ -10,6 +10,7 @@ from psycopg.conninfo import make_conninfo
 from mz_workflows.runtime.install import SQL
 from mz_workflows.runtime.prefix import Proposal, closed, connect, feed, maintain, publish, submit
 from scripts.prefix_demo import run
+from tests.engine.test_booking import close_at
 from tests.reference.db import scratch, snapshot
 
 
@@ -126,6 +127,64 @@ def test_serial_equivalence(mz):
             assert 0 < len(winners) < 192
 
     with scratch(mz, str(SQL / "prefix.sql"), "outbox.sql") as db:
+        asyncio.run(check(make_conninfo(mz, dbname=db.info.dbname)))
+
+
+def test_alternate_writes(mz):
+    x, y, z = ("cell", "x"), ("cell", "y"), ("cell", "z")
+    lane = ("quota", "A")
+    for invalid in ({lane: "bad"}, {z: "bad"}):
+        with pytest.raises(ValueError, match="ordinary writes"):
+            list(Proposal("bad", 0, {x: "ok", lane: "[1,0]"}, on_short=invalid).rows())
+
+    async def check(url):
+        async with await connect(url) as writer:
+            # Only x survives the denial. It invalidates C, while y stays free for B.
+            await close_at(
+                writer,
+                10,
+                Proposal("D", 0, {z: "wait", lane: "[2,1]"}),
+                Proposal("C", 0, {x: "never", lane: "[1,0]"}, on_short={x: "stale"}),
+                Proposal("B", 0, {y: "ok"}),
+                Proposal("A", 0, {x: "success", y: "unused", lane: "[1,0]"}, on_short={x: "fallback"}),
+            )
+            await close_at(writer, 20, Proposal("E", 10, {x: "new"}, bind=frozenset({x})))
+            assert dict(db.execute("SELECT ticket, verdict FROM validations")) == {
+                "A": "deny",
+                "B": "accept",
+                "C": "retry",
+                "D": "wait",
+                "E": "retry",
+            }
+            assert dict(db.execute("SELECT k, val FROM heads")) == {"x": "fallback", "y": "ok"}
+
+    with scratch(mz, str(SQL / "prefix.sql")) as db:
+        asyncio.run(check(make_conninfo(mz, dbname=db.info.dbname)))
+
+
+def test_same_time_conversion(mz):
+    async def check(url):
+        async with await connect(url) as writer:
+            book, release = ("quota", "book"), ("quota", "release")
+            # Both lanes start with three units held at price two.
+            await close_at(writer, 10, Proposal("hold", 0, {book: "[0,15,6,2]", release: "[0,15,6,2]"}))
+            # Both quotes see the holds. The earlier ticket converts one to
+            # live units and releases the other before either quote is tested.
+            x, y = ("cell", "x"), ("cell", "y")
+            await close_at(
+                writer,
+                20,
+                Proposal("C", 10, {y: "fits", release: "[3,15,0,5]"}, on_short={y: "short"}),
+                Proposal("B", 10, {x: "fits", book: "[1,15,0,5]"}, on_short={x: "short"}),
+                Proposal("A", 10, {book: "[3,null,-6]", release: "[0,null,-6]"}),
+            )
+            assert dict(db.execute("SELECT k, val FROM heads WHERE scope='cell'")) == {"x": "short", "y": "fits"}
+            assert db.execute("SELECT k, total, held FROM admitted_totals ORDER BY k").fetchall() == [
+                ("book", 3, 0),
+                ("release", 3, 0),
+            ]
+
+    with scratch(mz, str(SQL / "prefix.sql")) as db:
         asyncio.run(check(make_conninfo(mz, dbname=db.info.dbname)))
 
 

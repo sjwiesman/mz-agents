@@ -23,11 +23,12 @@ class Change:
         else:
             self.consumed = integer(self.consumed + demand.units)
 
-    def quote(self, ceiling: int, pending: bool) -> tuple[int, int | None]:
-        # Apply credits only after testing gross consumption. Subtracting
-        # them from both sides of the comparison keeps the test exact.
-        credit = 0 if pending else self.credited
-        return self.consumed - credit, ceiling - credit if self.consumed else None
+    def quote(self, supply: int, price: int, pending: bool) -> tuple[int, int | None, int, int]:
+        """Check gross demand even when this transfer credits the same lane."""
+        if pending:
+            return 0, supply if self.consumed else None, self.consumed * price, price
+        ceiling = supply - self.credited * price if self.consumed else None
+        return self.consumed - self.credited, ceiling, 0, price
 
 
 def changes(app: App, fn: Function, raw: str) -> dict[str, Change]:
@@ -55,12 +56,12 @@ async def allocate(
     assert root.otherwise is not None
     legs = changes(app, fn, root.args)
     rows = await db.execute(
-        sql.SQL(
-            "SELECT k,price,unit_ceiling FROM capacity_balances WHERE k IN ({}) AND unit_ceiling IS NOT NULL"
-        ).format(sql.SQL(",").join(sql.Placeholder() for _ in legs)),
+        sql.SQL("SELECT k,price,supply FROM capacity_balances WHERE k IN ({}) AND supply IS NOT NULL").format(
+            sql.SQL(",").join(sql.Placeholder() for _ in legs)
+        ),
         tuple(legs),
     )
-    balances = {k: (int(price), int(ceiling)) for k, price, ceiling in await rows.fetchall()}
+    balances = {k: (int(price), int(supply)) for k, price, supply in await rows.fetchall()}
     missing = sorted(legs.keys() - balances.keys())
     if missing:
         reads = [*root.reads, (len(root.reads), "@$limit", missing[0], None, False)]
@@ -69,19 +70,19 @@ async def allocate(
     [(identity, body)] = proposal.writes.items()
     binding = json.loads(body)
     fallback = {k: binding[k] for k in ("owner", "workflow", "key")}
-    binding["denial"] = json.dumps({**fallback, "encoded": root.otherwise})
+    denial = json.dumps({**fallback, "encoded": root.otherwise})
     holds = {}
     writes = {}
     guards = set(proposal.reads)
     for k, leg in legs.items():
-        price, ceiling = balances[k]
-        writes["quota", k] = json.dumps(leg.quote(ceiling, pending=root.pending is not None))
+        price, supply = balances[k]
+        writes["quota", k] = json.dumps(leg.quote(supply, price, pending=root.pending is not None))
         if root.pending is not None:
-            # Only pending decisions need a price snapshot. Include credit-only keys
-            # so resolution invalidates all quotes affected by conversion.
-            holds[k] = [leg.consumed, leg.credited, price]
-        guards.update({("limit", k), ("revision", k)})
+            # The resolution removes the fixed hold in both cases. Only
+            # acceptance installs the live contribution, including credits.
+            holds[k] = [leg.consumed - leg.credited, leg.consumed * price]
+        guards.add(("limit", k))
     if holds:
         binding["changes"] = holds
     writes[identity] = json.dumps(binding, separators=(",", ":"))
-    return replace(proposal, writes=writes, reads=frozenset(guards))
+    return replace(proposal, writes=writes, reads=frozenset(guards), on_short={identity: denial})

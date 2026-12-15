@@ -1,6 +1,7 @@
 """Test the limits of attributing changes using only current quantities."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 
 from psycopg.conninfo import make_conninfo
@@ -131,7 +132,9 @@ def test_fresh_read_after_purchase(mz):
     reading, resume = asyncio.Event(), asyncio.Event()
     pause = False
 
-    @shop.observable(ttl_ms=600_000)
+    # This read deliberately spans a complete second purchase on Materialize.
+    # The lab timeout bounds the race independently of provider latency.
+    @shop.observable(ttl_ms=600_000, timeout_ms=120_000)
     async def available(sku: str) -> int:
         if pause and sku == "X":
             reading.set()
@@ -205,7 +208,10 @@ def test_fresh_read_after_purchase(mz):
             await t.drain(skip_samples=True)
             resume.set()
             pause = False
-            await t.send(await in_flight)
+            overlap = await in_flight
+            assert json.loads(overlap.writes["limit", x]) == [7, 1]
+            assert json.loads(overlap.writes["quota", x]) == [-2, None]
+            await t.send(overlap)
             await compact(t.writer)
             assert t.balances() == {"X": None, "Y": 3}
             assert t.rows("SELECT units FROM samples WHERE k=%s", x) == [(3,)]

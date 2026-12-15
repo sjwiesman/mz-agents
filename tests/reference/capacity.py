@@ -1,24 +1,11 @@
-"""Replace the resolver in a scratch database. All installed engine files stay unchanged."""
+"""Exercise the installed resolver with independent, value-based capacity quotes."""
 
 import json
 from dataclasses import replace
-from pathlib import Path
 
-from mz_workflows.runtime.install import SQL
 from mz_workflows.runtime.prefix import Proposal
 from tests.reference.allocation import Allocation, Change, Ctx, Final
 from tests.reference.capacity_examples import Trade, admit, exposure
-
-HERE = Path(__file__).parent
-
-
-def resolver(tmp: Path) -> str:
-    source = (SQL / "prefix.sql").read_text()
-    start = source.index("CREATE VIEW local_tickets AS")
-    end = source.index("CREATE VIEW admitted_totals AS", start)
-    path = tmp / "capacity.sql"
-    path.write_text(source[:start] + (HERE / "capacity_resolver.sql").read_text() + source[end:])
-    return str(path)
 
 
 def limits(ticket, seen, values):
@@ -51,13 +38,17 @@ def prepare(db, ticket: str, decision: Final) -> Proposal:
             quotes["quota", key] = json.dumps([delta, ceiling])
             changes[key] = [change.held, change.quantity]
 
-    quotes["choice", identity] = json.dumps(
-        {
-            "accept": json.dumps({"value": decision.value, "changes": changes}),
-            "deny": json.dumps({"value": decision.otherwise, "changes": {}}),
-        }
+    key = ("choice", identity)
+    quotes[key] = json.dumps({"value": decision.value, "changes": changes})
+    denied = json.dumps({"value": decision.otherwise, "changes": {}})
+    return Proposal(
+        ticket,
+        pin,
+        quotes,
+        frozenset(("limit", k) for k in changes),
+        bind=frozenset({key}),
+        on_short={key: denied},
     )
-    return Proposal(ticket, pin, quotes, frozenset(("limit", k) for k in changes))
 
 
 def resolve_hold(db, ticket: str, held: Trade, outcome: str) -> Proposal:

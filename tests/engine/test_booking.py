@@ -1,4 +1,4 @@
-"""Journal-free final decisions over the installed prefix resolver and indexed application views."""
+"""Final decisions over the installed prefix resolver and indexed application views."""
 
 import asyncio
 import json
