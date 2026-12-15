@@ -132,44 +132,41 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
                 pending.extend(completion.changes(ticket, db.epoch + 1))
                 del pins[completion.job.slot]
             replies.clear()
-        while True:
-            if millis != clock:
-                if clock:
-                    pending.append((6, Update((), clock, -1)))
-                pending.append((6, Update((), millis)))
-                clock = millis
-            epoch = db.epoch + 1
-            pending.extend(pulse(9, (), epoch, epoch))
-            await db.advance(pending)
-            pending.clear()
-            delta = {name: tail.drain(epoch) for name, tail in tails.items()}
-            for row in sorted(delta.pop("next_timer"), key=lambda r: r.diff):
-                assert isinstance(row.value, int)
-                due = row.value if row.diff > 0 else None
-            assignments = [r for r in delta.pop("assigned") if r.diff > 0]
-            for row in assignments:
-                assert isinstance(row.key, tuple) and isinstance(row.value, tuple)
-                slot, assigned_at = row.key
-                owner, driver = row.value
-                assert isinstance(slot, int) and isinstance(driver, str)
-                assert isinstance(owner, tuple) and len(owner) == 2
-                fn, row_key = owner
-                assert isinstance(fn, str) and isinstance(row_key, str)
-                if assigned_at != epoch or row.time != epoch or slot in pins:
-                    raise ProtocolError("invalid assignment")
-                pins[slot] = epoch
-                slots[slot].put_nowait(Assignment(slot, epoch, millis, (fn, row_key), driver))
-            await publish(mirror, epoch, delta)
-            # Tails through E are drained and every assignment is registered.
-            # Only fetch arrangements need to retain older snapshots.
-            oldest = min(pins.values(), default=epoch)
-            trims = [f"trim mw::{name} {epoch}" for name in (*TAILS, "current", "retry")]
-            if oldest > floor:
-                trims.extend(f"trim mw::{name} {oldest}" for name in LOOKUPS)
-                floor = oldest
-            await db.request("\n".join(["open", *trims, "shut"]))
-            if not assignments or len(pins) == len(slots):
-                break
+        if millis != clock:
+            if clock:
+                pending.append((6, Update((), clock, -1)))
+            pending.append((6, Update((), millis)))
+            clock = millis
+        epoch = db.epoch + 1
+        pending.extend(pulse(9, (), epoch, epoch))
+        await db.advance(pending)
+        pending.clear()
+        delta = {name: tail.drain(epoch) for name, tail in tails.items()}
+        for row in sorted(delta.pop("next_timer"), key=lambda r: r.diff):
+            assert isinstance(row.value, int)
+            due = row.value if row.diff > 0 else None
+        assignments = [r for r in delta.pop("assigned") if r.diff > 0]
+        for row in assignments:
+            assert isinstance(row.key, tuple) and isinstance(row.value, tuple)
+            slot, assigned_at = row.key
+            owner, driver = row.value
+            assert isinstance(slot, int) and isinstance(driver, str)
+            assert isinstance(owner, tuple) and len(owner) == 2
+            fn, row_key = owner
+            assert isinstance(fn, str) and isinstance(row_key, str)
+            if assigned_at != epoch or row.time != epoch or slot in pins:
+                raise ProtocolError("invalid assignment")
+            pins[slot] = epoch
+            slots[slot].put_nowait(Assignment(slot, epoch, millis, (fn, row_key), driver))
+        await publish(mirror, epoch, delta)
+        # Tails through E are drained and every assignment is registered.
+        # Only fetch arrangements need to retain older snapshots.
+        oldest = min(pins.values(), default=epoch)
+        trims = [f"trim mw::{name} {epoch}" for name in (*TAILS, "current", "retry")]
+        if oldest > floor:
+            trims.extend(f"trim mw::{name} {oldest}" for name in LOOKUPS)
+            floor = oldest
+        await db.request("\n".join(["open", *trims, "shut"]))
 
 
 @asynccontextmanager
