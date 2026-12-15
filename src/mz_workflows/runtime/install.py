@@ -81,7 +81,9 @@ def install(conn: psycopg.Connection, app: App) -> None:
             )
         for pair in app.applications():
             conn.execute("INSERT INTO applications VALUES (%s,%s)", pair)
-        for source in sorted(app.allocation_sources()):
+        for contract in app.finalizers():
+            conn.execute("INSERT INTO finalizers VALUES (%s,%s,%s,%s)", contract)
+        for source in sorted(app.guarded_sources()):
             conn.execute("INSERT INTO guarded_sources VALUES (%s)", (source,))
         for limit in app.limits():
             conn.execute("INSERT INTO limits VALUES (%s,%s,%s)", limit)

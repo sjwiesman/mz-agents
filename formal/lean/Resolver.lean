@@ -8,11 +8,15 @@ structure Tx where
   pin : Nat
   reads : List Nat
   writes : List Nat
+  once : List Nat
   lanes : List Nat
   amount : Nat → Int
   ceiling : Nat → Int
   checked : Nat → Prop
   localAction : Bool
+
+/-- Permanent writes require absence even at a later pin. -/
+def bound (t : Tx) (k : Nat) := if k ∈ t.once then 0 else t.pin
 
 def debit (t : Tx) (k : Nat) := if k ∈ t.lanes then t.amount k else 0
 
@@ -30,7 +34,7 @@ noncomputable def choose (t : Tx) (fresh fits : Prop) : Verdict :=
   if fresh then if fits then accept else if t.localAction then deny else skip else skip
 
 noncomputable def verdict (s : Image) (t : Tx) : Verdict :=
-  choose t (t.pin < t.epoch ∧ ∀ k ∈ t.reads ++ t.writes, s.version k ≤ t.pin)
+  choose t (t.pin < t.epoch ∧ ∀ k ∈ t.reads ++ t.writes, s.version k ≤ bound t k)
     (∀ k ∈ t.lanes, t.checked k → s.total k + t.amount k ≤ t.ceiling k)
 
 def publish (s : Image) (t : Tx) : Image where
@@ -50,7 +54,7 @@ noncomputable def run (s : Image) : List Tx → List Verdict
     only the admitted debits. The prior list stores newest writes first. -/
 noncomputable def eligible (prior : List Tx) (t : Tx) : Verdict :=
   choose t (t.pin < t.epoch ∧
-    ∀ k ∈ t.reads ++ t.writes, ∀ p ∈ prior, k ∈ p.writes → p.epoch ≤ t.pin)
+    ∀ k ∈ t.reads ++ t.writes, ∀ p ∈ prior, k ∈ p.writes → p.epoch ≤ bound t k)
     (∀ k ∈ t.lanes, t.checked k →
       (prior.map (fun p => debit p k)).sum + t.amount k ≤ t.ceiling k)
 

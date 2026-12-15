@@ -26,7 +26,17 @@ For example, three proposals read the same initial state. A writes x, B writes x
 
 `sweep` evaluates all decisions against a candidate set of winners. Each decision depends only on earlier tickets, so each round fixes at least one more position. `unique` characterizes the fixed point. `converges` reaches it within the list length from any same-length vector of guesses. `serial` equates the full winner history with a serial fold over key versions and lane totals. [`equivalent`](lean/Model.lean) combines these results for any closed suffix. `finality` preserves every old verdict under extension. The round bound is for this mathematical iteration. Materialize can use a different execution schedule.
 
-TLC compares the recursive result and its checkpoint image against an independent serial oracle. It explores four tickets, a timestamp tie, two keys, two lanes, signed changes, local refusals, stale and invalid pins, and optional checkpoints between closes. The oracle retains all input tickets. The recursive calculation only consults the image and the tail. Mutations exercise a missing read, a losing predecessor that still writes or spends, a missing denial, an ignored tie, a non-strict pin, a missing quota check and a forgotten checkpoint.
+TLC compares the recursive result and its checkpoint image against an independent serial oracle. It explores four tickets, a timestamp tie, two ordinary keys, two permanent keys, two lanes, signed changes, local refusals, stale and invalid pins, and optional checkpoints between closes. The oracle retains all input tickets. The recursive calculation only consults the image and the tail. Mutations exercise a missing read, a losing predecessor that still writes or spends, a missing denial, an ignored tie, a non-strict pin, a missing quota check, rebinding a permanent key and a forgotten checkpoint.
+
+## Permanent outputs
+
+[Resolver](../src/mz_workflows/runtime/sql/prefix.sql) · [TLC](spec/Finalize.tla) · [Tests](../tests/engine/test_finalize.py)
+
+A final workflow returns one value per driver key or a positional vector over a bounded ordered page. The pinned driver alone supplies the distinct business identities. Each identity is scoped by workflow. The runtime verifies a single pure root, its entire fetched read set, exact cardinality and typed encoding. A blocked read may record a suspended proof. Only a completed final return can propose permanent rows. No intermediate value is public.
+
+The driver and each direct view read, including absence and source readiness, participate in the same native frontier as the ticket. Every surviving revision after the pin invalidates the entire group, including withdrawal or a change back to the same value. A final write has a version bound of zero. An earlier positive version conflicts even if visible at the pin. This applies equally to the checkpoint and the suffix. The remaining accesses use the ordinary pin. Lean's `no_rebind` and `complete_group` check rejection and atomic publication. The resolver oracle includes overlapping groups.
+
+The scheduling key can serve successive pages. Any overlap with an existing decision blocks the entire input until the application supplies a disjoint page. A losing attempt changes the dispatch token. The bounded progress check assumes eventual stability, fair dispatch and a source advancing from one eligible page to the next. Independent external inputs must be ordered by the feed. A projection over mutable resolver state needs its underlying conflict keys to participate directly before it can safely authorize a competing debit.
 
 ## Graph
 

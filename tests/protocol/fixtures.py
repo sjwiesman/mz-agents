@@ -15,6 +15,10 @@ def frames() -> str:
     query = pb.Query(name="price", args='["vendor"]')
     span = pb.Lookup(caller="review", fn="$span", args='["review","page","scope","pages","0","10",1,0,1,"0"]')
     cases = {
+        "final": reply(
+            pin,
+            result=pb.RoundResult(nodes=[pb.Trace(fn="review", args=pin.invoke.args, result="false", finalized=True)]),
+        ),
         "range": reply(pin, lookup=span),
         "cold": reply(pin, found=pb.Found(cold=True)),
         "gap": reply(

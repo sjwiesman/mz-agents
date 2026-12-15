@@ -8,7 +8,7 @@ JOIN allocation_checks c USING (owner, resource)
 JOIN candidates x USING (owner, resource)
 JOIN latest p ON p.owner = l.owner
 JOIN drivers d USING (workflow)
-JOIN heads h ON h.scope = 'input' AND h.k = jsonb_build_array(d.source, p.row_key)::text
+JOIN heads h ON h.scope = 'input' AND h.k = length(d.source)::text || ':' || d.source || p.row_key
 WHERE l.delta > 0 AND c.known AND c.fits;
 
 CREATE VIEW ready AS

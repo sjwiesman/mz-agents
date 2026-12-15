@@ -111,15 +111,17 @@ WITH MUTUALLY RECURSIVE
 
         UNION
 
+        -- A final key must be absent, even for a fresh pin. One
+        -- collision rejects every member of the proposed group.
         SELECT a.ticket
         FROM ordered_accesses a JOIN frozen f USING (scope, k)
-        WHERE a.scope <> 'quota' AND a.seen < f.epoch
+        WHERE a.scope <> 'quota' AND (a.seen < f.epoch OR (a.scope = 'final' AND a.writes))
 
         UNION
 
         SELECT a.ticket
         FROM ordered_accesses a JOIN committed c USING (scope, k)
-        WHERE a.scope <> 'quota' AND a.seen < c.epoch
+        WHERE a.scope <> 'quota' AND (a.seen < c.epoch OR (a.scope = 'final' AND a.writes))
           AND (c.epoch, c.ticket) < (a.epoch, a.ticket)
     ),
     short (ticket text) AS (
@@ -181,6 +183,19 @@ FROM committed_writes
 ORDER BY scope, k, epoch DESC, ticket DESC;
 
 CREATE INDEX heads_idx ON heads (scope, k);
+
+-- A completed ticket publishes all business rows at once. The original
+-- ticket and epoch survive checkpointing along with the exact wire value.
+-- This relation is available to application projections at bootstrap.
+CREATE MATERIALIZED VIEW final_outputs AS
+SELECT body->>'workflow' AS workflow, body->>'key' AS row_key,
+       body->>'encoded' AS encoded, (body->>'encoded')::jsonb AS value,
+       ticket, epoch
+FROM (
+    SELECT val::jsonb AS body, ticket, epoch FROM heads WHERE scope = 'final'
+) bindings;
+
+CREATE INDEX final_outputs_idx ON final_outputs (workflow, row_key);
 
 -- Rejected tickets can leave as soon as their timestamp closes. A
 -- checkpoint covers every assigned ticket through its cut. Unassigned

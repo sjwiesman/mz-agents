@@ -167,7 +167,8 @@ FROM submitted WHERE left(ticket, 1) <> '!'
 UNION ALL
 SELECT 'limit', k, supply FROM capacity_inputs
 UNION ALL
-SELECT 'input', jsonb_build_array(i.source, i.k)::text,
+-- Length framing keeps even absent guards reproducible by the runtime.
+SELECT 'input', length(i.source)::text || ':' || i.source || i.k,
        CASE WHEN i.invalid THEN 'invalid' ELSE i.payload END
 FROM grouped_inputs i JOIN guarded_sources USING (source)
 UNION ALL
@@ -259,7 +260,7 @@ WITH local_owners AS (
     SELECT e.owner, r.source, r.k
     FROM evidence e JOIN reads_by_node r USING (eid)
 ), guards AS (
-    SELECT owner, 'input'::text AS scope, jsonb_build_array(source, k)::text AS k
+    SELECT owner, 'input'::text AS scope, length(source)::text || ':' || source || k AS k
     FROM inputs_used
     UNION
     SELECT owner, 'blocked', source FROM inputs_used
@@ -397,6 +398,11 @@ FROM (
     SELECT 'evaluate'::text AS kind, val::jsonb->0->>'owner' AS owner,
            ''::text AS resource, ticket, epoch
     FROM ordered_accesses WHERE scope = 'nodes'
+    UNION ALL
+    -- Direct publication writes no nodes. Losing a page must renew
+    -- the same owner's hint even if its driver has not changed.
+    SELECT 'evaluate', val::jsonb->>'owner', '', ticket, epoch
+    FROM ordered_accesses WHERE scope = 'final' AND writes
     UNION ALL
     SELECT 'reserve', val::jsonb->>'owner', val::jsonb->>'resource', ticket, epoch
     FROM ordered_accesses WHERE scope = 'reserve'

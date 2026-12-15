@@ -4,7 +4,7 @@
 
 [One native ordering feed and one dispatch feed](docs/protocol.md#worker-concurrency) drive the installed runtime. It uses the same resolver for graph proofs, reservations, settlement and optional journal writes. See the [implementation decision](docs/plans/2026-12-14-blind-writes.md) for limits and measurements. The [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md) record the earlier stages.
 
-The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof, bounded counterexamples and engine tests. Run `formal/spec/check.sh` and `formal/lean/check.sh` for the installed semantics. Both commands accept `--research` for the separate freeze experiment. The default checks cover allocation and reconciliation.
+The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof, bounded counterexamples and engine tests. Run `formal/spec/check.sh` and `formal/lean/check.sh` for the installed semantics. Both commands accept `--research` for the separate freeze experiment. The default checks cover allocation, reconciliation and final publication.
 
 ## Simplifications in the installed engine
 
@@ -20,6 +20,8 @@ The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof
 [Fixed-unit allocations](README.md#allocate-shared-capacity) run as local actions. The [checkout example](examples/workflows/checkout/app.py) holds inventory and credit together. The [validation report](docs/plans/2026-12-15-local-actions.md) covers dynamic inputs, ownership, compensation and contention. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_local_actions.py`. Oldest-feasible priority is an experimental alternative to proposal order.
 
 [Externally applied allocations](README.md#when-the-warehouse-reports-remaining-stock) reconcile fresh quantity reads with provider settlement through the shared resolver. The [warehouse demo](examples/workflows/warehouse/demo.py) exercises the live path. The [stock study](docs/plans/2026-12-15-stock-only.md) compares this with passive stock reports. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_stock_only.py`.
+
+[Final decisions](README.md#publish-a-final-decision) publish single results and bounded ordered pages through the existing resolver. The [live tests](tests/engine/test_finalize.py) cover guard loss, withdrawal, competing writers, typed consumers, checkpoint replay and page advancement. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_finalize.py`. Atomic capacity changes alongside publication, approvals and expiry remain research topics.
 
 ## Experiments
 

@@ -7,6 +7,9 @@ CREATE DEFAULT INDEX ON installed;
 CREATE TABLE applications (allocation text, provider text);
 CREATE TABLE capacities (prefix text, source text, field text);
 CREATE TABLE guarded_sources (source text);
+-- NULL items means one decision per driver. A page names the ordered
+-- array and the business key field in each element.
+CREATE TABLE finalizers (workflow text, items text, key_field text, page_limit bigint);
 CREATE TABLE drivers (workflow text, source text);
 CREATE TABLE limits (budget text, capacity bigint, window_ms bigint);
 

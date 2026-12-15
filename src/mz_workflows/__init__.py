@@ -1,5 +1,5 @@
 from mz_workflows.saga import Blocked, Compensated, Saga, Succeeded
-from mz_workflows.sdk.app import Action, ActionCtx, App, Capacity, Demand, EffectFailed, Function, View
+from mz_workflows.sdk.app import Action, ActionCtx, App, Capacity, Demand, EffectFailed, FinalPage, Function, View
 from mz_workflows.sdk.policy import Budget, Measured, Observable, ObservationFailed
 from mz_workflows.sdk.spans import Continue, Stop
 from mz_workflows.sdk.worker import Ctx, EffectHandle
@@ -17,6 +17,7 @@ __all__ = [
     "Demand",
     "EffectFailed",
     "EffectHandle",
+    "FinalPage",
     "Function",
     "Measured",
     "Observable",

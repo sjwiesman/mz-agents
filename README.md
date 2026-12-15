@@ -11,6 +11,7 @@ The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps,
 | `ctx.rows` | Read a keyed projection or workflow output at the current pin, including absence. |
 | `ctx.compute` | Track a live, read-only helper whose result can cut off downstream recomputation. |
 | `ctx.step` | Seal a validated answer under this owner and these arguments. |
+| `ctx.finalize` | Publish a permanent workflow result for one business key or an atomic page. |
 | `ctx.observe` | Obtain a memoized external answer, including a model turn. |
 | `ctx.sleep_until` | Publish the reached declarations and wake at an absolute deadline. |
 | `ctx.maintain` | Keep a resource aligned with a decision while it is declared. |
@@ -142,6 +143,45 @@ async def compare(ctx: Ctx, invoice: Invoice) -> tuple[int, int]:
 ```
 
 A workflow may also declare `observes=[rate]` directly. Observations share answers within the same owner, version and exact arguments. Include tenant and effective access scope in those keys. To share across owners, publish a keyed workflow output. By default answers have no expiry. A finite TTL blocks dependent admissions on expiry. Only demanded reads refresh. Equal answers restore validity without replay. A permanent provider error raised as `ObservationFailed` remains a typed error for that fingerprint.
+
+## Publish a final decision
+
+Use a normal return when a change should revise the decision. Use `return ctx.finalize(value)` when the first valid decision must stand. For example, an accepted quote keeps the rate that applied when the decision won, even if the rate changes or the request disappears.
+
+```python
+@app.workflow(over=requests, reads=[rates], final=True)
+async def quote(ctx: Ctx, request: Request) -> int:
+    rate = ctx.rows(rates)[request.region]
+    return ctx.finalize(rate.cents * request.units)
+```
+
+The driver key identifies the decision within `quote`. Give a new request a new key. A list, a rejection and JSON null are all legitimate single results. The worker proposes a value synchronously. Publication happens later, when Materialize validates the driver, fetched keys and source readiness together. A withdrawal before that cutoff cancels the attempt. A changed rate causes another attempt if the request is still eligible.
+
+A downstream workflow declares `reads=[quote]` and uses `ctx.rows(quote).get(request_id)`. It sees absence until publication. SQL readers use the indexed materialized view directly.
+
+```sql
+SELECT row_key, value, epoch, ticket
+FROM mw.final_outputs
+WHERE workflow = 'quote';
+```
+
+For a bounded group, give the driver an ordered list of typed records with distinct, nonempty text keys. Return one value per record in the same order. The runtime takes each identity from the pinned driver. A single conflict rejects the entire group.
+
+```python
+from mz_workflows import FinalPage
+
+batch = FinalPage(items="orders", key="id", limit=32)
+
+
+@app.workflow(over=pages, reads=[rules], final=batch)
+async def screen(ctx: Ctx, page: Page) -> list[bool]:
+    maximum = ctx.rows(rules)[page.region].maximum
+    return ctx.finalize([order.qty <= maximum for order in page.orders])
+```
+
+Here `ctx.rows(screen)[order_id]` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The [two-worker example](tests/engine/test_finalize.py) calls `bootstrap` to create `mw.final_outputs`, defines the page view, then calls `install`.
+
+Keep final workflows pure. They can use the driver, direct view reads and ordinary deterministic Python. Put timers, helpers, incremental loops, observations and actions in other workflows. A final decision alone consumes no capacity. Use [allocation actions](#allocate-shared-capacity) to arbitrate competing claims. Reading a remaining quantity and publishing a decision does not reserve any units.
 
 ## Declare actions
 

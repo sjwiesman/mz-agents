@@ -17,6 +17,34 @@ theorem equivalent (prior tail : List Tx) (guesses : List Verdict)
     rounds prior tail tail.length guesses = run (checkpoint prior) tail := by
   rw [converges prior tail guesses size, serial]
 
+/-- Even a single occupied business key leaves the entire proposal inert. -/
+theorem no_rebind (s : Image) (t : Tx) (k : Nat) (w : k ∈ t.writes)
+    (permanent : k ∈ t.once) (occupied : 0 < s.version k) :
+    applyVerdict s t (verdict s t) = s := by
+  have stale : ¬ (t.pin < t.epoch ∧ ∀ i ∈ t.reads ++ t.writes, s.version i ≤ bound t i) := by
+    intro h
+    have v := h.2 k (List.mem_append_right _ w)
+    simp [bound, permanent] at v
+    omega
+  unfold verdict choose
+  rw [if_neg stale]
+  rfl
+
+/-- A successful group publishes every key at its ticket epoch. -/
+theorem complete_group (s : Image) (t : Tx) (won : verdict s t = .accept) :
+    ∀ k ∈ t.writes, (applyVerdict s t (verdict s t)).version k = t.epoch := by
+  rw [won]
+  unfold verdict choose at won
+  split at won
+  · rename_i fresh
+    intro k hk
+    have v := fresh.2 k (List.mem_append_right _ hk)
+    have older : s.version k ≤ t.epoch := by
+      unfold bound at v
+      split at v <;> have := fresh.1 <;> omega
+    simp [applyVerdict, publish, hk, Nat.max_eq_left older]
+  · contradiction
+
 end MzAgents.Resolver
 
 namespace MzAgents.History

@@ -231,6 +231,20 @@ class Ledger:
             if span:
                 check_question(fn, span)
             value = trace.result if trace.HasField("result") else None
+            if trace.finalized != (bool(fn.final) and value is not None):
+                raise ProtocolError("incorrect final return marker")
+            if fn.final and (
+                len(result.nodes) != 1
+                or trace.fn != fn.name
+                or trace.HasField("deadline_ms")
+                or trace.gap
+                or trace.proposal
+                or trace.missing
+                or trace.waits
+                or any(slot.WhichOneof("use") != "read" for slot in trace.slots)
+                or {slot.read for slot in trace.slots} != self.reads.keys()
+            ):
+                raise ProtocolError("expected a pure final root covering every fetch")
             proof = Proof(trace.fn, trace.args, value)
             declared: dict[bytes, int] = {}
             resources = set()

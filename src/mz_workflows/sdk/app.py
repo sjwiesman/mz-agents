@@ -5,7 +5,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Coroutine, Iterable
 from dataclasses import dataclass
-from typing import Any, get_type_hints
+from typing import Any, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel, TypeAdapter
 
@@ -169,6 +169,31 @@ class Action[T, R]:
         return TypeAdapter(type(None)) if clearing else self.result
 
 
+@dataclass(frozen=True, kw_only=True)
+class FinalPage:
+    """Bind a result vector positionally to one bounded list of keyed driver records."""
+
+    items: str
+    key: str
+    limit: int
+
+    def element(self, driver: View, result: Any) -> TypeAdapter[Any]:
+        integer(self.limit, minimum=1)
+        field = driver.model.model_fields.get(self.items)
+        records = field.annotation if field else None
+        if get_origin(records) is not list or not get_args(records):
+            raise ValueError("final page requires a list of driver records")
+        model = get_args(records)[0]
+        if not isinstance(model, type) or not issubclass(model, BaseModel):
+            raise ValueError("final page items must be models")
+        key = model.model_fields.get(self.key)
+        if not key or key.annotation is not str:
+            raise ValueError("final page requires a text key field")
+        if get_origin(result) is not list or not get_args(result):
+            raise ValueError("final page requires a typed list result")
+        return TypeAdapter(get_args(result)[0])
+
+
 @dataclass(eq=False)
 class Function:
     name: str
@@ -183,6 +208,8 @@ class Function:
 
     maintained: tuple[Action, ...] = ()
     committed: tuple[Action, ...] = ()
+    final: bool | FinalPage = False
+    element: TypeAdapter[Any] | None = None
 
     @property
     def compensating(self) -> bool:
@@ -376,11 +403,24 @@ class App:
 
         return register
 
-    def workflow(self, *, over: View, reads=(), calls=(), maintain=(), commit=(), observes=(), loops=()):
+    def workflow(
+        self,
+        *,
+        over: View,
+        reads=(),
+        calls=(),
+        maintain=(),
+        commit=(),
+        observes=(),
+        loops=(),
+        final: bool | FinalPage = False,
+    ):
         maintain, commit = tuple(maintain), tuple(commit)
         if any(a.inverse_of for a in (*maintain, *commit)):
             raise ValueError("compensation requires a saga")
-        return self._register(over, reads, calls, observes, loops, maintain, commit)
+        if not isinstance(final, (bool, FinalPage)):
+            raise ValueError("expected a boolean or FinalPage")
+        return self._register(over, reads, calls, observes, loops, maintain, commit, final)
 
     def saga(self, *, over: View, actions):
         from mz_workflows.saga import register_saga
@@ -390,8 +430,10 @@ class App:
     def compute(self, *, reads=(), calls=(), observes=(), loops=()):
         return self._register(None, reads, calls, observes, loops)
 
-    def _register(self, driver, reads, calls, observes, loops, maintain=(), commit=()):
-        loops = tuple(loops)
+    def _register(self, driver, reads, calls, observes, loops, maintain=(), commit=(), final=False):
+        reads, calls, observes, loops = tuple(reads), tuple(calls), tuple(observes), tuple(loops)
+        if final and (calls or observes or loops or maintain or commit or any(not isinstance(v, View) for v in reads)):
+            raise ValueError("final workflows only support direct view reads")
 
         def register(body) -> Function:
             name = body.__name__
@@ -449,6 +491,8 @@ class App:
                 TypeAdapter(hints["return"]),
                 tuple(maintain),
                 tuple(commit),
+                final,
+                final.element(driver, hints["return"]) if isinstance(final, FinalPage) else None,
             )
             if any(a.local for a in (*maintain, *commit)):
                 self.guard_sources(fn)
@@ -476,10 +520,17 @@ class App:
             pending.extend(fn.calls)
         return sources
 
-    def allocation_sources(self) -> set[str]:
+    def finalizers(self) -> list[tuple[str, str | None, str | None, int]]:
+        return [
+            (fn.name, page.items, page.key, page.limit) if isinstance(page, FinalPage) else (fn.name, None, None, 1)
+            for fn in self.functions.values()
+            if (page := fn.final)
+        ]
+
+    def guarded_sources(self) -> set[str]:
         sources = set()
         for fn in self.functions.values():
-            if any(a.local for a in (*fn.maintained, *fn.committed)):
+            if fn.final or any(a.local for a in (*fn.maintained, *fn.committed)):
                 sources.update(self.guard_sources(fn))
         return sources
 
@@ -551,4 +602,6 @@ class App:
             manifest.extend([sorted(self.capacities), local])
         if pairs := self.applications():
             manifest.append(pairs)
+        if contracts := self.finalizers():
+            manifest.append(sorted(contracts))
         return digest("json-v7", manifest)

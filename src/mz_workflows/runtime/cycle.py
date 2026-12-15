@@ -8,16 +8,53 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from websockets.asyncio.server import ServerConnection
 
-from mz_workflows import App
+from mz_workflows import App, FinalPage, Function
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError, decode
 from mz_workflows.runtime import graph
-from mz_workflows.runtime.evidence import node_key
+from mz_workflows.runtime.evidence import Proof, node_key
 from mz_workflows.runtime.graph import header, one
 from mz_workflows.runtime.prefix import Key, Proposal, append
 from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.policy import integer
 from mz_workflows.sdk.spans import SPAN
+
+
+def finalize(fn: Function, job: graph.Work, root: Proof, pin: int) -> Proposal:
+    """Bind a complete return to the runtime's driver identities in one blind ticket."""
+    assert fn.final and root.result is not None
+    if isinstance(fn.final, FinalPage):
+        assert fn.element and job.args
+        page = json.loads(job.args).get(fn.final.items)
+        if not isinstance(page, list) or not 1 <= len(page) <= fn.final.limit:
+            raise ProtocolError("expected a nonempty bounded final page")
+        keys = [item.get(fn.final.key) if isinstance(item, dict) else None for item in page]
+        if any(not isinstance(k, str) or not k for k in keys) or len(set(keys)) != len(keys):
+            raise ProtocolError("expected distinct nonempty text identities")
+        # The typed page must preserve the order of the pinned JSON records.
+        (driver,) = fn.arguments(job.args)
+        if keys != [getattr(item, fn.final.key) for item in getattr(driver, fn.final.items)]:
+            raise ProtocolError("driver changed final identities")
+        results = fn.result.validate_json(root.result, strict=True)
+        if len(results) != len(keys):
+            raise ProtocolError("expected one final value per input")
+        values = [encode(fn.element, result) for result in results]
+    else:
+        keys, values = [job.key], [root.result]
+
+    reads: set[Key] = set()
+    for _, source, key, _, blocked in root.reads:
+        if blocked:
+            raise ProtocolError("blocked final input")
+        reads.add(("input", f"{len(source)}:{source}{key}"))
+        reads.add(("blocked", source))
+    writes = {
+        ("final", f"{fn.name}:{key}"): json.dumps(
+            dict(workflow=fn.name, owner=job.owner, key=key, encoded=value), separators=(",", ":")
+        )
+        for key, value in zip(keys, values, strict=True)
+    }
+    return Proposal(uuid4().hex, pin, writes, frozenset(reads))
 
 
 async def evaluate(db: AsyncConnection, socket: ServerConnection, app: App, owner: str) -> Proposal | None:
@@ -30,6 +67,11 @@ async def evaluate(db: AsyncConnection, socket: ServerConnection, app: App, owne
         job, proofs = work
         prefix = await one(db, "SELECT epoch FROM closed_prefix")
         assert prefix and proofs
+        fn = app.functions[job.workflow]
+        # A blocked final root uses ordinary graph suspension. A complete
+        # return bypasses the graph so no provisional value is readable.
+        if fn.final and proofs[-1].result is not None:
+            return finalize(fn, job, proofs[-1], prefix[0])
         ticket = uuid4().hex
         nodes = []
         reads: set[Key] = {("proof", owner)}

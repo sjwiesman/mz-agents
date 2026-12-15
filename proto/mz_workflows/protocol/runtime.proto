@@ -91,6 +91,8 @@ message Trace {
   string proposal = 8;
   // An unanswered range at the batch limit has only fn, args and gap.
   bool gap = 9;
+  // Only a complete, registered final root can mark its result for publication.
+  bool finalized = 10;
 }
 message RoundResult { repeated Trace nodes = 1; }
 message Frame {

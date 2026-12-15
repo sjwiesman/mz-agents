@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from greenlet import getcurrent, greenlet
 from websockets.asyncio.client import connect
@@ -20,6 +20,11 @@ Exchange = Callable[[pb.Fetch | pb.Lookup], Awaitable[pb.Frame]]
 
 class _Blocked(BaseException):
     pass
+
+
+@dataclass(frozen=True)
+class _Final:
+    value: Any
 
 
 class Rows:
@@ -43,7 +48,7 @@ class Rows:
             return default
         if isinstance(source, View):
             return source.model.model_validate_json(values.payload, strict=True)
-        return source.result.validate_json(values.payload, strict=True)
+        return (source.element or source.result).validate_json(values.payload, strict=True)
 
     def __getitem__(self, key: str):
         missing = object()
@@ -92,12 +97,24 @@ class Ctx:
     ):
         self.batch = batch
         self.names: set[str] = set()
-        self.read_at = read_at
+        self._read_at = read_at
         self.answers: dict[tuple[bool, bytes], pb.Answer] = {}
         self.fn, self.result, self.exchange = fn, result, exchange
         self.reads: dict[tuple[str, str], pb.Values] = {}
         self.computed: dict[tuple[str, str], tuple[pb.Slot, str | None]] = {}
         self.trace = pb.Trace()
+
+    @property
+    def read_at(self) -> int:
+        if self.fn.final:
+            raise ProtocolError("final workflows cannot depend on the clock")
+        return self._read_at
+
+    def finalize[T](self, value: T) -> T:
+        """Return this marker directly from a final workflow. The runtime supplies the keys."""
+        if not self.fn.final:
+            raise ProtocolError("finalize requires a final workflow")
+        return cast(T, _Final(value))
 
     async def sleep_until(self, when: datetime) -> None:
         if not self.fn.driver:
@@ -287,6 +304,11 @@ class Ctx:
                 ).encode()
             else:
                 value = await self.fn.body(self, *self.fn.arguments(raw))
+                if self.fn.final:
+                    if not isinstance(value, _Final):
+                        raise ProtocolError("expected return ctx.finalize(value)")
+                    self.trace.finalized = True
+                    value = value.value
                 self.trace.result = encode(self.fn.result, value)
         except _Blocked:
             pass

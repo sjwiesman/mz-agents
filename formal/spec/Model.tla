@@ -5,14 +5,17 @@ EXTENDS Integers, FiniteSets
 CONSTANT Off
 VARIABLES tx, last, cut, base, removed
 vars == <<tx, last, cut, base, removed>>
-Keys == {"x", "y"}
+FinalKeys == {"u", "v"}
+Keys == {"x", "y"} \cup FinalKeys
 Lanes == {"a", "b"}
 Epoch(i) == IF i = 1 THEN 1 ELSE i - 1
 Request(r,w,q,p,local,amount) ==
     [reads |-> r, writes |-> w, lanes |-> q, pin |-> p, action |-> local, delta |-> amount]
 Choices(i) == {
+    Request({"x"}, FinalKeys, {}, Epoch(i)-1, FALSE, 0),
+    Request({}, {"u"}, {}, Epoch(i)-1, FALSE, 0),
     Request({}, {"x"}, {}, 0, FALSE, 0),
-    Request({}, Keys, Lanes, 0, FALSE, 1),
+    Request({}, {"x", "y"}, Lanes, 0, FALSE, 1),
     Request({"x"}, {"y"}, {"b"}, Epoch(i) - 1, FALSE, 1),
     Request({}, {"y"}, {"a"}, 0, FALSE, 1),
     Request({}, {"x"}, Lanes, Epoch(i) - 1, TRUE, 1),
@@ -30,6 +33,7 @@ Serial(n) ==
     LET prev == Serial(n-1)
         t == tx[n]
         fresh == /\ t.pin < Epoch(n)
+                 /\ \A k \in t.writes \cap FinalKeys : prev.head[k] = 0
                  /\ \A k \in t.reads \cup t.writes : prev.head[k] <= t.pin
         fits == t.delta <= 0 \/ (\A k \in t.lanes : prev.spent[k] + t.delta <= 1)
     IN IF ~fresh \/ (~fits /\ ~t.action) THEN prev ELSE
@@ -49,14 +53,15 @@ Bound(candidates) == {p[1] : p \in {r \in candidates : r[2] # "skip"}}
 Paid(candidates) == {p[1] : p \in {r \in candidates : r[2] = "accept"}}
 Decision(i,candidates) ==
     LET t == tx[i]
+        bound(k) == IF k \in t.writes \cap FinalKeys /\ "rebind" \notin Off THEN 0 ELSE t.pin
         touched == IF "read" \in Off THEN t.writes ELSE t.writes \cup t.reads
         proposed == {j \in Earlier(i) : tx[j].pin < Epoch(j)}
         writers == IF "loser" \in Off THEN proposed ELSE Earlier(i) \cap Bound(candidates)
         charged == IF "charge" \in Off THEN proposed ELSE Earlier(i) \cap Paid(candidates)
         fresh == /\ t.pin < Epoch(i) \/ "pin" \in Off
                  /\ \A k \in touched :
-                      /\ base.head[k] <= t.pin
-                      /\ \A j \in writers : k \in tx[j].writes => Epoch(j) <= t.pin
+                      /\ base.head[k] <= bound(k)
+                      /\ \A j \in writers : k \in tx[j].writes => Epoch(j) <= bound(k)
         fits == t.delta <= 0 \/ "quota" \in Off \/
                 (\A k \in t.lanes : base.spent[k] + Net(charged,k) + t.delta <= 1)
     IN IF ~fresh THEN "skip" ELSE IF fits THEN "accept"

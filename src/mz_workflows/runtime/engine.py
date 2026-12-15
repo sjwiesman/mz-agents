@@ -86,7 +86,10 @@ async def listen(
     async with await connect(db_url) as clock:
         if await one(clock, "SELECT manifest FROM installed") != (manifest,):
             raise ProtocolError("deployment mismatch")
-        async with feed(db_url, guarded=bool(app.capacities)) as stream, asyncio.TaskGroup() as tasks:
+        async with (
+            feed(db_url, guarded=bool(app.capacities or app.finalizers())) as stream,
+            asyncio.TaskGroup() as tasks,
+        ):
             pump = tasks.create_task(relay(clock, stream))
             sub = tasks.create_task(subscribe(db_url, queue))
             try:

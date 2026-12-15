@@ -42,6 +42,39 @@ FROM drivers w
 JOIN grouped_inputs i USING (source)
 LEFT JOIN blocked_sources b USING (source);
 
+-- Completed business keys leave demand permanently. An overlapping
+-- page must wait for the application to supply a new, disjoint page.
+-- A page owner remains reusable even when every result is a refusal.
+CREATE VIEW final_members AS
+SELECT d.workflow, d.k, d.k AS business_key
+FROM driver_keys d JOIN finalizers f USING (workflow)
+WHERE f.items IS NULL
+
+UNION ALL
+
+-- A malformed member retains its position with a NULL key. The
+-- distinct count below then rejects the whole page.
+SELECT p.workflow, p.k,
+       CASE WHEN jsonb_typeof(item.value->p.key_field) = 'string'
+            THEN nullif(item.value->>p.key_field, '') END
+FROM (
+    SELECT d.workflow, d.k, f.key_field, f.page_limit, d.payload::jsonb->f.items AS page
+    FROM driver_keys d JOIN finalizers f USING (workflow)
+    WHERE f.items IS NOT NULL AND NOT d.invalid
+) p
+CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(p.page) = 'array' THEN
+        CASE WHEN jsonb_array_length(p.page) <= p.page_limit THEN p.page END
+    END
+) item;
+
+CREATE VIEW eligible_finals AS
+SELECT m.workflow, m.k
+FROM final_members m
+LEFT JOIN final_outputs o ON o.workflow = m.workflow AND o.row_key = m.business_key
+GROUP BY m.workflow, m.k
+HAVING count(o.row_key) = 0 AND count(DISTINCT m.business_key) = count(*);
+
 -- Only an unambiguous, ready input can start or resume a root. Workflow
 -- names are identifiers, so the first colon separates them from any text key.
 CREATE VIEW driving_keys AS
@@ -50,8 +83,11 @@ SELECT
     workflow,
     k AS row_key,
     payload
-FROM driver_keys
-WHERE NOT invalid;
+FROM driver_keys d
+WHERE NOT invalid AND (
+    NOT EXISTS (SELECT 1 FROM finalizers f WHERE f.workflow = d.workflow)
+    OR EXISTS (SELECT 1 FROM eligible_finals e WHERE e.workflow = d.workflow AND e.k = d.k)
+);
 
 CREATE INDEX drivers_idx ON driving_keys (owner);
 
@@ -79,8 +115,17 @@ SELECT
     s.encoded,
     d.invalid IS NOT FALSE OR s.eid IS NULL,
     s.eid
-FROM driver_keys d
-FULL OUTER JOIN candidate_outputs s ON d.workflow = s.workflow AND d.k = s.row_key;
+FROM (
+    SELECT * FROM driver_keys d
+    WHERE NOT EXISTS (SELECT 1 FROM finalizers f WHERE f.workflow = d.workflow)
+) d
+FULL OUTER JOIN candidate_outputs s ON d.workflow = s.workflow AND d.k = s.row_key
+
+UNION ALL
+
+-- Absence is observable until publication. A permanent row has no
+-- live producer edge and survives withdrawal of its original driver.
+SELECT '@' || workflow, row_key, encoded, false, NULL::text FROM final_outputs;
 
 -- A source-wide block covers missing keys too. Propagate it to every
 -- workflow driven by that source, including keys with no output row.
@@ -92,7 +137,8 @@ UNION ALL
 
 SELECT '@' || w.workflow
 FROM drivers w
-JOIN blocked_sources b USING (source);
+JOIN blocked_sources b USING (source)
+WHERE NOT EXISTS (SELECT 1 FROM finalizers f WHERE f.workflow = w.workflow);
 
 CREATE INDEX unavailable_idx ON unavailable_sources (source);
 

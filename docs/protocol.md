@@ -13,7 +13,7 @@ Functions use Pydantic schemas and strict JSON decoding. Only deterministic, rou
 
 ## Worker concurrency
 
-Start [one ordering feed](../src/mz_workflows/runtime/prefix.py) before admitting writers. Applications without capacities subscribe to indexed `mw.submitted` with progress and no snapshot. Applications with capacities use the combined feed below. When progress reaches *t*, all updates strictly below *t* are complete. The relay appends the original timestamps and a closed-prefix marker atomically. It ignores retired ticket retractions and makes no admission decisions. Starting another feed, introducing a gap, or writing before startup violates the contract.
+Start [one ordering feed](../src/mz_workflows/runtime/prefix.py) before admitting writers. Applications without capacities or final workflows subscribe to indexed `mw.submitted` with progress and no snapshot. Applications with either use the combined feed below. When progress reaches *t*, all updates strictly below *t* are complete. The relay appends the original timestamps and a closed-prefix marker atomically. It ignores retired ticket retractions and makes no admission decisions. Starting another feed, introducing a gap, or writing before startup violates the contract.
 
 The [resolver](../src/mz_workflows/runtime/sql/prefix.sql) orders closed proposals by native timestamp and then ticket. Each proposal carries its read prefix. A surviving predecessor on an ordinary key invalidates later readers and writers pinned before that predecessor. Losing proposals have no effects on any key. Quotas use a separate additive test described below. The [runtime](../src/mz_workflows/runtime/engine.py) streams indexed `mw.dispatch` to a common queue. Up to `--workers` sockets process items concurrently. There are no owner locks, announcement tickets, acquisition reads or per-proposal waits.
 
@@ -21,6 +21,14 @@ The [resolver](../src/mz_workflows/runtime/sql/prefix.sql) orders closed proposa
 * Delivery hints project a stable open operation ID. Their identity excludes the current authorization and attempt token. One subscriber hands each positive update to one socket. A second consumer could duplicate a provider call.
 
 The queue holds notifications only. It has no fairness or memory bound. One worker can take the next step for any owner. The number of workers limits concurrent exchanges, including slow providers.
+
+## Final returns
+
+The manifest records the final workflows and their output cardinality. The only completed trace allowed for such a workflow is one root with `Trace.finalized`, a present typed result and read slots covering every supplied handle. A blocked fetch can instead suspend a root without the marker. The same graph machinery wakes that root on readiness. Other workflows cannot send the marker. Worker code remains trusted for the actual computation, including positional correspondence between each input and its result.
+
+The [writer](../src/mz_workflows/runtime/cycle.py) takes identities from the pinned driver. Each page must have 1 through the declared limit of distinct keyed records and one result for each. The writer emits a single blind ticket for all `final` writes. It includes read conflicts for the driver and every fetched key, including absence, plus source readiness. The input guard key is the character length of the source, a colon, the source and the row key. The combined `native_inputs` subscription orders these revisions with proposals. Only direct projections whose changes enter this order can authorize final decisions. An aggregate derived from other pending resolver writes cannot substitute for their conflict keys.
+
+The resolver requires every final write to have no prior winner, including in the checkpoint. Only winners appear in indexed `mw.final_outputs`. The ticket bypasses ordinary graph publication. Losing attempts renew dispatch for the driver. A published key removes demand for any page containing it. A disjoint next page under that owner is eligible immediately. No page is partially consumed. Permanent bindings and their original versions survive maintenance. Continuous churn can starve a decision.
 
 ## Incremental ranges
 
