@@ -27,6 +27,8 @@ A single final result can carry a [signed capacity policy](README.md#bind-capaci
 
 ## Experiments
 
+The [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) proposes a second runtime with the same Python SDK. It starts with a pinned quote workflow, then tests stateful OCC, graph repair, internal decisions and provider calls against the Materialize runtime. The bridge assumes one uninterrupted run.
+
 The [inventory reconciliation study](docs/plans/2026-12-15-reconciliation.md) tests complete balance reports and per-order warehouse movements against the same allocation resolver. It separates outstanding quantities, warehouse cleanup and permanent action receipts. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_reconciliation.py`.
 
 The [capacity study](docs/plans/2026-12-15-capacity.md) evaluates [candidate SDK examples](tests/reference/capacity_examples.py) for inventory, transfers, trading and rolling provider limits. The [value-based reference](tests/reference/capacity.py) uses the installed resolver to exercise signed changes, separate prerequisites and permanent denials. Run `MZ_REQUIRED=1 uv run pytest -qs tests/engine/test_capacity.py`.
