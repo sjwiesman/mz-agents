@@ -1,6 +1,6 @@
 # Materialized workflows
 
-> **DDIR research branch.** Keep `ddir-runtime` separate from [`main`](https://github.com/sjwiesman/mz-agents/tree/main). Never merge this branch into `main`. The SQL engine stays here until the first [DDIR quote workflow](docs/plans/2026-12-15-ddir-runtime.md#1-build-a-vertical-slice) runs end to end. The guide below describes the SQL engine.
+> **DDIR research branch.** Keep `ddir-runtime` separate from [`main`](https://github.com/sjwiesman/mz-agents/tree/main). Never merge this branch into `main`. DDIR is the only engine here. Materialize supplies indexed inputs and serves the public output views.
 
 Build the [vendored DDIR server](vendor/README.md) with Rust and Cargo. Run `scripts/build_ddir.sh` and paste the printed export into your shell. The server builds from this checkout.
 
@@ -20,9 +20,32 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 
 **Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal and timers. Helpers, loop repair, workflow output dependencies, effects, capacity and permanent decisions are migration work. Unsupported workflow declarations fail during installation. Use a fresh installation for each run. A disconnected worker or a failed bridge ends the experiment.
 
+## Run the first workflow
+
+Start a local Materialize on port 16875 or set `MZ_URL`. The following test creates a fresh database, runs the CLI in separate processes, exercises output maintenance and drops the database.
+
+```sh
+uv sync --locked
+scripts/build_ddir.sh
+MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_cli.py
+```
+
+For your own workflow, create the application views first. Use a new database. Replace `my_app:app` with your Python module and App. Run the last two commands in separate terminals.
+
+```sh
+uv run mz-workflows install my_app:app
+uv run mz-workflows run my_app:app
+uv run mz-workflows serve my_app:app
+```
+
+Query `mw.workflow_outputs` for live results and `mw.decision_status` for the last completed result and its validity. Run `uv run mz-workflows maintain` to reclaim superseded mirror rows.
+
 ## SQL reference guide
 
-[Download the interactive guide](docs/workflows.html) and open the HTML file in a browser. In **Workflows**, run Python and follow a shipping order from an input row to an output view. In **Runtime**, change a price, trace a broken read through the graph, or race two writes and see how SQL picks the winner. The guide runs offline. It models the runtime and includes excerpts from the engine code.
+The [SQL guide and examples](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30#readme) cover the full SDK. The [interactive guide](docs/workflows.html) explains that engine. The application examples here serve as parity scenarios while each capability moves to DDIR.
+
+<details>
+<summary>Full SDK reference for the SQL checkout</summary>
 
 A row in a Materialize view drives an async Python function. Its return is published in an indexed materialized view. Other workflows can read that output, and SQL tracks when the evidence behind it changes.
 
@@ -136,7 +159,7 @@ The missing page is a tracked read. When it appears, the loop resumes there. A c
 - Transitions inherit the caller's permissions. A workflow transition can read rows, observe, compute, seal a step, sleep, maintain or commit. A loop in a helper stays read-only even when the workflow uses `step`. A skipped leaf keeps its declarations. A complete decision that stops earlier releases omitted holds. Give each declaration a unique business key across the decision.
 - Keep workflow code deterministic. Use only SDK operations to suspend. A fetched row resumes the current Python call at the same snapshot. A wait for an external answer ends the invocation and the affected code runs again when ready.
 
-See the [nested receipt example](tests/engine/test_loop_waits.py) and [range protocol](docs/protocol.md#incremental-ranges).
+See the [nested receipt example](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_loop_waits.py) and [range protocol](docs/protocol.md#incremental-ranges).
 
 ## Choose which evidence stays live
 
@@ -204,7 +227,7 @@ async def screen(ctx: Ctx, page: Page) -> list[bool]:
     return ctx.finalize([order.qty <= maximum for order in page.orders])
 ```
 
-Here `ctx.rows(screen)[order_id]` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The [two-worker example](tests/engine/test_finalize.py) passes its page view definition to `install(db, app, setup=setup)`. The installer runs it after creating `mw.final_outputs` and before binding workflow inputs.
+Here `ctx.rows(screen)[order_id]` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The [two-worker example](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_finalize.py) passes its page view definition to `install(db, app, setup=setup)`. The installer runs it after creating `mw.final_outputs` and before binding workflow inputs.
 
 Keep final workflows pure. They can use the driver, direct view reads, other final results and ordinary deterministic Python. Put timers, helpers, incremental loops, observations and actions in other workflows. A plain final decision consumes no capacity. Attach a [capacity policy](#bind-capacity-to-a-final-result) when the decision and its charges must win together.
 
@@ -482,7 +505,7 @@ An `Agent` is a named loop transition. Registering `loops=[screen]` includes its
 
 Check access before calling a model. Bindings stay in the workflow. The [OpenAI adapter](src/mz_workflows/agents/openai.py) sends selected input, instructions, schemas and tool exchanges. It disables client retries and response storage. The application validates each returned object against its local Pydantic schema. Keep credentials out of inputs and tool results. A provider call that has already passed its last authorization check can still finish.
 
-A tool without a handler stages a proposal. Validate the decision and proposal set before declaring actions. A tool with a handler can read data or, with the right grants, await an action. An admitted commit survives a later failure. The [agent tests](tests/engine/test_agents.py) exercise these boundaries.
+A tool without a handler stages a proposal. Validate the decision and proposal set before declaring actions. A tool with a handler can read data or, with the right grants, await an action. An admitted commit survives a later failure. The [agent tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_agents.py) exercise these boundaries.
 
 `Limits` bounds turns, calls, proposals and the serialized request size. A final answer on the last turn succeeds. A tool request there fails before the tool runs. History defaults to all exchanges. Choose `history=4` for just the four most recent completed tool exchanges, or zero for none. Omitted exchanges remain dependencies of the reached prefix. Full history increases both prompt and storage costs. See the [scaling results](docs/plans/2026-12-13-scaling.md) for the measured costs and remaining SQL overhead.
 
@@ -515,3 +538,5 @@ Duplicate keys block the affected key. A null key blocks the projection. Supply 
 To reclaim unreachable history, run `uv run mz-workflows maintain --limit 128`. Run **one maintainer per installation**. It checkpoints the retained graph and drains obsolete rows in batches of whole tickets, progress markers and old images. With `enable_repeat_row` enabled, the command writes exact negative copies of the retired rows. Otherwise it deletes by ID. Only the local setup script changes this system flag. Keep the database for the lifetime of its commitments and seals.
 
 The [protocol](docs/protocol.md) explains the transaction boundaries and current limits. See [PLAN.md](PLAN.md) for tests and measurements.
+
+</details>

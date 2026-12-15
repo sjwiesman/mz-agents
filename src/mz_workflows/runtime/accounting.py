@@ -1,13 +1,8 @@
 """Build signed quotes from the registered driver policy at the evaluation pin."""
 
-import json
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
-from psycopg import AsyncConnection, sql
-
-from mz_workflows.runtime.evidence import FinalProof, Proof
-from mz_workflows.runtime.prefix import Proposal
 from mz_workflows.sdk.app import App, Demand, Function, View
 from mz_workflows.sdk.policy import integer
 
@@ -47,42 +42,3 @@ def changes(app: App, fn: Function, raw: str) -> dict[str, Change]:
     if not legs or any(total < 0 for total in net.values()):
         raise ValueError("empty allocation or unbacked credit")
     return dict(legs)
-
-
-async def allocate(
-    db: AsyncConnection, app: App, fn: Function, root: FinalProof, proposal: Proposal
-) -> Proposal | Proof:
-    """A missing limit records a graph suspension. A known shortage is a terminal alternative."""
-    assert root.otherwise is not None
-    legs = changes(app, fn, root.args)
-    rows = await db.execute(
-        sql.SQL("SELECT k,price,supply FROM capacity_balances WHERE k IN ({}) AND supply IS NOT NULL").format(
-            sql.SQL(",").join(sql.Placeholder() for _ in legs)
-        ),
-        tuple(legs),
-    )
-    balances = {k: (int(price), int(supply)) for k, price, supply in await rows.fetchall()}
-    missing = sorted(legs.keys() - balances.keys())
-    if missing:
-        reads = [*root.reads, (len(root.reads), "@$limit", missing[0], None, False)]
-        return Proof(root.fn, root.args, None, reads=reads)
-
-    [(identity, body)] = proposal.writes.items()
-    binding = json.loads(body)
-    fallback = {k: binding[k] for k in ("owner", "workflow", "key")}
-    denial = json.dumps({**fallback, "encoded": root.otherwise})
-    holds = {}
-    writes = {}
-    guards = set(proposal.reads)
-    for k, leg in legs.items():
-        price, supply = balances[k]
-        writes["quota", k] = json.dumps(leg.quote(supply, price, pending=root.pending is not None))
-        if root.pending is not None:
-            # The resolution removes the fixed hold in both cases. Only
-            # acceptance installs the live contribution, including credits.
-            holds[k] = [leg.consumed - leg.credited, leg.consumed * price]
-        guards.add(("limit", k))
-    if holds:
-        binding["changes"] = holds
-    writes[identity] = json.dumps(binding, separators=(",", ":"))
-    return replace(proposal, writes=writes, reads=frozenset(guards), on_short={identity: denial})

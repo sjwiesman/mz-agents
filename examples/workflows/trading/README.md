@@ -40,7 +40,7 @@ In a database with the `app` schema and these upstream relations, install the [i
 ```python
 from examples.workflows.trading.app import app
 from examples.workflows.trading import schema
-from mz_workflows.runtime.install import install
+from mz_workflows.ddir.bridge import install
 
 install(db, app, setup=schema.inputs)
 schema.script(db, "outputs.sql")

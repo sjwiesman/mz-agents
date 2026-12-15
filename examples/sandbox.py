@@ -12,8 +12,8 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from mz_workflows.cli import DEFAULT_URL
-from mz_workflows.runtime.engine import listen
-from mz_workflows.runtime.install import install
+from mz_workflows.ddir.bridge import install
+from mz_workflows.ddir.engine import listen
 from mz_workflows.sdk.worker import serve
 
 

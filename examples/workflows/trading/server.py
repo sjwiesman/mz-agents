@@ -14,7 +14,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
-from mz_workflows.runtime.cycle import checkpoint
 from mz_workflows.runtime.maintenance import maintain
 from mz_workflows.runtime.prefix import append, connect
 
@@ -93,7 +92,6 @@ async def compact(url: str):
     async with await connect(url) as db:
         while True:
             await asyncio.sleep(60)
-            await checkpoint(db)
             while await maintain(db):
                 await asyncio.sleep(0)
 

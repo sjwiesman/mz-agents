@@ -1,1 +1,1 @@
-"""Materialize ordering, proof collection and delivery over a live subscription."""
+"""Shared worker evidence and application contracts."""

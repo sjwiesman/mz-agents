@@ -15,6 +15,10 @@ from .codec import Update
 from .server import ROOT
 
 
+class UnsupportedWorkflow(ValueError):
+    """An application needs an engine feature outside this branch's current coverage."""
+
+
 def validate(app: App):
     if not app.functions:
         raise ValueError("expected a workflow")
@@ -28,7 +32,7 @@ def validate(app: App):
             or fn.committed
             or any(isinstance(v, Function) for v in fn.reads)
         ):
-            raise ValueError(f"{fn.name}: DDIR supports live workflows over application views and timers")
+            raise UnsupportedWorkflow(f"{fn.name}: DDIR supports live workflows over application views and timers")
 
 
 def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Connection], None] | None = None):

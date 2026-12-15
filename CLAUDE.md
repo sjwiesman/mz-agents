@@ -4,7 +4,7 @@ Read [README.md](README.md) for the supported API and [PLAN.md](PLAN.md) for the
 
 Write comments and docstrings in the present tense. Explain the current behavior, invariants and reasons for non-obvious choices. Keep implementation history and future plans in the design documents.
 
-Keep `ddir-runtime` separate. Never merge it into `main`. Follow the [DDIR plan](docs/plans/2026-12-15-ddir-runtime.md). Keep the SQL engine until the first DDIR workflow runs end to end, then remove it from this branch only.
+Keep `ddir-runtime` separate. Never merge it into `main`. Follow the [DDIR plan](docs/plans/2026-12-15-ddir-runtime.md). Use the vendored DDIR server. Write each DDP file as a walkthrough with examples, row shapes and invariants.
 
 Keep policy and work selection in the dataflow. Materialize supplies indexed application inputs and publishes outputs. Append immutable engine facts. Only maintenance may delete. The runtime owns connections, snapshots, validation and admission. Workers are stateless Python functions running over the [wire protocol](docs/protocol.md).
 

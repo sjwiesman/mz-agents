@@ -16,7 +16,7 @@ Start with the [resolver theorem](lean/Model.lean) and the [bounded resolver](sp
 
 ## Resolver
 
-[SQL](../src/mz_workflows/runtime/sql/prefix.sql) · [Lean](lean/Resolver.lean) · [TLC](spec/Model.tla) · [Materialize tests](../tests/engine/test_prefix.py)
+[SQL](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/prefix.sql) · [Lean](lean/Resolver.lean) · [TLC](spec/Model.tla) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_prefix.py)
 
 Sort closed tickets by `(epoch, ticket)`. Each ordinary key has a version bound. Reads and replacements use the snapshot pin, initial bindings use zero and a pending replacement uses the admission epoch. A ticket is fresh when each bound is nonnegative and strictly precedes its epoch and no earlier surviving write to that key exceeds the bound. Each lane sums signed live units and fixed holds. A charge fits if the resulting units times the quoted price plus the resulting holds fit the ceiling on every checked lane.
 
@@ -32,7 +32,7 @@ TLC compares the recursive result and its checkpoint image against an independen
 
 ## Permanent outputs
 
-[Resolver](../src/mz_workflows/runtime/sql/prefix.sql) · [TLC](spec/Finalize.tla) · [Tests](../tests/engine/test_finalize.py)
+[Resolver](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/prefix.sql) · [TLC](spec/Finalize.tla) · [Tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_finalize.py)
 
 A final workflow returns one value per driver key or a positional vector over a bounded ordered page. The pinned driver alone supplies the distinct business identities. Each identity is scoped by workflow. The runtime verifies a single pure root, its entire fetched read set, exact cardinality and typed encoding. A blocked read may record a suspended proof. Only a completed final return can propose permanent rows. No intermediate value is public.
 
@@ -42,28 +42,28 @@ The scheduling key can serve successive pages. Any overlap with an existing deci
 
 ## Graph
 
-[Nodes](../src/mz_workflows/runtime/sql/nodes.sql) · [Repair](../src/mz_workflows/runtime/sql/graph.sql) · [Lean](lean/Graph.lean) · [Materialize tests](../tests/engine/test_native_graph.py)
+[Nodes](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/nodes.sql) · [Repair](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/graph.sql) · [Lean](lean/Graph.lean) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_native_graph.py)
 
 A node records its explicit input, positioned witnesses, exact child identities, local declarations and result. A root selects a winning batch. Every edge from that batch must reference another member or a retained winner. Under this premise, `append_closed` and `no_losing_descendant` establish that reachable nodes belong to winning batches.
 
 A current proof agrees with all its live witnesses. The indexed `workflow_outputs` materialized view exposes only current, unambiguous returns. A retained old result can remain available for diagnostics. Equal child output allows a pure caller to reuse its value while adopting the replacement evidence and declarations. A passive suffix stays available for repair without demanding work.
 
-- [Pin](spec/Pin.tla) checks correlated reads, publication and propagation through one output dependency. [Read tests](../tests/engine/test_read_path.py) exercise the pinned runtime path.
+- [Pin](spec/Pin.tla) checks correlated reads, publication and propagation through one output dependency. [Read tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_read_path.py) exercise the pinned runtime path.
 - [Node](spec/Node.tla) checks retained roots, authorized withdrawal and equal results with different declarations.
 - [NativeGraph](spec/NativeGraph.tla) checks competing batches, invalidation, repair and suspension.
 - [SealReplay](spec/SealReplay.tla) suppresses only the sealed occurrence. An earlier call of the same helper or a changed guard can still invalidate the prefix.
 
 ## Loops
 
-[Lean](lean/Loops.lean) · [Replay](spec/Replay.tla) · [Span](spec/Span.tla) · [Materialize tests](../tests/engine/test_loops.py)
+[Lean](lean/Loops.lean) · [Replay](spec/Replay.tla) · [Span](spec/Span.tla) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_loops.py)
 
 A leaf is reusable at its position with the same incoming state and matching witnesses, including absent rows and nested dependencies. For a deterministic transition and honestly recorded leaves, `incr_eq_cold` proves equality of the entire bounded trace with cold execution, including reads and stopping. The bounded replay model also compares declaration targets across all pairs of its small input worlds.
 
-A span composes two adjacent ranges. Only a completed continuation supplies the next position and state. A stop uses its actual end. A blocked left half leaves the right passive. Once the complete boundary matches, an unchanged valid suffix can be reused. Equal visible answers alone do not establish equality of the boundary. These are semantic checks. [Cost tests](../tests/engine/test_span_cost.py) measure how much work repair actually does.
+A span composes two adjacent ranges. Only a completed continuation supplies the next position and state. A stop uses its actual end. A blocked left half leaves the right passive. Once the complete boundary matches, an unchanged valid suffix can be reused. Equal visible answers alone do not establish equality of the boundary. These are semantic checks. [Cost tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_span_cost.py) measure how much work repair actually does.
 
 ## Effects
 
-[Requests](../src/mz_workflows/runtime/sql/requests.sql) · [Operations](../src/mz_workflows/runtime/sql/cycle.sql) · [Lean](lean/Effects.lean) · [Materialize tests](../tests/engine/test_lifecycle.py)
+[Requests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/requests.sql) · [Operations](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/cycle.sql) · [Lean](lean/Effects.lean) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_lifecycle.py)
 
 1. [Admission](spec/Admission.tla) restricts an ordinary waiting proof to explicitly awaited actions. A group resumes once all replies are terminal. A return, confirmed withdrawal or future sleep establishes a full decision. A stale or ambiguous proof cannot release an existing hold.
 2. [Cycle](spec/Cycle.tla) separates reservation, dispatch, reply, settlement and publication. Only closed reservations may dispatch. A fresh check can skip delivery. Once sent, an answer stays bound to the operation even if the owner becomes stale. Settlement must preserve that answer without another provider call. The bounded progress property `Drains` is local to this cycle.
@@ -72,23 +72,23 @@ A span composes two adjacent ranges. Only a completed continuation supplies the 
 
 ## Quota
 
-[Lean](lean/Quota.lean) · [TLC](spec/Quota.tla) · [Materialize tests](../tests/engine/test_quota.py)
+[Lean](lean/Quota.lean) · [TLC](spec/Quota.tla) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_quota.py)
 
 At the pin, the ceiling is cumulative admitted units plus remaining active capacity. Each successful reservation charges every lane atomically. Skips, lower actual costs and expiry can reduce active usage. Cumulative debits never decrease. This keeps outstanding quotes conservative after refunds and compaction. `safe` states the bound for one lane. The resolver applies it across the whole proposal. TLC interleaves three requests with overlapping lanes, refunds and compaction.
 
 ## History
 
-[SQL](../src/mz_workflows/runtime/sql/history.sql) · [Lean](lean/History.lean) · [TLC](spec/History.tla) · [Materialize tests](../tests/engine/test_history.py)
+[SQL](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/history.sql) · [Lean](lean/History.lean) · [TLC](spec/History.tla) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_history.py)
 
 Maintenance installs an image of a complete closed prefix before deleting superseded facts. Ordinary conflict keys keep their original last write epochs. Replacing them with the cut would reject valid old pins. Quota lanes keep both signed totals. The resolver proof permits pins older than the image. The history model checks arbitrary cuts behind a live tail.
 
-The [resolver model](spec/Model.tla) can physically retire any complete losing ticket or a ticket covered by the checkpoint. Removing a live winner early breaks serial equivalence. Each group is immutable and has one maintenance consumer. Given multiplicity one for every selected physical row, [`retract_once`](lean/Model.lean) equates adding a negative copy with deletion. A repeated retraction violates that premise. [Engine tests](../tests/engine/test_maintenance.py) check the full-row and ID-based paths, including rollback of a multi-statement batch.
+The [resolver model](spec/Model.tla) can physically retire any complete losing ticket or a ticket covered by the checkpoint. Removing a live winner early breaks serial equivalence. Each group is immutable and has one maintenance consumer. Given multiplicity one for every selected physical row, [`retract_once`](lean/Model.lean) equates adding a negative copy with deletion. A repeated retraction violates that premise. [Engine tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_maintenance.py) check the full-row and ID-based paths, including rollback of a multi-statement batch.
 
 Payload retention is a separate obligation. Keep the selected roots and their descendants, including passive edges, open operations, current receipts and refusals, and active charges. Given a retained set closed under child edges, `reachable` proves pruning preserves exactly the reachable graph. The SQL tests exercise which roots and operations the engine actually retains.
 
 ## Local allocations
 
-[Admission SQL](../src/mz_workflows/runtime/sql/requests.sql) · [Accounting](lean/Capacity.lean) · [Lifecycle](spec/Hold.tla) · [Engine tests](../tests/engine/test_local_actions.py)
+[Admission SQL](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/requests.sql) · [Accounting](lean/Capacity.lean) · [Lifecycle](spec/Hold.tla) · [Engine tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_local_actions.py)
 
 A maintained or committed allocation action supplies positive unit counts. A partition without a configured price values each unit at 1. A configured price must be a positive integer and revalues existing positions. The confirmed target supplies the previous contributions. Per partition adjustment equals target minus previous. A failed replacement changes no contribution. An exact promotion spends zero, and withdrawing a hold applies the negative of the confirmed target. An authorized inverse has a unique commitment identity and a single access to the resource that owns the inverse. The signed prefix counts these contributions alongside final allocations. A later decrease in supply can produce negative availability without revoking any earlier decision.
 
@@ -98,7 +98,7 @@ The resolver theorem uses separate outcomes for skip, deny and accept. A denied 
 
 ### Final allocation and conditional publication
 
-[Quote builder](../src/mz_workflows/runtime/accounting.py) · [TLC accounting](spec/Capacity.tla) · [TLC resolution](spec/Resolution.tla) · [Lean](lean/Model.lean) · [Engine tests](../tests/engine/test_resolution.py)
+[Quote builder](../src/mz_workflows/runtime/accounting.py) · [TLC accounting](spec/Capacity.tla) · [TLC resolution](spec/Resolution.tla) · [Lean](lean/Model.lean) · [Engine tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_resolution.py)
 
 The policy operates on the authoritative driver of a single final workflow. It groups consumed units N and credited units C by partition. A capacity may credit no more units than it consumes in total. Each partition applies its own price. The registered policy authorizes the transfer. Gross prerequisites exclude the proposal's own credits. Missing supply or an invalid configured price cannot justify a rejection.
 
@@ -113,13 +113,13 @@ For each partition let U be the signed live units, H the fixed value held for pe
 
 For direct decisions the test `(U + N − C) × P + H ≤ L − C × P` is equivalent to `(U + N) × P + H ≤ L`. Credit-only legs have no ceiling. A fresh shortage retains only the typed fallback and spends nothing. Price or supply changes advance the limit version. An intervening conversion or release changes the signed totals tested by the next proposal, including at the same timestamp. The checkpoint stores both sums and the latest decision record.
 
-A conditional admission binds the request, proposed result, authorized view name, acceptance label and typed release alternatives. The [input projection](../src/mz_workflows/runtime/sql/requests.sql) joins pending admissions to unique, ready view rows by admission ID and recognizes only configured text outcomes. For each positive candidate the [relay](../src/mz_workflows/runtime/prefix.py) assigns a separate ticket at the input timestamp. The first winner replaces the pending record and applies the adjustments together. The new record preserves the admission identity, request, projected row and selected answer. Retractions and later candidates leave it unchanged. Only a terminal record appears in final outputs.
+A conditional admission binds the request, proposed result, authorized view name, acceptance label and typed release alternatives. The [input projection](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/requests.sql) joins pending admissions to unique, ready view rows by admission ID and recognizes only configured text outcomes. For each positive candidate the [relay](../src/mz_workflows/runtime/prefix.py) assigns a separate ticket at the input timestamp. The first winner replaces the pending record and applies the adjustments together. The new record preserves the admission identity, request, projected row and selected answer. Retractions and later candidates leave it unchanged. Only a terminal record appears in final outputs.
 
-The application determines which row is eligible at each timestamp. For example, the [trading projection](../examples/workflows/trading/inputs.sql) admits authorized votes strictly before the deadline and emits expiry at equality. The first eligible vote precedes every timeout even if the relay lags. The hold remains charged until a winner closes. Acceptance honors the original admission and can exceed current room after revaluation. Lean checks valuation in all three states and the ordering inequality. TLC varies unknown labels, ties, replacements, repricing and compaction. [The delayed relay test](../tests/engine/test_trading_desk.py) exercises the actual temporal filters.
+The application determines which row is eligible at each timestamp. For example, the [trading projection](../examples/workflows/trading/inputs.sql) admits authorized votes strictly before the deadline and emits expiry at equality. The first eligible vote precedes every timeout even if the relay lags. The hold remains charged until a winner closes. Acceptance honors the original admission and can exceed current room after revaluation. Lean checks valuation in all three states and the ordering inequality. TLC varies unknown labels, ties, replacements, repricing and compaction. [The delayed relay test](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_trading_desk.py) exercises the actual temporal filters.
 
 ### Fresh remaining quantities
 
-[SQL](../src/mz_workflows/runtime/sql/requests.sql) · [Lean](lean/Reconciliation.lean) · [TLC](spec/Sample.tla) · [Materialize tests](../tests/engine/test_stock_only.py)
+[SQL](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/requests.sql) · [Lean](lean/Reconciliation.lean) · [TLC](spec/Sample.tla) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_stock_only.py)
 
 An applied allocation commits a charge. A matching provider may begin after the exact acquisition. Success means every subsequent quantity read reflects the whole purchase. A refusal means no debit. Skips never discharge the charge. Each accepted refresh advances its local start pin from L to P. It publishes the observed quantity and subtracts the sum of matched terminal units in (L, P]. Limit and sample head are ordinary conflict keys, so two proposals prepared against the same version cannot both clear those units. Checkpoint replacement preserves both keys and the remaining signed total.
 

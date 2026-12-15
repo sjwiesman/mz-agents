@@ -1,4 +1,4 @@
-"""Install an application, run a Materialize runtime, or serve its Python functions."""
+"""Install an application, run a DDIR runtime, or serve its Python functions."""
 
 import argparse
 import asyncio
@@ -8,10 +8,10 @@ from importlib import import_module
 import psycopg
 
 from mz_workflows import App
-from mz_workflows.runtime.cycle import checkpoint
-from mz_workflows.runtime.engine import connect, listen
-from mz_workflows.runtime.install import install
+from mz_workflows.ddir.bridge import install
+from mz_workflows.ddir.engine import listen
 from mz_workflows.runtime.maintenance import can_retract, maintain
+from mz_workflows.runtime.prefix import connect
 from mz_workflows.sdk.worker import serve
 
 DEFAULT_URL = "postgresql://materialize@localhost:16875/materialize"
@@ -26,7 +26,6 @@ async def run(app: App, url: str, port: int, workers: int) -> None:
 async def cleanup(url: str, limit: int) -> None:
     async with await connect(url) as db:
         await can_retract(db)
-        await checkpoint(db)
         while await maintain(db, limit=limit):
             pass
 
@@ -44,7 +43,7 @@ def main() -> None:
             if name == "run":
                 command.add_argument("--port", type=int, default=8888)
                 command.add_argument("--workers", type=int, default=1, help="Maximum active worker connections")
-    command = actions.add_parser("maintain", help="Checkpoint the closed prefix and reclaim obsolete rows")
+    command = actions.add_parser("maintain", help="Reclaim superseded output mirror rows")
     command.add_argument("--url", default=os.getenv("MZ_URL", DEFAULT_URL))
     command.add_argument("--limit", type=int, default=128)
     opts = parser.parse_args()

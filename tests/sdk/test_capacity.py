@@ -1,7 +1,5 @@
 """Deployment and evidence contracts for fixed-unit allocation actions."""
 
-import asyncio
-
 import pytest
 from pydantic import BaseModel
 
@@ -9,7 +7,6 @@ from mz_workflows import App, Ctx, Saga
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.evidence import Ledger
-from mz_workflows.runtime.prefix import guarded_batches
 from mz_workflows.sdk.app import encode
 
 
@@ -112,31 +109,6 @@ def test_inverse_cannot_be_granted_as_an_allocation():
         app.workflow(over=source, commit=[inverse])
     with pytest.raises(ValueError, match="compensation or undo"):
         app.saga(over=source, actions=[inverse])
-
-
-def test_one_frontier_closes_limits_and_actions():
-    async def rows():
-        yield 10, False, 1, "limit", "x", "4"
-        yield 10, True, None, None, None, None
-        yield 10, False, 1, "ticket", "abc", None
-        yield 10, False, -1, "limit", "x", "8"
-        yield 11, False, -1, "input", "order", "old"
-        yield 12, True, None, None, None, None
-        yield 12, False, -1, "ticket", "abc", None
-        yield 13, True, None, None, None, None
-
-    async def run():
-        stream = guarded_batches(rows())
-        batch = await anext(stream)
-        assert sorted(batch) == [("!10", 10), ("!11", 11), ("abc", 10)]
-        assert batch.revisions == [
-            ("!10", 9, "limit", "x", True, "4", None),
-            ("!11", 10, "input", "order", True, None, None),
-        ]
-        with pytest.raises(ConnectionError):
-            await anext(stream)
-
-    asyncio.run(run())
 
 
 def test_sample_contracts():
