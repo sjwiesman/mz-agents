@@ -2,11 +2,11 @@
 
 > **DDIR research branch.** Keep `ddir-runtime` separate from [`main`](https://github.com/sjwiesman/mz-agents/tree/main). Never merge this branch into `main`. DDIR is the only engine here. Materialize supplies indexed inputs and serves the public output views.
 
-Build the [vendored DDIR server](vendor/README.md) with Rust and Cargo. Run `scripts/build_ddir.sh` and paste the printed export into your shell. The server builds from this checkout.
+Build the [vendored DDIR server](vendor/README.md) with Rust and Cargo. Run `scripts/build_ddir.sh --release` for an optimized build or `scripts/build_ddir.sh` for a debug build, then paste the printed export into your shell. The server builds from this checkout.
 
 ## Where DDIR differs from SQL
 
-Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30). The [implementation plan](docs/plans/2026-12-15-ddir-runtime.md) tracks the remaining work.
+Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30). See the [implementation plan](docs/plans/2026-12-15-ddir-runtime.md) and [side-by-side measurements](docs/ddir-evaluation.md). Keep this list current whenever a runtime change affects the comparison.
 
 | Decision | SQL runtime | DDIR runtime |
 | --- | --- | --- |
@@ -18,16 +18,20 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | How state expires | Maintenance deletes obsolete engine records in Materialize. | [Proofs and witnesses](src/mz_workflows/ddir/nodes.ddp) are replaced in the dataflow. The runtime trims lookup history through the oldest outstanding pin. |
 | What survives suspension | A prior complete graph can keep a disconnected loop suffix available for reuse. | DDIR keeps reachable nodes and the last complete value. A detached suffix may need to run again. The SDK still composes changed ranges. |
 | What reserves an operation | A winning proposal creates an open operation in SQL. | A [worker assignment](src/mz_workflows/ddir/assignment.ddp) holds the resource and its budget. Delivery checks the offer at a fresh source cut. Only the original slot and epoch can settle it. A skipped offer leaves no delivery log entry. |
+| When a step seals | A separate dispatch checks authority and copies the step result. | The [graph](src/mz_workflows/ddir/graph.ddp) seals a valid step in the cut that accepts its proof. There is no additional dispatch window for cancellation. |
+| How local receipts arrive | A reservation and settlement pass through the SQL prefix. | An allocation changes balances and publishes history at the closing cut. Its receipt feeds the next epoch before more source changes enter. |
 | How many calls can start | Multiple calls can win against the same budget in one batch. | [Budget checks](src/mz_workflows/ddir/budgets.ddp) admit at most one new call per shared lane per epoch. Independent lanes can start together. A promotion occupies a slot without contacting a provider. |
 | How admission is ordered | One SQL prefix orders protected inputs, settlements and capacity tickets. | [Admission](src/mz_workflows/ddir/admission.ddp) applies source revisions and prior review outcomes first. It then resolves final tickets in arrival order. [Local allocations](src/mz_workflows/ddir/allocations.ddp) follow in resource order, one winner per partition per cut. Disjoint requests can win together. |
 | When a decision can retry | Missing supply installs a witness on that partition. | An unpriced final request parks until a guarded source changes. An unrelated edit can cause an extra evaluation. A declined hold watches its quoted partitions. A declined commit stays final. |
 | How a stock sample retires purchases | A sample may retire a covered prefix and stay unavailable until a later clean read. | [Sampling](src/mz_workflows/ddir/samples.ddp) discards the entire count if a purchase overlaps. A new count must start after every settlement it retires. The balance disappears while a purchase is in flight. |
 | What numbers fit | SQL uses numeric arithmetic for aggregate balances. | DDIR uses signed 64-bit integers. Keep all intermediate products, sums and time arithmetic in range. |
+| What maintenance removes | The maintainer checkpoints the prefix and retires historical engine rows. | `maintain` only removes superseded output mirror rows. DDIR retains business bindings and version heads in memory. The delivery log grows separately. |
+| How workers disconnect | A slot can be reused after a disconnect. | A slot lasts for one connection. Run one uninterrupted installation with a fixed pool. |
 | What SQL readers see | Input and output views share one Materialize timeline. | A [bridge](src/mz_workflows/ddir/bridge.py) publishes each epoch's changed answers atomically. A SQL query can see newer inputs alongside older workflow answers. |
 
 **Example.** A quote waits for a worker at epoch 10. West costs $4 when a worker takes it at 12. West rises to $5 at 13. Even a fetch sent after that change reads $4 at 12. The $12 quote for three boxes can win its write but fails the live evidence check. The next invocation publishes $15. [Run this scenario](tests/ddir/test_quote.py) with `MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_quote.py`.
 
-**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal, timers, `compute`, `step`, incremental loops and workflow output dependencies. It also runs `observe`, TTLs, rolling budgets, `maintain`, `commit`, promotion, undo and SDK sagas. It supports final decisions, atomic pages, review outcomes, capacity and sampled stock. These [admission tests](tests/ddir/test_admission.py) cover competing tickets, a one-epoch vote, a withdrawn order and an input that changes and changes back. The examples run with scripted model replies in CI. Use a fresh installation for each run. Worker slots last for one connection. There is no reconnect or recovery protocol. The delivery log keeps history even after DDIR expires an answer.
+**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal, timers, `compute`, `step`, incremental loops and workflow output dependencies. It also runs `observe`, TTLs, rolling budgets, `maintain`, `commit`, promotion, undo and SDK sagas. It supports final decisions, atomic pages, review outcomes, capacity and sampled stock. These [admission tests](tests/ddir/test_admission.py) cover competing tickets, a one-epoch vote, a withdrawn order and an input that changes and changes back. The examples run with scripted model replies in CI. Use a fresh installation for each run. The public projections cover these examples. Internal SQL tables and diagnostic columns from the reference engine are unavailable.
 
 ## Run the first workflow
 

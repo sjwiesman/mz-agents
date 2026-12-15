@@ -25,3 +25,6 @@ See the [server commands and worked example](differential-dataflow/interactive/s
 The upstream Git tree is `b4b680b9a5a7692b0785fde2b47eeef7f3718dcd`.
 The [MIT license](differential-dataflow/LICENSE) and
 [copyright notices](differential-dataflow/COPYRIGHT) are included with the source.
+
+For timing runs use `scripts/build_ddir.sh --release` and its printed
+export. The optimized build keeps integer overflow checks enabled.
