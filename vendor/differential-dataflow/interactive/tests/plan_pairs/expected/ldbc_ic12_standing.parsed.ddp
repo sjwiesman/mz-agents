@@ -1,0 +1,17 @@
+let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+let friend = input "friend" : (int, (int, int));
+let tag = input "tag" : (int, (List(int), int));
+let by_class = input "tag_by_class" : (int, int);
+let tagclass = input "tagclass" : (int, (List(int), int));
+let classes = input "tagclass_by_name" : (List(int), int);
+let mtag = input "mtag_by_tag" : (int, int);
+let selves = tagclass | map((id, _) -> ((id, id), ()));
+below: {
+    let step = below | map(((low, high), ()) -> (high, low)) | join(tagclass, (_, (low, (_, parent))) -> (low, parent)) | filter((_, parent) -> (parent, 0) ge) | map((low, higher) -> ((low, higher), ()));
+    set below = selves + step | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
+}
+let below_hl = below::below | map(((low, high), ()) -> (high, low));
+let reply = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
+output "below_hl" = below_hl | arrange;
+output "reply" = reply | arrange;

@@ -2,6 +2,8 @@
 
 > **DDIR research branch.** Keep `ddir-runtime` separate from [`main`](https://github.com/sjwiesman/mz-agents/tree/main). Never merge this branch into `main`. The SQL engine stays here until the first [DDIR quote workflow](docs/plans/2026-12-15-ddir-runtime.md#1-build-a-vertical-slice) runs end to end. The guide below describes the SQL engine.
 
+Build the [vendored DDIR server](vendor/README.md) with Rust and Cargo. Run `scripts/build_ddir.sh` and paste the printed export into your shell. The server builds from this checkout.
+
 [Download the interactive guide](docs/workflows.html) and open the HTML file in a browser. In **Workflows**, run Python and follow a shipping order from an input row to an output view. In **Runtime**, change a price, trace a broken read through the graph, or race two writes and see how SQL picks the winner. The guide runs offline. It models the runtime and includes excerpts from the engine code.
 
 A row in a Materialize view drives an async Python function. Its return is published in an indexed materialized view. Other workflows can read that output, and SQL tracks when the evidence behind it changes.

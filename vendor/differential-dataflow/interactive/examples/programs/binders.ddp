@@ -1,0 +1,12 @@
+-- Depth-tracking test: a pattern binder `xs` used INSIDE a fold step. Correct
+-- de Bruijn resolution => xs is the case payload at Bound(2) inside the fold;
+-- a wrong index would hit the fold's Int element and panic on Proj.
+enum Node = Node List(int);
+
+let rows = input 0 : ((int, int), ()) | map(((a, b), ()) -> (a, (a enlist, b enlist) append inject Node));
+
+-- the fold step: xs[0] + element, with xs captured into the step by `cap_list`
+let summed = rows
+    | map((a, n) -> (a, n match (Node (xs -> (100, (xs, xs) cap_list) fold ((_, (ys, x)) -> ((0, ys) get, x) add)))));
+
+output "result" = summed | arrange | inspect(deep);

@@ -3,6 +3,14 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  ddir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/build_ddir.sh
+      - run: cargo test --locked --manifest-path vendor/differential-dataflow/Cargo.toml -p ddir-server
+
   formal:
     runs-on: ubuntu-latest
     timeout-minutes: 15

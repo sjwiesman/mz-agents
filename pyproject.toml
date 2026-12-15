@@ -38,12 +38,12 @@ testpaths = ["tests"]
 pythonpath = ["."]
 
 [tool.ty.src]
-exclude = ["docs", "formal", ".codex", ".idea", "**/runtime_pb2.py", "**/runtime_pb2.pyi"]
+exclude = ["docs", "formal", "vendor", ".codex", ".idea", "**/runtime_pb2.py", "**/runtime_pb2.pyi"]
 
 [tool.ruff]
 line-length = 120
 target-version = "py313"
-extend-exclude = ["docs", "formal", ".codex", ".idea", "runtime_pb2.py", "runtime_pb2.pyi"]
+extend-exclude = ["docs", "formal", "vendor", ".codex", ".idea", "runtime_pb2.py", "runtime_pb2.pyi"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "BLE", "UP", "SIM", "RUF"]

@@ -58,7 +58,7 @@ These are logical records. Store each fact once and derive indexes and projectio
 
 ### Pins, time and retention
 
-Use the [DDIR server at 717586b1](https://github.com/TimelyDataflow/differential-dataflow/blob/717586b1437e0aec2b683baa754a90438114b7e8/interactive/server/README.md) as the initial target. Keep three values distinct.
+Use the [vendored DDIR server](../../vendor/differential-dataflow/interactive/server/README.md) built from [this checkout](../../vendor/README.md). Keep three values distinct.
 
 | Value | Use |
 | --- | --- |
@@ -93,7 +93,7 @@ Each stage should land separately with its tests. Make unsupported features fail
 
 ### 0. Make the experiments reproducible
 
-- Add a pinned build recipe, a temporary-server fixture and a small client in `tests/ddir/`. Use a local checkout or a supplied `ddir_server` binary. Require the server for DDIR integration tests. Keep SDK and protocol tests independent of it.
+- Build the vendored server with [scripts/build_ddir.sh](../../scripts/build_ddir.sh). Add a temporary-server fixture and a small client in `tests/ddir/`. Use the resulting `MZ_WORKFLOWS_DDIR_SERVER` path. Require the server for DDIR integration tests. Keep SDK and protocol tests independent of it.
 - Check in the root-feedback resolver and timestamp tests. Exercise explicit times, signed inputs, progress, keyed peeks, empty answers, trim and rejected late writes. Test a root variable with nested recursion on one and four dataflow workers.
 - Define a typed representation for keys, JSON values, IDs and optional fields. Start with reversible UTF-8 bytes and fixed tuples. Check round trips, key order, negative quantities and arithmetic bounds. Preserve exact identity and avoid an unbounded Python dictionary of historical values.
 
