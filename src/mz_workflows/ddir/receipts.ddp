@@ -1,0 +1,92 @@
+-- What does it mean to wait for a receipt?
+--
+-- A worker can ask for several operations at once. For each use it records
+-- its position, resource, request and the answer it consumed. Zero is an
+-- observation, one a maintained action, two a permanent action. An empty
+-- answer on an awaited request means the worker had to stop here.
+--
+-- Request = (kind, name, business key, target, can update, delay or TTL).
+-- A negative delay means no automatic promotion or expiration. The owner
+-- and the exact question come from the same winning node as its reads.
+let intents = input 11 : (int, ((List(int), List(int)),
+    (int, List(int), (int, List(int), List(int), List(int), int, int), int, List(int))));
+var uses : (((List(int), List(int)), (List(int), List(int))),
+    (int, List(int), (int, List(int), List(int), List(int), int, int), int, List(int)));
+let offered = owners | join(intents, (_, (o, (q, intent))) -> ((o, q), intent));
+let carry = uses - (uses | join(touched, (n, (intent, _)) -> (n, intent)));
+let attached_uses = carry + offered | join(reach::keep, (n, (intent, _)) -> (n, intent));
+set uses = attached_uses;
+let by_resource = attached_uses | map((n, (p, r, req, wait, expected)) -> (r, (n, p, req, wait, expected)));
+
+-- A reservation is a busy worker slot scoped to exactly one resource.
+-- The bridge echoes its (slot, epoch). Even if the driver changed during
+-- delivery, the real provider reply still settles that exact reservation.
+-- A completion for an already released slot has no authority.
+--
+-- Reply = (owner, request, operation, answer, success, since, expiry).
+-- The bridge uses kind 3 for a promotion and 4 for an undo.
+let settlements = input 12 : ((int, int), (List(int),
+    ((List(int), List(int)), (int, List(int), List(int), List(int), int, int),
+     List(int), List(int), int, int, int)));
+let settled = settlements
+    | join(busy, (_, ((r, answer), (fn, key))) -> ((fn, key, r), answer))
+    | filter(((fn, key, r), _) -> ((fn len, 0) eq, (key, r) eq) all)
+    | map(((_, _, r), answer) -> (r, answer));
+
+-- Keep the last successful external state, including a transferred hold.
+-- Undo removes it. A refusal leaves the previous receipt in force. An
+-- observation refusal is itself an answer and has no expiry.
+var records : (List(int), ((List(int), List(int)), (int, List(int), List(int), List(int), int, int),
+    List(int), List(int), int, int, int));
+let applied = settled | filter((_, (_, (kind, _, _, _, _, _), _, _, ok, _, _)) ->
+    ((kind, 0) eq, (ok, 1) eq) any);
+let previous_receipts = records - (records | join(applied, (r, (v, _)) -> (r, v)));
+let keep_receipts = applied | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _, _)) -> (kind, 4) ne);
+let receipts = previous_receipts + keep_receipts;
+let expiring = receipts | filter((_, (_, _, _, _, _, _, end)) -> (end, 0) gt)
+    | map((r, (_, _, _, _, _, _, end)) -> ((), (r, end))) | join(clock);
+let expired = expiring | filter((_, ((_, end), now)) -> (end, now) le)
+    | map((_, ((r, _), _)) -> (r, ()));
+let expires = expiring | filter((_, ((_, end), now)) -> (end, now) gt)
+    | map((_, ((_, end), _)) -> ((), end));
+let active = receipts - (receipts | join(expired, (r, (v, _)) -> (r, v)));
+set records = active;
+
+-- Refusals are specific to an owner, lifecycle and target. They cease
+-- to apply when the resource moves. Keep the operation that supplied the
+-- refusal so the worker can record it as evidence just like a receipt.
+var refused : (List(int), ((List(int), List(int)), (int, List(int), List(int), List(int), int, int),
+    List(int), List(int), int, int, int));
+let rejected = settled - applied;
+let failures = (refused - (refused | join(applied, (r, (v, _)) -> (r, v)))) + rejected;
+set refused = failures;
+let outcomes = active + failures;
+output "receipts" = outcomes;
+
+-- A read-only query compares exact answer bytes, including failures.
+-- For actions compare the operation identity. An exact committed target
+-- can supply every owner. A hold belongs only to its declaring owner.
+let awaited = by_resource | filter((_, (_, _, _, wait, expected)) ->
+    ((wait, 1) eq, (expected len, 0) gt) any);
+let available = awaited | join(outcomes)
+    | filter((_, (((o, _), _, (kind, _, _, target, _, _), _, _),
+                   (holder, (mode, _, _, value, _, _), _, _, ok, _, _))) ->
+        ((target, value) eq, (((ok, 1) eq, (mode, 2) ge) all,
+        ((kind, 0) eq, (mode, 0) eq) all,
+        ((holder, o) eq, (kind, mode) eq) all) any) all)
+    | map((r, (((o, q), p, (kind, _, _, _, _, _), _, expected), (_, _, op, answer, _, _, _))) ->
+        (((o, q), p), (r, kind, expected, op, answer)));
+let read_back = available | map((np, _) -> (np, ()));
+let mismatch = available | filter((_, (_, kind, expected, op, answer)) ->
+    (((kind, 0) eq, (expected, answer) ne) all, ((kind, 0) ne, (expected, op) ne) all) any)
+    | map((np, _) -> (np, ()));
+let consumed = attached_uses | filter((_, (_, _, _, _, expected)) -> (expected len, 0) gt)
+    | map((n, (p, _, _, _, _)) -> ((n, p), ()));
+let lost = consumed - (consumed | join(read_back, (np, _) -> (np, ())));
+let receipt_issues = mismatch + lost | distinct;
+
+-- Count declarations by owner across every reachable node. Observations
+-- are shared reads, so two children may ask the same question freely.
+let collisions = by_resource | filter((_, (_, _, (kind, _, _, _, _, _), _, _)) -> (kind, 0) gt)
+    | map((r, ((o, _), _, _, _, _)) -> ((o, r), ())) | count
+    | filter((_, n) -> (n, 1) gt) | map(((o, _), _) -> (o, ())) | distinct;

@@ -36,3 +36,24 @@ CREATE VIEW obsolete AS
 SELECT m.* FROM mirror m JOIN mirror_heads h USING (kind, workflow, row_key)
 WHERE m.epoch < h.epoch;
 CREATE DEFAULT INDEX ON obsolete;
+
+-- Operation history is an application projection. Worker reads use the
+-- DDIR receipt at the invocation epoch, independent of mirror progress.
+CREATE TABLE delivery_log (
+    operation text, owner text, resource text, kind text, action text, subkey text,
+    target text, previous text, result text, refusal text, status text,
+    started_ms bigint, epoch bigint, settled_at bigint
+);
+CREATE VIEW operation_history AS SELECT * FROM delivery_log WHERE kind <> 'observe';
+CREATE INDEX history_idx ON operation_history (operation);
+CREATE VIEW confirmed AS
+SELECT DISTINCT ON (resource) * FROM delivery_log
+WHERE status = 'result' AND kind <> 'observe'
+ORDER BY resource, epoch DESC;
+CREATE INDEX confirmed_idx ON confirmed (resource);
+
+CREATE VIEW answer_heads AS
+SELECT DISTINCT ON (resource) * FROM delivery_log
+WHERE kind = 'observe'
+ORDER BY resource, epoch DESC;
+CREATE INDEX answers_idx ON answer_heads (resource);

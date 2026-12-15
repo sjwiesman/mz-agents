@@ -52,6 +52,7 @@ class Proof:
     children: dict[int, str] = field(default_factory=dict)
     declarations: list[Declaration] = field(default_factory=list)
     receipts: list[tuple[int, str]] = field(default_factory=list)
+    receipt_slots: dict[int, int] = field(default_factory=dict)
     deadline: int | None = None
     observations: list[Observation] = field(default_factory=list)
     proposal: str | None = None
@@ -292,9 +293,10 @@ class Ledger:
                         declared[d.SerializeToString(deterministic=True)] = len(proof.declarations)
                         proof.declarations.append(bound)
                     case "receipt":
-                        _, operation = self.resolve(slot.receipt, declared, pending=False)
+                        index, operation = self.resolve(slot.receipt, declared, pending=False)
                         assert operation is not None
                         proof.receipts.append((pos, operation))
+                        proof.receipt_slots.setdefault(proof.declarations[index].pos, pos)
                     case "read":
                         if slot.read not in self.reads:
                             raise ProtocolError("unknown read")

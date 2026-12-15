@@ -1,4 +1,5 @@
 ------------------------------- MODULE Model --------------------------------
+\* Dispatch.tla checks the slot and epoch guard before a settlement enters this prefix.
 \* Each close seals one DDIR epoch. Feedback corresponds to taking the
 \* checkpoint after every close. A read pin precedes the write epoch even
 \* when both epochs share a source clock value.

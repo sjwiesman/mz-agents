@@ -81,10 +81,11 @@ async def main():
 
         demo.db.execute("INSERT INTO app.tracking VALUES ('C3',2,150)")
         await check("C3", 330000, 3)
-        proof = demo.rows("SELECT eid FROM latest")
+        proof = await demo.drain.witnesses("app.lanes")
+        assert proof
         demo.db.execute("INSERT INTO app.tracking VALUES ('B2',2,195)")
         await check("C3", 330000, 3)
-        assert demo.rows("SELECT eid FROM latest") == proof
+        assert await demo.drain.witnesses("app.lanes") == proof
         print("Lower-ranked B2 missed the truck cutoff. The decision stayed valid.")
 
         demo.db.execute("INSERT INTO app.tracking VALUES ('B2',3,165), ('C3',3,190)")

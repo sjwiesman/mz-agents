@@ -6,14 +6,14 @@ from random import Random
 import pytest
 
 from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import PROGRAM
+from mz_workflows.ddir.engine import INPUTS, PROGRAM
 from mz_workflows.ddir.server import pulse, server
 
 
 @pytest.mark.parametrize("workers", [1, 4])
 def test_parallel_assignment(workers):
     async def check():
-        async with server(PROGRAM, 11, workers) as db:
+        async with server(PROGRAM, INPUTS, workers) as db:
             assignments = await db.tail("assigned")
             rng = Random(2)
             slots = set(range(4))

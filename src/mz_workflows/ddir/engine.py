@@ -17,11 +17,14 @@ from mz_workflows.runtime.prefix import connect
 
 from .bridge import Cut, cuts, publish, validate
 from .codec import Update
+from .providers import Check, Settlement, answers, costs, deliver, intents
 from .server import RESOLVER, ROOT, Server, pulse, server
 
-PROGRAM = RESOLVER + (ROOT / "graph.ddp").read_text() + (ROOT / "assignment.ddp").read_text()
+INPUTS = 15
+PARTS = ("nodes", "receipts", "graph", "providers", "budgets", "assignment")
+PROGRAM = RESOLVER + "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
 TAILS = ("assigned", "live", "standing", "next_timer")
-LOOKUPS = ("blocked", "duplicates", "rows", "reuse", "seals")
+LOOKUPS = ("blocked", "duplicates", "rows", "reuse", "seals", "offers", "receipts", "limits")
 
 
 @dataclass(frozen=True)
@@ -46,7 +49,7 @@ class Completion:
     def question(self, node: Proof) -> Question:
         return (node.fn, "" if node.fn == self.job.owner[0] else node.args)
 
-    def changes(self, ticket: int, epoch: int):
+    def changes(self, ticket: int, epoch: int, app: App):
         job = self.job
         yield from pulse(8, (job.slot, job.epoch), (), epoch)
         yield from pulse(0, (ticket, job.owner, 1), (job.epoch, epoch, self.proofs[-1].eid), epoch)
@@ -64,6 +67,10 @@ class Completion:
             yield from pulse(4, ticket, (q, (node.result or "", node.deadline or 0, int(node.gap))), epoch)
             for pos, source, key, value, blocked in node.reads:
                 yield from pulse(5, ticket, (q, (pos, source, key, value or "", int(blocked))), epoch)
+            for cost in costs(node, app):
+                yield from pulse(13, ticket, (q, cost), epoch)
+            for intent in intents(node, app):
+                yield from pulse(11, ticket, (q, intent), epoch)
             for pos, child in node.children.items():
                 target, result = answers[child]
                 seal = node.proposal is not None and pos == max(node.children)
@@ -103,6 +110,9 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
             await socket.send(reply(pin, found=ledger.found(lookup, hit)))
             continue
         fetch = frame.fetch
+        if fetch.effects or fetch.observations:
+            await socket.send(reply(pin, values=await answers(db, job.epoch, ledger, fetch)))
+            continue
         ledger.check_fetch(fetch)
         key = (fetch.source, fetch.key)
         unavailable, duplicate, rows = await asyncio.gather(
@@ -123,7 +133,23 @@ class Slot:
     jobs: asyncio.Queue[Assignment]
 
 
-type Event = Cut | Slot | Completion
+class Drain:
+    """Wait for input progress and quiescence in an embedded runtime."""
+
+    events: asyncio.Queue
+    server: Server
+
+    async def witnesses(self, source: str):
+        rows = await self.server.peek("witnesses", self.server.epoch, source)
+        return {v[0]: (v[1], v[2]) for r in rows if isinstance(v := r.value, tuple)}
+
+    async def wait(self):
+        done = asyncio.get_running_loop().create_future()
+        await self.events.put(done)
+        await done
+
+
+type Event = Cut | Slot | Completion | Check | Settlement | asyncio.Future
 
 
 async def subscribe(url: str, events: asyncio.Queue[Event]):
@@ -142,6 +168,7 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
     due = None
     floor = 0
     replies = []
+    drains = []
     barrier = 0
     while True:
         event = await events.get()
@@ -164,10 +191,22 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
                 continue
         if not millis:
             continue
+        checks = []
+        history = []
         if replies and millis >= barrier:
             for ticket, completion in enumerate(replies, 1):
-                pending.extend(completion.changes(ticket, db.epoch + 1))
-                del pins[completion.job.slot]
+                if isinstance(completion, Check):
+                    checks.append(completion)
+                elif isinstance(completion, asyncio.Future):
+                    drains.append(completion)
+                elif isinstance(completion, Settlement):
+                    pending.extend(completion.changes(db.epoch + 1, millis))
+                    if completion.history:
+                        history.append((*completion.history, millis))
+                    del pins[completion.slot]
+                else:
+                    pending.extend(completion.changes(ticket, db.epoch + 1, app))
+                    del pins[completion.job.slot]
             replies.clear()
         if millis != clock:
             if clock:
@@ -197,11 +236,28 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
                 raise ProtocolError("invalid assignment")
             pins[slot] = epoch
             slots[slot].put_nowait(Assignment(slot, epoch, millis, (fn, row_key), callee, args))
-        await publish(mirror, epoch, delta)
+        for check in checks:
+            rows = await db.peek("offers", epoch, check.resource)
+            if not check.authorized.done():
+                check.authorized.set_result(bool(rows and rows[0].value == check.expected))
+        if history:
+            async with mirror.transaction():
+                await publish(mirror, epoch, delta)
+                async with mirror.cursor() as cur:
+                    await cur.executemany(
+                        "INSERT INTO delivery_log VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", history
+                    )
+        else:
+            await publish(mirror, epoch, delta)
+        if not pins and slots:
+            for drain in drains:
+                if not drain.done():
+                    drain.set_result(None)
+            drains.clear()
         # Tails through E are drained and every assignment is registered.
         # Only fetch arrangements need to retain older snapshots.
         oldest = min(pins.values(), default=epoch)
-        trims = [f"trim mw::{name} {epoch}" for name in (*TAILS, "current", "retry")]
+        trims = [f"trim mw::{name} {epoch}" for name in (*TAILS, "current", "retry", "witnesses")]
         if oldest > floor:
             trims.extend(f"trim mw::{name} {oldest}" for name in LOOKUPS)
             floor = oldest
@@ -218,19 +274,24 @@ async def listen(
     timeout: float = 30,
     workers: int = 1,
     dataflow_workers: int = 1,
+    drain: Drain | None = None,
 ) -> AsyncGenerator[str]:
     validate(app)
     if min(workers, dataflow_workers) < 1:
         raise ValueError("workers must be positive")
     events = asyncio.Queue[Event](maxsize=256)
     connected = 0
+    if drain is not None:
+        drain.events = events
 
     async def drive(socket: ServerConnection, slot: Slot):
         await events.put(slot)
         while True:
             job = await slot.jobs.get()
             async with asyncio.timeout(timeout):
-                completion = await invoke(db, socket, app, job)
+                completion = (
+                    await invoke(db, socket, app, job) if job.fn else await deliver(db, socket, app, events, job)
+                )
             await events.put(completion)
 
     async def handler(socket: ServerConnection):
@@ -252,7 +313,9 @@ async def listen(
     async with await connect(db_url) as mirror:
         if await (await mirror.execute("SELECT manifest FROM installed")).fetchall() != [(app.manifest,)]:
             raise ProtocolError("deployment mismatch")
-        async with server(PROGRAM, 11, dataflow_workers) as db, asyncio.TaskGroup() as tasks:
+        async with server(PROGRAM, INPUTS, dataflow_workers) as db, asyncio.TaskGroup() as tasks:
+            if drain is not None:
+                drain.server = db
             sub = tasks.create_task(subscribe(db_url, events))
             engine = tasks.create_task(pump(app, db, mirror, events))
             try:

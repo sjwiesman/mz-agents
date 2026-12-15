@@ -139,3 +139,15 @@ theorem pin_across_progress {α : Type} (before after : Nat → α) (job : Assig
   sealed job.epoch closed
 
 end MzAgents.Assignment
+
+namespace MzAgents.Assignment
+
+/-- A provider reply can finish only the assignment that sent it. -/
+def release (busy : Option (Nat × Nat)) (reply : Nat × Nat) :=
+  if busy = some reply then none else busy
+
+theorem stale_reply (slot old current : Nat) (later : old < current) :
+    release (some (slot, current)) (slot, old) = some (slot, current) := by
+  simp [release, Nat.ne_of_gt later]
+
+end MzAgents.Assignment

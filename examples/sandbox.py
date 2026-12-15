@@ -13,7 +13,7 @@ from psycopg.conninfo import make_conninfo
 
 from mz_workflows.cli import DEFAULT_URL
 from mz_workflows.ddir.bridge import install
-from mz_workflows.ddir.engine import listen
+from mz_workflows.ddir.engine import Drain, listen
 from mz_workflows.sdk.worker import serve
 
 
@@ -22,6 +22,7 @@ class Demo:
     db: psycopg.Connection
     workers: list[asyncio.Task]
     address: str
+    drain: Drain
 
     async def stop(self):
         for worker in self.workers:
@@ -43,25 +44,11 @@ class Demo:
         the same timestamp so a stale result cannot pass as a fresh decision.
         """
         async with asyncio.timeout(90):
-            while True:
-                for worker in self.workers:
-                    if worker.done():
-                        worker.result()
-                        raise RuntimeError("worker disconnected")
-                with self.db.transaction():
-                    # Closed but still necessary work produces another dispatch.
-                    if not self.rows("""
-                        SELECT owner FROM dispatch
-                        UNION ALL SELECT ticket FROM pending_tickets
-                        LIMIT 1
-                    """):
-                        actual = self.rows("""
-                            SELECT workflow || ':' || row_key, last_value, valid FROM decision_status
-                        """)
-                        current = dict(self.rows("SELECT owner, value FROM workflow_outputs"))
-                        assert current == {k: v for k, v, valid in actual if valid}
-                        break
-                await asyncio.sleep(0.1)
+            await self.drain.wait()
+            with self.db.transaction():
+                actual = self.rows("SELECT workflow || ':' || row_key, last_value, valid FROM decision_status")
+                current = dict(self.rows("SELECT owner, value FROM workflow_outputs"))
+                assert current == {k: v for k, v, valid in actual if valid}
         values = {key: value for key, value, _ in actual}
         assert len(actual) == len(values), actual
         assert {key for key, _, valid in actual if not valid} == set(invalid), actual
@@ -84,8 +71,11 @@ async def sandbox(app, setup, *, workers=1):
                 db.execute("SET transaction_isolation='strict serializable'")
                 db.execute("CREATE SCHEMA app")
                 install(db, app, setup=setup)
-                async with listen(app, make_conninfo(url, dbname=name), timeout=40, workers=workers) as address:
-                    demo = Demo(db, [asyncio.create_task(serve(app, address)) for _ in range(workers)], address)
+                drain = Drain()
+                async with listen(
+                    app, drain=drain, db_url=make_conninfo(url, dbname=name), timeout=40, workers=workers
+                ) as address:
+                    demo = Demo(db, [asyncio.create_task(serve(app, address)) for _ in range(workers)], address, drain)
                     try:
                         yield demo
                     finally:

@@ -3,14 +3,6 @@
 -- Demand can wait for a worker. An order that changes from West to East
 -- while it waits must start with East. Capture the payload and time in
 -- the same row, at the instant the dataflow assigns a free worker.
-let slots = input 7 : (int, ());
-let done = input 8 : ((int, int), ()) | distinct;
-let tick = input 9 : ((), int);
-
--- A slot can be busy across many epochs. Only a completion for this exact
--- (slot, assignment epoch) returns it to the pool. A delayed duplicate
--- cannot free a slot already serving a different invocation.
-var busy : ((int, int), (List(int), List(int)));
 let held = busy - (busy | join(done, (id, (o, ())) -> (id, o)));
 let occupied = held | map(((slot, _), _) -> (slot, ()));
 let running = held | map((_, o) -> (o, ()));
@@ -50,3 +42,10 @@ let selected = pair::matched | map((o, slot) -> ((), (o, slot)))
 let assigned = selected | join(ready_jobs, (o, (id, v)) -> (id, (o, v)));
 set busy = held + (assigned | map((id, (o, _)) -> (id, o)));
 output "assigned" = assigned;
+
+-- Only actual assignments reserve their quotes. A contender that could
+-- afford a call but found no worker has spent nothing.
+let reservations = assigned | filter((_, ((fn, _), _)) -> (fn len, 0) eq)
+    | map((id, ((_, r), _)) -> (r, id))
+    | join(requested_costs, (r, (id, cost)) -> (id, (r, cost)));
+set outstanding = open_costs + reservations;

@@ -22,6 +22,10 @@ The [CLI test](tests/ddir/test_cli.py) runs install, run, serve and maintain in 
 
 [Graph maintenance](src/mz_workflows/ddir/graph.ddp) joins calls by scoped question and exact consumed answer. Equal child answers repair parents inside the dataflow. A changed boundary asks the existing SDK to compose the affected range using pinned hits. [Graph tests](tests/ddir/test_graph.py) cover output reads, blocked children, switching branches, sealing and selective re-execution with two different transition budgets. The active graph is retained by reachability. A previous complete answer stays available for diagnostics. Retaining a disconnected suffix across a suspension and moving changed range composition entirely inside the dataflow are still open.
 
+### Stage 4
+
+[Receipts](src/mz_workflows/ddir/receipts.ddp) attach observations and actions to the graph. [Offers](src/mz_workflows/ddir/providers.ddp) require current authority at dispatch and a second check before send. [Delivery tests](tests/ddir/test_providers.py) withdraw an owner on both sides of that check, share a rolling budget across two workers and expire a cached observation on an idle source. Run the [invoices demo](examples/workflows/invoices/demo.py) to exercise timer moves and receipt reuse. The [README](README.md#where-ddir-differs-from-sql) describes conservative budget arbitration and the remaining gaps.
+
 ## Reference material
 
 The [SQL implementation notes](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/PLAN.md) describe SQL-specific tests and studies. The [formal model](formal/MODEL.md) defines the shared semantics. Run `formal/spec/check.sh` and `formal/lean/check.sh` after changes.

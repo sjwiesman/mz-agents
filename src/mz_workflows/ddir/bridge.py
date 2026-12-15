@@ -23,8 +23,8 @@ def validate(app: App):
     if not any(fn.driver for fn in app.functions.values()):
         raise ValueError("expected a workflow")
     for fn in app.functions.values():
-        if fn.final or fn.observes or fn.maintained or fn.committed:
-            raise UnsupportedWorkflow(f"{fn.name}: DDIR does not yet support final decisions or providers")
+        if fn.final or app.capacities:
+            raise UnsupportedWorkflow(f"{fn.name}: DDIR does not yet support final decisions or capacity")
 
 
 def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Connection], None] | None = None):

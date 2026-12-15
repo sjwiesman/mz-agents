@@ -17,7 +17,7 @@ from psycopg.conninfo import make_conninfo
 from examples.workflows.invoices.app import app
 from mz_workflows.cli import DEFAULT_URL
 from mz_workflows.ddir.bridge import install
-from mz_workflows.ddir.engine import listen
+from mz_workflows.ddir.engine import Drain, listen
 
 
 @asynccontextmanager
@@ -42,8 +42,9 @@ async def provider(address: str, log: Path):
 
 @asynccontextmanager
 async def running(url: str, log: Path):
-    async with listen(app, url) as address, provider(address, log) as worker:
-        yield worker
+    drain = Drain()
+    async with listen(app, url, drain=drain) as address, provider(address, log) as worker:
+        yield worker, drain
 
 
 async def demonstrate(url: str) -> None:
@@ -78,11 +79,8 @@ async def demonstrate(url: str) -> None:
 
         async def settle(worker, *, wake=False):
             async with asyncio.timeout(30):
-                while db.execute("""
-                        SELECT owner FROM dispatch
-                        UNION ALL SELECT ticket FROM pending_tickets
-                        LIMIT 1
-                    """).fetchone() or (wake and len(output("late")) != 2):
+                await drain.wait()
+                while wake and len(output("late")) != 2:
                     if worker.returncode is not None:
                         raise RuntimeError("worker disconnected")
                     await asyncio.sleep(0.03)
@@ -90,7 +88,7 @@ async def demonstrate(url: str) -> None:
         db.execute("INSERT INTO billing.terms VALUES ('early',true),('late',true)")
         db.execute("INSERT INTO billing.deliveries VALUES ('early',4)")
         invoice("early", 1, 3600)
-        async with running(url, log) as worker:
+        async with running(url, log) as (worker, drain):
             await settle(worker)
             assert requests("early") == ["set"]
             db.execute("INSERT INTO billing.deliveries VALUES ('early',1)")

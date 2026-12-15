@@ -143,3 +143,12 @@ Set `TLA2TOOLS` to an existing jar's absolute path, `JAVA` to a Java executable,
 Lean compiles each imported proof module with warnings treated as errors. [Audit](lean/Audit.lean) checks elaborated declarations and rejects added axioms or theorem dependencies beyond `propext`, `Classical.choice` and `Quot.sound`.
 
 The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) has a separate suite. Its [witness](spec/Freeze.tla) demonstrates why checking before closure can disagree with a later delivery check. Run `formal/spec/check.sh --research` and `formal/lean/check.sh --research` to check the freeze experiment.
+
+### DDIR provider assignments
+
+A resource reservation holds a worker slot and the quoted budget until its
+exact (slot, assignment epoch) completes. A fresh cut checks authority before
+delivery. A skip releases the reservation. Once sent, the actual reply
+settles even if the owner has left. The resulting hold can then need undo.
+[Dispatch](spec/Dispatch.tla) checks that delayed duplicates cannot free
+a newer assignment. The transport admits one definitive reply per exchange.

@@ -1,0 +1,108 @@
+"""Delivery needs fresh authority. Settlement belongs to the original assignment."""
+
+import asyncio
+
+import pytest
+
+from examples.sandbox import sandbox
+from mz_workflows import App, Budget, Ctx
+from mz_workflows.ddir import engine
+from tests.ddir.test_quote import Order
+
+
+def setup(db):
+    db.execute("CREATE TABLE app.orders(id text,boxes int,zone text)")
+    db.execute("INSERT INTO app.orders VALUES ('A',1,'West')")
+
+
+@pytest.mark.parametrize("sent", [False, True])
+def test_withdrawal_during_delivery(mz, monkeypatch, sent):
+    async def run():
+        app = App("cancel")
+        source = app.view("app.orders", "id", Order)
+        paused = asyncio.Event()
+        release = asyncio.Event()
+        calls = []
+
+        @app.action(key=str)
+        async def hold(zone: str) -> str:
+            calls.append("hold")
+            if sent:
+                paused.set()
+                await release.wait()
+            return zone
+
+        @hold.undo
+        async def remove(receipt: str) -> None:
+            calls.append("remove")
+
+        @app.workflow(over=source, maintain=[hold])
+        async def claim(ctx: Ctx, order: Order) -> str:
+            return await ctx.maintain(hold, order.zone)
+
+        deliver = engine.deliver
+
+        async def delayed(*args):
+            if not sent:
+                paused.set()
+                await release.wait()
+            return await deliver(*args)
+
+        monkeypatch.setattr(engine, "deliver", delayed)
+        async with sandbox(app, setup) as demo, asyncio.timeout(20):
+            await paused.wait()
+            demo.db.execute("DELETE FROM app.orders")
+            release.set()
+            await demo.expect({})
+            assert calls == (["hold", "remove"] if sent else [])
+
+    asyncio.run(run())
+
+
+def test_budget_window(mz):
+    async def run():
+        app = App("meter")
+        source = app.view("app.orders", "id", Order)
+        calls = []
+
+        @app.observable(calls=Budget("requests", 1, 800))
+        async def ask(zone: str) -> str:
+            calls.append(zone)
+            return zone
+
+        @app.workflow(over=source, observes=[ask])
+        async def choose(ctx: Ctx, order: Order) -> str:
+            return await ctx.observe(ask, order.zone)
+
+        async with sandbox(app, setup, workers=2) as demo, asyncio.timeout(20):
+            demo.db.execute("INSERT INTO app.orders VALUES ('B',1,'East')")
+            while len(rows := demo.rows("SELECT started_ms,settled_at FROM answer_heads ORDER BY started_ms")) != 2:
+                await asyncio.sleep(0.05)
+            assert rows[1][0] >= rows[0][1] + 800
+            await demo.expect({"choose:A": "West", "choose:B": "East"})
+            assert sorted(calls) == ["East", "West"]
+
+    asyncio.run(run())
+
+
+def test_observation_expiry(mz):
+    async def run():
+        app = App("expiry")
+        source = app.view("app.orders", "id", Order)
+        calls = []
+
+        @app.observable(ttl_ms=800)
+        async def ask(zone: str) -> int:
+            calls.append(zone)
+            return len(calls)
+
+        @app.workflow(over=source, observes=[ask])
+        async def count(ctx: Ctx, order: Order) -> int:
+            return await ctx.observe(ask, order.zone)
+
+        async with sandbox(app, setup) as demo, asyncio.timeout(20):
+            while not demo.rows("SELECT owner FROM workflow_outputs WHERE encoded='2'"):
+                await asyncio.sleep(0.05)
+            assert calls == ["West", "West"]
+
+    asyncio.run(run())
