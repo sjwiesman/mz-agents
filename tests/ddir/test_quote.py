@@ -49,13 +49,15 @@ def setup(db: psycopg.Connection):
 
 
 @asynccontextmanager
-async def running(mz, app, workers=1):
+async def running(mz, app, workers=1, *, batch_size=128, extra=None):
     with scratch(mz) as db:
         setup(db)
+        if extra:
+            extra(db)
         install(db, app)
         url = make_conninfo(mz, dbname=db.info.dbname)
         async with asyncio.timeout(40), listen(app, url, workers=workers) as addr:
-            tasks = [asyncio.create_task(worker.serve(app, addr)) for _ in range(workers)]
+            tasks = [asyncio.create_task(worker.serve(app, addr, batch_size=batch_size)) for _ in range(workers)]
             try:
                 yield db
             finally:

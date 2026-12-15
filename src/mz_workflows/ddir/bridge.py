@@ -9,7 +9,7 @@ import psycopg
 from psycopg import AsyncConnection, sql
 
 from mz_workflows.runtime.install import adapter
-from mz_workflows.sdk.app import App, Function
+from mz_workflows.sdk.app import App
 
 from .codec import Update
 from .server import ROOT
@@ -20,19 +20,11 @@ class UnsupportedWorkflow(ValueError):
 
 
 def validate(app: App):
-    if not app.functions:
+    if not any(fn.driver for fn in app.functions.values()):
         raise ValueError("expected a workflow")
     for fn in app.functions.values():
-        if (
-            not fn.driver
-            or fn.final
-            or fn.loops
-            or fn.observes
-            or fn.maintained
-            or fn.committed
-            or any(isinstance(v, Function) for v in fn.reads)
-        ):
-            raise UnsupportedWorkflow(f"{fn.name}: DDIR supports live workflows over application views and timers")
+        if fn.final or fn.observes or fn.maintained or fn.committed:
+            raise UnsupportedWorkflow(f"{fn.name}: DDIR does not yet support final decisions or providers")
 
 
 def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Connection], None] | None = None):

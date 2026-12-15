@@ -17,16 +17,13 @@
 -- A source still loading blocks every key, including keys with no row.
 let rows = input 1 : ((List(int), List(int)), List(int));
 let blocked_sources = input 2 : (List(int), ()) | distinct;
-let drivers = input 3 : (List(int), List(int));
+-- Map a driver source to the workflow and the public name of its output.
+let bindings = input 3 : (List(int), (List(int), List(int)));
+let drivers = bindings | map((s, (fn, _)) -> (s, fn));
+let names = bindings | map((_, pair) -> pair);
 let counts = rows | map((k, _) -> (k, ())) | count;
 let duplicates = counts | filter((_, n) -> (n, 1) ne) | map((k, _) -> (k, ()));
 let unique_rows = rows - (rows | join(duplicates, (k, (v, ())) -> (k, v)));
-
--- Dynamic fetches peek at all three arrangements at the assignment epoch.
--- Empty results on all three mean authoritative absence.
-output "rows" = unique_rows;
-output "duplicates" = duplicates;
-output "blocked" = blocked_sources;
 
 -- A driver can start work only if both checks passed. Keep a separate
 -- presence test for withdrawal. A blocked or duplicate driver cannot
@@ -40,89 +37,208 @@ let present = counts
 let blocked_workflows = drivers
     | join(blocked_sources, (_, (fn, ())) -> (fn, ()));
 
--- 2. Install a winning proof as one unit.
+-- 2. What is a node?
 --
--- A result carries (encoded answer, deadline in milliseconds). A witness
--- carries (position, source, key, expected JSON, blocked). The driver is
--- the first witness at position -1. Empty bytes mean no answer. Even JSON
--- null is four bytes, so a missing row and a present null stay distinct.
-let returns = input 4 : (int, (List(int), int));
-let evidence = input 5 : (int, (int, List(int), List(int), List(int), int));
+-- Each call asks a question Q = (function, exact JSON arguments). A
+-- loop range is a call too. Its arguments carry the seed, extent and
+-- incoming state. The root alone uses empty bytes for its arguments
+-- here. Its changing driver belongs in its first read, at position -1.
+--
+-- An address N = (owner, Q) scopes reuse to one workflow and row key.
+-- The result is either encoded JSON or empty bytes for a suspension.
+-- A node also carries its wake time and a gap bit for a paused range.
+-- An edge records the answer the parent consumed. This lets us replace
+-- a child without rewriting every parent if the answer stays equal.
+let returns = input 4 : (int, ((List(int), List(int)), (List(int), int, int)));
+let evidence = input 5 : (int, ((List(int), List(int)), (int, List(int), List(int), List(int), int)));
+let calls = input 10 : (int, ((List(int), List(int)), (int, (List(int), List(int)), List(int), int)));
+
+-- A worker may produce many calls. One OCC write covers the whole batch.
+-- Every join below uses the same winners. A lost ticket leaves no cached
+-- children, dangling reads or pending step proposals.
 let owners = resolve::accepted | map((t, (owner, _)) -> (t, owner));
-let accepted_roots = owners | join(returns, (_, (owner, result)) -> (owner, result));
-let accepted_reads = owners | join(evidence, (_, (owner, row)) -> (owner, row));
-let replaced_roots = accepted_roots | map((owner, _) -> (owner, ()));
+let answers = owners | join(returns, (_, (owner, (q, result))) -> ((owner, q), result));
+let observations = owners | join(evidence, (_, (owner, (q, row))) -> ((owner, q), row));
+let edges = owners | join(calls, (_, (owner, (q, edge))) -> ((owner, q), edge));
+let touched = answers | map((n, _) -> (n, ()));
 
--- New evidence replaces all old evidence for the same owner. If a driver
--- disappeared while Python ran, discard even the newly arrived proof.
-var roots : ((List(int), List(int)), (List(int), int));
-var reads : ((List(int), List(int)), (int, List(int), List(int), List(int), int));
-let candidates = roots - (roots | join(replaced_roots, (o, (v, ())) -> (o, v))) + accepted_roots;
-let known = candidates | map((o, _) -> (o, ()));
-let absent = known - (known | join(present, (o, _) -> (o, ())));
-let withdrawn = (absent | map(((fn, k), _) -> (fn, k)))
-    - (absent | map(((fn, k), _) -> (fn, k)) | join(blocked_workflows, (fn, (k, _)) -> (fn, k)));
-let gone = withdrawn | map((o, k) -> ((o, k), ()));
-let current_roots = candidates - (candidates | join(gone, (o, (v, ())) -> (o, v)));
-let next_reads = reads - (reads | join(replaced_roots, (o, (r, ())) -> (o, r))) + accepted_reads;
-let current_reads = next_reads - (next_reads | join(gone, (o, (r, ())) -> (o, r)));
-set roots = current_roots;
-set reads = current_reads;
+-- Start with the previous graph. Replacing a node also replaces all of
+-- its reads and outgoing edges, including any that disappeared entirely.
+var nodes : (((List(int), List(int)), (List(int), List(int))), (List(int), int, int));
+var reads : (((List(int), List(int)), (List(int), List(int))), (int, List(int), List(int), List(int), int));
+var links : (((List(int), List(int)), (List(int), List(int))), (int, (List(int), List(int)), List(int), int));
+let candidates = nodes - (nodes | join(touched, (n, (v, _)) -> (n, v))) + answers;
+let next_reads = reads - (reads | join(touched, (n, (v, _)) -> (n, v))) + observations;
+let next_links = links - (links | join(touched, (n, (v, _)) -> (n, v))) + edges;
 
--- 3. Compare saved answers with the facts at this epoch.
+-- 3. Keep only nodes that still belong to an owner.
 --
--- Join by the key that was read. Changing East cannot touch a quote that
--- read only West. Keep the position so an early change of destination can
--- rerun the workflow even when a later West read is blocked.
+-- Removing A17 retires its graph even if a late reply just arrived.
+-- A duplicate or loading driver holds its graph but cannot publish it.
+let roots = candidates | filter(((_, (_, args)), _) -> (args len, 0) eq)
+    | map(((o, q), _) -> (o, (o, q)));
+let known = roots | map((o, _) -> (o, ()));
+let absent = known - (known | join(present, (o, _) -> (o, ())));
+let missing_drivers = absent | map(((fn, k), _) -> (fn, k));
+let withdrawn = missing_drivers - (missing_drivers | join(blocked_workflows, (fn, (k, _)) -> (fn, k)));
+let gone = withdrawn | map((fn, k) -> ((fn, k), ()));
+let attached = roots - (roots | join(gone, (o, (n, _)) -> (o, n)));
+let anchors = attached | map((_, n) -> (n, ()));
+
+-- Walk edges down from every root. A changed branch can disconnect a
+-- whole subtree. Shared callees stay until the last path disappears.
+reach: {
+    let children = keep | join(next_links, ((o, _), (_, (_, q, _, _))) -> ((o, q), ()));
+    set keep = anchors + children | distinct;
+}
+let graph = candidates | join(reach::keep, (n, (v, _)) -> (n, v));
+let current_reads = next_reads | join(reach::keep, (n, (v, _)) -> (n, v));
+let current_links = next_links | join(reach::keep, (n, (v, _)) -> (n, v));
+set nodes = graph;
+set reads = current_reads;
+set links = current_links;
+
+-- 4. Give workflow outputs the same read contract as application inputs.
+--
+-- First compare saved payloads. A later pass follows producer validity.
+-- An existing driver with no complete result must block its readers.
+-- A missing driver, on the other hand, supplies a real negative answer.
+let completed_nodes = graph | filter((_, (v, _, _)) -> (v len, 0) gt)
+    | map((n, (v, _, _)) -> (n, v));
+let completed = completed_nodes | join(anchors, ((o, _), (v, _)) -> (o, v));
+let output_keys = present | map(((fn, k), _) -> (fn, k))
+    | join(names, (fn, (k, name)) -> ((name, k), (fn, k)));
+let outputs = completed | map(((fn, k), v) -> (fn, (k, v)))
+    | join(names, (_, ((k, v), name)) -> ((name, k), v));
+let producers = output_keys | map((k, o) -> (o, k))
+    | join(attached, (_, (k, n)) -> (k, n));
+let announced = output_keys | map((k, _) -> (k, ()));
+let unfinished = announced - (announced | join(outputs, (k, _) -> (k, ())));
+let blocked_views = blocked_sources + (blocked_workflows | join(names, (_, (_, name)) -> (name, ())));
+let all_rows = unique_rows + outputs;
+let unusable = duplicates + unfinished;
+let occupied_keys = (counts | map((k, _) -> (k, ()))) + announced;
+
+-- 5. Validate local evidence at its original position.
+--
+-- Changing East cannot touch a quote that read only West. Keep positions
+-- so an early change of destination can trigger a new run even when a
+-- later West read is blocked. Empty bytes stand for no answer. JSON null
+-- is four bytes, so a missing row and a present null stay distinct.
 let questions = current_reads | map((o, (p, s, k, v, b)) -> ((s, k), (o, p, v, b)));
-let unavailable = (questions | join(duplicates, (_, ((o, p, _, _), _)) -> ((o, p), ())))
+let unavailable = (questions | join(unusable, (_, ((o, p, _, _), _)) -> ((o, p), ())))
     + (questions | map(((s, _), (o, p, _, _)) -> (s, (o, p)))
-        | join(blocked_sources, (_, (op, _)) -> (op, ()))) | distinct;
+        | join(blocked_views, (_, (op, _)) -> (op, ()))) | distinct;
 let same_value = questions
-    | join(unique_rows, (_, ((o, p, v, b), actual)) -> ((o, p), (v, b, actual)))
+    | join(all_rows, (_, ((o, p, v, b), actual)) -> ((o, p), (v, b, actual)))
     | filter((_, (v, b, actual)) -> ((b, 0) eq, (v, actual) eq) all)
     | map((op, _) -> (op, ()));
-let missing = questions - (questions | join(counts, (k, (q, _)) -> (k, q)));
+let missing = questions - (questions | join(occupied_keys, (k, (q, _)) -> (k, q)));
 let same_absence = missing
     | filter((_, (_, _, v, b)) -> ((b, 0) eq, (v len, 0) eq) all)
     | map((_, (o, p, _, _)) -> ((o, p), ()));
 let positions = questions | map((_, (o, p, _, _)) -> ((o, p), ()));
 let mismatches = positions - same_value - same_absence;
-let issues = mismatches + unavailable | distinct;
 
--- The source clock can stand still through several engine epochs. A timer
--- wakes on equality. A change to an earlier read always takes precedence.
+-- Internal calls use the same comparison. A different complete child
+-- answer means the caller must run again. A child without an answer
+-- means demand must follow the call down, never run past that call.
+let by_child = current_links
+    | map(((o, q), (p, child, expected, _)) -> ((o, child), (((o, q), p), expected)));
+let equal_child = by_child | join(completed_nodes, (_, ((np, v), actual)) -> (np, (v, actual)))
+    | filter((_, (v, actual)) -> (v, actual) eq) | map((np, _) -> (np, ()));
+let call_slots = by_child | map((_, (np, _)) -> (np, ()));
+let different_child = call_slots - equal_child;
+let local = mismatches + unavailable + different_child | distinct;
+let callers = by_child | map((child, (np, _)) -> (child, np));
+let consumers = questions | join(producers, (_, ((n, p, _, _), producer)) -> (producer, (n, p)));
+
+-- A timer wakes on equality. Only future deadlines need to wake the
+-- bridge on an otherwise quiet source. A gap is a range the worker had
+-- no budget to start. It needs another turn at the same question.
 let clock = input 6 : ((), int);
-let timers = current_roots
-    | filter((_, (_, due)) -> (due, 0) gt)
-    | map((o, (_, due)) -> ((), (o, due)));
-let awake = timers | join(clock, (_, ((o, due), now)) -> (o, (due, now)))
-    | filter((_, (due, now)) -> (due, now) le) | map((o, _) -> (o, ()));
--- Once a timer is due, wait for the resulting work to finish. Only future
--- deadlines need to drive another tick on a quiet source.
+let timers = graph | filter((_, (_, due, _)) -> (due, 0) gt)
+    | map((n, (_, due, _)) -> ((), (n, due)));
+let awake = timers | join(clock, (_, ((n, due), now)) -> (n, (due, now)))
+    | filter((_, (due, now)) -> (due, now) le) | map((n, _) -> (n, ()));
 output "next_timer" = timers | join(clock)
     | filter((_, ((_, due), now)) -> (due, now) gt)
     | map((_, ((_, due), _)) -> ((), due)) | min;
-let first = issues | map(((o, p), _) -> (o, p)) | min | map(op -> (op, ()));
-let waiting = first | join(unavailable, ((o, _), _) -> (o, ()));
-let invalid = (first | map(((o, _), _) -> (o, ()))) + awake | distinct;
+let gaps = graph | filter((_, (_, _, gap)) -> (gap, 1) eq) | map((n, _) -> (n, ()));
 
--- 4. Decide what to publish and what to run.
---
--- A prior complete result survives suspension only in the diagnostic view.
--- A withdrawal clears both views. A newly restored witness can make a
--- previous proof live again without any call to Python.
-let completed = current_roots | filter((_, (v, _)) -> (v len, 0) gt) | map((o, (v, _)) -> (o, v));
-let live = completed - (completed | join(invalid, (o, (v, ())) -> (o, v)));
+-- 6. A stale descendant invalidates the caller even before we know if
+-- its answer will change. Propagate that fact up both kinds of edge.
+-- When a new child proof yields the same answer, these contributions
+-- retract. The unchanged parent becomes valid without a Python call.
+let bad_local = local | map(((n, _), _) -> (n, ()));
+invalidate: {
+    let via_child = bad | join(callers, (_, (_, np)) -> (np, ()));
+    let via_output = bad | join(consumers, (_, (_, np)) -> (np, ()));
+    let indirect = via_child + via_output | map(((n, _), _) -> (n, ()));
+    set bad = bad_local + awake + gaps + indirect | distinct;
+}
+let invalid = invalidate::bad;
+let reusable = completed_nodes - (completed_nodes | join(invalid, (n, (v, _)) -> (n, v)));
+let live = reusable | join(anchors, ((o, _), (v, _)) -> (o, v));
+let stale_outputs = producers | map((k, n) -> (n, k)) | join(invalid, (_, (k, _)) -> (k, ()));
+
+-- Every dynamic lookup uses these arrangements at the assignment epoch.
+output "rows" = all_rows;
+output "duplicates" = unusable + stale_outputs | distinct;
+output "blocked" = blocked_views;
+output "reuse" = reusable;
+
+-- The last complete answer is diagnostic only. A confirmed withdrawal
+-- clears it. A suspension leaves it visible with valid = false.
 var previous : ((List(int), List(int)), List(int));
 let clear = (completed | map((o, _) -> (o, ()))) + gone;
-let standing = previous - (previous | join(clear, (o, (v, ())) -> (o, v))) + completed;
+let standing = previous - (previous | join(clear, (o, (v, _)) -> (o, v))) + completed;
 set previous = standing;
 output "live" = live;
 output "standing" = standing;
 
--- An invalid owner can run as soon as the first problem is answerable.
--- Drivers with no proof start immediately. A sleeping proof waits quietly.
-let fresh = eligible - (eligible | join(known, (o, (v, ())) -> (o, v)));
-let changed_owners = invalid - waiting;
-let demand = fresh + (eligible | join(changed_owners, (o, (v, ())) -> (o, v)));
+-- 7. Seal an explicitly requested step only when its whole root proof
+-- agrees with the current world. The root suspends at this call, so no
+-- later slot can contribute. A second ordinary use stays live. Unlike
+-- cached calls, a sealed value survives withdrawal of its owner.
+var sealed : (((List(int), List(int)), (List(int), List(int))), List(int));
+let requests = current_links | filter((_, (_, _, _, seal)) -> (seal, 1) eq);
+let safe = requests - (requests | join(invalid, (n, (r, _)) -> (n, r)));
+let proposals = safe | map(((o, _), (_, q, v, _)) -> ((o, q), v));
+let additions = proposals - (proposals | join(sealed, (k, (v, _)) -> (k, v)));
+let seals = sealed + additions;
+set sealed = seals;
+output "seals" = seals;
+let resume = requests | map((n, _) -> (n, ()));
+
+-- 8. Follow only the first broken position from each eligible root.
+--
+-- A stale producer has its own driver, so its consumer waits. An internal
+-- child has no driver, so its parent must request that child. A changed
+-- answer from a valid child instead tells the parent to run its own code.
+let issues = local + invalidate::via_child + invalidate::via_output | distinct;
+let first = issues | map(((n, p), _) -> (n, p)) | min | map(np -> (np, ()));
+let blocked = unavailable + invalidate::via_output | distinct;
+let waits = first | join(blocked, ((n, _), _) -> (n, ()));
+let incomplete = graph | filter((_, (v, _, _)) -> (v len, 0) eq) | map((n, _) -> (n, ()));
+let follow = invalid + incomplete | distinct;
+let descend = callers | join(follow, (child, (np, _)) -> (np, child))
+    | join(first, ((n, _), (child, _)) -> (n, child));
+let wanted = invalid + resume | distinct;
+let stop_here = wanted - (wanted | join(waits, (n, _) -> (n, ())))
+    - (wanted | join(descend, (n, _) -> (n, ())));
+let starts = attached | join(eligible, (_, (n, _)) -> (n, ()));
+walk: {
+    let next_node = visit | join(descend, (_, (_, child)) -> (child, ()));
+    set visit = starts + next_node | distinct;
+}
+
+-- A root always runs with the current driver. Helpers and ranges use the
+-- exact question already asked by their unchanged prefix.
+let actions = walk::visit | join(stop_here, (n, _) -> (n, ()));
+let helpers = actions | filter(((_, (_, args)), _) -> (args len, 0) gt)
+    | map(((o, q), _) -> (o, q));
+let rerun = actions | join(anchors, ((o, _), _) -> (o, ()));
+let fresh = eligible - (eligible | join(known, (o, (v, _)) -> (o, v)));
+let roots_due = fresh + (eligible | join(rerun, (o, (v, _)) -> (o, v)));
+let demand = helpers + (roots_due | map(((fn, k), v) -> ((fn, k), (fn, v))));

@@ -13,7 +13,7 @@ from mz_workflows.ddir.server import pulse, server
 @pytest.mark.parametrize("workers", [1, 4])
 def test_parallel_assignment(workers):
     async def check():
-        async with server(PROGRAM, 10, workers) as db:
+        async with server(PROGRAM, 11, workers) as db:
             assignments = await db.tail("assigned")
             rng = Random(2)
             slots = set(range(4))
@@ -22,7 +22,7 @@ def test_parallel_assignment(workers):
             queue = {}
             values = {}
             seen = set()
-            changes = [(3, Update("orders", "quote")), *((7, Update(s)) for s in slots)]
+            changes = [(3, Update("orders", ("quote", "@quote"))), *((7, Update(s)) for s in slots)]
             for epoch in range(1, 41):
                 # Every completion deliberately leaves its work outstanding.
                 # Include repeated and old completions for the same slot.
@@ -48,7 +48,7 @@ def test_parallel_assignment(workers):
                 for slot, o in zip(sorted(slots - held.keys()), ready, strict=False):
                     del queue[o]
                     held[slot] = (epoch, o)
-                    expected.add(Update((slot, epoch), (o, values[o]), 1, epoch))
+                    expected.add(Update((slot, epoch), (o, ("quote", values[o])), 1, epoch))
                     seen.add(o)
                 await db.advance(changes)
                 changes = []

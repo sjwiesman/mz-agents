@@ -18,6 +18,10 @@ The [CLI test](tests/ddir/test_cli.py) runs install, run, serve and maintain in 
 
 [Assignment](src/mz_workflows/ddir/assignment.ddp) matches free slots in parallel at one cut. A four-slot oracle checks substitutions, duplicate completions and continuously hot owners across 40 epochs. [Resolver tests](tests/ddir/test_resolver.py) include equal payloads at newer versions, delayed read-only dependencies, a 32-ticket chain and compaction. Run `uv run python -m scripts.compare_resolver` with the SQL baseline commit available in Git and a reachable Materialize. This compares ordinary OCC only. The seeded run matched 799 tickets, including 566 retries, across 100 closed epochs.
 
+### Stage 3
+
+[Graph maintenance](src/mz_workflows/ddir/graph.ddp) joins calls by scoped question and exact consumed answer. Equal child answers repair parents inside the dataflow. A changed boundary asks the existing SDK to compose the affected range using pinned hits. [Graph tests](tests/ddir/test_graph.py) cover output reads, blocked children, switching branches, sealing and selective re-execution with two different transition budgets. The active graph is retained by reachability. A previous complete answer stays available for diagnostics. Retaining a disconnected suffix across a suspension and moving changed range composition entirely inside the dataflow are still open.
+
 ## Reference material
 
 The [SQL implementation notes](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/PLAN.md) describe SQL-specific tests and studies. The [formal model](formal/MODEL.md) defines the shared semantics. Run `formal/spec/check.sh` and `formal/lean/check.sh` after changes.

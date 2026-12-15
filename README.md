@@ -14,12 +14,13 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | What `read_at` means | A Materialize read timestamp pins the worker's transaction. | `ctx.read_at` still counts source milliseconds for deadlines. The runtime privately pins DDIR epoch E. Every dynamic lookup uses `as-of E`. Several epochs can share one source time. |
 | Who goes first | Dispatch follows the subscription queue. | Free slots go to the oldest waiting owners. An owner that immediately needs another attempt goes to the back. Tickets within a reply batch follow arrival order. |
 | How results commit | A relay writes timestamps back to tables. SQL resolves the surviving prefix and maintenance copies checkpoints. | The [resolver](src/mz_workflows/ddir/resolver.ddp) checks one closed batch against the prior heads. Successful writes feed the next epoch. A worker reply always enters a later epoch. |
+| How a caller follows a repair | A repair writes new parent proofs with new child IDs. | An edge holds the scoped question and the exact answer consumed. When a child returns the same answer, DDIR revalidates the edge directly. |
 | How state expires | Maintenance deletes obsolete engine records in Materialize. | [Proofs and witnesses](src/mz_workflows/ddir/graph.ddp) are replaced in the dataflow. The runtime trims lookup history through the oldest outstanding pin. |
 | What SQL readers see | Input and output views share one Materialize timeline. | A [bridge](src/mz_workflows/ddir/bridge.py) publishes each epoch's changed answers atomically. A SQL query can see newer inputs alongside older workflow answers. |
 
 **Example.** A quote waits for a worker at epoch 10. West costs $4 when a worker takes it at 12. West rises to $5 at 13. Even a fetch sent after that change reads $4 at 12. The $12 quote for three boxes can win its write but fails the live evidence check. The next invocation publishes $15. [Run this scenario](tests/ddir/test_quote.py) with `MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_quote.py`.
 
-**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal and timers. Helpers, loop repair, workflow output dependencies, effects, capacity and permanent decisions are migration work. Unsupported workflow declarations fail during installation. Use a fresh installation for each run. A disconnected worker or a failed bridge ends the experiment.
+**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal, timers, `compute`, `step`, incremental loops and workflow output dependencies. Effects, capacity and permanent decisions are migration work. Unsupported workflow declarations fail during installation. Use a fresh installation for each run. A disconnected worker or a failed bridge ends the experiment.
 
 ## Run the first workflow
 

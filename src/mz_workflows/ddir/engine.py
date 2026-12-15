@@ -21,7 +21,7 @@ from .server import RESOLVER, ROOT, Server, pulse, server
 
 PROGRAM = RESOLVER + (ROOT / "graph.ddp").read_text() + (ROOT / "assignment.ddp").read_text()
 TAILS = ("assigned", "live", "standing", "next_timer")
-LOOKUPS = ("blocked", "duplicates", "rows")
+LOOKUPS = ("blocked", "duplicates", "rows", "reuse", "seals")
 
 
 @dataclass(frozen=True)
@@ -30,41 +30,78 @@ class Assignment:
     epoch: int
     millis: int
     owner: tuple[str, str]
-    driver: str
+    fn: str
+    args: str
+
+
+type Question = tuple[str, str]
 
 
 @dataclass
 class Completion:
     job: Assignment
-    proof: Proof
+    proofs: list[Proof]
+    cached: dict[str, tuple[Question, str]]
+
+    def question(self, node: Proof) -> Question:
+        return (node.fn, "" if node.fn == self.job.owner[0] else node.args)
 
     def changes(self, ticket: int, epoch: int):
-        job, proof = self.job, self.proof
+        job = self.job
         yield from pulse(8, (job.slot, job.epoch), (), epoch)
-        yield from pulse(0, (ticket, job.owner, 1), (job.epoch, epoch, proof.eid), epoch)
-        yield from pulse(4, ticket, (proof.result or "", proof.deadline or 0), epoch)
-        for pos, source, key, value, blocked in proof.reads:
-            yield from pulse(5, ticket, (pos, source, key, value or "", int(blocked)), epoch)
+        yield from pulse(0, (ticket, job.owner, 1), (job.epoch, epoch, self.proofs[-1].eid), epoch)
+
+        # The ledger validates exact handles. Project them to stable questions
+        # only after verification. Repeated calls can share the same answer.
+        answers = {**self.cached, **{n.eid: (self.question(n), n.result or "") for n in self.proofs}}
+        unique = {}
+        for node in self.proofs:
+            q = self.question(node)
+            if q in unique and unique[q].result != node.result:
+                raise ProtocolError("inconsistent results for one question")
+            unique[q] = node
+        for q, node in unique.items():
+            yield from pulse(4, ticket, (q, (node.result or "", node.deadline or 0, int(node.gap))), epoch)
+            for pos, source, key, value, blocked in node.reads:
+                yield from pulse(5, ticket, (q, (pos, source, key, value or "", int(blocked))), epoch)
+            for pos, child in node.children.items():
+                target, result = answers[child]
+                seal = node.proposal is not None and pos == max(node.children)
+                yield from pulse(10, ticket, (q, (pos, target, result, int(seal))), epoch)
 
 
 async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment) -> Completion:
-    fn, key = job.owner
-    # Only the source clock crosses the SDK boundary. The connected worker
-    # cannot select a snapshot by changing the time in a Fetch message.
+    workflow, key = job.owner
     pin = pb.Frame(
-        id=uuid4().hex, read_at=str(job.millis), invoke=pb.Invoke(owner=f"{fn}:{key}", fn=fn, args=job.driver)
+        id=uuid4().hex, read_at=str(job.millis), invoke=pb.Invoke(owner=f"{workflow}:{key}", fn=job.fn, args=job.args)
     )
     ledger = Ledger(app, pin.invoke, job.millis)
+    cached = {}
     await socket.send(pin.SerializeToString())
     while True:
-        frame = decode(await socket.recv(), "fetch", "result", "failure", pin=pin)
+        frame = decode(await socket.recv(), "fetch", "lookup", "result", "failure", pin=pin)
         if frame.HasField("failure"):
             raise ProtocolError(f"worker failed: {frame.failure}")
         if frame.HasField("result"):
-            proofs = ledger.verify(frame.result)
-            if len(proofs) != 1:
-                raise ProtocolError("expected one root")
-            return Completion(job, proofs[0])
+            return Completion(job, ledger.verify(frame.result), cached)
+        if frame.HasField("lookup"):
+            lookup = frame.lookup
+            ledger.check_lookup(lookup)
+            question = (lookup.fn, lookup.args)
+            hits = await db.peek("seals" if lookup.step else "reuse", job.epoch, (job.owner, question))
+            hit = None
+            if hits:
+                [row] = hits
+                if not isinstance(row.value, str):
+                    raise ProtocolError("invalid child result")
+                if lookup.step:
+                    hit = (row.value,)
+                else:
+                    eid = uuid4().hex
+                    cached[eid] = (question, row.value)
+                    hit = (eid, row.value)
+            await socket.send(reply(pin, found=ledger.found(lookup, hit)))
+            continue
         fetch = frame.fetch
         ledger.check_fetch(fetch)
         key = (fetch.source, fetch.key)
@@ -100,7 +137,7 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
     tails = {name: await db.tail(name) for name in TAILS}
     slots = {}
     pins = {}
-    pending = [(3, Update(fn.driver.name, fn.name)) for fn in app.functions.values() if fn.driver]
+    pending = [(3, Update(fn.driver.name, (fn.name, fn.source))) for fn in app.functions.values() if fn.driver]
     millis = clock = 0
     due = None
     floor = 0
@@ -149,15 +186,17 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
         for row in assignments:
             assert isinstance(row.key, tuple) and isinstance(row.value, tuple)
             slot, assigned_at = row.key
-            owner, driver = row.value
-            assert isinstance(slot, int) and isinstance(driver, str)
+            owner, target = row.value
+            assert isinstance(slot, int) and isinstance(target, tuple)
+            callee, args = target
+            assert isinstance(callee, str) and isinstance(args, str)
             assert isinstance(owner, tuple) and len(owner) == 2
             fn, row_key = owner
             assert isinstance(fn, str) and isinstance(row_key, str)
             if assigned_at != epoch or row.time != epoch or slot in pins:
                 raise ProtocolError("invalid assignment")
             pins[slot] = epoch
-            slots[slot].put_nowait(Assignment(slot, epoch, millis, (fn, row_key), driver))
+            slots[slot].put_nowait(Assignment(slot, epoch, millis, (fn, row_key), callee, args))
         await publish(mirror, epoch, delta)
         # Tails through E are drained and every assignment is registered.
         # Only fetch arrangements need to retain older snapshots.
@@ -213,7 +252,7 @@ async def listen(
     async with await connect(db_url) as mirror:
         if await (await mirror.execute("SELECT manifest FROM installed")).fetchall() != [(app.manifest,)]:
             raise ProtocolError("deployment mismatch")
-        async with server(PROGRAM, 10, dataflow_workers) as db, asyncio.TaskGroup() as tasks:
+        async with server(PROGRAM, 11, dataflow_workers) as db, asyncio.TaskGroup() as tasks:
             sub = tasks.create_task(subscribe(db_url, events))
             engine = tasks.create_task(pump(app, db, mirror, events))
             try:
