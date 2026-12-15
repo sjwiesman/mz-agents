@@ -1,0 +1,79 @@
+"""The serial oracle sees the same tickets, never the dataflow's verdicts."""
+
+import asyncio
+from random import Random
+
+import pytest
+
+from mz_workflows.ddir.codec import Update, term
+from mz_workflows.ddir.server import RESOLVER, ServerError, pulse, server
+
+
+@pytest.fixture(params=[1, 4])
+def workers(request):
+    return request.param
+
+
+def test_resolver(workers):
+    async def check():
+        rng = Random(713)
+        async with server(RESOLVER, 1, workers) as db:
+            heads = {}
+            for epoch in range(1, 101):
+                changes = []
+                retry = set()
+                for ticket in range(1, rng.randrange(1, 18)):
+                    keys = rng.sample(range(1, 21), rng.randint(1, 4))
+                    writes = set(keys[: rng.randint(1, len(keys))])
+                    checks = {k: rng.choice([0, epoch - 1, epoch - 1, epoch - 1, rng.randrange(epoch)]) for k in keys}
+                    for k, seen in checks.items():
+                        changes.extend(
+                            pulse(0, (ticket, ("key", str(k)), int(k in writes)), (seen, epoch, str(ticket)), epoch)
+                        )
+                    if any(heads.get(k, (0, ""))[0] > seen for k, seen in checks.items()):
+                        retry.add(Update(ticket))
+                    else:
+                        heads.update({k: (epoch, str(ticket)) for k in writes})
+                rng.shuffle(changes)
+                await db.advance(changes)
+                assert set(await db.peek("retry", epoch)) == retry
+                assert set(await db.peek("current", epoch)) == {Update(("key", str(k)), v) for k, v in heads.items()}
+
+    asyncio.run(check())
+
+
+def test_pins(workers):
+    async def check():
+        program = """
+-- Keep a rate by zone. An idle second input can still change the result
+-- until its frontier has passed the requested snapshot.
+let a = input 0 : (List(int), (int, List(int)));
+let b = input 1 : (List(int), (int, List(int)));
+output "rates" = a + b;
+"""
+        async with server(program, 2, workers) as db:
+            tail = await db.tail("rates")
+            old = ("北\n:🌾", (-(2**63), '{"price":4}'))
+            new = (old[0], (2**63 - 1, '{"price":5}'))
+            with pytest.raises(ServerError, match="not closed"):
+                await db.peek("rates", 1)
+            await db.advance([(0, Update(*old))])
+            assert tail.drain(1) == [Update(*old, time=1)]
+            await db.advance([(0, Update(*old, diff=-1)), (0, Update(*new)), (1, Update("", (0, "")))])
+            assert set(tail.drain(2)) == {Update(*old, -1, 2), Update(*new, 1, 2), Update("", (0, ""), 1, 2)}
+            assert await db.peek("rates", 1, old[0]) == [Update(*old)]
+            assert not await db.peek("rates", 1, "")
+            assert await db.peek("rates", 2, "") == [Update("", (0, ""))]
+            with pytest.raises(ServerError, match="cannot feed"):
+                await db.request("feed mw 1 list() val=tuple(1,list()) time=1")
+            await db.request("trim mw::rates 2")
+            with pytest.raises(ServerError, match="read floor"):
+                await db.peek("rates", 1)
+
+    asyncio.run(check())
+
+
+def test_bounds():
+    for invalid in (-(2**63) - 1, 2**63, True):
+        with pytest.raises(ValueError):
+            term(invalid)

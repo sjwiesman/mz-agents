@@ -11,6 +11,11 @@ jobs:
       - run: scripts/build_ddir.sh
       - run: cargo test --locked --manifest-path vendor/differential-dataflow/Cargo.toml -p ddir-server
 
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.13'
+      - run: uv run --locked pytest -q tests/ddir/test_resolver.py
+
   formal:
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -1,0 +1,145 @@
+"""One private server with pipelined requests and progress-delimited tails."""
+
+import asyncio
+import os
+from collections import Counter
+from collections.abc import AsyncGenerator, Iterable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from itertools import count
+from pathlib import Path
+
+from .codec import Term, Update, term, updates
+
+ROOT = Path(__file__).parent
+RESOLVER = (ROOT / "resolver.ddp").read_text()
+
+
+class ServerError(RuntimeError):
+    pass
+
+
+@dataclass
+class Tail:
+    upper: int = 0
+    pending: list[Update] = field(default_factory=list)
+
+    def drain(self, epoch: int) -> list[Update]:
+        if self.upper <= epoch:
+            raise ServerError(f"incomplete tail at {epoch}, frontier {self.upper}")
+        net = Counter()
+        for row in self.pending:
+            if row.time <= epoch:
+                net[row.time, row.key, row.value] += row.diff
+        self.pending[:] = [r for r in self.pending if r.time > epoch]
+        return [Update(k, v, d, t) for (t, k, v), d in net.items() if d]
+
+
+class Server:
+    def __init__(self, writer: asyncio.StreamWriter, inputs: int):
+        self.writer, self.inputs = writer, inputs
+        self.epoch = 0
+        self.requests = count(1)
+        self.waiters: dict[str, asyncio.Future] = {}
+        self.rows: dict[str, list[Update]] = {}
+        self.tails: dict[str, Tail] = {}
+
+    async def read(self, reader: asyncio.StreamReader):
+        while line := await reader.readline():
+            tag, kind, *rest = line.decode().strip().split(" ", 2)
+            message = rest[0] if rest else ""
+            if kind == "frame":
+                name, size = message.split()
+                data = await reader.readexactly(int(size))
+                if name == "data":
+                    self.rows[tag].extend(updates(data))
+                elif name == "progress":
+                    if not data:
+                        raise ServerError("tail closed")
+                    self.tails[tag].upper = int.from_bytes(data, "little")
+                elif name != "schema":
+                    raise ServerError(message)
+            elif kind in ("ok", "err"):
+                waiter = self.waiters.pop(tag)
+                result = self.rows[tag] if tag in self.tails else self.rows.pop(tag)
+                if not waiter.done():
+                    if kind == "err":
+                        waiter.set_exception(ServerError(message))
+                    else:
+                        waiter.set_result(result)
+            else:
+                raise ServerError(line.decode())
+        raise ServerError("ddir_server exited")
+
+    async def request(self, command: str, *, tail: Tail | None = None) -> list[Update]:
+        tag = f"r{next(self.requests)}"
+        if tail is not None:
+            self.tails[tag] = tail
+        self.rows[tag] = tail.pending if tail is not None else []
+        done = self.waiters[tag] = asyncio.get_running_loop().create_future()
+        self.writer.write(f"{tag} {command}\n".encode())
+        await self.writer.drain()
+        return await done
+
+    async def tail(self, name: str) -> Tail:
+        tail = Tail()
+        await self.request(f"tail mw::{name} as corgi", tail=tail)
+        return tail
+
+    async def peek(self, name: str, epoch: int, key: Term | None = None) -> list[Update]:
+        arg = "" if key is None else " " + term(key)
+        return await self.request(f"peek mw::{name}{arg} as-of {epoch} as corgi")
+
+    async def advance(self, rows: Iterable[tuple[int, Update]] = ()) -> int:
+        """Only the input pump seals epochs. Worker reads may overlap a batch."""
+        epoch = self.epoch + 1
+        commands = ["open"]
+        for channel, row in rows:
+            commands.append(
+                f"feed mw {channel} {term(row.key)} val={term(row.value)} "
+                f"diff={term(row.diff)} time={row.time or epoch}"
+            )
+        commands.extend(f"seal mw {i} {epoch + 1}" for i in range(self.inputs))
+        # A single barrier flushes all tails for this batch, including empty ones.
+        commands.extend(["spin", "shut"])
+        await self.request("\n".join(commands))
+        self.epoch = epoch
+        return epoch
+
+
+def pulse(channel: int, key: Term, value: Term, epoch: int):
+    """One input row visible only at this epoch."""
+    yield channel, Update(key, value, 1, epoch)
+    yield channel, Update(key, value, -1, epoch + 1)
+
+
+def binary() -> Path:
+    default = ROOT.parents[2] / "vendor/differential-dataflow/target/debug/ddir_server"
+    return Path(os.environ.get("MZ_WORKFLOWS_DDIR_SERVER", default))
+
+
+@asynccontextmanager
+async def server(program: str, inputs: int, workers: int = 1) -> AsyncGenerator[Server]:
+    if not binary().is_file():
+        raise FileNotFoundError("Build DDIR with scripts/build_ddir.sh or set MZ_WORKFLOWS_DDIR_SERVER")
+    process = await asyncio.create_subprocess_exec(
+        binary(),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        env={**os.environ, "DDIR_WORKERS": str(workers), "DDIR_BIND": "127.0.0.1:0", "DDIR_WS_BIND": "127.0.0.1:0"},
+    )
+    assert process.stdin and process.stdout
+    client = Server(process.stdin, inputs)
+    try:
+        async with asyncio.TaskGroup() as group:
+            reader = group.create_task(client.read(process.stdout))
+            try:
+                await client.request(f"load mw begin\n{program}\nmw end-load")
+                yield client
+            finally:
+                reader.cancel()
+    finally:
+        process.stdin.close()
+        if process.returncode is None:
+            process.terminate()
+        await process.wait()

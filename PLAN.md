@@ -4,6 +4,10 @@
 
 Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) on `ddir-runtime` only. Never merge this branch into `main`. Keep the SQL engine through the first end-to-end DDIR quote. Then remove it here and use a separate checkout of [`a63416b`](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30) for SQL comparisons. Keep Materialize for application inputs and public outputs.
 
+### Stage 0
+
+[The resolver](src/mz_workflows/ddir/resolver.ddp) carries winning versions and values across epochs. Run `scripts/build_ddir.sh` and `uv run pytest -q tests/ddir/test_resolver.py`. The tests compare 100 epochs to a serial execution on one and four dataflow workers and hold a delayed read through an update and compaction.
+
 ## SQL engine reference
 
 [One native ordering feed and one dispatch feed](docs/protocol.md#worker-concurrency) drive the installed runtime. It uses the same resolver for graph proofs, reservations, settlement and permanent decisions. Each key carries its own version bound. A fresh shortage can publish an explicit subset of alternate writes without changing any balance. See the [implementation decision](docs/plans/2026-12-14-blind-writes.md) for limits and measurements. The [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md) record the earlier stages.
