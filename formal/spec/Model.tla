@@ -125,6 +125,8 @@ Spec == Init /\ [][Next]_vars
 \* Epochs are indivisible. All tickets at an assignment cut see the
 \* same prefix even if the source clock advances between their fetches.
 ClosedCut == \A i \in 1..last : \A j \in (last+1)..4 : Epoch(i) < Epoch(j)
+\* A denial binds its fallback but cannot spend a unit or create a hold.
+ChargesRequireBinding == Applied \subseteq Winners
 Equivalent == Image = Serial(last)
 Converged == Round(Survivors) = Survivors
 Final == [][Winners' \cap (1..last) = Winners /\ Applied' \cap (1..last) = Applied]_vars

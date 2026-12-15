@@ -151,3 +151,20 @@ theorem stale_reply (slot old current : Nat) (later : old < current) :
   simp [release, Nat.ne_of_gt later]
 
 end MzAgents.Assignment
+
+namespace MzAgents.Capacity
+
+/-- Local replacements charge the difference. Promotion costs zero. -/
+theorem replaceUnits (other old target : Int) :
+    (other + old) + (target - old) = other + target := by omega
+
+/-- Every charge retired by a clean sample settled by its start pin. -/
+theorem cleanSample (pin : Nat) (outstanding : Nat → Prop)
+    (clean : ¬ ∃ t, outstanding t ∧ pin < t) :
+    ∀ t, outstanding t → t ≤ pin := by
+  intro t ht
+  apply Nat.le_of_not_lt
+  intro h
+  exact clean ⟨t, ht, h⟩
+
+end MzAgents.Capacity

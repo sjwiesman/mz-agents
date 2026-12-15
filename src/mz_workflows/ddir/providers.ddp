@@ -72,10 +72,13 @@ let denied = failures | map((r, (o, (kind, _, _, v, _, _), _, _, _, _, _)) -> ((
 let indexed = proposals_for_service | map((r, (o, (kind, name, k, v, can, delay), old, answer, op, since)) ->
     ((r, o, kind, v), (name, k, can, delay, old, answer, op, since)));
 let permitted = indexed - (indexed | join(denied, (key, (v, _)) -> (key, v)));
-let offers = permitted
+let options = permitted
     | map(((r, o, kind, v), (name, k, can, delay, old, answer, op, since)) ->
         (r, (o, (kind, name, k, v, can, delay), old, answer, op, since))) | min;
-output "offers" = offers;
-
--- Workflow names cannot be empty. That leaves an unambiguous namespace
--- for resource requests in the same fair scheduler and slot pool.
+-- Local capacity operations settle in the dataflow. Keep the external
+-- offer index free of calls that must never be sent to a provider.
+let local_names = input 23 : (List(int), ());
+let local_offers = options | map((r, (o, (kind, name, k, v, can, delay), old, answer, op, since)) ->
+    (name, (r, o, kind, k, v, can, delay, old, answer, op, since)))
+    | join(local_names, (name, ((r, o, kind, k, v, can, delay, old, answer, op, since), _)) ->
+        (r, (o, (kind, name, k, v, can, delay), old, answer, op, since)));

@@ -19,11 +19,15 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | What survives suspension | A prior complete graph can keep a disconnected loop suffix available for reuse. | DDIR keeps reachable nodes and the last complete value. A detached suffix may need to run again. The SDK still composes changed ranges. |
 | What reserves an operation | A winning proposal creates an open operation in SQL. | A [worker assignment](src/mz_workflows/ddir/assignment.ddp) holds the resource and its budget. Delivery checks the offer at a fresh source cut. Only the original slot and epoch can settle it. A skipped offer leaves no delivery log entry. |
 | How many calls can start | Multiple calls can win against the same budget in one batch. | [Budget checks](src/mz_workflows/ddir/budgets.ddp) admit at most one new call per shared lane per epoch. Independent lanes can start together. A promotion occupies a slot without contacting a provider. |
+| How admission is ordered | One SQL prefix orders protected inputs, settlements and capacity tickets. | [Admission](src/mz_workflows/ddir/admission.ddp) applies source revisions and prior review outcomes first. It then resolves final tickets in arrival order. [Local allocations](src/mz_workflows/ddir/allocations.ddp) follow in resource order, one winner per partition per cut. Disjoint requests can win together. |
+| When a decision can retry | Missing supply installs a witness on that partition. | An unpriced final request parks until a guarded source changes. An unrelated edit can cause an extra evaluation. A declined hold watches its quoted partitions. A declined commit stays final. |
+| How a stock sample retires purchases | A sample may retire a covered prefix and stay unavailable until a later clean read. | [Sampling](src/mz_workflows/ddir/samples.ddp) discards the entire count if a purchase overlaps. A new count must start after every settlement it retires. The balance disappears while a purchase is in flight. |
+| What numbers fit | SQL uses numeric arithmetic for aggregate balances. | DDIR uses signed 64-bit integers. Keep all intermediate products, sums and time arithmetic in range. |
 | What SQL readers see | Input and output views share one Materialize timeline. | A [bridge](src/mz_workflows/ddir/bridge.py) publishes each epoch's changed answers atomically. A SQL query can see newer inputs alongside older workflow answers. |
 
 **Example.** A quote waits for a worker at epoch 10. West costs $4 when a worker takes it at 12. West rises to $5 at 13. Even a fetch sent after that change reads $4 at 12. The $12 quote for three boxes can win its write but fails the live evidence check. The next invocation publishes $15. [Run this scenario](tests/ddir/test_quote.py) with `MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_quote.py`.
 
-**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal, timers, `compute`, `step`, incremental loops and workflow output dependencies. It also runs `observe`, TTLs, rolling budgets, `maintain`, `commit`, promotion, undo and SDK sagas. Capacity and permanent decisions are migration work. Unsupported workflow declarations fail during installation. Use a fresh installation for each run. Worker slots last for one connection. There is no reconnect or recovery protocol. The delivery log keeps history even after DDIR expires an answer.
+**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal, timers, `compute`, `step`, incremental loops and workflow output dependencies. It also runs `observe`, TTLs, rolling budgets, `maintain`, `commit`, promotion, undo and SDK sagas. It supports final decisions, atomic pages, review outcomes, capacity and sampled stock. These [admission tests](tests/ddir/test_admission.py) cover competing tickets, a one-epoch vote, a withdrawn order and an input that changes and changes back. The examples run with scripted model replies in CI. Use a fresh installation for each run. Worker slots last for one connection. There is no reconnect or recovery protocol. The delivery log keeps history even after DDIR expires an answer.
 
 ## Run the first workflow
 
@@ -43,7 +47,17 @@ uv run mz-workflows run my_app:app
 uv run mz-workflows serve my_app:app
 ```
 
-Query `mw.workflow_outputs` for live results and `mw.decision_status` for the last completed result and its validity. Run `uv run mz-workflows maintain` to reclaim superseded mirror rows.
+Query `mw.workflow_outputs` for live results and `mw.decision_status` for the last completed result and its validity. Read permanent results from `mw.final_outputs`, open reviews from `mw.pending_decisions` and current limits from `mw.capacity_usage`. Run `uv run mz-workflows maintain` to reclaim superseded mirror rows.
+
+## Read the dataflow
+
+[The runtime](src/mz_workflows/ddir/engine.py) loads these files in order. Each file explains its inputs and why the next relation is needed.
+
+1. [Resolve tickets](src/mz_workflows/ddir/resolver.ddp) and [identify ready rows](src/mz_workflows/ddir/inputs.ddp).
+2. [Reconcile stock](src/mz_workflows/ddir/samples.ddp) and [bind permanent decisions](src/mz_workflows/ddir/admission.ddp).
+3. [Attach nodes](src/mz_workflows/ddir/nodes.ddp), [compare receipts](src/mz_workflows/ddir/receipts.ddp) and [find the first stale read](src/mz_workflows/ddir/graph.ddp).
+4. [Find authorized operations](src/mz_workflows/ddir/providers.ddp), [apply local changes](src/mz_workflows/ddir/allocations.ddp) and [check rolling budgets](src/mz_workflows/ddir/budgets.ddp).
+5. [Assign free workers](src/mz_workflows/ddir/assignment.ddp). The next closed epoch incorporates their replies.
 
 ## SQL reference guide
 

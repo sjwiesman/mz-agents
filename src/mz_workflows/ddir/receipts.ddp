@@ -25,13 +25,11 @@ let by_resource = attached_uses | map((n, (p, r, req, wait, expected)) -> (r, (n
 --
 -- Reply = (owner, request, operation, answer, success, since, expiry).
 -- The bridge uses kind 3 for a promotion and 4 for an undo.
-let settlements = input 12 : ((int, int), (List(int),
-    ((List(int), List(int)), (int, List(int), List(int), List(int), int, int),
-     List(int), List(int), int, int, int)));
-let settled = settlements
-    | join(busy, (_, ((r, answer), (fn, key))) -> ((fn, key, r), answer))
-    | filter(((fn, key, r), _) -> ((fn len, 0) eq, (key, r) eq) all)
-    | map(((_, _, r), answer) -> (r, answer));
+-- A local allocation uses the same receipt format. It needs no worker
+-- slot. Its verdict at the close of E becomes readable at E + 1.
+var local_records : (List(int), ((List(int), List(int)), (int, List(int), List(int), List(int), int, int),
+    List(int), List(int), int, int, int));
+let settled = external + local_records;
 
 -- Keep the last successful external state, including a transferred hold.
 -- Undo removes it. A refusal leaves the previous receipt in force. An
@@ -58,7 +56,15 @@ set records = active;
 var refused : (List(int), ((List(int), List(int)), (int, List(int), List(int), List(int), int, int),
     List(int), List(int), int, int, int));
 let rejected = settled - applied;
-let failures = (refused - (refused | join(applied, (r, (v, _)) -> (r, v)))) + rejected;
+-- A declined hold can become possible after a restock or release.
+-- Watch only its own partitions. A declined commit stays definitive.
+var watched : (List(int), (List(int), int, int, int, int));
+let snapshots = preliminary | map(((k, _), (a, p, n, h)) -> ((k, a, p, n, h), ()));
+let stable = watched | map((r, snap) -> (snap, r)) | join(snapshots, (snap, (r, _)) -> (r, snap));
+let refresh = watched - stable | map((r, _) -> (r, ())) | distinct;
+let forgotten = refresh + (applied | map((r, _) -> (r, ()))) | distinct;
+let refused_now = refused + rejected;
+let failures = refused_now - (refused_now | join(forgotten, (r, (v, _)) -> (r, v)));
 set refused = failures;
 let outcomes = active + failures;
 output "receipts" = outcomes;

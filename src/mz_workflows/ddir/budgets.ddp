@@ -77,4 +77,4 @@ let defer = (races - first_in_lane) | map((_, r) -> (r, ())) | distinct;
 let funded = affordable - (affordable | join(defer, (r, (v, _)) -> (r, v)));
 let services = funded | map((r, _) -> (((0, 0) range, r), ((0, 0) range, r)));
 let demand = evaluations + services;
-output "next_timer" = deadlines + promotions + expires + refunds | min;
+output "next_timer" = deadlines + promotions + expires + refunds + sample_deadlines | min;

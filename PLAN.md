@@ -26,6 +26,10 @@ The [CLI test](tests/ddir/test_cli.py) runs install, run, serve and maintain in 
 
 [Receipts](src/mz_workflows/ddir/receipts.ddp) attach observations and actions to the graph. [Offers](src/mz_workflows/ddir/providers.ddp) require current authority at dispatch and a second check before send. [Delivery tests](tests/ddir/test_providers.py) withdraw an owner on both sides of that check, share a rolling budget across two workers and expire a cached observation on an idle source. Run the [invoices demo](examples/workflows/invoices/demo.py) to exercise timer moves and receipt reuse. The [README](README.md#where-ddir-differs-from-sql) describes conservative budget arbitration and the remaining gaps.
 
+### Stage 5
+
+[Admission](src/mz_workflows/ddir/admission.ddp) guards input revisions, binds pages as a unit and settles pending decisions from the first eligible closed row. [Local operations](src/mz_workflows/ddir/allocations.ddp) consume only the difference on replacement. [Stock samples](src/mz_workflows/ddir/samples.ddp) retire covered purchases without cumulative counters. Run `MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_admission.py tests/examples`. The SQL bridge publishes balances, bindings and pending reviews together. The [README](README.md#where-ddir-differs-from-sql) records order, retry and arithmetic differences.
+
 ## Reference material
 
 The [SQL implementation notes](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/PLAN.md) describe SQL-specific tests and studies. The [formal model](formal/MODEL.md) defines the shared semantics. Run `formal/spec/check.sh` and `formal/lean/check.sh` after changes.

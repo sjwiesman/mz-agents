@@ -57,3 +57,49 @@ SELECT DISTINCT ON (resource) * FROM delivery_log
 WHERE kind = 'observe'
 ORDER BY resource, epoch DESC;
 CREATE INDEX answers_idx ON answer_heads (resource);
+
+-- Bindings keep their original admission time even after a review.
+-- Application views may feed eligible outcomes back through input_rows.
+CREATE MATERIALIZED VIEW final_bindings AS
+SELECT workflow || ':' || row_key AS k, workflow, row_key,
+       b->>'id' AS ticket, (b->>'start')::bigint AS epoch,
+       b->>'completion' AS current_ticket, (b->>'end')::bigint AS current_epoch,
+       b->'body' AS body, b->'body'->>'source' AS source,
+       b->'body'->'resolution' AS resolution, coalesce(b->'body'->>'status', 'direct') AS status
+FROM (
+    SELECT workflow, row_key, encoded::jsonb AS b FROM mirror_heads
+    WHERE kind = 'bindings' AND encoded IS NOT NULL
+) rows;
+CREATE INDEX binding_key ON final_bindings (workflow, row_key);
+
+CREATE VIEW pending_decisions AS
+SELECT ticket AS admission_id, workflow, row_key, epoch AS admitted_at,
+       (body->>'request')::jsonb AS request, (body->>'encoded')::jsonb AS proposed
+FROM final_bindings WHERE status = 'pending';
+CREATE INDEX pending_key ON pending_decisions (admission_id);
+
+CREATE MATERIALIZED VIEW final_outputs AS
+SELECT workflow, row_key, body->>'encoded' AS encoded, (body->>'encoded')::jsonb AS value,
+       current_ticket AS ticket, current_epoch AS epoch
+FROM final_bindings WHERE status <> 'pending';
+CREATE INDEX final_key ON final_outputs (workflow, row_key);
+
+-- The balance and the decision that changed it share one mirror commit.
+CREATE TABLE registrations (prefix text, source text, field text, price_field text);
+CREATE VIEW capacities AS SELECT * FROM registrations;
+CREATE INDEX capacity_key ON capacities (prefix);
+CREATE VIEW capacity_balances AS
+SELECT *, total * price + held AS used, supply - (total * price + held) AS available
+FROM (
+    SELECT workflow AS k, (encoded::jsonb->>0)::numeric AS supply,
+           (encoded::jsonb->>1)::numeric AS price, (encoded::jsonb->>2)::numeric AS total,
+           (encoded::jsonb->>3)::numeric AS held
+    FROM mirror_heads WHERE kind = 'balances' AND encoded IS NOT NULL
+) balances;
+CREATE INDEX balance_key ON capacity_balances (k);
+
+CREATE VIEW capacity_usage AS
+SELECT c.source, c.field, substring(b.k FROM length(c.prefix) + 1) AS partition_key,
+       b.supply, b.used, b.available
+FROM capacity_balances b JOIN capacities c ON left(b.k, length(c.prefix)) = c.prefix;
+CREATE INDEX usage_key ON capacity_usage (source, field, partition_key);

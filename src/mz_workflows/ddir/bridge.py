@@ -1,5 +1,6 @@
 """Closed application inputs in, append-only public answers out."""
 
+import json
 from collections import defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from dataclasses import dataclass
@@ -15,16 +16,9 @@ from .codec import Update
 from .server import ROOT
 
 
-class UnsupportedWorkflow(ValueError):
-    """An application needs an engine feature outside this branch's current coverage."""
-
-
 def validate(app: App):
     if not any(fn.driver for fn in app.functions.values()):
         raise ValueError("expected a workflow")
-    for fn in app.functions.values():
-        if fn.final or app.capacities:
-            raise UnsupportedWorkflow(f"{fn.name}: DDIR does not yet support final decisions or capacity")
 
 
 def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Connection], None] | None = None):
@@ -36,6 +30,8 @@ def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Conn
     for statement in (ROOT / "bridge.sql").read_text().split(";"):
         if statement.strip():
             conn.execute(cast(LiteralString, statement))
+    for c in app.capacities.values():
+        conn.execute("INSERT INTO registrations VALUES (%s,%s,%s,%s)", (c.prefix, c.over.name, c.limit, c.price))
     if setup:
         setup(conn)
         conn.execute("SET search_path=mw")
@@ -53,13 +49,18 @@ class Cut:
 async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
     """A frontier F closes every native timestamp strictly less than F."""
     pending = defaultdict(list)
+    snapshot = None
     async for stamp, progress, diff, source, key, payload in stream:
         t = int(stamp)
         if not progress:
-            if key is None:
+            if source == "":
+                snapshot = t
+            elif key is None:
                 pending[t].append((2, Update(source, (), int(diff))))
             else:
                 pending[t].append((1, Update((source, key), payload, int(diff))))
+            continue
+        if snapshot is None or t <= snapshot:
             continue
         for closed in sorted(k for k in pending if k < t):
             yield Cut(closed, pending.pop(closed))
@@ -80,7 +81,31 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
             if row.diff > 0:
                 if batch.get(key) is not None:
                     raise ValueError("multiple current answers")
-                batch[key] = row.value
+                if kind == "balances":
+                    batch[key] = json.dumps(row.value)
+                elif kind == "bindings":
+                    assert isinstance(row.value, tuple)
+                    admission, start, raw, value, pending, proof, end = row.value
+                    assert isinstance(raw, str) and isinstance(proof, str)
+                    body = json.loads(raw)
+                    if proof:
+                        body.update(
+                            status="resolved", resolution=json.loads(proof), admission_id=admission, admitted_at=start
+                        )
+                    elif not pending and "source" in body:
+                        body = {k: body[k] for k in ("workflow", "key", "owner")}
+                    body["encoded"] = value
+                    batch[key] = json.dumps(
+                        dict(
+                            id=admission,
+                            start=start,
+                            end=end,
+                            body=body,
+                            completion=f"{epoch}:{admission}" if proof else admission,
+                        )
+                    )
+                else:
+                    batch[key] = row.value
             else:
                 batch.setdefault(key, None)
     if batch:

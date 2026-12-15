@@ -1,0 +1,130 @@
+"""A permanent result must never depend on an obsolete read or a partial transfer."""
+
+import asyncio
+
+import pytest
+
+from examples.sandbox import sandbox
+from examples.workflows.trading import app as trading, schema
+from mz_workflows import App, Ctx
+from mz_workflows.ddir.codec import Update
+from mz_workflows.ddir.engine import INPUTS, PROGRAM
+from mz_workflows.ddir.server import pulse, server
+from mz_workflows.sdk import worker
+from tests.ddir.test_quote import Order, Rate, running, wait
+from tests.sdk.test_finalize import application, contract
+
+
+def test_aba_before_binding(mz, monkeypatch):
+    async def run():
+        app = App("bind")
+        orders = app.view("app.orders", "id", Order)
+        rates = app.view("app.rates", "zone", Rate)
+        calls = []
+
+        @app.workflow(over=orders, reads=[rates], final=True)
+        async def issue(ctx: Ctx, order: Order) -> int:
+            rate = ctx.rows(rates)[order.zone]
+            calls.append(rate.price)
+            return ctx.finalize(rate.price)
+
+        ready = asyncio.Event()
+        release = asyncio.Event()
+        original = worker.evaluate
+
+        async def delay(*args):
+            value = await original(*args)
+            if not ready.is_set():
+                ready.set()
+                await release.wait()
+            return value
+
+        monkeypatch.setattr(worker, "evaluate", delay)
+        async with running(mz, app) as db:
+            await ready.wait()
+            for price in [9, 4]:
+                db.execute("UPDATE app.rates SET price=%s WHERE zone='West'", (price,))
+            release.set()
+            await wait(db, "SELECT value FROM mw.final_outputs", [(4,)])
+            assert calls == [4, 4]
+
+    asyncio.run(run())
+
+
+def test_overlapping_pages_are_indivisible(mz):
+    def setup(db):
+        db.execute("CREATE TABLE app.pages(symbol text, orders jsonb)")
+        db.execute("""INSERT INTO app.pages VALUES
+          ('a','[{"id":"x"},{"id":"y"}]'),
+          ('b','[{"id":"y"},{"id":"z"}]'),
+          ('c','[{"id":"w"},{"id":"w"}]')""")
+
+    async def run():
+        app, _ = application(contract)
+        async with sandbox(app, setup, workers=2) as demo:
+            async with asyncio.timeout(30):
+                await demo.drain.wait()
+            rows = demo.rows("SELECT row_key, value, ticket FROM final_outputs")
+            assert len(rows) == 2 and len({t for _, _, t in rows}) == 1
+            assert {k for k, v, _ in rows if k == v} in ({"x", "y"}, {"y", "z"})
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_ordered_admission_and_fleeting_vote(workers):
+    async def run():
+        async with server(PROGRAM, INPUTS, workers) as db:
+            rows = [(6, Update((), 100)), (1, Update(("cap", "x"), "value")), (15, Update(("cap", "x"), ("x", 10, 1)))]
+            await db.advance(rows)
+            edits = []
+            # First ticket cannot fund its own gross debit with its credit.
+            # Its denial leaves enough for a hold but not for the last request.
+            for t, units, credit, pending in [(1, 11, 6, 0), (2, 6, 0, 1), (3, 5, 0, 0)]:
+                key = ("claim", str(t))
+                edits.extend(pulse(0, (t, key, 1), (1, 2, ""), 2))
+                edits.extend(pulse(18, t, (key, str(t), "{}", "yes", "no", pending), 2))
+                edits.extend(pulse(19, t, ("x", units, credit, pending), 2))
+            edits.extend(pulse(20, 2, (("vote", "2", "approve"), (1, "yes")), 2))
+            await db.advance(edits)
+            assert [r.value for r in await db.peek("balances", 2)] == [(10, 1, 0, 6)]
+            assert sorted(
+                (r.key, r.value[3], r.value[4]) for r in await db.peek("bindings", 2) if isinstance(r.value, tuple)
+            ) == [
+                (("claim", "1"), "no", 0),
+                (("claim", "2"), "yes", 1),
+                (("claim", "3"), "no", 0),
+            ]
+            # There are no worker slots. The row lives for exactly one epoch.
+            await db.advance([*pulse(1, ("vote", "2"), "ok", 3), *pulse(17, ("vote", "2"), ("approve", "ok"), 3)])
+            await db.advance()
+            assert [r.value for r in await db.peek("balances", 4)] == [(10, 1, 6, 0)]
+            assert [r.value[5] for r in await db.peek("bindings", 4, ("claim", "2")) if isinstance(r.value, tuple)] == [
+                "ok"
+            ]
+
+    asyncio.run(run())
+
+
+def test_desk_withdrawal_and_vote_tie(mz):
+    def setup(db):
+        schema.simulate(db, "scripted.sql")
+        db.execute("UPDATE sim.listings SET window_ms=60000")
+
+    async def run():
+        async with sandbox(trading.app, setup) as demo, asyncio.timeout(45):
+            schema.script(demo.db, "outputs.sql")
+            demo.db.execute("INSERT INTO sim.orders(id,symbol,quantity) VALUES ('A','ABC',50)")
+            while not (pending := demo.rows("SELECT approval_id FROM app.trades WHERE status='pending'")):
+                await asyncio.sleep(0.05)
+            demo.db.execute("DELETE FROM sim.orders")
+            demo.db.execute(
+                """INSERT INTO sim.reviews VALUES
+                (%s,'b','second',true,true),(%s,'a','first',false,true)""",
+                pending[0] * 2,
+            )
+            await wait(demo.db, "SELECT value->>'status' FROM final_outputs", [("rejected",)])
+            assert demo.rows("SELECT resolution->>'reviewer' FROM final_bindings") == [("first",)]
+            assert demo.rows("SELECT buy_room,sell_room FROM app.positions") == [(100, 100)]
+
+    asyncio.run(run())

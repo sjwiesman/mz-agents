@@ -10,9 +10,13 @@ let completed_nodes = graph | filter((_, (v, _, _)) -> (v len, 0) gt)
 let publishable = anchors - (anchors | map(((o, q), _) -> (o, q))
     | join(collisions, (o, (q, _)) -> ((o, q), ())));
 let completed = completed_nodes | join(publishable, ((o, _), (v, _)) -> (o, v));
-let output_keys = present | map(((fn, k), _) -> (fn, k))
+-- Permanent outputs have no live producer. An unbound key, including
+-- one awaiting a decision, remains an observable absence until it closes.
+let driver_names = present | map(((fn, k), _) -> (fn, k));
+let reactive = driver_names - (driver_names | join(final_names, (fn, (k, _)) -> (fn, k)));
+let output_keys = reactive
     | join(names, (fn, (k, name)) -> ((name, k), (fn, k)));
-let outputs = completed | map(((fn, k), v) -> (fn, (k, v)))
+let outputs = completed + terminal | map(((fn, k), v) -> (fn, (k, v)))
     | join(names, (_, ((k, v), name)) -> ((name, k), v));
 let producers = output_keys | map((k, o) -> (o, k))
     | join(attached, (_, (k, n)) -> (k, n));
@@ -21,7 +25,7 @@ let unfinished = announced - (announced | join(outputs, (k, _) -> (k, ())));
 let blocked_views = blocked_sources + (blocked_workflows | join(names, (_, (_, name)) -> (name, ())));
 let all_rows = unique_rows + outputs;
 let unusable = duplicates + unfinished;
-let occupied_keys = (counts | map((k, _) -> (k, ()))) + announced;
+let occupied_keys = (counts | map((k, _) -> (k, ()))) + announced + (outputs | map((k, _) -> (k, ()))) | distinct;
 
 -- 5. Validate local evidence at its original position.
 --

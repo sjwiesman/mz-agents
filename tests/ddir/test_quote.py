@@ -163,6 +163,8 @@ def test_closed_source_cuts():
     from mz_workflows.ddir.codec import Update
 
     async def rows():
+        yield 9, True, None, None, None, None
+        yield 10, False, 1, "", "", ""
         yield 10, False, 1, "limit", "x", "4"
         yield 10, True, None, None, None, None
         yield 10, False, -1, "limit", "x", "8"
@@ -171,7 +173,6 @@ def test_closed_source_cuts():
 
     async def run():
         stream = cuts(rows())
-        assert (await anext(stream)).time == 9
         first = await anext(stream)
         assert first.time == 10
         assert first.rows == [(1, Update(("limit", "x"), "4")), (1, Update(("limit", "x"), "8", -1))]

@@ -1,0 +1,53 @@
+let slots = input 7 : (int, ());
+let done = input 8 : ((int, int), ()) | distinct;
+let tick = input 9 : ((), int);
+
+-- A slot can be busy across many epochs. Only a completion for this exact
+-- (slot, assignment epoch) returns it to the pool. A delayed duplicate
+-- cannot free a slot already serving a different invocation.
+var busy : ((int, int), (List(int), List(int)));
+let clock = input 6 : ((), int);
+
+-- When can we use a saved answer?
+--
+-- A driver is a row that asks a workflow to run. For example, order A17
+-- asks quote to price three boxes. Its owner is the pair (quote, A17).
+-- The worker can read more rows as it runs. We save those reads with the
+-- answer. Only a change to one of them can make the answer stale.
+--
+-- The resolver above decides who may replace a proof. It does not certify
+-- that the facts in that proof are still true. A worker may have read $4
+-- just before the price rose to $5. This file keeps the $12 answer out of
+-- the live output, even if its ticket wins.
+
+-- 1. Decide what a worker would see at each key.
+--
+-- Sources arrive as signed changes. A missing key is a valid answer. Two
+-- copies, even two identical copies, mean the source cannot answer yet.
+-- A source still loading blocks every key, including keys with no row.
+let rows = input 1 : ((List(int), List(int)), List(int));
+let blocked_sources = input 2 : (List(int), ()) | distinct;
+-- Map a driver source to the workflow and the public name of its output.
+let bindings = input 3 : (List(int), (List(int), List(int)));
+let drivers = bindings | map((s, (fn, _)) -> (s, fn));
+let names = bindings | map((_, pair) -> pair);
+let counts = rows | map((k, _) -> (k, ())) | count;
+let duplicates = counts | filter((_, n) -> (n, 1) ne) | map((k, _) -> (k, ()));
+let unique_rows = rows - (rows | join(duplicates, (k, (v, ())) -> (k, v)));
+
+-- A driver can start work only if both checks passed. Keep a separate
+-- presence test for withdrawal. A blocked or duplicate driver cannot
+-- authorize dropping a prior answer.
+let by_source = unique_rows | map(((s, k), v) -> (s, (k, v)));
+let ready = by_source - (by_source | join(blocked_sources, (s, (kv, ())) -> (s, kv)));
+let driving = ready | join(drivers, (_, ((k, v), fn)) -> ((fn, k), v));
+let present = counts
+    | map(((s, k), _) -> (s, k))
+    | join(drivers, (_, (k, fn)) -> ((fn, k), ()));
+let blocked_drivers = drivers
+    | join(blocked_sources, (_, (fn, ())) -> (fn, ()));
+
+-- A source revision uses ticket zero. It can invalidate a permanent
+-- decision, but it cannot supply a node or a receipt.
+let owners = resolve::accepted | filter((t, _) -> (t, 0) gt)
+    | map((t, (owner, _)) -> (t, owner));

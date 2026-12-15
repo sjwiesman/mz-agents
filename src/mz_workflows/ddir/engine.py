@@ -12,18 +12,30 @@ from websockets.asyncio.server import ServerConnection, serve
 from mz_workflows import App
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError, decode, reply
-from mz_workflows.runtime.evidence import Ledger, Proof
+from mz_workflows.runtime.evidence import FinalProof, Ledger, Proof
 from mz_workflows.runtime.prefix import connect
 
+from .admission import decision, project, sampling
 from .bridge import Cut, cuts, publish, validate
 from .codec import Update
-from .providers import Check, Settlement, answers, costs, deliver, intents
+from .providers import Check, Settlement, answers, costs, deliver, intents, local_history
 from .server import RESOLVER, ROOT, Server, pulse, server
 
-INPUTS = 15
-PARTS = ("nodes", "receipts", "graph", "providers", "budgets", "assignment")
+INPUTS = 28
+PARTS = (
+    "inputs",
+    "samples",
+    "admission",
+    "nodes",
+    "receipts",
+    "graph",
+    "providers",
+    "allocations",
+    "budgets",
+    "assignment",
+)
 PROGRAM = RESOLVER + "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
-TAILS = ("assigned", "live", "standing", "next_timer")
+TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations", "next_timer")
 LOOKUPS = ("blocked", "duplicates", "rows", "reuse", "seals", "offers", "receipts", "limits")
 
 
@@ -54,6 +66,10 @@ class Completion:
         yield from pulse(8, (job.slot, job.epoch), (), epoch)
         yield from pulse(0, (ticket, job.owner, 1), (job.epoch, epoch, self.proofs[-1].eid), epoch)
 
+        if isinstance(root := self.proofs[-1], FinalProof):
+            yield from decision(app, job, root, ticket, epoch)
+            return
+
         # The ledger validates exact handles. Project them to stable questions
         # only after verification. Repeated calls can share the same answer.
         answers = {**self.cached, **{n.eid: (self.question(n), n.result or "") for n in self.proofs}}
@@ -67,6 +83,11 @@ class Completion:
             yield from pulse(4, ticket, (q, (node.result or "", node.deadline or 0, int(node.gap))), epoch)
             for pos, source, key, value, blocked in node.reads:
                 yield from pulse(5, ticket, (q, (pos, source, key, value or "", int(blocked))), epoch)
+            for d in node.declarations:
+                for lane, n in (d.allocation or {}).items():
+                    yield from pulse(24, ticket, (q, (d.resource, d.payload, lane, n)), epoch)
+                    if sample := sampling(app, d, lane):
+                        yield from pulse(26, ticket, (q, (d.resource, d.payload, lane, n, sample)), epoch)
             for cost in costs(node, app):
                 yield from pulse(13, ticket, (q, cost), epoch)
             for intent in intents(node, app):
@@ -164,6 +185,9 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
     slots = {}
     pins = {}
     pending = [(3, Update(fn.driver.name, (fn.name, fn.source))) for fn in app.functions.values() if fn.driver]
+    pending.extend((22, Update(fn.name)) for fn in app.functions.values() if fn.final)
+    pending.extend((23, Update(a.name)) for a in app.actions.values() if a.local)
+    feedback = False
     millis = clock = 0
     due = None
     floor = 0
@@ -171,12 +195,19 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
     drains = []
     barrier = 0
     while True:
-        event = await events.get()
+        event = Cut(millis, []) if feedback else await events.get()
         if isinstance(event, Cut):
             millis = event.time
-            if not event.rows and clock and not (due and due <= millis) and not (replies and barrier <= millis):
+            if (
+                not feedback
+                and not event.rows
+                and clock
+                and not (due and due <= millis)
+                and not (replies and barrier <= millis)
+            ):
                 continue
             pending.extend(event.rows)
+            pending.extend(project(app, event.rows, db.epoch + 1))
         elif isinstance(event, Slot):
             slots[event.number] = event.jobs
             pending.append((7, Update(event.number)))
@@ -215,6 +246,8 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
             clock = millis
         epoch = db.epoch + 1
         pending.extend(pulse(9, (), epoch, epoch))
+        if app.capacities:
+            pending.extend(pulse(25, (), (uuid4().hex, "insufficient capacity"), epoch))
         await db.advance(pending)
         pending.clear()
         delta = {name: tail.drain(epoch) for name, tail in tails.items()}
@@ -240,6 +273,11 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
             rows = await db.peek("offers", epoch, check.resource)
             if not check.authorized.done():
                 check.authorized.set_result(bool(rows and rows[0].value == check.expected))
+        feedback = False
+        for row in delta.pop("allocations"):
+            if row.diff > 0:
+                feedback = True
+                history.append(local_history(row, epoch, millis))
         if history:
             async with mirror.transaction():
                 await publish(mirror, epoch, delta)
@@ -249,7 +287,7 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
                     )
         else:
             await publish(mirror, epoch, delta)
-        if not pins and slots:
+        if not feedback and not pins and slots:
             for drain in drains:
                 if not drain.done():
                     drain.set_result(None)

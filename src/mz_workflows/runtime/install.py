@@ -13,7 +13,7 @@ def relation(name: str) -> sql.Identifier:
 
 
 def adapter(app: App) -> sql.Composed:
-    arms = []
+    arms: list[sql.Composable] = []
     for v in app.views.values():
         source = sql.Literal(v.name)
         fields = sql.SQL(",").join(
@@ -33,4 +33,7 @@ def adapter(app: App) -> sql.Composed:
             )
     if not arms:
         raise ValueError("at least one input is required")
+    # Even an empty application has a snapshot. The installed marker
+    # distinguishes its closing progress from the initial lower frontier.
+    arms.append(sql.SQL("SELECT ''::text,''::text,''::text FROM installed"))
     return sql.SQL("CREATE VIEW input_rows AS ") + sql.SQL(" UNION ALL ").join(arms)

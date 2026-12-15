@@ -16,7 +16,7 @@ from mz_workflows.sdk.app import encode
 
 from .server import Server, pulse
 
-OBSERVE, MAINTAIN, COMMIT, PROMOTE, UNDO = range(5)
+OBSERVE, MAINTAIN, COMMIT, PROMOTE, UNDO, SAMPLE = range(6)
 KINDS = ("observe", "maintain", "commit", "promote", "maintain")
 
 
@@ -117,10 +117,14 @@ class Settlement:
     record: Record | None = None
     history: tuple | None = None
     usage: int = -1
+    sample: tuple[int, int] | None = None
 
     def changes(self, epoch: int, millis: int):
         key = self.slot, self.assignment
         yield from pulse(8, key, (), epoch)
+        if self.sample:
+            amount, ttl = self.sample
+            yield from pulse(27, key, (self.resource, amount, millis + ttl), epoch)
         if self.record:
             record = self.record
             req = Request(*record.request)
@@ -154,7 +158,7 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
         # Transfer an exact existing receipt without calling the provider.
         result, ok = receipt, True
     else:
-        if req.kind == OBSERVE:
+        if req.kind in (OBSERVE, SAMPLE):
             frame = pb.Frame(
                 id=operation,
                 observe=pb.Observe(
@@ -189,6 +193,9 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
             result = outcome.refusal
         else:
             raise ProtocolError("provider needs a definitive reply")
+    if req.kind == SAMPLE:
+        amount = int(result) if ok else -1
+        return Settlement(job.slot, job.epoch, resource, sample=(amount, req.delay))
     history = (
         operation,
         who,
@@ -208,3 +215,24 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
         result = ("+" if ok else "-") + result
     record = Record(owner, req, prior if req.kind == PROMOTE else operation, result, int(ok), since or job.millis, 0)
     return Settlement(job.slot, job.epoch, resource, record, history, usage)
+
+
+def local_history(row, epoch: int, millis: int):
+    record, old = row.value
+    owner, req, operation, result, ok, _, _ = RECORD.validate_python(record)
+    return (
+        operation,
+        ":".join(owner),
+        row.key,
+        KINDS[req.kind],
+        req.name,
+        req.key,
+        req.target or None,
+        old or None,
+        result if ok else None,
+        None if ok else result,
+        "result" if ok else "refusal",
+        millis,
+        epoch,
+        millis,
+    )

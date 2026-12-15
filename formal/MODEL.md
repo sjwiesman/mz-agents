@@ -152,3 +152,18 @@ delivery. A skip releases the reservation. Once sent, the actual reply
 settles even if the owner has left. The resulting hold can then need undo.
 [Dispatch](spec/Dispatch.tla) checks that delayed duplicates cannot free
 a newer assignment. The transport admits one definitive reply per exchange.
+
+### DDIR admission order
+
+At each closed cut, guarded source changes precede proposals. Eligible
+outcomes convert or release prior holds. Fresh final proposals follow in
+ticket order. A page binds all its keys together. A permanent denial
+binds its fallback without charging a lane. A missing report parks the
+request. Local changes follow these decisions. Overlapping local requests
+defer to the first resource key on each partition. Disjoint winners
+commute. Their receipts feed the next cut before any new source changes.
+
+For sampled stock the start pin must cover every retiring settlement on
+that lane. A busy purchase or a later settlement invalidates the whole
+sample. A usable sample retires each covered charge once. Permanent
+acquisition identity remains separate from the transient charge.
