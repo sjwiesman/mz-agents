@@ -68,7 +68,11 @@ def test_review_conflicts(mz):
         ):
             t = Lab(db, trading, writer, stream, socket, [])
 
-            async def mark(revision, price):
+            price = 1
+
+            async def mark(revision, mark_price):
+                nonlocal price
+                price = mark_price
                 with db.transaction():
                     for k in ("X/buy", "X/sell"):
                         event(db, k, revision, Limit(price=price, ceiling=100), source="app.limits")
@@ -79,8 +83,15 @@ def test_review_conflicts(mz):
                     db,
                     k,
                     1,
-                    Trade(symbol="X", quantity=quantity, review_ms=600000 if review else None),
-                    source="app.trades",
+                    Trade(
+                        symbol="X",
+                        quantity=quantity,
+                        price=price,
+                        ceiling=100,
+                        threshold=0 if review else 1000,
+                        review_ms=600000 if review else None,
+                    ),
+                    source="app.next_requests",
                 )
                 await t.advance()
                 p = await cycle.evaluate(writer, socket, trading, "book:" + k)
@@ -88,7 +99,7 @@ def test_review_conflicts(mz):
                 return p
 
             def outcomes():
-                return dict(t.rows("SELECT row_key, value FROM final_outputs"))
+                return dict(t.rows("SELECT row_key, value->>'status' FROM final_outputs"))
 
             # An absent mark suspends without guessing a business outcome.
             await t.send(await trade("a", 40))
@@ -112,7 +123,7 @@ def test_review_conflicts(mz):
             await t.send(await trade("reduce", -20))
             assert t.balances() == {"X/buy": 10, "X/sell": 140}
             await compact(writer)
-            event(db, "h", 2, None, source="app.trades")
+            event(db, "h", 2, None, source="app.next_requests")
             await t.advance()
             # An approval changes the exposure. A previously fitting
             # increase must retry against the converted position.

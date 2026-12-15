@@ -20,7 +20,11 @@ openai = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "grpcio-tools>=1.86"]
+dev = [
+    "pytest>=8",
+    "grpcio-tools>=1.86",
+    "aiohttp>=3.12,<4",
+]
 
 [build-system]
 requires = ["hatchling"]

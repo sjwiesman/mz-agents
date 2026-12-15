@@ -25,7 +25,7 @@ The [example guide](examples/README.md) includes workflows and three OpenAI agen
 
 | Question | Start here |
 | --- | --- |
-| Can I hold exposure while a trade awaits approval? | [Trade booking](examples/workflows/trading/app.py) |
+| Can I hold exposure while a trade awaits approval? | [Trade booking](examples/workflows/trading/app.py) · [Interactive desk](examples/workflows/trading/README.md) |
 | Can I reserve inventory and credit atomically? | [Checkout](examples/workflows/checkout/app.py) |
 | Can I correct one sample without replaying the batch? | [Inspection](examples/workflows/inspection/app.py) |
 | Can two teams share one reservation? | [Studios](examples/workflows/studios/app.py) |
@@ -310,15 +310,15 @@ from mz_workflows import Approval
 
 
 @app.workflow(over=requests, final=True, allocation=exposure)
-async def book(ctx: Ctx, trade: Trade) -> str:
+async def book(ctx: Ctx, trade: Trade) -> Receipt:
     review = None
     if trade.review_ms:
         review = Approval(
             within=timedelta(milliseconds=trade.review_ms),
-            rejected="rejected",
-            expired="expired",
+            rejected=trade.receipt("rejected"),
+            expired=trade.receipt("expired"),
         )
-    return ctx.finalize("booked", otherwise="insufficient", approval=review)
+    return ctx.finalize(trade.receipt("booked"), otherwise=trade.receipt("insufficient"), approval=review)
 ```
 
 Successful admission freezes the request, the proposed result, the review period and the gross hold. No destination credit becomes available during review. Withdrawal after admission leaves review intact. Query the indexed view for work awaiting an answer.
@@ -342,6 +342,8 @@ async with await connect(url) as db:
 The ticket acknowledges submission. An already resolved or unknown ID returns `None`. The first vote in closed Materialize order wins. A vote at or after the deadline counts as expiration, including when the timer runs late. An unanswered request generates a timeout automatically. Query `mw.approvals` for status and reviewer provenance. Only the terminal result appears in `mw.final_outputs` and `ctx.rows(book)`.
 
 A timely approval replaces the hold with the booked position at the current price. Rejection or expiration releases it. This policy checks risk at admission. A subsequent price change can take approved exposure over its limit. The [demo](examples/workflows/trading/demo.py) shows how that blocks an additional buy while permitting a sell. Run `uv run python -m examples.workflows.trading.demo`.
+
+For the [interactive trading desk](examples/workflows/trading/README.md), run `uv run python -m examples.workflows.trading.server` and open [127.0.0.1:8088](http://127.0.0.1:8088). It runs the same workflow with simulated quotes, a review queue and live portfolio P&L.
 
 ### When the warehouse reports remaining stock
 

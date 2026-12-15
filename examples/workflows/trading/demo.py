@@ -3,52 +3,34 @@
 import asyncio
 
 from examples.sandbox import sandbox
-from examples.workflows.trading.app import app
+from examples.workflows.trading import app as trading
 from mz_workflows.runtime.approvals import respond
-from mz_workflows.runtime.prefix import connect
+from mz_workflows.runtime.prefix import connect, submit
 
 
 def setup(db):
-    db.execute("CREATE TABLE app.marks(symbol text, revision bigint, price bigint)")
-    db.execute("""
-        CREATE VIEW app.market AS
-        SELECT DISTINCT ON (symbol) symbol, price FROM app.marks ORDER BY symbol, revision DESC
-    """)
-    db.execute("CREATE INDEX ON app.market(symbol)")
-    db.execute("""
-        CREATE VIEW app.limits AS
-        SELECT symbol || side AS side, price, 100 AS ceiling
-        FROM app.market CROSS JOIN (VALUES ('/buy'), ('/sell')) AS sides(side)
-    """)
-    db.execute("CREATE INDEX ON app.limits(side)")
-    db.execute("CREATE TABLE app.requests(id text, symbol text, quantity bigint, window_ms bigint)")
-    db.execute("""
-        CREATE VIEW app.trades AS
-        SELECT id, symbol, quantity,
-               CASE WHEN abs(quantity) * price > 40 THEN window_ms END AS review_ms
-        FROM app.requests JOIN app.market USING (symbol)
-    """)
-    db.execute("CREATE INDEX ON app.trades(id)")
+    trading.setup(db)
+    db.execute("INSERT INTO app.instruments VALUES ('ABC','ABC',1,100,40,5000)")
     db.execute("INSERT INTO app.marks VALUES ('ABC',1,1)")
 
 
 async def main():
-    async with sandbox(app, setup, workers=2) as demo, await connect(demo.db.info.dsn) as reviewer:
+    async with sandbox(trading.app, setup, workers=2) as demo, await connect(demo.db.info.dsn) as reviewer:
 
         def balances():
             return dict(demo.rows("SELECT partition_key, available FROM capacity_usage"))
 
         async def expect(key, value):
             async with asyncio.timeout(45):
-                while demo.db.execute("SELECT value FROM final_outputs WHERE row_key=%s", (key,)).fetchone() != (
-                    value,
-                ):
+                while demo.db.execute(
+                    "SELECT value->>'status' FROM final_outputs WHERE row_key=%s", (key,)
+                ).fetchone() != (value,):
                     await asyncio.sleep(0.1)
             print(key, value, balances())
 
-        demo.db.execute("INSERT INTO app.requests VALUES ('A','ABC',20,60000)")
+        await submit(reviewer, trading.order("A", "ABC", 20))
         await expect("A", "booked")
-        demo.db.execute("INSERT INTO app.requests VALUES ('B','ABC',50,60000)")
+        await submit(reviewer, trading.order("B", "ABC", 50))
         async with asyncio.timeout(45):
             while not (pending := demo.rows("SELECT approval_id FROM approvals WHERE status='pending'")):
                 await asyncio.sleep(0.1)
@@ -64,9 +46,9 @@ async def main():
         await expect("B", "booked")
         assert balances() == {"ABC/buy": -40, "ABC/sell": 240}
 
-        demo.db.execute("INSERT INTO app.requests VALUES ('C','ABC',1,60000)")
+        await submit(reviewer, trading.order("C", "ABC", 1))
         await expect("C", "insufficient")
-        demo.db.execute("INSERT INTO app.requests VALUES ('D','ABC',-25,1500)")
+        await submit(reviewer, trading.order("D", "ABC", -25))
         await expect("D", "expired")
         assert balances() == {"ABC/buy": -40, "ABC/sell": 240}
 

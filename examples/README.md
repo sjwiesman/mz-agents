@@ -6,6 +6,10 @@ These examples use real Materialize, a WebSocket worker and synthetic business d
 
 See the [coordination guide](../docs/coordination.md) for the guarantees, installation requirements and failure policies behind each pattern.
 
+## Trade in the browser
+
+After [local setup](../README.md#try-it-locally), run `uv run python -m examples.workflows.trading.server` and open [the desk](http://127.0.0.1:8088). You can play both trader and reviewer. The [walkthrough](workflows/trading/README.md) shows how two orders compete while the first awaits approval.
+
 ## Run a workflow
 
 From the repository root, follow the [local setup](../README.md#try-it-locally) once. Run one example at a time. Each command checks its results and prints the changes.

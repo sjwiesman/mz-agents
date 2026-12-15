@@ -63,7 +63,8 @@ def test_credits_are_backed():
 
 
 def test_wire_alternatives():
-    raw = Trade(symbol="X", quantity=3, review_ms=4000).model_dump_json()
+    trade = Trade(symbol="X", quantity=3, price=20, ceiling=100, threshold=40, review_ms=4000)
+    raw = trade.model_dump_json()
     job = pb.Invoke(owner="book:trade", fn="book", args=raw)
 
     async def exchange(_):
@@ -72,7 +73,7 @@ def test_wire_alternatives():
     result = asyncio.run(evaluate(trading, job, exchange))
     [trace] = result.nodes
     assert trace.approval.within_ms == 4000
-    assert trace.otherwise == '"insufficient"'
+    assert trace.otherwise == trade.receipt("insufficient").model_dump_json()
     Ledger(trading, job).verify(result)
     trace.approval.within_ms = 0
     with pytest.raises(ProtocolError, match="approval"):

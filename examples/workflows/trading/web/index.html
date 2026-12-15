@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Cpath fill='%23b19dff' d='M1 12 18 3l17 9-17 9ZM1 18l4-2 13 7 13-7 4 2-17 9ZM1 24l4-2 13 7 13-7 4 2-17 9Z'/%3E%3C/svg%3E"
+    />
+    <title>Strata · Trading desk</title>
+    <link rel="stylesheet" href="/desk.css" />
+    <script src="/desk.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <div class="brand">
+          <svg viewBox="0 0 36 36" aria-hidden="true">
+            <path fill="#baaaff" d="M1 12 18 3l17 9-17 9Z" />
+            <path fill="#9683f9" d="m1 18 4-2 13 7 13-7 4 2-17 9Z" />
+            <path fill="#755ee4" d="m1 24 4-2 13 7 13-7 4 2-17 9Z" /></svg
+          >Strata
+        </div>
+        <h1>Trading desk</h1>
+        <div id="connection">Connecting</div>
+        <time id="clock"></time>
+        <button class="help" aria-label="About this simulation" title="About this simulation">?</button>
+      </div>
+    </header>
+    <main class="wrap">
+      <section class="metrics" aria-label="Portfolio totals">
+        <div>Gross exposure<strong id="gross">—</strong></div>
+        <div>Net exposure<strong id="net">—</strong></div>
+        <div>Unrealized P&amp;L<strong id="pnl">—</strong></div>
+        <div>Realized P&amp;L<strong id="realized">—</strong></div>
+      </section>
+      <div class="layout">
+        <section class="panel market">
+          <div class="row">
+            <div class="instrument">
+              <span id="badge"></span>
+              <div>
+                <button id="choose" aria-haspopup="true" aria-expanded="false">AAPL</button>
+                <div class="muted" id="company">Apple Inc.</div>
+              </div>
+              <div id="symbols" hidden></div>
+            </div>
+            <div class="toggle" id="period" aria-label="Time range">
+              <button data-min="1">1m</button><button data-min="5">5m</button
+              ><button data-min="15" class="active">15m</button>
+            </div>
+            <div class="toggle" id="chartType">
+              <button data-type="line" class="active" aria-label="Line chart">
+                <svg viewBox="0 0 20 20"><path d="m2 15 5-6 4 3 7-9" /></svg>
+              </button>
+              <button data-type="candle" aria-label="Candlestick chart">
+                <svg viewBox="0 0 20 20"><path d="M6 3v4m0 6v4m8-16v4m0 7v4M4 7h4v6H4zM12 5h4v7h-4z" /></svg>
+              </button>
+            </div>
+          </div>
+          <div class="quote"><strong id="last">—</strong><span id="change"></span></div>
+          <div id="chart">
+            <svg role="img" aria-label="Simulated price history"></svg>
+            <div id="tooltip" hidden></div>
+          </div>
+        </section>
+        <aside>
+          <section class="panel ticket">
+            <div class="row">
+              <h2>Order ticket</h2>
+              <span id="ticker">AAPL</span>
+            </div>
+            <form>
+              <div class="toggle" id="side">
+                <button type="button" class="active" data-side="buy">Buy</button
+                ><button type="button" data-side="sell">Sell</button>
+              </div>
+              <div class="row"><label for="qty">Quantity</label><span class="muted">Shares</span></div>
+              <div class="stepper">
+                <button type="button" data-step="-10" aria-label="Decrease by 10">−</button>
+                <input type="number" min="1" max="1000000" step="1" id="qty" value="100" required />
+                <button type="button" data-step="10" aria-label="Increase by 10">+</button>
+              </div>
+              <div id="sizes">
+                <button type="button">100</button><button type="button">250</button
+                ><button type="button">500</button><button type="button">1,000</button>
+              </div>
+              <div class="summaries">
+                <div class="row">Market price<span id="price">—</span></div>
+                <div class="row">Symbol limit<span id="limit">—</span></div>
+                <div class="row amber" id="reserved" hidden>Held for review<span></span></div>
+                <div class="row">Available to <span id="direction">buy</span><span id="room">—</span></div>
+                <div class="row total">Est. order value<strong id="notional">—</strong></div>
+              </div>
+              <div id="hint" aria-live="polite"></div>
+              <button id="submit" disabled>Buy AAPL</button>
+            </form>
+          </section>
+          <section class="panel queue">
+            <h2>Approvals <span id="count">0</span></h2>
+            <div id="pending"></div>
+            <div id="empty">
+              <svg viewBox="0 0 28 28" aria-hidden="true">
+                <path d="M3 17 7 5h14l4 12v6H3zM3 17h7l1 2h6l1-2h7M11 12l2 2 4-5" />
+              </svg>
+              <div>No orders awaiting review</div>
+              <button id="example">Load review example →</button>
+            </div>
+          </section>
+        </aside>
+        <section class="panel ledger">
+          <div id="tabs">
+            <button class="active" data-tab="positions">Positions</button
+            ><button data-tab="trades">Trade history</button>
+          </div>
+          <div class="scroll">
+            <table id="positions">
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>Shares</th>
+                  <th>Price</th>
+                  <th>Market value</th>
+                  <th>Unrealized P&amp;L</th>
+                  <th title="Absolute position value as a percentage of the symbol limit">Limit used</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+            <table id="trades" hidden>
+              <thead>
+                <tr>
+                  <th>Time · UTC</th>
+                  <th>Symbol</th>
+                  <th>Side</th>
+                  <th>Shares</th>
+                  <th>Price</th>
+                  <th>Value</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+      <footer>Simulated market data <span>·</span> Powered by Materialize</footer>
+    </main>
+    <dialog>
+      <div class="row">
+        <h2>Trading simulation</h2>
+        <button aria-label="Close dialog">×</button>
+      </div>
+      <div id="details"></div>
+    </dialog>
+    <div role="status" id="notice" hidden></div>
+  </body>
+</html>
