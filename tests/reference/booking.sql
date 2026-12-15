@@ -1,15 +1,26 @@
 -- The resolver's checkpoint retains the latest value for every business
 -- key. Request, admission and answer each bind at most once per trade.
 -- Money is integral in the fixture. Quantity is signed and price positive.
-CREATE VIEW tickets_to_book AS
-SELECT k AS id, val::jsonb->>0 AS symbol, (val::jsonb->>1)::numeric AS qty
+-- Heads can contain unrelated payloads, including whole graph batches.
+-- Restrict the payload itself before interpreting positional fields.
+CREATE VIEW booking_facts AS
+SELECT k, epoch, scope,
+       CASE WHEN scope = 'request' THEN val::jsonb END AS request_body,
+       CASE WHEN scope = 'admission' THEN val::jsonb END AS admission_body,
+       CASE WHEN scope = 'market' THEN val::jsonb END AS market_body
 FROM heads
+WHERE scope IN ('request', 'admission', 'market');
+CREATE INDEX booking_fact_key ON booking_facts (scope, k);
+
+CREATE VIEW tickets_to_book AS
+SELECT k AS id, request_body->>0 AS symbol, (request_body->>1)::numeric AS qty
+FROM booking_facts
 WHERE scope = 'request';
 
 CREATE VIEW admissions AS
-SELECT k AS id, epoch AS admitted_at, val::jsonb->>0 AS decision,
-       (val::jsonb->>1)::numeric AS price, epoch + (val::jsonb->>2)::bigint AS deadline
-FROM heads
+SELECT k AS id, epoch AS admitted_at, admission_body->>0 AS decision,
+       (admission_body->>1)::numeric AS price, epoch + (admission_body->>2)::bigint AS deadline
+FROM booking_facts
 WHERE scope = 'admission';
 
 -- A trusted reviewer or a due timer may write exactly one answer.
@@ -52,12 +63,12 @@ GROUP BY symbol;
 -- Market and rules share one versioned key. The cumulative counters
 -- certify changes since a pin. They do not measure outstanding exposure.
 CREATE VIEW book_limits AS
-SELECT m.k AS symbol, (m.val::jsonb->>0)::numeric AS price,
-       (m.val::jsonb->>1)::numeric AS cap, (m.val::jsonb->>2)::numeric AS threshold,
-       (m.val::jsonb->>3)::bigint AS wait_ms,
+SELECT m.k AS symbol, (m.market_body->>0)::numeric AS price,
+       (m.market_body->>1)::numeric AS cap, (m.market_body->>2)::numeric AS threshold,
+       (m.market_body->>3)::bigint AS wait_ms,
        e.net, e.buys, e.sells, coalesce(b.total, 0) AS bought,
        coalesce(s.total, 0) AS sold, coalesce(f.total, 0) AS answers
-FROM heads m
+FROM booking_facts m
 JOIN exposure e ON e.symbol = m.k
 LEFT JOIN admitted_totals b ON b.k = 'buy/' || m.k
 LEFT JOIN admitted_totals s ON s.k = 'sell/' || m.k

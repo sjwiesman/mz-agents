@@ -19,6 +19,8 @@ The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof
 
 ## Experiments
 
+The [workflow admission study](docs/plans/2026-12-15-workflow-admission.md) recommends an ordered page as the driver, a keyed capacity read and atomic publication by trade ID. The [WebSocket comparison](tests/engine/test_booking_fold.py) checks plain Python and incremental loops against the ordered SQL reference. Run `MZ_REQUIRED=1 uv run pytest -qs tests/engine/test_booking_fold.py`.
+
 The [final decisions proposal](docs/plans/2026-12-15-final-decisions.md) tests journal-free trade booking, approvals and expiry over the installed resolver. The [executable reference](tests/engine/test_booking.py) compares ordinary conflict checks, parallel capacity checks and ordered SQL batches. Run `MZ_REQUIRED=1 uv run pytest -qs tests/engine/test_booking.py`.
 
 The [maintenance benchmark](docs/plans/2026-12-14-repeat-row.md) compares the installed bounded retraction path with batched ID deletion and a full scan of eligible rows. Run `uv run python -m scripts.repeat_row_bench` with `MZ_URL` pointing to a disposable, explicitly enabled instance.
