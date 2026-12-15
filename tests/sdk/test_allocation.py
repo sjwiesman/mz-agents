@@ -34,7 +34,7 @@ def test_checkout_groups_duplicate_skus_and_requires_credit():
 
 def test_transfer_cannot_fund_itself():
     move = transfer(Transfer("M", "x", "x", 3))
-    assert move.changes == {stock.key("x"): Change(3, 0, 0, 0)}
+    assert move.changes == {stock.key("x"): Change(3, 0)}
 
 
 def test_price_changes_affect_booked_positions_only():

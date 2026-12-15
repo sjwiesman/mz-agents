@@ -18,6 +18,8 @@ Open [127.0.0.1:8088](http://127.0.0.1:8088) after the server prints its address
 4. Reject the first order. Capacity returns, and the refused order stays refused. A new order needs a new ID.
 5. Use **Load review example** to fill in another ticket. Submit it and approve after a price change. Compare the receipt with the live position. Repeat and let the next review expire.
 
+The capacity declares `price="price"` once. Both `consume` and `credit` take a share count. For example, 100 booked shares at $200 use $20,000 of room. When the price reaches $210, Materialize updates that usage to $21,000. A pending order for those same shares would still hold $20,000 until a decision.
+
 The same limit applies to short positions. A sale can close a long position and open a short one. The table shows booked exposure. The ticket also accounts for pending orders. Prices can move a position over its limit after admission. The desk still allows trades that reduce it.
 
 ## Connect an upstream database

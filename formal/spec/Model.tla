@@ -8,6 +8,10 @@ vars == <<tx, last, cut, base, removed>>
 FinalKeys == {"u", "v"}
 Keys == {"x", "y"} \cup FinalKeys
 Lanes == {"a", "b"}
+\* The serial oracle spends value. The resolver stores whole units.
+\* Lane a has no price field. Lane b has a fractional unit of slack.
+Price(k) == IF k = "a" THEN 1 ELSE 2
+Limit(k) == IF k = "a" THEN 1 ELSE 3
 Epoch(i) == IF i = 1 THEN 1 ELSE i - 1
 Request(r,w,q,p,local,amount) ==
     [reads |-> r, writes |-> w, lanes |-> q, pin |-> p, action |-> local, delta |-> amount]
@@ -38,7 +42,7 @@ Serial(n) ==
         fresh == /\ t.pin < Epoch(n)
                  /\ \A k \in t.writes \cap FinalKeys : prev.head[k] = 0
                  /\ \A k \in t.reads \cup t.writes : prev.head[k] <= t.pin
-        fits == t.delta <= 0 \/ (\A k \in t.lanes : prev.spent[k] + t.delta <= 1)
+        fits == t.delta <= 0 \/ (\A k \in t.lanes : (prev.spent[k] + t.delta) * Price(k) <= Limit(k))
     IN IF ~fresh \/ (~fits /\ ~t.action) THEN prev ELSE
         [head |-> [k \in Keys |-> IF k \in Versions(t) THEN Epoch(n) ELSE prev.head[k]],
          spent |-> [k \in Lanes |-> prev.spent[k] + (IF fits /\ k \in t.lanes THEN t.delta ELSE 0)],
@@ -67,7 +71,7 @@ Decision(i,candidates) ==
                       /\ base.head[k] <= bound(k)
                       /\ \A j \in writers : k \in Versions(tx[j]) => Epoch(j) <= bound(k)
         fits == t.delta <= 0 \/ "quota" \in Off \/
-                (\A k \in t.lanes : base.spent[k] + Net(charged,k) + t.delta <= 1)
+                (\A k \in t.lanes : base.spent[k] + Net(charged,k) + t.delta <= Limit(k) \div Price(k))
     IN IF ~fresh THEN "skip" ELSE IF fits THEN "accept"
        ELSE IF t.action /\ "denial" \notin Off THEN "deny" ELSE "skip"
 Round(candidates) == {<<i, Decision(i,candidates)>> : i \in Tail}

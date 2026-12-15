@@ -8,10 +8,10 @@ CREATE VIEW stock_edges AS
 SELECT ticket, epoch, k, amount,
        lag(amount) OVER (PARTITION BY k ORDER BY epoch, ticket) AS previous
 FROM (
-    SELECT ticket, epoch, k, (CASE WHEN scope = 'limit' THEN val END)::numeric AS amount
+    SELECT ticket, epoch, k, ((CASE WHEN scope = 'limit' THEN val END)::jsonb->>0)::numeric AS amount
     FROM frozen WHERE scope = 'limit'
     UNION ALL
-    SELECT ticket, epoch, k, (CASE WHEN scope = 'limit' THEN val END)::numeric
+    SELECT ticket, epoch, k, ((CASE WHEN scope = 'limit' THEN val END)::jsonb->>0)::numeric
     FROM raw_accesses WHERE scope = 'limit' AND writes
 ) reports;
 

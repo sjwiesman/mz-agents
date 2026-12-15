@@ -1,4 +1,4 @@
-"""Executable candidate surface for local allocations. Only the trusted adapter emits proposals."""
+"""Independent value-based oracle for the unit-counting capacity resolver."""
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -8,17 +8,9 @@ from mz_workflows.sdk.policy import integer
 from mz_workflows.sdk.spans import pack
 
 
-@dataclass(frozen=True)
-class Marked:
-    """Quantity in the resource's variable unit. Plain integers have a fixed value."""
-
-    quantity: int
-
-
 class Leg(NamedTuple):
     key: str
-    fixed: int
-    quantity: int
+    units: int
 
 
 @dataclass(frozen=True)
@@ -30,33 +22,24 @@ class Capacity:
             raise ValueError("missing partition")
         return pack(("capacity", self.name, partition))
 
-    def consume(self, partition: str, amount: int | Marked) -> Leg:
-        if isinstance(amount, Marked):
-            return Leg(self.key(partition), 0, integer(amount.quantity, minimum=1))
-        return Leg(self.key(partition), integer(amount, minimum=1), 0)
+    def consume(self, partition: str, units: int) -> Leg:
+        return Leg(self.key(partition), integer(units, minimum=1))
 
-    def credit(self, partition: str, amount: int | Marked) -> Leg:
-        k, fixed, qty = self.consume(partition, amount)
-        return Leg(k, -fixed, -qty)
+    def credit(self, partition: str, units: int) -> Leg:
+        return Leg(self.key(partition), -integer(units, minimum=1))
 
 
 class Change(NamedTuple):
-    # Requirements are tested before applying any credits in the same allocation.
-    require_fixed: int = 0
-    require_quantity: int = 0
-    fixed: int = 0
+    # Only a pending review can freeze value or release an existing hold.
+    required: int = 0
     quantity: int = 0
+    held: int = 0
 
     def add(self, leg: Leg):
-        return Change(
-            self.require_fixed + max(leg.fixed, 0),
-            self.require_quantity + max(leg.quantity, 0),
-            self.fixed + leg.fixed,
-            self.quantity + leg.quantity,
-        )
+        return Change(self.required + max(leg.units, 0), self.quantity + leg.units)
 
     def value(self, price: int) -> tuple[int, int]:
-        return self.require_fixed + price * self.require_quantity, self.fixed + price * self.quantity
+        return self.required * price + max(self.held, 0), self.quantity * price + self.held
 
 
 @dataclass(frozen=True)

@@ -152,17 +152,17 @@ GROUP BY c.owner, c.resource;
 -- sources cannot authorize either an increase or a terminal refusal.
 CREATE VIEW capacity_inputs AS
 SELECT c.prefix || i.k AS k,
-       CASE WHEN c.mark IS NULL THEN i.payload::jsonb->>c.field
-            ELSE jsonb_build_array(i.payload::jsonb->c.field, i.payload::jsonb->c.mark)::text
-       END AS supply
+       jsonb_build_array(i.payload::jsonb->c.field,
+           CASE WHEN c.price_field IS NULL THEN '1'::jsonb
+                ELSE i.payload::jsonb->c.price_field END)::text AS supply
 FROM grouped_inputs i JOIN capacities c USING (source)
 WHERE c.field IS NOT NULL AND NOT i.invalid AND i.k <> ''
   AND NOT EXISTS (SELECT 1 FROM blocked_sources b WHERE b.source = i.source)
   AND jsonb_typeof(i.payload::jsonb->c.field) = 'number'
   AND (i.payload::jsonb->>c.field) ~ '^[0-9]+$'
-  AND (c.mark IS NULL OR (
-      jsonb_typeof(i.payload::jsonb->c.mark) = 'number'
-      AND (i.payload::jsonb->>c.mark) ~ '^[1-9][0-9]*$'
+  AND (c.price_field IS NULL OR (
+      jsonb_typeof(i.payload::jsonb->c.price_field) = 'number'
+      AND (i.payload::jsonb->>c.price_field) ~ '^[1-9][0-9]*$'
   ));
 
 -- One progress frontier orders the raw inputs and proposals. Each
@@ -217,7 +217,7 @@ CREATE INDEX pending_applications_key ON pending_applications (k);
 -- therefore loses even across equal quantities and checkpoint replacement.
 -- A failed read stores an unavailable limit and leaves the sample pin alone.
 CREATE VIEW reported_limits AS
-SELECT h.k, h.epoch, c.source, c.field, o.ttl_ms,
+SELECT h.k, h.epoch, c.source, c.field, c.price_field, o.ttl_ms,
        CASE WHEN h.scope = 'limit' THEN nullif(h.val, 'null') END AS amount
 FROM heads h JOIN capacities c ON left(h.k, length(c.prefix)) = c.prefix
 LEFT JOIN observation_limits o ON c.field IS NULL AND o.provider = c.source
@@ -234,40 +234,46 @@ LEFT JOIN pending_applications p USING (k)
 WHERE r.field IS NULL AND p.overlap IS NOT TRUE
   AND mz_now() < (r.epoch + r.ttl_ms)::mz_timestamp;
 
--- A missing limit retains its usage. Cleanup and promotion do not
--- require an increase and can proceed without an authoritative quantity.
-CREATE VIEW priced_limits AS
-SELECT k,
-       CASE WHEN left(amount, 1) = '[' THEN amount::jsonb->>0 ELSE amount END::numeric AS supply,
-       CASE WHEN amount IS NULL THEN NULL
-            WHEN left(amount, 1) = '[' THEN (amount::jsonb->>1)::numeric
-            ELSE 1 END AS price
-FROM usable_limits;
-
--- Each final leg stores [fixed, marked quantity, original debit].
--- The signed quota sum already contains the original debit. A pending
--- hold keeps it. Conversion replaces it at the current mark. Expiry
--- and rejection remove it. Neither path changes an unrelated charge.
-CREATE VIEW final_adjustments AS
+-- A reviewed admission adds gross units to the quota counter. Its
+-- immutable record stores [consumed units, deferred credits, entry price].
+-- While pending, replace those units with the original monetary hold.
+-- Approval activates the units and applies the deferred credits. Rejection
+-- and expiration cancel the gross charge. Direct bookings need no correction.
+CREATE VIEW review_adjustments AS
 SELECT leg.key AS k,
-       sum(CASE WHEN status = 'pending' THEN 0
-                WHEN status IN ('expired','rejected') THEN -(leg.value->>2)::numeric
-                ELSE (leg.value->>0)::numeric - (leg.value->>2)::numeric END) AS fixed,
-       sum(CASE WHEN status IN ('direct','approved') THEN (leg.value->>1)::numeric
-                ELSE 0 END) AS quantity
+       sum(CASE WHEN status = 'approved' THEN (leg.value->>1)::numeric
+                ELSE (leg.value->>0)::numeric END) AS excluded,
+       sum(CASE WHEN status = 'pending'
+                THEN (leg.value->>0)::numeric * (leg.value->>2)::numeric
+                ELSE 0 END) AS held
 FROM final_bindings, jsonb_each(body->'changes') leg
+WHERE deadline IS NOT NULL
 GROUP BY leg.key;
 
+-- All counters, including maintained allocations, count whole units.
+-- Only an undeclared price defaults to one. Losing a required price
+-- suspends increases but never prevents a release.
 CREATE VIEW capacity_balances AS
-SELECT k, supply, price, total, used, supply - used AS available
-FROM (
-    SELECT r.k, u.supply, u.price, coalesce(t.total, 0) AS total,
-           coalesce(t.total, 0) + coalesce(a.fixed, 0)
-           + CASE WHEN coalesce(a.quantity, 0) = 0 THEN 0 ELSE a.quantity * u.price END AS used
-    FROM reported_limits r LEFT JOIN priced_limits u USING (k)
+WITH inputs AS (
+    SELECT r.k, (u.amount::jsonb->>0)::numeric AS supply,
+           CASE WHEN r.price_field IS NULL THEN 1
+                ELSE (u.amount::jsonb->>1)::numeric END AS price,
+           coalesce(t.total, 0) AS total, coalesce(a.excluded, 0) AS excluded,
+           coalesce(a.held, 0) AS held
+    FROM reported_limits r LEFT JOIN usable_limits u USING (k)
     LEFT JOIN admitted_totals t USING (k)
-    LEFT JOIN final_adjustments a USING (k)
-) balance;
+    LEFT JOIN review_adjustments a USING (k)
+), valued AS (
+    SELECT *, supply - held AS remaining,
+           held + CASE WHEN total = excluded THEN 0 ELSE (total - excluded) * price END AS used
+    FROM inputs
+)
+SELECT k, supply, price, total, used, supply - used AS available,
+       -- Floor to whole units even for negative room. Remove the signed
+       -- remainder before division to avoid rounding a near-fit up.
+       excluded + (remaining - remaining % price) / price
+           - CASE WHEN remaining % price < 0 THEN 1 ELSE 0 END AS unit_ceiling
+FROM valued;
 
 CREATE INDEX capacity_balance_key ON capacity_balances (k);
 
@@ -362,10 +368,10 @@ CREATE INDEX samples_key ON samples (k);
 -- the same timestamp. The recursive resolver makes that final decision.
 CREATE VIEW allocation_checks AS
 SELECT owner, resource,
-       bool_and(delta <= 0 OR supply IS NOT NULL) AS known,
-       bool_and(delta <= 0 OR coalesce(delta <= available, false)) AS fits,
+       bool_and(delta <= 0 OR unit_ceiling IS NOT NULL) AS known,
+       bool_and(delta <= 0 OR coalesce(total + delta <= unit_ceiling, false)) AS fits,
        jsonb_object_agg(k, jsonb_build_array(delta,
-           CASE WHEN delta > 0 THEN total + available END)) AS debits
+           CASE WHEN delta > 0 THEN unit_ceiling END)) AS debits
 FROM allocation_legs LEFT JOIN capacity_balances USING (k)
 GROUP BY owner, resource;
 

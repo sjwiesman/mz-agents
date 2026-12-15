@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from mz_workflows import Budget
-from tests.reference.allocation import App, Ctx, Final, Marked
+from tests.reference.allocation import Allocation, App, Change, Ctx, Final
 
 app = App()
 stock = app.capacity("stock")
@@ -58,16 +58,16 @@ class Trade:
 def exposure(trade: Trade):
     side, other = (buy, sell) if trade.quantity > 0 else (sell, buy)
     units = abs(trade.quantity)
-    if trade.hold_price is not None:
-        yield side.consume(trade.symbol, units * trade.hold_price)
-    else:
-        yield side.consume(trade.symbol, Marked(units))
-        yield other.credit(trade.symbol, Marked(units))
+    yield side.consume(trade.symbol, units)
+    yield other.credit(trade.symbol, units)
 
 
 def admit(ctx: Ctx, trade: Trade) -> Final:
-    decision = "pending" if trade.hold_price is not None else "booked"
-    return ctx.finalize(decision, subject_to=exposure(trade), otherwise="rejected")
+    allocation = exposure(trade)
+    if trade.hold_price is None:
+        return ctx.finalize("booked", subject_to=allocation, otherwise="rejected")
+    holds = {k: Change(held=c.required * trade.hold_price) for k, c in allocation.changes.items() if c.required}
+    return ctx.finalize("pending", subject_to=Allocation(allocation.key, holds), otherwise="rejected")
 
 
 # An LLM call waits when the quote cannot fit. It has no terminal fallback.

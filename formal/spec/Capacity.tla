@@ -13,7 +13,9 @@ vars == <<pending, closed, total, taken, quote, generation, seen, correct>>
 \* lowers capacity on the first lane without changing cumulative totals.
 Used(k) == IF k = 1 THEN Cardinality(taken \cap {1, 2})
            ELSE Cardinality(taken \cap {2, 4}) - Cardinality(taken \cap {1})
-Room(k) == (IF k = 1 THEN 1 - generation ELSE 1) - Used(k)
+Price(k) == IF k = 1 THEN 2 + generation ELSE 1
+Limit(k) == IF k = 1 THEN 2 ELSE 1
+Room(k) == (Limit(k) \div Price(k)) - Used(k)
 
 Init ==
     /\ pending = {} /\ closed = {} /\ taken = {}
@@ -42,7 +44,7 @@ Close(i) ==
            fits == \A k \in Keys : Need[i][k] = 0 \/ total[k] + Change[i][k] <= quote[i][k]
            ok == fresh \/ "stale" \in Off
            win == ok /\ fits
-           ref == \A k \in Keys : Need[i][k] = 0 \/ Need[i][k] <= Room(k)
+           ref == \A k \in Keys : Need[i][k] = 0 \/ (Used(k) + Need[i][k]) * Price(k) <= Limit(k)
        IN /\ correct' = (correct /\ (ok = fresh) /\ (fresh => (fits = ref)))
           /\ taken' = IF win THEN taken \cup {i} ELSE taken
           /\ total' = [k \in Keys |-> total[k] +

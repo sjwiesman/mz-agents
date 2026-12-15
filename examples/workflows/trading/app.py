@@ -10,7 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, PositiveInt
 
-from mz_workflows import App, Approval, Ctx, Marked
+from mz_workflows import App, Approval, Ctx
 
 
 class Limit(BaseModel):
@@ -50,7 +50,7 @@ limits = app.view("app.limits", "side", Limit)
 
 # Each side has a monetary ceiling and a price per share. Materialize
 # reprices the booked shares as the price changes, even when no trade runs.
-room = app.capacity(over=limits, limit="ceiling", mark="price")
+room = app.capacity(over=limits, limit="ceiling", price="price")
 
 
 def exposure(trade: Trade):
@@ -59,9 +59,9 @@ def exposure(trade: Trade):
     # With a limit of 100 in each direction, buying 20 shares at 1 leaves
     # 80 on ABC/buy and 120 on ABC/sell. A sale reverses the two roles.
     side, opposite = ("/buy", "/sell") if trade.quantity > 0 else ("/sell", "/buy")
-    # Marked carries the share count. The engine multiplies it by the
-    # price from the same snapshot used to decide whether the trade fits.
-    shares = Marked(abs(trade.quantity))
+    # Both legs count shares. The capacity's price field converts them to
+    # cents, so the policy never has to multiply by the current price.
+    shares = abs(trade.quantity)
     yield room.consume(trade.symbol + side, shares)
     yield room.credit(trade.symbol + opposite, shares)
 

@@ -8,7 +8,6 @@ from mz_workflows.sdk.app import (
     EffectFailed,
     FinalPage,
     Function,
-    Marked,
     View,
 )
 from mz_workflows.sdk.policy import Budget, Measured, Observable, ObservationFailed
@@ -31,7 +30,6 @@ __all__ = [
     "EffectHandle",
     "FinalPage",
     "Function",
-    "Marked",
     "Measured",
     "Observable",
     "ObservationFailed",

@@ -233,3 +233,81 @@ def test_transfer(mz):
     with scratch(mz, *cycle.SCHEMA) as db:
         cycle.install(db, app)
         asyncio.run(run(db))
+
+
+class Rate(BaseModel):
+    price: int
+    ceiling: int
+
+
+def test_priced_maintenance(mz):
+    """The accepted receipt counts units through repricing, replacement and release."""
+    app = App("priced")
+    rates = app.view("app.rates", "key", Rate)
+    orders = app.view("app.orders", "key", Transfer)
+    room = app.capacity(over=rates, limit="ceiling", price="price")
+
+    @app.allocation(key=lambda row: row.destination)
+    def acquire(row: Transfer):
+        yield room.consume(row.source, row.units)
+
+    @app.workflow(over=orders, maintain=[acquire], commit=[acquire])
+    async def hold(ctx: Ctx, row: Transfer) -> str:
+        try:
+            if row.destination == "paid":
+                await ctx.commit(acquire, row)
+            else:
+                await ctx.maintain(acquire, row)
+            return "held"
+        except EffectFailed:
+            return "short"
+
+    async def run(db):
+        url = make_conninfo(mz, dbname=db.info.dbname)
+        async with (
+            asyncio.timeout(120),
+            await connect(url) as writer,
+            feed(url, guarded=True) as stream,
+            connection(app) as socket,
+        ):
+            t = Lab(db, app, writer, stream, socket, [])
+
+            async def rate(revision, price):
+                event(db, "X", revision, Rate(price=price, ceiling=10), source="app.rates")
+                await t.advance()
+
+            async def request(key, revision, units):
+                row = Transfer(source="X", destination=key, units=units) if units else None
+                event(db, key, revision, row, source="app.orders")
+                await t.advance()
+                await t.drain()
+
+            await rate(1, 3)
+            await request("cart", 1, 3)
+            assert t.balances() == {"X": 1}
+            await request("too-much", 1, 1)
+            assert t.outputs()["hold:too-much"] == "short"
+            await request("too-much", 2, None)
+
+            # Existing units revalue without a worker or a new reservation.
+            await rate(2, 4)
+            assert t.balances() == {"X": -2}
+            await request("cart", 2, 2)
+            assert t.balances() == {"X": 2}
+
+            # An invalid configured price blocks new usage but permits a release.
+            await rate(3, 0)
+            await request("cart", 3, None)
+            await request("paid", 1, 2)
+            assert "hold:paid" not in t.outputs() and t.balances() == {"X": None}
+            await rate(4, 5)
+            await t.drain()
+            assert t.outputs()["hold:paid"] == "held"
+            assert t.balances() == {"X": 0}
+            await compact(writer)
+            await rate(5, 2)
+            assert t.balances() == {"X": 6}
+
+    with scratch(mz, *cycle.SCHEMA) as db:
+        cycle.install(db, app)
+        asyncio.run(run(db))

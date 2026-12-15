@@ -296,9 +296,22 @@ async def relocate(ctx: Ctx, move: Transfer) -> str:
     return ctx.finalize("moved", otherwise="insufficient")
 ```
 
-Materialize publishes the result and all charges together. A known shortage permanently binds `"insufficient"` and changes no balance. A missing source or destination limit suspends the decision. A stale input causes a retry. Even a move from A to A must fit before it can return `"moved"`. Credits are bounded by consumption within the same capacity and unit type. Use a new driver key to try a declined request again.
+Materialize publishes the result and all charges together. A known shortage permanently binds `"insufficient"` and changes no balance. A missing source or destination limit suspends the decision. A stale input causes a retry. Even a move from A to A must fit before it can return `"moved"`. Each capacity can credit at most as many units as it consumes across its partitions. Use a new driver key to try a declined request again.
 
-Use `app.capacity(over=limits, limit="ceiling", mark="price")` with an integer price per partition to track positions. A demand of `Marked(5)` contributes five times the current positive price. A demand of `5` contributes five fixed units. Both may share a limit. Transfers and marked quantities require a single final workflow over view-backed capacity. Maintained allocations and provider-applied purchases keep their fixed-unit lifecycle.
+### Value each unit at its current price
+
+Every allocation counts units. Each unit costs **1** by default. To value those units at a changing rate, specify the price column once on the capacity.
+
+```python
+stock = app.capacity(over=inventory, limit="units")
+room = app.capacity(over=limits, limit="ceiling", price="price")
+```
+
+Inside an allocation policy, `yield stock.consume("sku-42", 5)` requests five items. In the trading policy, `yield room.consume("ABC/buy", 5)` requests five shares at their current price. Each capacity has one valuation rule for all its allocations.
+
+With a ceiling of 1,000 cents and a price of 150 cents, six shares fit. Buying five leaves 250 cents available. If the price rises to 180 cents, Materialize revalues those shares and leaves 100 cents available. The workflow does not need to run again.
+
+Both maintained and committed allocations follow the current price, as do booked final decisions. A pending review holds its original value until answered. A configured price must be a positive integer. When the price is unavailable, new consumption waits, while a release can still proceed. Quantity observables always use a unit price of 1.
 
 ### Review a decision before publication
 

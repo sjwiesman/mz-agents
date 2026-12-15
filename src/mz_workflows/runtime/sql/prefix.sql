@@ -72,8 +72,8 @@ WHERE epoch > cut;
 CREATE INDEX ordered_key ON ordered_accesses (scope, k);
 
 -- Each quota write carries [units, ceiling]. Provider quotes use a
--- conservative cumulative ceiling. Fixed allocations check the current
--- supply. Final decisions can credit a partition from a backed transfer.
+-- conservative cumulative ceiling. Local allocations count signed units against
+-- the current unit ceiling. Final decisions can credit a partition from a backed transfer.
 CREATE VIEW debits AS
 SELECT ticket, epoch, k, (val::jsonb->>0)::numeric AS units,
        (val::jsonb->>1)::numeric AS ceiling

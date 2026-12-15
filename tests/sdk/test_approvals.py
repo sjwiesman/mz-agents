@@ -7,7 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from examples.workflows.trading.app import Trade, app as trading
-from mz_workflows import App, Approval, Ctx, FinalPage, Marked
+from mz_workflows import App, Approval, Ctx, FinalPage
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.accounting import changes
@@ -23,7 +23,7 @@ class Item(BaseModel):
 def test_credits_are_backed():
     app = App("inventory")
     source = app.view("app.stock", "sku", Item)
-    stock = app.capacity(over=source, limit="units", mark="price")
+    stock = app.capacity(over=source, limit="units", price="price")
     with pytest.raises(ValueError, match="valuation"):
         app.capacity(over=source, limit="units")
     cash = app.capacity(over=source, limit="price")
@@ -31,10 +31,6 @@ def test_credits_are_backed():
     def transfer(row: Item):
         yield stock.consume("A", row.units)
         yield stock.credit("B", row.price)
-
-    def convert(row: Item):
-        yield stock.consume("A", row.units)
-        yield stock.credit("B", Marked(row.units))
 
     def mix(row: Item):
         yield stock.consume("A", row.units)
@@ -47,9 +43,9 @@ def test_credits_are_backed():
         app.workflow(over=source, allocation=transfer)
     with pytest.raises(ValueError, match="single final"):
         app.workflow(over=source, allocation=transfer, final=FinalPage(items="lines", key="id", limit=4))
-    with pytest.raises(ValueError, match="mark"):
-        cash.consume("A", Marked(3))
-    for policy in (transfer, convert, mix):
+    with pytest.raises(ValueError, match="integer price"):
+        app.capacity(over=source, limit="price", price="missing")
+    for policy in (transfer, mix):
         send.__name__ = policy.__name__
         fn = app.workflow(over=source, final=True, allocation=policy)(send)
         with pytest.raises(ValueError, match="unbacked"):
@@ -57,9 +53,11 @@ def test_credits_are_backed():
 
     fn = app.functions["transfer"]
     legs = changes(app, fn, Item(units=4, price=4).model_dump_json())
-    assert legs[stock.prefix + "A"].quote(2, 6, True) == (4, 6)
-    assert legs[stock.prefix + "B"].quote(2, 6, True) == (0, None)
-    assert legs[stock.prefix + "B"].quote(2, 6, False) == (-4, None)
+    # Quotas and ceilings are both in units. The same quote works at any
+    # price once Materialize computes how many units fit.
+    assert legs[stock.prefix + "A"].quote(6, True) == (4, 6)
+    assert legs[stock.prefix + "B"].quote(6, True) == (0, None)
+    assert legs[stock.prefix + "B"].quote(6, False) == (-4, None)
 
 
 def test_wire_alternatives():

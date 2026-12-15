@@ -148,7 +148,7 @@ async def sample(db: AsyncConnection, socket: ServerConnection, app: App, key: s
             quantity = integer(provider.result.validate_json(outcome.result, strict=True))
         except ValueError:
             return Proposal(ticket, pin, writes)
-        writes["limit", key] = str(quantity)
+        writes["limit", key] = json.dumps([quantity, 1])
         writes["sample", key] = str(pin)
         if units:
             writes["quota", key] = json.dumps([-int(units), None])

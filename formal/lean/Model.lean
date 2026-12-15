@@ -74,21 +74,38 @@ end MzAgents.Reconciliation
 
 namespace MzAgents.Capacity
 
-/-- A hold is already charged at its admission mark. Conversion replaces
-    the whole contribution. A rejected or late answer restores all of it. -/
-def adjusted (held fixed qty mark : Int) (vote deadline : Nat) (approved : Bool) : Int :=
-  if vote < deadline ∧ approved then fixed + qty * mark - held else -held
+/-- The resolver counts units. A pending hold replaces its gross units
+    with a frozen value. Floor division remains exact for negative room. -/
+theorem priced_fit (total need excluded held limit price : Int) (positive : 0 < price) :
+    total + need ≤ excluded + (limit - held) / price ↔
+      (total + need - excluded) * price + held ≤ limit := by
+  have h := Int.le_ediv_iff_mul_le (a := total + need - excluded)
+    (b := limit - held) positive
+  omega
 
-theorem approved_once (held fixed qty mark : Int) (vote deadline : Nat)
+/-- A new review at the same price changes the unit total but preserves
+    the absolute ceiling used by every outstanding quote. -/
+theorem pending_ceiling (limit held excluded consumed price : Int) (positive : 0 < price) :
+    excluded + consumed + (limit - (held + consumed * price)) / price =
+      excluded + (limit - held) / price := by
+  rw [← Int.sub_sub, Int.sub_mul_ediv_right _ _ (Int.ne_of_gt positive)]
+  omega
+
+theorem unpriced (units : Int) : units * 1 = units := Int.mul_one units
+
+def excluded (consumed credited : Int) (vote deadline : Nat) (approved : Bool) : Int :=
+  if vote < deadline ∧ approved then credited else consumed
+
+theorem approved_once (consumed credited price : Int) (vote deadline : Nat)
     (timely : vote < deadline) :
-    held + adjusted held fixed qty mark vote deadline true = fixed + qty * mark := by
-  simp [adjusted, timely]
-  omega
+    (consumed - excluded consumed credited vote deadline true) * price =
+      (consumed - credited) * price := by
+  simp [excluded, timely]
 
-theorem expired (held fixed qty mark : Int) (vote deadline : Nat) (yes : Bool)
-    (late : deadline ≤ vote) : held + adjusted held fixed qty mark vote deadline yes = 0 := by
-  simp [adjusted, Nat.not_lt.mpr late]
-  omega
+theorem expired (consumed credited price : Int) (vote deadline : Nat) (yes : Bool)
+    (late : deadline ≤ vote) :
+    (consumed - excluded consumed credited vote deadline yes) * price = 0 := by
+  simp [excluded, Nat.not_lt.mpr late]
 
 theorem precedes_timeout (vote deadline timeout : Nat)
     (early : vote < deadline) (due : deadline ≤ timeout) : vote < timeout := by

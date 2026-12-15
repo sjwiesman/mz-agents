@@ -8,39 +8,30 @@ from psycopg import AsyncConnection, sql
 
 from mz_workflows.runtime.evidence import FinalProof, Proof
 from mz_workflows.runtime.prefix import Proposal
-from mz_workflows.sdk.app import App, Demand, Function, Marked, View
+from mz_workflows.sdk.app import App, Demand, Function, View
 from mz_workflows.sdk.policy import integer
 
 
 @dataclass
 class Change:
-    required: int = 0
-    required_quantity: int = 0
-    fixed: int = 0
-    quantity: int = 0
+    consumed: int = 0
+    credited: int = 0
 
     def add(self, demand: Demand) -> None:
-        amount = demand.units
-        sign = -1 if demand.credit else 1
-        if isinstance(amount, Marked):
-            self.quantity += sign * amount.quantity
-            if not demand.credit:
-                self.required_quantity = integer(self.required_quantity + amount.quantity)
+        if demand.credit:
+            self.credited = integer(self.credited + demand.units)
         else:
-            self.fixed += sign * amount
-            if not demand.credit:
-                self.required = integer(self.required + amount)
+            self.consumed = integer(self.consumed + demand.units)
 
-    def quote(self, price: int, ceiling: int, pending: bool) -> tuple[int, int | None]:
-        # The admission test uses gross costs. A pending review defers all
-        # credits and freezes its gross charge at the original price.
-        need = self.required + price * self.required_quantity
-        debit = need if pending else self.fixed + price * self.quantity
-        return debit, ceiling - need + debit if need else None
+    def quote(self, ceiling: int, pending: bool) -> tuple[int, int | None]:
+        # Apply credits only after testing gross consumption. Subtracting
+        # them from both sides of the comparison keeps the test exact.
+        credit = 0 if pending else self.credited
+        return self.consumed - credit, ceiling - credit if self.consumed else None
 
 
 def changes(app: App, fn: Function, raw: str) -> dict[str, Change]:
-    """A transfer can only credit units debited within the same capacity and unit type."""
+    """A transfer can only credit units debited within the same capacity."""
     assert fn.allocation
     legs = defaultdict(Change)
     net = defaultdict(int)
@@ -51,9 +42,7 @@ def changes(app: App, fn: Function, raw: str) -> dict[str, Change]:
         if app.capacities.get(c.prefix) is not c or not isinstance(c.over, View):
             raise ValueError("expected a registered view capacity")
         legs[c.prefix + demand.key].add(demand)
-        amount = demand.units
-        units = amount.quantity if isinstance(amount, Marked) else amount
-        net[c.prefix, isinstance(amount, Marked)] += -units if demand.credit else units
+        net[c.prefix] += -demand.units if demand.credit else demand.units
     if not legs or any(total < 0 for total in net.values()):
         raise ValueError("empty allocation or unbacked credit")
     return dict(legs)
@@ -67,7 +56,7 @@ async def allocate(
     legs = changes(app, fn, root.args)
     rows = await db.execute(
         sql.SQL(
-            "SELECT k,price,total + available FROM capacity_balances WHERE k IN ({}) AND supply IS NOT NULL"
+            "SELECT k,price,unit_ceiling FROM capacity_balances WHERE k IN ({}) AND unit_ceiling IS NOT NULL"
         ).format(sql.SQL(",").join(sql.Placeholder() for _ in legs)),
         tuple(legs),
     )
@@ -81,13 +70,18 @@ async def allocate(
     binding = json.loads(body)
     fallback = {k: binding[k] for k in ("owner", "workflow", "key")}
     binding["denial"] = json.dumps({**fallback, "encoded": root.otherwise})
-    binding["changes"] = {}
+    holds = {}
     writes = {}
     guards = set(proposal.reads)
     for k, leg in legs.items():
-        debit, ceiling = leg.quote(*balances[k], pending=root.approval is not None)
-        writes["quota", k] = json.dumps([debit, ceiling])
-        binding["changes"][k] = [leg.fixed, leg.quantity, debit]
+        price, ceiling = balances[k]
+        writes["quota", k] = json.dumps(leg.quote(ceiling, pending=root.approval is not None))
+        if root.approval is not None:
+            # Only reviews need a price snapshot. Include credit-only keys
+            # so an answer invalidates all quotes affected by conversion.
+            holds[k] = [leg.consumed, leg.credited, price]
         guards.update({("limit", k), ("revision", k)})
+    if holds:
+        binding["changes"] = holds
     writes[identity] = json.dumps(binding, separators=(",", ":"))
     return replace(proposal, writes=writes, reads=frozenset(guards))

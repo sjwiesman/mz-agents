@@ -80,7 +80,7 @@ def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Conn
         for capacity in app.capacities.values():
             conn.execute(
                 "INSERT INTO capacities VALUES (%s,%s,%s,%s)",
-                (capacity.prefix, capacity.over.name, capacity.limit, capacity.mark),
+                (capacity.prefix, capacity.over.name, capacity.limit, capacity.price),
             )
         for pair in app.applications():
             conn.execute("INSERT INTO applications VALUES (%s,%s)", pair)

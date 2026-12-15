@@ -5,7 +5,7 @@ CREATE DEFAULT INDEX ON installed;
 -- A NULL field selects a fresh quantity observable. Each provider is
 -- bound to one allocation, with an identical target and business key.
 CREATE TABLE applications (allocation text, provider text);
-CREATE TABLE capacities (prefix text, source text, field text, mark text);
+CREATE TABLE capacities (prefix text, source text, field text, price_field text);
 CREATE TABLE guarded_sources (source text);
 -- NULL items means one decision per driver. A page names the ordered
 -- array and the business key field in each element.
