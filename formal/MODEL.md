@@ -86,6 +86,8 @@ The [reference resolver](../tests/reference/capacity_resolver.sql) uses a separa
 
 [Capacity in Lean](lean/Capacity.lean) proves the threshold transformation, the conditional live-load equivalence, a bound on checked increases and signed checkpoint arithmetic. [Capacity in TLC](spec/Capacity.tla) interleaves pins and closes of four requests on two resources with a capacity revision. It compares verdicts and totals against an independent count of accepted requests. Mutations allow a stale choice, let a credit fund its own prerequisite, partially apply a loser or drop a credit. These checks cover the [experimental accounting](../docs/plans/2026-12-15-capacity.md). The installed resolver theorem covers nonnegative charges. Full refinement of the signed SQL, input coverage and lifecycle authorization remain open.
 
+The [local action experiment](../docs/plans/2026-12-15-local-actions.md) settles a fixed inventory action locally. The replacement identity and transition bound in [Capacity](lean/Capacity.lean) apply to one item. [Hold](spec/Hold.tla) models two clients, dynamic supply, replacement, promotion, denial and withdrawal. Its usage equals the sum of confirmed contributions. An increase must fit. An exact promotion or release remains valid after supply falls. A continuously feasible waiter leaves the feasible waiting state under weak fairness. The [engine tests](../tests/engine/test_local_actions.py) cover the ordering feed, guards and receipts, including an overtaking schedule when feasibility is intermittent. The conditional model gives no guarantee against starvation under churn.
+
 ## Running the checks
 
 Use Python 3, Java, [Elan](https://github.com/leanprover/elan) with the [pinned Lean toolchain](lean/lean-toolchain), and TLC 1.7.4. [CI](../.github/workflows/ci.yml) pins and verifies the TLC download. From the repository root run the following commands.
@@ -101,4 +103,4 @@ Set `TLA2TOOLS` to an existing jar's absolute path, `JAVA` to a Java executable,
 
 Lean compiles each imported proof module with warnings treated as errors. [Audit](lean/Audit.lean) checks elaborated declarations and rejects added axioms or theorem dependencies beyond `propext`, `Classical.choice` and `Quot.sound`.
 
-The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) has a separate suite. Its [witness](spec/Freeze.tla) demonstrates why checking before closure can disagree with a later delivery check. Run `formal/spec/check.sh --research` and `formal/lean/check.sh --research` to check both the freeze and signed capacity experiments.
+The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) has a separate suite. Its [witness](spec/Freeze.tla) demonstrates why checking before closure can disagree with a later delivery check. Run `formal/spec/check.sh --research` and `formal/lean/check.sh --research` to check the freeze, signed capacity and local hold experiments.

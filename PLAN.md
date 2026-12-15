@@ -4,7 +4,7 @@
 
 [One native ordering feed and one dispatch feed](docs/protocol.md#worker-concurrency) drive the installed runtime. It uses the same resolver for graph proofs, reservations, settlement and optional journal writes. See the [implementation decision](docs/plans/2026-12-14-blind-writes.md) for limits and measurements. The [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md) record the earlier stages.
 
-The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof, bounded counterexamples and engine tests. Run `formal/spec/check.sh` and `formal/lean/check.sh` for the installed semantics. Both commands accept `--research` for the separate freeze and capacity experiments.
+The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof, bounded counterexamples and engine tests. Run `formal/spec/check.sh` and `formal/lean/check.sh` for the installed semantics. Both commands accept `--research` for the separate freeze, capacity and hold experiments.
 
 ## Simplifications in the installed engine
 
@@ -18,6 +18,8 @@ The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof
 [Action lifecycles](README.md#declare-actions) share the resource key across workflows. [Lifecycle scenarios](tests/engine/test_lifecycle.py) exercise promotion, exclusive ownership, settlement and cleanup. [Sagas](docs/coordination.md#reverse-compensation) compile to sequential commits, with the original operation identifying each compensation. Shared maintenance by multiple owners and provider-specific promotion remain open research questions.
 
 ## Experiments
+
+The [local action study](docs/plans/2026-12-15-local-actions.md) validates fixed inventory allocations using the action lifecycle, guarded indexed inputs and a shared ordering feed. It reproduces starvation in proposal order and compares oldest-feasible scheduling. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_local_actions.py`.
 
 The [capacity study](docs/plans/2026-12-15-capacity.md) evaluates [candidate SDK examples](tests/reference/capacity_examples.py) for inventory, transfers, trading and rolling provider limits. The [experimental resolver](tests/reference/capacity_resolver.sql) supports signed changes, separate prerequisites and permanent denials. Run `MZ_REQUIRED=1 uv run pytest -qs tests/engine/test_capacity.py`.
 

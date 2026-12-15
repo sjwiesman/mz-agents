@@ -1,6 +1,12 @@
 -- A terminal shortage binds only the declared fallback. A stale proposal
 -- has no authority to bind either result. Provider reservations have no
 -- fallback, so a shortage leaves them eligible to try again.
+-- A local action proposes its own settlement. Both outcomes bind the
+-- action and its receipt. Only success spends or restores units. Remote
+-- provider settlements refer to a different reservation ticket.
+CREATE VIEW local_tickets AS
+SELECT ticket FROM ordered_accesses WHERE scope = 'settle' AND k = ticket;
+
 CREATE VIEW validations AS
 WITH MUTUALLY RECURSIVE
     committed (ticket text, epoch bigint, scope text, k text) AS (
@@ -9,6 +15,7 @@ WITH MUTUALLY RECURSIVE
         WHERE a.writes
           AND NOT EXISTS (SELECT 1 FROM stale s WHERE s.ticket = a.ticket)
           AND (a.scope = 'choice'
+               OR (a.scope <> 'quota' AND a.ticket IN (SELECT ticket FROM local_tickets))
                OR NOT EXISTS (SELECT 1 FROM short h WHERE h.ticket = a.ticket))
     ),
     applied (ticket text, epoch bigint, k text, units numeric) AS (
@@ -68,6 +75,14 @@ CREATE VIEW committed_writes AS
 SELECT ticket, epoch, scope, k, val FROM frozen
 UNION ALL
 SELECT a.ticket, a.epoch, a.scope, a.k,
-       CASE WHEN a.scope = 'choice' THEN a.val::jsonb->>v.verdict ELSE a.val END
+       CASE WHEN a.scope = 'choice' THEN a.val::jsonb->>v.verdict
+            WHEN v.verdict = 'deny' AND a.scope = 'settle' THEN a.val::jsonb->>'denial'
+            ELSE a.val END
 FROM ordered_accesses a JOIN validations v USING (ticket, epoch)
-WHERE a.writes AND (v.verdict = 'accept' OR (v.verdict = 'deny' AND a.scope = 'choice'));
+WHERE a.writes AND (
+    v.verdict = 'accept'
+    OR (v.verdict = 'deny' AND (
+        a.scope = 'choice'
+        OR (a.scope <> 'quota' AND a.ticket IN (SELECT ticket FROM local_tickets))
+    ))
+);

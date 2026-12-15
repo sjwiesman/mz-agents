@@ -29,4 +29,20 @@ theorem compact (prior tail : List Int) (change ceiling : Int) :
       ([prior.sum] ++ tail).sum + change ≤ ceiling := by
   simp [List.sum_append]
 
+/-- The target replaces exactly this owner's previous contribution.
+    Withdrawing uses a zero target. Promotion uses the identical target. -/
+theorem replacement (others prior target : Nat) :
+    (others : Int) + prior + ((target : Int) - prior) = others + (target : Int) := by
+  omega
+
+/-- A rejected increase leaves the entire prior charge in place. A
+    reduction can proceed even after the supply fell below usage. -/
+theorem transition (used prior target limit : Int) (owns : 0 ≤ prior ∧ prior ≤ used)
+    (positive : 0 ≤ target) :
+    let next := if target ≤ prior ∨ used + (target - prior) ≤ limit
+                then used + (target - prior) else used
+    0 ≤ next ∧ next ≤ max used limit := by
+  dsimp
+  split <;> omega
+
 end MzAgents.Capacity
