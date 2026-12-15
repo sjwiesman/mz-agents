@@ -2255,6 +2255,63 @@
         padding: 14px;
         margin-top: 10px;
       }
+      #diagram .grove {
+        height: 305px;
+      }
+      .grove .vertex {
+        min-height: 46px;
+        font-size: 14px;
+        line-height: 1.15;
+        padding: 5px 1px;
+        gap: 3px;
+        border-radius: 9px;
+      }
+      .grove .vertex small {
+        font-size: 12px;
+      }
+      .rangeStage {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        color: #525977;
+        font-size: 14px;
+        font-weight: 600;
+        min-height: 38px;
+      }
+      .rangeStage code {
+        padding: 7px 10px;
+        background: white;
+        border: 1px solid #ccd4ed;
+        color: #5036ae;
+        border-radius: 8px;
+        font-size: 13px;
+      }
+      @media (max-width: 660px) {
+        .grove .vertex {
+          font-size: 11px;
+        }
+        .grove .vertex small {
+          font-size: 10px;
+        }
+        .rangeStage,
+        .rangeStage code {
+          font-size: 12px;
+        }
+      }
+
+      .repairDiagram {
+        width: 100%;
+        min-width: 0;
+      }
+      .repairDiagram .checks {
+        margin-top: 10px;
+      }
+      #turns .callKey {
+        display: inline-flex;
+        gap: 5px;
+        align-items: center;
+        font-style: normal;
+      }
     </style>
   </head>
   <body>
@@ -2854,7 +2911,7 @@ async def run():
                 "Stop at the helper",
                 "The band stayed "
                 + old
-                + ". SQL can attach the new proof to the saved parent. compare can sit this one out.",
+                + ". A new link to the helper keeps the parent up to date. compare can sit this one out.",
                 "ctx.compute",
             )
             note("Keep both bands", "The first and live values are the same as in the last run.", "return [", 2)
@@ -2867,12 +2924,13 @@ async def run():
             0,
         )
     if lesson == 0:
+        state["calls"] = state.get("calls", 0) + 1
         note(
             "Run shipping",
             "Python gets "
             + str(order.boxes)
             + (" box" if order.boxes == 1 else " boxes")
-            + ". It returns a cost. The runtime knows which row it used.",
+            + ". This call, its input and its answer make one node. Here that one node is the whole graph.",
             "return order",
         )
     try:
@@ -2926,7 +2984,7 @@ async def run():
     if lesson < 2:
         note(
             "Write a proposal",
-            "The runtime writes the answer and its reads. SQL checks for a clash with an earlier write.",
+            "The runtime proposes the call and its reads. SQL checks for a clash with earlier writes. This is optimistic concurrency control, or OCC.",
             "return 0" if lesson == 1 and s["west"] == None else "return order",
         )
     note(
@@ -3076,7 +3134,7 @@ room = app.capacity(over=trucks, limit="slots")`
           short: 'One row',
           title: 'A row runs a function',
           intro:
-            'Each order gets a row. Python sets the shipping cost. Materialize keeps the answer up to date.',
+            'The shipping function and order key A17 name one workflow instance. Change the box count. Python runs again for the same instance.',
           name: 'shipping',
           input: 'Order A17',
           output: 'Shipping cost',
@@ -3086,8 +3144,12 @@ room = app.capacity(over=trucks, limit="slots")`
 async def shipping(ctx: Ctx, order: Order) -> int:
     price_per_box = 4
     return order.boxes * price_per_box`,
-          try: 'Change the box count. Then edit the price in Python and run it again.',
+          try: 'Add a box. Watch the call number change while shipping:A17 stays the same. Then try editing the price in Python.',
           notes: [
+            [
+              'What stays the same between calls?',
+              'The instance is shipping for A17. An invocation is one request to run Python. The first call proposes a graph with just one node, the shipping call and its read of A17. A later call can replace that node. In a larger graph, one call can fix just one branch.',
+            ],
             [
               'What is a workflow?',
               'Think of a view with a Python function for each row. The function says what the answer should be right now. The engine tracks the rows it used. When one changes, it can ask Python to decide again.',
@@ -3152,7 +3214,7 @@ async def quote(ctx: Ctx, order: Order) -> int:
           short: 'Reuse',
           title: 'Keep one answer and track another',
           intro:
-            'A rate of $5 or more is high. Keep the first price band with step. Follow the live band with compute.',
+            'This instance has a graph of linked calls. The helper calls a rate of $5 or more high. A step keeps its first answer. A live call tracks the rate.',
           name: 'compare',
           input: 'West rate',
           output: 'First / live',
@@ -3192,7 +3254,7 @@ async def compare(ctx: Ctx, order: Order) -> list[str]:
           short: 'Loops',
           title: 'Skip work you can still trust',
           intro:
-            'Find the heaviest box. Each turn reads one weight and passes the heaviest so far to the next turn.',
+            'Find the heaviest box. Each turn passes the high so far to the next. The SDK groups turns into trees so it can reuse a group in one go.',
           name: 'weigh',
           input: 'Box weights in kg',
           output: 'Heaviest box',
@@ -3220,6 +3282,10 @@ async def weigh(ctx: Ctx, order: Order) -> int:
         inputs=order.id, transition=weigh_one)`,
           try: 'Change box 2 from 2 to 3. Then try 7. Watch how far the new high travels before the old path fits again.',
           notes: [
+            [
+              'Where is the forest in this example?',
+              'The first two turns each get a tree of their own. Turns 3 and 4 form a third tree. The next tree has room for four turns. It stops right away when turn 5 finds no box. These four trees are the forest inside the graph for weigh and A17. Open Runtime and choose Loops to see a longer run.',
+            ],
             [
               'What does the loop save?',
               'Each turn is a node. It saves its place, the value it got, the row it read and the value it sent on. Stop ends the loop. The missing next box is also a read.',
@@ -3878,6 +3944,12 @@ ORDER BY row_key;`
               .join('') +
             ' ✓ reused'
           : ''
+        if (page === 0 && state.calls) {
+          $('turns').innerHTML =
+            '<i class="callKey">Instance <span>shipping:A17</span></i><i class="callKey">Python call <span>' +
+            state.calls +
+            '</span></i><i class="callKey">Current graph <span>1 node</span></i>'
+        }
         $('events').innerHTML = events
           .map(
             ([title, text], i) =>
@@ -4003,7 +4075,8 @@ ORDER BY row_key;`
         dialog(
           'Runtime map',
           `
-<p>There are three jobs. Materialize keeps track of facts. The runtime moves them. Python makes a choice from the facts it gets.</p>
+<p>A live workflow instance has a name like <code>shipping:A17</code>. Its graph holds the calls and reads behind its answer. An invocation is one request to run Python. It can propose a change to just one part of that graph.</p>
+<p><strong>OCC checks which writes may enter the graph.</strong> The graph views check which answers still fit the live rows. A write can win even when its answer is already stale.</p>
 <h3>1. Find work</h3><p>A row in an indexed view gives a workflow its input. SQL sees a new key or a change to an old read. The runtime listens with <code>SUBSCRIBE mw.dispatch</code>. A hint tells it where to look.</p>
 <h3>2. Read at one time</h3><p>The runtime checks the hint and opens a read at one time. It sends <code>Invoke</code> to a free worker over a WebSocket. For each new key, the worker asks with <code>Fetch</code>. The runtime replies with <code>Values</code> at that same time.</p>
 <h3>3. Make a proposal</h3><p>The worker sends <code>RoundResult</code>. It lists the calls, reads, effects and answer. The runtime checks that record and inserts a proposal into <code>mw.accesses</code>. It does not wait for a lock or a win. Other workers can do the same.</p>
@@ -4256,17 +4329,17 @@ uv run mz-workflows run lesson:app</pre>
             line: 336,
             text: "CREATE VIEW span_plan AS\nSELECT\n    d.owner,\n    p.eid,\n    l.eid AS left_id,\n    r.eid AS right_id,\n    CASE WHEN l.stopped THEN l.result ELSE r.result END AS result,\n    CASE WHEN NOT l.stopped THEN l.outgoing END AS right_input\nFROM demanded d\nJOIN next_action a USING (eid)\nJOIN spans p USING (eid)\nLEFT JOIN reusable_spans l\n    ON l.seed = p.seed\n   AND l.lo = p.lo\n   AND l.width = p.width / 2\n   AND l.incoming = p.incoming\nLEFT JOIN reusable_spans r\n    ON NOT l.stopped\n   AND r.seed = p.seed\n   AND r.lo = l.actual_end\n   AND r.width = l.width\n   AND r.incoming = l.outgoing\nWHERE a.action = 'compose';",
           },
-          reuse: {
-            name: 'Reuse',
-            path: 'sql/graph.sql',
-            line: 248,
-            text: 'CREATE VIEW reusable_spans AS\nSELECT s.*, r.result\nFROM reusable r\nJOIN spans s USING (eid);',
+          loop: {
+            name: 'Loop',
+            path: '../sdk/worker.py',
+            line: 240,
+            text: '    async def loop(self, name: str, *, init: Any, inputs: Any, transition: Callable) -> Any:\n        """Run consecutive power-of-two ranges until the first Stop."""\n        callback = getattr(transition, "__name__", None)\n        spec = self.fn.loops.get(callback)\n        if not isinstance(callback, str) or spec is None or spec.body is not transition:\n            raise ProtocolError("undeclared transition")\n        if not isinstance(name, str) or not name or name in self.names:\n            raise ValueError("expected a unique nonempty loop name")\n        self.names.add(name)\n        path, depth = scope(self.trace.fn, self.trace.args, self.fn.driver is not None)\n        if depth > MAX_DEPTH:\n            raise ValueError("loop nesting limit exceeded")\n        initial = encode(spec.state, init)\n        span = Span(self.fn.name, callback, path, name, initial, encode(spec.inputs, inputs), depth, 0, 1, initial)\n        while True:\n            slot, boundary = await self._span(span)\n            self.trace.slots.append(slot)\n            if boundary is None:\n                raise _Blocked()\n            if boundary.stopped:\n                return spec.state.validate_json(boundary.state, strict=True)\n            span = span.following(boundary)',
           },
-          reach: {
-            name: 'Keep',
-            path: 'sql/nodes.sql',
-            line: 67,
-            text: "CREATE VIEW reachability AS\nWITH MUTUALLY RECURSIVE\n    reach (owner text, eid text, active bool) AS (\n        SELECT owner, eid, active FROM retained_roots\n        UNION\n        SELECT l.owner, n.eid, false FROM nodes n JOIN latest l\n          ON n.body->>'owner' = l.owner\n         AND (n.body->>'recorded_at_seq')::bigint = l.seq\n        UNION\n        SELECT r.owner, c.child, r.active FROM reach r JOIN children c USING (eid)\n    )\nSELECT * FROM reach;",
+          halves: {
+            name: 'Split',
+            path: '../sdk/worker.py',
+            line: 263,
+            text: '    async def _span(self, span: Span) -> tuple[pb.Slot, Boundary | None]:\n        raw = span.encode()\n        if span.seed not in self.batch.cold:\n            found = self.exchange(pb.Lookup(caller=self.fn.name, fn=SPAN, args=raw)).found\n            if found.cold:\n                self.batch.cold.add(span.seed)\n            if found.HasField("result"):\n                return pb.Slot(cached=found.handle), Boundary.decode(found.result)\n        answer = None\n        if self.batch.remaining == 0:\n            self.result.nodes.add(fn=SPAN, args=raw, gap=True)\n        elif span.width == 1:\n            child = Ctx(self.fn, self.result, self.exchange, self.read_at, self.batch)\n            value = await child.evaluate(raw, span)\n            if value is not None:\n                answer = Boundary.decode(value)\n        else:\n            # Only a continuation permits discovering the right question.\n            trace = pb.Trace(fn=SPAN, args=raw)\n            left, answer = await self._span(span.half())\n            trace.slots.append(left)\n            if answer and not answer.stopped:\n                right, answer = await self._span(span.half(answer))\n                trace.slots.append(right)\n            if answer:\n                trace.result = answer.encode()\n            self.result.nodes.append(trace)\n        return pb.Slot(local=len(self.result.nodes) - 1), answer',
           },
           closed: {
             name: 'Close',
@@ -4581,7 +4654,7 @@ uv run mz-workflows run lesson:app</pre>
               const dy = Math.sign(v - y),
                 dx = Math.sign(u - x)
               const vertical = axis === 'v',
-                gap = kind === 'forest' ? 10 : kind === 'proof' ? 11 : 14.3
+                gap = kind === 'grove' ? 8.3 : kind === 'forest' ? 10 : kind === 'proof' ? 11 : 14.3
               const sx = 7 * (vertical ? x : x + (w / 2) * dx),
                 ex = 7 * (vertical ? u : u - (tw / 2 + 0.7) * dx)
               const sy = 3 * (vertical ? y + gap * dy : y),
@@ -4804,21 +4877,21 @@ uv run mz-workflows run lesson:app</pre>
               ],
               [
                 'Work moves down',
-                'SQL starts at each live driver. It follows the first bad slot. The label must wait for its producer. Only the helper ~band~ needs to run right now.',
+                'SQL follows the first bad link from each root. Only ~band~ needs a Python call now. That call is one invocation. It can fix a small part of the graph for the same order.',
                 'Run band',
               ],
               [
                 hot ? 'The child changed' : 'The child agrees',
                 hot
-                  ? 'The helper now says high. Its new node H2 wins. SQL cannot keep the old parent answer. It asks a worker to run compare again.'
-                  : 'West costs $3. That still means low. H2 wins and is ready for reuse. SQL picks repair. The runtime can copy the path and point it at H2.',
+                  ? 'OCC accepts H2. The new answer is high. P1 used low, so SQL asks a worker to run ~compare~ again. The root still points to P1 until the next write wins.'
+                  : 'West costs $3. That still means low. OCC accepts H2 without changing the root. SQL picks repair. The runtime can copy P1 and point the copy at H2.',
                 hot ? 'Run compare' : 'Repair the edge',
               ],
               [
                 hot ? 'Publish the new pair' : 'Keep the same pair',
                 hot
-                  ? 'P2 uses the old step and the new live answer. The label read the old pair. Its input changed, so it needs its own run.'
-                  : 'P2 points to H2. No Python call to compare was needed. The label still sees the pair it read, so it is valid again. This is early cutoff.',
+                  ? 'OCC accepts P2 as the new root for the same instance. It uses the saved step and H2. The pair changed, so ~label~ needs its own run.'
+                  : 'OCC accepts P2 as the new root. P2 links to H2 and keeps the same pair. Neither ~compare~ nor ~label~ had to run in Python. This is early cutoff.',
                 hot ? 'Run label' : '',
               ],
             )
@@ -4931,6 +5004,17 @@ uv run mz-workflows run lesson:app</pre>
           )
           rows.content +=
             '<details><summary>Which calls are in each SQL view?</summary>' + sets.content + '</details>'
+          const graph = network(nodes, edges, 'proof')
+          graph.html =
+            '<div class="repairDiagram">' +
+            graph.html +
+            '<div class="checks"><span>Instance<b>compare:A17</b></span><span>Root<b>' +
+            parent +
+            '</b></span><span>Live helper link<b>' +
+            parent +
+            ' → ' +
+            (applied ? 'H2' : 'H1') +
+            '</b></span></div></div>'
           return scene(
             story,
             choose('Change', 'rate', [
@@ -4939,19 +5023,163 @@ uv run mz-workflows run lesson:app</pre>
               ['east', 'East'],
               ['blocked', 'Two West rows'],
             ]),
-            network(nodes, edges, 'proof'),
+            graph,
             rows,
             'Try $3 and $6. Both break the same read. Which one saves a call to compare?',
             ['invalid', 'demand', 'repair'],
           )
         }
+        // Grow the loop's top-level spans using the same doubling rule as Span.following.
+        // Positions in the picture are one-based. A missing box is a real stop turn.
+        function forestView(stage, weights, bounds) {
+          if (!stage) {
+            const graph = network(
+              {
+                root: [
+                  50,
+                  21,
+                  'weigh · A17',
+                  '8 kg',
+                  'active',
+                  'This version uses a Python loop with direct reads. The workflow is the only tracked call.',
+                  42,
+                ],
+                order: [
+                  20,
+                  77,
+                  'Order A17',
+                  'driver',
+                  'pass',
+                  'The order key names the instance. The order itself is one of its reads.',
+                  32,
+                ],
+                rows: [
+                  71,
+                  77,
+                  'Box reads',
+                  '7 rows + 1 gap',
+                  'normal',
+                  'These are eight reads on the same call. The last read says there is no eighth box. They are grouped here for space.',
+                  49,
+                ],
+              },
+              [
+                ['root', 'order', 'active', 'v'],
+                ['root', 'rows', 'active', 'v'],
+              ],
+            )
+            return {
+              graph,
+              rows: table(
+                'Plain Python loop',
+                ['Call', 'Reads', 'Answer'],
+                [['weigh', 'A17, boxes 1–8', '8 kg']],
+                'The eight box reads belong to one call. An edit to any box makes that call stale. The worker must enter the function again.',
+              ),
+            }
+          }
+          const nodes = {},
+            edges = [],
+            ranges = []
+          // Each range is one child of the workflow. A non-leaf span points to its halves.
+          function add(parent, lo, width, x, y, w, active) {
+            const end = lo + width,
+              stop = end === weights.length
+            const key = 'range' + lo + '_' + width
+            const name = width === 1 ? String(end) : lo + 1 + '–' + end
+            const high = bounds[end - 1][1]
+            const hint =
+              width === 1
+                ? stop
+                  ? 'The eighth box is missing. Turn 8 returns Stop with a high of 8 kg.'
+                  : 'Turn ' +
+                    end +
+                    ' gets a high of ' +
+                    bounds[lo][0] +
+                    ' kg. Its box weighs ' +
+                    weights[lo] +
+                    ' kg. It passes on ' +
+                    high +
+                    ' kg.'
+                : 'This range starts with ' +
+                  bounds[lo][0] +
+                  ' kg. Turn ' +
+                  (lo + width / 2) +
+                  ' passes ' +
+                  bounds[lo + width / 2 - 1][1] +
+                  ' kg to the right half. The range returns ' +
+                  high +
+                  ' kg and ' +
+                  (stop ? 'stops.' : 'continues.')
+            const tone = active ? 'active' : 'pass'
+            nodes[key] = [x, y, name, stop ? 'stop' : high + ' kg', tone, hint, w]
+            edges.push([parent, key, tone, 'v'])
+            if (width === 1) return
+            const dx = stage === 2 ? 13 : width === 4 ? 12.5 : 6.25
+            const level = stage === 2 ? 38 : 27,
+              childSize = stage === 2 ? 21 : 11
+            add(key, lo, width / 2, x - dx, y + level, childSize, active)
+            add(key, lo + width / 2, width / 2, x + dx, y + level, childSize, active)
+          }
+          const end = 2 ** stage
+          nodes.root = [
+            50,
+            [0, 20, 12, 9][stage],
+            'weigh · A17',
+            stage === 3 ? '8 kg' : 'running',
+            'active',
+            'Each link from weigh points to one range. The call uses the ranges in order from left to right. Its order row is hidden here.',
+            36,
+          ]
+          const layout =
+            stage === 1
+              ? [
+                  [25, 34],
+                  [75, 34],
+                ]
+              : stage === 2
+                ? [
+                    [14, 22],
+                    [41, 22],
+                    [75, 32],
+                  ]
+                : [
+                    [8, 14],
+                    [24, 14],
+                    [41, 17],
+                    [75, 28],
+                  ]
+          for (let start = 0; start < end;) {
+            const width = start || 1,
+              next = start + width
+            const [center, size] = layout[ranges.length]
+            add('root', start, width, center, [0, 78, 50, 36][stage], size, next === end)
+            ranges.push([
+              width === 1 ? next : start + 1 + '–' + next,
+              width,
+              bounds[start][0],
+              bounds[next - 1][1] + (next === weights.length ? ' · stop' : ''),
+            ])
+            start = next
+          }
+          return {
+            graph: network(nodes, edges, ['', '', 'forest', 'grove'][stage]),
+            rows: table(
+              'Children of weigh',
+              ['Turns', 'Width', 'High in', 'High out'],
+              ranges,
+              'Read the ranges from left to right. The high at the end of one becomes the input to the next. Each range has one link from weigh.',
+              ranges.length - 1,
+            ),
+          }
+        }
         function spanLab() {
-          const p = spec.step,
+          const p = spec.step - 4,
             k = Number(spec.box),
             kg = Number(spec.kg)
           const first = [6, 2, 8, 4, 3, 5, 7, null],
             weights = first.slice()
-          if (p) weights[k] = kg
+          if (p > 0) weights[k] = kg
           function fold(values) {
             let high = 0
             return values.map((x) => {
@@ -4966,8 +5194,28 @@ uv run mz-workflows run lesson:app</pre>
           const ran = misses.filter(Boolean).length
           const story = [
             [
-              'Save more than one turn',
-              'Start after a run. The loop tries ranges of 1, 1, 2 and 4 turns. Zoom in on the last four. The first four boxes weighed 6, 2, 8 and 4 kg. They pass in a high of 8.',
+              'One call can read eight keys',
+              'Start with a plain Python loop. It reads seven weights, then finds no eighth box. All eight reads belong to ~weigh~. A loop in Python alone gives us no saved turns.',
+              'Use ctx.loop',
+            ],
+            [
+              'Save the first two turns',
+              'Now run the same job with ~ctx.loop~. The SDK starts with one turn. Box 1 weighs 6 kg. After one turn, it asks for one more. Box 2 weighs 2 kg, so the high stays 6. Each turn has its own node.',
+              'Group turns 3 and 4',
+            ],
+            [
+              'Two turns make a tree',
+              'Two turns are done. The SDK asks for two more as a group. Turn 3 raises the high to 8 kg. Turn 4 keeps it there. Their parent saves what went in and what came out. No extra call to ~weigh_one~ runs at the parent.',
+              'Group four more turns',
+            ],
+            [
+              'Four trees form a forest',
+              'Four turns are done, so the next group has room for four. Turn 8 finds no box and stops. Look just below ~weigh~. Its four children cover 1, 1, 2 and 4 turns. Each is a tree. All four belong to the same graph.',
+              'See turns 5–8',
+            ],
+            [
+              'One ticket can save many nodes',
+              'Here is the last tree. Its four leaves ran the loop code. Three more nodes joined their answers. The runtime can save them all in one proposal. OCC checks the keys for that proposal. Now change one box.',
               'Change box ' + (k + 1),
             ],
             [
@@ -4996,6 +5244,26 @@ uv run mz-workflows run lesson:app</pre>
                 ' kg.',
             ],
           ]
+          const sources = ['loop', 'halves', 'span']
+          if (p < 0) {
+            const { graph, rows } = forestView(spec.step, first, before)
+            const stage =
+              '<div class="rangeStage"><code>' +
+              (spec.step ? 'ctx.loop' : 'while True') +
+              '</code>' +
+              ['All reads on one call', 'Two single turns', 'One pair of turns', 'Four top-level ranges'][
+                spec.step
+              ] +
+              '</div>'
+            return scene(
+              story,
+              stage,
+              graph,
+              rows,
+              'Pick a turn or group to trace its input and answer. Follow the four links out of weigh to find the forest.',
+              sources,
+            )
+          }
           const nodes = {},
             edges = []
           function add(lo, width, x, y, w) {
@@ -5071,7 +5339,7 @@ uv run mz-workflows run lesson:app</pre>
             network(nodes, edges, 'forest'),
             rows,
             'Compare a 4 kg box with a 9 kg box. Pick a range to see its saved boundary.',
-            ['span', 'reuse', 'reach'],
+            sources,
           )
         }
         function orderLab() {
@@ -5944,7 +6212,7 @@ uv run mz-workflows run lesson:app</pre>
             short: 'One run',
             title: 'Follow one order through the runtime',
             intro:
-              'A worker quotes a price for three boxes. Can the price change while it works? Step through the run to see which price the worker reads and which one goes live.',
+              'One workflow and one row key name an instance, here quote for A17. It can take many Python calls to keep one answer up to date. Follow one call as the price changes.',
             task: dispatchLab,
             base: { move: 'change' },
             sample: 1,
@@ -5971,7 +6239,7 @@ uv run mz-workflows run lesson:app</pre>
             short: 'Build a graph',
             title: 'Where does the graph come from?',
             intro:
-              'A workflow leaves a record of the calls it made and the rows it read. That record gives us a graph. Let’s build one from scratch, then see whether it gets saved.',
+              'Each live workflow instance has a graph of saved calls. One invocation is one request to run Python. It can propose a whole graph or a change to just one part.',
             task: buildLab,
             base: { writer: 'none', west: 4 },
             sample: 1,
@@ -6002,7 +6270,7 @@ uv run mz-workflows run lesson:app</pre>
             short: 'Repair',
             title: 'Which calls need to run again?',
             intro:
-              'A proof is a record of how a call got its answer. Follow the arrows from a call to what it used. Change one price to see where the proof breaks.',
+              'The instance stays the same as the graph changes. Watch which calls run and which links change. OCC decides which writes win. SQL checks if the saved reads still fit.',
             task: proofLab,
             base: { rate: '3' },
             sample: 2,
@@ -6023,20 +6291,28 @@ uv run mz-workflows run lesson:app</pre>
           },
           {
             short: 'Loops',
-            title: 'Reuse a whole range of turns',
+            title: 'How a loop grows a forest',
             intro:
-              'Find the heaviest box. Each turn gets the high so far and passes a high on. Save that pair for a group of turns and you may skip the whole group next time.',
+              'Find the heaviest box. Each turn passes on the high so far. Watch how ctx.loop groups turns into trees, then change one weight to see which parts still fit.',
             task: spanLab,
             base: { box: '4', kg: '4' },
             sample: 3,
             notes: [
               [
-                'Why a forest of small trees?',
-                'The loop can stop at any turn. It asks for growing ranges as it goes. A leaf runs one turn. A bigger node joins two halves. Each range is a tree. The loop in the Python lesson uses fewer boxes. Here we use seven so you can see a full tree.',
+                'Where does the forest come from?',
+                'The SDK chooses this shape for ~ctx.loop~. Each top-level range is a tree. A single turn is a tree with one node. The trees together are the forest. They share one caller, ~weigh~. A plain loop with direct reads keeps all those reads on that caller. Other graphs can have branches and shared children without this pattern.',
+              ],
+              [
+                'Why 1, 1, 2, 4?',
+                'We do not know how many boxes there are. Ask for one turn first. If it says Continue, ask for as many turns as we have finished so far. After 1, 2 and 4 turns we ask for 1, 2 and 4 more. This gives us bigger blocks to skip on a later run. If the left half says Stop, we never ask for the right half.',
+              ],
+              [
+                'Which rules are special to loops?',
+                'The SDK splits a range in half and feeds the left answer to the right. The runtime checks those links. During repair, ~span_plan~ can join two saved halves without running a turn. Each range is a ~$span~ node in the same graph. It uses the usual checks for bad reads, reuse and winning writes. A tree does not need its own ticket.',
               ],
               [
                 'When does a saved range fit?',
-                'Its seed, start, width and input state must match. Its proof must still be good. Its answer records the actual end, the outgoing state and whether it stopped. The left half sets the next input. If it stops, the right half is skipped. SQL plans the join. Only a leaf needs Python to run a turn.',
+                'The loop identity, start, width and input state must match. The loop identity includes its starting value and the inputs you pass in. Its proof must still be good. Its answer records the actual end, the outgoing state and whether it stopped. The left half sets the next input. If it stops, the right half is skipped. SQL plans the join. Only a leaf needs Python to run a turn.',
               ],
               [
                 'Is every saved node active?',
@@ -6189,7 +6465,7 @@ uv run mz-workflows run lesson:app</pre>
           $('excerpt').scrollTo(0, 0)
           $('file').innerHTML =
             '<span>' +
-            path +
+            path.replace(/^\.\.\//, '') +
             ' · line ' +
             line +
             '</span><a href="' +
