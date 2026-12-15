@@ -2,7 +2,9 @@
 
 **Status** · Proposed implementation plan, 2026-12-15
 
-Build a second runtime behind the existing Python SDK and WebSocket protocol. Keep the Materialize runtime as the default and the executable reference. A deployment runs one engine. The first useful milestone is a working Python quote that reads two Materialize views at one pin, publishes a live result back to Materialize, and repairs it when a price changes.
+Build DDIR as the sole workflow engine on `ddir-runtime`. Never merge this branch into `main`. Keep the Python SDK and WebSocket protocol. Use a separate checkout of the [SQL baseline](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30) for comparisons.
+
+Keep the SQL engine on this branch until the first DDIR workflow runs end to end. The first useful milestone is a working Python quote that reads two Materialize views at one pin, publishes a live result back to Materialize, and repairs it when a price changes.
 
 The research question is whether DDIR can keep the state needed for the **next** decision and handle internal transitions itself. Measure how much history, Python work and coordination this removes. A translation of every SQL view would miss the main experiment.
 
@@ -21,7 +23,7 @@ Use one uninterrupted bridge and one DDIR program per installation. Start with a
 
 A **workflow instance** is a workflow and row key. Its current root points into a graph of saved calls. An **invocation** is one request for Python work. It can propose a whole graph, one new helper, or several loop nodes. OCC checks which writes can enter the state. The live graph checks which saved reads still match. A write can win while its result is already stale. Keep both checks.
 
-Use [root feedback](https://github.com/TimelyDataflow/differential-dataflow/pull/1094) to carry state from one logical time to the next. Use recursion inside a named scope to settle dependencies within one time. This combines [Beyond IVM](https://github.com/frankmcsherry/blog/blob/master/posts/2026-11-20.md) with the [ordered resolver](../../src/mz_workflows/runtime/sql/prefix.sql).
+Use [root feedback](https://github.com/TimelyDataflow/differential-dataflow/pull/1094) to carry state from one logical time to the next. Use recursion inside a named scope to settle dependencies within one time. This combines [Beyond IVM](https://github.com/frankmcsherry/blog/blob/master/posts/2026-11-20.md) with the [ordered resolver](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/prefix.sql).
 
 ```text
 opening state ───┐
@@ -64,7 +66,7 @@ Use the [DDIR server at 717586b1](https://github.com/TimelyDataflow/differential
 | Materialize time M | Latest closed source time represented in E, in milliseconds. Drives deadlines, TTLs, windows, promotion and public admission times |
 | Invocation ID | Bind one worker exchange to its private context, E, M and the expected root version |
 
-Several engine epochs may share M. Never use E as a date. Preserve the wire field `read_at=M` because [the worker](../../src/mz_workflows/sdk/worker.py) and [the evidence checker](../../src/mz_workflows/runtime/evidence.py) compare it with absolute deadlines. Resolve the invocation ID to E inside the runtime. Use E as the ordinary version bound only for state known through E. Bind-once keys still use zero. Settlement and pending replacement still use the exact predecessor version.
+Several engine epochs may share M. Never use E as a date. Preserve the wire field `read_at=M` because [the worker](../../src/mz_workflows/sdk/worker.py) and [the evidence checker](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/evidence.py) compare it with absolute deadlines. Resolve the invocation ID to E inside the runtime. Use E as the ordinary version bound only for state known through E. Bind-once keys still use zero. Settlement and pending replacement still use the exact predecessor version.
 
 Pin at **assignment**. A job might first be needed at 10, change destination at 11 and get a worker at 12. Run it with the destination at 12. A rate change at 13 cannot slip into a delayed fetch for that invocation. A requirement to capture a fleeting condition at 10 belongs in a standing dataflow rule, such as resolution of a pending decision. A delayed Python invocation cannot provide that guarantee.
 
@@ -75,7 +77,7 @@ Pin at **assignment**. A job might first be needed at 10, change destination at 
 
 ### Minimal Materialize bridge
 
-Reuse the [input adapter](../../src/mz_workflows/runtime/install.py). Install the public result relations before running the application's setup hook, then bind the input views. This order matters for [trade booking](../../examples/workflows/trading/inputs.sql), whose driver reads final bindings and whose outcome view reads pending decisions.
+Reuse the [input adapter](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/install.py). Install the public result relations before running the application's setup hook, then bind the input views. This order matters for [trade booking](../../examples/workflows/trading/inputs.sql), whose driver reads final bindings and whose outcome view reads pending decisions.
 
 **In.** Subscribe once to an indexed union of tagged application inputs and readiness markers with snapshot and progress. Buffer signed rows until progress passes their timestamp. Apply each timestamp as a unit, preserving multiplicity. An empty ready view, a blocked source and a duplicate key have different meanings. Wait for a closed initial snapshot before granting work. Drive clock advances from closed Materialize progress, including when no business rows change. Coalesce empty intervals up to the next due deadline.
 
@@ -91,7 +93,7 @@ Each stage should land separately with its tests. Make unsupported features fail
 
 ### 0. Make the experiments reproducible
 
-- Add a pinned build recipe, a temporary-server fixture and a small client in `tests/ddir/`. Use a local checkout or a supplied `ddir_server` binary. Keep DDIR optional for the default suite and required in its own test job.
+- Add a pinned build recipe, a temporary-server fixture and a small client in `tests/ddir/`. Use a local checkout or a supplied `ddir_server` binary. Require the server for DDIR integration tests. Keep SDK and protocol tests independent of it.
 - Check in the root-feedback resolver and timestamp tests. Exercise explicit times, signed inputs, progress, keyed peeks, empty answers, trim and rejected late writes. Test a root variable with nested recursion on one and four dataflow workers.
 - Define a typed representation for keys, JSON values, IDs and optional fields. Start with reversible UTF-8 bytes and fixed tuples. Check round trips, key order, negative quantities and arithmetic bounds. Preserve exact identity and avoid an unbounded Python dictionary of historical values.
 
@@ -99,11 +101,15 @@ Each stage should land separately with its tests. Make unsupported features fail
 
 ### 1. Build a vertical slice
 
-- Add `src/mz_workflows/ddir/` with an engine entry point, server transport, bridge and static DDIR program. Add `--runtime ddir` to `install` and `run` in [the CLI](../../src/mz_workflows/cli.py). Keep `serve`, `App`, worker frames and the default SQL path unchanged. Check the runtime kind and manifest at startup.
-- Extract the small pinned lookup boundary from [graph.py](../../src/mz_workflows/runtime/graph.py). Share frame validation, ledger and codecs. Keep engine-specific scheduling and storage separate. Start with a single worker and a single live root, including driver and dynamic read witnesses. Use the stage 0 resolver for the proposal's node batch and root writes.
+- Add `src/mz_workflows/ddir/` with an engine entry point, server transport, bridge and static DDIR program. Invoke it directly from the integration test. Keep the SQL CLI working until the quote passes. Keep `serve`, `App` and worker frames unchanged. Check the manifest at startup.
+- Extract the small pinned lookup boundary from [graph.py](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/graph.py). Share frame validation, ledger and codecs. Keep engine-specific scheduling and storage separate. Start with a single worker and a single live root, including driver and dynamic read witnesses. Use the stage 0 resolver for the proposal's node batch and root writes.
 - Implement both bridge directions. Publish `mw.workflow_outputs` and `mw.decision_status`. Add a quote fixture with order A17, three boxes and a West rate of $4. Pause Python after it starts, change West to $5 and resume it.
 
-**Exit.** The worker sees $4 at its pin. A stale $12 result cannot appear as current at the newer engine cut. The output converges to $15. Changing East causes no invocation. Confirm withdrawal, duplicate keys, missing values, idle clock progress and clean shutdown. Trace the exact epochs through Materialize, DDIR, the socket and the output mirror.
+**First workflow.** Run the quote through the real bridge, DDIR resolver and Python worker with no SQL engine objects installed in the test database. Verify that the worker sees $4 at its pin. A stale $12 result cannot appear as current at the newer engine cut. The output converges to $15. Changing East causes no invocation. Confirm withdrawal, duplicate keys, missing values, idle clock progress and clean shutdown. Trace the exact epochs through Materialize, DDIR, the socket and the output mirror.
+
+**Switch engines.** Once the quote passes, make a separate commit on `ddir-runtime` that wires [the CLI](../../src/mz_workflows/cli.py) directly to DDIR. Remove the SQL resolver, engine views, relays and engine-specific maintenance from this branch. Keep the input adapters, application SQL, indexed output views and bridge maintenance. Reject unsupported features at install time. Keep shared test fixtures and port scenarios as each feature lands.
+
+**Exit.** Run the same quote again through the CLI in a fresh database. Check that it still converges to $15 with the SQL engine removed. Run the SDK and protocol suites. All subsequent SQL comparisons use the separate baseline checkout.
 
 ### 2. Generalize OCC and assignment
 
@@ -115,8 +121,8 @@ Each stage should land separately with its tests. Make unsupported features fail
 
 ### 3. Move graph maintenance and loops inside DDIR
 
-- Project winning batches into typed nodes, ordered reads and child edges. Track current roots, previous complete roots, detached repairs and active membership following [nodes.sql](../../src/mz_workflows/runtime/sql/nodes.sql). Only active members contribute declarations. Reuse requires a valid proof and the exact scoped question.
-- Implement [invalidation, first issue and demand](../../src/mz_workflows/runtime/sql/graph.sql). Propagate invalidity through child calls and workflow output reads. Follow demand only down the first broken path. An unavailable producer blocks its consumer.
+- Project winning batches into typed nodes, ordered reads and child edges. Track current roots, previous complete roots, detached repairs and active membership following [nodes.sql](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/nodes.sql). Only active members contribute declarations. Reuse requires a valid proof and the exact scoped question.
+- Implement [invalidation, first issue and demand](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/graph.sql). Propagate invalidity through child calls and workflow output reads. Follow demand only down the first broken path. An unavailable producer blocks its consumer.
 - Let DDIR repair equal children and join matching loop halves. A changed answer can require a new Python call. Keep the SDK's range construction, stop bit, actual end, state matching and transition budget. A delayed child cannot attach past a root change. Retain any node referenced by an outstanding invocation or prove the reference will lose its version check.
 
 **Exit.** Port the native graph, ownership, repair, loop cost, wait and recovery cases. A $4 to $3 rate change inside a low band repairs the parent without Python. For the seven-box example, changing box 5 from 3 to 4 kg runs only turn 5. Changing it to 9 kg runs turns 5–8. No Python repair writer, no full subtree transfer on a hit, and no obsolete graph growth after pins drain.
@@ -131,20 +137,20 @@ Each stage should land separately with its tests. Make unsupported features fail
 
 ### 5. Add capacity and final decisions
 
-- Extend the same resolver with signed units, fixed holds, current prices and per-lane ceilings. Check gross requirements across all lanes. Earlier winners count and a ticket cannot fund itself. Preserve `retry`, `wait`, `deny` and `accept`, including selective fallback writes. Keep [policy evaluation](../../src/mz_workflows/runtime/accounting.py) in trusted Python and arbitration in DDIR.
+- Extend the same resolver with signed units, fixed holds, current prices and per-lane ceilings. Check gross requirements across all lanes. Earlier winners count and a ticket cannot fund itself. Preserve `retry`, `wait`, `deny` and `accept`, including selective fallback writes. Keep [policy evaluation](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/accounting.py) in trusted Python and arbitration in DDIR.
 - Add local allocations, sampled remaining stock and application reconciliation. Keep the sample start bound, overlapping purchases and permanent acquisition identity. Prove cleanup cannot charge twice or free capacity too early.
 - Bind final results by business key, including atomic pages. Validate driver, dynamic reads, absent keys, readiness, price and limit versions. Complete final results bypass the live graph. Pending admission freezes the proposal and holds. Resolve the first eligible upstream outcome and its adjustments together. Keep reviewer policy and deadline selection in application SQL.
 - Mirror final bindings, pending decisions, final outputs, capacity balances, usage, operation history and required registration metadata. Keep milliseconds in public time columns and separate them from conflict versions.
 
 **Exit.** Run checkout, warehouse and trading end to end. Check the desk's SQL dependencies, simultaneous votes, expiry at equality, driver withdrawal, price changes during review, stale mirror feedback and multi-resource contention. Prove a one-source-timestamp eligible outcome is captured even if no Python worker is free.
 
-### 6. Decide whether to adopt
+### 6. Evaluate the experiment
 
 Run the same application fixtures against separate installations. Include a scripted agent using the existing WebSocket harness so model randomness does not hide a runtime difference. Compare outputs, effects and safety at common logical cuts. For free-running races check permitted outcomes, then replay identical ticket schedules to isolate semantic differences.
 
 Measure cold start, steady throughput, p50/p95 latency to visible output, Python calls, peeks and bytes, per-epoch work, memory before and after trim, and mirror lag. Vary independent owners, hot keys, loop length, slow workers and idle periods. Keyed peeks create temporary dataflows on this server. If that dominates, test persistent request/answer arrangements with explicit pin semantics before changing the worker protocol.
 
-**Exit.** Publish a side-by-side report. Keep the SQL runtime as default until the prototype demonstrates equivalent observable behavior, bounded growth for bounded live state, and less coordination or a measured performance gain. Permanent business facts, retained snapshots and application history must be accounted for separately. If exposure to stale cross-system inputs changes a decision, narrow the supported topology or retain that workload on Materialize.
+**Exit.** Publish a side-by-side report. Report whether DDIR delivers equivalent observable behavior, bounded growth for bounded live state, and less coordination or a measured performance gain. Keep both branches independent regardless of the result. Permanent business facts, retained snapshots and application history must be accounted for separately. If exposure to stale cross-system inputs changes a decision, narrow the supported topology or retain that workload on Materialize.
 
 ## Evidence and first checkpoint
 

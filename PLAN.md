@@ -1,6 +1,10 @@
 # Materialized workflow implementation
 
-## Current engine
+## DDIR branch
+
+Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) on `ddir-runtime` only. Never merge this branch into `main`. Keep the SQL engine through the first end-to-end DDIR quote. Then remove it here and use a separate checkout of [`a63416b`](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30) for SQL comparisons. Keep Materialize for application inputs and public outputs.
+
+## SQL engine reference
 
 [One native ordering feed and one dispatch feed](docs/protocol.md#worker-concurrency) drive the installed runtime. It uses the same resolver for graph proofs, reservations, settlement and permanent decisions. Each key carries its own version bound. A fresh shortage can publish an explicit subset of alternate writes without changing any balance. See the [implementation decision](docs/plans/2026-12-14-blind-writes.md) for limits and measurements. The [implementation checklist](docs/plans/2026-12-13-materialize-implementation.md) and [design](docs/plans/2026-12-12-materialize-rewrite.md) record the earlier stages.
 
@@ -26,8 +30,6 @@ The [formal model](formal/MODEL.md) maps the installed SQL to the resolver proof
 A single final result can carry a [signed capacity policy](README.md#bind-capacity-to-a-final-result) and independently [wait for an outcome from a view](README.md#wait-for-a-view-before-publishing-a-decision). One decision key advances from pending to terminal. The resolver sums live units and fixed holds separately, including conversions and releases inside the same timestamp. The [resolution tests](tests/engine/test_resolution.py) cover first publication, withdrawal, overlapping transfers, lost quotes, revaluation and checkpoint replay. The [trading demo](examples/workflows/trading/demo.py) implements approval and expiry in [application SQL](examples/workflows/trading/inputs.sql). The [desk tests](tests/engine/test_trading_desk.py) exercise competing votes and timeout with a delayed ordering relay.
 
 ## Experiments
-
-The [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) proposes a second runtime with the same Python SDK. It starts with a pinned quote workflow, then tests stateful OCC, graph repair, internal decisions and provider calls against the Materialize runtime. The bridge assumes one uninterrupted run.
 
 The [inventory reconciliation study](docs/plans/2026-12-15-reconciliation.md) tests complete balance reports and per-order warehouse movements against the same allocation resolver. It separates outstanding quantities, warehouse cleanup and permanent action receipts. Run `MZ_REQUIRED=1 uv run pytest -q tests/engine/test_reconciliation.py`.
 
@@ -71,7 +73,7 @@ The [last prototype tree](https://github.com/sjwiesman/mz-agents/tree/9372e89) p
 | Seals, budgets, TTL and maintenance | [Quota tests](tests/engine/test_quota.py), [graph](tests/engine/test_native_graph.py) and [collection](tests/engine/test_history.py) |
 | Replay, forest oracle, nested loops and scaling | [SQL costs](tests/engine/test_span_cost.py), [wire costs](tests/engine/test_loop_cost.py), [cold comparison](tests/engine/test_loops.py), [nested waits](tests/engine/test_loop_waits.py) and [recovery](tests/engine/test_loop_recovery.py) |
 | Policy, toolbox and examples | [Agent harness](src/mz_workflows/agents/__init__.py), [typed tools](tests/protocol/test_agents.py) and [quality routing](tests/engine/test_agents.py) |
-| Client events, approval, DDIR, held peeks, legacy integrations and rollout | Retired with their mechanisms |
+| Client events, approval, held peeks, legacy integrations and rollout | Retired with their mechanisms |
 
 Run the [invoice demo](README.md#try-it-locally) after each read-path change. Run the engine suites one file at a time.
 
