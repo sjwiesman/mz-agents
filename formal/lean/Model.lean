@@ -71,3 +71,27 @@ theorem clean (net held charged covered overlap : Int)
   omega
 
 end MzAgents.Reconciliation
+
+namespace MzAgents.Capacity
+
+/-- A hold is already charged at its admission mark. Conversion replaces
+    the whole contribution. A rejected or late answer restores all of it. -/
+def adjusted (held fixed qty mark : Int) (vote deadline : Nat) (approved : Bool) : Int :=
+  if vote < deadline ∧ approved then fixed + qty * mark - held else -held
+
+theorem approved_once (held fixed qty mark : Int) (vote deadline : Nat)
+    (timely : vote < deadline) :
+    held + adjusted held fixed qty mark vote deadline true = fixed + qty * mark := by
+  simp [adjusted, timely]
+  omega
+
+theorem expired (held fixed qty mark : Int) (vote deadline : Nat) (yes : Bool)
+    (late : deadline ≤ vote) : held + adjusted held fixed qty mark vote deadline yes = 0 := by
+  simp [adjusted, Nat.not_lt.mpr late]
+  omega
+
+theorem precedes_timeout (vote deadline timeout : Nat)
+    (early : vote < deadline) (due : deadline ≤ timeout) : vote < timeout := by
+  omega
+
+end MzAgents.Capacity

@@ -26,7 +26,7 @@ SCHEMA = ("events.sql", *(str(SQL / script) for script in SCRIPTS))
 
 def install(db: Connection, app: App):
     insert(db, "deployment", [(app.manifest,)])
-    insert(db, "capacities", [(c.prefix, c.over.name, c.limit) for c in app.capacities.values()])
+    insert(db, "capacities", [(c.prefix, c.over.name, c.limit, c.mark) for c in app.capacities.values()])
     insert(db, "applications", app.applications())
     insert(db, "finalizers", app.finalizers())
     insert(db, "guarded_sources", [(source,) for source in app.guarded_sources()])

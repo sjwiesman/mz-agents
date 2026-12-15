@@ -22,9 +22,23 @@ class _Blocked(BaseException):
     pass
 
 
+@dataclass(frozen=True, kw_only=True)
+class Approval[T]:
+    """Publish the proposed value on timely approval, or one of two terminal alternatives."""
+
+    within: timedelta
+    rejected: T
+    expired: T
+
+
+_UNSET = object()
+
+
 @dataclass(frozen=True)
 class _Final:
     value: Any
+    otherwise: Any
+    approval: Approval | None
 
 
 class Rows:
@@ -110,11 +124,17 @@ class Ctx:
             raise ProtocolError("final workflows cannot depend on the clock")
         return self._read_at
 
-    def finalize[T](self, value: T) -> T:
+    def finalize[T](self, value: T, *, otherwise: Any = _UNSET, approval: Approval | None = None) -> T:
         """Return this marker directly from a final workflow. The runtime supplies the keys."""
         if not self.fn.final:
             raise ProtocolError("finalize requires a final workflow")
-        return cast(T, _Final(value))
+        if (otherwise is not _UNSET) != (self.fn.allocation is not None):
+            raise ProtocolError("otherwise is required exactly for final allocations")
+        if approval is not None and not isinstance(approval, Approval):
+            raise ProtocolError("expected an Approval")
+        if approval is not None and self.fn.final is not True:
+            raise ProtocolError("approval requires a single final decision")
+        return cast(T, _Final(value, otherwise, approval))
 
     async def sleep_until(self, when: datetime) -> None:
         if not self.fn.driver:
@@ -308,6 +328,17 @@ class Ctx:
                     if not isinstance(value, _Final):
                         raise ProtocolError("expected return ctx.finalize(value)")
                     self.trace.finalized = True
+                    if value.otherwise is not _UNSET:
+                        self.trace.otherwise = encode(self.fn.result, value.otherwise)
+                    if (review := value.approval) is not None:
+                        ms = -((-review.within) // timedelta(milliseconds=1))
+                        self.trace.approval.CopyFrom(
+                            pb.Approval(
+                                within_ms=integer(ms, minimum=1),
+                                rejected=encode(self.fn.result, review.rejected),
+                                expired=encode(self.fn.result, review.expired),
+                            )
+                        )
                     value = value.value
                 self.trace.result = encode(self.fn.result, value)
         except _Blocked:

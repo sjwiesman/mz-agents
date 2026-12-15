@@ -80,6 +80,11 @@ message Slot {
     string sealed = 7;
   }
 }
+message Approval {
+  int64 within_ms = 1;
+  string rejected = 2;
+  string expired = 3;
+}
 message Trace {
   string fn = 1;
   string args = 2;
@@ -93,6 +98,9 @@ message Trace {
   bool gap = 9;
   // Only a complete, registered final root can mark its result for publication.
   bool finalized = 10;
+  // Typed alternatives only. The runtime owns accounting and native timestamps.
+  optional string otherwise = 11;
+  Approval approval = 12;
 }
 message RoundResult { repeated Trace nodes = 1; }
 message Frame {

@@ -35,30 +35,47 @@ class View:
 
 
 @dataclass(frozen=True)
+class Marked:
+    """Quantity valued at the partition's current unit price."""
+
+    quantity: int
+
+
+@dataclass(frozen=True)
 class Capacity:
-    """One fixed-unit limit per text key from a view or a fresh provider read."""
+    """One limit per text key, optionally with a price for marked quantities."""
 
     over: View | Observable[int]
     limit: str | None
+    mark: str | None = None
 
     @property
     def prefix(self) -> str:
-        return "capacity/" + digest("capacity", [self.over.name, self.limit]) + "/"
+        return "capacity/" + digest("capacity", [self.over.name, self.limit, self.mark]) + "/"
 
-    def consume(self, key: str, units: int) -> Demand:
+    def consume(self, key: str, units: int | Marked) -> Demand:
         return Demand(self, key, units)
+
+    def credit(self, key: str, units: int | Marked) -> Demand:
+        return Demand(self, key, units, credit=True)
 
 
 @dataclass(frozen=True)
 class Demand:
     capacity: Capacity
     key: str
-    units: int
+    units: int | Marked
+    credit: bool = False
 
     def __post_init__(self):
         if not isinstance(self.key, str) or not self.key:
             raise ValueError("expected a nonempty capacity key")
-        integer(self.units, minimum=1)
+        if isinstance(self.units, Marked):
+            if not self.capacity.mark:
+                raise ValueError("marked quantity requires a price field")
+            integer(self.units.quantity, minimum=1)
+        else:
+            integer(self.units, minimum=1)
 
 
 class EffectFailed(Exception):
@@ -210,6 +227,7 @@ class Function:
     committed: tuple[Action, ...] = ()
     final: bool | FinalPage = False
     element: TypeAdapter[Any] | None = None
+    allocation: Callable[..., Iterable[Demand]] | None = None
 
     @property
     def compensating(self) -> bool:
@@ -251,7 +269,7 @@ class App:
         self.views[name] = view
         return view
 
-    def capacity(self, *, over: View | Observable[int], limit: str | None = None) -> Capacity:
+    def capacity(self, *, over: View | Observable[int], limit: str | None = None, mark: str | None = None) -> Capacity:
         if isinstance(over, View):
             if self.views.get(over.name) is not over:
                 raise ValueError("unknown capacity view")
@@ -267,7 +285,13 @@ class App:
             args = tuple(hints[k] for k in inspect.signature(over.body).parameters)
             if args != (str,) or hints["return"] is not int:
                 raise ValueError("quantity reads require (key: str) -> int")
-        capacity = Capacity(over, limit)
+        if mark is not None:
+            price = over.model.model_fields.get(mark) if isinstance(over, View) else None
+            if not price or price.annotation is not int:
+                raise ValueError("capacity requires an integer mark field on a view")
+        if any(c.over is over and c.limit == limit and c.mark != mark for c in self.capacities.values()):
+            raise ValueError("a capacity field must have one valuation policy")
+        capacity = Capacity(over, limit, mark)
         return self.capacities.setdefault(capacity.prefix, capacity)
 
     def allocation(self, *, key: Callable[[Any], str] | None = None, applied_by: Action | None = None):
@@ -324,6 +348,8 @@ class App:
         for need in action.allocation(value):
             if not isinstance(need, Demand) or self.capacities.get(need.capacity.prefix) is not need.capacity:
                 raise ValueError("expected consumption of a registered capacity")
+            if need.credit or isinstance(need.units, Marked):
+                raise ValueError("credits and marked quantities require final allocation")
             if isinstance(need.capacity.over, Observable) != (action.applied_by is not None):
                 raise ValueError("sampled capacities require applied_by and cannot mix with view limits")
             k = need.capacity.prefix + need.key
@@ -414,13 +440,29 @@ class App:
         observes=(),
         loops=(),
         final: bool | FinalPage = False,
+        allocation: Callable[..., Iterable[Demand]] | None = None,
     ):
         maintain, commit = tuple(maintain), tuple(commit)
         if any(a.inverse_of for a in (*maintain, *commit)):
             raise ValueError("compensation requires a saga")
         if not isinstance(final, (bool, FinalPage)):
             raise ValueError("expected a boolean or FinalPage")
-        return self._register(over, reads, calls, observes, loops, maintain, commit, final)
+        if allocation is not None:
+            if (
+                final is not True
+                or not inspect.isfunction(allocation)
+                or inspect.iscoroutinefunction(allocation)
+                or inspect.isasyncgenfunction(allocation)
+            ):
+                raise ValueError("allocation requires a synchronous policy on a single final workflow")
+            params = list(inspect.signature(allocation).parameters.values())
+            if (
+                len(params) != 1
+                or params[0].kind != inspect.Parameter.POSITIONAL_OR_KEYWORD
+                or get_type_hints(allocation).get(params[0].name) is not over.model
+            ):
+                raise ValueError("allocation policy must take the declared driver")
+        return self._register(over, reads, calls, observes, loops, maintain, commit, final, allocation)
 
     def saga(self, *, over: View, actions):
         from mz_workflows.saga import register_saga
@@ -430,7 +472,7 @@ class App:
     def compute(self, *, reads=(), calls=(), observes=(), loops=()):
         return self._register(None, reads, calls, observes, loops)
 
-    def _register(self, driver, reads, calls, observes, loops, maintain=(), commit=(), final=False):
+    def _register(self, driver, reads, calls, observes, loops, maintain=(), commit=(), final=False, allocation=None):
         reads, calls, observes, loops = tuple(reads), tuple(calls), tuple(observes), tuple(loops)
         if final and (calls or observes or loops or maintain or commit or any(not isinstance(v, View) for v in reads)):
             raise ValueError("final workflows only support direct view reads")
@@ -493,6 +535,7 @@ class App:
                 tuple(commit),
                 final,
                 final.element(driver, hints["return"]) if isinstance(final, FinalPage) else None,
+                allocation,
             )
             if any(a.local for a in (*maintain, *commit)):
                 self.guard_sources(fn)
@@ -604,4 +647,11 @@ class App:
             manifest.append(pairs)
         if contracts := self.finalizers():
             manifest.append(sorted(contracts))
+            manifest.append(
+                sorted(
+                    (fn.name, fn.allocation.__name__)
+                    for fn in self.functions.values()
+                    if inspect.isfunction(fn.allocation)
+                )
+            )
         return digest("json-v7", manifest)

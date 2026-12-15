@@ -164,8 +164,18 @@ class Slot(_message.Message):
     sealed: str
     def __init__(self, read: _Optional[str] = ..., cached: _Optional[str] = ..., local: _Optional[int] = ..., declare: _Optional[_Union[Declaration, _Mapping]] = ..., receipt: _Optional[str] = ..., observation: _Optional[str] = ..., sealed: _Optional[str] = ...) -> None: ...
 
+class Approval(_message.Message):
+    __slots__ = ("within_ms", "rejected", "expired")
+    WITHIN_MS_FIELD_NUMBER: _ClassVar[int]
+    REJECTED_FIELD_NUMBER: _ClassVar[int]
+    EXPIRED_FIELD_NUMBER: _ClassVar[int]
+    within_ms: int
+    rejected: str
+    expired: str
+    def __init__(self, within_ms: _Optional[int] = ..., rejected: _Optional[str] = ..., expired: _Optional[str] = ...) -> None: ...
+
 class Trace(_message.Message):
-    __slots__ = ("fn", "args", "result", "slots", "waits", "deadline_ms", "missing", "proposal", "gap", "finalized")
+    __slots__ = ("fn", "args", "result", "slots", "waits", "deadline_ms", "missing", "proposal", "gap", "finalized", "otherwise", "approval")
     FN_FIELD_NUMBER: _ClassVar[int]
     ARGS_FIELD_NUMBER: _ClassVar[int]
     RESULT_FIELD_NUMBER: _ClassVar[int]
@@ -176,6 +186,8 @@ class Trace(_message.Message):
     PROPOSAL_FIELD_NUMBER: _ClassVar[int]
     GAP_FIELD_NUMBER: _ClassVar[int]
     FINALIZED_FIELD_NUMBER: _ClassVar[int]
+    OTHERWISE_FIELD_NUMBER: _ClassVar[int]
+    APPROVAL_FIELD_NUMBER: _ClassVar[int]
     fn: str
     args: str
     result: str
@@ -186,7 +198,9 @@ class Trace(_message.Message):
     proposal: str
     gap: bool
     finalized: bool
-    def __init__(self, fn: _Optional[str] = ..., args: _Optional[str] = ..., result: _Optional[str] = ..., slots: _Optional[_Iterable[_Union[Slot, _Mapping]]] = ..., waits: _Optional[_Iterable[str]] = ..., deadline_ms: _Optional[int] = ..., missing: _Optional[_Iterable[str]] = ..., proposal: _Optional[str] = ..., gap: _Optional[bool] = ..., finalized: _Optional[bool] = ...) -> None: ...
+    otherwise: str
+    approval: Approval
+    def __init__(self, fn: _Optional[str] = ..., args: _Optional[str] = ..., result: _Optional[str] = ..., slots: _Optional[_Iterable[_Union[Slot, _Mapping]]] = ..., waits: _Optional[_Iterable[str]] = ..., deadline_ms: _Optional[int] = ..., missing: _Optional[_Iterable[str]] = ..., proposal: _Optional[str] = ..., gap: _Optional[bool] = ..., finalized: _Optional[bool] = ..., otherwise: _Optional[str] = ..., approval: _Optional[_Union[Approval, _Mapping]] = ...) -> None: ...
 
 class RoundResult(_message.Message):
     __slots__ = ("nodes",)

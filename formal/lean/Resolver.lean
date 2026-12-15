@@ -8,6 +8,7 @@ structure Tx where
   pin : Nat
   reads : List Nat
   writes : List Nat
+  signals : List Nat
   once : List Nat
   lanes : List Nat
   amount : Nat → Int
@@ -38,7 +39,7 @@ noncomputable def verdict (s : Image) (t : Tx) : Verdict :=
     (∀ k ∈ t.lanes, t.checked k → s.total k + t.amount k ≤ t.ceiling k)
 
 def publish (s : Image) (t : Tx) : Image where
-  version k := if k ∈ t.writes then max t.epoch (s.version k) else s.version k
+  version k := if k ∈ t.writes ++ t.signals then max t.epoch (s.version k) else s.version k
   total k := s.total k + debit t k
 
 def applyVerdict (s : Image) (t : Tx) : Verdict → Image
@@ -54,7 +55,7 @@ noncomputable def run (s : Image) : List Tx → List Verdict
     only the admitted debits. The prior list stores newest writes first. -/
 noncomputable def eligible (prior : List Tx) (t : Tx) : Verdict :=
   choose t (t.pin < t.epoch ∧
-    ∀ k ∈ t.reads ++ t.writes, ∀ p ∈ prior, k ∈ p.writes → p.epoch ≤ bound t k)
+    ∀ k ∈ t.reads ++ t.writes, ∀ p ∈ prior, k ∈ p.writes ++ p.signals → p.epoch ≤ bound t k)
     (∀ k ∈ t.lanes, t.checked k →
       (prior.map (fun p => debit p k)).sum + t.amount k ≤ t.ceiling k)
 
@@ -126,11 +127,13 @@ def checkpoint : List Tx → Image
 
 theorem versions (prior : List Tx) (k pin : Nat) :
     (checkpoint prior).version k ≤ pin ↔
-    ∀ p ∈ prior, k ∈ p.writes → p.epoch ≤ pin := by
+    ∀ p ∈ prior, k ∈ p.writes ++ p.signals → p.epoch ≤ pin := by
   induction prior with
   | nil => simp [checkpoint]
   | cons t ts ih =>
-    by_cases hw : k ∈ t.writes <;> simp [checkpoint, publish, hw, Nat.max_le, ih]
+    by_cases hw : k ∈ t.writes ++ t.signals <;>
+      simp only [checkpoint, publish, hw, List.forall_mem_cons, ih, if_true, if_false,
+        Nat.max_le, true_implies, false_implies, true_and]
 
 theorem totals (prior : List Tx) (k : Nat) :
     (checkpoint prior).total k = (prior.map (fun p => debit p k)).sum := by

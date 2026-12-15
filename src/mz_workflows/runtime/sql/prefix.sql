@@ -73,7 +73,7 @@ CREATE INDEX ordered_key ON ordered_accesses (scope, k);
 
 -- Each quota write carries [units, ceiling]. Provider quotes use a
 -- conservative cumulative ceiling. Fixed allocations check the current
--- supply and allow negative adjustments only from verified receipts.
+-- supply. Final decisions can credit a partition from a backed transfer.
 CREATE VIEW debits AS
 SELECT ticket, epoch, k, (val::jsonb->>0)::numeric AS units,
        (val::jsonb->>1)::numeric AS ceiling
@@ -91,6 +91,7 @@ SELECT ticket FROM ordered_accesses WHERE scope = 'settle' AND k = ticket;
 -- Only earlier surviving writes can invalidate a candidate. Stale work
 -- writes nothing. A provider shortage waits. A local shortage publishes
 -- a refusal on its action keys and contributes no changes on any lane.
+-- A guarded final return similarly binds its declared shortage value.
 CREATE VIEW validations AS
 WITH MUTUALLY RECURSIVE
     committed (ticket text, epoch bigint, scope text, k text) AS (
@@ -99,6 +100,7 @@ WITH MUTUALLY RECURSIVE
         WHERE a.writes
           AND NOT EXISTS (SELECT 1 FROM stale s WHERE s.ticket = a.ticket)
           AND ((a.scope IN ('reserve', 'settle', 'resource') AND a.ticket IN (SELECT ticket FROM local_tickets))
+               OR a.scope = 'final'
                OR NOT EXISTS (SELECT 1 FROM short h WHERE h.ticket = a.ticket))
     ),
     applied (ticket text, epoch bigint, k text, units numeric) AS (
@@ -113,15 +115,20 @@ WITH MUTUALLY RECURSIVE
 
         -- A final key must be absent, even for a fresh pin. One
         -- collision rejects every member of the proposed group.
+        -- Answers signal a revision on each affected lane. These writes
+        -- do not read the version, so independent answers never compete.
+        -- Quotes read that version and lose to any intervening answer.
         SELECT a.ticket
         FROM ordered_accesses a JOIN frozen f USING (scope, k)
-        WHERE a.scope <> 'quota' AND (a.seen < f.epoch OR (a.scope = 'final' AND a.writes))
+        WHERE a.scope <> 'quota' AND NOT (a.scope = 'revision' AND a.writes)
+          AND (a.seen < f.epoch OR (a.scope IN ('final','answer') AND a.writes))
 
         UNION
 
         SELECT a.ticket
         FROM ordered_accesses a JOIN committed c USING (scope, k)
-        WHERE a.scope <> 'quota' AND (a.seen < c.epoch OR (a.scope = 'final' AND a.writes))
+        WHERE a.scope <> 'quota' AND NOT (a.scope = 'revision' AND a.writes)
+          AND (a.seen < c.epoch OR (a.scope IN ('final','answer') AND a.writes))
           AND (c.epoch, c.ticket) < (a.epoch, a.ticket)
     ),
     short (ticket text) AS (
@@ -160,13 +167,15 @@ CREATE VIEW committed_writes AS
 SELECT ticket, epoch, scope, k, val FROM frozen
 UNION ALL
 SELECT a.ticket, a.epoch, a.scope, a.k,
-       CASE WHEN v.verdict = 'deny' AND a.scope = 'settle'
+       CASE WHEN v.verdict = 'deny' AND a.scope = 'final'
+            THEN (CASE WHEN a.scope = 'final' THEN a.val END)::jsonb->>'denial'
+            WHEN v.verdict = 'deny' AND a.scope = 'settle'
             THEN '{"status":"refusal","refusal":"insufficient capacity","units":0}'
             ELSE a.val END
 FROM ordered_accesses a JOIN validations v USING (ticket, epoch)
 WHERE a.writes AND (
     v.verdict = 'accept'
-    OR (v.verdict = 'deny' AND a.scope IN ('resource', 'reserve', 'settle'))
+    OR (v.verdict = 'deny' AND a.scope IN ('resource', 'reserve', 'settle', 'final'))
 );
 
 -- Provider charges remain monotone across refunds. A capacity lane stores
@@ -184,16 +193,63 @@ ORDER BY scope, k, epoch DESC, ticket DESC;
 
 CREATE INDEX heads_idx ON heads (scope, k);
 
--- A completed ticket publishes all business rows at once. The original
--- ticket and epoch survive checkpointing along with the exact wire value.
--- This relation is available to application projections at bootstrap.
-CREATE MATERIALIZED VIEW final_outputs AS
-SELECT body->>'workflow' AS workflow, body->>'key' AS row_key,
-       body->>'encoded' AS encoded, (body->>'encoded')::jsonb AS value,
-       ticket, epoch
+-- Admission is permanent even while the result awaits review. A
+-- shortage stores only its terminal fallback. The admission ticket
+-- identifies exactly one review, independent of driver withdrawal.
+-- Materialize this boundary so the temporal filter sees only decoded
+-- business records. Other log scopes can contain arbitrary text.
+CREATE MATERIALIZED VIEW final_bindings AS
+SELECT f.ticket, f.epoch, f.body, f.body->>'workflow' AS workflow,
+       f.body->>'key' AS row_key, f.deadline, a.ticket AS answer_ticket,
+       a.epoch AS answered_at, (CASE WHEN a.scope = 'answer' THEN a.val END)::jsonb->>'reviewer' AS reviewer,
+       CASE WHEN f.deadline IS NULL THEN 'direct'
+            WHEN a.k IS NULL THEN 'pending'
+            WHEN a.epoch >= f.deadline THEN 'expired'
+            WHEN (CASE WHEN a.scope = 'answer' THEN a.val END)::jsonb->>'approved' = 'true' THEN 'approved'
+            ELSE 'rejected' END AS status
 FROM (
-    SELECT val::jsonb AS body, ticket, epoch FROM heads WHERE scope = 'final'
-) bindings;
+    SELECT ticket, epoch, body, epoch + (body->>'within_ms')::numeric AS deadline
+    FROM (
+        SELECT ticket, epoch, (CASE WHEN scope = 'final' THEN val END)::jsonb AS body
+        FROM heads WHERE scope = 'final'
+    ) decisions
+) f
+LEFT JOIN heads a ON a.scope = 'answer' AND a.k = f.ticket AND f.deadline IS NOT NULL;
+
+CREATE INDEX binding_by_workflow ON final_bindings (workflow, row_key);
+
+-- Deadline and vote both use original native timestamps. The immutable
+-- input is available to the trusted reviewer even after withdrawal.
+CREATE VIEW approvals AS
+SELECT ticket AS approval_id, workflow, row_key, (body->>'request')::jsonb AS request,
+       (body->>'encoded')::jsonb AS proposed, epoch AS admitted_at, deadline,
+       status, answered_at, reviewer, answer_ticket
+FROM final_bindings WHERE deadline IS NOT NULL;
+
+CREATE INDEX approvals_idx ON approvals (workflow, row_key);
+
+CREATE VIEW pending_approvals AS
+SELECT ticket AS approval_id, workflow, row_key, deadline, body->'changes' AS changes
+FROM final_bindings WHERE status = 'pending';
+
+CREATE INDEX pending_approval_idx ON pending_approvals (approval_id);
+
+-- Time creates demand for a blind answer. It cannot decide the outcome
+-- because a timely vote may still be in the ordering subscription.
+CREATE VIEW due_approvals AS
+SELECT * FROM pending_approvals WHERE mz_now() >= deadline::mz_timestamp;
+
+CREATE INDEX due_approval_idx ON due_approvals (approval_id);
+
+CREATE MATERIALIZED VIEW final_outputs AS
+SELECT workflow, row_key, encoded, encoded::jsonb AS value, ticket, epoch
+FROM (
+    SELECT workflow, row_key, coalesce(answer_ticket, ticket) AS ticket,
+           coalesce(answered_at, epoch) AS epoch,
+           CASE WHEN status IN ('rejected','expired') THEN body->>status
+                ELSE body->>'encoded' END AS encoded
+    FROM final_bindings WHERE status <> 'pending'
+) terminal;
 
 CREATE INDEX final_outputs_idx ON final_outputs (workflow, row_key);
 

@@ -11,6 +11,9 @@ Lanes == {"a", "b"}
 Epoch(i) == IF i = 1 THEN 1 ELSE i - 1
 Request(r,w,q,p,local,amount) ==
     [reads |-> r, writes |-> w, lanes |-> q, pin |-> p, action |-> local, delta |-> amount]
+\* A winning answer advances a shared version without reading it.
+Signals(t) == IF t.writes = {"u"} THEN {"x"} ELSE {}
+Versions(t) == t.writes \cup Signals(t)
 Choices(i) == {
     Request({"x"}, FinalKeys, {}, Epoch(i)-1, FALSE, 0),
     Request({}, {"u"}, {}, Epoch(i)-1, FALSE, 0),
@@ -37,7 +40,7 @@ Serial(n) ==
                  /\ \A k \in t.reads \cup t.writes : prev.head[k] <= t.pin
         fits == t.delta <= 0 \/ (\A k \in t.lanes : prev.spent[k] + t.delta <= 1)
     IN IF ~fresh \/ (~fits /\ ~t.action) THEN prev ELSE
-        [head |-> [k \in Keys |-> IF k \in t.writes THEN Epoch(n) ELSE prev.head[k]],
+        [head |-> [k \in Keys |-> IF k \in Versions(t) THEN Epoch(n) ELSE prev.head[k]],
          spent |-> [k \in Lanes |-> prev.spent[k] + (IF fits /\ k \in t.lanes THEN t.delta ELSE 0)],
          wins |-> prev.wins \cup {n},
          paid |-> IF fits THEN prev.paid \cup {n} ELSE prev.paid]
@@ -54,14 +57,15 @@ Paid(candidates) == {p[1] : p \in {r \in candidates : r[2] = "accept"}}
 Decision(i,candidates) ==
     LET t == tx[i]
         bound(k) == IF k \in t.writes \cap FinalKeys /\ "rebind" \notin Off THEN 0 ELSE t.pin
-        touched == IF "read" \in Off THEN t.writes ELSE t.writes \cup t.reads
+        touched == IF "signal" \in Off THEN Versions(t) \cup t.reads
+                   ELSE IF "read" \in Off THEN t.writes ELSE t.writes \cup t.reads
         proposed == {j \in Earlier(i) : tx[j].pin < Epoch(j)}
         writers == IF "loser" \in Off THEN proposed ELSE Earlier(i) \cap Bound(candidates)
         charged == IF "charge" \in Off THEN proposed ELSE Earlier(i) \cap Paid(candidates)
         fresh == /\ t.pin < Epoch(i) \/ "pin" \in Off
                  /\ \A k \in touched :
                       /\ base.head[k] <= bound(k)
-                      /\ \A j \in writers : k \in tx[j].writes => Epoch(j) <= bound(k)
+                      /\ \A j \in writers : k \in Versions(tx[j]) => Epoch(j) <= bound(k)
         fits == t.delta <= 0 \/ "quota" \in Off \/
                 (\A k \in t.lanes : base.spent[k] + Net(charged,k) + t.delta <= 1)
     IN IF ~fresh THEN "skip" ELSE IF fits THEN "accept"
@@ -83,7 +87,7 @@ Close ==
     /\ last' = IF last = 0 THEN 2 ELSE last+1
     /\ UNCHANGED <<tx, cut, base, removed>>
 Latest(k) ==
-    LET writes == {i \in Bound(Survivors) : k \in tx[i].writes}
+    LET writes == {i \in Bound(Survivors) : k \in Versions(tx[i])}
     IN IF writes = {} THEN base.head[k]
        ELSE Epoch(CHOOSE i \in writes : \A j \in writes : j <= i)
 Image ==

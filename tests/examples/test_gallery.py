@@ -13,6 +13,7 @@ from examples.workflows.dunning import demo as dunning
 from examples.workflows.inspection import demo as inspection
 from examples.workflows.parcels import demo as parcels
 from examples.workflows.studios import demo as studios
+from examples.workflows.trading import demo as trading
 from examples.workflows.warehouse import demo as warehouse
 from examples.workflows.workspaces import demo as workspaces
 from tests.examples import answers
@@ -20,8 +21,8 @@ from tests.examples import answers
 
 @pytest.mark.parametrize(
     "demo",
-    [checkout, warehouse, dunning, parcels, studios, inspection, workspaces],
-    ids=["checkout", "warehouse", "dunning", "parcels", "studios", "inspection", "workspaces"],
+    [checkout, trading, warehouse, dunning, parcels, studios, inspection, workspaces],
+    ids=["checkout", "trading", "warehouse", "dunning", "parcels", "studios", "inspection", "workspaces"],
 )
 def test_workflow(mz, demo):
     asyncio.run(demo.main())

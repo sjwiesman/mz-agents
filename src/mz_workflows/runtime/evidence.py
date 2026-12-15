@@ -67,6 +67,29 @@ class Proof:
         self.declarations = [d._replace(awaited=False) for d in self.declarations if d.pos < pos]
 
 
+@dataclass
+class FinalProof(Proof):
+    otherwise: str | None = None
+    approval: pb.Approval | None = None
+
+
+def final_proof(fn: Function, trace: pb.Trace) -> FinalProof:
+    """All possible terminal alternatives must use the declared result schema."""
+    fallback = trace.otherwise if trace.HasField("otherwise") else None
+    if (fallback is not None) != (fn.allocation is not None):
+        raise ProtocolError("missing or unauthorized allocation fallback")
+    approval = trace.approval if trace.HasField("approval") else None
+    alternatives = [] if fallback is None else [fallback]
+    if approval is not None:
+        if fn.final is not True or approval.within_ms <= 0:
+            raise ProtocolError("invalid approval contract")
+        alternatives.extend([approval.rejected, approval.expired])
+    for raw in alternatives:
+        if encode(fn.result, fn.result.validate_json(raw, strict=True)) != raw:
+            raise ProtocolError("noncanonical final alternative")
+    return FinalProof(trace.fn, trace.args, trace.result, otherwise=fallback, approval=approval)
+
+
 class Ledger:
     def __init__(self, app: App, invoke: pb.Invoke, read_at: int = 0):
         self.read_at = read_at
@@ -245,7 +268,9 @@ class Ledger:
                 or {slot.read for slot in trace.slots} != self.reads.keys()
             ):
                 raise ProtocolError("expected a pure final root covering every fetch")
-            proof = Proof(trace.fn, trace.args, value)
+            if not trace.finalized and (trace.HasField("otherwise") or trace.HasField("approval")):
+                raise ProtocolError("final alternatives require a completed decision")
+            proof = final_proof(fn, trace) if trace.finalized else Proof(trace.fn, trace.args, value)
             declared: dict[bytes, int] = {}
             resources = set()
             blocked = False

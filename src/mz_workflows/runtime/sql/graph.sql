@@ -71,7 +71,7 @@ CROSS JOIN LATERAL jsonb_array_elements(
 CREATE VIEW eligible_finals AS
 SELECT m.workflow, m.k
 FROM final_members m
-LEFT JOIN final_outputs o ON o.workflow = m.workflow AND o.row_key = m.business_key
+LEFT JOIN final_bindings o ON o.workflow = m.workflow AND o.row_key = m.business_key
 GROUP BY m.workflow, m.k
 HAVING count(o.row_key) = 0 AND count(DISTINCT m.business_key) = count(*);
 
@@ -125,7 +125,14 @@ UNION ALL
 
 -- Absence is observable until publication. A permanent row has no
 -- live producer edge and survives withdrawal of its original driver.
-SELECT '@' || workflow, row_key, encoded, false, NULL::text FROM final_outputs;
+SELECT '@' || workflow, row_key, encoded, false, NULL::text FROM final_outputs
+
+UNION ALL
+
+-- A missing supply suspends a final allocation. Only its first
+-- authoritative report can wake this internal absence witness.
+SELECT '@$limit', k, val, false, NULL::text
+FROM heads WHERE scope = 'limit' AND val IS NOT NULL AND val <> 'null';
 
 -- A source-wide block covers missing keys too. Propagate it to every
 -- workflow driven by that source, including keys with no output row.

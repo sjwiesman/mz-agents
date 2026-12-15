@@ -12,7 +12,8 @@ from mz_workflows import App, FinalPage, Function
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError, decode
 from mz_workflows.runtime import graph
-from mz_workflows.runtime.evidence import Proof, node_key
+from mz_workflows.runtime.accounting import allocate
+from mz_workflows.runtime.evidence import FinalProof, Proof, node_key
 from mz_workflows.runtime.graph import header, one
 from mz_workflows.runtime.prefix import Key, Proposal, append
 from mz_workflows.sdk.app import encode
@@ -48,9 +49,17 @@ def finalize(fn: Function, job: graph.Work, root: Proof, pin: int) -> Proposal:
             raise ProtocolError("blocked final input")
         reads.add(("input", f"{len(source)}:{source}{key}"))
         reads.add(("blocked", source))
+    review = {}
+    if isinstance(root, FinalProof) and root.approval is not None:
+        review = dict(
+            request=job.args,
+            within_ms=root.approval.within_ms,
+            rejected=root.approval.rejected,
+            expired=root.approval.expired,
+        )
     writes = {
         ("final", f"{fn.name}:{key}"): json.dumps(
-            dict(workflow=fn.name, owner=job.owner, key=key, encoded=value), separators=(",", ":")
+            dict(workflow=fn.name, owner=job.owner, key=key, encoded=value, **review), separators=(",", ":")
         )
         for key, value in zip(keys, values, strict=True)
     }
@@ -71,7 +80,15 @@ async def evaluate(db: AsyncConnection, socket: ServerConnection, app: App, owne
         # A blocked final root uses ordinary graph suspension. A complete
         # return bypasses the graph so no provisional value is readable.
         if fn.final and proofs[-1].result is not None:
-            return finalize(fn, job, proofs[-1], prefix[0])
+            root = proofs[-1]
+            assert isinstance(root, FinalProof)
+            proposal = finalize(fn, job, root, prefix[0])
+            if not fn.allocation:
+                return proposal
+            outcome = await allocate(db, app, fn, root, proposal)
+            if isinstance(outcome, Proposal):
+                return outcome
+            proofs = [outcome]
         ticket = uuid4().hex
         nodes = []
         reads: set[Key] = {("proof", owner)}
@@ -159,7 +176,9 @@ async def reserve(db: AsyncConnection, owner: str, resource: str) -> Proposal | 
         if not guards or not any(scope == "quota" for scope, _ in writes):
             raise ValueError("incomplete local authorization")
         reads.update((scope, k) for scope, k in guards)
-        reads.update(("limit", k) for scope, k in writes if scope == "quota")
+        for scope, k in writes:
+            if scope == "quota":
+                reads.update({("limit", k), ("revision", k)})
         # Only the runtime proposes a local settlement. Its operation ID
         # matches the ticket. A shortage substitutes a refusal in SQL.
         result = row["target"] if row["allocation"] else "null"

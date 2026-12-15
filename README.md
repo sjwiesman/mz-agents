@@ -21,10 +21,11 @@ The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps,
 
 ## Explore the examples
 
-The [example guide](examples/README.md) has twelve workflows and three OpenAI agent demos. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
+The [example guide](examples/README.md) includes workflows and three OpenAI agent demos. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
 
 | Question | Start here |
 | --- | --- |
+| Can I hold exposure while a trade awaits approval? | [Trade booking](examples/workflows/trading/app.py) |
 | Can I reserve inventory and credit atomically? | [Checkout](examples/workflows/checkout/app.py) |
 | Can I correct one sample without replaying the batch? | [Inspection](examples/workflows/inspection/app.py) |
 | Can two teams share one reservation? | [Studios](examples/workflows/studios/app.py) |
@@ -181,7 +182,7 @@ async def screen(ctx: Ctx, page: Page) -> list[bool]:
 
 Here `ctx.rows(screen)[order_id]` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The [two-worker example](tests/engine/test_finalize.py) calls `bootstrap` to create `mw.final_outputs`, defines the page view, then calls `install`.
 
-Keep final workflows pure. They can use the driver, direct view reads and ordinary deterministic Python. Put timers, helpers, incremental loops, observations and actions in other workflows. A final decision alone consumes no capacity. Use [allocation actions](#allocate-shared-capacity) to arbitrate competing claims. Reading a remaining quantity and publishing a decision does not reserve any units.
+Keep final workflows pure. They can use the driver, direct view reads and ordinary deterministic Python. Put timers, helpers, incremental loops, observations and actions in other workflows. A plain final decision consumes no capacity. Attach a [capacity policy](#bind-capacity-to-a-final-result) when the decision and its charges must win together.
 
 ## Declare actions
 
@@ -279,6 +280,68 @@ Allocation workflows can use direct view reads, loops, helpers, ordinary provide
 Use one allocation for an atomic group. Independent `ctx.all` siblings can succeed separately. If shipping depends on a reservation, await it first. In a saga an owned allocation against a gross limit has automatic compensation. Give each reversible stage its own immutable business key. A reused receipt confers no right to release another command's stock.
 
 Run `uv run python -m examples.workflows.checkout.demo` to try a restock, a promotion and a credit refusal.
+
+### Bind capacity to a final result
+
+A warehouse transfer needs its entire source quantity available before it credits the destination. A single final workflow already has a business key, so its policy is a synchronous function of the typed driver. The runtime computes the required amounts from the pinned request.
+
+```python
+def transfer(move: Transfer):
+    yield stock.consume(move.source, move.units)
+    yield stock.credit(move.destination, move.units)
+
+
+@app.workflow(over=moves, final=True, allocation=transfer)
+async def relocate(ctx: Ctx, move: Transfer) -> str:
+    return ctx.finalize("moved", otherwise="insufficient")
+```
+
+Materialize publishes the result and all charges together. A known shortage permanently binds `"insufficient"` and changes no balance. A missing source or destination limit suspends the decision. A stale input causes a retry. Even a move from A to A must fit before it can return `"moved"`. Credits are bounded by consumption within the same capacity and unit type. Use a new driver key to try a declined request again.
+
+Use `app.capacity(over=limits, limit="ceiling", mark="price")` with an integer price per partition to track positions. A demand of `Marked(5)` contributes five times the current positive price. A demand of `5` contributes five fixed units. Both may share a limit. Transfers and marked quantities require a single final workflow over view-backed capacity. Maintained allocations and provider-applied purchases keep their fixed-unit lifecycle.
+
+### Review a decision before publication
+
+The [trading workflow](examples/workflows/trading/app.py) uses the price and size to select orders for review. The application supplies the review window in the driver. The same approval mechanism works without an allocation, in which case omit `otherwise`.
+
+```python
+from datetime import timedelta
+from mz_workflows import Approval
+
+
+@app.workflow(over=requests, final=True, allocation=exposure)
+async def book(ctx: Ctx, trade: Trade) -> str:
+    review = None
+    if trade.review_ms:
+        review = Approval(
+            within=timedelta(milliseconds=trade.review_ms),
+            rejected="rejected",
+            expired="expired",
+        )
+    return ctx.finalize("booked", otherwise="insufficient", approval=review)
+```
+
+Successful admission freezes the request, the proposed result, the review period and the gross hold. No destination credit becomes available during review. Withdrawal after admission leaves review intact. Query the indexed view for work awaiting an answer.
+
+```sql
+SELECT approval_id, workflow, row_key, request, proposed, deadline
+FROM mw.approvals
+WHERE status = 'pending';
+```
+
+After authenticating the reviewer and checking their authority over that exact request, submit a vote from trusted application code. Use an async runtime connection to the installation.
+
+```python
+from mz_workflows.runtime.approvals import respond
+from mz_workflows.runtime.prefix import connect
+
+async with await connect(url) as db:
+    ticket = await respond(db, approval_id, approved=True, reviewer=reviewer_id)
+```
+
+The ticket acknowledges submission. An already resolved or unknown ID returns `None`. The first vote in closed Materialize order wins. A vote at or after the deadline counts as expiration, including when the timer runs late. An unanswered request generates a timeout automatically. Query `mw.approvals` for status and reviewer provenance. Only the terminal result appears in `mw.final_outputs` and `ctx.rows(book)`.
+
+A timely approval replaces the hold with the booked position at the current price. Rejection or expiration releases it. This policy checks risk at admission. A subsequent price change can take approved exposure over its limit. The [demo](examples/workflows/trading/demo.py) shows how that blocks an additional buy while permitting a sell. Run `uv run python -m examples.workflows.trading.demo`.
 
 ### When the warehouse reports remaining stock
 
