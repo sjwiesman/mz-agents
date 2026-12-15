@@ -80,6 +80,12 @@ Payload retention is a separate obligation. Keep the selected roots and their de
 
 A journal append is a blind write at pin zero to a key scoped by stream and request ID. The first surviving body wins. Ranking those bindings by native epoch and ticket gives a dense, one-based ordinal per stream. Lean proves uniqueness and preservation of prior positions under arbitrary subsequent appends. TLC checks two streams, duplicate requests, ties and stable published entries.
 
+## Research on signed capacity
+
+The [reference resolver](../tests/reference/capacity_resolver.sql) uses a separate experimental contract. Gross requirements are checked against room before any changes from the same allocation. A stale ticket binds nothing. A shortage can bind an explicit fallback with zero consumption. A provider reservation has no fallback and can wait. For an unchanged mark and limit, the difference of signed totals since the pin must equal the change to active load. The existing rolling provider rule uses the weaker one-sided bound in [Quota](lean/Quota.lean).
+
+[Capacity in Lean](lean/Capacity.lean) proves the threshold transformation, the conditional live-load equivalence, a bound on checked increases and signed checkpoint arithmetic. [Capacity in TLC](spec/Capacity.tla) interleaves pins and closes of four requests on two resources with a capacity revision. It compares verdicts and totals against an independent count of accepted requests. Mutations allow a stale choice, let a credit fund its own prerequisite, partially apply a loser or drop a credit. These checks cover the [experimental accounting](../docs/plans/2026-12-15-capacity.md). The installed resolver theorem covers nonnegative charges. Full refinement of the signed SQL, input coverage and lifecycle authorization remain open.
+
 ## Running the checks
 
 Use Python 3, Java, [Elan](https://github.com/leanprover/elan) with the [pinned Lean toolchain](lean/lean-toolchain), and TLC 1.7.4. [CI](../.github/workflows/ci.yml) pins and verifies the TLC download. From the repository root run the following commands.
@@ -95,4 +101,4 @@ Set `TLA2TOOLS` to an existing jar's absolute path, `JAVA` to a Java executable,
 
 Lean compiles each imported proof module with warnings treated as errors. [Audit](lean/Audit.lean) checks elaborated declarations and rejects added axioms or theorem dependencies beyond `propext`, `Classical.choice` and `Quot.sound`.
 
-The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) has a separate suite. Its [witness](spec/Freeze.tla) demonstrates why checking before closure can disagree with a later delivery check. Run `formal/spec/check.sh --research` and `formal/lean/check.sh --research` to check the experiment.
+The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) has a separate suite. Its [witness](spec/Freeze.tla) demonstrates why checking before closure can disagree with a later delivery check. Run `formal/spec/check.sh --research` and `formal/lean/check.sh --research` to check both the freeze and signed capacity experiments.

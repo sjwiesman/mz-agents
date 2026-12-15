@@ -16,7 +16,7 @@ JAR = Path(os.environ.get("TLA2TOOLS", "../.tools/tla2tools.jar")).resolve()
 
 def cases(research):
     for path in sorted(Path.cwd().glob("*.cfg")):
-        if (path.stem == "Freeze") != research:
+        if (path.stem in {"Freeze", "Capacity"}) != research:
             continue
         config = path.read_text()
         source = path.with_suffix(".tla")
@@ -73,7 +73,7 @@ def check(item):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--research", action="store_true", help="select the freeze experiment")
+    parser.add_argument("--research", action="store_true", help="select the research experiments")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args()
     if {p.stem for p in Path.cwd().glob("*.tla")} != {p.stem for p in Path.cwd().glob("*.cfg")}:

@@ -2,26 +2,23 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 case "$*" in
-    "") target=Model ;;
-    --research) target=Freeze ;;
+    "") targets=Model ;;
+    --research) targets="Freeze Capacity" ;;
     *) echo "usage: $0 [--research]" >&2; exit 2 ;;
 esac
 
 mkdir -p .build
 export LEAN_PATH="$PWD/.build"
 lean -DwarningAsError=true -o .build/Audit.olean Audit.lean
-if [ "$target" = Model ]; then
-    modules=$(awk '/^import / {print $2}' Model.lean)
-    for name in $modules; do
-        lean -DwarningAsError=true -o ".build/$name.olean" "$name.lean"
-    done
-    modules="$modules $target"
-else
-    modules=$target
+modules="$targets"
+if [ "$targets" = Model ]; then
+    modules="$(awk '/^import / {print $2}' Model.lean) Model"
 fi
-lean -DwarningAsError=true -o ".build/$target.olean" "$target.lean"
+for name in $modules; do
+    lean -DwarningAsError=true -o ".build/$name.olean" "$name.lean"
+done
 {
-    echo "import $target"
+    for name in $targets; do echo "import $name"; done
     echo "import Audit"
     printf 'run_elab audit ['
     for name in $modules; do printf '`%s,' "$name"; done
