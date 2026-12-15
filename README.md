@@ -1,5 +1,7 @@
 # Materialized workflows
 
+[Open the interactive guide](docs/workflows.html) to follow a shipping order from a Python function to a Materialize view. Download the HTML file and open it in a browser. It runs Python offline and simulates the runtime.
+
 A row in a Materialize view drives an async Python function. Its return is published in an indexed materialized view. Other workflows can read that output, and SQL tracks when the evidence behind it changes.
 
 The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps, external observations, absolute timers and actions with two lifecycles. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. The [engine](docs/protocol.md#worker-concurrency) appends proposals blindly. Materialize decides which survive, which proofs remain valid and which effects may run.
