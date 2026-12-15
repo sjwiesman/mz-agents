@@ -1400,6 +1400,732 @@
           width: 23px;
         }
       }
+      #track {
+        display: flex;
+        background: #f0f1f9;
+        gap: 3px;
+        padding: 4px;
+        border: 1px solid #e6e7f3;
+        border-radius: 11px;
+      }
+      #track button {
+        font-size: 14px;
+        color: #545b79;
+        padding: 9px 20px;
+        border-radius: 8px;
+      }
+      #track button[aria-pressed='true'] {
+        color: var(--violet);
+        background: white;
+        box-shadow: 0 1px 4px #3b398f21;
+      }
+      #labLead {
+        color: #505974;
+        max-width: 885px;
+        margin: 10px 0 0;
+        font-size: 18px;
+        line-height: 1.45;
+        text-wrap: pretty;
+      }
+      #labTitle {
+        font-size: clamp(32px, 3.1vw, 45px);
+      }
+      #labReset {
+        flex: none;
+        font-size: 14px;
+        height: 37px;
+        align-self: flex-start;
+        margin-top: 4px;
+        padding: 0 14px;
+      }
+      .labBoard {
+        display: grid;
+        grid-template-columns: minmax(0, 1.93fr) minmax(308px, 1fr);
+        border-radius: 18px;
+        overflow: hidden;
+        background: white;
+        border: 1px solid #dadff0;
+      }
+      .drawing {
+        background:
+          radial-gradient(circle, #d7daf0 0.9px, transparent 1.1px) center/16px 16px,
+          linear-gradient(117deg, #f0f5ff, #f3f0ff 52%, #eafaf7);
+        display: flex;
+        justify-content: space-between;
+        flex-direction: column;
+        padding: 21px 24px 15px;
+        min-width: 0;
+      }
+      #choices,
+      .setting,
+      .meter,
+      #ticks,
+      #buttons,
+      #pick,
+      #challenge,
+      .summaryPair {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      #choices,
+      .setting {
+        flex-wrap: wrap;
+      }
+      #choices {
+        gap: 10px 23px;
+      }
+      .setting {
+        font-size: 14px;
+        font-weight: 680;
+        gap: 8px;
+        color: #474f71;
+      }
+      .setting .choice button {
+        font-size: 13px;
+        padding: 8px 12px;
+      }
+      .setting select {
+        font-size: 14px;
+        border: 1px solid #ccd3ed;
+        padding: 7px 12px;
+        border-radius: 8px;
+      }
+      #diagram {
+        position: relative;
+        display: flex;
+        align-items: center;
+        flex: 1;
+        padding: 10px 0;
+      }
+      .network {
+        position: relative;
+        width: 100%;
+        height: 257px;
+      }
+      .network > svg {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        overflow: visible;
+      }
+      .network path {
+        fill: none;
+        stroke: #919aba;
+        stroke-width: 1.8;
+        vector-effect: non-scaling-stroke;
+      }
+      .network path.active {
+        stroke: #7a5add;
+        stroke-width: 2.5;
+        stroke-dasharray: 6 4;
+      }
+      .network path.alert {
+        stroke: #cf644a;
+        stroke-width: 2.2;
+      }
+      .network path.quiet {
+        stroke-dasharray: 4 5;
+        stroke: #a1aac4;
+      }
+      .network path.pass {
+        stroke: #28a483;
+        stroke-width: 2.2;
+      }
+      .vertex {
+        --h: #667398;
+        --soft: #e3e9fc;
+        position: absolute;
+        transform: translate(-50%, -50%);
+        background: white;
+        min-height: 65px;
+        flex-direction: column;
+        gap: 4px;
+        padding: 9px 3px;
+        border: 1.5px solid var(--h);
+        border-radius: 12px;
+        box-shadow:
+          0 4px var(--soft),
+          0 5px 0 -0.5px var(--h);
+        color: #272f4d;
+        font-size: 15px;
+        letter-spacing: -0.25px;
+      }
+      .vertex:before {
+        content: '';
+        display: inline-block;
+        width: 19px;
+        height: 4px;
+        position: absolute;
+        background: var(--h);
+        top: -2px;
+        border-radius: 4px;
+      }
+      .vertex.active {
+        --h: #7750da;
+        --soft: #cabbff;
+        background: #faf8ff;
+      }
+      .vertex.alert {
+        --h: #ba532d;
+        --soft: #ffceb9;
+        background: #fff8f3;
+      }
+      .vertex.pass {
+        --h: #138565;
+        --soft: #95dec9;
+        background: #f3fffa;
+      }
+      .vertex.quiet {
+        --h: #8790ae;
+        --soft: #dce2f5;
+        border-style: dashed;
+      }
+      .vertex small {
+        font: 530 12.5px/1.32 var(--mono);
+        color: var(--h);
+        letter-spacing: -0.35px;
+        overflow-wrap: anywhere;
+      }
+      .vertex.quiet small {
+        color: #616b87;
+      }
+      .vertex[aria-pressed='true'] {
+        outline: 3px solid #9274ef66;
+        outline-offset: 5px;
+      }
+      .vertex:hover {
+        color: var(--h);
+        transform: translate(-50%, calc(-50% - 2px));
+      }
+      #pick {
+        font-size: 14px;
+        min-height: 50px;
+        color: #333e65;
+        border-radius: 10px;
+        line-height: 1.42;
+        background: #ffffffbd;
+        border: 1px solid #dfe2f6;
+        padding: 10px 14px;
+      }
+      #pick .icon {
+        color: var(--violet);
+      }
+      #pick strong {
+        font-weight: 720;
+      }
+      .player {
+        display: flex;
+        flex-direction: column;
+        padding: 27px 25px 26px;
+        gap: 20px;
+        border-left: 1px solid var(--rule);
+        min-width: 0;
+      }
+      .meter {
+        justify-content: space-between;
+        color: #5d6381;
+        font-size: 14px;
+        font-weight: 620;
+      }
+      #ticks {
+        gap: 4px;
+        flex: 1;
+        max-width: 52%;
+      }
+      #ticks button {
+        position: relative;
+        height: 26px;
+        flex: 1;
+      }
+      #ticks button:after {
+        content: '';
+        height: 5px;
+        border-radius: 3px;
+        background: #e3e6f2;
+        width: 100%;
+      }
+      #ticks button.past:after {
+        background: #beaefb;
+      }
+      #ticks button:hover:after,
+      #ticks button[aria-current]:after {
+        background: var(--violet);
+      }
+      #story {
+        flex: 1;
+      }
+      #story h2 {
+        font-size: clamp(22px, 2vw, 29px);
+        font-weight: 710;
+        letter-spacing: -1px;
+        line-height: 1.14;
+        text-wrap: balance;
+      }
+      #story p {
+        margin-top: 12px;
+        font-size: 16px;
+        line-height: 1.54;
+        color: #49526b;
+      }
+      #story code,
+      #labNotes code,
+      #pick code,
+      #challenge code,
+      #records code {
+        font-size: 0.9em;
+        color: #5334b3;
+        overflow-wrap: anywhere;
+      }
+      #buttons {
+        gap: 8px;
+      }
+      #buttons button {
+        padding: 0 14px;
+        height: 43px;
+        font-size: 14px;
+      }
+      #advance {
+        flex: 1;
+      }
+      #challenge {
+        max-width: 700px;
+        font-size: 15px;
+        line-height: 1.47;
+        color: #424b68;
+      }
+      #challenge b {
+        color: #372577;
+        margin-right: 6px;
+      }
+      #challenge .icon {
+        color: var(--violet);
+        width: 20px;
+        height: 20px;
+      }
+      #nextLab {
+        background: #242946;
+        color: white;
+      }
+      #nextLab:hover {
+        background: var(--violet);
+      }
+      #runtimeLab .navline {
+        margin: 20px 0 26px;
+      }
+      #prevLab {
+        padding-right: 7px;
+      }
+      .labGrid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.18fr);
+        gap: 18px;
+        margin-bottom: 30px;
+      }
+      .labGrid h2 {
+        font: 650 15px var(--mono);
+        letter-spacing: -0.4px;
+      }
+      .labGrid .bar > span {
+        font-size: 13px;
+        color: #5b6581;
+      }
+      #records {
+        overflow: auto;
+        padding: 4px 20px 18px;
+      }
+      #records p {
+        font-size: 14px;
+        line-height: 1.55;
+        color: #535e78;
+      }
+      #records th {
+        color: #565f7d;
+        font-size: 13px;
+        font-weight: 640;
+      }
+      #records td {
+        font-size: 13px;
+        color: #27344f;
+      }
+      #records tr.focus td {
+        color: #5c36ce;
+        background: #f5f2ff;
+      }
+      #records .scroll {
+        overflow: auto;
+      }
+      #records table {
+        margin: 9px 0 16px;
+      }
+      #excerpt {
+        font-size: 13px;
+        line-height: 1.62;
+        padding: 18px 20px;
+        max-height: 252px;
+        overflow: auto;
+        white-space: pre;
+        tab-size: 4;
+      }
+      #file {
+        justify-content: space-between;
+        flex-wrap: wrap;
+      }
+      #file a,
+      #openSample {
+        color: #d1c8fd;
+        font-size: 13px;
+      }
+      #openSample:hover,
+      #file a:hover {
+        color: white;
+      }
+      #runtimeLab .reading {
+        margin-top: 0;
+      }
+      #diagram .rounds {
+        width: 100%;
+        overflow: auto;
+        align-self: flex-start;
+      }
+      .rounds table {
+        table-layout: fixed;
+        border-collapse: separate;
+        border-spacing: 7px;
+        margin: 6px 0;
+      }
+      .rounds th,
+      .rounds td {
+        text-align: center;
+        padding: 6px 2px;
+        border: 0;
+      }
+      .rounds thead th {
+        font-weight: 720;
+        font-size: 15px;
+      }
+      .rounds thead small {
+        font: 500 12px var(--mono);
+        display: block;
+        margin-top: 2px;
+        color: #58648a;
+      }
+      .rounds tbody th {
+        font-size: 13px;
+        font-weight: 640;
+        color: #495373;
+      }
+      .rounds th:first-child {
+        width: 13%;
+      }
+      .rounds td {
+        font: 630 13px var(--mono);
+        height: 39px;
+        background: #ffffff85;
+        color: #747f9f;
+        border-radius: 8px;
+      }
+      .rounds td.accept {
+        background: #d4f5e9;
+        color: #09694f;
+      }
+      .rounds td.retry {
+        background: #ffede3;
+        color: #983c1c;
+      }
+      .rounds tr.show td {
+        outline: 1px solid currentColor;
+      }
+      .rounds tr.show th {
+        color: var(--violet);
+      }
+      .rounds td button {
+        font: inherit;
+        width: 100%;
+        height: 100%;
+      }
+      .rounds td button[aria-pressed='true'] {
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      #diagram .forest {
+        height: 291px;
+      }
+      .forest .vertex {
+        font-size: 14px;
+        min-height: 54px;
+        padding: 6px 2px;
+      }
+      .forest .vertex small {
+        font-size: 12px;
+      }
+      @media (max-width: 1100px) {
+        #track button {
+          padding: 9px 13px;
+        }
+        .links {
+          gap: 14px;
+        }
+        .links button + button {
+          padding-left: 14px;
+        }
+        .labBoard {
+          grid-template-columns: minmax(0, 1.7fr) minmax(305px, 1fr);
+        }
+        .player,
+        .drawing {
+          padding: 20px 16px;
+        }
+        .vertex {
+          font-size: 14px;
+        }
+        .vertex small {
+          font-size: 12px;
+        }
+      }
+      @media (max-width: 940px) {
+        .mast .links button {
+          font-size: 0;
+          gap: 0;
+        }
+        .links .icon {
+          width: 21px;
+          height: 21px;
+        }
+        .labGrid {
+          grid-template-columns: 1fr;
+        }
+        .labBoard {
+          grid-template-columns: 1fr;
+        }
+        .player {
+          border-left: 0;
+          border-top: 1px solid var(--rule);
+          gap: 12px;
+          padding: 16px 22px 20px;
+        }
+        .drawing {
+          padding: 17px;
+        }
+        .network {
+          height: 244px;
+        }
+        #labLead {
+          font-size: 16px;
+        }
+        #buttons {
+          justify-content: flex-end;
+        }
+        #advance {
+          flex: initial;
+          min-width: 172px;
+        }
+        #runtimeLab .navline {
+          flex-direction: column;
+          align-items: flex-start;
+        }
+        #runtimeLab .navline .row {
+          align-self: flex-end;
+        }
+      }
+      @media (max-width: 660px) {
+        .mast {
+          flex-wrap: wrap;
+          height: auto;
+          gap: 10px;
+          padding: 12px 0;
+        }
+        #track {
+          order: 3;
+          width: 100%;
+          padding: 3px;
+        }
+        #track button {
+          flex: 1;
+          font-size: 13px;
+          padding: 8px;
+        }
+        .links {
+          gap: 13px;
+        }
+        .links button + button {
+          border: 0;
+          padding-left: 0;
+        }
+        #labReset {
+          font-size: 0;
+          gap: 0;
+          padding: 0 9px;
+          position: absolute;
+          right: 0;
+          margin: 0;
+        }
+        #runtimeLab .hero {
+          position: relative;
+          align-items: flex-start;
+        }
+        #labTitle {
+          font-size: 29px;
+          padding-right: 44px;
+        }
+        .drawing {
+          padding: 12px 8px;
+        }
+        .player {
+          padding: 14px;
+        }
+        #story p {
+          font-size: 15px;
+        }
+        .setting {
+          font-size: 13px;
+          gap: 5px;
+        }
+        .setting .choice button {
+          font-size: 12px;
+          padding: 8px;
+        }
+        #choices {
+          gap: 8px 15px;
+          padding: 0 4px;
+        }
+        .network {
+          height: 240px;
+        }
+        .vertex {
+          font-size: 12px;
+          min-height: 58px;
+          line-height: 1.2;
+          border-radius: 9px;
+        }
+        .vertex small {
+          font-size: 10.5px;
+          letter-spacing: -0.55px;
+        }
+        .network path.active {
+          stroke-width: 2;
+        }
+        .forest .vertex {
+          font-size: 11px;
+          min-height: 52px;
+        }
+        .forest .vertex small {
+          font-size: 10px;
+        }
+        #diagram .forest {
+          height: 284px;
+        }
+        #pick {
+          font-size: 13px;
+          padding: 9px;
+          gap: 7px;
+          min-height: 53px;
+        }
+        #records {
+          padding: 0 12px 14px;
+        }
+        #records td {
+          font-size: 12px;
+        }
+        #excerpt {
+          font-size: 12px;
+          padding: 16px;
+        }
+        .rounds table {
+          border-spacing: 4px;
+        }
+        .rounds tbody th {
+          font-size: 11px;
+        }
+        .rounds td,
+        .rounds thead small {
+          font-size: 11px;
+        }
+        .rounds thead th {
+          font-size: 13px;
+        }
+        #prevLab {
+          font-size: 13px;
+        }
+        #challenge {
+          font-size: 14px;
+        }
+        .labGrid .bar {
+          padding: 0 12px;
+        }
+        .labGrid h2 {
+          font-size: 13px;
+        }
+        .labGrid .bar > span {
+          font-size: 12px;
+        }
+        #runtimeLab .navline .row {
+          flex-wrap: wrap;
+          justify-content: flex-end;
+        }
+      }
+      #diagram .proof {
+        height: 296px;
+      }
+      #records details {
+        margin-top: 13px;
+      }
+      #records summary {
+        font-size: 14px;
+      }
+      #records details table {
+        margin-top: 0;
+      }
+      #records details td:first-child {
+        font-family: var(--mono);
+      }
+      #labNotes p {
+        max-width: 82ch;
+      }
+      .setting .choice button {
+        flex: initial;
+        white-space: nowrap;
+      }
+      @media (max-width: 660px) {
+        .setting .choice {
+          flex-wrap: wrap;
+          justify-content: start;
+        }
+        .setting .choice button {
+          padding: 8px 6px;
+        }
+        #diagram .proof {
+          height: 267px;
+        }
+        #labNav {
+          scroll-snap-type: x proximity;
+        }
+        #labNav button {
+          scroll-snap-align: center;
+        }
+        #runtimeLab .code .bar {
+          gap: 4px;
+        }
+        #runtimeLab .code .tabs {
+          gap: 11px;
+        }
+      }
+      #related {
+        margin: 18px 0 0;
+        color: var(--violet);
+        font-size: 14px;
+        padding: 0 14px;
+      }
+      @media (min-width: 941px) {
+        .mast {
+          display: grid;
+          grid-template-columns: 1fr auto 1fr;
+        }
+        .mast .links {
+          justify-self: end;
+        }
+      }
     </style>
   </head>
   <body>
@@ -1522,6 +2248,9 @@
         <div class="identity">
           <svg class="logo" aria-hidden="true"><use href="#brand" /></svg>Materialized workflows
         </div>
+        <div id="track" role="group" aria-label="Lesson track">
+          <button id="workTrack">Workflows</button><button id="runtimeTrack">Runtime</button>
+        </div>
         <div class="links">
           <button id="map" aria-label="Runtime map" title="Runtime map" data-icon="map">Runtime map</button
           ><button id="local" aria-label="Run locally" title="Run locally" data-icon="terminal">
@@ -1531,125 +2260,196 @@
       </div>
     </header>
     <main class="wrap">
-      <nav id="chapters" aria-label="Lessons"></nav>
-      <section class="hero">
-        <div>
-          <h1 id="title"></h1>
-          <p id="lead"></p>
-        </div>
-        <button id="reset" data-icon="reset" aria-label="Reset lesson" title="Reset lesson">
-          Reset lesson
-        </button>
-      </section>
-      <section class="stage" aria-label="Interactive workflow">
-        <div class="flow">
-          <div class="track t1" aria-hidden="true">
-            <i class="dashes"></i><svg class="packet"><use href="#parcel" /></svg>
+      <div id="guide">
+        <nav id="chapters" aria-label="Lessons"></nav>
+        <section class="hero">
+          <div>
+            <h1 id="title"></h1>
+            <p id="lead"></p>
           </div>
-          <div class="track t2" aria-hidden="true">
-            <i class="dashes"></i
-            ><svg class="packet" viewBox="0 0 32 32">
-              <path fill="#fff" stroke="#357c74" stroke-width="1.6" d="M16 1L31 9v14l-15 8L1 23V9Z" />
-              <path fill="#62dbb1" d="M16 17l14-7v12l-14 8z" />
-              <path fill="#b0f3e1" d="M2 10l14 7v13L2 22z" />
-              <path stroke="#357c74" stroke-width="1.5" fill="none" d="M1 9l15 8 15-8m-15 8v14" />
-            </svg>
-          </div>
-          <div class="station" id="in">
-            <svg class="art" aria-hidden="true"><use href="#inArt" y="1" /></svg>
-            <h2 id="input"></h2>
-            <div class="value" id="controls"></div>
-          </div>
-          <div class="station" id="cpu">
-            <svg class="art" aria-hidden="true"><use href="#cpuArt" /></svg>
-            <h2>Python worker</h2>
-            <div class="value"><button id="run" class="primary" data-icon="play">Run Python</button></div>
-          </div>
-          <div class="station" id="out">
-            <svg class="art" aria-hidden="true"><use href="#outArt" /></svg>
-            <h2 id="output"></h2>
-            <div id="result" class="value" aria-live="polite"></div>
-          </div>
-        </div>
-        <div id="turns"></div>
-      </section>
-      <div id="message" role="alert"></div>
-      <div class="panes">
-        <section class="panel code">
-          <div class="bar">
-            <div class="tabs">
-              <button id="workflow" aria-pressed="true">
-                <svg class="pyIcon" viewBox="0 0 28 28" aria-hidden="true">
-                  <path
-                    fill="#79bafa"
-                    d="M14 1C8 1 8 3 8 5v3h6v1H5c-5 0-6 11 0 11h2v-4c0-2 1.8-4 4-4h6c2 0 3-1 3-3V5c0-3-2-4-6-4Z"
-                  />
-                  <path
-                    fill="#ffd270"
-                    d="M14 27c6 0 6-2 6-4v-3h-6v-1h9c5 0 6-11 0-11h-2v4c0 2-1.8 4-4 4h-6c-2 0-3 1-3 3v4c0 3 2 4 6 4Z"
-                    transform="translate(0 -1)"
-                  />
-                  <circle fill="#19203a" cx="11" cy="5" r="1.35" />
-                  <circle fill="#19203a" cx="17" cy="21" r="1.35" /></svg
-                >workflow.py</button
-              ><button id="setup" aria-pressed="false">Setup</button>
-            </div>
-            <div class="tools">
-              <button id="edit" aria-label="Edit Python" data-icon="edit">Edit</button
-              ><button
-                id="copy"
-                title="Copy shown code"
-                aria-label="Copy shown code"
-                data-icon="copy"
-              ></button>
-            </div>
-          </div>
-          <div id="editor">
-            <pre id="source" tabindex="0" aria-label="Python code"></pre>
-            <textarea
-              id="editBox"
-              aria-label="Edit Python"
-              hidden
-              spellcheck="false"
-              autocapitalize="off"
-              autocomplete="off"
-              wrap="off"
-            ></textarea>
-          </div>
-          <div id="snapshot"></div>
-          <div class="codefoot">
-            <i class="status"></i><span id="status">Loading Python…</span
-            ><button id="about">How this runs</button>
-          </div>
+          <button id="reset" data-icon="reset" aria-label="Reset lesson" title="Reset lesson">
+            Reset lesson
+          </button>
         </section>
-        <section class="panel trace">
-          <div class="bar">
-            <div class="tabs">
-              <button aria-pressed="true" id="trace" data-icon="flow">Run trace</button
-              ><button aria-pressed="false" id="wire" data-icon="wire">Wire</button
-              ><button aria-pressed="false" id="sql" data-icon="db">SQL</button>
+        <section class="stage" aria-label="Interactive workflow">
+          <div class="flow">
+            <div class="track t1" aria-hidden="true">
+              <i class="dashes"></i><svg class="packet"><use href="#parcel" /></svg>
             </div>
-            <button id="replay" class="plain" data-icon="replay">Replay</button>
+            <div class="track t2" aria-hidden="true">
+              <i class="dashes"></i
+              ><svg class="packet" viewBox="0 0 32 32">
+                <path fill="#fff" stroke="#357c74" stroke-width="1.6" d="M16 1L31 9v14l-15 8L1 23V9Z" />
+                <path fill="#62dbb1" d="M16 17l14-7v12l-14 8z" />
+                <path fill="#b0f3e1" d="M2 10l14 7v13L2 22z" />
+                <path stroke="#357c74" stroke-width="1.5" fill="none" d="M1 9l15 8 15-8m-15 8v14" />
+              </svg>
+            </div>
+            <div class="station" id="in">
+              <svg class="art" aria-hidden="true"><use href="#inArt" y="1" /></svg>
+              <h2 id="input"></h2>
+              <div class="value" id="controls"></div>
+            </div>
+            <div class="station" id="cpu">
+              <svg class="art" aria-hidden="true"><use href="#cpuArt" /></svg>
+              <h2>Python worker</h2>
+              <div class="value"><button id="run" class="primary" data-icon="play">Run Python</button></div>
+            </div>
+            <div class="station" id="out">
+              <svg class="art" aria-hidden="true"><use href="#outArt" /></svg>
+              <h2 id="output"></h2>
+              <div id="result" class="value" aria-live="polite"></div>
+            </div>
           </div>
-          <div id="events"></div>
-          <div id="messages" hidden></div>
-          <div id="sqlView" hidden></div>
+          <div id="turns"></div>
         </section>
-      </div>
-      <div class="navline">
-        <p id="tip"></p>
-        <div class="row">
-          <button class="outline" id="prev">Back</button><button class="primary" id="next"></button>
+        <div id="message" role="alert"></div>
+        <div class="panes">
+          <section class="panel code">
+            <div class="bar">
+              <div class="tabs">
+                <button id="workflow" aria-pressed="true">
+                  <svg class="pyIcon" viewBox="0 0 28 28" aria-hidden="true">
+                    <path
+                      fill="#79bafa"
+                      d="M14 1C8 1 8 3 8 5v3h6v1H5c-5 0-6 11 0 11h2v-4c0-2 1.8-4 4-4h6c2 0 3-1 3-3V5c0-3-2-4-6-4Z"
+                    />
+                    <path
+                      fill="#ffd270"
+                      d="M14 27c6 0 6-2 6-4v-3h-6v-1h9c5 0 6-11 0-11h-2v4c0 2-1.8 4-4 4h-6c-2 0-3 1-3 3v4c0 3 2 4 6 4Z"
+                      transform="translate(0 -1)"
+                    />
+                    <circle fill="#19203a" cx="11" cy="5" r="1.35" />
+                    <circle fill="#19203a" cx="17" cy="21" r="1.35" /></svg
+                  >workflow.py</button
+                ><button id="setup" aria-pressed="false">Setup</button>
+              </div>
+              <div class="tools">
+                <button id="edit" aria-label="Edit Python" data-icon="edit">Edit</button
+                ><button
+                  id="copy"
+                  title="Copy shown code"
+                  aria-label="Copy shown code"
+                  data-icon="copy"
+                ></button>
+              </div>
+            </div>
+            <div id="editor">
+              <pre id="source" tabindex="0" aria-label="Python code"></pre>
+              <textarea
+                id="editBox"
+                aria-label="Edit Python"
+                hidden
+                spellcheck="false"
+                autocapitalize="off"
+                autocomplete="off"
+                wrap="off"
+              ></textarea>
+            </div>
+            <div id="snapshot"></div>
+            <div class="codefoot">
+              <i class="status"></i><span id="status">Loading Python…</span
+              ><button id="about">How this runs</button>
+            </div>
+          </section>
+          <section class="panel trace">
+            <div class="bar">
+              <div class="tabs">
+                <button aria-pressed="true" id="trace" data-icon="flow">Run trace</button
+                ><button aria-pressed="false" id="wire" data-icon="wire">Wire</button
+                ><button aria-pressed="false" id="sql" data-icon="db">SQL</button>
+              </div>
+              <button id="replay" class="plain" data-icon="replay">Replay</button>
+            </div>
+            <div id="events"></div>
+            <div id="messages" hidden></div>
+            <div id="sqlView" hidden></div>
+          </section>
         </div>
+        <div class="navline">
+          <p id="tip"></p>
+          <div class="row">
+            <button class="outline" id="prev">Back</button><button class="primary" id="next"></button>
+          </div>
+        </div>
+        <section class="reading">
+          <h2>Under the hood</h2>
+          <div id="notes"></div>
+          <button class="outline" id="related"></button>
+        </section>
+        <footer>
+          <span>Python runs here. The page simulates Materialize.</span
+          ><button class="plain" id="credits">About this guide</button>
+        </footer>
       </div>
-      <section class="reading">
-        <h2>Under the hood</h2>
-        <div id="notes"></div>
+      <section id="runtimeLab" aria-label="Runtime lessons" hidden>
+        <nav id="labNav" aria-label="Runtime lessons"></nav>
+        <div class="hero">
+          <div>
+            <h1 id="labTitle"></h1>
+            <p id="labLead"></p>
+          </div>
+          <button
+            id="labReset"
+            class="outline"
+            title="Reset lesson"
+            aria-label="Reset runtime lesson"
+            data-icon="reset"
+          >
+            Reset lesson
+          </button>
+        </div>
+        <div class="labBoard">
+          <section class="drawing">
+            <div id="choices"></div>
+            <div id="diagram"></div>
+            <div id="pick" aria-live="polite"></div>
+          </section>
+          <section class="player">
+            <div class="meter">
+              <span id="position"></span>
+              <div id="ticks"></div>
+            </div>
+            <div id="story" aria-live="polite"></div>
+            <div id="buttons">
+              <button class="outline" id="rewind" aria-label="Previous step">Back</button
+              ><button id="advance" class="primary"></button>
+            </div>
+          </section>
+        </div>
+        <div class="navline">
+          <p id="challenge"></p>
+          <div class="row">
+            <button class="plain" id="prevLab">Previous lesson</button
+            ><button class="primary" id="nextLab"></button>
+          </div>
+        </div>
+        <div class="labGrid">
+          <section class="panel">
+            <div class="bar">
+              <h2 id="relation"></h2>
+              <span>Model rows</span>
+            </div>
+            <div id="records"></div>
+          </section>
+          <section class="panel code">
+            <div class="bar">
+              <div id="codeTabs" class="tabs"></div>
+              <button id="openSample" title="Open the Python lesson">Try Python</button>
+            </div>
+            <pre id="excerpt" tabindex="0" aria-label="Source excerpt"></pre>
+            <div class="codefoot" id="file"></div>
+          </section>
+        </div>
+        <section class="reading">
+          <h2>Under the hood</h2>
+          <div id="labNotes"></div>
+        </section>
+        <footer>
+          <span>This lab models the engine in your browser. Its SQL excerpts come from the project.</span
+          ><button id="labAbout" class="plain">About this guide</button>
+        </footer>
       </section>
-      <footer>
-        <span>Python runs here. The page simulates Materialize.</span
-        ><button class="plain" id="credits">About this guide</button>
-      </footer>
     </main>
     <dialog id="modal" aria-labelledby="dialogTitle">
       <div class="bar">
@@ -2563,12 +3363,21 @@ CREATE INDEX ON shop.${name} (${cols.split(' ')[0]});${vals ? '\nINSERT INTO sho
       chapters.innerHTML = lessons
         .map((l, i) => `<button data-page="${i}"><b>${i + 1}</b>${l.short}</button>`)
         .join('<i class="sep"></i>')
+      function showPart(lab) {
+        $('guide').hidden = lab
+        $('runtimeLab').hidden = !lab
+        $('local').hidden = lab
+        press('workTrack', !lab)
+        press('runtimeTrack', lab)
+      }
       function go(index) {
+        showPart(false)
         if (page != null && events?.length && !$('message').textContent)
           saved[page] = { s, state, code, events, turns }
         stopReplay()
         page = index
         lesson = lessons[page]
+        runtime.linkLesson(index)
         ;[...chapters.querySelectorAll('button')].forEach((b, i) => {
           b.classList.toggle('past', i < page)
           if (i === page) {
@@ -2612,6 +3421,11 @@ CREATE INDEX ON shop.${name} (${cols.split(' ')[0]});${vals ? '\nINSERT INTO sho
         go(i)
       }
       function route() {
+        const match = location.hash.match(/^#runtime(?:-([1-8]))?$/)
+        if (match) {
+          runtime.open(Number(match[1] || 1) - 1)
+          return
+        }
         go(Number(location.hash.match(/^#lesson-([1-8])$/)?.[1] || 1) - 1)
       }
       window.addEventListener('hashchange', route)
@@ -3109,7 +3923,7 @@ ORDER BY row_key;`
  <p>The page runs the Python functions in your browser with MicroPython. Change an input to run the lesson. Pick a trace step to find its code. Use Replay to walk through the last trace. You can edit the first two examples.</p>
  <h3>What is a model here?</h3><p>A small Python model stands in for the SDK and Materialize. It keeps rows in memory and shows the main steps. The SQL tab shows the query and sample rows. No SQL server, WebSocket or real booking service runs on this page. No data leaves the page.</p>
  <p>The model covers the calls in these lessons. Edits can change the Python result. The story still describes the example. Each lesson keeps its own state until you reset it or reload the page.</p>
- <h3>Try the full system</h3><p>Use Run locally for the real SDK, setup SQL and commands for this lesson. The runtime map shows how the full system works.</p>
+ <h3>Runtime lessons</h3><p>A small JavaScript model runs the ticket checks. The diagrams and times are examples. The code panels show parts of the engine. Try Python opens a related example with its own inputs.</p><h3>Try the full system</h3><p>Use Run locally for the real SDK, setup SQL and commands for this lesson. The runtime map shows how the full system works.</p>
  <details><summary>Software and font licenses</summary><pre style="white-space:pre-wrap">${esc($('licenses').textContent)}</pre></details>`,
         )
       }
@@ -3152,7 +3966,7 @@ uv run mz-workflows run lesson:app</pre>
  <h3>Keep an answer live</h3><p>Use a plain return for the current answer. Read a key with <code>rows</code>. Use <code>compute</code> to check a helper on its own, and <code>loop</code> to reuse parts of a long job.</p>
  <h3>Save an answer</h3><p>Use <code>step</code> to save a helper’s first valid answer. Use <code>finalize</code> to bind a whole result to its business key. A capacity can limit which choices fit. <code>Until</code> can hold the choice open for a row.</p>
  <h3>Work with the outside world</h3><p>Use <code>observe</code> to ask a question, <code>maintain</code> to keep a change in place and <code>commit</code> to make it last. Use <code>sleep_until</code> to wake at a deadline.</p>
- <div class="row"><button class="primary" id="restart">Start again</button><button class="outline" id="seeMap">Runtime map</button></div>`,
+ <div class="row"><button class="primary" id="restart">Start again</button><button class="outline" id="seeMap">Explore the runtime</button></div>`,
         )
         $('restart').onclick = () => {
           $('modal').close()
@@ -3163,7 +3977,7 @@ uv run mz-workflows run lesson:app</pre>
         }
         $('seeMap').onclick = () => {
           $('modal').close()
-          $('map').click()
+          runtime.visit(0)
         }
       }
       document.addEventListener('DOMContentLoaded', route)
@@ -3268,6 +4082,1897 @@ uv run mz-workflows run lesson:app</pre>
             .join('')
         )
       }
+
+      const runtime = (() => {
+        const excerpts = {
+          evaluate: {
+            name: 'Read',
+            path: 'cycle.py',
+            line: 74,
+            text: 'async def evaluate(db: AsyncConnection, socket: ServerConnection, app: App, owner: str) -> Proposal | None:\n    """The driver, dynamic row fetches, receipts and closed prefix share one pin."""\n    await db.execute("BEGIN READ ONLY")\n    try:\n        work = await graph.graph_work(db, socket, app, owner)\n        if not work:\n            return None\n        job, proofs = work\n        prefix = await one(db, "SELECT epoch FROM closed_prefix")\n        assert prefix and proofs\n        fn = app.functions[job.workflow]',
+          },
+          live: {
+            name: 'Live',
+            path: 'sql/requests.sql',
+            line: 3,
+            text: 'CREATE VIEW live AS\nSELECT l.owner, l.eid AS proof, l.departed, e.result\nFROM latest l JOIN evaluations e USING (eid)\nWHERE NOT EXISTS (SELECT 1 FROM invalid_evaluations i WHERE i.eid = l.eid)\n  AND NOT EXISTS (SELECT 1 FROM collisions c WHERE c.owner = l.owner);\n\nCREATE INDEX live_idx ON live (owner);\n\nCREATE MATERIALIZED VIEW workflow_outputs AS\nSELECT l.owner, a.workflow, a.row_key, l.result AS encoded, l.result::jsonb AS value\nFROM live l JOIN latest a USING (owner)\nWHERE l.result IS NOT NULL;',
+          },
+          dispatch: {
+            name: 'Hint',
+            path: 'sql/requests.sql',
+            line: 474,
+            text: "CREATE VIEW dispatch AS\nSELECT kind, owner, resource, ticket\nFROM hints LEFT JOIN attempts_by_hint USING (kind, owner, resource)\nUNION ALL\nSELECT 'deliver', owner, resource, operation\nFROM operations WHERE settlement IS NULL\nUNION ALL\n-- A changed generation can require another read even when the first\n-- response published during a delivery interval.\nSELECT 'sample', provider, k, generation::text FROM samples;",
+          },
+          invalid: {
+            name: 'Stale',
+            path: 'sql/graph.sql',
+            line: 201,
+            text: 'CREATE VIEW invalid_evaluations AS\nWITH MUTUALLY RECURSIVE\n    bad (eid text) AS (\n        SELECT eid\n        FROM witnesses WHERE stale\n\n        UNION\n\n        SELECT d.eid\n        FROM dependencies d\n        JOIN bad b ON d.child = b.eid\n    )\nSELECT *\nFROM bad;',
+          },
+          demand: {
+            name: 'Path',
+            path: 'sql/graph.sql',
+            line: 312,
+            text: "CREATE VIEW demanded AS\nWITH MUTUALLY RECURSIVE\n    path (owner text, eid text) AS (\n        SELECT owner, eid\n        FROM latest\n        JOIN driving_keys USING (owner)\n\n        UNION\n\n        SELECT p.owner, a.child\n        FROM path p\n        JOIN next_action a USING (eid)\n        WHERE a.action = 'descend'\n    )\nSELECT *\nFROM path;",
+          },
+          repair: {
+            name: 'Fix',
+            path: 'sql/graph.sql',
+            line: 274,
+            text: "CREATE VIEW next_action AS\nSELECT\n    f.eid,\n    f.pos,\n    c.child,\n    r.eid AS replacement,\n    CASE\n        WHEN f.blocked THEN 'wait'\n        WHEN c.child IS NOT NULL AND r.eid IS NULL THEN 'descend'\n        WHEN c.child IS NOT NULL AND e.result = r.result THEN 'repair'\n        -- Structural parents have no executable body. A different left\n        -- answer determines a new right question, including an early stop.\n        WHEN s.width > 1 THEN 'compose'\n        -- A changed local value, different child result or previously\n        -- unfinished child requires re-entry into this function.\n        ELSE 'invoke'\n    END AS action\nFROM first_issue f\nLEFT JOIN spans s USING (eid)\nLEFT JOIN children c USING (eid, pos)\nLEFT JOIN evaluations e ON c.child = e.eid\nLEFT JOIN reusable r ON e.node_key = r.node_key\n\nUNION ALL\n\n-- A cold observation in a helper can be waiting with no changed evidence.\n-- Reach that open child only while the prefix still has no earlier issue.\nSELECT c.eid, c.pos, c.child, NULL::text, 'descend'\nFROM children c\nJOIN evaluations e ON e.eid = c.child\nLEFT JOIN first_issue f ON f.eid = c.eid\nWHERE e.result IS NULL AND f.eid IS NULL;",
+          },
+          span: {
+            name: 'Join',
+            path: 'sql/graph.sql',
+            line: 336,
+            text: "CREATE VIEW span_plan AS\nSELECT\n    d.owner,\n    p.eid,\n    l.eid AS left_id,\n    r.eid AS right_id,\n    CASE WHEN l.stopped THEN l.result ELSE r.result END AS result,\n    CASE WHEN NOT l.stopped THEN l.outgoing END AS right_input\nFROM demanded d\nJOIN next_action a USING (eid)\nJOIN spans p USING (eid)\nLEFT JOIN reusable_spans l\n    ON l.seed = p.seed\n   AND l.lo = p.lo\n   AND l.width = p.width / 2\n   AND l.incoming = p.incoming\nLEFT JOIN reusable_spans r\n    ON NOT l.stopped\n   AND r.seed = p.seed\n   AND r.lo = l.actual_end\n   AND r.width = l.width\n   AND r.incoming = l.outgoing\nWHERE a.action = 'compose';",
+          },
+          reuse: {
+            name: 'Reuse',
+            path: 'sql/graph.sql',
+            line: 248,
+            text: 'CREATE VIEW reusable_spans AS\nSELECT s.*, r.result\nFROM reusable r\nJOIN spans s USING (eid);',
+          },
+          reach: {
+            name: 'Keep',
+            path: 'sql/nodes.sql',
+            line: 67,
+            text: "CREATE VIEW reachability AS\nWITH MUTUALLY RECURSIVE\n    reach (owner text, eid text, active bool) AS (\n        SELECT owner, eid, active FROM retained_roots\n        UNION\n        SELECT l.owner, n.eid, false FROM nodes n JOIN latest l\n          ON n.body->>'owner' = l.owner\n         AND (n.body->>'recorded_at_seq')::bigint = l.seq\n        UNION\n        SELECT r.owner, c.child, r.active FROM reach r JOIN children c USING (eid)\n    )\nSELECT * FROM reach;",
+          },
+          closed: {
+            name: 'Close',
+            path: 'prefix.py',
+            line: 75,
+            text: 'async def closed(updates: AsyncIterator[tuple]) -> AsyncGenerator[Batch]:\n    """Preserve native timestamps. Progress at t still allows new rows at t."""\n    pending: Batch = []\n    async for stamp, progress, diff, ticket in updates:\n        if not progress:\n            if diff > 0:\n                pending.append((ticket, int(stamp)))\n            continue\n        if pending and pending[0][1] < stamp:\n            batch = [entry for entry in pending if entry[1] < stamp]\n            pending = [entry for entry in pending if entry[1] >= stamp]\n            yield batch\n    raise ConnectionError("ordering feed ended")',
+          },
+          bound: {
+            name: 'Seen',
+            path: 'prefix.py',
+            line: 18,
+            text: '@dataclass(frozen=True)\nclass Proposal:\n    ticket: str\n    seen: int\n    writes: dict[Key, str]\n    reads: frozenset[Key] = frozenset()\n\n    # A binding requires absence even when the snapshot includes the key.\n    # Shortage may select alternate values for a subset of ordinary writes.\n    bind: frozenset[Key] = frozenset()\n    on_short: dict[Key, str] = field(default_factory=dict)\n\n    def rows(self):\n        if not self.writes:\n            raise ValueError("a proposal requires at least one write")\n        special = self.bind | self.on_short.keys()\n        if not special <= self.writes.keys() or any(scope == "quota" for scope, _ in special):\n            raise ValueError("bindings and shortage alternatives require ordinary writes")\n        for key in self.reads | self.writes.keys():\n            bound = 0 if key in self.bind else self.seen\n            yield self.ticket, bound, *key, key in self.writes, self.writes.get(key), self.on_short.get(key)',
+          },
+          order: {
+            name: 'Order',
+            path: 'sql/prefix.sql',
+            line: 68,
+            text: 'CREATE VIEW ordered_accesses AS\nSELECT ticket, epoch, seen, scope, k, writes, val, on_short\nFROM accesses JOIN assignments USING (ticket)\nCROSS JOIN checkpoint_cut\nWHERE epoch > cut;',
+          },
+          validations: {
+            name: 'Wins',
+            path: 'sql/prefix.sql',
+            line: 95,
+            text: "CREATE VIEW validations AS\nWITH MUTUALLY RECURSIVE\n    committed (ticket text, epoch bigint, scope text, k text) AS (\n        SELECT a.ticket, a.epoch, a.scope, a.k\n        FROM ordered_accesses a\n        WHERE a.writes\n          AND NOT EXISTS (SELECT 1 FROM stale s WHERE s.ticket = a.ticket)\n          AND (a.on_short IS NOT NULL OR NOT EXISTS (SELECT 1 FROM short h WHERE h.ticket = a.ticket))\n    ),\n    applied (ticket text, epoch bigint, k text, units numeric, held numeric) AS (\n        SELECT d.ticket, d.epoch, d.k, d.units, d.held\n        FROM debits d JOIN committed c USING (ticket, epoch, k)\n        WHERE c.scope = 'quota'\n    ),",
+          },
+          writes: {
+            name: 'Write',
+            path: 'sql/prefix.sql',
+            line: 160,
+            text: "CREATE VIEW committed_writes AS\nSELECT ticket, epoch, scope, k, val FROM frozen\nUNION ALL\nSELECT a.ticket, a.epoch, a.scope, a.k,\n       CASE WHEN v.verdict = 'deny' THEN a.on_short ELSE a.val END\nFROM ordered_accesses a JOIN validations v USING (ticket, epoch)\nWHERE a.writes AND (v.verdict = 'accept' OR (v.verdict = 'deny' AND a.on_short IS NOT NULL));",
+          },
+          stale: {
+            name: 'Stale',
+            path: 'sql/prefix.sql',
+            line: 109,
+            text: "    stale (ticket text) AS (\n        SELECT ticket FROM ordered_accesses WHERE seen < 0 OR seen >= epoch\n\n        UNION\n\n        -- The same per-key bound applies on both sides of the checkpoint.\n        -- Concurrent adjustments compose through the prefix sum below.\n        SELECT a.ticket\n        FROM ordered_accesses a JOIN frozen f USING (scope, k)\n        WHERE a.scope <> 'quota' AND a.seen < f.epoch\n\n        UNION\n\n        SELECT a.ticket\n        FROM ordered_accesses a JOIN committed c USING (scope, k)\n        WHERE a.scope <> 'quota' AND a.seen < c.epoch\n          AND (c.epoch, c.ticket) < (a.epoch, a.ticket)\n    ),",
+          },
+          short: {
+            name: 'Fit',
+            path: 'sql/prefix.sql',
+            line: 127,
+            text: "    short (ticket text) AS (\n        -- A NULL ceiling denotes an unconditional signed adjustment.\n        -- The candidate's own credits cannot fund its prerequisites.\n        SELECT d.ticket\n        FROM debits d\n        LEFT JOIN frozen_totals f USING (k)\n        LEFT JOIN applied p ON d.k = p.k AND (p.epoch, p.ticket) < (d.epoch, d.ticket)\n        WHERE d.ceiling IS NOT NULL\n        GROUP BY d.ticket, d.k, d.units, d.held, d.price, d.ceiling, f.total, f.held\n        HAVING (coalesce(f.total, 0) + coalesce(sum(p.units), 0) + d.units) * d.price\n             + coalesce(f.held, 0) + coalesce(sum(p.held), 0) + d.held > d.ceiling\n    )",
+          },
+          verdict: {
+            name: 'Vote',
+            path: 'sql/prefix.sql',
+            line: 139,
+            text: "SELECT DISTINCT a.ticket, a.epoch,\n    CASE WHEN EXISTS (SELECT 1 FROM stale s WHERE s.ticket = a.ticket) THEN 'retry'\n         WHEN NOT EXISTS (SELECT 1 FROM short h WHERE h.ticket = a.ticket) THEN 'accept'\n         WHEN EXISTS (SELECT 1 FROM committed c WHERE c.ticket = a.ticket) THEN 'deny'\n         ELSE 'wait' END AS verdict\nFROM ordered_accesses a;",
+          },
+          balance: {
+            name: 'Used',
+            path: 'sql/requests.sql',
+            line: 279,
+            text: 'CREATE VIEW capacity_balances AS\nWITH inputs AS (\n    SELECT r.k, (u.amount::jsonb->>0)::numeric AS supply,\n           CASE WHEN r.price_field IS NULL THEN 1\n                ELSE (u.amount::jsonb->>1)::numeric END AS price,\n           coalesce(t.total, 0) AS total, coalesce(t.held, 0) AS held\n    FROM reported_limits r LEFT JOIN usable_limits u USING (k)\n    LEFT JOIN admitted_totals t USING (k)\n), valued AS (\n    SELECT *, held + CASE WHEN total = 0 THEN 0 ELSE total * price END AS used\n    FROM inputs\n)\nSELECT *, supply - used AS available FROM valued;',
+          },
+          delivery: {
+            name: 'Send',
+            path: 'sql/requests.sql',
+            line: 429,
+            text: "CREATE VIEW delivery AS\nSELECT o.*,\n       CASE o.kind WHEN 'seal' THEN o.target WHEN 'promote' THEN o.receipt END AS local_value,\n       (coalesce(o.quotes->'provider', o.quotes->'cleanup')->>2)::bigint AS max_usage,\n       EXISTS (\n           SELECT 1 FROM wanted w\n           WHERE w.proof = o.proof AND w.resource = o.resource\n             AND w.owner = o.owner AND w.kind = o.kind\n             AND w.target IS NOT DISTINCT FROM o.target\n       ) AS authorized\nFROM operations o WHERE o.settlement IS NULL;",
+          },
+          settle: {
+            name: 'Settle',
+            path: 'cycle.py',
+            line: 262,
+            text: 'def settle(answer: Reply) -> Proposal:\n    """An open reservation exclusively owns its resource until this reply wins.\n\n    Its native epoch is the pin. A duplicate conflicts even if maintenance\n    has already collected the old operation. No provider call is repeated.\n    """\n    writes = {\n        ("resource", answer.resource): answer.operation,\n        ("settle", answer.operation): json.dumps(asdict(answer)),\n    }\n    return Proposal(uuid4().hex, answer.epoch, writes)',
+          },
+          actions: {
+            name: 'Allow',
+            path: 'sql/requests.sql',
+            line: 40,
+            text: 'CREATE VIEW authorized_actions AS\nSELECT d.*, l.proof\nFROM desired d JOIN live l USING (owner)\nWHERE d.awaited OR EXISTS (SELECT 1 FROM decided x WHERE x.owner = l.owner);',
+          },
+          image: {
+            name: 'Save',
+            path: 'sql/history.sql',
+            line: 31,
+            text: "CREATE VIEW checkpoint_image AS\nSELECT ticket, epoch, scope, k, val\nFROM heads\nWHERE scope NOT IN ('proof', 'nodes', 'reserve', 'settle', 'quota')\n\nUNION ALL\n\nSELECT h.ticket, h.epoch, 'quota', h.k, jsonb_build_array(t.total, NULL::numeric, t.held)::text\nFROM heads h JOIN admitted_totals t USING (k)\nWHERE h.scope = 'quota'\n\nUNION ALL\n\nSELECT w.ticket, w.epoch, w.scope, w.k, w.val\nFROM committed_writes w\nJOIN retained_roots roots ON w.k = roots.owner AND w.epoch = roots.seq\nWHERE w.scope = 'proof'\n\nUNION ALL\n\n-- A single retained sibling must not pin every obsolete member of its\n-- original batch. Regroup by original ticket after following the edges.\nSELECT ticket, epoch, 'nodes', ticket, jsonb_agg(body ORDER BY eid)::text\nFROM nodes JOIN retained USING (eid)\nGROUP BY ticket, epoch\n\nUNION ALL\n\nSELECT w.ticket, w.epoch, w.scope, w.k, w.val\nFROM committed_writes w JOIN keep_operations o ON w.k = o.operation\nWHERE w.scope IN ('reserve', 'settle');",
+          },
+          frozen: {
+            name: 'Read',
+            path: 'sql/prefix.sql',
+            line: 59,
+            text: 'CREATE VIEW frozen AS\nSELECT ticket, epoch, scope, k, val FROM checkpoints\nJOIN checkpoint_cut USING (cut)\nWHERE ticket IS NOT NULL;',
+          },
+          retire: {
+            name: 'Drop',
+            path: 'sql/prefix.sql',
+            line: 254,
+            text: "CREATE VIEW retire_rows AS\nSELECT\n    't:' || a.ticket AS batch_key,\n    'accesses' AS kind,\n    a.ticket, a.seen AS ts, a.scope, a.k, a.writes, a.val, a.on_short,\n    NULL::bigint AS cut\nFROM retire_tickets JOIN accesses a USING (ticket)\n\nUNION ALL\n\n-- An assignment can also be left alone after a DELETE removes the payload.\n-- These cases are disjoint because retire_tickets requires a submitted row.\nSELECT\n    't:' || a.ticket, 'assignments',\n    a.ticket, a.epoch, NULL, NULL, NULL::bool, NULL, NULL, NULL::bigint\nFROM assignments a\nJOIN (\n    SELECT ticket FROM retire_tickets\n    UNION ALL\n    SELECT ticket FROM retire_assignments\n) r USING (ticket)\n\nUNION ALL\n\n-- Markers use a NULL ticket and are unique by epoch.\nSELECT\n    's:' || epoch::text, 'assignments',\n    NULL, epoch, NULL, NULL, NULL::bool, NULL, NULL, NULL::bigint\nFROM retire_stamps\n\nUNION ALL\n\n-- A retired image includes its all-NULL marker as well as the data rows.\nSELECT\n    'i:' || c.cut::text, 'checkpoints',\n    c.ticket, c.epoch, c.scope, c.k, NULL::bool, c.val, NULL, c.cut\nFROM checkpoints c JOIN retire_images USING (cut);",
+          },
+        }
+        // A small executable model of prefix.sql. The displayed names are short
+        // aliases for scope/key pairs. Each pass sees the previous pass's writes.
+        function decide(tickets, base = {}) {
+          const order = tickets.slice().sort((a, b) => a.time - b.time || a.ticket.localeCompare(b.ticket))
+          const steps = []
+          let prior = []
+          for (let round = 0; round <= order.length + 1; round++) {
+            const rows = order.map((t, i) => {
+              const versions = { ...base.versions },
+                owners = {},
+                units = { ...base.units },
+                held = { ...base.held }
+              for (const win of prior.slice(0, i)) {
+                for (const k of win.published) {
+                  versions[k] = win.time
+                  owners[k] = win.id
+                }
+                if (win.verdict === 'accept')
+                  for (const [k, [du, , dh = 0]] of Object.entries(win.lanes || {})) {
+                    units[k] = (units[k] || 0) + du
+                    held[k] = (held[k] || 0) + dh
+                  }
+              }
+              const checks = [...new Set([...(t.read || []), ...t.write])].map((k) => {
+                const seen = t.bind?.includes(k) ? 0 : t.seen
+                return {
+                  k,
+                  seen,
+                  version: versions[k] || 0,
+                  by: owners[k],
+                  bad: seen < 0 || seen >= t.time || (versions[k] || 0) > seen,
+                }
+              })
+              const stale = checks.find((x) => x.bad)
+              const sums = Object.entries(t.lanes || {}).map(([k, [du, max, dh = 0, p = 1]]) => {
+                const before = units[k] || 0,
+                  fixed = held[k] || 0
+                return { k, before, fixed, p, du, dh, value: (before + du) * p + fixed + dh, max }
+              })
+              const short = sums.find((x) => x.max !== null && x.value > x.max)
+              const verdict = stale ? 'retry' : !short ? 'accept' : t.fallback?.length ? 'deny' : 'wait'
+              const published = verdict === 'accept' ? t.write : verdict === 'deny' ? t.fallback : []
+              return { ...t, verdict, published, checks, stale, short, sums }
+            })
+            if (prior.length && rows.every((r, i) => r.verdict === prior[i].verdict)) return { steps, rows }
+            prior = rows
+            steps.push(rows)
+          }
+          throw Error('Unstable proposal order')
+        }
+        function conflict(first) {
+          return (first === 'B' ? 'BACD' : 'ABCD').split('').map((id, i) => ({
+            id,
+            ticket: 't' + (i + 1),
+            time: 20,
+            seen: 10,
+            read: id === 'D' ? ['y'] : [],
+            write: { A: ['x'], B: ['x', 'y'], C: ['y'], D: ['z'] }[id],
+          }))
+        }
+        function allocation({ reply = 'yes', policy = 'deny', need = 1 }) {
+          const open = {
+            id: 'Hold',
+            ticket: 'a',
+            time: 10,
+            seen: 0,
+            write: ['review'],
+            bind: ['review'],
+            lanes: { truck: [0, 15, 6, 2] },
+          }
+          const outcome = {
+            id: 'Reply',
+            ticket: '!r',
+            time: 30,
+            seen: 10,
+            write: ['review'],
+            lanes: { truck: [reply === 'yes' ? 3 : 0, null, -6] },
+          }
+          const buy = {
+            id: 'Buy',
+            ticket: 'b',
+            time: 30,
+            seen: 20,
+            write: ['order'],
+            bind: ['order'],
+            read: ['limit'],
+            lanes: { truck: [need, 15, 0, 5] },
+            fallback: policy === 'wait' ? [] : ['order'],
+          }
+          const change = { id: 'Limit', ticket: '!30', time: 30, seen: 29, write: ['limit'] }
+          return [
+            open,
+            ...(policy === 'stale' ? [change] : []),
+            ...(reply === 'pending' ? [] : [outcome]),
+            buy,
+          ]
+        }
+        function historyTickets(key) {
+          return [
+            { id: 'A', ticket: 'a', time: 10, seen: 0, write: ['x'] },
+            { id: 'B', ticket: 'b', time: 20, seen: 10, write: ['y'] },
+            { id: 'C', ticket: 'c', time: 20, seen: 10, write: ['y'] },
+            { id: 'D', ticket: 'd', time: 30, seen: 10, read: [key], write: ['z'] },
+          ]
+        }
+
+        const nl = (s) => esc(s).replace(/~([^~]+)~/g, '<code>$1</code>')
+        const fileRoot = 'https://github.com/sjwiesman/mz-agents/blob/70abca7/src/mz_workflows/runtime/'
+        let current = 0,
+          prefs = [],
+          spec,
+          frame,
+          selected = ''
+        function choose(title, key, items) {
+          return (
+            '<div class="setting"><span>' +
+            title +
+            '</span><div class="choice" role="group" aria-label="' +
+            title +
+            '">' +
+            items
+              .map(
+                ([v, label]) =>
+                  '<button data-opt="' +
+                  key +
+                  '" data-val="' +
+                  v +
+                  '" aria-pressed="' +
+                  (String(spec[key]) === String(v)) +
+                  '">' +
+                  esc(label) +
+                  '</button>',
+              )
+              .join('') +
+            '</div></div>'
+          )
+        }
+        function options(title, key, items) {
+          return (
+            '<label class="setting">' +
+            title +
+            '<select data-opt="' +
+            key +
+            '">' +
+            items
+              .map(
+                ([v, label]) =>
+                  '<option value="' +
+                  v +
+                  '" ' +
+                  (String(spec[key]) === String(v) ? 'selected' : '') +
+                  '>' +
+                  label +
+                  '</option>',
+              )
+              .join('') +
+            '</select></label>'
+          )
+        }
+        function table(name, head, body, caption, focus = -1) {
+          return {
+            name,
+            content:
+              '<div class="scroll"><table><thead><tr>' +
+              head.map((h) => '<th>' + esc(h) + '</th>').join('') +
+              '</tr></thead><tbody>' +
+              body
+                .map(
+                  (r, i) =>
+                    '<tr class="' +
+                    (i === focus ? 'focus' : '') +
+                    '">' +
+                    r.map((c) => '<td>' + esc(c) + '</td>').join('') +
+                    '</tr>',
+                )
+                .join('') +
+              '</tbody></table></div><p>' +
+              nl(caption) +
+              '</p>',
+          }
+        }
+        // Positions are percentages of the board. An edge points to the call or
+        // row used as evidence. The same nodes can show the reverse path of a change.
+        function network(nodes, edges, kind = '') {
+          const colors = {
+            active: '#7651dc',
+            pass: '#209070',
+            alert: '#c06437',
+            quiet: '#969fb9',
+            normal: '#919aba',
+          }
+          const markers = Object.entries(colors)
+            .map(
+              ([k, c]) =>
+                `<marker id="tip-${k}" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto" markerUnits="userSpaceOnUse"><polygon points="0 0, 6 3, 0 6" fill="${c}"/></marker>`,
+            )
+            .join('')
+          const lines = edges
+            .map(([a, b, style = 'normal', axis = 'h']) => {
+              const [x, y, , , , , w = 25] = nodes[a],
+                [u, v, , , , , tw = 25] = nodes[b]
+              const dy = Math.sign(v - y),
+                dx = Math.sign(u - x)
+              const vertical = axis === 'v',
+                gap = kind === 'forest' ? 10 : kind === 'proof' ? 11 : 14.3
+              const sx = 7 * (vertical ? x : x + (w / 2) * dx),
+                ex = 7 * (vertical ? u : u - (tw / 2 + 0.7) * dx)
+              const sy = 3 * (vertical ? y + gap * dy : y),
+                ey = 3 * (vertical ? v - (gap + 1) * dy : v)
+              const mx = (sx + ex) / 2,
+                my = (sy + ey) / 2
+              const d = vertical
+                ? `M${sx} ${sy} C${sx} ${my} ${ex} ${my} ${ex} ${ey}`
+                : `M${sx} ${sy} C${mx} ${sy} ${mx} ${ey} ${ex} ${ey}`
+              return `<path class="${style}" d="${d}" marker-end="url(#tip-${style})"/>`
+            })
+            .join('')
+          const fields = Object.entries(nodes)
+            .map(
+              ([key, [x, y, title, value, color, hint, width = 25]]) =>
+                `<button class="vertex ${color}" data-vertex="${key}" aria-pressed="false" style="left:${x}%;top:${y}%;width:${width}%"><span>${esc(title)}</span><small>${esc(value)}</small></button>`,
+            )
+            .join('')
+          return {
+            html: `<div class="network ${kind}"><svg viewBox="0 0 700 300" preserveAspectRatio="none" aria-hidden="true"><defs>${markers}</defs>${lines}</svg>${fields}</div>`,
+            hints: Object.fromEntries(Object.entries(nodes).map(([k, v]) => [k, [v[2], v[5]]])),
+          }
+        }
+        function scene(story, choices, graph, rows, tip, sources) {
+          return { story, choices, graph, rows, tip, sources }
+        }
+        function dispatchLab() {
+          const p = spec.step,
+            change = spec.move === 'change',
+            crossed = change && p >= 2,
+            late = crossed && p === 5,
+            done = p === 6
+          const now = crossed ? 5 : 4,
+            bill = (done ? now : 4) * 3
+          const story = [
+            [
+              'A key needs work',
+              'Order A17 is new. SQL puts a hint in ~mw.dispatch~. The runtime listens with ~SUBSCRIBE~. A free worker can take the job.',
+              'Open the read',
+            ],
+            [
+              'Take one snapshot',
+              'The runtime checks the hint. At read time 14, it knows the order of all writes through time 10. We call that part the closed prefix. It sends ~Invoke~ with the order and read time.',
+              'Fetch the rate',
+            ],
+            [
+              'Ask for one key',
+              change
+                ? 'West rose to $5 just after the read began. The worker asks for West over the socket. The open read still gives it $4.'
+                : 'The worker asks for West. The runtime reads the index at time 14 and sends back $4. Python can carry on from the same line.',
+              'Propose $12',
+            ],
+            [
+              'Add a ticket',
+              'Python returns $12 and the reads it used. The runtime ends the read. It groups the calls and the root link in one proposal. Ticket Q is its ID. It writes without waiting for a win.',
+              'Close time 20',
+            ],
+            [
+              'Put Q in order',
+              'A second subscription sees Q at time 20. Once progress passes 20, the runtime records that time. SQL finds no clash with a prior win on this order. Q wins.',
+              'Check the proof',
+            ],
+            [
+              late ? 'A win can be stale' : 'The proof fits',
+              late
+                ? 'Q won the right to store its work. Its proof says West was $4. West is now $5. SQL keeps the answer out of the live view and asks for fresh work.'
+                : 'The saved driver and rate match their live rows. SQL shows $12 in the output view. The worker can forget this call.',
+              late ? 'Run at the new price' : 'Check for more work',
+            ],
+            [
+              'The view is current',
+              change
+                ? 'The next worker reads $5. Its proposal wins and its proof fits. Materialize now shows $15. Each answer used facts from just one time.'
+                : 'The output stays at $12. With no change to a read, this order needs no work.',
+            ],
+          ]
+          const nodes = {
+            driver: [
+              14,
+              22,
+              'Orders',
+              'A17 · 3 boxes',
+              'pass',
+              'The driver row is always part of the proof. Its key names this job.',
+            ],
+            rates: [
+              14,
+              78,
+              'West rate',
+              '$' + now + ' live',
+              crossed && !done ? 'alert' : 'pass',
+              'This is the current value in the input view. A snapshot can still see an older one.',
+            ],
+            runtime: [
+              50,
+              22,
+              'Runtime',
+              ['dispatch', 'Invoke', 'Values', 'insert Q', 'assign Q', 'check', 'idle'][p],
+              'active',
+              'It owns the SQL connections and checks every message. It picks no winners.',
+            ],
+            worker: [
+              86,
+              22,
+              'Worker',
+              ['ready', '3 boxes', '3 × $4', '$12', 'free', 'free', change ? '$15' : 'free'][p],
+              p > 0 && p < 4 ? 'active' : 'normal',
+              'Only this process runs the function. A new worker can take the next call.',
+            ],
+            sql: [
+              50,
+              78,
+              'Materialize',
+              p < 3 ? 'closed 10' : p === 3 ? 'Q pending' : done && change ? 'new proof' : 'Q wins',
+              p >= 4 ? 'pass' : 'active',
+              'SQL maintains both the winning writes and the graph of reads. One picks writes. The other checks if the answer still fits.',
+            ],
+            out: [
+              86,
+              78,
+              'Live view',
+              p >= 5 && !late ? '$' + bill : 'no row',
+              late ? 'alert' : p >= 5 ? 'pass' : 'quiet',
+              'mw.workflow_outputs needs a current, complete, unambiguous answer.',
+            ],
+          }
+          const edges = [
+            ['driver', 'runtime', p < 2 ? 'active' : 'normal'],
+            [
+              p === 3 ? 'worker' : 'runtime',
+              p === 3 ? 'runtime' : 'worker',
+              p >= 1 && p <= 3 ? 'active' : 'normal',
+            ],
+            ['rates', 'sql', crossed && !done ? 'alert' : 'normal'],
+            [p === 0 ? 'sql' : 'runtime', p === 0 ? 'runtime' : 'sql', 'active', 'v'],
+            ['sql', 'out', late ? 'alert' : p >= 5 ? 'pass' : 'quiet'],
+          ]
+          let rows =
+            p < 3
+              ? table(
+                  'One pinned read',
+                  ['Source', 'At 14', 'Live'],
+                  [
+                    ['orders / A17', '3 boxes', '3 boxes'],
+                    ['rates / West', '$4', '$' + now],
+                  ],
+                  'The snapshot time fixes what Python can read. The closed prefix at that snapshot bounds prior engine writes. Those are two different numbers.',
+                )
+              : table(
+                  'mw.ordered_accesses',
+                  ['Ticket', 'Scope', 'Key', 'Seen'],
+                  [
+                    ['Q', 'nodes', 'Q', 10],
+                    ['Q', 'proof', 'quote:A17', 10],
+                  ],
+                  'Short names stand in for IDs. ' +
+                    (p === 3
+                      ? 'These rows are still waiting for assignments. They will enter this view at closure.'
+                      : 'Q’s first write carries the new calls. Its second picks the root. The price lives in a read witness inside the node.'),
+                )
+          if (p === 3) rows.name = 'Proposal Q'
+          if (p > 4)
+            rows = table(
+              'mw.decision_status',
+              ['Owner', 'Last value', 'Valid'],
+              [['quote:A17', bill, !late]],
+              'This view can show a stale answer for diagnosis. ' +
+                (late ? 'The live output has no row yet.' : 'The live output agrees with the last value.'),
+            )
+          return scene(
+            story,
+            choose('After the read starts', 'move', [
+              ['change', 'Raise West to $5'],
+              ['same', 'Keep $4'],
+            ]),
+            network(nodes, edges),
+            rows,
+            'Switch the price. Follow the two checks. Can Q win while the live view is empty?',
+            ['evaluate', 'live', 'dispatch'],
+          )
+        }
+
+        function proofLab() {
+          const p = spec.step,
+            mode = spec.rate,
+            hot = mode === '6',
+            east = mode === 'east',
+            blocked = mode === 'blocked'
+          const changed = p > 0 && !east,
+            repair = changed && !blocked && p >= 3,
+            applied = repair && p >= 4
+          const price = changed ? (blocked ? '?' : mode) : '4'
+          const old = !applied && changed,
+            staleConsumer = old || (applied && hot && p < 5)
+          const answer = applied && hot ? 'high' : 'low',
+            parent = applied ? 'P2' : 'P1'
+          const story = [
+            [
+              'Each call saves a node',
+              '~compare~ uses ~band~ twice. A step keeps the first answer. A live call tracks West. Below $5 is low. A second workflow, ~label~, reads the pair.',
+              'Change a row',
+            ],
+          ]
+          if (east)
+            story.push([
+              'No edge to East',
+              'East changed. No active call here read East. The graph stays valid. There is no work to send to a worker.',
+            ])
+          else if (blocked)
+            story.push([
+              'Wait for a clear answer',
+              'The West key now has two rows. SQL can’t tell which one to use. It hides the old answers. The helper must wait. A blocked key cannot prove a row is gone.',
+            ])
+          else
+            story.push(
+              [
+                'Bad news moves up',
+                'West changed. The saved read in H1 no longer fits. SQL follows the calls back to P1 and the workflow that read P1. Both live outputs go away until their proofs fit again.',
+                'Find the work',
+              ],
+              [
+                'Work moves down',
+                'SQL starts at each live driver. It follows the first bad slot. The label must wait for its producer. Only the helper ~band~ needs to run right now.',
+                'Run band',
+              ],
+              [
+                hot ? 'The child changed' : 'The child agrees',
+                hot
+                  ? 'The helper now says high. Its new node H2 wins. SQL cannot keep the old parent answer. It asks a worker to run compare again.'
+                  : 'West costs $3. That still means low. H2 wins and is ready for reuse. SQL picks repair. The runtime can copy the path and point it at H2.',
+                hot ? 'Run compare' : 'Repair the edge',
+              ],
+              [
+                hot ? 'Publish the new pair' : 'Keep the same pair',
+                hot
+                  ? 'P2 uses the old step and the new live answer. The label read the old pair. Its input changed, so it needs its own run.'
+                  : 'P2 points to H2. No Python call to compare was needed. The label still sees the pair it read, so it is valid again. This is early cutoff.',
+                hot ? 'Run label' : '',
+              ],
+            )
+          if (hot)
+            story.push([
+              'Both views are live',
+              'The label now uses the high band. Each root publishes on its own. Old H1 can no longer cause work on this path.',
+            ])
+          const tone = old ? 'alert' : 'pass',
+            up = p === 1 && old
+          const nodes = {
+            west: [
+              14,
+              50,
+              'West',
+              blocked && changed ? 'duplicate' : '$' + price,
+              old ? 'alert' : 'normal',
+              'The helper recorded the price for West. A new value, missing row or blocked key changes this check.',
+            ],
+            band: [
+              50,
+              19,
+              'band · H1',
+              old ? 'stale' : applied ? 'retired' : 'low',
+              old ? 'alert' : applied ? 'quiet' : 'pass',
+              'H1 saved the exact row it saw and its answer, low. Once P2 wins, this old node can leave the graph. Its stored row can go later.',
+            ],
+            parent: [
+              86,
+              50,
+              'compare · ' + parent,
+              old ? 'stale' : 'low / ' + answer,
+              old ? 'alert' : 'pass',
+              'Order A17 is the driver. The saved step stays low. Only the live call still follows the price.',
+            ],
+            step: [
+              86,
+              13,
+              'Sealed step',
+              'low',
+              'pass',
+              'The step has a saved answer for this order and zone. It has no live edge back to West.',
+            ],
+            helper: [
+              50,
+              80,
+              'band · H2',
+              repair ? (hot ? 'high' : 'low') : 'no call yet',
+              repair ? 'pass' : 'quiet',
+              'A fresh child can win on its own. It reads the root version. It does not move that version until a new root wins.',
+            ],
+            consumer: [
+              86,
+              87,
+              'label',
+              staleConsumer ? (applied ? 'rerun' : 'wait') : answer,
+              staleConsumer ? 'alert' : 'pass',
+              'This other workflow reads compare through ctx.rows. A producer repairs under its own driver. The consumer can’t run its helper.',
+            ],
+          }
+          const edges = []
+          if (!applied)
+            edges.push(
+              up ? ['west', 'band', 'alert'] : ['band', 'west', old ? 'alert' : 'normal'],
+              up ? ['band', 'parent', 'alert'] : ['parent', 'band', p === 2 ? 'active' : tone],
+            )
+          if (repair) edges.push(['helper', 'west', 'pass'], ['parent', 'helper', applied ? 'pass' : 'quiet'])
+          edges.push(
+            up
+              ? ['parent', 'consumer', 'alert', 'v']
+              : ['consumer', 'parent', staleConsumer ? 'alert' : 'normal', 'v'],
+          )
+          edges.push(['parent', 'step', 'quiet', 'v'])
+          const work = old ? (blocked ? 'wait' : repair ? (hot ? 'invoke' : 'repair') : 'descend') : 'current'
+          const rows = table(
+            'Proof checks',
+            ['Call', 'Uses', 'Next'],
+            [
+              [parent, 'step + ' + (applied ? 'H2' : 'H1'), work],
+              [
+                'H1',
+                'West = $4',
+                applied
+                  ? 'old'
+                  : repair
+                    ? 'replaced'
+                    : blocked && changed
+                      ? 'wait'
+                      : old
+                        ? 'invoke'
+                        : 'current',
+              ],
+              ...(repair ? [['H2', 'West = $' + price, applied ? 'active' : 'ready']] : []),
+              ['label', '@compare', staleConsumer ? (applied ? 'invoke' : 'wait') : 'current'],
+            ],
+            'H1 and H2 answer the same question. They get distinct IDs so each can keep its own reads.',
+          )
+          const members = [parent, applied ? 'H2' : 'H1', 'label']
+          const bad = old ? ['H1', 'P1', 'label'] : staleConsumer ? ['label'] : []
+          const sets = table(
+            'Graph views',
+            ['SQL view', 'Calls'],
+            [
+              ['members', members.join(', ')],
+              ['retained', [...members, ...(repair && !applied ? ['H2'] : [])].join(', ')],
+              ['invalid_evaluations', bad.join(', ') || 'none'],
+              ['demanded', [parent, 'label', ...(old && !repair ? ['H1'] : [])].join(', ')],
+            ],
+            'The table shows only the calls in this example. Demand starts at both roots. Even a healthy root is checked. Only the first broken path leads to more work.',
+          )
+          rows.content +=
+            '<details><summary>Which calls are in each SQL view?</summary>' + sets.content + '</details>'
+          return scene(
+            story,
+            choose('Change', 'rate', [
+              ['3', 'West $3'],
+              ['6', 'West $6'],
+              ['east', 'East'],
+              ['blocked', 'Two West rows'],
+            ]),
+            network(nodes, edges, 'proof'),
+            rows,
+            'Try $3 and $6. Both break the same read. Which one saves a call to compare?',
+            ['invalid', 'demand', 'repair'],
+          )
+        }
+        function spanLab() {
+          const p = spec.step,
+            k = Number(spec.box),
+            kg = Number(spec.kg)
+          const first = [6, 2, 8, 4, 3, 5, 7, null],
+            weights = first.slice()
+          if (p) weights[k] = kg
+          function fold(values) {
+            let high = 0
+            return values.map((x) => {
+              const before = high
+              if (x !== null) high = Math.max(x, high)
+              return [before, high]
+            })
+          }
+          const before = fold(first),
+            after = fold(weights)
+          const misses = after.map(([n], i) => weights[i] !== first[i] || n !== before[i][0])
+          const ran = misses.filter(Boolean).length
+          const story = [
+            [
+              'Save more than one turn',
+              'Start after a run. The loop tries ranges of 1, 1, 2 and 4 turns. Zoom in on the last four. The first four boxes weighed 6, 2, 8 and 4 kg. They pass in a high of 8.',
+              'Change box ' + (k + 1),
+            ],
+            [
+              'Find the bad branch',
+              'Box ' +
+                (k + 1) +
+                ' now weighs ' +
+                kg +
+                ' kg. Its leaf no longer fits. The two ranges above it cannot be reused as they stand. The other branch still has its old evidence.',
+              'Check the inputs',
+            ],
+            [
+              'Pass the high to the right',
+              'Start on the left. A saved turn needs the same input and the same read. If the high changes, later turns need a fresh check even when their boxes stayed put.',
+              'Join the halves',
+            ],
+            [
+              ran === 1 ? 'Stop at one turn' : 'Follow the changed high',
+              ran +
+                ' of the last 4 turns ran. ' +
+                (ran === 1
+                  ? 'The high stayed 8. The other turns still fit.'
+                  : 'The old high no longer fits every input. The last turn also needs the right high to stop with.') +
+                ' The result is ' +
+                after[7][1] +
+                ' kg.',
+            ],
+          ]
+          const nodes = {},
+            edges = []
+          function add(lo, width, x, y, w) {
+            const hi = lo + width - 1,
+              key = 's' + lo + '_' + width
+            const bad = p === 1 && lo <= k && hi >= k
+            const touched = misses.slice(lo, hi + 1).some(Boolean)
+            const active = p >= 2 && touched
+            const updated = width === 1 ? p >= 2 : p >= 3
+            const a = updated ? after : before
+            const stop = hi === 7
+            const note = bad
+              ? 'stale'
+              : active
+                ? width === 1
+                  ? 'run'
+                  : updated
+                    ? 'join'
+                    : 'check'
+                : p >= 2
+                  ? 'reuse'
+                  : 'saved'
+            const title = width > 1 ? 'Turns ' + (lo + 1) + '–' + (hi + 1) : stop ? 'Stop' : 'Box ' + (lo + 1)
+            const state = a[lo][0] + '→' + a[hi][1]
+            nodes[key] = [
+              x,
+              y,
+              title,
+              state + ' ' + note,
+              bad ? 'alert' : active ? 'active' : p >= 2 ? 'pass' : 'normal',
+              (width === 1
+                ? stop
+                  ? 'The read for box 8 found no row. The high is returned as a Stop.'
+                  : 'This turn reads ' + weights[lo] + ' kg. Its incoming high is ' + a[lo][0] + ' kg.'
+                : 'This range starts at index ' +
+                  lo +
+                  ' with width ' +
+                  width +
+                  '. It passes the left answer to the right half.') +
+                (stop ? ' Its boundary includes the stop bit.' : ''),
+              w,
+            ]
+            if (width > 1) {
+              for (const [start, dir] of [
+                [lo, -1],
+                [lo + width / 2, 1],
+              ]) {
+                const child = add(start, width / 2, x + dir * width * 6.25, y + 38, width === 4 ? 31 : 23)
+                edges.push([key, child, nodes[child][4], 'v'])
+              }
+            }
+            return key
+          }
+          add(4, 4, 50, 12, 35)
+          const rows = table(
+            'Loop boundaries',
+            ['Turn', 'Weight', 'High in', 'High out'],
+            after.slice(4).map(([a, b], i) => [i + 5, weights[i + 4] ?? 'missing', a, b]),
+            'The table shows the high for each turn. Each box stands for one loop turn. The root also depends on earlier ranges outside this picture.',
+            k - 4,
+          )
+          return scene(
+            story,
+            choose('Change', 'box', [
+              ['4', 'Box 5'],
+              ['5', 'Box 6'],
+              ['6', 'Box 7'],
+            ]) +
+              choose('Weight', 'kg', [
+                [4, '4 kg'],
+                [9, '9 kg'],
+              ]),
+            network(nodes, edges, 'forest'),
+            rows,
+            'Compare a 4 kg box with a 9 kg box. Pick a range to see its saved boundary.',
+            ['span', 'reuse', 'reach'],
+          )
+        }
+        function orderLab() {
+          const p = spec.step,
+            bind = spec.kind === 'bind'
+          const tickets = [
+            { id: 'A', ticket: 'a', time: 20, seen: 10, write: ['x'] },
+            { id: 'B', ticket: 'b', time: 20, seen: 10, write: ['x'] },
+            { id: 'C', ticket: 'c', time: 30, seen: 20, write: ['x'] },
+          ]
+          if (bind) for (const t of tickets) t.bind = ['x']
+          const verdict = decide(tickets).rows,
+            seen = bind ? 0 : 10
+          const story = [
+            [
+              'Two workers read first',
+              'The closed prefix is 10. Both workers want key x. ' +
+                (bind
+                  ? 'Only the first write may set x. Each sets its version limit, ~seen~, to zero.'
+                  : 'They can replace a value through time 10. Each sets its version limit, ~seen~, to 10.') +
+                ' This is optimistic concurrency control, or OCC.',
+              'Insert B',
+            ],
+            [
+              'B arrives first',
+              'One ticket groups all the keys a proposal touches. B adds its rows to ~accesses~. It gets time 20. The writer can go straight on to other work.',
+              'See progress 20',
+            ],
+            [
+              'Time 20 is still open',
+              'The feed says there will be no more rows below 20. A row at 20 can still arrive. The relay cannot publish B alone.',
+              'Insert A',
+            ],
+            [
+              'A also gets time 20',
+              'A has the smaller ticket ID. It will sort first, even though the relay saw B first. Neither has a verdict yet.',
+              'Pass time 20',
+            ],
+            [
+              'Close the whole time',
+              'Progress reaches 21. The relay writes both assignments and a marker together. SQL sees A first. A wins. B finds version 20 above its bound of ' +
+                seen +
+                ', so B must retry.',
+              'Try a fresh writer',
+            ],
+            [
+              bind ? 'First means once' : 'A fresh write can replace A',
+              bind
+                ? 'C now knows about A. But the key must have no earlier winner. Its bound is still zero. A stays.'
+                : 'C reads the new prefix, 20. Its own time is 30. A’s version equals the bound, so C can replace A when 30 closes.',
+            ],
+          ]
+          const ready = p >= 4
+          const nodes = {
+            a: [
+              14,
+              20,
+              'Ticket A',
+              p >= 3 ? 'time 20' : 'reading',
+              p >= 3 ? 'active' : 'normal',
+              'A and B each write key x. Their input snapshot is the same.',
+            ],
+            b: [
+              14,
+              79,
+              'Ticket B',
+              p ? 'time 20' : 'reading',
+              p ? 'active' : 'normal',
+              'Seeing B on the feed gives it no priority. It is safe to insert without checking first.',
+            ],
+            feed: [
+              50,
+              20,
+              'Progress',
+              p === 5 ? '31' : ready ? '21' : p >= 2 ? '20' : '≤ 20',
+              'active',
+              'A frontier is a promise about future updates. It must be strictly past the time to be closed.',
+            ],
+            relay: [
+              50,
+              79,
+              'Closed prefix',
+              p === 5 ? '30' : ready ? '20' : '10',
+              ready ? 'pass' : 'normal',
+              'One uninterrupted relay records the native time of each ticket. The marker keeps the high point even if all tickets lose.',
+            ],
+            x: [
+              86,
+              20,
+              'Key x',
+              p === 5 && !bind ? 'C · 30' : ready ? 'A · 20' : 'absent',
+              ready ? 'pass' : 'quiet',
+              'A version is the time of a surviving write. Equal values can still have different versions.',
+            ],
+            loser: [
+              86,
+              79,
+              p === 5 ? 'Ticket C' : 'Ticket B',
+              p === 5 ? verdict[2].verdict : ready ? 'retry' : 'pending',
+              ready ? (p === 5 && !bind ? 'pass' : 'alert') : 'quiet',
+              'A stale proposal changes no key. A new attempt may see more recent versions.',
+            ],
+          }
+          const edges = [
+            ['a', 'feed', p >= 3 ? 'active' : 'quiet'],
+            ['b', 'feed', p ? 'active' : 'quiet'],
+            ['feed', 'relay', ready ? 'pass' : 'quiet', 'v'],
+            ['relay', 'x', ready ? 'pass' : 'quiet'],
+            ['relay', 'loser', ready ? 'active' : 'quiet'],
+          ]
+          const rows = table(
+            'Access checks',
+            ['Ticket', 'Seen', 'Prior x', 'Verdict'],
+            tickets
+              .slice(0, p === 5 ? 3 : 2)
+              .map((t, i) => [
+                t.id,
+                verdict[i].checks[0].seen,
+                ready ? verdict[i].checks[0].version : '?',
+                ready ? verdict[i].verdict : p >= (i ? 1 : 3) ? 'pending' : 'at worker',
+              ]),
+            'For each ordinary key, the last winning version must be at most the ticket’s seen value. The bound must also be nonnegative and strictly below the ticket’s own time. Zero means no earlier write can exist.',
+          )
+          return scene(
+            story,
+            choose('Rule for x', 'kind', [
+              ['normal', 'Allow changes'],
+              ['bind', 'Bind once'],
+            ]),
+            network(nodes, edges),
+            rows,
+            'Pause at progress 20. Which tickets can SQL decide? Now try binding the key only once.',
+            ['closed', 'bound', 'order'],
+          )
+        }
+        function resolverLab() {
+          const ts = conflict(spec.first),
+            { steps, rows } = decide(ts)
+          const p = spec.step
+          const names = { A: 'write x', B: 'write x+y', C: 'write y', D: 'read y' }
+          const hints = {}
+          const story = [
+            [
+              'Start with no winners',
+              'Every ticket saw version 10 or earlier. All four have time 20. D reads y and writes z. A pass checks all four at once. It can use only the last pass’s guesses about earlier tickets.',
+              'Make a first guess',
+            ],
+          ]
+          const matrix = steps
+            .map((round, i) => {
+              const changed = round.filter((r, j) => !i || r.verdict !== steps[i - 1][j].verdict)
+              const reason = changed
+                .map(
+                  (r) =>
+                    r.id +
+                    (r.stale
+                      ? ' loses on ' + r.stale.k + ' to ' + r.stale.by
+                      : ' can write ' + r.published.join(' and ')),
+                )
+                .join('. ')
+              story.push([
+                !i ? 'Try all four' : i === 1 ? 'Check earlier guesses' : 'Follow the change',
+                !i
+                  ? 'There were no guessed wins yet, so every ticket looks free to write. These are only guesses. No worker may act on them.'
+                  : reason + '. Each check uses the prior pass. Pick a cell to see its reason.',
+                i + 1 === steps.length ? 'Check for a change' : 'Run another pass',
+              ])
+              return (
+                '<tr class="' +
+                (p === i + 1 ? 'show' : '') +
+                '"><th>Pass ' +
+                (i + 1) +
+                '</th>' +
+                round
+                  .map((r, j) => {
+                    const k = 'r' + i + j
+                    hints[k] = [
+                      r.id + ' · pass ' + (i + 1),
+                      r.stale
+                        ? 'The last pass let ' +
+                          r.stale.by +
+                          ' write ' +
+                          r.stale.k +
+                          ' at 20. That beats ' +
+                          r.id +
+                          '’s bound of 10. No key from ' +
+                          r.id +
+                          ' survives this pass.'
+                        : 'No earlier write in the last pass beats this ticket’s bounds. This guess lets ' +
+                          r.id +
+                          ' write ' +
+                          r.published.join(' and ') +
+                          '.',
+                    ]
+                    return p > i
+                      ? `<td class="${r.verdict}"><button data-vertex="${k}" aria-pressed="false">${r.verdict}</button></td>`
+                      : '<td>·</td>'
+                  })
+                  .join('') +
+                '</tr>'
+              )
+            })
+            .join('')
+          const won = rows.filter((r) => r.verdict === 'accept')
+          story.push([
+            'The answers hold still',
+            'One more pass gives the same answers. This is a fixed point. Only ' +
+              won.map((r) => r.id).join(' and ') +
+              (won.length === 1 ? ' wins.' : ' win.') +
+              ' We get the same writes by checking one ticket at a time, in order.',
+          ])
+          const last = p === steps.length + 1
+          const html =
+            '<div class="rounds"><table><thead><tr><th>Order</th>' +
+            ts.map((t) => '<th>' + t.id + '<small>' + names[t.id] + '</small></th>').join('') +
+            '</tr></thead><tbody>' +
+            matrix +
+            '</tbody></table></div>'
+          const rowsView = table(
+            last ? 'mw.validations' : p ? 'Pass ' + p + ' · guesses' : 'Four tickets',
+            ['Ticket', 'Wants', 'Result', 'Clash'],
+            ts.map((t, i) => {
+              const r = steps[Math.min(p, steps.length) - 1]?.[i]
+              return [
+                t.id,
+                t.id === 'D' ? 'read y, write z' : names[t.id],
+                r?.verdict || '?',
+                r?.stale ? r.stale.by + ' on ' + r.stale.k : '–',
+              ]
+            }),
+            last
+              ? 'Only the stable result is visible to readers. The browser shows one way to find it. Materialize may use a different schedule.'
+              : 'These are teaching steps inside a recursive calculation. The live SQL view exposes only the settled answers.',
+          )
+          return scene(
+            story,
+            choose('First ticket', 'first', [
+              ['A', 'A first'],
+              ['B', 'B first'],
+            ]),
+            { html, hints },
+            rowsView,
+            'With A first, watch C lose and then win. With B first, who blocks D from writing z?',
+            ['validations', 'writes', 'stale'],
+          )
+        }
+        function capacityLab() {
+          const p = spec.step,
+            reply = spec.reply,
+            policy = spec.policy,
+            n = +spec.need
+          const { rows } = decide(allocation({ ...spec, need: n }))
+          const buy = rows.at(-1),
+            sum = buy.sums[0],
+            paid = buy.verdict === 'accept',
+            stale = !!buy.stale
+          const converted = p >= 2,
+            ended = p === 3,
+            held = converted ? sum.fixed : 6
+          const units = (converted ? sum.before : 0) + (ended && paid ? n : 0)
+          const price = p === 0 ? 2 : 5,
+            used = units * price + held,
+            limit = stale && ended ? 18 : 15
+          const reason = {
+            accept: 'The new units fit. The result and charge win in one ticket.',
+            wait: 'There is too little room. With no fallback, this ticket writes nothing. A new attempt can try later.',
+            deny: 'There is too little room. Only the alternate answer wins. It spends zero units. That answer is final for this order.',
+            retry:
+              'The limit rose to $18 at time 30. The order read $15 at 20. The quote is stale. Neither success nor a fallback can win. Get a fresh quote.',
+          }
+          const story = [
+            [
+              'Start with a hold',
+              'The truck has a $15 spending limit. At time 10, an order holds three spots at $2 each. Store $6 as a fixed hold. No live units have been booked.',
+              'Raise the price',
+            ],
+            [
+              'Price each new spot at $5',
+              'A new order asks for ' +
+                n +
+                ' more ' +
+                (n === 1 ? 'spot' : 'spots') +
+                '. Its quote reads the current limit at prefix 20. The open hold is still $6.',
+              'Handle the reply',
+            ],
+            [
+              reply === 'yes'
+                ? 'Move the hold into units'
+                : reply === 'no'
+                  ? 'Free the hold'
+                  : 'Leave the hold open',
+              reply === 'yes'
+                ? 'At time 30 a reply sorts before the new order. It removes $6 and adds 3 live units. Those units cost $15 now.'
+                : reply === 'no'
+                  ? 'The earlier reply at time 30 removes $6 and books no units. The new order sees that space right away.'
+                  : 'No reply has arrived. The hold still counts against the next order at its original cost.',
+              'Check the new order',
+            ],
+            [
+              buy.verdict.toUpperCase().slice(0, 1) + buy.verdict.slice(1),
+              (stale
+                ? ''
+                : '(' + sum.before + ' + ' + n + ') × $5 + $' + sum.fixed + ' = $' + sum.value + '. ') +
+                reason[buy.verdict],
+            ],
+          ]
+          const nodes = {
+            fixed: [
+              14,
+              20,
+              'Fixed holds',
+              '$' + held,
+              held ? 'active' : 'normal',
+              'A pending order holds its entry value. An answer takes that same amount off.',
+            ],
+            units: [
+              14,
+              79,
+              'Live units',
+              units + ' × $' + price,
+              'active',
+              'The price can change at any time. Each winning charge or release adds a signed change.',
+            ],
+            total: [
+              50,
+              50,
+              'Used now',
+              '$' + used + ' / $' + limit,
+              'pass',
+              'The resolver adds up units and fixed holds separately. Usage is the live unit value plus the fixed holds.',
+            ],
+            request: [
+              86,
+              20,
+              'New order',
+              p === 0 ? 'not sent' : n + ' × $5',
+              p ? 'active' : 'quiet',
+              'This proposal carries the requested change and a ceiling. It never writes a new absolute balance.',
+            ],
+            verdict: [
+              86,
+              79,
+              'Verdict',
+              ended ? buy.verdict : 'pending',
+              ended ? (paid ? 'pass' : 'alert') : 'quiet',
+              ended ? reason[buy.verdict] : 'Staleness takes priority over every capacity check.',
+            ],
+          }
+          const diagram = network(nodes, [
+            ['fixed', 'total', 'active'],
+            ['units', 'total', 'active'],
+            ['total', 'verdict', ended ? 'pass' : 'quiet'],
+            ['request', 'verdict', ended ? 'active' : 'quiet', 'v'],
+          ])
+          const rowsView = table(
+            'Capacity changes',
+            ['Ticket', 'Time', 'Units', 'Fixed', 'Verdict'],
+            rows
+              .filter((r) => r.id === 'Hold' || r.id === 'Buy' || p >= 2)
+              .map((t) => {
+                const q = t.sums[0],
+                  known = t.id !== 'Buy' || ended
+                return [
+                  t.id,
+                  t.time,
+                  known ? (q?.du ?? '–') : '?',
+                  known ? (q?.dh ?? '–') : '?',
+                  known ? t.verdict : p ? 'pending' : '–',
+                ]
+              }),
+            'Only accepted changes count. Fixed is the change in dollars. Units are priced at today’s rate. ' +
+              (policy === 'wait'
+                ? 'Here we model a request that can wait. The load example always gives a final fallback.'
+                : policy === 'stale'
+                  ? 'The limit update has the same time as the order. Its ticket sorts first.'
+                  : 'A denial publishes only the writes with a fallback.'),
+          )
+          return scene(
+            story,
+            choose('Reply', 'reply', [
+              ['yes', 'Yes'],
+              ['no', 'No'],
+              ['pending', 'None'],
+            ]) +
+              options('Spots', 'need', [
+                [1, 1],
+                [2, 2],
+                [3, 3],
+                [4, 4],
+              ]) +
+              options('Rule', 'policy', [
+                ['deny', 'With fallback'],
+                ['wait', 'No fallback'],
+                ['stale', 'Limit changed'],
+              ]),
+            diagram,
+            rowsView,
+            'Try all four verdicts. Change the reply, remove the fallback or change the limit before the write.',
+            ['short', 'verdict', 'balance'],
+          )
+        }
+        function effectsLab() {
+          const p = spec.step,
+            when = spec.cancel,
+            skip = when === 'early',
+            late = when === 'late',
+            temp = spec.life === 'maintain'
+          const stale = (skip && p >= 2) || (late && p >= 3),
+            sent = p >= 2 && !skip,
+            done = p >= 4,
+            freed = done && late && temp
+          const story = [
+            [
+              'A call needs a receipt',
+              'Order A17 asks to ' +
+                (temp ? 'hold' : 'book') +
+                ' a slot. No receipt exists. The worker returns a wait and the request. A current proof lets SQL ask for a reservation.',
+              'Reserve the key',
+            ],
+            [
+              'The reservation wins',
+              'The runtime sends a proposal with the proof version. It asks to write the resource and operation together. One win opens the operation. Another worker cannot reserve the same resource while it is open.',
+              'Check delivery',
+            ],
+            [
+              skip ? 'Skip the call' : 'Send one call',
+              skip
+                ? 'The order closed before delivery. The fresh check no longer finds the same live proof and target. Record a skip. The service receives no call.'
+                : 'The runtime reads ~delivery~ at a fresh time. The proof still fits. It sends one ~Act~ message. This is the last check before the service runs.',
+              'Record the reply',
+            ],
+            [
+              'Settle the operation',
+              skip
+                ? 'The runtime proposes a skipped settlement. It spends no provider budget and leaves no booking.'
+                : (late ? 'The order closes after the send. ' : '') +
+                  'The service returns a receipt. The settlement uses the reservation time as its bound. Even a stale owner must keep the real reply.',
+              'Check demand again',
+            ],
+            [
+              skip
+                ? 'No booking was made'
+                : freed
+                  ? 'Undo the hold'
+                  : late
+                    ? 'The booking stays'
+                    : 'Read the receipt',
+              skip
+                ? 'The skip closes the operation. A fresh run can say closed. There is nothing to undo.'
+                : freed
+                  ? 'A fresh, complete decision now omits the hold. SQL requests cleanup. An undo goes through its own reservation, check and reply.'
+                  : late
+                    ? 'The commit survived. The new return can say closed without undoing the booking. A second settlement for this operation loses its version check.'
+                    : 'The same workflow runs again. The matching receipt is ready, so await can return. The service sees no second booking.',
+            ],
+          ]
+          const nodes = {
+            root: [
+              14,
+              20,
+              'Proof',
+              stale ? (done ? 'closed' : 'stale') : 'A17',
+              stale ? 'alert' : 'pass',
+              'A waiting proof can authorize an awaited action. Only a full decision may drop an old hold.',
+            ],
+            reserve: [
+              50,
+              20,
+              'Reserve',
+              p ? 'won · 20' : 'ready',
+              p ? 'pass' : 'active',
+              'The operation ID is the reservation ticket. An outstanding operation blocks a second reservation on that key.',
+            ],
+            auth: [
+              86,
+              20,
+              'Delivery',
+              p < 2 ? 'check next' : skip ? 'skip' : 'allowed',
+              p < 2 ? 'quiet' : skip ? 'alert' : 'pass',
+              'SQL checks the exact owner, proof, target, action kind and resource just before send.',
+            ],
+            service: [
+              86,
+              79,
+              'Service',
+              freed ? 'book + undo' : sent ? '1 call' : '0 calls',
+              sent ? 'active' : 'quiet',
+              'Provider work runs on a worker. Use the operation ID for deduplication.',
+            ],
+            settle: [
+              50,
+              79,
+              'Settle',
+              p < 3 ? 'pending' : skip ? 'skipped' : 'receipt',
+              p < 3 ? 'quiet' : 'pass',
+              'A reply writes both the operation’s settlement and its resource key. The reservation version protects both.',
+            ],
+            result: [
+              14,
+              79,
+              'Slot',
+              done ? (skip || freed ? 'free' : temp ? 'held' : 'booked') : 'waiting',
+              done ? 'pass' : 'quiet',
+              'The current resource is distinct from the workflow return. A permanent booking survives loss of demand.',
+            ],
+          }
+          const line = (n) => (p >= n ? 'active' : 'quiet')
+          const edges = [
+            ['root', 'reserve', line(1)],
+            ['reserve', 'auth', line(2)],
+            ['auth', 'service', skip && p >= 2 ? 'quiet' : line(2), 'v'],
+            ['service', 'settle', sent ? line(3) : 'quiet'],
+            ['settle', 'result', line(4)],
+          ]
+          if (skip && p >= 2) edges.push(['auth', 'settle', 'alert', 'v'])
+          const rows = table(
+            'Operation A17',
+            ['Step', 'Record', 'Time'],
+            [
+              ['Proof', 'await ' + spec.life, 10],
+              ['Reserve', 'open', 20],
+              ['Check', skip ? 'skip' : 'send', 24],
+              ['Settle', skip ? 'skipped' : 'receipt', 30],
+              ['Recheck', freed ? 'clean up' : skip ? 'free' : late ? 'keep' : 'return', 40],
+            ].slice(0, p + 1),
+            'Times are examples. A reservation and settlement are separate proposals. The check at 24 is a fresh read. A duplicate reply pinned to 20 cannot replace the winner at 30.',
+            p,
+          )
+          return scene(
+            story,
+            choose('Close order', 'cancel', [
+              ['never', 'Never'],
+              ['early', 'Before send'],
+              ['late', 'After send'],
+            ]) +
+              choose('Action', 'life', [
+                ['maintain', 'Maintain'],
+                ['commit', 'Commit'],
+              ]),
+            network(nodes, edges),
+            rows,
+            'Close the order before and after the send. Switch to commit. When does the service get an undo?',
+            ['delivery', 'settle', 'actions'],
+          )
+        }
+        function historyLab() {
+          const p = spec.step,
+            key = spec.key
+          const all = historyTickets(key),
+            full = decide(all).rows
+          const versions = {}
+          for (const row of full.slice(0, 3)) for (const name of row.published) versions[name] = row.time
+          const replay = decide(all.slice(-1), { versions }).rows[0]
+          const before = full.at(-1).verdict,
+            after = replay.verdict
+          const story = [
+            [
+              'A slow worker reads at 10',
+              'A wrote x at 10. A worker reads ' +
+                key +
+                ' at that prefix. Its ticket D will write z later. There is no need to hold up other writers.',
+              'Close time 20',
+            ],
+            [
+              'B wins and C loses',
+              'B and C both try to write y at time 20. B sorts first. Only B advances y. The slow worker still has its old read.',
+              'Copy the image',
+            ],
+            [
+              'Save the original times',
+              'One maintainer reads the indexed image and closed marker at one pin. It appends both in one transaction. The image covers time 20. The version of x is still 10.',
+              'Retire old rows',
+            ],
+            [
+              'Let old rows go',
+              'The image now supplies the prefix. SQL lists old rows that can go. Cleanup can retract exact copies or delete by ID. The values and version checks stay the same.',
+              'Submit D at 30',
+            ],
+            [
+              after === 'accept' ? 'The old read still fits' : 'The read is stale',
+              after === 'accept'
+                ? 'D saw x at 10. Its version is still 10. D can write z. Giving x the time of the copy would reject a good write.'
+                : 'D saw no y at 10. B wrote y at 20. Its saved version is newer than the read. D must retry, just as it would with all the old rows.',
+            ],
+          ]
+          const nodes = {
+            a: [
+              14,
+              20,
+              'A · x',
+              p >= 3 ? 'retired' : 'won · 10',
+              p >= 3 ? 'quiet' : 'pass',
+              'This winning write supplied x at time 10. The image preserves that time.',
+            ],
+            b: [
+              14,
+              79,
+              'B + C · y',
+              p >= 3 ? 'retired' : p >= 1 ? 'B wins' : 'not yet',
+              p >= 3 || !p ? 'quiet' : 'active',
+              'Both tickets close at 20. Only the survivor is needed to rebuild y.',
+            ],
+            image: [
+              50,
+              50,
+              'Image',
+              p >= 2 ? 'x 10 · y 20' : 'none',
+              p >= 2 ? 'pass' : 'quiet',
+              'The cut says how far the copy goes. It does not set the version of every key. The active tail starts strictly after it.',
+            ],
+            d: [
+              86,
+              20,
+              'D · read ' + key,
+              'seen 10',
+              'active',
+              'At 10, x exists and y is missing. The worker can be slower than cleanup. An unassigned proposal has no verdict and must stay until closure.',
+            ],
+            res: [
+              86,
+              79,
+              'Write z',
+              p < 4 ? 'pending' : after,
+              p < 4 ? 'quiet' : after === 'accept' ? 'pass' : 'alert',
+              'With or without the image, the rule is version ≤ seen. Here the saved version is ' +
+                versions[key] +
+                '.',
+            ],
+          }
+          const rows = table(
+            'Checkpoint test',
+            ['Key', 'Head', 'Version', 'Stored in'],
+            [
+              ['x', 'A', 10, p >= 2 ? 'image' : 'tail'],
+              ...(p ? [['y', 'B', 20, p >= 2 ? 'image' : 'tail']] : []),
+              ...(p === 4 && after === 'accept' ? [['z', 'D', 30, 'tail']] : []),
+            ],
+            p === 4
+              ? 'Full history gives ' +
+                  before +
+                  '. The image plus tail gives ' +
+                  after +
+                  '. The two calculations run separately in this lab.'
+              : 'The live query uses the newest image and the tail. Covered physical rows may still exist until maintenance removes them.',
+          )
+          return scene(
+            story,
+            choose('D read', 'key', [
+              ['x', 'Key x'],
+              ['y', 'Key y'],
+            ]),
+            network(nodes, [
+              ['a', 'image', p === 2 ? 'active' : 'quiet'],
+              ['b', 'image', p === 2 ? 'active' : 'quiet'],
+              ['image', 'res', p === 4 ? 'pass' : 'quiet'],
+              ['d', 'res', p === 4 ? 'active' : 'quiet', 'v'],
+            ]),
+            rows,
+            'Send the same slow write twice, once with each read key. Only one should lose.',
+            ['image', 'frozen', 'retire'],
+          )
+        }
+
+        const labs = [
+          {
+            short: 'One run',
+            title: 'Follow one order through the runtime',
+            intro:
+              'A worker quotes a price for three boxes. Can the price change while it works? Step through the run to see which price the worker reads and which one goes live.',
+            task: dispatchLab,
+            base: { move: 'change' },
+            sample: 1,
+            notes: [
+              [
+                'Who talks to whom?',
+                'Materialize keeps the views up to date. The runtime listens to ~mw.dispatch~ with ~SUBSCRIBE~. A new hint names work to check. It can be out of date by the time a worker is free. The runtime reads again before it starts. Only the runtime talks to the database.',
+              ],
+              [
+                'How does Python ask for more data?',
+                'The worker gets an ~Invoke~ message. When it needs West, it sends ~Fetch~ over the same WebSocket. ~Values~ brings back the row and a handle for the read. The worker includes the handle in ~RoundResult~. The runtime checks that the read belongs to this call.',
+              ],
+              [
+                'How does a losing proposal get another turn?',
+                'A hint includes a ticket for the last attempt. If the need stays after a loss, a new ticket can change the hint and wake the runtime again. A delivery hint works differently. It names an open operation once. A change in permission alone cannot send a second call.',
+              ],
+              [
+                'Why check twice?',
+                'The resolver checks if this ticket may write the order’s proof. The graph checks if that proof still fits the world now. A rate is a fact from a view. The recorded fact, called a witness, can go stale even if no other worker wrote this order. Try raising West and stop after Q wins.',
+              ],
+            ],
+          },
+          {
+            short: 'Graph',
+            title: 'Which calls need to run again?',
+            intro:
+              'A proof is a record of how a call got its answer. Follow the arrows from a call to what it used. Change one price to see where the proof breaks.',
+            task: proofLab,
+            base: { rate: '3' },
+            sample: 2,
+            notes: [
+              [
+                'What does SQL keep for each call?',
+                'A node key names the owner, function and inputs. Each saved run gets an ID. It lists its reads, child calls and result. SQL can link many calls to one child. A root is the top call for one workflow and row key. Here we add a second root, label, to show what happens to a reader of the first.',
+              ],
+              [
+                'How does SQL pick a repair?',
+                'Each call records its reads and children in order. ~first_issue~ picks the first bad slot. Fixing it could change a branch and drop all later calls. ~demanded~ follows just that path. If a fresh child gives the same answer, SQL picks a repair. The runtime writes new links up the path and leaves the old records alone.',
+              ],
+              [
+                'Does a missing row count?',
+                'Yes. A read can say that there was no row for a key. A new row breaks that proof. Two rows for a key that should be unique block the read. A missing answer from a stale producer can also mean wait. The consumer cannot treat it as proof of absence.',
+              ],
+            ],
+          },
+          {
+            short: 'Loops',
+            title: 'Reuse a whole range of turns',
+            intro:
+              'Find the heaviest box. Each turn gets the high so far and passes a high on. Save that pair for a group of turns and you may skip the whole group next time.',
+            task: spanLab,
+            base: { box: '4', kg: '4' },
+            sample: 3,
+            notes: [
+              [
+                'Why a forest of small trees?',
+                'The loop can stop at any turn. It asks for growing ranges as it goes. A leaf runs one turn. A bigger node joins two halves. Each range is a tree. The loop in the Python lesson uses fewer boxes. Here we use seven so you can see a full tree.',
+              ],
+              [
+                'When does a saved range fit?',
+                'Its seed, start, width and input state must match. Its proof must still be good. Its answer records the actual end, the outgoing state and whether it stopped. The left half sets the next input. If it stops, the right half is skipped. SQL plans the join. Only a leaf needs Python to run a turn.',
+              ],
+              [
+                'Is every saved node active?',
+                'No. ~reachability~ follows links from roots that still matter. Some saved calls can be kept for reuse without any live request for them. Only the active path can make a request count. Even a small edit can change every later input. Reuse depends on the state you pass on.',
+              ],
+            ],
+          },
+          {
+            short: 'OCC',
+            title: 'Write first, then check for a clash',
+            intro:
+              'Workers can send proposals at the same time. Each one lists the keys it read or wants to write. Materialize gives it a time. Watch two proposals race for one key.',
+            task: orderLab,
+            base: { kind: 'normal' },
+            sample: 0,
+            notes: [
+              [
+                'What is the closed prefix?',
+                'It is the part of the write stream whose order is known. A second ~SUBSCRIBE~ tracks new tickets. With guarded inputs it also tracks changes like a new limit. Progress past a time means all its rows have arrived. The part of the runtime called the relay inserts the times and a marker together. One runtime runs this relay without a break.',
+              ],
+              [
+                'What does seen mean?',
+                'For an ordinary key, ~seen~ is the latest version this proposal allows. Usually it is the closed prefix at the read. An earlier winning write with a later version breaks the check. A read alone can fail it too. The whole ticket must pass. Binding a new key once uses zero, even on a fresh read.',
+              ],
+              [
+                'Why does order matter if no one waits for a lock?',
+                'The order is by time, then ticket ID. Arrival order does not decide a tie. Workers can do more work while a time is open. Decisions still need a closed time. If a ticket loses, SQL may still see a need for work and ask for a fresh run.',
+              ],
+            ],
+          },
+          {
+            short: 'Resolver',
+            title: 'How does SQL find the winners?',
+            intro:
+              'A needs x. B needs x and y together. C needs y. D reads y to write z. All read at prefix 10 and write at time 20. A losing ticket must leave every key free.',
+            task: resolverLab,
+            base: { first: 'A' },
+            sample: 6,
+            notes: [
+              [
+                'Why can a loser turn into a winner?',
+                'With A first, A takes x. B loses x, so it loses y too. Now C can take y. D read an old y, so D cannot write z. Put B first and it takes both keys. The other three lose. The time is the same in both runs. We changed the ticket IDs.',
+              ],
+              [
+                'How can a view refer to itself?',
+                'In ~WITH MUTUALLY RECURSIVE~, one set lists winning writes. Another finds tickets with stale reads by looking at those wins. Each set helps define the other. Materialize maintains the result as inputs change. A pass here shows the math. It does not send a new SQL query.',
+              ],
+              [
+                'What makes it stop?',
+                'Each ticket checks only earlier wins. The first answer has no earlier guess to depend on. Once it is fixed, the next answer can settle, and so on. When another pass changes nothing, the result is stable. This is also the answer you get by checking each ticket once in the chosen order.',
+              ],
+            ],
+          },
+          {
+            short: 'Capacity',
+            title: 'Share a limit without a lock',
+            intro:
+              'Three spots are on hold. A new order wants more room. Change the reply and the size of the order. Watch the same resolver check both the read and the cost.',
+            task: capacityLab,
+            base: { reply: 'yes', policy: 'deny', need: 1 },
+            sample: 7,
+            notes: [
+              [
+                'How can two orders both fit?',
+                'Each ticket adds a change in units. The resolver sums earlier wins and adds the request. It prices the units and adds the fixed holds. If the total fits, both orders can win. No worker reads a balance and writes back its own new total. Each required limit must pass.',
+              ],
+              [
+                'Why can a reply change the bill?',
+                'A pending decision holds its entry cost. A reply from a keyed view can turn it into units at the live price. A rejection or expiry frees the hold. One winning ticket changes the decision and the hold together. The reply spends an existing promise. A higher price can leave less room for new orders.',
+              ],
+              [
+                'What are the four outcomes?',
+                '~accept~ writes the main answer. ~deny~ writes only the fallback. ~wait~ writes nothing when there is no room and no fallback. ~retry~ means a checked version is stale. It beats the capacity test. A complete ~finalize~ binds the chosen result once in ~mw.final_outputs~.',
+              ],
+            ],
+          },
+          {
+            short: 'Actions',
+            title: 'When can a worker call a service?',
+            intro:
+              'An order asks for a truck slot. Change when the order closes. See how the runtime keeps a real receipt even if the order changes while the call is out.',
+            task: effectsLab,
+            base: { cancel: 'late', life: 'maintain' },
+            sample: 4,
+            notes: [
+              [
+                'Why have a separate reservation?',
+                'The proof says what the order wants. A reservation wins the right to try one operation on the resource. The delivery view then checks that the exact request still holds. Only an allowed call reaches a worker. The reservation ticket also names this operation.',
+              ],
+              [
+                'What if the order changes during the call?',
+                'A send and a database write cannot happen as one step here. The worker reports what the service did. The settlement checks the operation and resource versions from the reservation. A later run can see the receipt. This example assumes a clear reply and an uninterrupted runtime.',
+              ],
+              [
+                'How do clocks and outside reads wake a call?',
+                'A sleep saves a deadline. SQL can tell when it is due. No worker has to sit and wait. An ~observe~ call names a read by its provider and arguments. If it needs a fresh answer, the engine can reserve that call too. A worker fetches the answer and its receipt can wake the workflow.',
+              ],
+              [
+                'Does waiting make a hold last forever?',
+                'No. Awaiting gets the receipt. A complete new decision that drops a maintained slot can trigger an undo. A stale proof alone cannot do that. A committed booking stays even after the order goes away.',
+              ],
+            ],
+          },
+          {
+            short: 'Cleanup',
+            title: 'Drop old rows and keep the right answer',
+            intro:
+              'A worker reads a key. While it works, the engine packs old wins into a checkpoint. Try two keys to see why each must keep its own time.',
+            task: historyLab,
+            base: { key: 'x' },
+            sample: 0,
+            notes: [
+              [
+                'What is in the checkpoint?',
+                'A checkpoint is a smaller set of facts for a closed prefix. It keeps the needed key values and their original versions, capacity totals and the calls still needed by the graph. The latest image plus later tickets gives SQL the facts it needs.',
+              ],
+              [
+                'What can maintenance delete?',
+                'SQL lists full rows that the image has covered or the graph no longer needs. Cleanup reads those indexed lists. With the blind delete feature it inserts matching rows with negative counts. Otherwise it deletes by ID. An open proposal still needs its turn in the resolver.',
+              ],
+              [
+                'How do the pieces fit together?',
+                'The stream fixes the order. The resolver picks writes. The graph checks their evidence and finds work. A worker sends another proposal. The cycle can stop when all current requests are met. Cleanup shortens the history without changing the next verdict.',
+              ],
+            ],
+          },
+        ]
+        function sql(line) {
+          const tokens =
+            /(--.*|'[^']*'|\b(?:SELECT|DISTINCT|JOIN|ON|LEFT|USING|ORDER|OVER|BY|IN|AS|UNION|ALL|AND|OR|NOT|GROUP|HAVING|WHERE|CREATE|VIEW|MATERIALIZED|FROM|WITH|MUTUALLY|RECURSIVE|WHEN|CASE|THEN|ELSE|END|IS|NULL|EXISTS)\b)/g
+          return line
+            .split(tokens)
+            .map((v, j) =>
+              j % 2
+                ? '<span class="' +
+                  (v.startsWith('--') ? 'comment' : v.startsWith("'") ? 'str' : 'kw') +
+                  '">' +
+                  esc(v) +
+                  '</span>'
+                : esc(v),
+            )
+            .join('')
+        }
+        function source(i) {
+          const { name, path, line, text } = excerpts[frame.sources[i]]
+          $('excerpt').innerHTML = text
+            .split('\n')
+            .map(path.endsWith('.py') ? syntax : sql)
+            .join('\n')
+          $('excerpt').scrollTo(0, 0)
+          $('file').innerHTML =
+            '<span>' +
+            path +
+            ' · line ' +
+            line +
+            '</span><a href="' +
+            fileRoot +
+            path +
+            '#L' +
+            line +
+            '" target="_blank" rel="noopener">View source ↗</a>'
+          $('excerpt').setAttribute('aria-label', name + ' from ' + path)
+          $('codeTabs')
+            .querySelectorAll('button')
+            .forEach((b, j) => b.setAttribute('aria-pressed', j === i))
+        }
+        function inspect(key) {
+          selected = key
+          const tip = frame.graph.hints[key]
+          $('diagram')
+            .querySelectorAll('button')
+            .forEach((b) => b.setAttribute('aria-pressed', b.dataset.vertex === key))
+          $('pick').innerHTML =
+            icon('flow') +
+            '<span>' +
+            (tip
+              ? '<strong>' + esc(tip[0]) + '</strong> · ' + nl(tip[1])
+              : current === 4
+                ? spec.step
+                  ? 'Pick a verdict to see which earlier write counts.'
+                  : 'Make a guess, then pick a verdict to see its cause.'
+                : 'Pick a box to see what it stores or checks.') +
+            '</span>'
+        }
+        function draw() {
+          const lesson = labs[current]
+          frame = lesson.task()
+          const size = frame.story.length
+          if (spec.step >= size) {
+            spec.step = size - 1
+            frame = lesson.task()
+          }
+          const [title, copy, next] = frame.story[spec.step]
+          $('choices').innerHTML = frame.choices
+          $('diagram').innerHTML = frame.graph.html
+          inspect(frame.graph.hints[selected] ? selected : '')
+          $('position').textContent = 'Step ' + (spec.step + 1) + ' of ' + size
+          $('ticks').innerHTML = frame.story
+            .map(
+              ([n], i) =>
+                '<button data-to="' +
+                i +
+                '" aria-label="Step ' +
+                (i + 1) +
+                ' · ' +
+                esc(n) +
+                '" title="' +
+                esc(n) +
+                '"' +
+                (i === spec.step ? ' aria-current="step"' : i < spec.step ? ' class="past"' : '') +
+                '></button>',
+            )
+            .join('')
+          $('story').innerHTML = '<h2>' + esc(title) + '</h2><p>' + nl(copy) + '</p>'
+          $('rewind').disabled = !spec.step
+          $('advance').innerHTML = next ? esc(next) + icon('next') : icon('replay') + 'Replay'
+          $('relation').textContent = frame.rows.name
+          $('records').innerHTML = frame.rows.content
+          $('challenge').innerHTML = icon('bulb') + '<span><b>Try it</b>' + nl(frame.tip) + '</span>'
+        }
+        function open(index) {
+          stopReplay()
+          showPart(true)
+          current = index
+          const lesson = labs[current]
+          spec = prefs[index] ??= { step: 0, ...lesson.base }
+          selected = ''
+          const nav = $('labNav')
+          nav.querySelectorAll('button').forEach((b, i) => {
+            b.classList.toggle('past', i < current)
+            if (i === current) {
+              b.setAttribute('aria-current', 'step')
+              nav.scrollLeft = b.offsetLeft - nav.offsetLeft - (nav.clientWidth - b.clientWidth) / 2
+            } else b.removeAttribute('aria-current')
+          })
+          $('labTitle').textContent = lesson.title
+          $('labLead').textContent = lesson.intro
+          $('prevLab').hidden = index === 0
+          $('nextLab').innerHTML =
+            (index < labs.length - 1 ? 'Next lesson' : 'Back to workflows') + icon('next')
+          $('labNotes').innerHTML = lesson.notes
+            .map(([q, a]) => '<details><summary>' + esc(q) + '</summary><p>' + nl(a) + '</p></details>')
+            .join('')
+          draw()
+          $('codeTabs').innerHTML = frame.sources
+            .map((k, i) => '<button data-source="' + i + '">' + excerpts[k].name + '</button>')
+            .join('')
+          source(0)
+          window.scrollTo(0, 0)
+        }
+        function visit(i = current) {
+          history.pushState({}, '', '#runtime-' + (i + 1))
+          open(i)
+        }
+        function change(b) {
+          const end = spec.step === frame.story.length - 1
+          spec[b.dataset.opt] = b.dataset.val ?? b.value
+          selected = ''
+          if (end) spec.step = labs[current].task().story.length - 1
+          draw()
+          $('choices')
+            .querySelector(
+              '[data-opt="' + b.dataset.opt + '"]' + (b.tagName === 'BUTTON' ? '[aria-pressed=true]' : ''),
+            )
+            .focus({ preventScroll: true })
+        }
+        function step(i) {
+          spec.step = i
+          if (current === 4) selected = ''
+          draw()
+        }
+        $('labNav').innerHTML = labs
+          .map((l, i) => '<button data-index="' + i + '"><b>' + (i + 1) + '</b>' + l.short + '</button>')
+          .join('<i class="sep"></i>')
+        $('labNav').onclick = (e) => {
+          const b = e.target.closest('button')
+          if (b) visit(+b.dataset.index)
+        }
+        $('labReset').onclick = () => {
+          delete prefs[current]
+          open(current)
+        }
+        $('prevLab').onclick = () => visit(current - 1)
+        $('nextLab').onclick = () => (current + 1 < labs.length ? visit(current + 1) : navigate(page ?? 0))
+        $('openSample').onclick = () => navigate(labs[current].sample)
+        $('labAbout').onclick = () => $('about').click()
+        $('diagram').onclick = (e) => {
+          const b = e.target.closest('button')
+          if (b) inspect(b.dataset.vertex === selected ? '' : b.dataset.vertex)
+        }
+        $('choices').onclick = (e) => {
+          const b = e.target.closest('button')
+          if (b) change(b)
+        }
+        $('choices').onchange = (e) => change(e.target)
+        $('ticks').onclick = (e) => {
+          const b = e.target.closest('button')
+          if (b) {
+            step(+b.dataset.to)
+            $('ticks').children[spec.step].focus({ preventScroll: true })
+          }
+        }
+        $('advance').onclick = () => step((spec.step + 1) % frame.story.length)
+        $('rewind').onclick = () => step(Math.max(0, spec.step - 1))
+        $('codeTabs').onclick = (e) => {
+          const b = e.target.closest('button')
+          if (b) source(+b.dataset.source)
+        }
+        $('runtimeTrack').onclick = () => visit()
+        const related = [0, 0, 1, 2, 6, 6, 4, 5]
+        $('related').onclick = () => visit(related[page])
+        function linkLesson(i) {
+          const n = related[i]
+          $('related').innerHTML = 'Inside the runtime · ' + esc(labs[n].short) + icon('next')
+        }
+        $('workTrack').onclick = () => navigate(page ?? 0)
+        return { open, visit, linkLesson }
+      })()
     </script>
     <!-- Embedded runtime, fonts and license notices keep this file usable offline. -->
     <style>

@@ -1,6 +1,6 @@
 # Materialized workflows
 
-[Open the interactive guide](docs/workflows.html) to follow a shipping order from a Python function to a Materialize view. Download the HTML file and open it in a browser. It runs Python offline and simulates the runtime.
+[Download the interactive guide](docs/workflows.html) and open the HTML file in a browser. In **Workflows**, run Python and follow a shipping order from an input row to an output view. In **Runtime**, change a price, trace a broken read through the graph, or race two writes and see how SQL picks the winner. The guide runs offline. It models the runtime and includes excerpts from the engine code.
 
 A row in a Materialize view drives an async Python function. Its return is published in an indexed materialized view. Other workflows can read that output, and SQL tracks when the evidence behind it changes.
 
