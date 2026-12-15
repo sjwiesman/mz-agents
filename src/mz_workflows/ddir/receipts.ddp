@@ -78,7 +78,7 @@ let available = awaited | join(outcomes)
     | filter((_, (((o, _), _, (kind, _, _, target, _, _), _, _),
                    (holder, (mode, _, _, value, _, _), _, _, ok, _, _))) ->
         ((target, value) eq, (((ok, 1) eq, (mode, 2) ge) all,
-        ((kind, 0) eq, (mode, 0) eq) all,
+        ((kind, 2) eq, (mode, 2) eq) all,
         ((holder, o) eq, (kind, mode) eq) all) any) all)
     | map((r, (((o, q), p, (kind, _, _, _, _, _), _, expected), (_, _, op, answer, _, _, _))) ->
         (((o, q), p), (r, kind, expected, op, answer)));

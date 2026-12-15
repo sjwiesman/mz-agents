@@ -128,3 +128,25 @@ def test_desk_withdrawal_and_vote_tie(mz):
             assert demo.rows("SELECT buy_room,sell_room FROM app.positions") == [(100, 100)]
 
     asyncio.run(run())
+
+
+def test_local_saga_returns_only_its_own_units(mz):
+    from tests.reference.stock_app import app
+
+    def setup(db):
+        db.execute("CREATE TABLE app.inventory(sku text,supply int)")
+        db.execute("INSERT INTO app.inventory VALUES ('a',10)")
+        db.execute("CREATE TABLE app.orders(id text,cart jsonb,paid bool)")
+        db.execute("CREATE TABLE app.blocks(id text,items jsonb)")
+        db.execute("CREATE TABLE app.parallel(id text,items jsonb)")
+        db.execute("CREATE TABLE app.shipments(id text,items jsonb)")
+        db.execute("CREATE TABLE app.lots(id text,items jsonb)")
+
+    async def run():
+        async with sandbox(app, setup) as demo, asyncio.timeout(40):
+            demo.db.execute("""INSERT INTO app.shipments VALUES ('bad-1','{"a":3}')""")
+            await wait(demo.db, "SELECT value->>'status' FROM workflow_outputs", [("compensated",)])
+            assert demo.rows("SELECT available FROM capacity_usage") == [(10,)]
+            assert demo.rows("SELECT count(*) FROM operation_history") == [(3,)]
+
+    asyncio.run(run())

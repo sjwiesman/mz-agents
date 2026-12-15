@@ -106,3 +106,32 @@ def test_observation_expiry(mz):
             assert calls == ["West", "West"]
 
     asyncio.run(run())
+
+
+def test_commit_refusal_is_shared(mz):
+    from mz_workflows import EffectFailed
+
+    async def run():
+        app = App("shared")
+        orders = app.view("app.orders", "id", Order)
+        calls = []
+
+        @app.action(key=str)
+        async def buy(zone: str) -> str:
+            calls.append(zone)
+            raise EffectFailed("sold out")
+
+        @app.workflow(over=orders, commit=[buy])
+        async def place(ctx: Ctx, order: Order) -> str:
+            try:
+                return await ctx.commit(buy, order.zone)
+            except EffectFailed:
+                return "declined"
+
+        async with sandbox(app, setup, workers=2) as demo:
+            await demo.expect({"place:A": "declined"})
+            demo.db.execute("INSERT INTO app.orders VALUES ('B',1,'West')")
+            await demo.expect({"place:A": "declined", "place:B": "declined"})
+            assert calls == ["West"]
+
+    asyncio.run(run())

@@ -14,10 +14,17 @@ let requests_local = local_offers | map((r, (o, (_, _, _, v, _, _), _, _, _, _))
 let target = requests_local | join(demand_index, ((_, r, _), (_, leg)) -> (r, leg));
 
 -- Store the units of the applied hold separately from its desired value.
--- A refusal must leave the original allocation untouched. A permanent
--- acquisition needs only its aggregate charge and its permanent receipt.
+-- A refusal must leave the original allocation untouched. A saga
+-- reversal returns only the legs acquired by this exact operation.
+-- The ledger verifies the receipt and the reverse order. The join
+-- checks the owner, operation ID and forward action at settlement.
 var allocated : (List(int), (List(int), int));
-let prior_units = allocated | join(local_offers, (r, (leg, _)) -> (r, leg));
+let inverses = input 28 : (List(int), (List(int), List(int)));
+var reversible : (((List(int), List(int)), List(int), List(int)), (List(int), int));
+let reversing = local_offers | map((r, (o, (_, name, op, _, _, _), _, _, _, _)) -> (name, (r, o, op)))
+    | join(inverses, (_, ((r, o, op), (forward, answer))) -> (r, ((o, op, forward), answer)));
+let undo_legs = reversing | map((r, (key, _)) -> (key, r)) | join(reversible, (_, (r, leg)) -> (r, leg));
+let prior_units = (allocated | join(local_offers, (r, (leg, _)) -> (r, leg))) + undo_legs;
 let differences = (target | map((r, (k, n)) -> ((r, k), n)))
     + (prior_units | map((r, (k, n)) -> ((r, k), (0, n) sub))) | sum;
 let increases = differences | filter((_, n) -> (n, 0) gt) | map(((r, k), n) -> (k, (r, n)));
@@ -66,10 +73,24 @@ let nonce = input 25 : ((), (List(int), List(int)));
 let local_time = nonce | join(clock);
 let ok_local = local_wins | map((r, v) -> ((), (r, v, 1)));
 let no_local = local_losses | map((r, v) -> ((), (r, v, 0)));
-let results_local = ok_local + no_local
+let verdicts = ok_local + no_local
     | join(local_time, (_, ((r, (o, (kind, name, key, v, can, delay), old, _, op, since), ok), ((id, refusal), now))) ->
         (r, ((o, (kind, name, key, v, can, delay), ((kind, 3) eq, op, (id, r) append) select,
             ((ok, 1) eq, v, refusal) select, ok, ((since, 0) eq, now, since) select, 0), old)));
+-- Inverse actions return JSON null. Remove their charge once, keeping
+-- both permanent receipts so a replay cannot earn a second reversal.
+let regular = verdicts - (verdicts | join(reversing, (r, (v, _)) -> (r, v)));
+let inversions = verdicts | join(reversing, (r, (((o, req, op, _, ok, since, end), old), (_, answer))) ->
+    (r, ((o, req, op, answer, ok, since, end), old)));
+let results_local = regular + inversions;
+let forward_names = inverses | map((_, (name, _)) -> (name, ())) | distinct;
+let rights = regular | filter((_, ((_, (kind, _, _, _, _, _), _, _, ok, _, _), _)) ->
+        ((kind, 2) eq, (ok, 1) eq) all)
+    | map((r, ((o, (_, name, _, _, _, _), op, _, _, _, _), _)) -> (name, (r, o, op)))
+    | join(forward_names, (name, ((r, o, op), _)) -> (r, (o, op, name)));
+let earned = rights | join(target, (_, (key, leg)) -> (key, leg));
+let spent_rights = reversing | join(inversions, (_, ((key, _), _)) -> (key, ()));
+set reversible = reversible - (reversible | join(spent_rights, (k, (leg, _)) -> (k, leg))) + earned;
 set local_records = results_local | map((r, (record, _)) -> (r, record));
 output "allocations" = results_local;
 

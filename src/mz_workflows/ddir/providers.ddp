@@ -30,7 +30,12 @@ let requested = complete_requests + (unambiguous | map((o, (r, req)) -> (r, (o, 
 -- The worker can install a new resource, change its own hold, or adopt
 -- an exact hold after the declared delay. A permanent receipt never
 -- reopens. The empty pair here means no previous target or receipt.
-let initial = requested - (requested | join(active, (r, (v, _)) -> (r, v)));
+-- A definitive commit refusal fences the resource for every owner.
+-- Only readers asking for that exact target can consume the refusal.
+let final_refusals = failures | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _, _)) -> (kind, 2) eq)
+    | map((r, _) -> (r, ())) | distinct;
+let occupied_resources = (active | map((r, _) -> (r, ()))) + final_refusals | distinct;
+let initial = requested - (requested | join(occupied_resources, (r, (v, _)) -> (r, v)));
 let create = initial | map((r, (o, req)) -> (r, (o, req, (0, 0) range, (0, 0) range, (0, 0) range, 0)));
 let holds = active | filter((_, (_, (mode, _, _, _, _, _), _, _, _, _, _)) -> (mode, 1) eq);
 let own = requested | join(holds)

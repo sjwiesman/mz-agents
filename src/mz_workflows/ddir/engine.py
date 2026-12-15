@@ -21,7 +21,7 @@ from .codec import Update
 from .providers import Check, Settlement, answers, costs, deliver, intents, local_history
 from .server import RESOLVER, ROOT, Server, pulse, server
 
-INPUTS = 28
+INPUTS = 29
 PARTS = (
     "inputs",
     "samples",
@@ -187,6 +187,9 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
     pending = [(3, Update(fn.driver.name, (fn.name, fn.source))) for fn in app.functions.values() if fn.driver]
     pending.extend((22, Update(fn.name)) for fn in app.functions.values() if fn.final)
     pending.extend((23, Update(a.name)) for a in app.actions.values() if a.local)
+    pending.extend(
+        (28, Update(a.name, (a.inverse_of.name, "null"))) for a in app.actions.values() if a.local and a.inverse_of
+    )
     feedback = False
     millis = clock = 0
     due = None

@@ -81,7 +81,9 @@ async def answers(db: Server, epoch: int, ledger: Ledger, fetch: pb.Fetch) -> pb
             owner = ":".join(record.owner)
             permanent = record.success and req.kind in (COMMIT, PROMOTE)
             if req.target == bound.payload and (
-                permanent or (owner == ledger.invoke.owner and KINDS[req.kind] == bound.kind)
+                permanent
+                or (req.kind == COMMIT and bound.kind == "commit")
+                or (owner == ledger.invoke.owner and KINDS[req.kind] == bound.kind)
             ):
                 hit = (
                     record.operation,
@@ -128,6 +130,8 @@ class Settlement:
         if self.record:
             record = self.record
             req = Request(*record.request)
+            if req.kind == MAINTAIN and not record.since:
+                record = record._replace(since=millis)
             if req.kind == OBSERVE and req.delay > 0 and record.success:
                 record = record._replace(expires=millis + req.delay)
             yield from pulse(12, key, (self.resource, record), epoch)
@@ -213,7 +217,7 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
     )
     if req.kind == OBSERVE:
         result = ("+" if ok else "-") + result
-    record = Record(owner, req, prior if req.kind == PROMOTE else operation, result, int(ok), since or job.millis, 0)
+    record = Record(owner, req, prior if req.kind == PROMOTE else operation, result, int(ok), since, 0)
     return Settlement(job.slot, job.epoch, resource, record, history, usage)
 
 
