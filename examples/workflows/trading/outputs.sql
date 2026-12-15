@@ -4,12 +4,17 @@ CREATE VIEW app.trades AS
 SELECT r.id, r.requested_at, r.symbol, r.quantity,
        a.approval_id, a.deadline, a.reviewer, f.epoch AS completed_at,
        f.ticket AS completion, coalesce(a.admitted_at, f.epoch) AS admitted_at,
-       coalesce(f.value->>'status', a.status, 'requested') AS status,
+       coalesce(f.value->>'status', CASE WHEN a.approval_id IS NOT NULL THEN 'pending' ELSE 'requested' END) AS status,
        (coalesce(f.value, a.proposed)->>'price')::bigint AS price,
        (coalesce(f.value, a.proposed)->>'threshold')::bigint AS threshold,
        (coalesce(f.value, a.proposed)->>'ceiling')::bigint AS ceiling
 FROM upstream.orders r
-LEFT JOIN mw.approvals a ON a.workflow = 'book' AND a.row_key = r.id
+LEFT JOIN (
+    SELECT ticket AS approval_id, row_key, epoch AS admitted_at,
+           epoch + ((body->>'request')::jsonb->>'review_ms')::bigint AS deadline,
+           resolution->>'reviewer' AS reviewer, (body->>'encoded')::jsonb AS proposed
+    FROM mw.final_bindings WHERE workflow = 'book' AND source IS NOT NULL
+) a ON a.row_key = r.id
 LEFT JOIN mw.final_outputs f ON f.workflow = 'book' AND f.row_key = r.id;
 
 CREATE INDEX ON app.trades (id);

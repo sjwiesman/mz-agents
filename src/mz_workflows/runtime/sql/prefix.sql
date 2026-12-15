@@ -115,20 +115,20 @@ WITH MUTUALLY RECURSIVE
 
         -- A final key must be absent, even for a fresh pin. One
         -- collision rejects every member of the proposed group.
-        -- Answers signal a revision on each affected lane. These writes
-        -- do not read the version, so independent answers never compete.
-        -- Quotes read that version and lose to any intervening answer.
+        -- Resolutions signal a revision on each affected lane. These writes
+        -- do not read the version, so independent resolutions never compete.
+        -- Quotes read that version and lose to any intervening resolution.
         SELECT a.ticket
         FROM ordered_accesses a JOIN frozen f USING (scope, k)
         WHERE a.scope <> 'quota' AND NOT (a.scope = 'revision' AND a.writes)
-          AND (a.seen < f.epoch OR (a.scope IN ('final','answer') AND a.writes))
+          AND (a.seen < f.epoch OR (a.scope = 'final' AND a.writes))
 
         UNION
 
         SELECT a.ticket
         FROM ordered_accesses a JOIN committed c USING (scope, k)
         WHERE a.scope <> 'quota' AND NOT (a.scope = 'revision' AND a.writes)
-          AND (a.seen < c.epoch OR (a.scope IN ('final','answer') AND a.writes))
+          AND (a.seen < c.epoch OR (a.scope = 'final' AND a.writes))
           AND (c.epoch, c.ticket) < (a.epoch, a.ticket)
     ),
     short (ticket text) AS (
@@ -193,60 +193,45 @@ ORDER BY scope, k, epoch DESC, ticket DESC;
 
 CREATE INDEX heads_idx ON heads (scope, k);
 
--- Admission is permanent even while the result awaits review. A
--- shortage stores only its terminal fallback. The admission ticket
--- identifies exactly one review, independent of driver withdrawal.
--- Materialize this boundary so the temporal filter sees only decoded
--- business records. Other log scopes can contain arbitrary text.
-CREATE MATERIALIZED VIEW final_bindings AS
+-- Both decisions use the resolver's permanent final scope. Workflow keys
+-- contain a colon. A conditional decision can also bind /<admission ticket>
+-- exactly once. A shortage stores only the direct fallback, with no source.
+-- Materialize the scope boundary before the self-join. Other scopes
+-- carry opaque IDs that cannot be decoded as JSON.
+CREATE MATERIALIZED VIEW final_records AS
+SELECT k, ticket, epoch, val::jsonb AS body
+FROM heads WHERE scope = 'final';
+
+CREATE VIEW final_bindings AS
 SELECT f.ticket, f.epoch, f.body, f.body->>'workflow' AS workflow,
-       f.body->>'key' AS row_key, f.deadline, a.ticket AS answer_ticket,
-       a.epoch AS answered_at, (CASE WHEN a.scope = 'answer' THEN a.val END)::jsonb->>'reviewer' AS reviewer,
-       CASE WHEN f.deadline IS NULL THEN 'direct'
-            WHEN a.k IS NULL THEN 'pending'
-            WHEN a.epoch >= f.deadline THEN 'expired'
-            WHEN (CASE WHEN a.scope = 'answer' THEN a.val END)::jsonb->>'approved' = 'true' THEN 'approved'
-            ELSE 'rejected' END AS status
-FROM (
-    SELECT ticket, epoch, body, epoch + (body->>'within_ms')::numeric AS deadline
-    FROM (
-        SELECT ticket, epoch, (CASE WHEN scope = 'final' THEN val END)::jsonb AS body
-        FROM heads WHERE scope = 'final'
-    ) decisions
-) f
-LEFT JOIN heads a ON a.scope = 'answer' AND a.k = f.ticket AND f.deadline IS NOT NULL;
+       f.body->>'key' AS row_key, f.body->>'source' AS source,
+       r.ticket AS resolution_ticket, r.epoch AS resolved_at, r.body AS resolution,
+       CASE WHEN f.body->>'source' IS NULL THEN 'direct'
+            WHEN r.ticket IS NULL THEN 'pending'
+            WHEN r.body->>'outcome' = f.body->>'accept' THEN 'accepted'
+            ELSE 'released' END AS status
+FROM final_records f
+LEFT JOIN final_records r ON r.k = '/' || f.ticket AND f.body->>'source' IS NOT NULL
+WHERE position(':' IN f.k) > 0;
 
 CREATE INDEX binding_by_workflow ON final_bindings (workflow, row_key);
 
--- Deadline and vote both use original native timestamps. The immutable
--- input is available to the trusted reviewer even after withdrawal.
-CREATE VIEW approvals AS
-SELECT ticket AS approval_id, workflow, row_key, (body->>'request')::jsonb AS request,
-       (body->>'encoded')::jsonb AS proposed, epoch AS admitted_at, deadline,
-       status, answered_at, reviewer, answer_ticket
-FROM final_bindings WHERE deadline IS NOT NULL;
-
-CREATE INDEX approvals_idx ON approvals (workflow, row_key);
-
-CREATE VIEW pending_approvals AS
-SELECT ticket AS approval_id, workflow, row_key, deadline, body->'changes' AS changes
+-- Application views can derive eligible outcomes from the immutable
+-- admission even after the driver changes or disappears. Only single
+-- decisions can wait, so the ticket identifies one request.
+CREATE VIEW pending_decisions AS
+SELECT ticket AS admission_id, workflow, row_key, epoch AS admitted_at,
+       (body->>'request')::jsonb AS request, (body->>'encoded')::jsonb AS proposed
 FROM final_bindings WHERE status = 'pending';
 
-CREATE INDEX pending_approval_idx ON pending_approvals (approval_id);
-
--- Time creates demand for a blind answer. It cannot decide the outcome
--- because a timely vote may still be in the ordering subscription.
-CREATE VIEW due_approvals AS
-SELECT * FROM pending_approvals WHERE mz_now() >= deadline::mz_timestamp;
-
-CREATE INDEX due_approval_idx ON due_approvals (approval_id);
+CREATE INDEX pending_decision_idx ON pending_decisions (admission_id);
 
 CREATE MATERIALIZED VIEW final_outputs AS
 SELECT workflow, row_key, encoded, encoded::jsonb AS value, ticket, epoch
 FROM (
-    SELECT workflow, row_key, coalesce(answer_ticket, ticket) AS ticket,
-           coalesce(answered_at, epoch) AS epoch,
-           CASE WHEN status IN ('rejected','expired') THEN body->>status
+    SELECT workflow, row_key, coalesce(resolution_ticket, ticket) AS ticket,
+           coalesce(resolved_at, epoch) AS epoch,
+           CASE WHEN status = 'released' THEN body->'release'->>(resolution->>'outcome')
                 ELSE body->>'encoded' END AS encoded
     FROM final_bindings WHERE status <> 'pending'
 ) terminal;

@@ -75,10 +75,10 @@ async def allocate(
     guards = set(proposal.reads)
     for k, leg in legs.items():
         price, ceiling = balances[k]
-        writes["quota", k] = json.dumps(leg.quote(ceiling, pending=root.approval is not None))
-        if root.approval is not None:
-            # Only reviews need a price snapshot. Include credit-only keys
-            # so an answer invalidates all quotes affected by conversion.
+        writes["quota", k] = json.dumps(leg.quote(ceiling, pending=root.pending is not None))
+        if root.pending is not None:
+            # Only pending decisions need a price snapshot. Include credit-only keys
+            # so resolution invalidates all quotes affected by conversion.
             holds[k] = [leg.consumed, leg.credited, price]
         guards.update({("limit", k), ("revision", k)})
     if holds:

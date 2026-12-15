@@ -4,8 +4,6 @@ import asyncio
 
 from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
-from mz_workflows.runtime.approvals import respond
-from mz_workflows.runtime.prefix import connect
 
 
 def setup(db):
@@ -13,7 +11,7 @@ def setup(db):
 
 
 async def main():
-    async with sandbox(trading.app, setup, workers=2) as demo, await connect(demo.db.info.dsn) as reviewer:
+    async with sandbox(trading.app, setup, workers=2) as demo:
 
         def place(key, quantity):
             demo.db.execute("INSERT INTO sim.orders (id, symbol, quantity) VALUES (%s, 'ABC', %s)", (key, quantity))
@@ -33,7 +31,7 @@ async def main():
         await expect("A", "booked")
         place("B", 50)
         async with asyncio.timeout(45):
-            while not (pending := demo.rows("SELECT approval_id FROM approvals WHERE status='pending'")):
+            while not (pending := demo.rows("SELECT admission_id FROM app.pending_trades")):
                 await asyncio.sleep(0.1)
         assert balances() == {"ABC/buy": 30, "ABC/sell": 120}
         print("B awaits approval. Only its buy side is reserved.", balances())
@@ -43,7 +41,7 @@ async def main():
             while balances()["ABC/buy"] != 10:
                 await asyncio.sleep(0.1)
         # Approval honors the original admission even when the mark has risen.
-        await respond(reviewer, pending[0][0], approved=True, reviewer="risk-desk")
+        demo.db.execute("INSERT INTO sim.reviews VALUES (%s, 'vote-b', 'risk-desk', true, true)", (pending[0][0],))
         await expect("B", "booked")
         assert balances() == {"ABC/buy": -40, "ABC/sell": 240}
 

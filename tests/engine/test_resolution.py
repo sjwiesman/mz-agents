@@ -1,59 +1,89 @@
-"""Race decisions, reviewer answers and timeouts through the installed resolver."""
+"""Freeze the first eligible view row and account for its effects through compaction."""
 
 import asyncio
-import json
 from dataclasses import replace
 
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
-from examples.workflows.trading.app import Limit, Trade, app as trading
-from mz_workflows import App, Ctx, EffectFailed
-from mz_workflows.runtime import approvals
-from mz_workflows.runtime.install import SQL
-from mz_workflows.runtime.prefix import Proposal, connect, feed
+from examples.workflows.trading.app import Limit, Resolution, Trade, app as trading
+from mz_workflows import App, Ctx, EffectFailed, Until
+from mz_workflows.runtime.prefix import Proposal, connect, feed, submit
 from scripts.cycle_demo import event
-from tests.engine.test_booking import close_at, compact
+from tests.engine.test_booking import compact
 from tests.engine.test_effects import connection
 from tests.engine.test_local_actions import Lab
 from tests.reference import cycle
 from tests.reference.db import scratch
 
 
-def test_deadline(mz):
+def test_first_eligible_row(mz):
+    """No allocation, timer, or worker callback is required to resolve a delivery."""
+
+    class Package(BaseModel):
+        tracking: str
+
+    class Status(BaseModel):
+        outcome: str
+
+    app = App("shipping")
+    orders = app.view("app.orders", "id", Package)
+    statuses = app.view("app.statuses", "admission", Status)
+
+    @app.workflow(over=orders, reads=[statuses], final=True)
+    async def ship(ctx: Ctx, order: Package) -> str | None:
+        return ctx.finalize("done", pending=Until(statuses, accept="delivered", release={"lost": None}))
+
     async def run(db):
-        async with await connect(make_conninfo(mz, dbname=db.info.dbname)) as writer:
+        url = make_conninfo(mz, dbname=db.info.dbname)
+        async with (
+            asyncio.timeout(90),
+            await connect(url) as writer,
+            feed(url, guarded=True) as stream,
+            connection(app) as socket,
+        ):
+            t = Lab(db, app, writer, stream, socket, [])
+            with db.transaction():
+                for key in ("a", "b"):
+                    event(db, key, 1, Package(tracking=key), source="app.orders")
+            await t.advance()
+            await t.drain()
+            ids = dict(t.rows("SELECT row_key, admission_id FROM pending_decisions"))
 
-            def decision(key):
-                body = dict(
-                    workflow="book",
-                    owner="book:" + key,
-                    key=key,
-                    encoded='"yes"',
-                    rejected='"no"',
-                    expired='"late"',
-                    within_ms=10,
-                    request="{}",
-                )
-                return Proposal(key, 0, {("final", "book:" + key): json.dumps(body)})
+            def status(key, rev, label):
+                row = Status(outcome=label) if label else None
+                event(db, ids[key], rev, row, source=statuses.name)
 
-            await close_at(writer, 10, *(decision(k) for k in ("a", "b", "c")))
-            assert not db.execute("SELECT * FROM final_outputs").fetchall()
-            yes = approvals._answer("a", None, True, "one")
-            no = approvals._answer("a", None, False, "two")
-            await close_at(writer, 19, replace(no, ticket="f"), replace(yes, ticket="e"))
-            await close_at(
-                writer, 20, approvals._answer("b", None, True, "late"), approvals._answer("a", None, False, None)
-            )
-            await close_at(writer, 21, approvals._answer("c", None, False, "late"))
-            assert db.execute("SELECT row_key, value, epoch FROM final_outputs ORDER BY row_key").fetchall() == [
-                ("a", "yes", 19),
-                ("b", "late", 20),
-                ("c", "late", 21),
-            ]
-            assert db.execute("SELECT reviewer FROM approvals WHERE row_key='a'").fetchone() == ("one",)
+            # A null key blocks the entire source, including a valid
+            # label on b. Only the rows visible once ready can compete.
+            with db.transaction():
+                event(db, None, 1, Status(outcome="blocked"), source=statuses.name)
+                status("b", 1, "delivered")
+            await t.advance()
+            assert not t.rows("SELECT * FROM final_outputs")
+            with db.transaction():
+                event(db, None, 2, None, source=statuses.name)
+                status("b", 2, None)
+                status("a", 1, "in transit")
+            await t.advance()
+            assert not t.rows("SELECT * FROM final_outputs")
+            # Let the source replace and withdraw the winner before the
+            # relay consumes it. A losing candidate shares a timestamp
+            # with b's first result and must not abort that publication.
+            status("a", 2, "delivered")
+            with db.transaction():
+                status("a", 3, "lost")
+                status("b", 3, "lost")
+            status("a", 4, None)
+            await submit(writer, Proposal("barrier", 0, {("test", "end"): "null"}))
+            while "barrier" not in dict(await t.advance()):
+                pass
+            await compact(writer)
+            assert t.rows("SELECT row_key, value FROM final_outputs ORDER BY row_key") == [("a", "done"), ("b", None)]
+            assert t.rows("SELECT count(*) FROM heads WHERE scope='final'") == [(4,)]
 
-    with scratch(mz, str(SQL / "prefix.sql")) as db:
+    with scratch(mz, *cycle.SCHEMA) as db:
+        cycle.install(db, app)
         asyncio.run(run(db))
 
 
@@ -112,12 +142,12 @@ def test_review_conflicts(mz):
             assert await t.send(old) == {old.ticket: "retry"}
             await t.drain()
             assert outcomes()["b"] == "insufficient"
-            assert not t.rows("SELECT * FROM approvals")
+            assert not t.rows("SELECT * FROM pending_decisions")
             await mark(3, 1)
             hold = await trade("h", 50, True)
             await t.send(hold)
             assert t.balances() == {"X/buy": 10, "X/sell": 140}
-            assert await approvals.expire(writer, hold.ticket) is None
+            assert t.rows("SELECT admission_id FROM pending_decisions") == [(hold.ticket,)]
             await mark(4, 2)
             assert t.balances() == {"X/buy": -30, "X/sell": 180}
             await t.send(await trade("reduce", -20))
@@ -128,33 +158,39 @@ def test_review_conflicts(mz):
             # An approval changes the exposure. A previously fitting
             # increase must retry against the converted position.
             quote = await trade("increase", 5)
-            vote = await approvals.respond(writer, hold.ticket, approved=True, reviewer="desk")
-            assert vote
+
+            def resolve(proposal, revision, outcome):
+                row = Resolution(outcome=outcome, reviewer="desk", vote_id=str(revision))
+                event(db, proposal.ticket, revision, row, source="app.trade_resolutions")
+
+            resolve(hold, 1, "approved")
             await t.advance()
             assert await t.send(quote) == {quote.ticket: "retry"}
             await t.drain()
             assert outcomes()["increase"] == "insufficient" and outcomes()["h"] == "booked"
             assert t.balances() == {"X/buy": -40, "X/sell": 240}
-            assert await approvals.respond(writer, hold.ticket, approved=False, reviewer="other") is None
+            resolve(hold, 2, "rejected")
+            await t.advance()
+            assert outcomes()["h"] == "booked"
 
             first = await trade("first", -50, True)
             second = await trade("second", -50, True)
             await t.send(first, second)
             denial = await trade("more", -60)
             assert t.balances()["X/sell"] == 40
-            answers = []
-            for p in (first, second):
-                [(legs,)] = t.rows("SELECT changes FROM pending_approvals WHERE approval_id=%s", p.ticket)
-                answers.append(approvals._answer(p.ticket, legs, False, "desk"))
-            # Independent answers signal the same lanes, even in one timestamp.
-            assert sorted((await t.send(*answers)).values()) == ["accept", "accept"]
+            # Independent outcomes change the same lanes in one timestamp.
+            with db.transaction():
+                for p in (first, second):
+                    resolve(p, 1, "rejected")
+            await t.advance()
             assert await t.send(denial) == {denial.ticket: "retry"}
             await t.drain()
             assert outcomes()["more"] == "booked"
             assert outcomes()["first"] == outcomes()["second"] == "rejected"
             saved = outcomes()
             await compact(writer)
-            assert await t.send(replace(answers[0], ticket="again")) == {"again": "retry"}
+            resolve(first, 2, "approved")
+            await t.advance()
             assert outcomes() == saved and t.balances() == {"X/buy": 80, "X/sell": 120}
 
     with scratch(mz, *cycle.SCHEMA) as db:

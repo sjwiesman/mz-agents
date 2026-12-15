@@ -70,7 +70,7 @@ class Proof:
 @dataclass
 class FinalProof(Proof):
     otherwise: str | None = None
-    approval: pb.Approval | None = None
+    pending: pb.Until | None = None
 
 
 def final_proof(fn: Function, trace: pb.Trace) -> FinalProof:
@@ -78,16 +78,16 @@ def final_proof(fn: Function, trace: pb.Trace) -> FinalProof:
     fallback = trace.otherwise if trace.HasField("otherwise") else None
     if (fallback is not None) != (fn.allocation is not None):
         raise ProtocolError("missing or unauthorized allocation fallback")
-    approval = trace.approval if trace.HasField("approval") else None
+    pending = trace.pending if trace.HasField("pending") else None
     alternatives = [] if fallback is None else [fallback]
-    if approval is not None:
-        if fn.final is not True or approval.within_ms <= 0:
-            raise ProtocolError("invalid approval contract")
-        alternatives.extend([approval.rejected, approval.expired])
+    if pending is not None:
+        if not fn.allows_pending(pending.source, pending.accept, pending.release):
+            raise ProtocolError("invalid pending contract")
+        alternatives.extend(pending.release.values())
     for raw in alternatives:
         if encode(fn.result, fn.result.validate_json(raw, strict=True)) != raw:
             raise ProtocolError("noncanonical final alternative")
-    return FinalProof(trace.fn, trace.args, trace.result, otherwise=fallback, approval=approval)
+    return FinalProof(trace.fn, trace.args, trace.result, otherwise=fallback, pending=pending)
 
 
 class Ledger:
@@ -268,7 +268,7 @@ class Ledger:
                 or {slot.read for slot in trace.slots} != self.reads.keys()
             ):
                 raise ProtocolError("expected a pure final root covering every fetch")
-            if not trace.finalized and (trace.HasField("otherwise") or trace.HasField("approval")):
+            if not trace.finalized and (trace.HasField("otherwise") or trace.HasField("pending")):
                 raise ProtocolError("final alternatives require a completed decision")
             proof = final_proof(fn, trace) if trace.finalized else Proof(trace.fn, trace.args, value)
             declared: dict[bytes, int] = {}

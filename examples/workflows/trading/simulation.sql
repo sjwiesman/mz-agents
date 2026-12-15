@@ -38,3 +38,12 @@ FROM sim.orders
 ORDER BY id, requested_at, symbol, quantity;
 
 CREATE INDEX ON upstream.orders (id);
+
+-- A real review service authenticates the reviewer and supplies the
+-- authorization decision for this admission. Vote IDs are unique.
+CREATE TABLE sim.reviews (
+    admission_id text, vote_id text, reviewer text, approved boolean, authorized boolean
+);
+
+CREATE VIEW upstream.reviews AS
+SELECT admission_id, vote_id, reviewer, approved, authorized FROM sim.reviews;

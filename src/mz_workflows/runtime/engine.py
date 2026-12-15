@@ -9,7 +9,7 @@ from websockets.asyncio.server import ServerConnection, serve
 
 from mz_workflows import App
 from mz_workflows.protocol.session import ProtocolError, decode
-from mz_workflows.runtime import approvals, cycle
+from mz_workflows.runtime import cycle
 from mz_workflows.runtime.graph import one
 from mz_workflows.runtime.prefix import connect, feed, relay, submit
 
@@ -32,8 +32,6 @@ async def step(db: AsyncConnection, socket: ServerConnection, app: App, hint: Hi
     kind, owner, resource, token = hint
     if kind == "evaluate":
         proposal = await cycle.evaluate(db, socket, app, owner)
-    elif kind == "expire":
-        proposal = await approvals.expire(db, resource)
     elif kind == "sample":
         proposal = await cycle.sample(db, socket, app, resource)
     elif kind == "reserve":

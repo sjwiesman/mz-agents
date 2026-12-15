@@ -15,7 +15,8 @@ Limit(k) == IF k = "a" THEN 1 ELSE 3
 Epoch(i) == IF i = 1 THEN 1 ELSE i - 1
 Request(r,w,q,p,local,amount) ==
     [reads |-> r, writes |-> w, lanes |-> q, pin |-> p, action |-> local, delta |-> amount]
-\* A winning answer advances a shared version without reading it.
+\* A resolution binds a final key and signals the lane version in the
+\* same ticket. It never reads that version. Quotes read the version.
 Signals(t) == IF t.writes = {"u"} THEN {"x"} ELSE {}
 Versions(t) == t.writes \cup Signals(t)
 Choices(i) == {

@@ -49,17 +49,17 @@ def finalize(fn: Function, job: graph.Work, root: Proof, pin: int) -> Proposal:
             raise ProtocolError("blocked final input")
         reads.add(("input", f"{len(source)}:{source}{key}"))
         reads.add(("blocked", source))
-    review = {}
-    if isinstance(root, FinalProof) and root.approval is not None:
-        review = dict(
+    condition = {}
+    if isinstance(root, FinalProof) and (pending := root.pending) is not None:
+        condition = dict(
             request=job.args,
-            within_ms=root.approval.within_ms,
-            rejected=root.approval.rejected,
-            expired=root.approval.expired,
+            source=pending.source,
+            accept=pending.accept,
+            release=dict(pending.release),
         )
     writes = {
         ("final", f"{fn.name}:{key}"): json.dumps(
-            dict(workflow=fn.name, owner=job.owner, key=key, encoded=value, **review), separators=(",", ":")
+            dict(workflow=fn.name, owner=job.owner, key=key, encoded=value, **condition), separators=(",", ":")
         )
         for key, value in zip(keys, values, strict=True)
     }

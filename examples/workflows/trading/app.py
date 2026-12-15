@@ -5,12 +5,11 @@ The source database owns order IDs, timestamps, symbols and share counts.
 Materialize joins each order with its price and limits before dispatch.
 """
 
-from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel, PositiveInt
 
-from mz_workflows import App, Approval, Ctx
+from mz_workflows import App, Ctx, Until
 
 
 class Limit(BaseModel):
@@ -24,6 +23,12 @@ type Decision = Literal["booked", "insufficient", "rejected", "expired"]
 class Receipt(Limit):
     status: Decision
     threshold: int
+
+
+class Resolution(BaseModel):
+    outcome: str
+    reviewer: str | None
+    vote_id: str | None
 
 
 class Trade(Limit):
@@ -47,6 +52,7 @@ app = App("trading")
 # advances the queue even if a reviewer still needs to answer.
 requests = app.view("app.next_requests", "id", Trade)
 limits = app.view("app.limits", "side", Limit)
+resolutions = app.view("app.trade_resolutions", "admission_id", Resolution)
 
 # Each side has a monetary ceiling and a price per share. Materialize
 # reprices the booked shares as the price changes, even when no trade runs.
@@ -69,7 +75,7 @@ def exposure(trade: Trade):
 # Each order ID gets one binding. Materialize checks the allocation against
 # competing orders at admission. Python never reads a balance and writes
 # back a new one, which would let two buyers spend the same room.
-@app.workflow(over=requests, final=True, allocation=exposure)
+@app.workflow(over=requests, reads=[resolutions], final=True, allocation=exposure)
 async def book(ctx: Ctx, trade: Trade) -> Receipt:
     review = None
     if trade.review_ms:
@@ -77,11 +83,13 @@ async def book(ctx: Ctx, trade: Trade) -> Receipt:
         # debit at the admission price. The opposite side gets no credit yet.
         # Approval converts the hold into a position valued at the live price.
         # Rejection and expiry both release the hold without booking shares.
-        review = Approval(
-            within=timedelta(milliseconds=trade.review_ms),
-            rejected=trade.receipt("rejected"),
-            expired=trade.receipt("expired"),
+        # inputs.sql owns reviewer eligibility and the deadline. Until
+        # selects a future row by admission ID, even if this order disappears.
+        review = Until(
+            resolutions,
+            accept="approved",
+            release={"rejected": trade.receipt("rejected"), "expired": trade.receipt("expired")},
         )
     # A refusal is final for this ID even if capacity opens up later.
     # A pending review publishes its result only when answered or expired.
-    return ctx.finalize(trade.receipt("booked"), otherwise=trade.receipt("insufficient"), approval=review)
+    return ctx.finalize(trade.receipt("booked"), otherwise=trade.receipt("insufficient"), pending=review)

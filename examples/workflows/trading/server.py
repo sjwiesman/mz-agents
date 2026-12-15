@@ -6,6 +6,7 @@ import random
 import time
 from collections import defaultdict
 from pathlib import Path
+from uuid import uuid4
 
 import psycopg
 from aiohttp import web
@@ -13,7 +14,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
-from mz_workflows.runtime.approvals import respond
 from mz_workflows.runtime.cycle import checkpoint
 from mz_workflows.runtime.maintenance import maintain
 from mz_workflows.runtime.prefix import append, connect
@@ -151,9 +151,12 @@ def application(url: str, symbols: set[str]):
     async def vote(request):
         answer = Vote.model_validate_json(await request.read())
         async with await connect(url) as db:
-            ticket = await respond(db, request.match_info["approval"], approved=answer.approved, reviewer="Desk")
-        if not ticket:
-            raise web.HTTPConflict(text="Review already closed")
+            # Acknowledgement only confirms the write. The live trade row
+            # shows which eligible vote or timeout actually won.
+            await db.execute(
+                "INSERT INTO sim.reviews VALUES (%s, %s, 'Desk', %s, true)",
+                (request.match_info["approval"], uuid4().hex, answer.approved),
+            )
         return web.Response(status=202)
 
     @web.middleware

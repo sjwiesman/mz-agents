@@ -80,10 +80,10 @@ message Slot {
     string sealed = 7;
   }
 }
-message Approval {
-  int64 within_ms = 1;
-  string rejected = 2;
-  string expired = 3;
+message Until {
+  string source = 1;
+  string accept = 2;
+  map<string, string> release = 3;
 }
 message Trace {
   string fn = 1;
@@ -100,7 +100,7 @@ message Trace {
   bool finalized = 10;
   // Typed alternatives only. The runtime owns accounting and native timestamps.
   optional string otherwise = 11;
-  Approval approval = 12;
+  Until pending = 12;
 }
 message RoundResult { repeated Trace nodes = 1; }
 message Frame {

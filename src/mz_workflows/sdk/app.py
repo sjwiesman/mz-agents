@@ -233,6 +233,19 @@ class Function:
     def inputs(self) -> dict[str, View | Function]:
         return {v.name if isinstance(v, View) else v.source: v for v in self.reads}
 
+    def allows_pending(self, source: str, accept: str, release: Iterable[str]) -> bool:
+        """Only a single final result can wait on a declared view with a text outcome."""
+        view = self.inputs().get(source)
+        return (
+            self.final is True
+            and isinstance(view, View)
+            and (field := view.model.model_fields.get("outcome")) is not None
+            and field.annotation is str
+            and isinstance(accept, str)
+            and bool(accept.strip())
+            and all(isinstance(k, str) and k.strip() and k != accept for k in release)
+        )
+
     def arguments(self, raw: str) -> tuple:
         if self.driver:
             return (self.driver.model.model_validate_json(raw, strict=True),)

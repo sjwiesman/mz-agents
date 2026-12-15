@@ -83,7 +83,7 @@ theorem priced_fit (total need excluded held limit price : Int) (positive : 0 < 
     (b := limit - held) positive
   omega
 
-/-- A new review at the same price changes the unit total but preserves
+/-- A pending admission at the same price changes the unit total but preserves
     the absolute ceiling used by every outstanding quote. -/
 theorem pending_ceiling (limit held excluded consumed price : Int) (positive : 0 < price) :
     excluded + consumed + (limit - (held + consumed * price)) / price =
@@ -93,22 +93,31 @@ theorem pending_ceiling (limit held excluded consumed price : Int) (positive : 0
 
 theorem unpriced (units : Int) : units * 1 = units := Int.mul_one units
 
-def excluded (consumed credited : Int) (vote deadline : Nat) (approved : Bool) : Int :=
-  if vote < deadline ∧ approved then credited else consumed
+inductive Resolution where
+  | pending | accepted | released
 
-theorem approved_once (consumed credited price : Int) (vote deadline : Nat)
-    (timely : vote < deadline) :
-    (consumed - excluded consumed credited vote deadline true) * price =
-      (consumed - credited) * price := by
-  simp [excluded, timely]
+def usage (consumed credited entry price : Int) (state : Resolution) : Int :=
+  let excluded := match state with
+    | .accepted => credited
+    | _ => consumed
+  let held := match state with
+    | .pending => consumed * entry
+    | _ => 0
+  (consumed - excluded) * price + held
 
-theorem expired (consumed credited price : Int) (vote deadline : Nat) (yes : Bool)
-    (late : deadline ≤ vote) :
-    (consumed - excluded consumed credited vote deadline yes) * price = 0 := by
-  simp [excluded, Nat.not_lt.mpr late]
+theorem held_at_entry (n c entry price : Int) :
+    usage n c entry price .pending = n * entry := by simp [usage]
 
-theorem precedes_timeout (vote deadline timeout : Nat)
-    (early : vote < deadline) (due : deadline ≤ timeout) : vote < timeout := by
+theorem convert_once (n c entry price : Int) :
+    usage n c entry price .accepted = (n - c) * price := by simp [usage]
+
+theorem release_all (n c entry price : Int) :
+    usage n c entry price .released = 0 := by simp [usage]
+
+/-- An application with disjoint time windows can emit a timer row even
+    while an earlier eligible row is still waiting for relay progress. -/
+theorem precedes_timeout (row deadline timeout : Nat)
+    (early : row < deadline) (due : deadline ≤ timeout) : row < timeout := by
   omega
 
 end MzAgents.Capacity

@@ -313,46 +313,46 @@ With a ceiling of 1,000 cents and a price of 150 cents, six shares fit. Buying f
 
 Both maintained and committed allocations follow the current price, as do booked final decisions. A pending review holds its original value until answered. A configured price must be a positive integer. When the price is unavailable, new consumption waits, while a release can still proceed. Quantity observables always use a unit price of 1.
 
-### Review a decision before publication
+### Wait for a view before publishing a decision
 
-The [trading workflow](examples/workflows/trading/app.py) uses the price and size to select orders for review. The application supplies the review window in the driver. The same approval mechanism works without an allocation, in which case omit `otherwise`.
+The [trading workflow](examples/workflows/trading/app.py) reserves exposure when an order fits and waits for review on larger orders. The same pattern works for a delivery confirmation or a cancellation. Without an allocation, omit `otherwise`.
 
 ```python
-from datetime import timedelta
-from mz_workflows import Approval
+from mz_workflows import Until
 
 
-@app.workflow(over=requests, final=True, allocation=exposure)
+class Resolution(BaseModel):
+    outcome: str
+    reviewer: str | None
+    vote_id: str | None
+
+
+resolutions = app.view("app.trade_resolutions", "admission_id", Resolution)
+
+
+@app.workflow(over=requests, reads=[resolutions], final=True, allocation=exposure)
 async def book(ctx: Ctx, trade: Trade) -> Receipt:
     review = None
     if trade.review_ms:
-        review = Approval(
-            within=timedelta(milliseconds=trade.review_ms),
-            rejected=trade.receipt("rejected"),
-            expired=trade.receipt("expired"),
+        review = Until(
+            resolutions,
+            accept="approved",
+            release={"rejected": trade.receipt("rejected"), "expired": trade.receipt("expired")},
         )
-    return ctx.finalize(trade.receipt("booked"), otherwise=trade.receipt("insufficient"), approval=review)
+    return ctx.finalize(trade.receipt("booked"), otherwise=trade.receipt("insufficient"), pending=review)
 ```
 
-Successful admission freezes the request, the proposed result, the review period and the gross hold. No destination credit becomes available during review. Withdrawal after admission leaves review intact. Query the indexed view for work awaiting an answer.
+A shortage immediately publishes `insufficient`. Successful admission freezes the request, proposed result and any gross hold. Pending decisions grant no destination credit. The driver can disappear and the decision stays pending. Use the indexed inbox to see which admission an upstream service should act on.
 
 ```sql
-SELECT approval_id, workflow, row_key, request, proposed, deadline
-FROM mw.approvals
-WHERE status = 'pending';
+SELECT admission_id, row_key, request, proposed, admitted_at
+FROM mw.pending_decisions
+WHERE workflow = 'book';
 ```
 
-After authenticating the reviewer and checking their authority over that exact request, submit a vote from trusted application code. Use an async runtime connection to the installation.
+The view in `Until` must be declared in `reads`, keyed by the admission ID, and expose a text field named `outcome`. Include any other fields you want to preserve with the winning row. A unique, ready row with the acceptance label publishes the proposed result. A release label publishes the associated alternative. Missing, ambiguous or unrecognized rows leave the decision pending. Only the terminal result appears in `mw.final_outputs` and `ctx.rows(book)`.
 
-```python
-from mz_workflows.runtime.approvals import respond
-from mz_workflows.runtime.prefix import connect
-
-async with await connect(url) as db:
-    ticket = await respond(db, approval_id, approved=True, reviewer=reviewer_id)
-```
-
-The ticket acknowledges submission. An already resolved or unknown ID returns `None`. The first vote in closed Materialize order wins. A vote at or after the deadline counts as expiration, including when the timer runs late. An unanswered request generates a timeout automatically. Query `mw.approvals` for status and reviewer provenance. Only the terminal result appears in `mw.final_outputs` and `ctx.rows(book)`.
+The first eligible row in Materialize time wins permanently, even if it disappears before the subscription catches up. [Trading SQL](examples/workflows/trading/inputs.sql) selects authorized votes before the deadline and emits an `expired` row at the deadline. The review service writes to its own database. A vote that reaches Materialize late cannot win on the strength of an earlier timestamp supplied by the reviewer. Without a matching row or a timeout in the view, the hold can remain indefinitely.
 
 A timely approval replaces the hold with the booked position at the current price. Rejection or expiration releases it. This policy checks risk at admission. A subsequent price change can take approved exposure over its limit. The [demo](examples/workflows/trading/demo.py) shows how that blocks an additional buy while permitting a sell. Run `uv run python -m examples.workflows.trading.demo`.
 

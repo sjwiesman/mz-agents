@@ -22,13 +22,13 @@ class _Blocked(BaseException):
     pass
 
 
-@dataclass(frozen=True, kw_only=True)
-class Approval[T]:
-    """Publish the proposed value on timely approval, or one of two terminal alternatives."""
+@dataclass(frozen=True)
+class Until[T]:
+    """The first matching outcome keyed by admission ID accepts or releases the pending result."""
 
-    within: timedelta
-    rejected: T
-    expired: T
+    view: View
+    accept: str
+    release: dict[str, T]
 
 
 _UNSET = object()
@@ -38,7 +38,7 @@ _UNSET = object()
 class _Final:
     value: Any
     otherwise: Any
-    approval: Approval | None
+    pending: Until | None
 
 
 class Rows:
@@ -124,17 +124,23 @@ class Ctx:
             raise ProtocolError("final workflows cannot depend on the clock")
         return self._read_at
 
-    def finalize[T](self, value: T, *, otherwise: Any = _UNSET, approval: Approval | None = None) -> T:
+    def finalize[T](self, value: T, *, otherwise: Any = _UNSET, pending: Until | None = None) -> T:
         """Return this marker directly from a final workflow. The runtime supplies the keys."""
         if not self.fn.final:
             raise ProtocolError("finalize requires a final workflow")
         if (otherwise is not _UNSET) != (self.fn.allocation is not None):
             raise ProtocolError("otherwise is required exactly for final allocations")
-        if approval is not None and not isinstance(approval, Approval):
-            raise ProtocolError("expected an Approval")
-        if approval is not None and self.fn.final is not True:
-            raise ProtocolError("approval requires a single final decision")
-        return cast(T, _Final(value, otherwise, approval))
+        if pending is not None and (
+            not isinstance(pending, Until)
+            or not isinstance(pending.view, View)
+            or not isinstance(pending.release, dict)
+            or self.fn.inputs().get(pending.view.name) is not pending.view
+            or not self.fn.allows_pending(pending.view.name, pending.accept, pending.release)
+        ):
+            raise ProtocolError(
+                "expected Until with a declared outcome view and distinct labels on a single final decision"
+            )
+        return cast(T, _Final(value, otherwise, pending))
 
     async def sleep_until(self, when: datetime) -> None:
         if not self.fn.driver:
@@ -330,13 +336,12 @@ class Ctx:
                     self.trace.finalized = True
                     if value.otherwise is not _UNSET:
                         self.trace.otherwise = encode(self.fn.result, value.otherwise)
-                    if (review := value.approval) is not None:
-                        ms = -((-review.within) // timedelta(milliseconds=1))
-                        self.trace.approval.CopyFrom(
-                            pb.Approval(
-                                within_ms=integer(ms, minimum=1),
-                                rejected=encode(self.fn.result, review.rejected),
-                                expired=encode(self.fn.result, review.expired),
+                    if (pending := value.pending) is not None:
+                        self.trace.pending.CopyFrom(
+                            pb.Until(
+                                source=pending.view.name,
+                                accept=pending.accept,
+                                release={k: encode(self.fn.result, v) for k, v in pending.release.items()},
                             )
                         )
                     value = value.value

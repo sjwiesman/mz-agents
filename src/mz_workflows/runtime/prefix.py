@@ -1,5 +1,6 @@
 """Optimistic writes over an uninterrupted Materialize subscription."""
 
+import json
 from collections import defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from contextlib import asynccontextmanager
@@ -100,6 +101,17 @@ async def guarded_batches(updates: AsyncIterator[tuple]) -> AsyncGenerator[Guard
                 if scope == "ticket":
                     if weight > 0:
                         batch.append((k, epoch))
+                elif scope == "resolution":
+                    # Each positive row competes for its own permanent key
+                    # at the source timestamp. A late duplicate must never
+                    # invalidate another decision or the input revision batch.
+                    if weight > 0:
+                        candidate = json.loads(val)
+                        ticket = f"!resolve/{epoch}/{k}"
+                        writes = {("revision", lane): "null" for lane in candidate["changes"] or {}}
+                        writes["final", "/" + k] = candidate["row"]
+                        batch.append((ticket, epoch))
+                        batch.revisions.extend(Proposal(ticket, 0, writes).rows())
                 else:
                     touched.add((scope, k))
                     if weight > 0:

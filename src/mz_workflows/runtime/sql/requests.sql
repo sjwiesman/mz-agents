@@ -180,7 +180,20 @@ SELECT 'input', length(i.source)::text || ':' || i.source || i.k,
 FROM grouped_inputs i JOIN guarded_sources USING (source)
 UNION ALL
 SELECT 'blocked', source, 'blocked'
-FROM blocked_sources JOIN guarded_sources USING (source);
+FROM blocked_sources JOIN guarded_sources USING (source)
+UNION ALL
+-- An application projects at most one eligible row per admission. Capture
+-- the exact payload, including any application provenance. Unknown labels,
+-- duplicate keys and unavailable views cannot authorize a transition.
+SELECT 'resolution', f.ticket,
+       jsonb_build_object('row', i.payload, 'changes', f.body->'changes')::text
+FROM final_bindings f JOIN grouped_inputs i
+    ON i.source = f.source AND i.k = f.ticket
+WHERE f.status = 'pending' AND NOT i.invalid
+  AND NOT EXISTS (SELECT 1 FROM blocked_sources b WHERE b.source = i.source)
+  AND jsonb_typeof(i.payload::jsonb->'outcome') = 'string'
+  AND (i.payload::jsonb->>'outcome' = f.body->>'accept'
+       OR f.body->'release'->>(i.payload::jsonb->>'outcome') IS NOT NULL);
 
 CREATE DEFAULT INDEX ON native_inputs;
 
@@ -234,20 +247,20 @@ LEFT JOIN pending_applications p USING (k)
 WHERE r.field IS NULL AND p.overlap IS NOT TRUE
   AND mz_now() < (r.epoch + r.ttl_ms)::mz_timestamp;
 
--- A reviewed admission adds gross units to the quota counter. Its
+-- A pending admission adds gross units to the quota counter. Its
 -- immutable record stores [consumed units, deferred credits, entry price].
 -- While pending, replace those units with the original monetary hold.
--- Approval activates the units and applies the deferred credits. Rejection
--- and expiration cancel the gross charge. Direct bookings need no correction.
-CREATE VIEW review_adjustments AS
+-- Acceptance activates the units and applies the deferred credits.
+-- Release cancels the gross charge. Direct bookings need no correction.
+CREATE VIEW pending_adjustments AS
 SELECT leg.key AS k,
-       sum(CASE WHEN status = 'approved' THEN (leg.value->>1)::numeric
+       sum(CASE WHEN status = 'accepted' THEN (leg.value->>1)::numeric
                 ELSE (leg.value->>0)::numeric END) AS excluded,
        sum(CASE WHEN status = 'pending'
                 THEN (leg.value->>0)::numeric * (leg.value->>2)::numeric
                 ELSE 0 END) AS held
 FROM final_bindings, jsonb_each(body->'changes') leg
-WHERE deadline IS NOT NULL
+WHERE source IS NOT NULL
 GROUP BY leg.key;
 
 -- All counters, including maintained allocations, count whole units.
@@ -262,7 +275,7 @@ WITH inputs AS (
            coalesce(a.held, 0) AS held
     FROM reported_limits r LEFT JOIN usable_limits u USING (k)
     LEFT JOIN admitted_totals t USING (k)
-    LEFT JOIN review_adjustments a USING (k)
+    LEFT JOIN pending_adjustments a USING (k)
 ), valued AS (
     SELECT *, supply - held AS remaining,
            held + CASE WHEN total = excluded THEN 0 ELSE (total - excluded) * price END AS used
@@ -441,8 +454,8 @@ FROM (
     UNION ALL
     -- Direct publication writes no nodes. Losing a page must renew
     -- the same owner's hint even if its driver has not changed.
-    SELECT 'evaluate', val::jsonb->>'owner', '', ticket, epoch
-    FROM ordered_accesses WHERE scope = 'final' AND writes
+    SELECT 'evaluate', (CASE WHEN scope = 'final' THEN val END)::jsonb->>'owner', '', ticket, epoch
+    FROM ordered_accesses WHERE scope = 'final' AND writes AND position(':' IN k) > 0
     UNION ALL
     SELECT 'reserve', val::jsonb->>'owner', val::jsonb->>'resource', ticket, epoch
     FROM ordered_accesses WHERE scope = 'reserve'
@@ -461,9 +474,7 @@ FROM operations WHERE settlement IS NULL
 UNION ALL
 -- A changed generation can require another read even when the first
 -- response published during a delivery interval.
-SELECT 'sample', provider, k, generation::text FROM samples
-UNION ALL
-SELECT 'expire', workflow, approval_id, NULL::text FROM due_approvals;
+SELECT 'sample', provider, k, generation::text FROM samples;
 
 CREATE INDEX dispatch_idx ON dispatch (owner);
 

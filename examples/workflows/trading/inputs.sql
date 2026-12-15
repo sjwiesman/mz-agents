@@ -31,3 +31,33 @@ WHERE NOT EXISTS (
 ORDER BY r.symbol, r.requested_at, r.id;
 
 CREATE INDEX ON app.next_requests (id);
+
+-- The review clock starts at admission. It uses the frozen window even
+-- if the instrument rules change or the source order is withdrawn.
+CREATE VIEW app.pending_trades AS
+SELECT admission_id, row_key AS id, request, proposed,
+       admitted_at + (request->>'review_ms')::bigint AS deadline
+FROM mw.pending_decisions WHERE workflow = 'book';
+
+CREATE INDEX ON app.pending_trades (admission_id);
+
+-- Only votes visible before the deadline can win. At equality the
+-- clock contributes the expiration row, even with no upstream activity.
+-- The vote ID breaks ties within a timestamp. A later change to this
+-- projection cannot replace the first eligible row in the closed prefix.
+CREATE VIEW app.trade_resolutions AS
+SELECT DISTINCT ON (admission_id) admission_id, outcome, reviewer, vote_id
+FROM (
+    SELECT p.admission_id, CASE WHEN v.approved THEN 'approved' ELSE 'rejected' END AS outcome,
+           v.reviewer, v.vote_id
+    FROM app.pending_trades p JOIN upstream.reviews v USING (admission_id)
+    WHERE v.authorized AND v.approved IS NOT NULL
+      AND v.reviewer <> '' AND v.vote_id <> ''
+      AND mz_now() < p.deadline::mz_timestamp
+    UNION ALL
+    SELECT admission_id, 'expired', NULL::text, NULL::text
+    FROM app.pending_trades WHERE mz_now() >= deadline::mz_timestamp
+) eligible
+ORDER BY admission_id, vote_id;
+
+CREATE INDEX ON app.trade_resolutions (admission_id);

@@ -7,6 +7,9 @@ from psycopg.conninfo import make_conninfo
 
 from examples.workflows.trading import app as trading, schema, server
 from mz_workflows.runtime.install import install
+from mz_workflows.runtime.prefix import Proposal, connect, feed, submit
+from tests.engine.test_effects import connection
+from tests.engine.test_local_actions import Lab
 from tests.reference import cycle
 from tests.reference.db import scratch
 
@@ -65,7 +68,7 @@ def test_desk(mz):
             assert (await client.post(path, json={"approved": True})).status == 202
             await expect("trade", first.id, status="booked", price=22140, reviewer="Desk")
             await expect("position", "ACME", shares=1700, buy=10900000, sell=89100000)
-            assert (await client.post(path, json={"approved": False})).status == 409
+            assert (await client.post(path, json={"approved": False})).status == 202
 
             # Retrying the buy cannot create a second fill. Realized profit
             # uses the original fill price while the remainder marks to market.
@@ -90,6 +93,65 @@ def test_desk(mz):
                 ('ZED', 'Zed', 42360, 42800, 50000000, 10000000, 60000)
         """)
         schema.inputs(db)
+
+    with scratch(mz) as db:
+        db.execute("CREATE SCHEMA app")
+        install(db, trading.app, setup=setup)
+        schema.script(db, "outputs.sql")
+        asyncio.run(run(db))
+
+
+def test_delayed_relay(mz):
+    """An on-time row can win after the only visible candidate is expiry."""
+
+    def setup(db):
+        schema.script(db, "simulation.sql")
+        db.execute("""
+            INSERT INTO sim.listings VALUES
+                ('A', 'Alpha', 1, 1, 100, 40, 6000),
+                ('B', 'Beta', 1, 1, 100, 40, 6000)
+        """)
+        db.execute("INSERT INTO sim.orders VALUES ('a','A',50,1), ('b','B',50,1)")
+        schema.inputs(db)
+
+    async def run(db):
+        url = make_conninfo(mz, dbname=db.info.dbname)
+        async with (
+            asyncio.timeout(90),
+            await connect(url) as writer,
+            feed(url, guarded=True) as stream,
+            connection(trading.app) as socket,
+        ):
+            t = Lab(db, trading.app, writer, stream, socket, [])
+            await t.advance()
+            await t.drain()
+            ids = dict(t.rows("SELECT id, admission_id FROM app.pending_trades"))
+            # Stop advancing the relay. Application SQL rejects the first
+            # vote on B and breaks the same-time tie on A by vote ID.
+            db.execute(
+                """
+                INSERT INTO sim.reviews VALUES
+                    (%s, '02', 'second', false, true),
+                    (%s, '01', 'first', true, true),
+                    (%s, '03', 'unauthorized', true, false)
+            """,
+                (ids["a"], ids["a"], ids["b"]),
+            )
+            assert t.rows("SELECT reviewer FROM app.trade_resolutions") == [("first",)]
+            while t.rows("SELECT count(*) FROM app.trade_resolutions WHERE outcome='expired'") != [(2,)]:
+                await asyncio.sleep(0.1)
+            db.execute("INSERT INTO sim.reviews VALUES (%s, '04', 'late', true, true)", (ids["b"],))
+            assert not t.rows("SELECT * FROM final_outputs")
+            assert t.balances()["A/buy"] == t.balances()["B/buy"] == 50
+
+            await submit(writer, Proposal("barrier", 0, {("test", "end"): "null"}))
+            while "barrier" not in dict(await t.advance()):
+                pass
+            assert t.rows("""
+                SELECT id, status, reviewer, completed_at < deadline
+                FROM app.trades ORDER BY id
+            """) == [("a", "booked", "first", True), ("b", "expired", None, False)]
+            assert t.balances() == {"A/buy": 50, "A/sell": 150, "B/buy": 100, "B/sell": 100}
 
     with scratch(mz) as db:
         db.execute("CREATE SCHEMA app")
