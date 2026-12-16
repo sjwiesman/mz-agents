@@ -14,33 +14,35 @@
 -- A key is a pair of UTF-8 strings (scope, identity). Use the bytes directly
 -- so two different keys can never collide, even if both contain colons.
 --
--- key column                       value column
--- (ticket, key, writes)            (seen, epoch, value)
 -- writes is 0 for a read and 1 for a write. seen bounds the latest version
 -- this access accepts. Zero means "only if nobody has written this key".
-let accesses = input 0 : ((int, (List(int), List(int)), int), (int, int, List(int)));
+struct AccessKey = { ticket: int, key: (List(int), List(int)), writes: int };
+struct Access = { seen: int, epoch: int, value: List(int) };
+let accesses = input 0 : (AccessKey, Access);
 
 -- At the start of epoch E, heads holds the closing state of E-1.
--- A missing key has version zero. Each head holds (version, value).
-var heads : ((List(int), List(int)), (int, List(int)));
+-- A missing key has version zero.
+struct Head = { version: int, value: List(int) };
+var heads : ((List(int), List(int)), Head);
 
 -- Index every check by key and every proposed change by ticket. Reads can
 -- invalidate a whole ticket even though they never change the head.
-let checks = accesses | map(((t, k, _), (seen, _, _)) -> (k, (t, seen)));
+let checks = accesses | map((a : AccessKey, read : Access) -> (a.key, (a.ticket, read.seen)));
 let writes = accesses
-    | filter(((_, _, w), _) -> (w, 1) eq)
-    | map(((t, k, _), (_, epoch, value)) -> (t, (k, (epoch, value))));
+    | filter((a : AccessKey, _) -> (a.writes, 1) eq)
+    | map((a : AccessKey, write : Access) ->
+        (a.ticket, (a.key, Head { version = write.epoch, value = write.value })));
 
 -- First discard tickets that could not pass even if they ran alone.
 -- A key updated after the observed cut makes the read stale. The other two
 -- tests reject impossible cuts. The current epoch is still open for writes.
 let stale = checks
-    | join(heads, (_, ((t, seen), (version, _))) -> (t, (seen, version)))
+    | join(heads, (_, ((t, seen), head : Head)) -> (t, (seen, head.version)))
     | filter((_, (seen, version)) -> (seen, version) lt)
     | map((t, _) -> (t, ()));
 let future = accesses
-    | filter((_, (seen, epoch, _)) -> (seen, epoch) ge)
-    | map(((t, _, _), _) -> (t, ()));
+    | filter((_, access : Access) -> (access.seen, access.epoch) ge)
+    | map((AccessKey { ticket, .. }, _) -> (ticket, ()));
 let negative = checks
     | filter((_, (_, seen)) -> (seen, 0) lt)
     | map((_, (t, _)) -> (t, ()));

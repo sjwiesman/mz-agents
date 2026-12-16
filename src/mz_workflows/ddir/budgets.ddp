@@ -17,7 +17,8 @@ set prices = current_prices;
 -- Cleanup needs the original provider quote even after the owner leaves.
 let price_index = current_prices
     | map(((o, _), (r, kind, v, lane, units, cap, span)) -> ((r, o, kind, v), (lane, units, cap, span))) | distinct;
-let service_keys = offers | map((r, (o, (kind, _, _, v, _, _), _, _, _, _)) -> ((r, o, kind, v), ()));
+let service_keys = offers | map((r, offer : Offer) ->
+    ((r, offer.owner, offer.request.kind, offer.request.target), ()));
 let quoted = service_keys | join(price_index, ((r, _, _, _), (_, cost)) -> (r, cost));
 var cleanup_prices : (List(int), ((int, List(int), List(int)), int, int, int));
 let clearing = undo | join(cleanup_prices, (r, (_, cost)) -> (r, cost));
@@ -54,8 +55,8 @@ let spent = (retained_charges | map((_, (lane, units, _)) -> (lane, units)))
 -- Save a separate cleanup quote only for the currently applied hold.
 let taken = outstanding | map((_, pair) -> pair);
 let save = taken | join(applied)
-    | filter((_, (((lane, _, _), _, _, _), (_, (kind, _, _, _, _, _), _, _, _, _, _))) ->
-        ((lane, 1) eq, (kind, 1) eq) all)
+    | filter((_, (((lane, _, _), _, _, _), record : Record)) ->
+        ((lane, 1) eq, (record.request.kind, 1) eq) all)
     | map((r, (((_, name, bucket), u, c, w), _)) -> (r, ((2, name, bucket), u, c, w)));
 set cleanup_prices = (cleanup_prices - (cleanup_prices | join(applied, (r, (v, _)) -> (r, v)))) + save;
 

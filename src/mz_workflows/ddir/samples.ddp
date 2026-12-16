@@ -7,9 +7,7 @@
 --
 -- A definitive provider outcome belongs to its original assignment.
 -- Skips have no settlement and cannot retire any charge.
-let settlements = input 12 : ((int, int), (List(int),
-    ((List(int), List(int)), (int, List(int), List(int), List(int), int, int),
-     List(int), List(int), int, int, int)));
+let settlements = input 12 : ((int, int), (List(int), Record));
 let external = settlements
     | join(busy, (_, ((r, answer), (fn, key))) -> ((fn, key, r), answer))
     | filter(((fn, key, r), _) -> ((fn len, 0) eq, (key, r) eq) all)
@@ -20,8 +18,8 @@ let external = settlements
 -- matching purchase returns. A refusal also requires a clean count. The
 -- permanent acquisition receipt remains the deduplication authority.
 var acquisitions : ((List(int), List(int)), (List(int), int, List(int), List(int), int));
-let returned = external | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _, _)) -> (kind, 2) eq)
-    | map((r, (_, (_, _, _, v, _, _), _, _, _, _, _)) -> ((r, v), ()));
+let returned = external | filter((_, record : Record) -> (record.request.kind, 2) eq)
+    | map((r, record : Record) -> ((r, record.request.target), ()));
 let applied_stock = acquisitions | join(returned, (key, (v, _)) -> (key, v));
 let unfinished_stock = acquisitions - applied_stock;
 let provider_slots = busy | filter((_, (fn, _)) -> (fn len, 0) eq)

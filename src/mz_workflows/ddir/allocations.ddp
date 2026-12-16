@@ -10,7 +10,7 @@ let retained_quotes = quotes_saved - (quotes_saved | join(touched, (n, (v, _)) -
 let quotes_now = retained_quotes + proposed_quotes | join(reach::keep, (n, (v, _)) -> (n, v));
 set quotes_saved = quotes_now;
 let demand_index = quotes_now | map(((o, _), (r, v, k, n)) -> ((o, r, v), (k, n))) | distinct;
-let requests_local = local_offers | map((r, (o, (_, _, _, v, _, _), _, _, _, _)) -> ((o, r, v), ()));
+let requests_local = local_offers | map((r, offer : Offer) -> ((offer.owner, r, offer.request.target), ()));
 let target = requests_local | join(demand_index, ((_, r, _), (_, leg)) -> (r, leg));
 
 -- Store the units of the applied hold separately from its desired value.
@@ -21,7 +21,8 @@ let target = requests_local | join(demand_index, ((_, r, _), (_, leg)) -> (r, le
 var allocated : (List(int), (List(int), int));
 let inverses = input 28 : (List(int), (List(int), List(int)));
 var reversible : (((List(int), List(int)), List(int), List(int)), (List(int), int));
-let reversing = local_offers | map((r, (o, (_, name, op, _, _, _), _, _, _, _)) -> (name, (r, o, op)))
+let reversing = local_offers | map((r, offer : Offer) ->
+    (offer.request.name, (r, offer.owner, offer.request.key)))
     | join(inverses, (_, ((r, o, op), (forward, answer))) -> (r, ((o, op, forward), answer)));
 let undo_legs = reversing | map((r, (key, _)) -> (key, r)) | join(reversible, (_, (r, leg)) -> (r, leg));
 let prior_units = (allocated | join(local_offers, (r, (leg, _)) -> (r, leg))) + undo_legs;
@@ -46,13 +47,13 @@ let over = increases | join(available_now)
     | map((_, ((r, _), _)) -> (r, ())) | distinct;
 let local_losses = selected_local | join(over, (r, (v, _)) -> (r, v));
 let local_wins = selected_local - local_losses;
-let new_holds = local_wins | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _)) -> (kind, 1) eq);
+let new_holds = local_wins | filter((_, offer : Offer) -> (offer.request.kind, 1) eq);
 set allocated = allocated - (allocated | join(local_wins, (r, (leg, _)) -> (r, leg)))
     + (target | join(new_holds, (r, (leg, _)) -> (r, leg)));
 
 -- Watch the exact balances behind a backorder. A changed partition
 -- invalidates that refusal in receipts.ddp. Commits never reopen.
-let backorders = local_losses | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _)) -> (kind, 1) eq);
+let backorders = local_losses | filter((_, offer : Offer) -> (offer.request.kind, 1) eq);
 let watch_new = target | join(backorders, (r, ((k, _), _)) -> (k, r))
     | join(available_now, (k, (r, (a, p, n, h))) -> (r, (k, a, p, n, h)));
 set watched = (stable | join(failures, (r, (v, _)) -> (r, v))) + watch_new;
@@ -74,19 +75,24 @@ let local_time = nonce | join(clock);
 let ok_local = local_wins | map((r, v) -> ((), (r, v, 1)));
 let no_local = local_losses | map((r, v) -> ((), (r, v, 0)));
 let verdicts = ok_local + no_local
-    | join(local_time, (_, ((r, (o, (kind, name, key, v, can, delay), old, _, op, since), ok), ((id, refusal), now))) ->
-        (r, ((o, (kind, name, key, v, can, delay), ((kind, 3) eq, op, (id, r) append) select,
-            ((ok, 1) eq, v, refusal) select, ok, ((since, 0) eq, now, since) select, 0), old)));
+    | join(local_time, (_, ((r, offer : Offer, ok), ((id, refusal), now))) ->
+        (r, (Record {
+            owner = offer.owner, request = offer.request,
+            operation = ((offer.request.kind, 3) eq, offer.prior, (id, r) append) select,
+            answer = ((ok, 1) eq, offer.request.target, refusal) select, success = ok,
+            since = ((offer.since, 0) eq, now, offer.since) select, expires = 0
+        }, offer.old)));
 -- Inverse actions return JSON null. Remove their charge once, keeping
 -- both permanent receipts so a replay cannot earn a second reversal.
 let regular = verdicts - (verdicts | join(reversing, (r, (v, _)) -> (r, v)));
-let inversions = verdicts | join(reversing, (r, (((o, req, op, _, ok, since, end), old), (_, answer))) ->
-    (r, ((o, req, op, answer, ok, since, end), old)));
+let inversions = verdicts | join(reversing, (r,
+    ((Record { owner, request, operation, success, since, expires, .. }, old), (_, answer))) ->
+    (r, (Record { owner, request, operation, answer, success, since, expires }, old)));
 let results_local = regular + inversions;
 let forward_names = inverses | map((_, (name, _)) -> (name, ())) | distinct;
-let rights = regular | filter((_, ((_, (kind, _, _, _, _, _), _, _, ok, _, _), _)) ->
-        ((kind, 2) eq, (ok, 1) eq) all)
-    | map((r, ((o, (_, name, _, _, _, _), op, _, _, _, _), _)) -> (name, (r, o, op)))
+let rights = regular | filter((_, (record : Record, _)) ->
+        ((record.request.kind, 2) eq, (record.success, 1) eq) all)
+    | map((r, (record : Record, _)) -> (record.request.name, (r, record.owner, record.operation)))
     | join(forward_names, (name, ((r, o, op), _)) -> (r, (o, op, name)));
 let earned = rights | join(target, (_, (key, leg)) -> (key, leg));
 let spent_rights = reversing | join(inversions, (_, ((key, _), _)) -> (key, ()));
@@ -108,7 +114,8 @@ set stock_quotes = stock;
 let stock_index = stock | map(((o, _), (r, v, k, n, info)) -> ((o, r, v), (k, n, info))) | distinct;
 let buying = requests_local | join(stock_index, ((_, r, v), (_, (k, n, info))) -> (r, (v, k, n, info)));
 let acquired = buying | join(local_wins)
-    | filter((_, (_, (_, (kind, _, _, _, _, _), _, _, _, _))) -> ((kind, 2) eq, (kind, 3) eq) any)
+    | filter((_, (_, offer : Offer)) ->
+        ((offer.request.kind, 2) eq, (offer.request.kind, 3) eq) any)
     | map((_, ((v, k, n, (provider, name, args, ttl)), _)) -> ((provider, v), (k, n, name, args, ttl)));
 set acquisitions = unfinished_stock + acquired;
 
@@ -118,7 +125,10 @@ let needed_counts = (buying | map((_, (_, k, _, (_, name, args, ttl))) -> (k, (n
     + (remaining_stock | map((k, (_, _, name, args, ttl)) -> (k, (name, args, ttl)))) | distinct;
 let unavailable_counts = (current_counts | map((k, _) -> (k, ()))) + in_flight | distinct;
 let ask = needed_counts - (needed_counts | join(unavailable_counts, (k, (v, _)) -> (k, v)));
-let sampling = ask | map((k, (name, args, ttl)) ->
-    (k, (((0, 0) range, k), (5, name, k, args, 0, ttl), (0, 0) range, (0, 0) range, (0, 0) range, 0)));
+let sampling = ask | map((k, (name, args, ttl)) -> (k, Offer {
+    owner = ((0, 0) range, k),
+    request = Request { kind = 5, name, key = k, target = args, update = 0, delay = ttl },
+    old = (0, 0) range, receipt = (0, 0) range, prior = (0, 0) range, since = 0
+}));
 let offers = options - local_offers + sampling;
 output "offers" = offers;
