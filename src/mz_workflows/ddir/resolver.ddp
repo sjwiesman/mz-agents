@@ -1,85 +1,230 @@
--- Which writes take effect?
+-- ===========================================================================
+-- resolver.ddp · Which writes take effect?
+-- ===========================================================================
 --
--- Picture two keys, X and Y, with no prior writes. Three tickets arrive in
--- the same epoch. Ticket 1 writes X. Ticket 2 writes X and Y. Ticket 3 reads
--- Y and writes Z. In serial order, 1 and 3 should win. If we picked a winner
--- for each key independently, ticket 2 would block 3 even though 2 lost X.
+-- Workers run optimistically. Each reply proposes writes based on a
+-- snapshot that may already be out of date when the reply arrives. This
+-- file decides, in one epoch, which proposals still hold and which writes
+-- they may make. It is optimistic concurrency control (OCC) in dataflow
+-- form: serial ticket order, no locks, no Python winner selection.
 --
--- We need two kinds of time. A root variable carries the last winning write
--- across epochs. A nested scope settles conflicts within this epoch. Only
--- successful writes leave that scope. Neither loop calls a Python worker.
+-- Place in the program
+--   Reads:    accesses (input, one-tick pulse per epoch)
+--   Defines:  heads (the versioned key map), resolve::accepted,
+--             resolve::retry, closing
+--   Read by:  inputs.ddp derives `owners` from resolve::accepted.
+--             finals.ddp derives `revision` from ticket 0's writes.
+--   Outputs:  "current" and "retry", used by tests of the resolver alone
+--             (server.py loads types.ddp + resolver.ddp as RESOLVER).
+--
+-- What the keys mean in the workflow engine
+--   (quote, A17)             an owner. A worker reply writes it, so two
+--                            replies for one owner cannot both win.
+--   ($input, 6:pricesWest)   a source revision guard. Ticket 0 writes it
+--                            whenever that row changes (admission.py).
+--   ($blocked, prices)       a readiness guard for a whole source.
+--   A final decision also reads the guards for every input it relied on.
+--   Owner scopes never start with "$", so the namespaces cannot collide.
+--
+-- ---------------------------------------------------------------------------
+-- Running example
+-- ---------------------------------------------------------------------------
+--
+-- Epoch E = 5. At the start of the epoch:
+--
+--   heads:  (s, X) -> Head { version = 3, value = x0 }
+--           (s, Y) and (s, Z) have never been written (version zero)
+--
+-- Three tickets arrive in the same batch. Every one saw snapshot 4:
+--
+--   ticket 1   writes X
+--   ticket 2   writes X and Y
+--   ticket 3   reads Y, writes Z
+--
+-- In serial order ticket 1 wins X. Ticket 2 then loses X, so it writes
+-- nothing at all, including Y. Ticket 3's read of Y is therefore still
+-- good, and it wins Z. The expected verdict is {1, 3} win, {2} retries.
+--
+-- Picking a winner for each key independently gets this wrong: ticket 2
+-- would win Y and block ticket 3, even though ticket 2 lost X. Settling
+-- that chain needs two kinds of time. A root variable (heads) carries the
+-- last winning write across epochs. A nested scope (resolve) settles the
+-- conflicts within this epoch. Only successful writes leave the scope.
+-- Neither loop calls a Python worker.
+
+-- ---------------------------------------------------------------------------
+-- 1. Accesses
+-- ---------------------------------------------------------------------------
 
 -- Each access describes one dependency or proposed write for this epoch.
--- The workflow engine writes an owner key for a worker reply and revision
--- keys for source changes. A final decision also reads those revisions.
--- Keeping scope and identity separate prevents collisions between names
--- that contain punctuation.
+-- Keeping the scope and the name as two separate Text fields prevents
+-- collisions between names that contain punctuation.
 --
--- writes is 0 for a read and 1 for a write. seen is the last epoch this
--- proposal could have observed. Zero accepts only a previously unwritten
--- key.
+--   writes  0 for a read, 1 for a write.
+--   seen    the last closed epoch this proposal could have observed. For a
+--           worker reply it is the assignment epoch. For ticket 0 it is
+--           E-1. Zero accepts only a key that has never been written.
+--   epoch   the epoch applying the proposal (E). A winning write takes it
+--           as its new version.
+--   value   the bytes to store. Ignored for reads. For an owner write it
+--           is the ID of the root proof.
+--
+-- accesses : (AccessKey, Access), pulsed for one epoch. For the example:
+--
+--   ({ ticket = 1, key = (s, X), writes = 1 }, { seen = 4, epoch = 5, value = x1 })
+--   ({ ticket = 2, key = (s, X), writes = 1 }, { seen = 4, epoch = 5, value = x2 })
+--   ({ ticket = 2, key = (s, Y), writes = 1 }, { seen = 4, epoch = 5, value = y2 })
+--   ({ ticket = 3, key = (s, Y), writes = 0 }, { seen = 4, epoch = 5, value = "" })
+--   ({ ticket = 3, key = (s, Z), writes = 1 }, { seen = 4, epoch = 5, value = z3 })
 struct AccessKey = { ticket: Ticket, key: (Text, Text), writes: int };
 struct Access = { seen: Epoch, epoch: Epoch, value: Text };
 let accesses = input "accesses" : (AccessKey, Access);
 
--- At the start of epoch E, heads holds the closing state of E-1.
--- A missing key has version zero.
+-- heads : ((scope, name), Head)
+--
+-- At the start of epoch E, heads holds the closing state of E-1: one row
+-- per key ever written, with the epoch of its last winning write. A key
+-- with no row has version zero.
+--
+-- Invariant: at most one row per key.
 struct Head = { version: Epoch, value: Text };
 var heads : ((Text, Text), Head);
 
--- Every key needs a freshness check, even a key the worker only read.
--- The proposed writes tell us what to remember if every check passes.
+-- checks : ((scope, name), (ticket, seen))
+--
+-- Every access needs a freshness check, including a key the worker only
+-- read. A read of Y is as stale as a write of Y if Y moved underneath it.
+--
+--   ((s, X), (1, 4))  ((s, X), (2, 4))  ((s, Y), (2, 4))
+--   ((s, Y), (3, 4))  ((s, Z), (3, 4))
 let checks = accesses | map((a : AccessKey, read : Access) -> (a.key, (a.ticket, read.seen)));
+
+-- writes : (ticket, ((scope, name), Head))
+--
+-- What to store if the ticket wins. The new version is this epoch.
+--
+--   (1, ((s, X), { version = 5, value = x1 }))
+--   (2, ((s, X), { version = 5, value = x2 }))
+--   (2, ((s, Y), { version = 5, value = y2 }))
+--   (3, ((s, Z), { version = 5, value = z3 }))
 let writes = accesses
     | filter((a : AccessKey, _) -> (a.writes, 1) eq)
     | map((a : AccessKey, write : Access) ->
         (a.ticket, (a.key, Head { version = write.epoch, value = write.value })));
 
--- A ticket can already be stale before competing with any other ticket. If
--- a guarded price went from $4 to $5 and back to $4, the revision still
--- changed. Only a closed epoch can be a valid snapshot, so a negative epoch
--- or one that is still open cannot justify a write.
+-- ---------------------------------------------------------------------------
+-- 2. Vetoes that need no competitor
+-- ---------------------------------------------------------------------------
+--
+-- A ticket can be doomed before it meets any other ticket in this epoch.
+-- All three collections below have shape (ticket, ()) and may repeat a
+-- ticket; `retry` applies distinct.
+
+-- stale: some key the ticket touched has a head newer than what it saw.
+-- In the example X is at version 3 and every ticket saw 4, so nothing is
+-- stale. Had ticket 1 seen only epoch 2, it would be stale here.
+--
+-- Versions count writes, not values. If a guarded price went from $4 to $5
+-- and back to $4, the revision still moved and the read is still stale
+-- (the A -> B -> A case).
 let stale = checks
     | join(heads, (_, ((t, seen), head : Head)) -> (t, (seen, head.version)))
     | filter((_, (seen, version)) -> (seen, version) lt)
     | map((t, _) -> (t, ()));
+
+-- future: the ticket claims to have seen this epoch or a later one. Only a
+-- closed epoch can be a valid snapshot, so a reply cannot vouch for state
+-- that is still being decided.
 let future = accesses
     | filter((_, access : Access) -> (access.seen, access.epoch) ge)
     | map((AccessKey { ticket, .. }, _) -> (ticket, ()));
+
+-- negative: a malformed snapshot epoch. Rejected outright.
 let negative = checks
     | filter((_, (_, seen)) -> (seen, 0) lt)
     | map((_, (t, _)) -> (t, ()));
 
--- Only earlier winners can veto a reader or writer of the same key. In the
--- example, 2 initially appears to block 3. Once 1 vetoes 2, all of 2's
--- writes disappear together. The veto of 3 disappears with them.
+-- ---------------------------------------------------------------------------
+-- 3. Serial order within the epoch
+-- ---------------------------------------------------------------------------
 --
--- Each verdict depends only on smaller ticket numbers. The earliest
--- undecided ticket settles on each round. Independent keys settle together.
+-- Only an earlier winner can veto a reader or writer of the same key. The
+-- scope iterates. Each round recomputes the winners from the previous
+-- round's losers:
+--
+--   round   retry      accepted writes          winners by key
+--   0       {}         1:X  2:X  2:Y  3:Z       X:{1,2}  Y:2  Z:3
+--   1       {2, 3}     1:X                      X:1
+--   2       {2}        1:X  3:Z                 X:1      Z:3
+--   3       {2}        (unchanged: fixed point)
+--
+-- In round 0 ticket 2 appears to block ticket 3 on Y. Once ticket 1 vetoes
+-- ticket 2, all of ticket 2's writes disappear together, and the veto of
+-- ticket 3 disappears with them.
+--
+-- Termination: a verdict depends only on smaller ticket numbers. Each round
+-- settles at least the earliest undecided ticket, and tickets on disjoint
+-- keys settle in the same round.
 resolve: {
+    -- accepted : (ticket, ((scope, name), Head))
+    -- Writes of every ticket not (yet) known to lose. The minus removes all
+    -- of a losing ticket's writes at once: a ticket is all or nothing.
     let accepted = writes - (writes(t, change) * retry(t, _) |- (t, change));
+
+    -- winners : ((scope, name), ticket). Before the fixed point a key can
+    -- have several; at the fixed point it has at most one.
     let winners = accepted | map((t, (k, _)) -> (k, t));
+
+    -- conflicts : (ticket, ()). A ticket touched a key that an earlier
+    -- accepted ticket writes. Strictly earlier: a ticket never conflicts
+    -- with its own write.
     let conflicts = checks
         | join(winners, (_, ((t, _), winner)) -> (t, winner))
         | filter((t, winner) -> (winner, t) lt)
         | map((t, _) -> (t, ()));
-    -- A losing ticket may fail many checks. Subtract its writes only once.
+
+    -- retry : (ticket, ()). A losing ticket may fail many checks at once;
+    -- distinct ensures its writes are subtracted only once above.
     set retry = stale + future + negative + conflicts | distinct;
 }
 
--- Replace exactly the heads touched by winners. There can be only one
--- winner per key. The minus removes the old version, even for an equal
--- payload. New readers must still observe that a write took place.
+-- ---------------------------------------------------------------------------
+-- 4. Closing state
+-- ---------------------------------------------------------------------------
+
+-- changed : ((scope, name), Head). The new head of each won key.
+--
+--   ((s, X), { version = 5, value = x1 })
+--   ((s, Z), { version = 5, value = z3 })
 let changed = resolve::accepted | map((_, (k, head)) -> (k, head));
+
+-- replaced : the old heads of exactly those keys.
+--
+--   ((s, X), { version = 3, value = x0 })
 let replaced = heads | join(changed, (k, (old, _)) -> (k, old));
+
+-- closing : the state after this epoch's winners.
+--
+--   ((s, X), { version = 5, value = x1 })
+--   ((s, Z), { version = 5, value = z3 })
+--
+-- The old head is removed even when the new payload is byte-for-byte
+-- equal. New readers must still observe that a write took place, which is
+-- why versions, not values, decide staleness.
+--
+-- Invariant: one winner per key, so closing keeps one row per key.
 let closing = heads - replaced + changed;
 
--- Feed the closing state into the next epoch. The proposal rows expire
--- then, but their successful writes survive. Empty epochs preserve all heads.
+-- Feed the closing state into the next epoch. The accesses are pulses and
+-- expire at E+1, but their successful writes survive here. An empty epoch
+-- carries every head forward unchanged.
 set heads = closing;
 
--- These outputs expose the resolver in isolation. Workflow rules use
--- accepted writes directly. Winning here gives permission to replace
--- evidence. The graph still has to check whether that evidence is true.
+-- These outputs expose the resolver in isolation for tests. Workflow rules
+-- use resolve::accepted directly.
+--
+-- Winning here only grants permission to replace evidence. A write can win
+-- while its result is already stale. graph.ddp still checks whether the
+-- saved reads behind a winning proof are true at this epoch.
 output "current" = closing;
 output "retry" = resolve::retry;
