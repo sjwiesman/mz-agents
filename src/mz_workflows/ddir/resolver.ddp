@@ -53,7 +53,7 @@ let negative = checks
 -- Each answer depends only on smaller ticket numbers, so the earliest
 -- undecided ticket settles on each round. Independent keys settle together.
 resolve: {
-    let accepted = writes - (writes | join(retry, (t, (change, ())) -> (t, change)));
+    let accepted = writes - (writes(t, change) * retry(t, _) |- (t, change));
     let winners = accepted | map((t, (k, _)) -> (k, t));
     let conflicts = checks
         | join(winners, (_, ((t, _), winner)) -> (t, winner))

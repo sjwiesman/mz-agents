@@ -43,7 +43,7 @@ let overlap = valid_reports | join(awaiting)
     | filter((_, ((start, _, _), (_, settled_at, _, _, _))) -> (settled_at, start) gt)
     | map((k, _) -> (k, ()));
 let unsafe_sample = overlap + in_flight | distinct;
-let clean = valid_reports - (valid_reports | join(unsafe_sample, (k, (v, _)) -> (k, v)));
+let clean = valid_reports(k, v) * !unsafe_sample(k, _) |- (k, v);
 let good = clean | filter((_, (_, amount, _)) -> (amount, 0) ge);
 let covered = awaiting | join(good, (k, (v, _)) -> (k, v));
 let remaining_stock = awaiting - covered;
@@ -55,12 +55,12 @@ let reconcile = covered | map((k, (n, _, _, _, _)) -> (k, (0, n) sub));
 var samples : (Text, (int, Millis));
 let replaced_counts = (newly_due | map((k, _) -> (k, ())))
     + (clean | map((k, _) -> (k, ()))) | distinct;
-let earlier_counts = samples - (samples | join(replaced_counts, (k, (v, _)) -> (k, v)));
+let earlier_counts = samples(k, v) * !replaced_counts(k, _) |- (k, v);
 let counts_now = earlier_counts + (clean | map((k, (_, n, end)) -> (k, (n, end))));
 let current_counts = counts_now | map((k, v) -> ((), (k, v))) | join(clock)
     | filter((_, ((_, (_, end)), now)) -> (end, now) gt)
     | map((_, ((k, v), _)) -> (k, v));
 set samples = current_counts;
 let sample_deadlines = current_counts | map((_, (_, end)) -> ((), end));
-let usable_counts = current_counts - (current_counts | join(in_flight, (k, (v, _)) -> (k, v)));
+let usable_counts = current_counts(k, v) * !in_flight(k, _) |- (k, v);
 let sampled = usable_counts | filter((_, (n, _)) -> (n, 0) ge) | map((k, (n, _)) -> (k, (n, 1)));

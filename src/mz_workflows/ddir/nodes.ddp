@@ -30,9 +30,9 @@ let touched = answers | map((n, _) -> (n, ()));
 var nodes : (NodeKey, Node);
 var reads : (NodeKey, Read);
 var links : (NodeKey, Edge);
-let candidates = nodes - (nodes | join(touched, (n, (v, _)) -> (n, v))) + answers;
-let next_reads = reads - (reads | join(touched, (n, (v, _)) -> (n, v))) + observations;
-let next_links = links - (links | join(touched, (n, (v, _)) -> (n, v))) + edges;
+let candidates = nodes - (nodes(n, v) * touched(n, _) |- (n, v)) + answers;
+let next_reads = reads - (reads(n, v) * touched(n, _) |- (n, v)) + observations;
+let next_links = links - (links(n, v) * touched(n, _) |- (n, v)) + edges;
 
 -- 3. Keep only nodes that still belong to an owner.
 --
@@ -41,11 +41,11 @@ let next_links = links - (links | join(touched, (n, (v, _)) -> (n, v))) + edges;
 let roots = candidates | filter((n : NodeKey, _) -> (n.question.args len, 0) eq)
     | map(((o, q), _) -> (o, (o, q)));
 let known = roots | map((o, _) -> (o, ()));
-let absent = known - (known | join(present, (o, _) -> (o, ())));
+let absent = known - (known(o, ()) * present(o, _) |- (o, ()));
 let missing_drivers = absent | map(((fn, k), _) -> (fn, k));
-let withdrawn = missing_drivers - (missing_drivers | join(blocked_workflows, (fn, (k, _)) -> (fn, k)));
+let withdrawn = missing_drivers - (missing_drivers(fn, k) * blocked_workflows(fn, _) |- (fn, k));
 let gone = (withdrawn | map((fn, k) -> ((fn, k), ()))) + bound_drivers | distinct;
-let attached = roots - (roots | join(gone, (o, (n, _)) -> (o, n)));
+let attached = roots(o, n) * !gone(o, _) |- (o, n);
 let anchors = attached | map((_, n) -> (n, ()));
 
 -- Walk edges down from every root. A changed branch can disconnect a
@@ -54,9 +54,9 @@ reach: {
     let children = keep | join(next_links, ((o, _), (_, edge : Edge)) -> ((o, edge.child), ()));
     set keep = anchors + children | distinct;
 }
-let graph = candidates | join(reach::keep, (n, (v, _)) -> (n, v));
-let current_reads = next_reads | join(reach::keep, (n, (v, _)) -> (n, v));
-let current_links = next_links | join(reach::keep, (n, (v, _)) -> (n, v));
+let graph = candidates(n, node) * reach::keep(n, _) |- (n, node);
+let current_reads = next_reads(n, read) * reach::keep(n, _) |- (n, read);
+let current_links = next_links(n, edge) * reach::keep(n, _) |- (n, edge);
 set nodes = graph;
 set reads = current_reads;
 set links = current_links;
@@ -65,7 +65,7 @@ set links = current_links;
 -- read. An equal result can have a new evaluation and different evidence.
 var versions : (NodeKey, Epoch);
 let fresh_versions = touched | map((n, _) -> ((), n)) | join(tick, (_, (n, e)) -> (n, e));
-let all_versions = versions - (versions | join(touched, (n, (v, _)) -> (n, v))) + fresh_versions;
+let all_versions = versions - (versions(n, v) * touched(n, _) |- (n, v)) + fresh_versions;
 let recorded = all_versions | join(reach::keep, (n, (v, _)) -> (n, v));
 set versions = recorded;
 output "witnesses" = current_reads | join(recorded, (n, (read : Read, e)) -> (read.source, (read.key, n, e)));

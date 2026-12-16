@@ -39,7 +39,7 @@ let votes = labels | join(authoritative, ((s, id), ((label, body), _)) -> ((s, i
 let resolutions = votes | join(choices, ((_, id, _), (body, (ok, result))) -> (id, (ok, result, body)));
 let resolved = resolutions | map((id, _) -> (id, ()));
 let old_choices = choices | map(((s, id, label), v) -> (id, (s, label, v)));
-let remaining_choices = old_choices - (old_choices | join(resolved, (id, (v, _)) -> (id, v)));
+let remaining_choices = old_choices - (old_choices(id, v) * resolved(id, _) |- (id, v));
 
 -- Store each admission's net units separately from the fixed value
 -- reserved at entry. Buying 50 at $1 holds $50. A move to $2 leaves
@@ -59,7 +59,7 @@ let fixed_cost = continuing | map((_, (lane, _, amount)) -> (lane, amount)) | su
 -- row for zero, so anchor the calculation with the supply itself.
 let marked = supply | join(opening, (k, ((_, p), n)) -> (k, (n, p) mul));
 let used = marked + fixed_cost | sum;
-let free_zero = supply - (supply | join(used, (k, (v, _)) -> (k, v)));
+let free_zero = supply - (supply(k, v) * used(k, _) |- (k, v));
 let room = free_zero + (supply | join(used, (k, ((cap, p), u)) -> (k, ((cap, u) sub, p))));
 
 -- Each leg quotes gross consumption and credit separately. Credits
@@ -67,7 +67,7 @@ let room = free_zero + (supply | join(used, (k, ((cap, p), u)) -> (k, ((cap, u) 
 -- Earlier tickets can change the available amount in this same epoch.
 struct PricedLeg = { lane: Text, gross: int, net: int, pending: int, price: int, room: int };
 let needs = legs | map((t, leg : Leg) -> (leg.lane, (t, leg.consumed, leg.credited, leg.pending)));
-let unpriced = needs - (needs | join(room, (k, (v, _)) -> (k, v)));
+let unpriced = needs - (needs(k, v) * room(k, _) |- (k, v));
 let waiting = unpriced | map((_, (t, _, _, _)) -> (t, ())) | distinct;
 let priced = needs | join(room, (lane, ((t, consumed, credited, pending), (amount, price))) ->
     (t, PricedLeg {
@@ -93,19 +93,19 @@ let absence = negatives | map((t, k) -> (k, t));
 let conflicts = (claims | join(taken_keys, (_, (t, _)) -> (t, ())))
     + (absence | join(published, (_, (t, _)) -> (t, ()))) + waiting | distinct;
 let contenders = entries | map((t, _) -> (t, ())) | distinct;
-let possible = contenders - (contenders | join(conflicts, (t, _) -> (t, ())));
+let possible = contenders(t, ()) * !conflicts(t, _) |- (t, ());
 
 -- Recompute denials from the current guess of earlier successes. Like
 -- the OCC resolver, each verdict depends strictly on smaller tickets.
 -- A denied ticket still binds its fallback. A stale ticket binds nothing.
 admit: {
-    let winners = possible - (possible | join(retry, (t, _) -> (t, ())));
+    let winners = possible - (possible(t, ()) * retry(t, _) |- (t, ()));
     let writes = entries | join(winners, (t, (p : Proposal, _)) -> (p.key, t));
     let clash = claims + absence | join(writes, (_, (t, other)) -> (t, other))
         | filter((t, other) -> (other, t) lt) | map((t, _) -> (t, ()));
     set retry = clash | distinct;
 
-    let paying = winners - (winners | join(denied, (t, _) -> (t, ())));
+    let paying = winners - (winners(t, ()) * denied(t, _) |- (t, ()));
     let charges = priced | join(paying, (t, (leg : PricedLeg, _)) ->
         (leg.lane, (t, ((leg.pending, 1) eq, leg.gross, (leg.net, leg.price) mul) select)));
     let earlier = needs | join(charges)
@@ -113,7 +113,7 @@ admit: {
         | map((k, ((t, _, _, _), (_, amount))) -> ((t, k), amount)) | sum;
     let debits = priced | filter((_, leg : PricedLeg) -> (leg.gross, 0) gt)
         | map((t, leg : PricedLeg) -> ((t, leg.lane), (leg.gross, leg.room)));
-    let alone = debits - (debits | join(earlier, (tk, (v, _)) -> (tk, v)));
+    let alone = debits - (debits(tk, v) * earlier(tk, _) |- (tk, v));
     let combined = debits | join(earlier, (tk, ((gross, amount), prior)) -> (tk, (gross, (amount, prior) sub)));
     set denied = alone + combined | filter((_, (gross, amount)) -> (gross, amount) gt)
         | map(((t, _), _) -> (t, ())) | distinct;
@@ -123,7 +123,7 @@ admit: {
 -- a later release is exact. Completed business keys survive withdrawal.
 let booked_units = priced | filter((_, leg : PricedLeg) -> (leg.pending, 0) eq)
     | join(admit::paying, (_, (leg : PricedLeg, _)) -> (leg.lane, leg.net));
-let paid_entries = entries | join(admit::paying, (t, (v, _)) -> (t, v));
+let paid_entries = entries(t, proposal) * admit::paying(t, _) |- (t, proposal);
 let pending_ids = paid_entries | filter((_, p : Proposal) -> (p.pending, 1) eq)
     | map((t, p : Proposal) -> (t, p.id));
 let locked = priced | join(pending_ids, (_, (leg : PricedLeg, id)) -> (id, (leg.lane, leg.net, leg.gross)));
@@ -148,7 +148,7 @@ let finished = indexed_old | join(resolutions, (id, ((k, start, body), (_, resul
     ((), (k, id, start, body, result, proof)))
     | join(clock, (_, ((k, id, start, body, value, proof), now)) ->
         (k, Decision { id, start, body, value, pending = 0, proof, end = now }));
-let unchanged = decisions - (decisions | join(closed_keys, (k, (v, _)) -> (k, v)));
+let unchanged = decisions - (decisions(k, v) * closed_keys(k, _) |- (k, v));
 let bindings_now = unchanged + admitted + finished;
 set decisions = bindings_now;
 output "bindings" = bindings_now;
@@ -158,10 +158,10 @@ let terminal = bindings_now | filter((_, d : Decision) -> (d.pending, 0) eq)
 -- Show the same closing cut to SQL readers. Keep units and holds separate
 -- so the next market tick only reprices live units.
 let closing_fixed = closing_holds | map((_, (k, _, gross)) -> (k, gross)) | sum;
-let bare = supply - (supply | join(closing_units, (k, (v, _)) -> (k, v)));
+let bare = supply - (supply(k, v) * closing_units(k, _) |- (k, v));
 let valued = (bare | map((k, (a, p)) -> (k, (a, p, 0))))
     + (supply | join(closing_units, (k, ((a, p), n)) -> (k, (a, p, n))));
-let no_hold = valued - (valued | join(closing_fixed, (k, (v, _)) -> (k, v)));
+let no_hold = valued - (valued(k, v) * closing_fixed(k, _) |- (k, v));
 let preliminary = (no_hold | map((k, (a, p, n)) -> ((k, (0, 0) range), (a, p, n, 0))))
     + (valued | join(closing_fixed, (k, ((a, p, n), h)) -> ((k, (0, 0) range), (a, p, n, h))));
 
@@ -173,12 +173,12 @@ let bound_drivers = members | map((o, k) -> (k, o))
 let final_drivers = driving | map(((fn, k), v) -> (fn, (k, v)))
     | join(final_names, (fn, ((k, v), _)) -> ((fn, k), v));
 let valid_members = members | map((o, _) -> (o, ())) | distinct;
-let malformed = final_drivers - (final_drivers | join(valid_members, (o, (v, _)) -> (o, v)));
+let malformed = final_drivers(o, v) * !valid_members(o, _) |- (o, v);
 let revision = resolve::accepted | filter((t, _) -> (t, 0) eq) | map((_, _) -> ((), ())) | distinct;
 var parked : ((), Owner);
-let still_parked = parked - (parked | join(revision, (_, (o, _)) -> ((), o)));
+let still_parked = parked(unit, owner) * !revision(unit, _) |- (unit, owner);
 let asleep_final = still_parked + (waiting | join(owners, (_, (_, o)) -> ((), o))) | distinct;
 set parked = asleep_final;
 let suppressed = bound_drivers + (asleep_final | map((_, o) -> (o, ()))) | distinct;
 let eligible = driving - malformed - (driving | join(suppressed, (o, (v, _)) -> (o, v)));
-let blocked_workflows = blocked_drivers - (blocked_drivers | join(final_names, (fn, _) -> (fn, ())));
+let blocked_workflows = blocked_drivers - (blocked_drivers(fn, ()) * final_names(fn, _) |- (fn, ()));

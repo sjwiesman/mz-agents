@@ -7,7 +7,7 @@ struct Quote = { resource: Text, target: Json, lane: Text, units: int };
 let quotes_in = input "quotes" : (Ticket, (Question, Quote));
 var quotes_saved : (NodeKey, Quote);
 let proposed_quotes = quotes_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
-let retained_quotes = quotes_saved - (quotes_saved | join(touched, (n, (v, _)) -> (n, v)));
+let retained_quotes = quotes_saved - (quotes_saved(n, v) * touched(n, _) |- (n, v));
 let quotes_now = retained_quotes + proposed_quotes | join(reach::keep, (n, (v, _)) -> (n, v));
 set quotes_saved = quotes_now;
 let demand_index = quotes_now | map(((o, _), q : Quote) ->
@@ -32,9 +32,9 @@ let differences = (target | map((r, (k, n)) -> ((r, k), n)))
     + (prior_units | map((r, (k, n)) -> ((r, k), (0, n) sub))) | sum;
 let increases = differences | filter((_, n) -> (n, 0) gt) | map(((r, k), n) -> (k, (r, n)));
 let available_now = preliminary | map(((k, _), (a, p, n, h)) -> (k, (a, p, n, h)));
-let lacking = increases - (increases | join(available_now, (k, (v, _)) -> (k, v)));
+let lacking = increases - (increases(k, v) * available_now(k, _) |- (k, v));
 let suspended = lacking | map((_, (r, _)) -> (r, ())) | distinct;
-let contenders_local = local_offers - (local_offers | join(suspended, (r, (v, _)) -> (r, v)));
+let contenders_local = local_offers(r, v) * !suspended(r, _) |- (r, v);
 
 -- Final tickets close first. Each remaining partition admits its first
 -- resource in key order. A cart advances only if it wins every partition.
@@ -43,14 +43,14 @@ let contenders_local = local_offers - (local_offers | join(suspended, (r, (v, _)
 let competing = differences | map(((r, k), _) -> (r, k))
     | join(contenders_local, (r, (k, _)) -> (k, r));
 let deferred = competing - (competing | min) | map((_, r) -> (r, ())) | distinct;
-let selected_local = contenders_local - (contenders_local | join(deferred, (r, (v, _)) -> (r, v)));
+let selected_local = contenders_local(r, v) * !deferred(r, _) |- (r, v);
 let over = increases | join(available_now)
     | filter((_, ((_, add), (a, p, n, h))) -> (((n, add) add, p) mul, (a, h) sub) gt)
     | map((_, ((r, _), _)) -> (r, ())) | distinct;
-let local_losses = selected_local | join(over, (r, (v, _)) -> (r, v));
+let local_losses = selected_local(r, offer) * ?over(r, _) |- (r, offer);
 let local_wins = selected_local - local_losses;
 let new_holds = local_wins | filter((_, offer : Offer) -> (offer.request.kind, 1) eq);
-set allocated = allocated - (allocated | join(local_wins, (r, (leg, _)) -> (r, leg)))
+set allocated = allocated - (allocated(r, leg) * local_wins(r, _) |- (r, leg))
     + (target | join(new_holds, (r, (leg, _)) -> (r, leg)));
 
 -- Watch the exact balances behind a backorder. A changed partition
@@ -66,7 +66,7 @@ set watched = (stable | join(failures, (r, (v, _)) -> (r, v))) + watch_new;
 let adjustments = differences | map(((r, k), n) -> (r, (k, n)))
     | join(local_wins, (_, (leg, _)) -> leg) | sum;
 set units = closing_units + adjustments | sum;
-let unchanged_room = available_now - (available_now | join(adjustments, (k, (v, _)) -> (k, v)));
+let unchanged_room = available_now - (available_now(k, v) * adjustments(k, _) |- (k, v));
 let adjusted = available_now | join(adjustments, (k, ((a, p, n, h), delta)) -> (k, (a, p, (n, delta) add, h)));
 output "balances" = unchanged_room + adjusted | map((k, v) -> ((k, (0, 0) range), v));
 
@@ -86,7 +86,7 @@ let verdicts = ok_local + no_local
         }, offer.old)));
 -- Inverse actions return JSON null. Remove their charge once, keeping
 -- both permanent receipts so a replay cannot earn a second reversal.
-let regular = verdicts - (verdicts | join(reversing, (r, (v, _)) -> (r, v)));
+let regular = verdicts - (verdicts(r, v) * reversing(r, _) |- (r, v));
 let inversions = verdicts | join(reversing, (r,
     ((Record { owner, request, operation, success, since, expires, .. }, old), (_, answer))) ->
     (r, (Record { owner, request, operation, answer, success, since, expires }, old)));
@@ -98,7 +98,7 @@ let rights = regular | filter((_, (record : Record, _)) ->
     | join(forward_names, (name, ((r, o, op), _)) -> (r, (o, op, name)));
 let earned = rights | join(target, (_, (key, leg)) -> (key, leg));
 let spent_rights = reversing | join(inversions, (_, ((key, _), _)) -> (key, ()));
-set reversible = reversible - (reversible | join(spent_rights, (k, (leg, _)) -> (k, leg))) + earned;
+set reversible = reversible - (reversible(k, leg) * spent_rights(k, _) |- (k, leg)) + earned;
 set local_records = results_local | map((r, (record, _)) -> (r, record));
 output "allocations" = results_local;
 
@@ -110,7 +110,7 @@ struct StockQuote = { resource: Text, target: Json, lane: Text, units: int, samp
 let stock_in = input "stock" : (Ticket, (Question, StockQuote));
 var stock_quotes : (NodeKey, StockQuote);
 let new_stock = stock_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
-let old_stock = stock_quotes - (stock_quotes | join(touched, (n, (v, _)) -> (n, v)));
+let old_stock = stock_quotes - (stock_quotes(n, v) * touched(n, _) |- (n, v));
 let stock = old_stock + new_stock | join(reach::keep, (n, (v, _)) -> (n, v));
 set stock_quotes = stock;
 let stock_index = stock | map(((o, _), (r, v, k, n, info)) -> ((o, r, v), (k, n, info))) | distinct;
@@ -126,7 +126,7 @@ set acquisitions = unfinished_stock + acquired;
 let needed_counts = (buying | map((_, (_, k, _, (_, name, args, ttl))) -> (k, (name, args, ttl))))
     + (remaining_stock | map((k, (_, _, name, args, ttl)) -> (k, (name, args, ttl)))) | distinct;
 let unavailable_counts = (current_counts | map((k, _) -> (k, ()))) + in_flight | distinct;
-let ask = needed_counts - (needed_counts | join(unavailable_counts, (k, (v, _)) -> (k, v)));
+let ask = needed_counts(k, v) * !unavailable_counts(k, _) |- (k, v);
 let sampling = ask | map((k, (name, args, ttl)) -> (k, Offer {
     owner = ((0, 0) range, k),
     request = Request { kind = 5, name, key = k, target = args, update = 0, delay = ttl },

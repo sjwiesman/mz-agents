@@ -6,6 +6,7 @@ let tick = input "tick" : ((), Epoch);
 -- (slot, assignment epoch) returns it to the pool. A delayed duplicate
 -- cannot free a slot already serving a different invocation.
 var busy : (AssignmentId, Owner);
+let held = busy(id, owner) * !done(id, _) |- (id, owner);
 let clock = input "clock" : ((), Millis);
 
 -- When can we use a saved answer?
@@ -33,13 +34,15 @@ let drivers = bindings | map((s, (fn, _)) -> (s, fn));
 let names = bindings | map((_, pair) -> pair);
 let counts = rows | map((k, _) -> (k, ())) | count;
 let duplicates = counts | filter((_, n) -> (n, 1) ne) | map((k, _) -> (k, ()));
-let unique_rows = rows - (rows | join(duplicates, (k, (v, ())) -> (k, v)));
+-- Counts already give one row per duplicate key. An ordinary join
+-- removes all copies without reducing the keys a second time.
+let unique_rows = rows - (rows(k, v) * duplicates(k, _) |- (k, v));
 
 -- A driver can start work only if both checks passed. Keep a separate
 -- presence test for withdrawal. A blocked or duplicate driver cannot
 -- authorize dropping a prior answer.
 let by_source = unique_rows | map(((s, k), v) -> (s, (k, v)));
-let ready = by_source - (by_source | join(blocked_sources, (s, (kv, ())) -> (s, kv)));
+let ready = by_source(s, kv) * !blocked_sources(s, _) |- (s, kv);
 let driving = ready | join(drivers, (_, ((k, v), fn)) -> ((fn, k), v));
 let present = counts
     | map(((s, k), _) -> (s, k))

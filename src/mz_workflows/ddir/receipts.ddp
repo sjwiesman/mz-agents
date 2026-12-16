@@ -13,7 +13,7 @@ struct Intent = { position: int, resource: Text, request: Request, awaited: int,
 let intents = input "intents" : (Ticket, (Question, Intent));
 var uses : (NodeKey, Intent);
 let offered = owners | join(intents, (_, (o, (q, intent))) -> ((o, q), intent));
-let carry = uses - (uses | join(touched, (n, (intent, _)) -> (n, intent)));
+let carry = uses - (uses(n, intent) * touched(n, _) |- (n, intent));
 let attached_uses = carry + offered | join(reach::keep, (n, (intent, _)) -> (n, intent));
 set uses = attached_uses;
 let by_resource = attached_uses | map((n, intent : Intent) ->
@@ -40,7 +40,7 @@ let settled = external + local_records;
 var records : (Text, Record);
 let applied = settled | filter((_, r : Record) ->
     ((r.request.kind, 0) eq, (r.success, 1) eq) any);
-let previous_receipts = records - (records | join(applied, (r, (v, _)) -> (r, v)));
+let previous_receipts = records - (records(r, v) * applied(r, _) |- (r, v));
 let keep_receipts = applied | filter((_, r : Record) -> (r.request.kind, 4) ne);
 let receipts = previous_receipts + keep_receipts;
 let expiring = receipts | filter((_, r : Record) -> (r.expires, 0) gt)
@@ -49,7 +49,7 @@ let expired = expiring | filter((_, ((_, end), now)) -> (end, now) le)
     | map((_, ((r, _), _)) -> (r, ()));
 let expires = expiring | filter((_, ((_, end), now)) -> (end, now) gt)
     | map((_, ((_, end), _)) -> ((), end));
-let active = receipts - (receipts | join(expired, (r, (v, _)) -> (r, v)));
+let active = receipts - (receipts(r, v) * expired(r, _) |- (r, v));
 set records = active;
 
 -- Refusals are specific to an owner, lifecycle and target. They cease
@@ -65,7 +65,7 @@ let stable = watched | map((r, snap) -> (snap, r)) | join(snapshots, (snap, (r, 
 let refresh = watched - stable | map((r, _) -> (r, ())) | distinct;
 let forgotten = refresh + (applied | map((r, _) -> (r, ()))) | distinct;
 let refused_now = refused + rejected;
-let failures = refused_now - (refused_now | join(forgotten, (r, (v, _)) -> (r, v)));
+let failures = refused_now(r, v) * !forgotten(r, _) |- (r, v);
 set refused = failures;
 let outcomes = active + failures;
 output "receipts" = outcomes;
@@ -90,7 +90,7 @@ let mismatch = available | filter((_, (_, kind, expected, op, answer)) ->
     | map((np, _) -> (np, ()));
 let consumed = attached_uses | filter((_, intent : Intent) -> (intent.expected len, 0) gt)
     | map((n, intent : Intent) -> ((n, intent.position), ()));
-let lost = consumed - (consumed | join(read_back, (np, _) -> (np, ())));
+let lost = consumed - (consumed(np, ()) * read_back(np, _) |- (np, ()));
 let receipt_issues = mismatch + lost | distinct;
 
 -- Count declarations by owner across every reachable node. Observations

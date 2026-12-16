@@ -7,9 +7,9 @@
 let complete_owners = live | map((o, _) -> (o, ()));
 let sleeping = timers | map((_, (n, _)) -> (n, ()));
 let asleep = sleeping - awake;
-let safe_sleep = asleep - (asleep | join(invalid, (n, _) -> (n, ())));
+let safe_sleep = asleep - (asleep(n, ()) * invalid(n, _) |- (n, ()));
 let complete_or_asleep = complete_owners + (safe_sleep | map(((o, _), _) -> (o, ()))) | distinct;
-let decided = complete_or_asleep - (complete_or_asleep | join(collisions, (o, _) -> (o, ())));
+let decided = complete_or_asleep(o, ()) * !collisions(o, _) |- (o, ());
 let desired = by_resource | filter((_, (_, _, req : Request, _, _)) -> (req.kind, 0) gt)
     | map((r, ((o, _), _, req, _, _)) -> ((o, r), req));
 let complete_requests = desired | map(((o, r), req) -> (o, (r, req)))
@@ -19,12 +19,12 @@ let complete_requests = desired | map(((o, r), req) -> (o, (r, req)))
 -- Examples include a missing model answer and an awaited payment.
 -- When a consumed observation expires, the node first executes again to
 -- discover whether the same question is still needed.
-let actionable = walk::visit - (walk::visit | join(invalid, (n, _) -> (n, ())));
+let actionable = walk::visit - (walk::visit(n, ()) * invalid(n, _) |- (n, ()));
 let waiting_for = attached_uses
     | filter((_, intent : Intent) -> ((intent.awaited, 1) eq, (intent.expected len, 0) eq) all)
     | join(actionable, ((o, _), (intent : Intent, _)) -> (intent.resource, (o, intent.request)));
 let requests_by_owner = waiting_for | map((r, (o, req)) -> (o, (r, req)));
-let unambiguous = requests_by_owner - (requests_by_owner | join(collisions, (o, (pair, _)) -> (o, pair)));
+let unambiguous = requests_by_owner(o, pair) * !collisions(o, _) |- (o, pair);
 let requested = complete_requests + (unambiguous | map((o, (r, req)) -> (r, (o, req)))) | distinct;
 
 -- The worker can install a new resource, change its own hold, or adopt
@@ -35,7 +35,7 @@ let requested = complete_requests + (unambiguous | map((o, (r, req)) -> (r, (o, 
 let final_refusals = failures | filter((_, r : Record) -> (r.request.kind, 2) eq)
     | map((r, _) -> (r, ())) | distinct;
 let occupied_resources = (active | map((r, _) -> (r, ()))) + final_refusals | distinct;
-let initial = requested - (requested | join(occupied_resources, (r, (v, _)) -> (r, v)));
+let initial = requested(r, v) * !occupied_resources(r, _) |- (r, v);
 struct Offer = {
     owner: Owner, request: Request, old: Text,
     receipt: Text, prior: Text, since: Millis
@@ -70,15 +70,15 @@ let promotions = transfers | filter((_, ((due, _, _), now)) -> (due, now) gt)
 -- No current driver is conclusive only after its source becomes ready.
 -- A hold can outlive the graph if the owner left during a provider call.
 let hold_owners = holds | map((_, held : Record) -> (held.owner, ())) | distinct;
-let departed = hold_owners - (hold_owners | join(present, (o, _) -> (o, ())));
+let departed = hold_owners - (hold_owners(o, ()) * present(o, _) |- (o, ()));
 let absent_owners = departed | map(((fn, k), _) -> (fn, k));
-let clearable = absent_owners - (absent_owners | join(blocked_workflows, (fn, (k, _)) -> (fn, k)));
+let clearable = absent_owners - (absent_owners(fn, k) * blocked_workflows(fn, _) |- (fn, k));
 let cleanup = decided + (clearable | map((fn, k) -> ((fn, k), ()))) | distinct;
 let owned = holds | map((r, held : Record) ->
     (held.owner, (r, held.request, held.operation, held.answer, held.since)))
     | join(cleanup, (o, ((r, req, op, answer, since), _)) -> ((o, r), (req, op, answer, since)));
 let still_wanted = desired | map((key, _) -> (key, ())) | distinct;
-let removed = owned - (owned | join(still_wanted, (key, (v, _)) -> (key, v)));
+let removed = owned(key, v) * !still_wanted(key, _) |- (key, v);
 let undo = removed | map(((owner, r), (Request { name, key, target, .. }, prior, receipt, since)) ->
     (r, Offer {
         owner, request = Request { kind = 4, name, key, target = (0, 0) range, update = 0, delay = 0 },
@@ -94,7 +94,7 @@ let indexed = proposals_for_service | map((r, offer : Offer) ->
     ((r, offer.owner, offer.request.kind, offer.request.target),
      (offer.request.name, offer.request.key, offer.request.update, offer.request.delay,
       offer.old, offer.receipt, offer.prior, offer.since)));
-let permitted = indexed - (indexed | join(denied, (key, (v, _)) -> (key, v)));
+let permitted = indexed(key, v) * !denied(key, _) |- (key, v);
 let options = permitted
     | map(((r, owner, kind, target), (name, key, update, delay, old, receipt, prior, since)) ->
         (r, Offer {

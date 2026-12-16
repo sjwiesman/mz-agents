@@ -13,7 +13,7 @@ let completed = completed_nodes | join(publishable, ((o, _), (v, _)) -> (o, v));
 -- Permanent outputs have no live producer. An unbound key, including
 -- one awaiting a decision, remains an observable absence until it closes.
 let driver_names = present | map(((fn, k), _) -> (fn, k));
-let reactive = driver_names - (driver_names | join(final_names, (fn, (k, _)) -> (fn, k)));
+let reactive = driver_names - (driver_names(fn, k) * final_names(fn, _) |- (fn, k));
 let output_keys = reactive
     | join(names, (fn, (k, name)) -> ((name, k), (fn, k)));
 let outputs = completed + terminal | map(((fn, k), v) -> (fn, (k, v)))
@@ -21,7 +21,7 @@ let outputs = completed + terminal | map(((fn, k), v) -> (fn, (k, v)))
 let producers = output_keys | map((k, o) -> (o, k))
     | join(attached, (_, (k, n)) -> (k, n));
 let announced = output_keys | map((k, _) -> (k, ()));
-let unfinished = announced - (announced | join(outputs, (k, _) -> (k, ())));
+let unfinished = announced - (announced(k, ()) * outputs(k, _) |- (k, ()));
 let blocked_views = blocked_sources + (blocked_workflows | join(names, (_, (_, name)) -> (name, ())));
 let all_rows = unique_rows + outputs;
 let unusable = duplicates + unfinished;
@@ -41,7 +41,7 @@ let same_value = questions
     | join(all_rows, (_, ((o, p, v, b), actual)) -> ((o, p), (v, b, actual)))
     | filter((_, (v, b, actual)) -> ((b, 0) eq, (v, actual) eq) all)
     | map((op, _) -> (op, ()));
-let missing = questions - (questions | join(occupied_keys, (k, (q, _)) -> (k, q)));
+let missing = questions(k, q) * !occupied_keys(k, _) |- (k, q);
 let same_absence = missing
     | filter((_, (_, _, v, b)) -> ((b, 0) eq, (v len, 0) eq) all)
     | map((_, (o, p, _, _)) -> ((o, p), ()));
@@ -86,7 +86,7 @@ invalidate: {
     set bad = bad_local + awake + gaps + indirect | distinct;
 }
 let invalid = invalidate::bad;
-let reusable = completed_nodes - (completed_nodes | join(invalid, (n, (v, _)) -> (n, v)));
+let reusable = completed_nodes - (completed_nodes(n, v) * invalid(n, _) |- (n, v));
 let live = reusable | join(publishable, ((o, _), (v, _)) -> (o, v));
 let stale_outputs = producers | map((k, n) -> (n, k)) | join(invalid, (_, (k, _)) -> (k, ()));
 
@@ -100,7 +100,7 @@ output "reuse" = reusable;
 -- clears it. A suspension leaves it visible with valid = false.
 var previous : (Owner, Json);
 let clear = (completed | map((o, _) -> (o, ()))) + gone;
-let standing = previous - (previous | join(clear, (o, (v, _)) -> (o, v))) + completed;
+let standing = previous - (previous(o, v) * clear(o, _) |- (o, v)) + completed;
 set previous = standing;
 output "live" = live;
 output "standing" = standing;
@@ -111,9 +111,9 @@ output "standing" = standing;
 -- cached calls, a sealed value survives withdrawal of its owner.
 var sealed : (NodeKey, Json);
 let requests = current_links | filter((_, edge : Edge) -> (edge.seal, 1) eq);
-let safe = requests - (requests | join(invalid, (n, (r, _)) -> (n, r)));
+let safe = requests - (requests(n, r) * invalid(n, _) |- (n, r));
 let proposals = safe | map(((o, _), edge : Edge) -> ((o, edge.child), edge.expected));
-let additions = proposals - (proposals | join(sealed, (k, (v, _)) -> (k, v)));
+let additions = proposals - (proposals(k, v) * sealed(k, _) |- (k, v));
 let seals = sealed + additions;
 set sealed = seals;
 output "seals" = seals;
@@ -133,8 +133,8 @@ let follow = invalid + incomplete | distinct;
 let descend = callers | join(follow, (child, (np, _)) -> (np, child))
     | join(first, ((n, _), (child, _)) -> (n, child));
 let wanted = invalid + resume | distinct;
-let stop_here = wanted - (wanted | join(waits, (n, _) -> (n, ())))
-    - (wanted | join(descend, (n, _) -> (n, ())));
+let stop_here = wanted - (wanted(n, ()) * waits(n, _) |- (n, ()))
+    - (wanted(n, ()) * descend(n, _) |- (n, ()));
 let starts = attached | join(eligible, (_, (n, _)) -> (n, ()));
 walk: {
     let next_node = visit | join(descend, (_, (_, child)) -> (child, ()));
@@ -147,6 +147,6 @@ let actions = walk::visit | join(stop_here, (n, _) -> (n, ()));
 let helpers = actions | filter((n : NodeKey, _) -> (n.question.args len, 0) gt)
     | map(((o, q), _) -> (o, q));
 let rerun = actions | join(anchors, ((o, _), _) -> (o, ()));
-let fresh = eligible - (eligible | join(known, (o, (v, _)) -> (o, v)));
+let fresh = eligible - (eligible(o, v) * known(o, _) |- (o, v));
 let roots_due = fresh + (eligible | join(rerun, (o, (v, _)) -> (o, v)));
 let evaluations = helpers + (roots_due | map(((fn, k), v) -> ((fn, k), (fn, v))));
