@@ -1,0 +1,24 @@
+-- An order depends on two independently versioned questions. The contract
+-- is 'compatible only with both opinions and a signed certificate'. A
+-- changed tariff leaves the handling specialist's answer reusable.
+type Topic = (int,int,int);        -- tenant, fact, revision
+let now = input 0 : ((),int);
+let cases = input 1 : (int,(Topic,Topic));
+let tariff = input 2 : (Topic,int);
+let handling = input 3 : (Topic,int);
+let signed = input 4 : (Topic,());
+let needed_tariff = cases(_, (t,_)) * !tariff(t,_) |- (t,()) | distinct;
+let needed_handling = cases(_, (_,h)) * !handling(h,_) |- (h,()) | distinct;
+let docs = cases(i,(_,h)) * !signed(h,_) |- (h,i);
+let judgments = cases(i,(t,h)) * tariff(t,a) * handling(h,b) |- (i,(a,b));
+let disagreements = judgments(i,(a,b)) * @ne(a,b) |- (i,());
+let uncertain = judgments(i,(2,2)) |- (i,());
+let yes = judgments(i,(1,1)) * cases(i,(_,h)) * signed(h,_) |- (i,());
+
+-- A human can retrieve one document for many cases. Group the work by
+-- exact tenant and revision, and keep authorization separate from routing.
+output "ask_tariff" = needed_tariff;
+output "ask_handling" = needed_handling;
+output "certificate_tasks" = docs | count;
+output "review" = disagreements + uncertain;
+output "eligible" = yes;
