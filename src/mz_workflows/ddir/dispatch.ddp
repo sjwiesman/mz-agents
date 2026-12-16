@@ -1,0 +1,34 @@
+-- A provider needs room only when its exact offer reaches dispatch.
+-- Promotions reuse a receipt and have no matching quote. An undo can
+-- outlive the last graph node, so keep the applied target's quote until
+-- it is replaced or removed. Prefixing a slash (47) selects the reserved
+-- cleanup pool, so exhausting ordinary calls cannot strand a hold.
+let service_keys = offers(r, (o, (kind, _, _, v, _, _), _, _, _, _)) * @lt(kind, 3) |- ((o, r, v), ());
+let quoted = service_keys | join(price_index, ((_, r, _), (_, cost)) -> (r, cost));
+var cleanup_prices : (List(int), (List(int), int, int));
+let taken = outstanding | map((_, pair) -> pair);
+let save = taken | join(applied)
+    | filter((_, (_, (_, (kind, _, _, _, _, _), _, _, _, _, _))) -> (kind, 1) eq)
+    | map((r, ((k, n, m), _)) -> (r, ((47 enlist, k) append, n, m)));
+let cleanup_now = (cleanup_prices - (cleanup_prices | join(applied, (r, (v, _)) -> (r, v)))) + save;
+
+-- A driver may already be gone when its placement returns. The undo
+-- can be assigned on this cut and must see the newly saved quote.
+set cleanup_prices = cleanup_now;
+let clearing = undo | join(cleanup_now, (r, (_, cost)) -> (r, cost));
+let requested_costs = quoted + clearing;
+output "limits" = requested_costs(r, (_, n, 1)) |- (r, n);
+
+-- Exclude calls that already own a slot before comparing offers.
+-- Multiple calls to the same provider can start together if they fit.
+-- The fit test grants eligibility. Only a slot assignment holds units.
+let held = busy - (busy | join(done, (id, (o, ())) -> (id, o)));
+let running = held | map((_, o) -> (o, ()));
+let booked = running | filter(((fn, _), _) -> (fn len, 0) eq) | map(((_, r), _) -> (r, ()));
+let service_requests = offers(r, _) * !booked(r, _) |- (r, ());
+let service_room = after_local | map((k, (a, p, n, h)) -> (k, (((a, h) sub, (n, p) mul) sub, p)));
+let service_legs = requested_costs | map((r, (k, n, _)) -> (r, (k, n, n)));
+-- FIT service
+let services = service_wins | map((r, _) -> (((0, 0) range, r), ((0, 0) range, r)));
+let demand = evaluations + services;
+output "next_timer" = deadlines + promotions + expires + refunds + sample_deadlines | min;

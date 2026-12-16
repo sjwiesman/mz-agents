@@ -8,8 +8,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, View
-from mz_workflows.sdk.policy import Quotes, quotes
+from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, Quotes, View, dispatch_quotes
 from mz_workflows.sdk.worker import Ctx
 
 
@@ -82,11 +81,11 @@ def verify_saga(app: App, trace: pb.Trace, answers: dict[str, tuple[pb.Declarati
 
 
 class Compensation(Action[Acquisition, None]):
-    def charges(self, owner: str, value: Acquisition) -> Quotes:
+    def charges(self, value: Acquisition) -> Quotes:
         """Meter the original target without repeating the business charge."""
         assert self.inverse_of
         target = self.inverse_of.payload.validate_json(value.target, strict=True)
-        return quotes(owner, target, calls=self.calls)
+        return dispatch_quotes(self.admission, target)
 
 
 def inverse(action: Action) -> Action:
@@ -102,8 +101,7 @@ def inverse(action: Action) -> Action:
         perform,
         TypeAdapter(Acquisition),
         TypeAdapter(type(None)),
-        None,
-        action.calls,
+        action.admission,
         action.timeout_ms,
         inverse_of=action,
     )
@@ -144,7 +142,9 @@ class Saga:
 def register_saga(app: App, over: View, actions: tuple[Action, ...]):
     if any(a.applied_by for a in actions):
         raise ValueError("externally applied allocations cannot be compensated locally")
-    if any(app.actions.get(a.name) is not a or not (a.allocation or a.compensator or a.remover) for a in actions):
+    if any(
+        a.inverse_of or app.actions.get(a.name) is not a or not (a.local or a.compensator or a.remover) for a in actions
+    ):
         raise ValueError("each saga action requires compensation or undo")
     inverses = {}
     for action in actions:

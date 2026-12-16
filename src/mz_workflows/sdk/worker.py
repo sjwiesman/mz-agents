@@ -128,7 +128,7 @@ class Ctx:
         """Return this marker directly from a final workflow. The runtime supplies the keys."""
         if not self.fn.final:
             raise ProtocolError("finalize requires a final workflow")
-        if (otherwise is not _UNSET) != (self.fn.allocation is not None):
+        if (otherwise is not _UNSET) != (self.fn.admission is not None):
             raise ProtocolError("otherwise is required exactly for final allocations")
         if pending is not None and (
             not isinstance(pending, Until)

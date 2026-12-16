@@ -62,8 +62,8 @@ let callers = by_child | map((child, (np, _)) -> (child, np));
 let consumers = questions | join(producers, (_, ((n, p, _, _), producer)) -> (producer, (n, p)));
 
 -- A timer wakes on equality. Only future deadlines need to wake the
--- bridge on an otherwise quiet source. A gap is a range the worker had
--- no budget to start. It needs another turn at the same question.
+-- bridge on an otherwise quiet source. A gap marks a range left over
+-- when a worker hits its transition limit. Resume at that question.
 
 let timers = graph | filter((_, (_, due, _)) -> (due, 0) gt)
     | map((n, (_, due, _)) -> ((), (n, due)));

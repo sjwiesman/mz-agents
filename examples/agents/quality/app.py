@@ -1,11 +1,12 @@
 """Contain exposed shipments independently of the investigation and its model calls."""
 
+from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from examples.agents import provider
-from mz_workflows import App, Budget, Ctx
+from mz_workflows import App, Ctx
 from mz_workflows.agents import Agent, Limits, Reply, Request, Tool, run_agent
 
 
@@ -47,7 +48,7 @@ app = App("quality-1")
 exposed = app.view("app.exposed", "shipment", Shipment)
 cases = app.view("app.open_cases", "case_id", Case)
 tests = app.view("app.latest_tests", "lot", TestResult)
-budget = Budget("quality", limit=10, window_ms=600_000)
+calls = app.resource("quality", limit=10, window=timedelta(minutes=10))
 
 
 @app.action(key=str)
@@ -72,7 +73,7 @@ async def lab(ctx: Ctx, result: TestResult) -> str | None:
     return result.findings if result.signed else None
 
 
-@app.observable(calls=budget, version=provider.VERSION, timeout_ms=provider.TIMEOUT_MS)
+@app.observable(admission=lambda request: calls.consume(), version=provider.VERSION, timeout_ms=provider.TIMEOUT_MS)
 async def intake_model(request: Request) -> Reply:
     return await provider.complete(request)
 
@@ -97,7 +98,7 @@ async def lab_evidence(ctx: Ctx, case: Case, args: NoArgs):
     return {"signed_findings": ctx.rows(lab).get(case.lot)}
 
 
-@app.observable(calls=budget, version=provider.VERSION, timeout_ms=provider.TIMEOUT_MS)
+@app.observable(admission=lambda request: calls.consume(), version=provider.VERSION, timeout_ms=provider.TIMEOUT_MS)
 async def routing_model(request: Request) -> Reply:
     if request.history:
         request = request.model_copy(update={"tools": {}})

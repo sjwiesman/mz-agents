@@ -2,12 +2,13 @@
 
 import hashlib
 import re
+from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from examples.agents import provider
-from mz_workflows import ActionCtx, App, Budget, Ctx
+from mz_workflows import ActionCtx, App, Ctx
 from mz_workflows.agents import Agent, Limits, Reply, Request, run_agent
 
 
@@ -69,7 +70,10 @@ balances = app.view("app.open_items", "document", Balance)
 approvals = app.view("app.approvals", "payment", Approval)
 
 
-@app.observable(version=provider.VERSION, calls=Budget("remittances", 5, 600_000), timeout_ms=provider.TIMEOUT_MS)
+calls = app.resource("remittances", limit=5, window=timedelta(minutes=10))
+
+
+@app.observable(version=provider.VERSION, admission=lambda request: calls.consume(), timeout_ms=provider.TIMEOUT_MS)
 async def model(request: Request) -> Reply:
     return await provider.complete(request)
 

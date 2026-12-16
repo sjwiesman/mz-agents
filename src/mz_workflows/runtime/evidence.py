@@ -9,8 +9,7 @@ from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.spans import Ranges, check_answer, check_edges, check_question
 from mz_workflows.saga import verify_saga
-from mz_workflows.sdk.app import App, Function, encode
-from mz_workflows.sdk.policy import Quotes, quotes
+from mz_workflows.sdk.app import App, Function, Quotes, dispatch_quotes, encode
 from mz_workflows.sdk.spans import SPAN, Span
 
 
@@ -77,7 +76,7 @@ class FinalProof(Proof):
 def final_proof(fn: Function, trace: pb.Trace) -> FinalProof:
     """All possible terminal alternatives must use the declared result schema."""
     fallback = trace.otherwise if trace.HasField("otherwise") else None
-    if (fallback is not None) != (fn.allocation is not None):
+    if (fallback is not None) != (fn.admission is not None):
         raise ProtocolError("missing or unauthorized allocation fallback")
     pending = trace.pending if trace.HasField("pending") else None
     alternatives = [] if fallback is None else [fallback]
@@ -171,7 +170,7 @@ class Ledger:
         if encode(obs.args, args) != query.args:
             raise ProtocolError("noncanonical observation")
         key = digest("observe", [self.app.build, self.invoke.owner, obs.name, obs.version, query.args])
-        return Observation(0, key, obs.name, query.args, None, quotes(self.invoke.owner, *args, calls=obs.calls))
+        return Observation(0, key, obs.name, query.args, None, dispatch_quotes(obs.admission, *args))
 
     def observed(self, caller: str, q: Observation, row: tuple | None) -> pb.Answer:
         answer = pb.Answer(handle=uuid4().hex)

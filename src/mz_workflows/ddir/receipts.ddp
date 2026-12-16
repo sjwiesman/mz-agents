@@ -59,7 +59,7 @@ let rejected = settled - applied;
 -- A declined hold can become possible after a restock or release.
 -- Watch only its own partitions. A declined commit stays definitive.
 var watched : (List(int), (List(int), int, int, int, int));
-let snapshots = preliminary | map(((k, _), (a, p, n, h)) -> ((k, a, p, n, h), ()));
+let snapshots = balances | map((k, (a, p, n, h)) -> ((k, a, p, n, h), ()));
 let stable = watched | map((r, snap) -> (snap, r)) | join(snapshots, (snap, (r, _)) -> (r, snap));
 let refresh = watched - stable | map((r, _) -> (r, ())) | distinct;
 let forgotten = refresh + (applied | map((r, _) -> (r, ()))) | distinct;

@@ -1,11 +1,12 @@
 """Allocate a lane's single standby trailer across loads missing the rail cutoff."""
 
+from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from examples.agents import provider
-from mz_workflows import App, Budget, Continue, Ctx, Stop
+from mz_workflows import App, Continue, Ctx, Stop
 from mz_workflows.agents import Agent, Limits, Reply, Request, run_agent
 
 
@@ -51,7 +52,10 @@ lanes = app.view("app.lanes", "lane", Lane)
 queue = app.view("app.ranked_loads", "position_key", Candidate)
 
 
-@app.observable(version=provider.VERSION, calls=Budget("carrier_terms", 8, 600_000), timeout_ms=provider.TIMEOUT_MS)
+calls = app.resource("carrier_terms", limit=8, window=timedelta(minutes=10))
+
+
+@app.observable(version=provider.VERSION, admission=lambda request: calls.consume(), timeout_ms=provider.TIMEOUT_MS)
 async def model(request: Request) -> Reply:
     return await provider.complete(request)
 

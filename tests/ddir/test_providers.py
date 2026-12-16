@@ -1,11 +1,12 @@
 """Delivery needs fresh authority. Settlement belongs to the original assignment."""
 
 import asyncio
+from datetime import timedelta
 
 import pytest
 
 from examples.sandbox import sandbox
-from mz_workflows import App, Budget, Ctx
+from mz_workflows import App, Ctx
 from mz_workflows.ddir import engine
 from tests.ddir.test_quote import Order
 
@@ -24,7 +25,9 @@ def test_withdrawal_during_delivery(mz, monkeypatch, sent):
         release = asyncio.Event()
         calls = []
 
-        @app.action(key=str)
+        attempts = app.resource("placements", limit=1)
+
+        @app.action(key=str, admission=lambda zone: attempts.consume())
         async def hold(zone: str) -> str:
             calls.append("hold")
             if sent:
@@ -55,17 +58,24 @@ def test_withdrawal_during_delivery(mz, monkeypatch, sent):
             release.set()
             await demo.expect({})
             assert calls == (["hold", "remove"] if sent else [])
+            # Cleanup still runs when the forward pool is exhausted.
+            assert dict(demo.rows("SELECT source, used FROM capacity_usage")) == {
+                "placements": int(sent),
+                "cleanup/placements": int(sent),
+            }
 
     asyncio.run(run())
 
 
-def test_budget_window(mz):
+def test_claim_window(mz):
     async def run():
         app = App("meter")
         source = app.view("app.orders", "id", Order)
         calls = []
 
-        @app.observable(calls=Budget("requests", 1, 800))
+        attempts = app.resource("requests", limit=1, window=timedelta(milliseconds=800))
+
+        @app.observable(admission=lambda zone: attempts.consume())
         async def ask(zone: str) -> str:
             calls.append(zone)
             return zone

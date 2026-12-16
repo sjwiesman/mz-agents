@@ -3,15 +3,18 @@
 -- The policy supplies positive units for each partition. A replacement
 -- needs only the difference from the existing hold. Promoting the exact
 -- target therefore costs zero. Undo needs no supply report.
-let quotes_in = input 24 : (int, ((List(int), List(int)), (List(int), List(int), List(int), int)));
-var quotes_saved : (((List(int), List(int)), (List(int), List(int))), (List(int), List(int), List(int), int));
-let proposed_quotes = quotes_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
-let retained_quotes = quotes_saved - (quotes_saved | join(touched, (n, (v, _)) -> (n, v)));
-let quotes_now = retained_quotes + proposed_quotes | join(reach::keep, (n, (v, _)) -> (n, v));
-set quotes_saved = quotes_now;
-let demand_index = quotes_now | map(((o, _), (r, v, k, n)) -> ((o, r, v), (k, n))) | distinct;
+-- One row shape covers both local and provider claims. The owner,
+-- resource and exact target identify the same quote on a promotion.
+type Quote = (List(int), List(int), List(int), int, int);
+let costs = input 13 : (int, ((List(int), List(int)), Quote));
+var prices : (((List(int), List(int)), (List(int), List(int))), Quote);
+let bids = owners | join(costs, (_, (o, (q, price))) -> ((o, q), price));
+let old_prices = prices - (prices | join(touched, (n, (v, _)) -> (n, v)));
+let current_prices = old_prices + bids | join(reach::keep, (n, (v, _)) -> (n, v));
+set prices = current_prices;
+let price_index = current_prices | map(((o, _), (r, v, k, n, m)) -> ((o, r, v), (k, n, m))) | distinct;
 let requests_local = local_offers | map((r, (o, (_, _, _, v, _, _), _, _, _, _)) -> ((o, r, v), ()));
-let target = requests_local | join(demand_index, ((_, r, _), (_, leg)) -> (r, leg));
+let target = requests_local | join(price_index, ((_, r, _), (_, (k, n, _))) -> (r, (k, n)));
 
 -- Store the units of the applied hold separately from its desired value.
 -- A refusal must leave the original allocation untouched. A saga
@@ -19,7 +22,7 @@ let target = requests_local | join(demand_index, ((_, r, _), (_, leg)) -> (r, le
 -- The ledger verifies the receipt and the reverse order. The join
 -- checks the owner, operation ID and forward action at settlement.
 var allocated : (List(int), (List(int), int));
-let inverses = input 28 : (List(int), (List(int), List(int)));
+let inverses = input 14 : (List(int), (List(int), List(int)));
 var reversible : (((List(int), List(int)), List(int), List(int)), (List(int), int));
 let reversing = local_offers | map((r, (o, (_, name, op, _, _, _), _, _, _, _)) -> (name, (r, o, op)))
     | join(inverses, (_, ((r, o, op), (forward, answer))) -> (r, ((o, op, forward), answer)));
@@ -27,34 +30,23 @@ let undo_legs = reversing | map((r, (key, _)) -> (key, r)) | join(reversible, (_
 let prior_units = (allocated | join(local_offers, (r, (leg, _)) -> (r, leg))) + undo_legs;
 let differences = (target | map((r, (k, n)) -> ((r, k), n)))
     + (prior_units | map((r, (k, n)) -> ((r, k), (0, n) sub))) | sum;
-let increases = differences | filter((_, n) -> (n, 0) gt) | map(((r, k), n) -> (k, (r, n)));
-let available_now = preliminary | map(((k, _), (a, p, n, h)) -> (k, (a, p, n, h)));
-let lacking = increases - (increases | join(available_now, (k, (v, _)) -> (k, v)));
-let suspended = lacking | map((_, (r, _)) -> (r, ())) | distinct;
-let contenders_local = local_offers - (local_offers | join(suspended, (r, (v, _)) -> (r, v)));
-
--- Final tickets close first. Each remaining partition admits its first
--- resource in key order. A cart advances only if it wins every partition.
--- A deferred cart tries again on the feedback cut. The smallest key can
--- always advance, so there is no cycle of carts waiting for each other.
-let competing = differences | map(((r, k), _) -> (r, k))
-    | join(contenders_local, (r, (k, _)) -> (k, r));
-let deferred = competing - (competing | min) | map((_, r) -> (r, ())) | distinct;
-let selected_local = contenders_local - (contenders_local | join(deferred, (r, (v, _)) -> (r, v)));
-let over = increases | join(available_now)
-    | filter((_, ((_, add), (a, p, n, h))) -> (((n, add) add, p) mul, (a, h) sub) gt)
-    | map((_, ((r, _), _)) -> (r, ())) | distinct;
-let local_losses = selected_local | join(over, (r, (v, _)) -> (r, v));
-let local_wins = selected_local - local_losses;
-let new_holds = local_wins | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _)) -> (kind, 1) eq);
+-- Positive deltas compete for room. A reduction contributes a signed
+-- change to later requests. Release without a price still clears the hold.
+let local_requests = local_offers | map((r, _) -> (r, ()));
+let local_legs = differences | map(((r, k), n) -> (r, (k, ((n, 0) gt, n, 0) select, n)));
+let local_room = balances | map((k, (a, p, n, h)) -> (k, (((a, h) sub, (n, p) mul) sub, p)));
+-- FIT local
+let accepted_local = local_offers | join(local_wins, (r, (v, _)) -> (r, v));
+let refused_local = local_offers | join(local_losses, (r, (v, _)) -> (r, v));
+let new_holds = accepted_local | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _)) -> (kind, 1) eq);
 set allocated = allocated - (allocated | join(local_wins, (r, (leg, _)) -> (r, leg)))
     + (target | join(new_holds, (r, (leg, _)) -> (r, leg)));
 
 -- Watch the exact balances behind a backorder. A changed partition
 -- invalidates that refusal in receipts.ddp. Commits never reopen.
-let backorders = local_losses | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _)) -> (kind, 1) eq);
+let backorders = refused_local | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _)) -> (kind, 1) eq);
 let watch_new = target | join(backorders, (r, ((k, _), _)) -> (k, r))
-    | join(available_now, (k, (r, (a, p, n, h))) -> (r, (k, a, p, n, h)));
+    | join(balances, (k, (r, (a, p, n, h))) -> (r, (k, a, p, n, h)));
 set watched = (stable | join(failures, (r, (v, _)) -> (r, v))) + watch_new;
 
 -- Materialize the balance and the history entry at this cut. Feedback
@@ -63,16 +55,16 @@ set watched = (stable | join(failures, (r, (v, _)) -> (r, v))) + watch_new;
 let adjustments = differences | map(((r, k), n) -> (r, (k, n)))
     | join(local_wins, (_, (leg, _)) -> leg) | sum;
 set units = closing_units + adjustments | sum;
-let unchanged_room = available_now - (available_now | join(adjustments, (k, (v, _)) -> (k, v)));
-let adjusted = available_now | join(adjustments, (k, ((a, p, n, h), delta)) -> (k, (a, p, (n, delta) add, h)));
-output "balances" = unchanged_room + adjusted | map((k, v) -> ((k, (0, 0) range), v));
+let unchanged_room = balances - (balances | join(adjustments, (k, (v, _)) -> (k, v)));
+let adjusted = balances | join(adjustments, (k, ((a, p, n, h), delta)) -> (k, (a, p, (n, delta) add, h)));
+let after_local = unchanged_room + adjusted;
 
 -- A fresh nonce scopes operation IDs to this epoch. A promotion
 -- references the exact prior receipt and carries no provider cost.
 let nonce = input 25 : ((), (List(int), List(int)));
 let local_time = nonce | join(clock);
-let ok_local = local_wins | map((r, v) -> ((), (r, v, 1)));
-let no_local = local_losses | map((r, v) -> ((), (r, v, 0)));
+let ok_local = accepted_local | map((r, v) -> ((), (r, v, 1)));
+let no_local = refused_local | map((r, v) -> ((), (r, v, 0)));
 let verdicts = ok_local + no_local
     | join(local_time, (_, ((r, (o, (kind, name, key, v, can, delay), old, _, op, since), ok), ((id, refusal), now))) ->
         (r, ((o, (kind, name, key, v, can, delay), ((kind, 3) eq, op, (id, r) append) select,
@@ -107,7 +99,7 @@ let stock = old_stock + new_stock | join(reach::keep, (n, (v, _)) -> (n, v));
 set stock_quotes = stock;
 let stock_index = stock | map(((o, _), (r, v, k, n, info)) -> ((o, r, v), (k, n, info))) | distinct;
 let buying = requests_local | join(stock_index, ((_, r, v), (_, (k, n, info))) -> (r, (v, k, n, info)));
-let acquired = buying | join(local_wins)
+let acquired = buying | join(accepted_local)
     | filter((_, (_, (_, (kind, _, _, _, _, _), _, _, _, _))) -> ((kind, 2) eq, (kind, 3) eq) any)
     | map((_, ((v, k, n, (provider, name, args, ttl)), _)) -> ((provider, v), (k, n, name, args, ttl)));
 set acquisitions = unfinished_stock + acquired;

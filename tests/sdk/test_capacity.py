@@ -1,5 +1,7 @@
 """Deployment and evidence contracts for fixed-unit allocation actions."""
 
+from datetime import timedelta
+
 import pytest
 from pydantic import BaseModel
 
@@ -7,7 +9,7 @@ from mz_workflows import App, Ctx, Saga
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.evidence import Ledger
-from mz_workflows.sdk.app import encode
+from mz_workflows.sdk.app import dispatch_quotes, encode
 
 
 class Limit(BaseModel):
@@ -19,24 +21,24 @@ def test_limits_and_demands():
     app = App("shop")
     inventory = app.view("app.items", "sku", Limit)
     with pytest.raises(ValueError, match="integer"):
-        app.capacity(over=inventory, limit="label")
+        app.resource(over=inventory, limit="label")
     other = App("shop")
     with pytest.raises(ValueError, match="unknown"):
-        other.capacity(over=inventory, limit="units")
-    stock = app.capacity(over=inventory, limit="units")
-    assert stock is app.capacity(over=inventory, limit="units")
-    foreign = other.capacity(over=other.view("app.items", "sku", Limit), limit="units")
+        other.resource(over=inventory, limit="units")
+    stock = app.resource(over=inventory, limit="units")
+    assert stock is app.resource(over=inventory, limit="units")
+    foreign = other.resource(over=other.view("app.items", "sku", Limit), limit="units")
     for key, units in [("", 1), ("a", True), ("a", 0), ("a", -1), ("a", 2**63)]:
         with pytest.raises(ValueError):
-            stock.consume(key, units)
+            stock.consume(units, key=key)
 
-    @app.allocation(key=str)
+    @app.claim(key=str)
     def request(n: int):
         if n == 1:
-            yield foreign.consume("a", 1)
+            yield foreign.consume(1, key="a")
         if n > 1:
-            yield stock.consume("a", n)
-            yield stock.consume("a", n)
+            yield stock.consume(n, key="a")
+            yield stock.consume(n, key="a")
 
     with pytest.raises(ValueError, match="empty"):
         app.demands(request, "0")
@@ -52,11 +54,11 @@ def test_limits_and_demands():
 def test_local_grants_and_guard_coverage():
     app = App("guards")
     source = app.view("app.inventory", "id", Limit)
-    stock = app.capacity(over=source, limit="units")
+    stock = app.resource(over=source, limit="units")
 
-    @app.allocation(key=lambda item: item.label)
+    @app.claim(key=lambda item: item.label)
     def hold(item: Limit):
-        yield stock.consume("warehouse", item.units)
+        yield stock.consume(item.units, key="warehouse")
 
     @app.workflow(over=source, maintain=[hold])
     async def take(ctx: Ctx, row: Limit) -> Limit:
@@ -92,11 +94,11 @@ def test_local_grants_and_guard_coverage():
 def test_inverse_cannot_be_granted_as_an_allocation():
     app = App("inverse")
     source = app.view("app.quota", "id", Limit)
-    capacity = app.capacity(over=source, limit="units")
+    capacity = app.resource(over=source, limit="units")
 
-    @app.allocation(key=str)
+    @app.claim(key=str)
     def take(key: str):
-        yield capacity.consume(key, 1)
+        yield capacity.consume(1, key=key)
 
     @app.saga(over=source, actions=[take])
     async def command(saga: Saga, row: Limit) -> str:
@@ -126,39 +128,39 @@ def test_sample_contracts():
     async def wrong(key: int) -> int:
         return 3
 
-    cap = app.capacity(over=balance)
+    cap = app.resource(over=balance)
     with pytest.raises(ValueError, match="TTL"):
-        app.capacity(over=cached)
+        app.resource(over=cached)
     with pytest.raises(ValueError, match="str"):
-        app.capacity(over=wrong)
+        app.resource(over=wrong)
     with pytest.raises(ValueError, match="limit field"):
-        app.capacity(over=balance, limit="units")
+        app.resource(over=balance, limit="units")
 
     @app.action(key=lambda item: item.label)
     async def apply(item: Limit) -> str:
         return item.label
 
-    @app.allocation(applied_by=apply)
+    @app.claim(applied_by=apply)
     def reserve(item: Limit):
-        yield cap.consume(item.label, item.units)
+        yield cap.consume(item.units, key=item.label)
 
     assert reserve.key is apply.key
     assert app.applications() == [("reserve", "apply")]
 
-    @app.allocation(key=str)
+    @app.claim(key=str)
     def unpaired(item: str):
-        yield cap.consume(item, 1)
+        yield cap.consume(1, key=item)
 
     with pytest.raises(ValueError, match="require applied_by"):
         app.demands(unpaired, '"a"')
     with pytest.raises(ValueError, match="no separate key"):
-        app.allocation(key=str, applied_by=apply)
+        app.claim(key=str, applied_by=apply)
 
     def duplicate(item: Limit):
-        yield cap.consume(item.label, item.units)
+        yield cap.consume(item.units, key=item.label)
 
     with pytest.raises(ValueError, match="only one"):
-        app.allocation(applied_by=apply)(duplicate)
+        app.claim(applied_by=apply)(duplicate)
     with pytest.raises(ValueError, match="compensated"):
         app.saga(over=app.view("app.orders", "id", Limit), actions=[reserve])
 
@@ -168,3 +170,28 @@ def test_sample_contracts():
 
     with pytest.raises(ValueError, match="commit-only"):
         _ = app.manifest
+
+
+def test_claim_contracts():
+    app = App("scans")
+    slots = app.resource("slots", limit=2)
+    assert slots is app.resource("slots", limit=2)
+    with pytest.raises(ValueError, match="inconsistent"):
+        app.resource("slots", limit=3)
+    for duration in (timedelta(0), timedelta(microseconds=1), timedelta(seconds=-1)):
+        with pytest.raises(ValueError):
+            app.resource("pages", limit=5, window=duration)
+
+    pages = app.resource("pages", limit=5, window=timedelta(seconds=30))
+    assert dispatch_quotes(lambda: slots.hold()) == (slots.hold(),)
+    with pytest.raises(ValueError, match="duplicate"):
+        dispatch_quotes(lambda: [slots.hold(), slots.consume()])
+    with pytest.raises(ValueError, match="one measured"):
+        dispatch_quotes(lambda: [slots.reserve(1), pages.reserve(1)])
+
+    @app.claim(key=str)
+    def take(pages_requested: int):
+        return pages.consume(pages_requested)
+
+    with pytest.raises(ValueError, match="non-expiring"):
+        app.demands(take, "1")

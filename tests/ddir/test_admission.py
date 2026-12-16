@@ -125,7 +125,7 @@ def test_desk_withdrawal_and_vote_tie(mz):
             )
             await wait(demo.db, "SELECT value->>'status' FROM final_outputs", [("rejected",)])
             assert demo.rows("SELECT resolution->>'reviewer' FROM final_bindings") == [("first",)]
-            assert demo.rows("SELECT buy_room,sell_room FROM app.positions") == [(100, 100)]
+            assert demo.rows("SELECT buy_room,sell_room,order_slots FROM app.positions") == [(100, 100, 3)]
 
     asyncio.run(run())
 

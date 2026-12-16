@@ -29,15 +29,15 @@ app = App("checkout")
 orders = app.view("app.orders", "id", Order)
 inventory = app.view("app.inventory", "sku", Inventory)
 accounts = app.view("app.accounts", "buyer", Account)
-stock = app.capacity(over=inventory, limit="units")
-credit = app.capacity(over=accounts, limit="credit_cents")
+stock = app.resource(over=inventory, limit="units")
+credit = app.resource(over=accounts, limit="credit_cents")
 
 
-@app.allocation(key=lambda cart: cart.id)
+@app.claim(key=lambda cart: cart.id)
 def checkout(cart: Cart):
     for sku, units in cart.lines.items():
-        yield stock.consume(sku, units)
-    yield credit.consume(cart.buyer, cart.total_cents)
+        yield stock.consume(units, key=sku)
+    yield credit.consume(cart.total_cents, key=cart.buyer)
 
 
 @app.workflow(over=orders, maintain=[checkout], commit=[checkout])
