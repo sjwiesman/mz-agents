@@ -1,0 +1,21 @@
+-- Read membership, not payload equality. Changing the temperature during
+-- an excursion updates its last observation without restarting the clock.
+-- An absent key is a confirmed exit. A source gap is supplied separately.
+var active_before : (int, (int, int, int));  -- start, initial, last
+var history : ((int, int), (int, int, int)); -- (key,start) -> end, initial, last
+let current = members(i, v) * !unknown(i, _) |- (i, v);
+let start_rows = current(i, v) * !active_before(i, _) |- ((), (i, v));
+let starts = start_rows | join(now, (_, ((i, v), t)) -> (i, (t, v, v)));
+let continuing = current(i, v) * active_before(i, (s, f, _)) |- (i, (s, f, v));
+let suspended = active_before(i, v) * unknown(i, _) |- (i, v);
+let active = starts + continuing;
+set active_before = active + suspended;
+
+-- Suspend visible qualification on an unknown cut. Only a confirmed
+-- absence emits a completed episode. The start time disambiguates re-entry.
+let exits = active_before(i, v) * !members(i, _) * !unknown(i, _) |- ((), (i, v));
+let ends = exits | join(now, (_, ((i, (s, f, l)), t)) -> ((i, s), (t, f, l)));
+let completed = history + ends;
+set history = completed;
+output "active" = active;
+output "completed" = completed;
