@@ -1,21 +1,30 @@
 -- 2. What is a node?
 --
--- Each call asks a question Q = (function, exact JSON arguments). A
--- loop range is a call too. Its arguments carry the seed, extent and
--- incoming state. The root alone uses empty bytes for its arguments
--- here. Its changing driver belongs in its first read, at position -1.
---
--- An address N = (owner, Q) scopes reuse to one workflow and row key.
--- The result is either encoded JSON or empty bytes for a suspension.
--- A node also carries its wake time and a gap bit for a paused range.
--- An edge records the answer the parent consumed. This lets us replace
--- a child without rewriting every parent if the answer stays equal.
-struct Node = { result: Text, deadline: Millis, gap: int };
-struct Read = { position: int, source: Text, key: Text, value: Text, blocked: int };
-struct Edge = { position: int, child: Question, expected: Text, seal: int };
-let returns = input "returns" : (Ticket, (Question, Node));
-let evidence = input "evidence" : (Ticket, (Question, Read));
-let calls = input "calls" : (Ticket, (Question, Edge));
+-- A node is the answer to a question in the context of one owner.
+-- Edges retain the answers a parent consumed. A child can change its
+-- evidence without invalidating parents that still see the same answer.
+enum NodeResult = Completed Json | Suspended;
+enum ReadResult = Present Json | Missing | Blocked;
+struct Node = { result: NodeResult, deadline: Millis, gap: int };
+struct Read = { position: int, source: Text, key: Text, result: ReadResult };
+struct Edge = { position: int, child: Question, expected: NodeResult, seal: int };
+
+-- Only the Python boundary uses empty bytes for absent JSON. Both null
+-- and the empty JSON string have nonempty encodings. A blocked read says
+-- nothing about the presence of a row and cannot certify absence.
+struct NodeInput = { result: Text, deadline: Millis, gap: int };
+struct ReadInput = { position: int, source: Text, key: Text, value: Text, blocked: int };
+struct EdgeInput = { position: int, child: Question, expected: Text, seal: int };
+let returns = input "returns" : (Ticket, (Question, NodeInput))
+    | map((t, (q, (v, deadline, gap))) ->
+        (t, (q, Node { result = (v len, v inject Completed, () inject Suspended) select, deadline, gap })));
+let evidence = input "evidence" : (Ticket, (Question, ReadInput))
+    | map((t, (q, (position, source, key, v, blocked))) ->
+        let available = (v len, v inject Present, () inject Missing) select in
+        (t, (q, Read { position, source, key, result = (blocked, () inject Blocked, available) select })));
+let calls = input "calls" : (Ticket, (Question, EdgeInput))
+    | map((t, (q, (position, child, v, seal))) ->
+        (t, (q, Edge { position, child, expected = (v len, v inject Completed, () inject Suspended) select, seal })));
 
 -- A worker may produce many calls. One OCC write covers the whole batch.
 -- Every join below uses the same winners. A lost ticket leaves no cached
@@ -38,8 +47,12 @@ let next_links = links - (links(n, v) * touched(n, _) |- (n, v)) + edges;
 --
 -- Removing A17 retires its graph even if a late reply just arrived.
 -- A duplicate or loading driver holds its graph but cannot publish it.
-let roots = candidates | filter((n : NodeKey, _) -> (n.question.args len, 0) eq)
-    | map(((o, q), _) -> (o, (o, q)));
+-- A root's driver is its first read at position -1. It never enters the
+-- identity of the root. Helpers and loop ranges retain their exact arguments.
+enum Invocation = Root | Call;
+let invocations = candidates | map((n : NodeKey, _) ->
+    (n, (n.question.args len, () inject Call, () inject Root) select));
+let roots = invocations((o, q), Root()) |- (o, (o, q));
 let known = roots | map((o, _) -> (o, ()));
 let absent = known - (known(o, ()) * present(o, _) |- (o, ()));
 let missing_drivers = absent | map(((fn, k), _) -> (fn, k));

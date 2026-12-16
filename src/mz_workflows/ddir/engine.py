@@ -85,13 +85,13 @@ class Question(NamedTuple):
     args: str
 
 
-class Node(NamedTuple):
+class NodeInput(NamedTuple):
     result: str
     deadline: int
     gap: int
 
 
-class Read(NamedTuple):
+class ReadInput(NamedTuple):
     position: int
     source: str
     key: str
@@ -99,7 +99,7 @@ class Read(NamedTuple):
     blocked: int
 
 
-class Edge(NamedTuple):
+class EdgeInput(NamedTuple):
     position: int
     child: Question
     expected: str
@@ -134,9 +134,11 @@ class Completion:
                 raise ProtocolError("inconsistent results for one question")
             unique[q] = node
         for q, node in unique.items():
-            yield from pulse("returns", ticket, (q, Node(node.result or "", node.deadline or 0, int(node.gap))), epoch)
+            yield from pulse(
+                "returns", ticket, (q, NodeInput(node.result or "", node.deadline or 0, int(node.gap))), epoch
+            )
             for pos, source, key, value, blocked in node.reads:
-                yield from pulse("evidence", ticket, (q, Read(pos, source, key, value or "", int(blocked))), epoch)
+                yield from pulse("evidence", ticket, (q, ReadInput(pos, source, key, value or "", int(blocked))), epoch)
             for d in node.declarations:
                 for lane, n in (d.allocation or {}).items():
                     yield from pulse("quotes", ticket, (q, (d.resource, d.payload, lane, n)), epoch)
@@ -149,7 +151,7 @@ class Completion:
             for pos, child in node.children.items():
                 target, result = answers[child]
                 seal = node.proposal is not None and pos == max(node.children)
-                yield from pulse("calls", ticket, (q, Edge(pos, target, result, int(seal))), epoch)
+                yield from pulse("calls", ticket, (q, EdgeInput(pos, target, result, int(seal))), epoch)
 
 
 async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment) -> Completion:

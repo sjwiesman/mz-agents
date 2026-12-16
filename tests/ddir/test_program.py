@@ -8,7 +8,7 @@ import pytest
 
 from mz_workflows.ddir.admission import Leg, Proposal
 from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, PROGRAM, Edge, Node, Question, Read
+from mz_workflows.ddir.engine import INPUTS, PROGRAM, EdgeInput, NodeInput, Question, ReadInput
 from mz_workflows.ddir.providers import Intent, Offer, Price, Record, Request
 from mz_workflows.ddir.server import RESOLVER, binary, pulse, server
 
@@ -18,7 +18,9 @@ def test_inputs():
     assert sorted(re.findall(r'\binput "(\w+)"', PROGRAM)) == list(INPUTS)
 
 
-@pytest.mark.parametrize("record", [Question, Node, Read, Edge, Leg, Proposal, Intent, Offer, Price, Record, Request])
+@pytest.mark.parametrize(
+    "record", [Question, NodeInput, ReadInput, EdgeInput, Leg, Proposal, Intent, Offer, Price, Record, Request]
+)
 def test_field_order(record):
     fields = PROGRAM.split(f"struct {record.__name__} = {{", 1)[1].split("}", 1)[0]
     assert tuple(re.findall(r"(\w+)\s*:", fields)) == record._fields
@@ -68,5 +70,38 @@ def test_duplicate_and_blocked_driver():
             assert not await db.peek("assigned", 3)
             await db.advance([("blocked_sources", Update("orders", (), -1)), *pulse("tick", (), 4, 4)])
             assert await db.peek("assigned", 4) == [Update((1, 4), (("quote", "A"), ("quote", "null")))]
+
+    asyncio.run(check())
+
+
+def test_read_and_result_variants():
+    """Only an equal present value or a confirmed absence can validate a read."""
+
+    async def check():
+        async with server(PROGRAM, INPUTS) as db:
+            owner = ("quote", "A")
+            root = Question("quote", "")
+            key = ("rates", "West")
+            source = Update(key, "null")
+            rows = [("bindings", Update("orders", ("quote", "@quote"))), ("rows", Update(("orders", "A"), "{}"))]
+
+            async def prove(value, blocked, result):
+                epoch = db.epoch + 1
+                rows.extend(pulse("accesses", (1, owner, 1), (epoch - 1, epoch, "proof"), epoch))
+                rows.extend(pulse("returns", 1, (root, NodeInput(result, 0, 0)), epoch))
+                rows.extend(pulse("evidence", 1, (root, ReadInput(0, *key, value, blocked)), epoch))
+                await db.advance(rows)
+                rows.clear()
+                return await db.peek("live", epoch)
+
+            assert await prove("", 0, "null") == [Update(owner, "null")]
+            await db.advance([("rows", source)])
+            assert not await db.peek("live", 2)
+            assert await prove("null", 0, '""') == [Update(owner, '""')]
+            await db.advance([("rows", Update(key, "null", -1))])
+            assert not await db.peek("live", 4)
+            assert not await prove("", 1, "null")
+            assert not await prove("", 0, "")
+            assert await prove("", 0, "null") == [Update(owner, "null")]
 
     asyncio.run(check())

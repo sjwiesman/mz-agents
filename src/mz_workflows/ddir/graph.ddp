@@ -3,8 +3,7 @@
 -- First compare saved payloads. A later pass follows producer validity.
 -- An existing driver with no complete result must block its readers.
 -- A missing driver, on the other hand, supplies a real negative answer.
-let completed_nodes = graph | filter((_, (v, _, _)) -> (v len, 0) gt)
-    | map((n, (v, _, _)) -> (n, v));
+let completed_nodes = graph(n, Node { result = Completed(value), .. }) |- (n, value);
 -- A repeated declaration in different children makes the decision
 -- ambiguous even when the two calls used identical payloads.
 let publishable = anchors - (anchors | map(((o, q), _) -> (o, q))
@@ -31,21 +30,16 @@ let occupied_keys = (counts | map((k, _) -> (k, ()))) + announced + (outputs | m
 --
 -- Changing East cannot touch a quote that read only West. Keep positions
 -- so an early change of destination can trigger a new run even when a
--- later West read is blocked. Empty bytes stand for no answer. JSON null
--- is four bytes, so a missing row and a present null stay distinct.
-let questions = current_reads | map((o, (p, s, k, v, b)) -> ((s, k), (o, p, v, b)));
-let unavailable = (questions | join(unusable, (_, ((o, p, _, _), _)) -> ((o, p), ())))
-    + (questions | map(((s, _), (o, p, _, _)) -> (s, (o, p)))
-        | join(blocked_views, (_, (op, _)) -> (op, ()))) | distinct;
-let same_value = questions
-    | join(all_rows, (_, ((o, p, v, b), actual)) -> ((o, p), (v, b, actual)))
-    | filter((_, (v, b, actual)) -> ((b, 0) eq, (v, actual) eq) all)
-    | map((op, _) -> (op, ()));
-let missing = questions(k, q) * !occupied_keys(k, _) |- (k, q);
-let same_absence = missing
-    | filter((_, (_, _, v, b)) -> ((b, 0) eq, (v len, 0) eq) all)
-    | map((_, (o, p, _, _)) -> ((o, p), ()));
-let positions = questions | map((_, (o, p, _, _)) -> ((o, p), ()));
+-- later West read is blocked. Blocked evidence matches neither rule.
+let questions = current_reads(node, Read { position, source, key, .. })
+    |- ((source, key), (node, position));
+let unavailable = (questions(row, slot) * unusable(row, _) |- (slot, ()))
+    + (questions((source, _), slot) * blocked_views(source, _) |- (slot, ())) | distinct;
+let same_value = current_reads(node, Read { position, source, key, result = Present(value) })
+    * all_rows((source, key), value) |- ((node, position), ());
+let same_absence = current_reads(node, Read { position, source, key, result = Missing() })
+    * !occupied_keys((source, key), _) |- ((node, position), ());
+let positions = questions | map((_, slot) -> (slot, ()));
 let mismatches = positions - same_value - same_absence;
 
 -- Internal calls use the same comparison. A different complete child
@@ -53,13 +47,13 @@ let mismatches = positions - same_value - same_absence;
 -- means demand must follow the call down, never run past that call.
 let by_child = current_links
     | map(((o, q), (p, child, expected, _)) -> ((o, child), (((o, q), p), expected)));
-let equal_child = by_child | join(completed_nodes, (_, ((np, v), actual)) -> (np, (v, actual)))
-    | filter((_, (v, actual)) -> (v, actual) eq) | map((np, _) -> (np, ()));
+let equal_child = by_child(child, (slot, Completed(value))) * completed_nodes(child, value)
+    |- (slot, ());
 let call_slots = by_child | map((_, (np, _)) -> (np, ()));
 let different_child = call_slots - equal_child;
 let local = receipt_issues + mismatches + unavailable + different_child | distinct;
 let callers = by_child | map((child, (np, _)) -> (child, np));
-let consumers = questions | join(producers, (_, ((n, p, _, _), producer)) -> (producer, (n, p)));
+let consumers = questions(row, slot) * producers(row, producer) |- (producer, slot);
 
 -- A timer wakes on equality. Only future deadlines need to wake the
 -- bridge on an otherwise quiet source. A gap is a range the worker had
@@ -112,7 +106,7 @@ output "standing" = standing;
 var sealed : (NodeKey, Json);
 let requests = current_links | filter((_, edge : Edge) -> (edge.seal, 1) eq);
 let safe = requests - (requests(n, r) * invalid(n, _) |- (n, r));
-let proposals = safe | map(((o, _), edge : Edge) -> ((o, edge.child), edge.expected));
+let proposals = safe((o, _), Edge { child, expected = Completed(value), .. }) |- ((o, child), value);
 let additions = proposals - (proposals(k, v) * sealed(k, _) |- (k, v));
 let seals = sealed + additions;
 set sealed = seals;
@@ -128,7 +122,7 @@ let issues = local + invalidate::via_child + invalidate::via_output | distinct;
 let first = issues | map(((n, p), _) -> (n, p)) | min | map(np -> (np, ()));
 let blocked = unavailable + invalidate::via_output | distinct;
 let waits = first | join(blocked, ((n, _), _) -> (n, ()));
-let incomplete = graph | filter((_, (v, _, _)) -> (v len, 0) eq) | map((n, _) -> (n, ()));
+let incomplete = graph(n, Node { result = Suspended(), .. }) |- (n, ());
 let follow = invalid + incomplete | distinct;
 let descend = callers | join(follow, (child, (np, _)) -> (np, child))
     | join(first, ((n, _), (child, _)) -> (n, child));
@@ -144,8 +138,7 @@ walk: {
 -- A root always runs with the current driver. Helpers and ranges use the
 -- exact question already asked by their unchanged prefix.
 let actions = walk::visit | join(stop_here, (n, _) -> (n, ()));
-let helpers = actions | filter((n : NodeKey, _) -> (n.question.args len, 0) gt)
-    | map(((o, q), _) -> (o, q));
+let helpers = actions((o, q), _) * invocations((o, q), Call()) |- (o, q);
 let rerun = actions | join(anchors, ((o, _), _) -> (o, ()));
 let fresh = eligible - (eligible(o, v) * known(o, _) |- (o, v));
 let roots_due = fresh + (eligible | join(rerun, (o, (v, _)) -> (o, v)));
