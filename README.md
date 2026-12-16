@@ -6,6 +6,8 @@ Build the [vendored DDIR server](vendor/README.md) with Rust and Cargo. Run `scr
 
 [What can a workflow remember?](docs/ddir-research.md) explores capturing a fleeting offer, waiting for stable prices and allocating capacity before a worker is free. It also measures the ranked matcher and source guards used here. The capture examples remain standalone experiments.
 
+[Standing decisions and shared resources](docs/plans/2026-12-15-standing-decisions.md) proposes a simpler trading desk, competing alternatives and reusable views for conditions that change over time.
+
 ## Where DDIR differs from SQL
 
 Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30). See the [implementation plan](docs/plans/2026-12-15-ddir-runtime.md) and [side-by-side measurements](docs/ddir-evaluation.md). Keep this list current whenever a runtime change affects the comparison.

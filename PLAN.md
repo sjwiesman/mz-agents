@@ -42,6 +42,8 @@ The [formal model](formal/MODEL.md#ddir-assignment-and-guarded-publication) chec
 
 The [standalone programs](research/ddir/) test capturing first and stable offers and booking from a shared lane. [Source-time decisions](docs/ddir-research.md) describes the proposed SDK and open questions.
 
+The [standing decisions design](docs/plans/2026-12-15-standing-decisions.md) proposes shared admission, alternatives and stateful views. Start with the [trading desk worked example](docs/plans/2026-12-15-standing-decisions.md#the-trading-desk).
+
 ## Reference material
 
 The [SQL implementation notes](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/PLAN.md) describe SQL-specific tests and studies. The [formal model](formal/MODEL.md) defines the shared semantics. Run `formal/spec/check.sh` and `formal/lean/check.sh` after changes.

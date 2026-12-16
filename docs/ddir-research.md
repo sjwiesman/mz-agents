@@ -190,5 +190,7 @@ The research tests cover one and four workers, a serial model of 107 freight cut
 
 ## Open experiments
 
+[Standing decisions and shared resources](plans/2026-12-15-standing-decisions.md) develops the SDK proposals and their validation cases.
+
 1. Expose the first captured row as a workflow driver and indexed output. Hold every worker busy during the one-cut offer. Verify exactly one delivery request and its original terms after release. Include duplicate, blocked and withdrawn keys.
 2. Add stable intervals only after a source-time adapter passes the sparse frontier test with real subscription progress. Try standing allocation against a balance shared with ordinary final decisions.
