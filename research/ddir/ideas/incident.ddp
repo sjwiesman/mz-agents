@@ -1,0 +1,15 @@
+-- Every qualified episode freezes one cohort. Its key includes the
+-- original start. A gap preserves the episode but restarts qualification.
+-- This adaptation of snapshot derives the first trigger time from the
+-- timer. No application row or clock pulse need arrive at the deadline.
+var reports : ((int,int),int);
+var evidence : ((int,int,int),int);
+let triggered = qualified(i,(start,since)) * !reports((i,start),_) |- (i,(start,since));
+let due = triggered | map((i,(start,since)) -> ((i,start),(since,DURATION) add));
+let copies = triggered(i,(start,_)) * shipments(i,(member,v)) |- ((i,start,member),v);
+let incidents = reports + due;
+let cohort = evidence + copies;
+set reports = incidents;
+set evidence = cohort;
+output "reports" = incidents;
+output "evidence" = cohort;

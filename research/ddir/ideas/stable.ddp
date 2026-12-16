@@ -1,0 +1,14 @@
+-- The caller projects just the fields that must stay equal. A missing
+-- or unknown value retracts the run. Every key has at most one payload.
+var previous_run : (int, (int, int));
+let same_run = watch(i, v) * previous_run(i, (v, start)) |- (i, (v, start));
+let resets = watch(i, v) * !same_run(i, _) |- ((), (i, v));
+let beginning = resets | join(now, (_, ((i, v), t)) -> (i, (v, t)));
+let running = same_run + beginning;
+set previous_run = running;
+
+-- The negative change is delayed to max(exit, due), so an exit at
+-- equality cancels the scheduled positive. This is a live view. It
+-- retracts even after qualification and can qualify again on re-entry.
+let qualified = running | delay((_, (_, start)) -> (start, DURATION) add);
+output "qualified" = qualified;

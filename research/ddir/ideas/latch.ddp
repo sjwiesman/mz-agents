@@ -1,0 +1,10 @@
+-- A rising reading enters at 90. Falling below 70 clears the alarm.
+-- The middle band preserves the previous state. A missing measurement
+-- conveys no permission to release an existing alarm.
+var latched : (int, ());
+let enter = readings(i, v) * @ge(v, 90) |- (i, ());
+let leave = readings(i, v) * @lt(v, 70) |- (i, ());
+let persist = latched(i, _) * !leave(i, _) |- (i, ());
+let high = enter + persist | distinct;
+set latched = high;
+output "latched" = high;
