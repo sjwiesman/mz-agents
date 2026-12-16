@@ -1,0 +1,11 @@
+-- Several authorized answers may be visible at the first eligible instant.
+-- Filter out ambiguous keys upstream. A lower branch number wins a tie,
+-- then the smallest immutable evidence ID. A later, better vote cannot win.
+-- Inputs: choices : (id, (branch, evidence)), now : ((), time).
+var captured : (int, (int, int, int));
+let remaining = choices(i, v) * !captured(i, _) |- (i, v);
+let first = remaining | min | map((i, v) -> ((), (i, v)))
+    | join(now, (_, ((i, (b, evidence)), t)) -> (i, (b, evidence, t)));
+let receipt = captured + first;
+set captured = receipt;
+output "receipt" = receipt;

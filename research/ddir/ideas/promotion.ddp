@@ -1,0 +1,41 @@
+-- One small conflict component. A planner offers a complete replacement
+-- at the revision it read. No header means no proposal. Empty proposals
+-- release movable holds. The source revision covers options and supply.
+let now = input 0 : ((),int);
+let permitted = input 1 : (int,int);   -- request -> permitted free unit
+let revision = input 2 : ((),int);
+let proposed = input 3 : (int,int);
+let header = input 4 : ((),int);
+let allowed = input 5 : (int,(int,int));  -- request -> exact unit, generation
+var assigned : (int,(int,int));
+var locked : (int,(int,int));
+
+-- Validate the exchange together. A missing protected assignment vetoes
+-- all replacements. An unchanged generation keeps its original identity.
+let previous = assigned | map((r,(u,_)) -> (r,u));
+let invalid = proposed(r,u) * !permitted(r,u) |- ((),1);
+let displaced = locked(r,(u,_)) * !proposed(r,u) |- ((),1);
+let units = proposed | map((_,u) -> (u,())) | count;
+let requests = proposed | map((r,_) -> (r,())) | count;
+let dup_units = units(_,n) * @gt(n,1) |- ((),1);
+let dup_requests = requests(_,n) * @gt(n,1) |- ((),1);
+let veto = invalid + displaced + dup_units + dup_requests | distinct;
+let ready = header | join(revision) | filter((_,(pin,v)) -> (pin,v) eq)
+    | map((_,_) -> ((),())) | distinct;
+let apply = ready - (ready | join(veto, (_,_) -> ((),())));
+let delta = proposed - previous | map((r,u) -> ((),(r,u)))
+    | join(apply, (_, (v,_)) -> v);
+let chosen = previous + delta;
+let same = chosen(r,u) * assigned(r,(u,g)) |- (r,(u,g));
+let moved = chosen(r,u) * !same(r,_) |- ((),(r,u));
+let fresh = moved | join(now, (_,((r,u),g)) -> (r,(u,g)));
+let plan = same + fresh;
+
+-- Check authorization *after* replacement. An A to B to A move still
+-- has a new generation. Promotion changes no occupancy.
+let promote = plan(r,(u,g)) * allowed(r,(u,g)) * permitted(r,u) |- (r,(u,g));
+let committed = locked + promote | distinct;
+set locked = committed;
+set assigned = plan;
+output "plan" = plan;
+output "committed" = committed;

@@ -1,0 +1,9 @@
+-- A model can rank only the supplier keys in its catalog. The application
+-- owns the association between suppliers and scarce units. Match the
+-- original question key again inside this cut, before any competition.
+let proposed_options = input 4 : (Question,(int,int)); -- preference, supplier
+let catalog = input 5 : ((int,int),int);              -- (order,supplier) -> unit
+let supply = input 6 : (int,());
+let verified = cleared(i,q) * proposed_options(q,(pref,s))
+    * catalog((i,s),unit) |- ((i,pref),(s,unit));
+let claims = verified | map((k,(_,unit)) -> (k,unit));

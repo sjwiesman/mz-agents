@@ -1,0 +1,25 @@
+-- Jobs are disposable holds. Many can reference the same member. Keep
+-- each job ID until its own release. The seat cost follows membership.
+let now = input 0 : ((), int);
+let jobs = input 1 : (int, (int,int));      -- job -> (account, user)
+let limits = input 2 : (int, int);          -- account -> number of seats
+var prior : (int, (int,int));
+let kept = prior(j, v) * jobs(j, v) |- (j, v);
+let members = kept | map((_, pair) -> (pair, ())) | distinct;
+let wanted = jobs(j, (a,u)) * !members((a,u), _) |- ((a,u),j) | min;
+
+-- Only the first job for a new member competes. Its victory also serves
+-- all the others. Account-local ordering is by smallest immutable job ID.
+let occupied = members | map(((a,_),_) -> (a,1)) | sum;
+let bare = limits(a, n) * !occupied(a, _) |- (a,n);
+let free = bare + (limits | join(occupied, (a,(cap,n)) -> (a,(cap,n) sub)));
+let contenders = wanted | map(((a,u),j) -> (a,(j,u)));
+let earlier = contenders(a,(j,_)) * contenders(a,(k,_)) * @lt(k,j) |- (j,1) | sum;
+let ready = contenders(a,(j,u)) * free(a,n) * @gt(n,0) |- (j,(a,u,n));
+let head = ready(j,(a,u,_)) * !earlier(j,_) |- ((a,u),());
+let more = ready(j,(a,u,n)) * earlier(j,m) * @lt(m,n) |- ((a,u),());
+let entitled = members + head + more;
+let active = jobs(j,pair) * entitled(pair,_) |- (j,pair);
+set prior = active;
+output "active" = active;
+output "used" = entitled | map(((a,_),_) -> (a,1)) | sum;

@@ -1,0 +1,15 @@
+-- A reviewer corrects the meaning of a supplier code for one exact topic.
+-- The upstream source authenticates reviewers and emits only signed rows.
+-- A correction supplies the interpreted answer, never the certificate.
+let corrections = input 5 : (Topic,(int,int));    -- replacement, exclusive end
+let ended = corrections | delay((_,(_,t)) -> t);
+let live = corrections - ended;
+let counts = live | map((q,_) -> (q,())) | count;
+let unambiguous = live(q,(v,_)) * counts(q,1) |- (q,v);
+let disputed = counts(q,n) * @gt(n,1) |- (q,2);
+
+-- A conflicting correction blocks the affected topic. A withdrawal or
+-- expiry reveals the underlying current opinion again. No other tenant
+-- inherits the override. Consumed receipts live outside this live view.
+let original = raw_handling(q,v) * !counts(q,_) |- (q,v);
+let handling = original + unambiguous + disputed;

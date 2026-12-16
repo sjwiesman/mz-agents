@@ -1,0 +1,34 @@
+-- Each batch owns isolated opening balances in a single denomination.
+-- An authorized close seals its complete transfer list. Gross mode
+-- requires every debit up front. Net mode lets incoming transfers fund
+-- outgoing ones in the same atomic exchange. No intermediate overdraft
+-- can be observed because all legs share one decision.
+let now = input 0 : ((),int);
+let transfers = input 1 : (int,(int,int,int));    -- batch -> from,to,positive units
+let opening = input 2 : ((int,int),int);         -- (batch,account) -> funds
+let closes = input 3 : (int,int);               -- batch -> mode 0 gross, 1 net
+var closed : (int,int);
+var posted : ((int,int),int);
+let fresh = closes(b,m) * !closed(b,_) |- (b,m);
+let moves = transfers(b,v) * fresh(b,_) |- (b,v);
+let outflow = moves | map((b,(a,_,n)) -> ((b,a),n)) | sum;
+let inflow = moves | map((b,(_,a,n)) -> ((b,a),n)) | sum;
+let net = outflow - inflow | sum;
+let accounts = outflow + inflow | map((a,_) -> (a,())) | distinct;
+let missing = accounts((b,a),_) * !opening((b,a),_) |- (b,());
+let invalid = moves(b,(_,_,n)) * @le(n,0) |- (b,());
+let gross = outflow((b,a),n) * fresh(b,0) |- ((b,a),n);
+let required = gross + (net((b,a),n) * fresh(b,1) |- ((b,a),n));
+let deficit = required((b,a),n) * opening((b,a),v) * @gt(n,v) |- (b,());
+let veto = missing + deficit + invalid | distinct;
+
+-- Preserve the outcome separately: a cycle can close successfully with
+-- zero net postings. A later receipt must never expand that cohort.
+let wins = fresh(b,_) * !veto(b,_) |- (b,1);
+let losses = fresh(b,_) * veto(b,_) |- (b,0);
+let decisions = closed + wins + losses;
+let debits = posted + (net((b,a),n) * wins(b,_) |- ((b,a),n));
+set closed = decisions;
+set posted = debits;
+output "decisions" = decisions;
+output "net_debit" = debits;

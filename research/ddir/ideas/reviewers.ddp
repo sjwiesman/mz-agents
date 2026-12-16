@@ -1,0 +1,12 @@
+-- Review capacity and content authority are separate. A signed document
+-- can close a task. Owning a review slot never signs it. Favor the topic
+-- blocking the largest number of cases. Keep the previous assignment
+-- until the document arrives or its last dependent case leaves.
+var reviewing : (int,Topic);           -- team tenant -> one topic
+let load_count = docs | count;
+let kept = reviewing(tenant,q) * load_count(q,_) |- (tenant,q);
+let pool = load_count | map(((tenant,f,v),n) -> (tenant,((0,n) sub,f,v))) | min;
+let new_task = pool(t,(_,f,v)) * !kept(t,_) |- (t,(t,f,v));
+let assigned = new_task + kept;
+set reviewing = assigned;
+output "reviewers" = assigned;

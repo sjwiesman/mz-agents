@@ -1,0 +1,25 @@
+-- Start with grants issued by one authority. A generation protects
+-- against an earlier proposed payload. The trusted adapter supplies
+-- preset success, refusal and expiry receipts and a signed position.
+-- This study begins after admission. It does not invent capacity.
+let now = input 0 : ((),int);
+let grants = input 1 : (int,(int,int,int,int,int,int,int));
+-- ID -> generation, shares, fixed hold, review end, success, refused, expired
+let replies = input 2 : ((int,int),int);       -- 0 refused, 1 full execution
+var prior : (int,(int,int,int));               -- ID -> status, receipt, applied shares
+let active = grants(i,v) * !prior(i,_) |- (i,v);
+let keyed = active | map((i,(g,n,h,end,yes,no,exp)) -> ((i,g),(n,h,end,yes,no,exp)));
+let counts = replies | map((k,_) -> (k,())) | count;
+let ready = replies(k,v) * counts(k,1) |- (k,v);
+
+-- An optional positive deadline belongs only to a pre-execution
+-- review. The provider path (end=0) cannot time out after dispatch.
+let due = keyed | filter((_,(_,_,end,_,_,_)) -> (end,0) gt)
+    | delay((_,(_,_,end,_,_,_)) -> end);
+let review_expiry = due | map(((i,_),(_,_,_,_,_,exp)) -> (i,(2,exp,0)));
+let success = keyed((i,g),(n,_,_,yes,_,_)) * ready((i,g),1) * !due((i,g),_) |- (i,(1,yes,n));
+let refused = keyed((i,g),(_,_,_,_,no,_)) * ready((i,g),0) * !due((i,g),_) |- (i,(0,no,0));
+let receipt = prior + review_expiry + success + refused;
+set prior = receipt;
+output "receipt" = receipt;
+output "holds" = active(i,(_,_,h,_,_,_,_)) * !receipt(i,_) |- (i,h);
