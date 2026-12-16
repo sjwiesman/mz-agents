@@ -1,0 +1,14 @@
+-- Text is UTF-8. Json contains an encoded value, including the four bytes
+-- of null. Epochs count DDIR advances. Millis come from the source clock.
+type Text = List(int);
+type Json = Text;
+type Epoch = int;
+type Millis = int;
+type Ticket = int;
+
+-- Field order is also the tuple order at the Python boundary.
+struct Owner = { workflow: Text, key: Text };
+struct RowKey = { source: Text, key: Text };
+struct Question = { fn: Text, args: Text };
+struct NodeKey = { owner: Owner, question: Question };
+struct AssignmentId = { slot: int, epoch: Epoch };

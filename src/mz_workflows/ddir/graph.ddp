@@ -65,14 +65,14 @@ let consumers = questions | join(producers, (_, ((n, p, _, _), producer)) -> (pr
 -- bridge on an otherwise quiet source. A gap is a range the worker had
 -- no budget to start. It needs another turn at the same question.
 
-let timers = graph | filter((_, (_, due, _)) -> (due, 0) gt)
-    | map((n, (_, due, _)) -> ((), (n, due)));
+let timers = graph | filter((_, node : Node) -> (node.deadline, 0) gt)
+    | map((n, node : Node) -> ((), (n, node.deadline)));
 let awake = timers | join(clock, (_, ((n, due), now)) -> (n, (due, now)))
     | filter((_, (due, now)) -> (due, now) le) | map((n, _) -> (n, ()));
 let deadlines = timers | join(clock)
     | filter((_, ((_, due), now)) -> (due, now) gt)
     | map((_, ((_, due), _)) -> ((), due)) | min;
-let gaps = graph | filter((_, (_, _, gap)) -> (gap, 1) eq) | map((n, _) -> (n, ()));
+let gaps = graph | filter((_, node : Node) -> (node.gap, 1) eq) | map((n, _) -> (n, ()));
 
 -- 6. A stale descendant invalidates the caller even before we know if
 -- its answer will change. Propagate that fact up both kinds of edge.
@@ -98,7 +98,7 @@ output "reuse" = reusable;
 
 -- The last complete answer is diagnostic only. A confirmed withdrawal
 -- clears it. A suspension leaves it visible with valid = false.
-var previous : ((List(int), List(int)), List(int));
+var previous : (Owner, Json);
 let clear = (completed | map((o, _) -> (o, ()))) + gone;
 let standing = previous - (previous | join(clear, (o, (v, _)) -> (o, v))) + completed;
 set previous = standing;
@@ -109,10 +109,10 @@ output "standing" = standing;
 -- agrees with the current world. The root suspends at this call, so no
 -- later slot can contribute. A second ordinary use stays live. Unlike
 -- cached calls, a sealed value survives withdrawal of its owner.
-var sealed : (((List(int), List(int)), (List(int), List(int))), List(int));
-let requests = current_links | filter((_, (_, _, _, seal)) -> (seal, 1) eq);
+var sealed : (NodeKey, Json);
+let requests = current_links | filter((_, edge : Edge) -> (edge.seal, 1) eq);
 let safe = requests - (requests | join(invalid, (n, (r, _)) -> (n, r)));
-let proposals = safe | map(((o, _), (_, q, v, _)) -> ((o, q), v));
+let proposals = safe | map(((o, _), edge : Edge) -> ((o, edge.child), edge.expected));
 let additions = proposals - (proposals | join(sealed, (k, (v, _)) -> (k, v)));
 let seals = sealed + additions;
 set sealed = seals;
@@ -144,7 +144,7 @@ walk: {
 -- A root always runs with the current driver. Helpers and ranges use the
 -- exact question already asked by their unchanged prefix.
 let actions = walk::visit | join(stop_here, (n, _) -> (n, ()));
-let helpers = actions | filter(((_, (_, args)), _) -> (args len, 0) gt)
+let helpers = actions | filter((n : NodeKey, _) -> (n.question.args len, 0) gt)
     | map(((o, q), _) -> (o, q));
 let rerun = actions | join(anchors, ((o, _), _) -> (o, ()));
 let fresh = eligible - (eligible | join(known, (o, (v, _)) -> (o, v)));

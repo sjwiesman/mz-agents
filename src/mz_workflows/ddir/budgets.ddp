@@ -4,10 +4,13 @@
 -- maximum. The lanes have separate names even when they share a budget.
 -- A quote identifies (lane, budget, partition), units, limit and window.
 -- Lane 0 pays for business work, 1 for a provider, 2 for cleanup.
-let costs = input 13 : (int, ((List(int), List(int)), (List(int), int, List(int),
-    (int, List(int), List(int)), int, int, int)));
-var prices : (((List(int), List(int)), (List(int), List(int))), (List(int), int, List(int),
-    (int, List(int), List(int)), int, int, int));
+struct Lane = { kind: int, budget: Text, bucket: Text };
+struct Cost = { lane: Lane, units: int, limit: int, window: Millis };
+struct Price = {
+    resource: Text, kind: int, target: Json, lane: Lane, units: int, limit: int, window: Millis
+};
+let costs = input 13 : (Ticket, (Question, Price));
+var prices : (NodeKey, Price);
 let bids = owners | join(costs, (_, (o, (q, price))) -> ((o, q), price));
 let old_prices = prices - (prices | join(touched, (n, (v, _)) -> (n, v)));
 let current_prices = old_prices + bids | join(reach::keep, (n, (v, _)) -> (n, v));
@@ -20,7 +23,7 @@ let price_index = current_prices
 let service_keys = offers | map((r, offer : Offer) ->
     ((r, offer.owner, offer.request.kind, offer.request.target), ()));
 let quoted = service_keys | join(price_index, ((r, _, _, _), (_, cost)) -> (r, cost));
-var cleanup_prices : (List(int), ((int, List(int), List(int)), int, int, int));
+var cleanup_prices : (Text, Cost);
 let clearing = undo | join(cleanup_prices, (r, (_, cost)) -> (r, cost));
 let requested_costs = quoted + clearing;
 output "limits" = requested_costs;
@@ -29,8 +32,8 @@ output "limits" = requested_costs;
 -- operation releases it without a charge. If a provider used less than
 -- quoted, only actual usage stays in the rolling window. A business quote
 -- always stays at face value. The worker cannot enlarge either amount.
-var outstanding : ((int, int), (List(int), ((int, List(int), List(int)), int, int, int)));
-let measured = input 14 : ((int, int), (int, int));
+var outstanding : (AssignmentId, (Text, Cost));
+let measured = input 14 : (AssignmentId, (int, Millis));
 let open_costs = outstanding - (outstanding | join(done, (id, (v, _)) -> (id, v)));
 let billed = outstanding | join(measured, (id, ((_, ((lane, name, bucket), units, _, span)), (actual, paid))) ->
     (id, ((lane, name, bucket), units, actual, (paid, span) add)));
@@ -41,7 +44,7 @@ let metered = actual | map((id, (lane, _, used, end)) -> (id, (lane, used, end))
 
 -- The expiry is exclusive. When a charge leaves this window its state
 -- disappears. On an idle source the earliest expiry wakes the pump.
-var paid : ((int, int), ((int, List(int), List(int)), int, int));
+var paid : (AssignmentId, (Lane, int, Millis));
 let retained_charges = paid + fixed + metered
     | map((id, charge) -> ((), (id, charge)))
     | join(clock)
@@ -64,8 +67,8 @@ set cleanup_prices = (cleanup_prices - (cleanup_prices | join(applied, (r, (v, _
 -- of large valid integers cannot overflow the capacity check. When two
 -- workers want the last token, admit at most one per lane in this epoch.
 -- Disjoint lanes still progress together. The next epoch sees all holds.
-let over_limit = requested_costs | filter((_, (_, u, c, _)) -> (u, c) gt) | map((r, _) -> (r, ()));
-let full = requested_costs | map((r, (lane, u, cap, _)) -> (lane, (r, u, cap)))
+let over_limit = requested_costs | filter((_, cost : Cost) -> (cost.units, cost.limit) gt) | map((r, _) -> (r, ()));
+let full = requested_costs | map((r, cost : Cost) -> (cost.lane, (r, cost.units, cost.limit)))
     | join(spent, (_, ((r, u, cap), used)) -> (r, (u, (cap, used) sub)))
     | filter((_, (u, room)) -> (u, room) gt) | map((r, _) -> (r, ()));
 let in_progress = busy - (busy | join(done, (id, (v, _)) -> (id, v)));

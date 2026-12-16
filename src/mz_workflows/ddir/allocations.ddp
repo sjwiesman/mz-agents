@@ -3,13 +3,15 @@
 -- The policy supplies positive units for each partition. A replacement
 -- needs only the difference from the existing hold. Promoting the exact
 -- target therefore costs zero. Undo needs no supply report.
-let quotes_in = input 24 : (int, ((List(int), List(int)), (List(int), List(int), List(int), int)));
-var quotes_saved : (((List(int), List(int)), (List(int), List(int))), (List(int), List(int), List(int), int));
+struct Quote = { resource: Text, target: Json, lane: Text, units: int };
+let quotes_in = input 24 : (Ticket, (Question, Quote));
+var quotes_saved : (NodeKey, Quote);
 let proposed_quotes = quotes_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
 let retained_quotes = quotes_saved - (quotes_saved | join(touched, (n, (v, _)) -> (n, v)));
 let quotes_now = retained_quotes + proposed_quotes | join(reach::keep, (n, (v, _)) -> (n, v));
 set quotes_saved = quotes_now;
-let demand_index = quotes_now | map(((o, _), (r, v, k, n)) -> ((o, r, v), (k, n))) | distinct;
+let demand_index = quotes_now | map(((o, _), q : Quote) ->
+    ((o, q.resource, q.target), (q.lane, q.units))) | distinct;
 let requests_local = local_offers | map((r, offer : Offer) -> ((offer.owner, r, offer.request.target), ()));
 let target = requests_local | join(demand_index, ((_, r, _), (_, leg)) -> (r, leg));
 
@@ -18,9 +20,9 @@ let target = requests_local | join(demand_index, ((_, r, _), (_, leg)) -> (r, le
 -- reversal returns only the legs acquired by this exact operation.
 -- The ledger verifies the receipt and the reverse order. The join
 -- checks the owner, operation ID and forward action at settlement.
-var allocated : (List(int), (List(int), int));
-let inverses = input 28 : (List(int), (List(int), List(int)));
-var reversible : (((List(int), List(int)), List(int), List(int)), (List(int), int));
+var allocated : (Text, (Text, int));
+let inverses = input 28 : (Text, (Text, Text));
+var reversible : ((Owner, Text, Text), (Text, int));
 let reversing = local_offers | map((r, offer : Offer) ->
     (offer.request.name, (r, offer.owner, offer.request.key)))
     | join(inverses, (_, ((r, o, op), (forward, answer))) -> (r, ((o, op, forward), answer)));
@@ -70,7 +72,7 @@ output "balances" = unchanged_room + adjusted | map((k, v) -> ((k, (0, 0) range)
 
 -- A fresh nonce scopes operation IDs to this epoch. A promotion
 -- references the exact prior receipt and carries no provider cost.
-let nonce = input 25 : ((), (List(int), List(int)));
+let nonce = input 25 : ((), (Text, Text));
 let local_time = nonce | join(clock);
 let ok_local = local_wins | map((r, v) -> ((), (r, v, 1)));
 let no_local = local_losses | map((r, v) -> ((), (r, v, 0)));
@@ -103,10 +105,10 @@ output "allocations" = results_local;
 -- Which stock counts do we need? The signed policy quote links a local
 -- purchase to its physical action. Only an acquired target can release
 -- units later. Keep the link even if the workflow driver disappears.
-let stock_in = input 26 : (int, ((List(int), List(int)),
-    (List(int), List(int), List(int), int, (List(int), List(int), List(int), int))));
-var stock_quotes : (((List(int), List(int)), (List(int), List(int))),
-    (List(int), List(int), List(int), int, (List(int), List(int), List(int), int)));
+struct SampleRequest = { lane: Text, units: int, name: Text, args: Json, ttl: Millis };
+struct StockQuote = { resource: Text, target: Json, lane: Text, units: int, sample: (Text, Text, Json, Millis) };
+let stock_in = input 26 : (Ticket, (Question, StockQuote));
+var stock_quotes : (NodeKey, StockQuote);
 let new_stock = stock_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
 let old_stock = stock_quotes - (stock_quotes | join(touched, (n, (v, _)) -> (n, v)));
 let stock = old_stock + new_stock | join(reach::keep, (n, (v, _)) -> (n, v));

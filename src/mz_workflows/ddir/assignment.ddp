@@ -13,7 +13,7 @@ let ready_jobs = demand - (demand | join(running, (o, (v, ())) -> (o, v)));
 -- but only one slot is free. A goes first. If A is already stale when
 -- it finishes, B must go next. Preserve the arrival epoch for B even if
 -- its driver changed while waiting. Read its payload only upon selection.
-var queued : ((List(int), List(int)), int);
+var queued : (Owner, Epoch);
 let still_waiting = queued | join(ready_jobs, (o, (age, _)) -> (o, age));
 let needed = ready_jobs | map((o, _) -> (o, ()));
 let arrivals = needed - (needed | join(still_waiting, (o, _) -> (o, ())));

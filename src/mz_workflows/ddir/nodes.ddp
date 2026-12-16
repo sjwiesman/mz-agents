@@ -10,9 +10,12 @@
 -- A node also carries its wake time and a gap bit for a paused range.
 -- An edge records the answer the parent consumed. This lets us replace
 -- a child without rewriting every parent if the answer stays equal.
-let returns = input 4 : (int, ((List(int), List(int)), (List(int), int, int)));
-let evidence = input 5 : (int, ((List(int), List(int)), (int, List(int), List(int), List(int), int)));
-let calls = input 10 : (int, ((List(int), List(int)), (int, (List(int), List(int)), List(int), int)));
+struct Node = { result: Text, deadline: Millis, gap: int };
+struct Read = { position: int, source: Text, key: Text, value: Text, blocked: int };
+struct Edge = { position: int, child: Question, expected: Text, seal: int };
+let returns = input 4 : (Ticket, (Question, Node));
+let evidence = input 5 : (Ticket, (Question, Read));
+let calls = input 10 : (Ticket, (Question, Edge));
 
 -- A worker may produce many calls. One OCC write covers the whole batch.
 -- Every join below uses the same winners. A lost ticket leaves no cached
@@ -24,9 +27,9 @@ let touched = answers | map((n, _) -> (n, ()));
 
 -- Start with the previous graph. Replacing a node also replaces all of
 -- its reads and outgoing edges, including any that disappeared entirely.
-var nodes : (((List(int), List(int)), (List(int), List(int))), (List(int), int, int));
-var reads : (((List(int), List(int)), (List(int), List(int))), (int, List(int), List(int), List(int), int));
-var links : (((List(int), List(int)), (List(int), List(int))), (int, (List(int), List(int)), List(int), int));
+var nodes : (NodeKey, Node);
+var reads : (NodeKey, Read);
+var links : (NodeKey, Edge);
 let candidates = nodes - (nodes | join(touched, (n, (v, _)) -> (n, v))) + answers;
 let next_reads = reads - (reads | join(touched, (n, (v, _)) -> (n, v))) + observations;
 let next_links = links - (links | join(touched, (n, (v, _)) -> (n, v))) + edges;
@@ -35,7 +38,7 @@ let next_links = links - (links | join(touched, (n, (v, _)) -> (n, v))) + edges;
 --
 -- Removing A17 retires its graph even if a late reply just arrived.
 -- A duplicate or loading driver holds its graph but cannot publish it.
-let roots = candidates | filter(((_, (_, args)), _) -> (args len, 0) eq)
+let roots = candidates | filter((n : NodeKey, _) -> (n.question.args len, 0) eq)
     | map(((o, q), _) -> (o, (o, q)));
 let known = roots | map((o, _) -> (o, ()));
 let absent = known - (known | join(present, (o, _) -> (o, ())));
@@ -48,7 +51,7 @@ let anchors = attached | map((_, n) -> (n, ()));
 -- Walk edges down from every root. A changed branch can disconnect a
 -- whole subtree. Shared callees stay until the last path disappears.
 reach: {
-    let children = keep | join(next_links, ((o, _), (_, (_, q, _, _))) -> ((o, q), ()));
+    let children = keep | join(next_links, ((o, _), (_, edge : Edge)) -> ((o, edge.child), ()));
     set keep = anchors + children | distinct;
 }
 let graph = candidates | join(reach::keep, (n, (v, _)) -> (n, v));
@@ -60,9 +63,9 @@ set links = current_links;
 
 -- The inspection demo compares the exact evaluations that supplied a
 -- read. An equal result can have a new evaluation and different evidence.
-var versions : (((List(int), List(int)), (List(int), List(int))), int);
+var versions : (NodeKey, Epoch);
 let fresh_versions = touched | map((n, _) -> ((), n)) | join(tick, (_, (n, e)) -> (n, e));
 let all_versions = versions - (versions | join(touched, (n, (v, _)) -> (n, v))) + fresh_versions;
 let recorded = all_versions | join(reach::keep, (n, (v, _)) -> (n, v));
 set versions = recorded;
-output "witnesses" = current_reads | join(recorded, (n, ((_, s, k, _, _), e)) -> (s, (k, n, e)));
+output "witnesses" = current_reads | join(recorded, (n, (read : Read, e)) -> (read.source, (read.key, n, e)));

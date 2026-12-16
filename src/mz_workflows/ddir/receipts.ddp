@@ -8,10 +8,10 @@
 -- Request and Record follow the field order of the Python tuples in providers.py.
 -- A negative delay means no automatic promotion or expiration. The owner
 -- and the exact question come from the same winning node as its reads.
-struct Request = { kind: int, name: List(int), key: List(int), target: List(int), update: int, delay: int };
-struct Intent = { position: int, resource: List(int), request: Request, awaited: int, expected: List(int) };
-let intents = input 11 : (int, ((List(int), List(int)), Intent));
-var uses : (((List(int), List(int)), (List(int), List(int))), Intent);
+struct Request = { kind: int, name: Text, key: Text, target: Text, update: int, delay: int };
+struct Intent = { position: int, resource: Text, request: Request, awaited: int, expected: Text };
+let intents = input 11 : (Ticket, (Question, Intent));
+var uses : (NodeKey, Intent);
 let offered = owners | join(intents, (_, (o, (q, intent))) -> ((o, q), intent));
 let carry = uses - (uses | join(touched, (n, (intent, _)) -> (n, intent)));
 let attached_uses = carry + offered | join(reach::keep, (n, (intent, _)) -> (n, intent));
@@ -28,16 +28,16 @@ let by_resource = attached_uses | map((n, intent : Intent) ->
 -- A local allocation uses the same receipt format. It needs no worker
 -- slot. Its verdict at the close of E becomes readable at E + 1.
 struct Record = {
-    owner: (List(int), List(int)), request: Request, operation: List(int),
-    answer: List(int), success: int, since: int, expires: int
+    owner: Owner, request: Request, operation: Text,
+    answer: Text, success: int, since: Millis, expires: Millis
 };
-var local_records : (List(int), Record);
+var local_records : (Text, Record);
 let settled = external + local_records;
 
 -- Keep the last successful external state, including a transferred hold.
 -- Undo removes it. A refusal leaves the previous receipt in force. An
 -- observation refusal is itself an answer and has no expiry.
-var records : (List(int), Record);
+var records : (Text, Record);
 let applied = settled | filter((_, r : Record) ->
     ((r.request.kind, 0) eq, (r.success, 1) eq) any);
 let previous_receipts = records - (records | join(applied, (r, (v, _)) -> (r, v)));
@@ -55,11 +55,11 @@ set records = active;
 -- Refusals are specific to an owner, lifecycle and target. They cease
 -- to apply when the resource moves. Keep the operation that supplied the
 -- refusal so the worker can record it as evidence just like a receipt.
-var refused : (List(int), Record);
+var refused : (Text, Record);
 let rejected = settled - applied;
 -- A declined hold can become possible after a restock or release.
 -- Watch only its own partitions. A declined commit stays definitive.
-var watched : (List(int), (List(int), int, int, int, int));
+var watched : (Text, (Text, int, int, int, int));
 let snapshots = preliminary | map(((k, _), (a, p, n, h)) -> ((k, a, p, n, h), ()));
 let stable = watched | map((r, snap) -> (snap, r)) | join(snapshots, (snap, (r, _)) -> (r, snap));
 let refresh = watched - stable | map((r, _) -> (r, ())) | distinct;

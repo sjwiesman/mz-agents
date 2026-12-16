@@ -7,7 +7,7 @@
 --
 -- A definitive provider outcome belongs to its original assignment.
 -- Skips have no settlement and cannot retire any charge.
-let settlements = input 12 : ((int, int), (List(int), Record));
+let settlements = input 12 : (AssignmentId, (Text, Record));
 let external = settlements
     | join(busy, (_, ((r, answer), (fn, key))) -> ((fn, key, r), answer))
     | filter(((fn, key, r), _) -> ((fn len, 0) eq, (key, r) eq) all)
@@ -17,7 +17,7 @@ let external = settlements
 -- Store (partition, units, observable, arguments, TTL) only until the
 -- matching purchase returns. A refusal also requires a clean count. The
 -- permanent acquisition receipt remains the deduplication authority.
-var acquisitions : ((List(int), List(int)), (List(int), int, List(int), List(int), int));
+var acquisitions : ((Text, Json), SampleRequest);
 let returned = external | filter((_, record : Record) -> (record.request.kind, 2) eq)
     | map((r, record : Record) -> ((r, record.request.target), ()));
 let applied_stock = acquisitions | join(returned, (key, (v, _)) -> (key, v));
@@ -31,11 +31,11 @@ let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
 -- at S can retire settlements through S. If any purchase is still busy
 -- or settled after S, discard the entire count and ask again. This
 -- conservative rule needs neither cumulative sales nor an external lock.
-var unsettled : (List(int), (int, int, List(int), List(int), int));
+var unsettled : (Text, (int, int, Text, Text, int));
 let newly_due = applied_stock | map((_, v) -> ((), v))
     | join(tick, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
 let awaiting = unsettled + newly_due;
-let reports = input 27 : ((int, int), (List(int), int, int));
+let reports = input 27 : (AssignmentId, (Text, int, Millis));
 let valid_reports = reports | join(busy)
     | filter((_, ((k, _, _), (fn, r))) -> ((fn len, 0) eq, (k, r) eq) all)
     | map(((_, start), ((k, amount, end), _)) -> (k, (start, amount, end)));
@@ -52,7 +52,7 @@ let reconcile = covered | map((k, (n, _, _, _, _)) -> (k, (0, n) sub));
 
 -- A negative reply suppresses new requests until TTL but supplies no
 -- balance. A purchase invalidates the previous count immediately.
-var samples : (List(int), (int, int));
+var samples : (Text, (int, Millis));
 let replaced_counts = (newly_due | map((k, _) -> (k, ())))
     + (clean | map((k, _) -> (k, ()))) | distinct;
 let earlier_counts = samples - (samples | join(replaced_counts, (k, (v, _)) -> (k, v)));

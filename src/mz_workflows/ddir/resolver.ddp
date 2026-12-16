@@ -16,14 +16,14 @@
 --
 -- writes is 0 for a read and 1 for a write. seen bounds the latest version
 -- this access accepts. Zero means "only if nobody has written this key".
-struct AccessKey = { ticket: int, key: (List(int), List(int)), writes: int };
-struct Access = { seen: int, epoch: int, value: List(int) };
+struct AccessKey = { ticket: Ticket, key: (Text, Text), writes: int };
+struct Access = { seen: Epoch, epoch: Epoch, value: Text };
 let accesses = input 0 : (AccessKey, Access);
 
 -- At the start of epoch E, heads holds the closing state of E-1.
 -- A missing key has version zero.
-struct Head = { version: int, value: List(int) };
-var heads : ((List(int), List(int)), Head);
+struct Head = { version: Epoch, value: Text };
+var heads : ((Text, Text), Head);
 
 -- Index every check by key and every proposed change by ticket. Reads can
 -- invalidate a whole ticket even though they never change the head.

@@ -7,31 +7,34 @@
 -- The source projects numbers alongside the original row. Join back to
 -- the unique ready row so a duplicate, even a malformed duplicate, can
 -- never authorize a debit. A missing limit means wait, not zero.
-let limits_in = input 15 : ((List(int), List(int)), (List(int), int, int));
+let limits_in = input 15 : (RowKey, (Text, int, int));
 let authoritative = ready | map((s, (k, _)) -> ((s, k), ()));
 let supply = sampled + (limits_in | join(authoritative, (_, ((lane, amount, price), _)) -> (lane, (amount, price))));
-let members = input 16 : ((List(int), List(int)), (List(int), List(int)));
-let labels = input 17 : ((List(int), List(int)), (List(int), List(int)));
-let final_names = input 22 : (List(int), ());
+-- A single driver can propose a whole page of different business keys.
+struct BusinessKey = { workflow: Text, key: Text };
+let members = input 16 : (Owner, BusinessKey);
+let labels = input 17 : (RowKey, (Text, Json));
+let final_names = input 22 : (Text, ());
 
 -- A page shares a single ticket. The whole page must pass every check.
 -- Only a success can require review. A shortage binds immediately.
 struct Proposal = {
-    key: (List(int), List(int)), id: List(int), body: List(int),
-    success: List(int), shortage: List(int), pending: int
+    key: BusinessKey, id: Text, body: Json,
+    success: Json, shortage: Text, pending: int
 };
-struct Leg = { lane: List(int), consumed: int, credited: int, pending: int };
-let proposals_in = input 18 : (int, Proposal);
-let legs = input 19 : (int, Leg);
-let branches = input 20 : (int, ((List(int), List(int), List(int)), (int, List(int))));
-let negatives = input 21 : (int, (List(int), List(int))) | distinct;
+struct Leg = { lane: Text, consumed: int, credited: int, pending: int };
+let proposals_in = input 18 : (Ticket, Proposal);
+let legs = input 19 : (Ticket, Leg);
+let branches = input 20 : (Ticket, (ChoiceKey, (int, Json)));
+let negatives = input 21 : (Ticket, BusinessKey) | distinct;
 let entries = proposals_in | join(owners, (t, (entry, _)) -> (t, entry));
 
 -- Resolve existing holds first. A choice names the exact admission,
 -- source and allowed label. All three must match. The first closed cut
 -- with a match consumes the choices, even if no worker is free. Preserve
 -- the full evidence row for the application, including reviewer details.
-var choices : ((List(int), List(int), List(int)), (int, List(int)));
+struct ChoiceKey = { source: Text, admission: Text, label: Text };
+var choices : (ChoiceKey, (int, Json));
 let votes = labels | join(authoritative, ((s, id), ((label, body), _)) -> ((s, id, label), body));
 let resolutions = votes | join(choices, ((_, id, _), (body, (ok, result))) -> (id, (ok, result, body)));
 let resolved = resolutions | map((id, _) -> (id, ()));
@@ -42,13 +45,13 @@ let remaining_choices = old_choices - (old_choices | join(resolved, (id, (v, _))
 -- reserved at entry. Buying 50 at $1 holds $50. A move to $2 leaves
 -- the hold at $50. Approval replaces it with 50 live units worth $100.
 -- A rejection simply erases the hold. Neither outcome needs a new price.
-var holds_by_id : (List(int), (List(int), int, int));
+var holds_by_id : (Text, (Text, int, int));
 let released = holds_by_id | join(resolutions, (id, (leg, _)) -> (id, leg));
 let converted = holds_by_id | join(resolutions)
     | filter((_, (_, (ok, _, _))) -> (ok, 1) eq)
     | map((_, ((lane, net, _), _)) -> (lane, net));
 let continuing = holds_by_id - released;
-var units : (List(int), int);
+var units : (Text, int);
 let opening = units + converted + reconcile | sum;
 let fixed_cost = continuing | map((_, (lane, _, amount)) -> (lane, amount)) | sum;
 
@@ -62,7 +65,7 @@ let room = free_zero + (supply | join(used, (k, ((cap, p), u)) -> (k, ((cap, u) 
 -- Each leg quotes gross consumption and credit separately. Credits
 -- apply only after success, so a transfer cannot fund its own debit.
 -- Earlier tickets can change the available amount in this same epoch.
-struct PricedLeg = { lane: List(int), gross: int, net: int, pending: int, price: int, room: int };
+struct PricedLeg = { lane: Text, gross: int, net: int, pending: int, price: int, room: int };
 let needs = legs | map((t, leg : Leg) -> (leg.lane, (t, leg.consumed, leg.credited, leg.pending)));
 let unpriced = needs - (needs | join(room, (k, (v, _)) -> (k, v)));
 let waiting = unpriced | map((_, (t, _, _, _)) -> (t, ())) | distinct;
@@ -76,10 +79,10 @@ let priced = needs | join(room, (lane, ((t, consumed, credited, pending), (amoun
 -- the same protection against an earlier publication. A pending binding
 -- is invisible to readers until its choice is resolved.
 struct Decision = {
-    id: List(int), start: int, body: List(int), value: List(int),
-    pending: int, proof: List(int), end: int
+    id: Text, start: Millis, body: Json, value: Json,
+    pending: int, proof: Text, end: Millis
 };
-var decisions : ((List(int), List(int)), Decision);
+var decisions : (BusinessKey, Decision);
 let taken_keys = decisions | map((k, _) -> (k, ()));
 let closed_keys = decisions | map((k, d : Decision) -> (d.id, (k, d.pending)))
     | join(resolved, (_, ((k, _), _)) -> (k, ()));
@@ -172,7 +175,7 @@ let final_drivers = driving | map(((fn, k), v) -> (fn, (k, v)))
 let valid_members = members | map((o, _) -> (o, ())) | distinct;
 let malformed = final_drivers - (final_drivers | join(valid_members, (o, (v, _)) -> (o, v)));
 let revision = resolve::accepted | filter((t, _) -> (t, 0) eq) | map((_, _) -> ((), ())) | distinct;
-var parked : ((), (List(int), List(int)));
+var parked : ((), Owner);
 let still_parked = parked - (parked | join(revision, (_, (o, _)) -> ((), o)));
 let asleep_final = still_parked + (waiting | join(owners, (_, (_, o)) -> ((), o))) | distinct;
 set parked = asleep_final;
