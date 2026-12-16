@@ -6,16 +6,18 @@
 -- for each key independently, ticket 2 would block 3 even though 2 lost X.
 --
 -- We need two kinds of time. A root variable carries the last winning write
--- across epochs. A nested scope settles conflicts WITHIN this epoch. Only
+-- across epochs. A nested scope settles conflicts within this epoch. Only
 -- successful writes leave that scope. Neither loop calls a Python worker.
 
--- The bridge supplies one row per distinct (ticket, key), present for this
--- epoch only. A ticket is a positive integer. Lower tickets go first.
--- A key is a pair of UTF-8 strings (scope, identity). Use the bytes directly
--- so two different keys can never collide, even if both contain colons.
+-- Each access describes one dependency or proposed write for this epoch.
+-- The workflow engine writes an owner key for a worker reply and revision
+-- keys for source changes. A final decision also reads those revisions.
+-- Keeping scope and identity separate prevents collisions between names
+-- that contain punctuation.
 --
--- writes is 0 for a read and 1 for a write. seen bounds the latest version
--- this access accepts. Zero means "only if nobody has written this key".
+-- writes is 0 for a read and 1 for a write. seen is the last epoch this
+-- proposal could have observed. Zero accepts only a previously unwritten
+-- key.
 struct AccessKey = { ticket: Ticket, key: (Text, Text), writes: int };
 struct Access = { seen: Epoch, epoch: Epoch, value: Text };
 let accesses = input "accesses" : (AccessKey, Access);
@@ -25,17 +27,18 @@ let accesses = input "accesses" : (AccessKey, Access);
 struct Head = { version: Epoch, value: Text };
 var heads : ((Text, Text), Head);
 
--- Index every check by key and every proposed change by ticket. Reads can
--- invalidate a whole ticket even though they never change the head.
+-- Every key needs a freshness check, even a key the worker only read.
+-- The proposed writes tell us what to remember if every check passes.
 let checks = accesses | map((a : AccessKey, read : Access) -> (a.key, (a.ticket, read.seen)));
 let writes = accesses
     | filter((a : AccessKey, _) -> (a.writes, 1) eq)
     | map((a : AccessKey, write : Access) ->
         (a.ticket, (a.key, Head { version = write.epoch, value = write.value })));
 
--- First discard tickets that could not pass even if they ran alone.
--- A key updated after the observed cut makes the read stale. The other two
--- tests reject impossible cuts. The current epoch is still open for writes.
+-- A ticket can already be stale before competing with any other ticket. If
+-- a guarded price went from $4 to $5 and back to $4, the revision still
+-- changed. Only a closed epoch can be a valid snapshot, so a negative epoch
+-- or one that is still open cannot justify a write.
 let stale = checks
     | join(heads, (_, ((t, seen), head : Head)) -> (t, (seen, head.version)))
     | filter((_, (seen, version)) -> (seen, version) lt)
@@ -47,10 +50,11 @@ let negative = checks
     | filter((_, (_, seen)) -> (seen, 0) lt)
     | map((_, (t, _)) -> (t, ()));
 
--- Now let earlier winners veto later readers and writers of the same key.
--- In our example 2 initially appears to block 3. Once 1 vetoes 2, all of
--- 2's writes disappear together. The veto of 3 disappears with them.
--- Each answer depends only on smaller ticket numbers, so the earliest
+-- Only earlier winners can veto a reader or writer of the same key. In the
+-- example, 2 initially appears to block 3. Once 1 vetoes 2, all of 2's
+-- writes disappear together. The veto of 3 disappears with them.
+--
+-- Each verdict depends only on smaller ticket numbers. The earliest
 -- undecided ticket settles on each round. Independent keys settle together.
 resolve: {
     let accepted = writes - (writes(t, change) * retry(t, _) |- (t, change));
@@ -73,5 +77,9 @@ let closing = heads - replaced + changed;
 -- Feed the closing state into the next epoch. The proposal rows expire
 -- then, but their successful writes survive. Empty epochs preserve all heads.
 set heads = closing;
+
+-- These outputs expose the resolver in isolation. Workflow rules use
+-- accepted writes directly. Winning here gives permission to replace
+-- evidence. The graph still has to check whether that evidence is true.
 output "current" = closing;
 output "retry" = resolve::retry;

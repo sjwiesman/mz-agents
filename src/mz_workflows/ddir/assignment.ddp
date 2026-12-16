@@ -6,6 +6,9 @@
 let occupied = held | map((id : AssignmentId, _) -> (id.slot, ()));
 let running = held | map((_, job) -> (job, ()));
 let free = slots - (slots(slot, ()) * occupied(slot, _) |- (slot, ()));
+
+-- Demand can persist across many epochs. A running owner or resource cannot
+-- start again just because the desired work changed mid-call.
 let ready_jobs = demand - (demand(job, v) * running(job, _) |- (job, v));
 
 -- Give every waiting job a place in line. Suppose A and B need work
@@ -36,11 +39,17 @@ pair: {
 -- A paired job leaves the queue. Its assignment stays in busy until
 -- a matching completion arrives, even if the driver disappears meanwhile.
 set queued = line - (line(job, age) * pair::matched(job, _) |- (job, age));
+
+-- The assignment epoch pins every fetch for this job. A new payload
+-- arriving later can make the result stale, but cannot change what this
+-- worker sees.
 let selected = pair::matched | map((job, slot) -> ((), (job, slot)))
     | join(tick, (_, ((job, slot), epoch)) -> (job, AssignmentId { slot, epoch }));
 let assigned = selected | join(ready_jobs, (job, (id, v)) -> (id, (job, v)));
 set busy = held + (assigned | map((id, (job, _)) -> (id, job)));
--- The bridge dispatches a service using the resource as its argument.
+
+-- Only the wire uses an empty workflow name for service. The resource lets
+-- providers.py look up the exact offer at the epoch of assignment.
 output "assigned" = assigned | map((id, (job, call)) ->
     (id, (job match (Service (r -> ("", r)), Evaluate (owner -> owner)), call)));
 

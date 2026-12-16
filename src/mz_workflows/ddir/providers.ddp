@@ -10,6 +10,10 @@ let asleep = sleeping - awake;
 let safe_sleep = asleep - (asleep(n, ()) * invalid(n, _) |- (n, ()));
 let complete_or_asleep = complete_owners + (safe_sleep | map(((o, _), _) -> (o, ()))) | distinct;
 let decided = complete_or_asleep(o, ()) * !collisions(o, _) |- (o, ());
+
+-- A declaration says what the owner wants to keep. A complete decision can
+-- also authorize removing a previous hold by omitting it. Until then,
+-- silence about a resource proves nothing.
 let desired = by_resource | filter((_, (_, _, req : Request, _)) -> (req.kind, () inject Observe) ne)
     | map((r, ((o, _), _, req, _)) -> ((o, r), req));
 let complete_requests = desired | map(((o, r), req) -> (o, (r, req)))
@@ -26,15 +30,21 @@ let requests_by_owner = waiting_for | map((r, (o, req)) -> (o, (r, req)));
 let unambiguous = requests_by_owner(o, pair) * !collisions(o, _) |- (o, pair);
 let requested = complete_requests + (unambiguous | map((o, (r, req)) -> (r, (o, req)))) | distinct;
 
--- The worker can install a new resource, change its own hold, or adopt
--- an exact hold after the declared delay. A permanent receipt never
--- reopens. The empty pair here means no previous target or receipt.
--- A definitive commit refusal fences the resource for every owner.
--- Only readers asking for that exact target can consume the refusal.
+-- Which transitions are still possible for this resource?
+--
+-- A resource without a receipt can accept a new request. A successful
+-- commit or promotion closes it permanently. A definitive commit refusal
+-- also closes it for every owner, though only a reader asking for the exact
+-- target can consume the refusal.
 let final_refusals = failures | filter((_, r : Record) -> (r.request.kind, () inject Commit) eq)
     | map((r, _) -> (r, ())) | distinct;
 let occupied_resources = (active | map((r, _) -> (r, ()))) + final_refusals | distinct;
 let initial = requested(r, v) * !occupied_resources(r, _) |- (r, v);
+
+-- An offer describes one proposed transition. The provider needs the old
+-- target and its receipt to replace or undo a hold. The prior operation ID
+-- ties a promotion to that exact hold. Its start time determines when
+-- promotion is allowed.
 struct Offer = {
     owner: Owner, request: Request, old: Text,
     receipt: Text, prior: Text, since: Millis
@@ -42,6 +52,10 @@ struct Offer = {
 let create = initial | map((r, (owner, request)) -> (r, Offer {
     owner, request, old = (0, 0) range, receipt = (0, 0) range, prior = (0, 0) range, since = 0
 }));
+
+-- Only the current owner can change a hold. A different target requires
+-- explicit permission to update. A refused replacement must leave the old
+-- hold available for later cleanup.
 let holds = active | filter((_, r : Record) -> (r.request.kind, () inject Maintain) eq);
 let own = requested | join(holds)
     | filter((_, ((o, _), held : Record)) -> (o, held.owner) eq);
@@ -52,6 +66,9 @@ let replace_hold = own
         owner, request, old = held.request.target, receipt = held.outcome unwrap,
         prior = held.operation, since = held.since
     }));
+
+-- Promotion makes an existing hold permanent without delivering it again.
+-- The target must still match when the delay elapses.
 let transfers = own
     | filter((_, ((_, req : Request), held : Record)) ->
         ((req.target, held.request.target) eq, (req.delay, 0) ge) all)
@@ -61,6 +78,9 @@ let transfers = own
             old = target, receipt = held.outcome unwrap, prior = held.operation, since = held.since
         })))
     | join(clock);
+
+-- A hold that has reached its deadline can compete for service now. Future
+-- deadlines belong to the timer, so no worker sits idle waiting for one.
 let promote = transfers | filter((_, ((due, _, _), now)) -> (due, now) le)
     | map((_, ((_, r, v), _)) -> (r, v));
 let promotions = transfers | filter((_, ((due, _, _), now)) -> (due, now) gt)
@@ -76,6 +96,9 @@ let cleanup = decided + (clearable | map((fn, k) -> ((fn, k), ()))) | distinct;
 let owned = holds | map((r, held : Record) ->
     (held.owner, (r, held.request, held.operation, held.outcome unwrap, held.since)))
     | join(cleanup, (o, ((r, req, op, answer, since), _)) -> ((o, r), (req, op, answer, since)));
+
+-- Changing the requested value is a replacement, never an implicit release.
+-- Undo is available only when the resource itself is no longer wanted.
 let still_wanted = desired | map((key, _) -> (key, ())) | distinct;
 let removed = owned(key, v) * !still_wanted(key, _) |- (key, v);
 let undo = removed | map(((owner, r), (Request { name, key, target, .. }, prior, receipt, since)) ->
@@ -84,8 +107,9 @@ let undo = removed | map(((owner, r), (Request { name, key, target, .. }, prior,
         old = target, receipt, prior, since
     }));
 
--- Resource ownership is the reservation. Choose one target before
--- assigning a slot. A refused target cannot retry against unchanged state.
+-- A refusal suppresses exactly the failed request while its evidence holds.
+-- Multiple owners may still want an unclaimed resource. Choose one offer
+-- per resource in a stable order before competing for budget or a worker.
 let proposals_for_service = create + replace_hold + promote + undo;
 let denied = failures | map((r, record : Record) ->
     ((r, record.owner, record.request.kind, record.request.target), ())) | distinct;
@@ -94,6 +118,10 @@ let indexed = proposals_for_service | map((r, offer : Offer) ->
      (offer.request.name, offer.request.key, offer.request.update, offer.request.delay,
       offer.old, offer.receipt, offer.prior, offer.since)));
 let permitted = indexed(key, v) * !denied(key, _) |- (key, v);
+
+-- The minimum is over the complete offer, starting with owner. The other
+-- contenders remain declarations and can become eligible if this offer goes
+-- away.
 let options = permitted
     | map(((r, owner, kind, target), (name, key, update, delay, old, receipt, prior, since)) ->
         (r, Offer {

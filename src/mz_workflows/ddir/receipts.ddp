@@ -1,24 +1,36 @@
--- What does it mean to wait for a receipt?
+-- What does the worker depend on?
 --
--- A declaration may stand alone, stop at a missing receipt, or depend on
--- an answer. An observation compares the exact signed answer bytes. An
--- action compares the operation ID that supplied its receipt.
+-- An intent records a request at a particular position in a proof. Declared
+-- means the workflow asked for an action and continued. Waiting means it
+-- stopped for lack of an answer. Consumed records the answer it used,
+-- including a refusal if the provider declined.
 enum Expectation = Declared | Waiting | Consumed Text;
 enum Outcome = Success Text | Refusal Text;
--- Operation order is the Python tag order and breaks ties in provider min.
+
+-- Observe reads an external value. Maintain holds a reversible effect.
+-- Commit makes an effect permanent. Promote adopts an existing hold
+-- permanently. Undo releases it. Sample refreshes a stock count. Keep this
+-- order in sync with the integer tags in providers.py.
 enum Operation = Observe | Maintain | Commit | Promote | Undo | Sample;
--- Negative delay disables automatic promotion or expiry.
+
+-- The resource identifies what can have only one applied state. The target
+-- is the requested value or query arguments. update grants permission to
+-- change a hold. A negative delay disables promotion or expiry.
 struct Request = { kind: Operation, name: Text, key: Text, target: Text, update: int, delay: Millis };
 struct Intent = { position: int, resource: Text, request: Request, expectation: Expectation };
 
--- Python feeds tuples. Branch converts a tag to a variant. At output
--- boundaries, enlist unweave .0 head extracts the tag from one variant.
+-- The wire carries integer tags and optional bytes. Decode them here so an
+-- absent answer has a different meaning from a declaration that never asked
+-- for one. Keep the tuple layouts in sync with providers.py.
 struct WireRequest = { kind: int, name: Text, key: Text, target: Text, update: int, delay: Millis };
 struct WireIntent = { position: int, resource: Text, request: WireRequest, awaited: int, expected: Text };
 struct WireRecord = {
     owner: Owner, request: WireRequest, operation: Text,
     answer: Text, success: int, since: Millis, expires: Millis
 };
+
+-- An empty expected value can mean that a caller continued without asking,
+-- or that it stopped to wait. The awaited flag disambiguates those cases.
 let intents = input "intents" : (Ticket, (Question, WireIntent))
     | map((t, (q, (position, resource, (kind, name, key, target, update, delay), awaited, expected))) ->
         let unanswered = (awaited, () inject Waiting, () inject Declared) select in
@@ -27,6 +39,10 @@ let intents = input "intents" : (Ticket, (Question, WireIntent))
             request = Request { kind = ((), kind) branch Operation, name, key, target, update, delay },
             expectation = (expected len, expected inject Consumed, unanswered) select
         })));
+
+-- Intents belong to the proof that declared them. A new branch can drop an
+-- intent before the provider returns. The receipt belongs to the resource
+-- and can outlive that branch.
 var uses : (NodeKey, Intent);
 let offered = owners | join(intents, (_, (o, (q, intent))) -> ((o, q), intent));
 let carry = uses - (uses(n, intent) * touched(n, _) |- (n, intent));
@@ -53,6 +69,9 @@ let applied = settled | filter((_, r : Record) ->
 let previous_receipts = records - (records(r, v) * applied(r, _) |- (r, v));
 let keep_receipts = applied | filter((_, r : Record) -> (r.request.kind, () inject Undo) ne);
 let receipts = previous_receipts + keep_receipts;
+
+-- An expired observation stops satisfying reads at its deadline. Include
+-- future expiries in the next wakeup even if no source rows are changing.
 let expiring = receipts | filter((_, r : Record) -> (r.expires, 0) gt)
     | map((r, record : Record) -> ((), (r, record.expires))) | join(clock);
 let expired = expiring | filter((_, ((_, end), now)) -> (end, now) le)
@@ -77,6 +96,10 @@ let forgotten = refresh + (applied | map((r, _) -> (r, ()))) | distinct;
 let refused_now = refused + rejected;
 let failures = refused_now(r, v) * !forgotten(r, _) |- (r, v);
 set refused = failures;
+
+-- An unsuccessful update can leave two facts about one resource. The old
+-- target still holds and the new target was refused. The worker needs both
+-- to answer a fetch for either target.
 let outcomes = active + failures;
 output "receipts" = outcomes | map((r, record : Record) ->
     let (kind, name, key, target, update, delay) = record.request in
@@ -84,8 +107,10 @@ output "receipts" = outcomes | map((r, record : Record) ->
     (r, (record.owner, (kind enlist unweave .0 head, name, key, target, update, delay),
          record.operation, answer, success, record.since, record.expires)));
 
--- An exact committed target can supply every owner. A hold belongs only
--- to its declaring owner. A refusal fences other commits to this target.
+-- Availability here must agree with the fetch rules in providers.py. A
+-- successful permanent effect on the exact target can satisfy any owner. A
+-- commit refusal can answer another commit for that target. Other receipts
+-- require the same owner and kind of request.
 let awaited = by_resource | filter((_, (_, _, _, expectation)) -> (expectation, () inject Declared) ne);
 let available = awaited | join(outcomes)
     | filter((_, (((owner, _), _, req : Request, _), record : Record)) ->
@@ -100,6 +125,11 @@ let available = awaited | join(outcomes)
     | map((_, ((node, position, req : Request, expectation), record : Record)) ->
         let observed = (req.kind, () inject Observe) eq in
         ((node, position), (expectation, (observed, record.outcome unwrap, record.operation) select)));
+
+-- A newly available answer wakes a waiter. A consumer wakes if its answer
+-- changed or disappeared. Compare signed answer bytes for observations and
+-- operation IDs for effects, since a new effect can return the same
+-- payload.
 let read_back = available | map((np, _) -> (np, ()));
 let mismatch = available | filter((_, (expected, actual)) -> (expected, actual inject Consumed) ne)
     | map((np, _) -> (np, ()));

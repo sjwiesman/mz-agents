@@ -22,6 +22,9 @@ from .codec import Update
 from .providers import Check, Settlement, answers, costs, deliver, intents, local_history
 from .server import RESOLVER, ROOT, Server, pulse, server
 
+# The pump is the only writer to the dataflow. Each input must advance even on a turn with no
+# rows for that input. Otherwise a downstream decision could still be waiting for evidence from
+# this epoch.
 INPUTS = (
     "accesses",
     "bindings",
@@ -66,10 +69,16 @@ PARTS = (
     "assignment",
 )
 PROGRAM = RESOLVER + "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
+
+# The pump follows changes to the tails. Workers ask point questions against the lookups,
+# sometimes long after the pump has moved on. That difference determines how much history each
+# output must retain.
 TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations", "next_timer")
 LOOKUPS = ("blocked", "duplicates", "rows", "reuse", "seals", "offers", "receipts", "limits")
 
 
+# The epoch pins DDIR reads. Millis is the source time the workflow sees as read_at. Replaying a
+# fetch must agree on both, even if new inputs arrived in between.
 @dataclass(frozen=True)
 class Assignment:
     slot: int
@@ -112,14 +121,21 @@ class Completion:
     proofs: list[Proof]
     cached: dict[str, tuple[Question, str]]
 
+    # Changing the driver changes the root's evidence. Changing a helper argument asks a
+    # different question. nodes.ddp uses the empty argument marker to distinguish the two.
     def question(self, node: Proof) -> Question:
         return Question(node.fn, "" if node.fn == self.job.owner[0] else node.args)
 
     def changes(self, ticket: int, epoch: int, app: App):
         job = self.job
+        # Returning the slot is unconditional. Replacing a proof depends on the owner still
+        # being at the version the worker could have seen. These two facts travel together even
+        # when the ticket loses.
         yield from pulse("done", (job.slot, job.epoch), (), epoch)
         yield from pulse("accesses", (ticket, job.owner, 1), (job.epoch, epoch, self.proofs[-1].eid), epoch)
 
+        # A final workflow proposes permanent business decisions. admission.ddp resolves them
+        # against current capacity and any previous claims on the same keys.
         if isinstance(root := self.proofs[-1], FinalProof):
             yield from decision(app, job, root, ticket, epoch)
             return
@@ -148,6 +164,8 @@ class Completion:
                 yield from pulse("costs", ticket, (q, cost), epoch)
             for intent in intents(node, app):
                 yield from pulse("intents", ticket, (q, intent), epoch)
+            # Keep the value that justified the caller alongside the child it came from. A later
+            # run of that child can change its dependencies without changing this answer.
             for pos, child in node.children.items():
                 target, result = answers[child]
                 seal = node.proposal is not None and pos == max(node.children)
@@ -159,6 +177,8 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
     pin = pb.Frame(
         id=uuid4().hex, read_at=str(job.millis), invoke=pb.Invoke(owner=f"{workflow}:{key}", fn=job.fn, args=job.args)
     )
+    # The ledger records exactly what this invocation was told. Only a result that accounts for
+    # those reads and calls can become evidence in the dataflow.
     ledger = Ledger(app, pin.invoke, job.millis)
     cached = {}
     await socket.send(pin.SerializeToString())
@@ -168,6 +188,8 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
             raise ProtocolError(f"worker failed: {frame.failure}")
         if frame.HasField("result"):
             return Completion(job, ledger.verify(frame.result), cached)
+        # A seal is a permanent step result. A reusable answer is still a live dependency, so
+        # the ledger needs a handle that a parent can cite in its proof.
         if frame.HasField("lookup"):
             lookup = frame.lookup
             ledger.check_lookup(lookup)
@@ -192,6 +214,8 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
             continue
         ledger.check_fetch(fetch)
         key = (fetch.source, fetch.key)
+        # Absence is meaningful only at a ready source and an unambiguous key. All three checks
+        # use the same epoch so an arriving row cannot split the answer across snapshots.
         unavailable, duplicate, rows = await asyncio.gather(
             db.peek("blocked", job.epoch, fetch.source),
             db.peek("duplicates", job.epoch, key),
@@ -237,9 +261,14 @@ async def subscribe(url: str, events: asyncio.Queue[Event]):
 
 
 async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Queue[Event]):
+    # A turn closes one epoch. A source cut brings all edits at one timestamp. A worker reply
+    # proposes evidence from an older snapshot. Local allocations can require an extra turn at
+    # the same source time to make their receipts readable.
     tails = {name: await db.tail(name) for name in TAILS}
     slots = {}
     pins = {}
+    # Install the app's naming and policy facts with the first snapshot. They stay in the
+    # dataflow for the lifetime of this deployment.
     pending = [("bindings", Update(fn.driver.name, (fn.name, fn.source))) for fn in app.functions.values() if fn.driver]
     pending.extend(("final_names", Update(fn.name)) for fn in app.functions.values() if fn.final)
     pending.extend(("local_names", Update(a.name)) for a in app.actions.values() if a.local)
@@ -256,8 +285,12 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
     drains = []
     barrier = 0
     while True:
+        # Publish local receipts to the graph before taking another event. Otherwise a source
+        # change could intervene between a local debit and its receipt.
         event = Cut(millis, []) if feedback else await events.get()
         if isinstance(event, Cut):
+            # Even a cut with no edits advances source time. After installation we can
+            # skip that turn unless a timer, reply barrier or local receipt needs it.
             millis = event.time
             if (
                 not feedback
@@ -286,6 +319,9 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
         checks = []
         history = []
         if replies and millis >= barrier:
+            # Ticket order matters only among replies admitted together. Zero is reserved for
+            # the source changes in project. Provider results identify their original
+            # assignments and need no new ticket.
             for ticket, completion in enumerate(replies, 1):
                 if isinstance(completion, Check):
                     checks.append(completion)
@@ -312,9 +348,13 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
         await db.advance(pending)
         pending.clear()
         delta = {name: tail.drain(epoch) for name, tail in tails.items()}
+        # A timer change can retract the old deadline and add its replacement in either order.
+        # Keep the new deadline if both arrived.
         for row in sorted(delta.pop("next_timer"), key=lambda r: r.diff):
             assert isinstance(row.value, int)
             due = row.value if row.diff > 0 else None
+        # Only new assignments dispatch work. A retraction merely says that an assignment was
+        # present in the preceding epoch.
         assignments = [r for r in delta.pop("assigned") if r.diff > 0]
         for row in assignments:
             assert isinstance(row.key, tuple) and isinstance(row.value, tuple)
@@ -330,6 +370,8 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
                 raise ProtocolError("invalid assignment")
             pins[slot] = epoch
             slots[slot].put_nowait(Assignment(slot, epoch, millis, (fn, row_key), callee, args))
+        # A service slot was assigned on an older snapshot. Confirm the full offer again after
+        # the barrier, before the worker can make an external change.
         for check in checks:
             rows = await db.peek("offers", epoch, check.resource)
             if not check.authorized.done():
@@ -339,6 +381,8 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
             if row.diff > 0:
                 feedback = True
                 history.append(local_history(row, epoch, millis))
+        # A reader of the mirror must not see the new balance without the operation that changed
+        # it, or the operation without the balance.
         if history:
             async with mirror.transaction():
                 await publish(mirror, epoch, delta)
@@ -348,6 +392,8 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
                     )
         else:
             await publish(mirror, epoch, delta)
+        # A drain witnesses a closed source cut with no jobs in flight or local receipts
+        # awaiting feedback. A future timer or source edit can still create more work.
         if not feedback and not pins and slots:
             for drain in drains:
                 if not drain.done():
@@ -383,6 +429,8 @@ async def listen(
     if drain is not None:
         drain.events = events
 
+    # A connection supplies one slot for this session. A named function evaluates a workflow or
+    # helper. An empty function name dispatches a provider offer.
     async def drive(socket: ServerConnection, slot: Slot):
         await events.put(slot)
         while True:
@@ -409,6 +457,8 @@ async def listen(
         finally:
             task.cancel()
 
+    # The installed projection, this runtime and each worker must agree on the manifest. The
+    # dataflow relies on the same source names and policies on all three sides.
     async with await connect(db_url) as mirror:
         if await (await mirror.execute("SELECT manifest FROM installed")).fetchall() != [(app.manifest,)]:
             raise ProtocolError("deployment mismatch")

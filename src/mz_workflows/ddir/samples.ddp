@@ -15,19 +15,26 @@ let settlements = input "settlements" : (AssignmentId, (Text, WireRecord))
             owner, request = Request { kind = ((), kind) branch Operation, name, key, target, update, delay },
             operation, outcome = (success, answer inject Success, answer inject Refusal) select, since, expires
         })));
+
+-- Use the opening set of busy workers. A reply also frees its slot in this
+-- epoch and the slot may be reassigned immediately.
 let provider_slots = busy(id, Service(resource)) |- (id, resource);
 let external = settlements(id, (resource, answer)) * provider_slots(id, resource)
     |- (resource, answer);
 
--- Store (partition, units, observable, arguments, TTL) only until the
--- matching purchase returns. A refusal also requires a clean count. The
--- permanent acquisition receipt remains the deduplication authority.
+-- An acquisition links a local purchase to the external action that can
+-- change physical stock. Keep the details needed for a fresh count until
+-- that action returns. Even a refusal requires a clean count. The permanent
+-- receipt prevents the purchase from being applied twice.
 var acquisitions : ((Text, Json), SampleRequest);
 let returned = external | filter((_, record : Record) -> (record.request.kind, () inject Commit) eq)
     | map((r, record : Record) -> ((r, record.request.target), ()));
 let applied_stock = acquisitions | join(returned, (key, (v, _)) -> (key, v));
 let unfinished_stock = acquisitions - applied_stock;
 let busy_resources = provider_slots | map((_, r) -> (r, ()));
+
+-- While a purchase might be changing a partition, even an unexpired earlier
+-- count is unsafe as the basis for another purchase.
 let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
     | join(busy_resources, (_, (k, _)) -> (k, ())) | distinct;
 
@@ -39,6 +46,9 @@ var unsettled : (Text, (int, int, Text, Text, int));
 let newly_due = applied_stock | map((_, v) -> ((), v))
     | join(tick, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
 let awaiting = unsettled + newly_due;
+
+-- Use the epoch when the count was requested. The time it arrived says
+-- nothing about whether the warehouse had seen a concurrent purchase.
 let reports = input "reports" : (AssignmentId, (Text, int, Millis));
 let valid_reports = reports((slot, start), (k, amount, end)) * provider_slots((slot, start), k)
     |- (k, (start, amount, end));
@@ -47,14 +57,21 @@ let overlap = valid_reports | join(awaiting)
     | map((k, _) -> (k, ()));
 let unsafe_sample = overlap + in_flight | distinct;
 let clean = valid_reports(k, v) * !unsafe_sample(k, _) |- (k, v);
+
+-- If a fresh count says eight, those eight already account for every
+-- settled purchase it covers. Remove the matching local charges in the same
+-- epoch or the next cart would see only six. A failed count cannot retire
+-- any charges.
 let good = clean | filter((_, (_, amount, _)) -> (amount, 0) ge);
 let covered = awaiting | join(good, (k, (v, _)) -> (k, v));
 let remaining_stock = awaiting - covered;
 set unsettled = remaining_stock;
 let reconcile = covered | map((k, (n, _, _, _, _)) -> (k, (0, n) sub));
 
--- A negative reply suppresses new requests until TTL but supplies no
--- balance. A purchase invalidates the previous count immediately.
+-- Zero is a usable count for an empty warehouse. A negative reply means the
+-- count failed. Remember that failure for its time to live (TTL) to avoid
+-- continuously polling, but give admission no supply. A settlement
+-- invalidates an old count immediately.
 var samples : (Text, (int, Millis));
 let replaced_counts = (newly_due | map((k, _) -> (k, ())))
     + (clean | map((k, _) -> (k, ()))) | distinct;
@@ -65,5 +82,9 @@ let current_counts = counts_now | map((k, v) -> ((), (k, v))) | join(clock)
     | map((_, ((k, v), _)) -> (k, v));
 set samples = current_counts;
 let sample_deadlines = current_counts | map((_, (_, end)) -> ((), end));
+
+-- A count can remain in memory while delivery is in flight. Withhold it
+-- from new buyers until it is safe to use again or a settlement replaces
+-- it.
 let usable_counts = current_counts(k, v) * !in_flight(k, _) |- (k, v);
 let sampled = usable_counts | filter((_, (n, _)) -> (n, 0) ge) | map((k, (n, _)) -> (k, (n, 1)));

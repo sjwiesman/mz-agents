@@ -15,6 +15,8 @@ from .codec import Update
 from .server import pulse
 
 
+# The integer ticket orders one batch in DDIR. Proposal.id is the admission identifier a
+# reviewer will still be able to name in a later batch.
 class Proposal(NamedTuple):
     key: tuple[str, str]
     id: str
@@ -33,9 +35,13 @@ class Leg(NamedTuple):
 
 def project(app: App, updates: list[tuple[str, Update]], epoch: int):
     """Ticket zero advances revision guards even for deletions and ABA changes."""
+    # A guard records that a key changed, independent of its value. A deletion followed by
+    # reinsertion can invalidate a final proposal even when the bytes look identical again.
     guards = set()
     tracked = app.guarded_sources() | {c.over.name for c in app.capacities.values()}
     for channel, row in updates:
+        # Loading a source changes the reliability of every read, including reads of absent
+        # rows. The source therefore has a revision of its own.
         if channel == "blocked_sources":
             if row.key in tracked:
                 guards.add(("$blocked", row.key))
@@ -46,6 +52,8 @@ def project(app: App, updates: list[tuple[str, Update]], epoch: int):
         if source not in tracked:
             continue
         guards.add(("$input", f"{len(source)}:{source}{key}"))
+        # These projections only describe possible evidence. admission.ddp still checks
+        # readiness and uniqueness. A malformed limit must never silently become zero supply.
         fields = json.loads(row.value)
         if isinstance(fields.get("outcome"), str):
             yield "labels", Update(row.key, (fields["outcome"], row.value), row.diff)
@@ -59,6 +67,8 @@ def project(app: App, updates: list[tuple[str, Update]], epoch: int):
             if not fn.final or not fn.driver or fn.driver.name != source:
                 continue
             keys = [key]
+            # A page is one indivisible decision. Emitting a partial membership list could admit
+            # the valid bookings while hiding a malformed or repeated key.
             if isinstance(fn.final, FinalPage):
                 items = fields.get(fn.final.items)
                 if not isinstance(items, list) or not 1 <= len(items) <= fn.final.limit:
@@ -77,11 +87,16 @@ def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
     fn = app.functions[proof.fn]
     work = Work(":".join(job.owner), job.fn, job.owner[1], 0, "", job.fn, job.args, None, str(job.millis))
     proposal = finalize(fn, work, proof, job.epoch)
+    # Source revisions protect ordinary reads. Permanent outputs bind only once, so the
+    # vulnerable case is an absence that could have become a publication during the run.
+    # admission.ddp checks those keys directly.
     guards = {("$" + scope, key) for scope, key in proposal.reads if scope != "final"}
     for _, source, key, value, _ in proof.reads:
         if source.startswith("@") and value is None:
             yield from pulse("negatives", ticket, (source[1:], key), epoch)
     pending = proof.pending
+    # Policy can depend on a price the workflow did not explicitly fetch. Guard that input and
+    # its readiness as part of the same proposal.
     if fn.allocation:
         for lane, leg in changes(app, fn, job.args).items():
             prefix, key = lane.split("/", 2)[1:]
@@ -105,6 +120,8 @@ def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
             ),
             epoch,
         )
+        # Record the allowed review outcomes now. A later reviewer selects a branch and cannot
+        # supply a replacement payload.
         if pending:
             for label, result in {**pending.release, pending.accept: data["encoded"]}.items():
                 yield from pulse(
@@ -116,6 +133,8 @@ def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
 
 
 def sampling(app: App, d, lane: str):
+    # An observable stock count needs to be reconciled with the physical operation that can
+    # change it. The local allocation and the provider action have separate resource identities.
     provider = app.actions[d.action].applied_by
     if not provider:
         return None

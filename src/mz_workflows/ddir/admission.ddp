@@ -1,32 +1,46 @@
 -- What can a decision spend?
 --
--- A seat has a limit of one. Two buyers may both have seen it available
--- when their work started. Each proposes a claim. Only a winning claim
--- consumes a seat, but BOTH buyers must get a permanent answer.
+-- Two buyers both saw the last seat. Each proposes a permanent answer for a
+-- different booking. Both proposals may be current, yet only one can spend
+-- the seat. The other gets its shortage answer. A stale proposal gets
+-- neither answer and can be evaluated again.
 --
--- The source projects numbers alongside the original row. Join back to
--- the unique ready row so a duplicate, even a malformed duplicate, can
--- never authorize a debit. A missing limit means wait, not zero.
+-- A lane is one partition of capacity, such as seats on flight 42. Supply
+-- gives its spending limit and the current price per unit. A sample can
+-- supply a physical count at unit price. For a source row we need proof
+-- that it is unique and ready, even if only one copy parsed as a limit.
 let limits_in = input "limits" : (RowKey, (Text, int, int));
 let authoritative = ready | map((s, (k, _)) -> ((s, k), ()));
 let supply = sampled + (limits_in | join(authoritative, (_, ((lane, amount, price), _)) -> (lane, (amount, price))));
--- A single driver can propose a whole page of different business keys.
+
+-- An owner identifies the driver that requested work. A business key
+-- identifies what can be decided once. One page of bookings has one owner
+-- and several business keys. members lists them before any worker runs.
 struct BusinessKey = { workflow: Text, key: Text };
 let members = input "members" : (Owner, BusinessKey);
 let labels = input "labels" : (RowKey, (Text, Json));
 let final_names = input "final_names" : (Text, ());
 
--- A page shares a single ticket. The whole page must pass every check.
--- Only a success can require review. A shortage binds immediately.
+-- A proposal carries the answer for one business key. Its id follows the
+-- admission through review, long after this epoch's Ticket has expired. A
+-- page shares one Ticket so its members succeed or fail together. Only a
+-- successful proposal can require review.
 struct Proposal = {
     key: BusinessKey, id: Text, body: Json,
     success: Json, shortage: Text, pending: int
 };
+
+-- A leg describes what the proposal would take from and return to one lane.
+-- branches lists the outcomes a reviewer can choose. negatives lists
+-- permanent answers the worker relied on being absent.
 struct Leg = { lane: Text, consumed: int, credited: int, pending: int };
 let proposals_in = input "proposals" : (Ticket, Proposal);
 let legs = input "legs" : (Ticket, Leg);
 let branches = input "branches" : (Ticket, (ChoiceKey, (int, Json)));
 let negatives = input "negatives" : (Ticket, BusinessKey) | distinct;
+
+-- Only the resolver's winning owner writes can compete. This excludes a
+-- reply if a guarded source changed while the worker was deciding.
 let entries = proposals_in | join(owners, (t, (entry, _)) -> (t, entry));
 
 -- Resolve existing holds first. A choice names the exact admission,
@@ -51,12 +65,17 @@ let converted = holds_by_id | join(resolutions)
     | filter((_, (_, (ok, _, _))) -> (ok, 1) eq)
     | map((_, ((lane, net, _), _)) -> (lane, net));
 let continuing = holds_by_id - released;
+
+-- The opening balance adds approved units and removes charges already
+-- reflected in a physical count (reconcile in samples.ddp). Only pending
+-- holds still need their original fixed reservation.
 var units : (Text, int);
 let opening = units + converted + reconcile | sum;
 let fixed_cost = continuing | map((_, (lane, _, amount)) -> (lane, amount)) | sum;
 
--- Supply is present even if both totals are zero. A sum can have no
--- row for zero, so anchor the calculation with the supply itself.
+-- Room is the amount available for new decisions after repricing live units
+-- and subtracting fixed reservations. A lane with no usage has its full
+-- limit. A missing supply row has no known room at all.
 let marked = supply | join(opening, (k, ((_, p), n)) -> (k, (n, p) mul));
 let used = marked + fixed_cost | sum;
 let free_zero = supply - (supply(k, v) * used(k, _) |- (k, v));
@@ -67,6 +86,9 @@ let room = free_zero + (supply | join(used, (k, ((cap, p), u)) -> (k, ((cap, u) 
 -- Earlier tickets can change the available amount in this same epoch.
 struct PricedLeg = { lane: Text, gross: int, net: int, pending: int, price: int, room: int };
 let needs = legs | map((t, leg : Leg) -> (leg.lane, (t, leg.consumed, leg.credited, leg.pending)));
+
+-- Waiting for a price is different from running out of seats. A shortage is
+-- permanent, so an unknown price on even one leg must defer the ticket.
 let unpriced = needs - (needs(k, v) * room(k, _) |- (k, v));
 let waiting = unpriced | map((_, (t, _, _, _)) -> (t, ())) | distinct;
 let priced = needs | join(room, (lane, ((t, consumed, credited, pending), (amount, price))) ->
@@ -75,14 +97,19 @@ let priced = needs | join(room, (lane, ((t, consumed, credited, pending), (amoun
         pending, price, room = amount
     }));
 
--- A permanent key can bind once. Read-only witnesses of absence need
--- the same protection against an earlier publication. A pending binding
--- is invisible to readers until its choice is resolved.
+-- A decision passes through two boundaries. Admission takes the key,
+-- preventing another booking. Publication makes its answer readable. A
+-- pending review has crossed only the first. Final records an immediate
+-- answer and Resolved carries the evidence that completed a review.
 enum DecisionStatus = Pending | Final | Resolved Json;
 struct Decision = {
     id: Text, start: Millis, body: Json, value: Json, status: DecisionStatus, end: Millis
 };
 var decisions : (BusinessKey, Decision);
+
+-- A review resolved in this epoch counts as published already. A worker
+-- that relied on the key being absent must reconsider, even if it wants to
+-- write a different key.
 let taken_keys = decisions | map((k, _) -> (k, ()));
 let closed_keys = decisions(k, Decision { id, .. }) * resolved(id, _) |- (k, ());
 let published = (decisions | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
@@ -94,9 +121,10 @@ let conflicts = (claims | join(taken_keys, (_, (t, _)) -> (t, ())))
 let contenders = entries | map((t, _) -> (t, ())) | distinct;
 let possible = contenders(t, ()) * !conflicts(t, _) |- (t, ());
 
--- Recompute denials from the current guess of earlier successes. Like
--- the OCC resolver, each verdict depends strictly on smaller tickets.
--- A denied ticket still binds its fallback. A stale ticket binds nothing.
+-- Settle two questions in ticket order. May this proposal bind its keys? If
+-- so, can it afford its success answer? An earlier winner excludes
+-- competing claims and reads of absence even if it only won a shortage
+-- answer. Only paying winners consume capacity.
 admit: {
     let winners = possible - (possible(t, ()) * retry(t, _) |- (t, ()));
     let writes = entries | join(winners, (t, (p : Proposal, _)) -> (p.key, t));
@@ -104,12 +132,19 @@ admit: {
         | filter((t, other) -> (other, t) lt) | map((t, _) -> (t, ()));
     set retry = clash | distinct;
 
+    -- An immediate transfer makes its credits available to later tickets. A
+    -- pending transfer reserves its entire debit until review. Compare each
+    -- ticket against the same opening room less those earlier charges.
     let paying = winners - (winners(t, ()) * denied(t, _) |- (t, ()));
     let charges = priced | join(paying, (t, (leg : PricedLeg, _)) ->
         (leg.lane, (t, ((leg.pending, 1) eq, leg.gross, (leg.net, leg.price) mul) select)));
     let earlier = needs | join(charges)
         | filter((_, ((t, _, _, _), (other, _))) -> (other, t) lt)
         | map((k, ((t, _, _, _), (_, amount))) -> ((t, k), amount)) | sum;
+
+    -- Only positive debits need room. A credit can still reduce usage after
+    -- a price rise has put a lane over its limit. One failed debit denies
+    -- the entire ticket.
     let debits = priced | filter((_, leg : PricedLeg) -> (leg.gross, 0) gt)
         | map((t, leg : PricedLeg) -> ((t, leg.lane), (leg.gross, leg.room)));
     let alone = debits - (debits(tk, v) * earlier(tk, _) |- (tk, v));
@@ -133,8 +168,9 @@ set holds_by_id = closing_holds;
 set choices = (remaining_choices | map((id, (s, label, v)) -> ((s, id, label), v)))
     + (branches | join(pending_ids, (_, (v, _)) -> v));
 
--- The public record carries both admission time and completion time.
--- Resolution replaces a pending record in one step with its final value.
+-- A shortage completes immediately even when success would have required
+-- review. For a pending success, start is the time of admission. Resolution
+-- preserves that time and records when the answer became final.
 let losses = admit::winners - admit::paying;
 let denied_entries = entries | join(losses, (_, (p : Proposal, _)) ->
     ((), (p.key, p.id, p.body, p.shortage, 0)));
@@ -143,6 +179,10 @@ let successful = paid_entries | map((_, p : Proposal) ->
 let admitted = successful + denied_entries | join(clock, (_, ((k, id, body, value, pending), now)) ->
     (k, Decision { id, start = now, body, value,
         status = (pending, () inject Pending, () inject Final) select, end = now }));
+
+-- A reviewer can change the outcome only through one of the stored choices.
+-- Keep the original request and attach the exact row that selected that
+-- outcome.
 let indexed_old = decisions | map((k, d : Decision) -> (d.id, (k, d.start, d.body)));
 let finished = indexed_old | join(resolutions, (id, ((k, start, body), (_, result, proof))) ->
     ((), (k, id, start, body, result, proof)))
@@ -156,11 +196,15 @@ output "bindings" = bindings_now | map((key, d : Decision) ->
     let (pending, proof) = d.status match (
         Pending (_ -> (1, "")), Final (_ -> (0, "")), Resolved (body -> (0, body))
     ) in (key, (d.id, d.start, d.body, d.value, pending, proof, d.end)));
+
+-- graph.ddp can expose these values to readers immediately. Pending rows
+-- remain visible only to the application managing the review.
 let terminal = bindings_now | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
     | map((k, Decision { value, .. }) -> (k, value));
 
--- Show the same closing cut to SQL readers. Keep units and holds separate
--- so the next market tick only reprices live units.
+-- This is the balance after permanent decisions, before local actions.
+-- allocations.ddp starts from it and publishes the combined balance. The
+-- mirror key uses the lane as its first field and an empty second field.
 let closing_fixed = closing_holds | map((_, (k, _, gross)) -> (k, gross)) | sum;
 let bare = supply - (supply(k, v) * closing_units(k, _) |- (k, v));
 let valued = (bare | map((k, (a, p)) -> (k, (a, p, 0))))
@@ -176,8 +220,15 @@ let bound_drivers = members | map((o, k) -> (k, o))
     | join(bindings_now, (_, (o, _)) -> (o, ())) | distinct;
 let final_drivers = driving | map(((fn, k), v) -> (fn, (k, v)))
     | join(final_names, (fn, ((k, v), _)) -> ((fn, k), v));
+
+-- An invalid page has no members. It cannot ask for evaluation until the
+-- source supplies a well-formed page.
 let valid_members = members | map((o, _) -> (o, ())) | distinct;
 let malformed = final_drivers(o, v) * !valid_members(o, _) |- (o, v);
+
+-- Retrying without a price would occupy a worker indefinitely. Park the
+-- driver until a guarded input changes. This wakeup is deliberately broad
+-- because the missing supply may have had no row to watch.
 let revision = resolve::accepted | filter((t, _) -> (t, 0) eq) | map((_, _) -> ((), ())) | distinct;
 var parked : ((), Owner);
 let still_parked = parked(unit, owner) * !revision(unit, _) |- (unit, owner);
@@ -185,4 +236,7 @@ let asleep_final = still_parked + (waiting | join(owners, (_, (_, o)) -> ((), o)
 set parked = asleep_final;
 let suppressed = bound_drivers + (asleep_final | map((_, o) -> (o, ()))) | distinct;
 let eligible = driving - malformed - (driving | join(suppressed, (o, (v, _)) -> (o, v)));
+
+-- A loading reactive driver blocks reads of its outputs. Permanent answers
+-- have their own lifetime, so loading the original driver cannot hide them.
 let blocked_workflows = blocked_drivers - (blocked_drivers(fn, ()) * final_names(fn, _) |- (fn, ()));

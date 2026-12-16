@@ -25,8 +25,12 @@ class Tail:
     pending: list[Update] = field(default_factory=list)
 
     def drain(self, epoch: int) -> list[Update]:
+        # The frontier is the earliest epoch that could still receive a change. An empty buffer
+        # alone cannot tell us whether the epoch is complete.
         if self.upper <= epoch:
             raise ServerError(f"incomplete tail at {epoch}, frontier {self.upper}")
+        # Different dataflow workers can report contributions that cancel. Only the net change
+        # at each time can dispatch work or update the mirror.
         net = Counter()
         for row in self.pending:
             if row.time <= epoch:
@@ -45,6 +49,8 @@ class Server:
         self.tails: dict[str, Tail] = {}
 
     async def read(self, reader: asyncio.StreamReader):
+        # One reader owns stdout. Replies to pinned reads can arrive amid updates to several
+        # live tails. The tag routes each frame back to the request that opened it.
         while line := await reader.readline():
             tag, kind, *rest = line.decode().strip().split(" ", 2)
             message = rest[0] if rest else ""
@@ -60,6 +66,8 @@ class Server:
                 elif name != "schema":
                     raise ServerError(message)
             elif kind in ("ok", "err"):
+                # For a peek this reply ends the request. For a tail it acknowledges the
+                # subscription and later frames still belong to the same buffer.
                 waiter = self.waiters.pop(tag)
                 result = self.rows[tag] if tag in self.tails else self.rows.pop(tag)
                 if not waiter.done():
@@ -101,6 +109,8 @@ class Server:
                 f"feed mw {channel} {term(row.key)} val={term(row.value)} "
                 f"diff={term(row.diff)} time={row.time or epoch}"
             )
+        # Closing every input promises that no more changes through this epoch can arrive. A
+        # channel with no updates must make the same promise.
         commands.extend(f"seal mw {i} {epoch + 1}" for i in self.inputs)
         # A single barrier flushes all tails for this batch, including empty ones.
         commands.extend(["spin", "shut"])
@@ -111,6 +121,8 @@ class Server:
 
 def pulse(channel: str, key: Term, value: Term, epoch: int):
     """One input row visible only at this epoch."""
+    # A completion or ticket is an event. Without the matching retraction it would compete again
+    # on every subsequent turn.
     yield channel, Update(key, value, 1, epoch)
     yield channel, Update(key, value, -1, epoch + 1)
 
