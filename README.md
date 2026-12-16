@@ -16,6 +16,8 @@ On `prototype/awaitable-admission`, [run the grant experiment](research/ddir/gra
 
 [Let workflows define what a view remembers](docs/plans/2026-12-16-materialized-state.md) tests collections across invoices, trading halts across linked desks and an agent whose rules DDIR checks against future inspections. The [standalone Python experiment](research/ddir/state/cases.py) compiles all three policies to DDIR on `prototype/materialized-state`.
 
+[Continuous assignment](docs/plans/2026-12-16-continuous-assignment.md) proposes movable admission for delivery jobs and driver slots. The [DDIR studies](research/ddir/planning/) check an optimizer's answer and find missing qualifications that would cover another job.
+
 ## Where DDIR differs from SQL
 
 Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30). See the [implementation plan](docs/plans/2026-12-15-ddir-runtime.md) and [side-by-side measurements](docs/ddir-evaluation.md). Keep this list current whenever a runtime change affects the comparison.

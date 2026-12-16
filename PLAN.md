@@ -50,6 +50,10 @@ The [awaitable admission proposal](docs/plans/2026-12-15-awaitable-admission.md)
 
 [The proposal](docs/plans/2026-12-16-materialized-state.md) and [compiler experiment](research/ddir/state/) study previous state and reachability within one closed batch. Run `uv run pytest -q research/ddir/state` with the vendored DDIR server. Test a source-driven collections view and the timing of derived dependencies before exposing a public API.
 
+### Continuous assignment
+
+[The design](docs/plans/2026-12-16-continuous-assignment.md) proposes an exclusive pool with movable assignments. Run `uv run pytest -q research/ddir/planning` for the graph and certificate checks. The next experiment is a read-only dispatch board comparing exact re-solving with incremental checks.
+
 ## Reference material
 
 The [SQL implementation notes](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/PLAN.md) describe SQL-specific tests and studies. The [formal model](formal/MODEL.md) defines the shared semantics. Run `formal/spec/check.sh` and `formal/lean/check.sh` after changes.

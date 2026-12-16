@@ -1,0 +1,56 @@
+-- Does this proposal maximize the declared score on the CURRENT graph?
+--
+-- One complete pool, after removing all fixed endpoints. The application
+-- provides exactly one bounded integer weight for each permitted edge.
+-- The solver supplies a matching and a nonnegative price per used vertex.
+-- For example, an edge of weight 8 needs endpoint prices totaling at
+-- least 8. If the solver uses this edge they must total exactly 8.
+let now = input 0 : ((),int);
+let graph = input 1 : (int,(int,int));   -- job -> (slot, trusted weight)
+let plan = input 2 : (int,int);          -- job -> slot
+let job_prices = input 3 : (int,int);    -- job -> price, including zero
+let slot_prices = input 4 : (int,int);   -- slot -> price, including zero
+
+-- First check feasibility. A solver cannot invent an edge, repeat
+-- a job or give a slot to two jobs. Even identical copies are invalid.
+let owner = plan | map((j,d) -> (d,j));
+let allowed = graph | map((j,(d,_)) -> (j,d));
+let forbidden = plan(j,d) * !allowed(j,d) |- ((),());
+let job_count = plan | map((j,_) -> (j,())) | count;
+let slot_count = owner | map((d,_) -> (d,())) | count;
+let repeated_job = job_count(_,n) * @gt(n,1) |- ((),());
+let repeated_slot = slot_count(_,n) * @gt(n,1) |- ((),());
+
+-- Every assigned endpoint has exactly one price. Unassigned vertices
+-- contribute zero. Reject extra prices so an unused driver cannot
+-- hide an improvement. Limit prices before adding signed 64-bit terms.
+let jc = job_prices | map((j,_) -> (j,())) | count;
+let dc = slot_prices | map((d,_) -> (d,())) | count;
+let bad_jobs = plan(j,_) * !jc(j,1) |- ((),());
+let bad_slots = owner(d,_) * !dc(d,1) |- ((),());
+let extra_jobs = job_prices(j,_) * !plan(j,_) |- ((),());
+let extra_slots = slot_prices(d,_) * !owner(d,_) |- ((),());
+let jp = job_prices(j,p) * @ge(p,0) * @le(p,1000000000) |- (j,p);
+let dp = slot_prices(d,p) * @ge(p,0) * @le(p,1000000000) |- (d,p);
+let bad_jp = job_prices(j,p) * !jp(j,p) |- ((),());
+let bad_dp = slot_prices(d,p) * !dp(d,p) |- ((),());
+let free_jobs = graph(j,_) * !plan(j,_) |- (j,0) | distinct;
+let free_slots = graph(_,(d,_)) * !owner(d,_) |- (d,0) | distinct;
+let jobs = jp + free_jobs;
+let slots = dp + free_slots;
+
+-- Summing both prices over ANY matching counts each vertex at most
+-- once. When every edge is covered by its prices, the sum of all
+-- prices bounds every feasible score. Tightness on the chosen edges
+-- and zero prices elsewhere prove the solver reaches that bound.
+let priced = graph(j,(d,w)) * jobs(j,p) * slots(d,q) |- ((j,d),(w,p,q));
+let totals = priced | map((k,(w,p,q)) -> (k,(w,(p,q) add)));
+let uncovered = totals((_,_),(w,t)) * @gt(w,t) |- ((),());
+let loose = totals((j,d),(w,t)) * plan(j,d) * @lt(w,t) |- ((),());
+let invalid = forbidden + repeated_job + repeated_slot + bad_jobs + bad_slots
+    + extra_jobs + extra_slots + bad_jp + bad_dp + uncovered + loose | distinct;
+
+-- The lab supplies one complete proposal each cut, possibly empty.
+-- A pass certifies only the numerical objective. The admission layer
+-- still owns generations, pins and permission to apply the plan.
+output "certified" = now(k,t) * !invalid(k,_) |- (k,t);

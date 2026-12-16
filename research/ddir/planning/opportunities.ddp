@@ -1,0 +1,55 @@
+-- Which single missing qualification would let us cover one more job?
+--
+-- Work on the residual problem. The caller first removes protected
+-- assignments and BOTH their endpoints, then supplies a feasible matching.
+-- Each job and slot belongs to exactly one pool. IDs are unique across
+-- pools and each input is a set. Every edge joins members of the same pool.
+-- This study analyzes a plan. It never authorizes an exchange.
+let now = input 0 : ((),int);
+let jobs = input 1 : (int,int);          -- job -> pool
+let slots = input 2 : (int,int);         -- driver slot -> pool
+let eligible = input 3 : (int,int);      -- job -> eligible slot
+let held = input 4 : (int,int);          -- job -> chosen slot
+let questions = input 5 : (int,int);     -- job -> possible slot
+
+-- Direct each unused edge from job to slot and each held edge back to
+-- its job. A path from an uncovered job to a spare slot adds one fill
+-- by swapping the held and unused edges along that path.
+let unused = eligible(j,d) * !held(j,d) |- (j,d);
+let owner = held | map((j,d) -> (d,j));
+let waiting = jobs(j,_) * !held(j,_) |- (j,());
+let spare = slots(d,_) * !owner(d,_) |- (d,());
+
+-- Find all jobs that could be waiting after a sequence of swaps.
+-- Example: B wants Alice, who holds A. A is reachable even though
+-- it already has a driver. A new qualification for A might help B.
+forward: {
+    let next_slots = reached | join(unused, (_, (_,d)) -> (d,())) | distinct;
+    let next_jobs = next_slots | join(owner, (_, (_,j)) -> (j,()));
+    set reached = waiting + next_jobs | distinct;
+}
+let left_side = forward::reached;
+
+-- Run the mirror search from spare slots. If C has Bob but could
+-- use spare Carol, Bob can be freed. Neither search enumerates paths.
+-- Distinct vertices make cycles finite even with several ways through.
+let can_use = unused | map((j,d) -> (d,j));
+backward: {
+    let next_jobs = reached | join(can_use, (_, (_,j)) -> (j,())) | distinct;
+    let next_slots = next_jobs | join(held, (_, (_,d)) -> (d,()));
+    set reached = spare + next_slots | distinct;
+}
+let right_side = backward::reached;
+
+-- If a spare slot can already be reached, fix the plan before asking
+-- for evidence. An improvement here requires no new qualification.
+let endpoints = left_side(j,_) * unused(j,d) * spare(d,_) |- (d,()) | distinct;
+let repair = endpoints(d,_) * slots(d,p) |- (p,()) | distinct;
+
+-- For a maximum matching the two regions cannot overlap. A single
+-- new edge improves coverage exactly when it bridges them. Test only
+-- supplied candidates. Two qualifying edges may compete for one slot.
+let bridges = questions(j,d) * left_side(j,_) * right_side(d,_) * !eligible(j,d) |- (j,d);
+let useful = bridges(j,d) * jobs(j,p) * slots(d,p) * !repair(p,_) |- (j,d);
+output "repair" = repair;
+output "useful" = useful;
