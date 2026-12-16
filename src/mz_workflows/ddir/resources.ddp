@@ -1,12 +1,70 @@
--- What can a decision spend?
+-- ===========================================================================
+-- resources.ddp · What can a decision spend?
+-- ===========================================================================
 --
 -- A seat has a limit of one. Two buyers may both have seen it available
 -- when their work started. Each proposes a claim. Only a winning claim
 -- consumes a seat, but BOTH buyers must get a permanent answer.
 --
+-- Answering that needs two numbers per lane (one partition of one
+-- resource): the supply, which says how much exists and at what price per
+-- unit, and the usage, which says how much is already spent. This file
+-- gathers supply from its three sources and the usage terms that come
+-- from provider calls and rolling windows. finals.ddp combines them into
+-- room; fit.ddp tests requests against that room.
+--
+-- Place in the program
+--   Reads:    limits, internal, measured (inputs); ready, done, clock
+--             (inputs.ddp); sampled (samples.ddp); outstanding (set in
+--             assignment.ddp); window_charges (set in finals.ddp); units
+--             (set in operations.ddp)
+--   Defines:  authoritative, supply, windows, outstanding, open_costs,
+--             in_use, billed, window_charges, elapsed, expired_units, units
+--   Read by:  finals.ddp (authoritative, supply, windows, in_use, billed,
+--             window_charges, elapsed, expired_units, units),
+--             assignment.ddp (open_costs), dispatch.ddp (outstanding)
+--   Outputs:  none directly. supply reaches "balances" through finals.ddp,
+--             operations.ddp and assignment.ddp.
+--
+-- ---------------------------------------------------------------------------
+-- Running example
+-- ---------------------------------------------------------------------------
+--
+-- Lanes are written short. Real lanes are resource/<digest>/<key>, and a
+-- leading "/" marks the separate cleanup pool of the same resource.
+--
+--   seat/S1       an internal limit of 1, no window. Two buyers claim it.
+--                 finals.ddp admits the first and denies the second.
+--   tokens/all    an internal budget of 100 tokens per 60 s window. An LLM
+--                 call reserves 60, runs, and reports that it used 45.
+--   stock/A       a sampled count of 8 (samples.ddp).
+--   wallet/W7     a limit of 500 projected from a wallets view row.
+--
+-- Unit price is 1 for internal and sampled lanes; a view may supply its
+-- own price per unit.
+
+-- ---------------------------------------------------------------------------
+-- 1. Supply
+-- ---------------------------------------------------------------------------
+
 -- The source projects numbers alongside the original row. Join back to
 -- the unique ready row so a duplicate, even a malformed duplicate, can
 -- never authorize a debit. A missing limit means wait, not zero.
+--
+-- limits_in : (RowKey, (lane, amount, price)). admission.py projects one
+-- row for each view row that carries a valid integer limit and price.
+--
+--   ((wallets, W7), (wallet/W7, 500, 1))
+--
+-- authoritative : (RowKey, ()). The keys of unique rows of ready sources.
+-- finals.ddp also uses it to accept review responses.
+--
+-- reported : (lane, (amount, price)). Sampled counts plus every view limit
+-- whose originating row is unique and ready. If the wallets row W7 is
+-- duplicated or its source is loading, wallet/W7 has no row here, so
+-- finals.ddp has no room for it and requests on it wait.
+--
+--   (stock/A, (8, 1))  (wallet/W7, (500, 1))
 let limits_in = input "limits" : (RowKey, (Text, int, int));
 let authoritative = ready | map((s, (k, _)) -> ((s, k), ()));
 let reported = sampled + (limits_in | join(authoritative, (_, ((lane, amount, price), _)) -> (lane, (amount, price))));
@@ -14,6 +72,30 @@ let reported = sampled + (limits_in | join(authoritative, (_, ((lane, amount, pr
 -- A partition starts when the first claim names it. Its internal
 -- limit and duration come from the deployment, never from worker data.
 -- Static, view-backed and sampled quantities all enter one supply index.
+--
+-- internal : (lane, (limit, window ms)). Pulsed whenever a worker reply
+-- names a lane of a resource with a fixed integer limit, in a final
+-- proposal's legs (admission.py) or a node's quotes (providers.py), win or
+-- lose. A window of 0 means none.
+--
+--   (seat/S1, (1, 0))  (tokens/all, (100, 60000))
+--
+-- definitions : (lane, (limit, window ms)). Every internal lane ever named.
+-- The pulse is copied here so the lane keeps its supply after the pulse
+-- retracts. Nothing removes a definition. distinct keeps one row per lane
+-- as long as the deployment gives each lane one (limit, window).
+--
+-- supply : (lane, (amount, price)). The single supply index. admission.py
+-- and providers.py give each lane exactly one of the three sources (an
+-- integer limit, a view field or a sampled observable), so a lane has at
+-- most one supply row. No row means no known room.
+--
+--   (seat/S1, (1, 1))  (tokens/all, (100, 1))  (stock/A, (8, 1))
+--
+-- windows : (lane, span ms). Lanes whose charges expire after a rolling
+-- window. finals.ddp dates new charges on these lanes.
+--
+--   (tokens/all, 60000)
 let internal = input "internal" : (Text, (int, int));
 var definitions : (Text, (int, int));
 let defined = definitions + internal | distinct;
@@ -21,10 +103,46 @@ set definitions = defined;
 let supply = reported + (defined | map((k, (cap, _)) -> (k, (cap, 1))));
 let windows = defined(k, (_, span)) * @gt(span, 0) |- (k, span);
 
+-- ---------------------------------------------------------------------------
+-- 2. Provider calls: reserved while running, billed when they settle
+-- ---------------------------------------------------------------------------
+
 -- Assigned calls reserve their full quote until the matching slot
 -- and epoch return. A skipped call has no measurement. Holds (2)
 -- disappear. Fixed consumption (0) settles at face value. Reservations
 -- (1) settle at measured usage, or the maximum if the reply omits it.
+--
+-- The mode comes from the claim kind in providers.py: consume = 0,
+-- reserve = 1, hold = 2.
+--
+-- measured : (AssignmentId, usage). Pulsed with every definitive provider
+-- reply (success or refusal), -1 when the reply reports no usage. A skipped
+-- call sends done but no measurement.
+--
+--   ((2, 7), 45)
+--
+-- outstanding : (AssignmentId, (resource, (lane, units, mode))). Every
+-- provider call that holds a reservation. assignment.ddp sets it to
+-- open_costs plus the reservations of calls assigned this epoch.
+--
+--   ((2, 7), (llm1, (tokens/all, 60, 1)))
+--
+-- open_costs : outstanding minus the calls that report done this epoch.
+-- done is distinct, so each finished call is subtracted exactly once.
+--
+-- in_use : (lane, units). The full quote of every call still running, one
+-- row per call. finals.ddp sums it into the fixed cost that room subtracts.
+-- (tokens/all, 60) while the call runs, and nothing from its done epoch.
+--
+-- billed : (lane, units). The permanent charge of each call that settles
+-- this epoch, read from the opening outstanding because open_costs has
+-- already dropped it. A hold is never billed. A reservation is billed at
+-- its measured usage when the reply reports one (not capped at the quote),
+-- else at its full quote. A fixed claim is billed at face value.
+-- finals.ddp adds billed to the opening units and, on windowed lanes,
+-- dates it as a new window charge.
+--
+--   (tokens/all, 45)
 let measured = input "measured" : (AssignmentId, int);
 var outstanding : (AssignmentId, (Text, (Text, int, int)));
 let open_costs = outstanding - (outstanding | join(done, (id, (v, _)) -> (id, v)));
@@ -34,12 +152,42 @@ let billed = outstanding | join(measured)
     | map((_, ((_, (k, n, mode)), actual)) ->
         (k, (((mode, 1) eq, (actual, 0) ge) all, actual, n) select));
 
+-- ---------------------------------------------------------------------------
+-- 3. Rolling windows and the unit balance
+-- ---------------------------------------------------------------------------
+
 -- One expiry row per partition and deadline regardless of whether a
 -- final decision or a provider incurred the charge. Usage stays in
 -- units until the deadline, then a single negative delta retires it.
+--
+-- window_charges : ((lane, end), units). Charges on windowed lanes that
+-- have not expired yet. finals.ddp sets it to window_charges - elapsed +
+-- the charges dated this epoch, summed, so charges that share a lane and
+-- deadline merge into one row.
+--
+--   ((tokens/all, 1765843260000), 45)
+--
+-- timed : the same rows with the clock broadcast to each.
+-- elapsed : ((lane, end), units) whose end is at or before now. finals.ddp
+-- subtracts them from window_charges.
+-- expired_units : (lane, -units). finals.ddp adds them to the opening
+-- units, which returns the 45 tokens to the budget when the window ends.
+-- finals.ddp also publishes each remaining end as a "refunds" wakeup.
+--
+--   (tokens/all, -45)
 var window_charges : ((Text, int), int);
 let timed = window_charges | map(((k, end), n) -> ((), (k, end, n))) | join(clock);
 let elapsed = timed | filter((_, ((_, end, _), now)) -> (end, now) le)
     | map((_, ((k, end, n), _)) -> ((k, end), n));
 let expired_units = elapsed | map(((k, _), n) -> (k, (0, n) sub));
+
+-- units : (lane, units). The net units charged to each lane by permanent
+-- decisions, billed provider calls and local allocations, less reconciled
+-- and expired charges. It is declared here, next to the other usage terms,
+-- but set in operations.ddp: finals.ddp computes closing_units from it
+-- (opening = units + converted + reconcile + billed + expired_units, then
+-- plus booked units), and operations.ddp adds this epoch's local
+-- adjustments before storing it. Zero sums leave no row.
+--
+--   (seat/S1, 1)  (stock/A, 2)
 var units : (Text, int);

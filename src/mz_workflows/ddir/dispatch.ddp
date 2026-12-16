@@ -1,35 +1,170 @@
+-- ===========================================================================
+-- dispatch.ddp · Which provider calls can afford to start?
+-- ===========================================================================
+--
+-- operations.ddp leaves one external offer per resource: an observation,
+-- a hold, a commit, a promotion, an undo or a stock count. Each may cost
+-- units in a metered lane, such as calls to a payment API. This file
+-- prices every offer, runs the offers that do not already own a worker
+-- through the shared fit rule, and turns the winners into demand. It also
+-- collects every future deadline into one wakeup time for the pump.
+--
 -- A provider needs room only when its exact offer reaches dispatch.
+-- Passing the fit test grants eligibility, nothing more. Units are
+-- reserved only when assignment.ddp gives the offer a worker slot.
+--
+-- Place in the program
+--   Reads:    offers, price_index, after_local (operations.ddp);
+--             outstanding (resources.ddp); applied (receipts.ddp);
+--             undo (providers.ddp); held (inputs.ddp); evaluations
+--             (graph.ddp); every *_deadlines, promotions, expires and
+--             refunds row (graph, providers, receipts, samples, finals)
+--   Defines:  requested_costs, demand, service_wins and service_losses
+--             (via the fit template)
+--   Read by:  assignment.ddp reads demand and requested_costs.
+--   Outputs:  "limits" (lookup: providers.py peeks a reservation's
+--             ceiling at the assignment epoch)
+--             "next_timer" (pump tail: the earliest future deadline;
+--             engine.py runs an epoch when source time reaches it)
+--
+-- ---------------------------------------------------------------------------
+-- Running example
+-- ---------------------------------------------------------------------------
+--
+-- Order O1 places a provider hold on a warehouse slot, resource h. Each
+-- call is metered in lane api/wms, which allows 5 calls; the quote for the
+-- hold reserves 1 call (mode 1). Lane names are abbreviated, and internal
+-- lanes are priced at 1 per unit. Admission also registers the cleanup pool
+-- /api/wms with the same limit, because a hold may later need an undo.
+--
+--   epoch 5   offer (h, Maintain) is priced at (api/wms, 1, 1), fits and
+--             becomes demand Service(h). It gets a slot; outstanding
+--             records the reservation.
+--   epoch 7   the provider settles the hold. Its price moves to
+--             cleanup_prices as (/api/wms, 1, 1).
+--   epoch 9   O1 is deleted. providers.ddp offers Undo on h. The undo
+--             has no quote of its own, so it is priced from
+--             cleanup_prices and draws on /api/wms, even if api/wms is
+--             exhausted by ordinary calls.
+
+-- ---------------------------------------------------------------------------
+-- 1. What each offer costs
+-- ---------------------------------------------------------------------------
+--
 -- Promotions reuse a receipt and have no matching quote. An undo can
 -- outlive the last graph node, so keep the applied target's quote until
 -- it is replaced or removed. Prefixing a slash (47) selects the reserved
 -- cleanup pool, so exhausting ordinary calls cannot strand a hold.
+
+-- service_keys : ((owner, resource, target), ()). Offers whose cost comes
+-- from a node's quote: Observe, Maintain and Commit. Promote, Undo and
+-- Sample are priced elsewhere or not at all.
 let service_keys = offers | filter((_, offer : Offer) ->
         let kind = offer.request.kind in
         ((kind, () inject Observe) eq, (kind, () inject Maintain) eq, (kind, () inject Commit) eq) any)
     | map((r, offer : Offer) -> ((offer.owner, r, offer.request.target), ()));
+
+-- quoted : (resource, (lane, units, mode)). The quote for the offer's
+-- exact owner and target, as in operations.ddp.
+--
+--   (h, (api/wms, 1, 1))
 let quoted = service_keys | join(price_index, ((_, r, _), (_, cost)) -> (r, cost));
+
+-- cleanup_prices : (resource, (cleanup lane, units, mode)). For each
+-- applied provider hold, what its undo will cost and in which pool.
 var cleanup_prices : (Text, (Text, int, int));
+
+-- taken : (resource, (lane, units, mode)). The reservation of every
+-- provider call still in flight (outstanding, keyed by assignment).
 let taken = outstanding | map((_, pair) -> pair);
+
+-- save : (resource, (/lane, units, mode)). A hold that settled
+-- successfully this epoch keeps the price it was assigned with, moved to
+-- the cleanup lane by prefixing "/".
+--
+--   (h, (/api/wms, 1, 1))                                epoch 7
 let save = taken | join(applied)
     | filter((_, (_, record : Record)) -> (record.request.kind, () inject Maintain) eq)
     | map((r, ((k, n, m), _)) -> (r, ((47 enlist, k) append, n, m)));
+
+-- cleanup_now : any new applied receipt for a resource (a replacement,
+-- the undo itself, a promotion) clears its saved price; a newly settled
+-- hold then saves a fresh one.
 let cleanup_now = (cleanup_prices - (cleanup_prices | join(applied, (r, (v, _)) -> (r, v)))) + save;
 
 -- A driver may already be gone when its placement returns. The undo
--- can be assigned on this cut and must see the newly saved quote.
+-- can be assigned on this cut and must see the newly saved quote, which
+-- is why clearing reads cleanup_now rather than the opening value.
 set cleanup_prices = cleanup_now;
+
+-- clearing : (resource, (/lane, units, mode)). The price of each undo.
+--
+--   (h, (/api/wms, 1, 1))                                epoch 9
 let clearing = undo | join(cleanup_now, (r, (_, cost)) -> (r, cost));
+
+-- requested_costs : (resource, (lane, units, mode)). Every priced offer.
+-- assignment.ddp reserves these when a slot is assigned.
 let requested_costs = quoted + clearing;
+
+-- "limits" : (resource, units). The ceiling of each reservation (mode 1).
+-- A provider that reports more usage than this is a protocol error in
+-- providers.py. A consume (0) settles at face value and a hold (2)
+-- disappears on return (resources.ddp), so neither needs a ceiling.
 output "limits" = requested_costs(r, (_, n, 1)) |- (r, n);
 
+-- ---------------------------------------------------------------------------
+-- 2. Which offers fit
+-- ---------------------------------------------------------------------------
+--
 -- Exclude calls that already own a slot before comparing offers.
 -- Multiple calls to the same provider can start together if they fit.
 -- The fit test grants eligibility. Only a slot assignment holds units.
+
+-- booked : (resource, ()). Resources with a provider call in flight.
+-- Their units already sit in h through outstanding.
 let booked = held(_, Service(r)) |- (r, ());
+
+-- The three names the fit template expects for the service stage:
+--
+--   service_requests : (resource, ()), offers without a call in flight
+--   service_room : (lane, (room, price)), from the balance after local
+--     actions, room = a - h - n * p
+--     (api/wms, (5, 1))  (/api/wms, (5, 1))
+--   service_legs : (resource, (lane, gross, net)), both the quoted units
+--     (h, (api/wms, 1, 1))
+--
+-- An offer with no price (a promotion or a stock count) has no legs and
+-- always passes. Fit counts earlier winners in resource order, so two
+-- offers on a lane with room for one cannot both pass.
 let service_requests = offers(r, _) * !booked(r, _) |- (r, ());
 let service_room = after_local | map((k, (a, p, n, h)) -> (k, (((a, h) sub, (n, p) mul) sub, p)));
 let service_legs = requested_costs | map((r, (k, n, _)) -> (r, (k, n, n)));
+-- The fit template is spliced in here and defines service_wins and
+-- service_losses, both (resource, ()).
 -- FIT service
+
+-- ---------------------------------------------------------------------------
+-- 3. Demand and the next wakeup
+-- ---------------------------------------------------------------------------
+
+-- services : (Job, call). A provider job names its resource. The call has
+-- an empty function name, which tells the worker loop to deliver an offer
+-- rather than evaluate a workflow.
+--
+--   (Service(h), ("", h))
 let services = service_wins | map((r, _) -> (r inject Service, ("", r)));
+
+-- demand : (Job, (function, args)). Every job that wants a worker:
+-- workflow evaluations from graph.ddp, keyed by owner, and affordable
+-- provider calls, keyed by resource. The call is read at assignment time.
+--
+--   (Evaluate((fulfill, O1)), (fulfill, {"cart": "C1", ...}))
+--   (Service(h), ("", h))
 let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call))) + services;
+
+-- "next_timer" : one Millis value, the earliest future deadline of any
+-- kind: node deadlines, promotions, receipt expiries, window refunds,
+-- count TTLs, review deadlines and parked retries. The pump keeps the
+-- latest value and runs an epoch once source time reaches it, even if no
+-- source row changes in between.
 output "next_timer" = deadlines + promotions + expires + refunds + sample_deadlines + review_deadlines + retry_deadlines | min;

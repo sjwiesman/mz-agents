@@ -1,82 +1,348 @@
--- Can a cart take its stock and credit together?
+-- ===========================================================================
+-- operations.ddp · Can a cart take its stock and credit together?
+-- ===========================================================================
 --
--- A local allocation is an action the dataflow can settle without a
--- provider. A cart may need both stock and credit. Each quote names the
--- units needed in one lane, such as stock at one warehouse. The cart must
--- get every leg or leave all balances alone.
+-- A local allocation is an action the dataflow settles by itself, without
+-- a provider call or a worker. A checkout cart may need stock from a
+-- warehouse and credit from a customer account. Each quote names the units
+-- needed in one lane, such as stock at one warehouse. The cart gets every
+-- leg or leaves every balance alone. This file prices the cart's legs,
+-- runs them through the shared fit rule, applies the winners to the unit
+-- balances, writes a receipt, and hands everything that is not local on to
+-- dispatch.ddp as the external offer index.
+--
+-- It also implements two refinements of the same idea:
+--
+--   saga reversal   a committed purchase with a registered inverse action
+--                   earns the right to return its exact units once
+--   stock sampling  a purchase that changes physical stock starts
+--                   reconciliation, and a lane that needs a fresh count
+--                   asks a worker for one
+--
+-- Place in the program
+--   Reads:    quotes, inverses, nonce, stock (inputs; admission.py pulses
+--             quotes and stock with each worker reply, engine.py installs
+--             inverses once and pulses nonce every epoch)
+--             owners, clock (inputs.ddp); touched, reach::keep (nodes.ddp);
+--             options, local_offers, Offer (providers.ddp); preliminary,
+--             closing_units (finals.ddp); Record, Request, WireRequest,
+--             stable, failures (receipts.ddp); unfinished_stock,
+--             remaining_stock, current_counts, in_flight (samples.ddp);
+--             local_wins and local_losses from the fit template (fit.ddp)
+--   Defines:  quotes_now, price_index, target, after_local, accepted_local,
+--             results_local, reversible, buying, sampling, offers
+--   Sets:     units (resources.ddp), watched and local_records
+--             (receipts.ddp), acquisitions (samples.ddp)
+--   Read by:  dispatch.ddp prices `offers` with `price_index` and fits them
+--             into `after_local`. assignment.ddp publishes `after_local`
+--             plus reservations as "balances".
+--   Outputs:  "allocations" (pump tail: engine.py logs each new verdict to
+--             delivery_log and runs one more epoch at the same source time)
+--             "offers" (lookup: providers.py peeks the exact offer at the
+--             assignment epoch; the pump re-peeks it before delivery)
+--
+-- ---------------------------------------------------------------------------
+-- Running example
+-- ---------------------------------------------------------------------------
+--
+-- Order O1 drives workflow fulfill. Its allocation checkout reserves cart
+-- C1, written r below (the real resource ID is a digest). The cart buys
+-- two boxes of stock at West and 30 units of credit on Alice's account.
+-- Lanes are abbreviated: stock/west stands for resource/stock/west.
+--
+--   lane          a (value)  p (price)  n (units used)  h (held value)
+--   stock/west        10         1            0               0
+--   credit/alice      50         1            0               0
+--
+-- Room in a lane is a - h - n * p: 10 at West, 50 for Alice.
+--
+--   epoch 5   O1 is unpaid. fulfill declares a hold (Maintain) on the
+--             target {west: 2, alice: 30}. Both legs fit. units become
+--             stock/west 2 and credit/alice 30; allocated remembers both.
+--   epoch 8   O1 grows to three boxes. The replacement needs one more box
+--             and no more credit. Only the +1 leg is tested.
+--   epoch 11  O1 is paid. The hold is promoted to permanent with zero
+--             change in units, and allocated forgets it.
+--
+-- A saga takes a different path: it commits directly, then may call the
+-- inverse action checkout$compensate to undo that commit. Section 5 walks
+-- through it.
+
+-- ---------------------------------------------------------------------------
+-- 1. Quotes: what each declared target costs
+-- ---------------------------------------------------------------------------
+
+-- Price : one charge of a declared action on one lane.
+--
+--   resource  the action's resource ID (r)
+--   target    the exact JSON target the charge was computed for
+--   lane      the partition charged, e.g. stock/west
+--   units     how many units this target needs in that lane
+--   mode      0 consume, 1 reserve, 2 hold. Local allocation quotes use 0.
+--             The mode matters for provider calls (resources.ddp).
+--
+-- quotes_in : (ticket, (Question, Price)), a one-tick pulse. admission.py
+-- runs the trusted pricing policy over each reply's declarations, so a
+-- worker never chooses its own charges. For the epoch-5 reply (ticket 1):
+--
+--   (1, ((fulfill, ""), { r, {west: 2, alice: 30}, stock/west, 2, 0 }))
+--   (1, ((fulfill, ""), { r, {west: 2, alice: 30}, credit/alice, 30, 0 }))
+--
+-- Provider calls quote through the same input with modes 0 to 2.
 struct Price = { resource: Text, target: Json, lane: Text, units: int, mode: int };
 let quotes_in = input "quotes" : (Ticket, (Question, Price));
+
+-- quotes_saved : (NodeKey, Price). The quotes of every saved node, as of
+-- the end of E-1. A quote belongs to the node whose run declared it.
 var quotes_saved : (NodeKey, Price);
+
+-- proposed_quotes : (NodeKey, Price). Quotes from winning tickets only.
+-- `owners` maps a winning ticket to its owner, so a losing reply's quotes
+-- never arrive.
+--
+--   (((fulfill, O1), (fulfill, "")), { r, ..., stock/west, 2, 0 })
 let proposed_quotes = quotes_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
+
+-- retained_quotes : the saved quotes of every node not re-answered at E.
+-- A node that ran again replaces all of its quotes, so a leg it dropped
+-- disappears too. This is the same replace-on-touch rule as nodes.ddp.
 let retained_quotes = quotes_saved - (quotes_saved(n, v) * touched(n, _) |- (n, v));
+
+-- quotes_now : (NodeKey, Price). Only nodes still reachable from a live
+-- root keep their quotes. Removing O1 retires its quotes with its graph.
 let quotes_now = retained_quotes + proposed_quotes | join(reach::keep, (n, (v, _)) -> (n, v));
 set quotes_saved = quotes_now;
 
+-- price_index : ((owner, resource, target), (lane, units, mode)).
+--
 -- A quote is evidence for one exact target. If the cart changes from two
 -- boxes to three, its previous quote cannot authorize the new request.
+-- Keying by the target makes that automatic: the offer for three boxes
+-- simply finds no row priced for two. distinct merges identical quotes
+-- from several nodes of the same owner.
+--
+--   ((O1, r, {west: 2, alice: 30}), (stock/west, 2, 0))
+--   ((O1, r, {west: 2, alice: 30}), (credit/alice, 30, 0))
 let price_index = quotes_now | map(((o, _), q : Price) ->
     ((o, q.resource, q.target), (q.lane, q.units, q.mode))) | distinct;
+
+-- requests_local : ((owner, resource, target), ()). One row per local
+-- offer, in the key shape of price_index. local_offers holds at most one
+-- offer per resource, because providers.ddp picks one option per resource.
 let requests_local = local_offers | map((r, offer : Offer) -> ((offer.owner, r, offer.request.target), ()));
+
+-- target : (resource, (lane, units)). The legs the offered target needs.
+-- An Undo has an empty target, which no quote prices, so it has no rows.
+--
+--   (r, (stock/west, 2))  (r, (credit/alice, 30))
 let target = requests_local | join(price_index, ((_, r, _), (_, (k, n, _))) -> (r, (k, n)));
 
+-- ---------------------------------------------------------------------------
+-- 2. What is already applied, and what a reversal may return
+-- ---------------------------------------------------------------------------
+--
 -- Store the units of the applied hold separately from its desired value.
--- A refusal must leave the original allocation untouched. A saga
--- reversal returns only the legs acquired by this exact operation.
--- The ledger verifies the receipt and the reverse order. The join
--- checks the owner, operation ID and forward action at settlement.
+-- A refusal must leave the original allocation untouched. A saga reversal
+-- returns only the legs acquired by this exact operation. The ledger
+-- verifies the receipt and the reverse order (saga.py); the joins below
+-- check the owner, operation ID and forward action at settlement.
+
+-- allocated : (resource, (lane, units)). The legs of each resource's
+-- current successful local hold (Maintain). After epoch 5:
+--
+--   (r, (stock/west, 2))  (r, (credit/alice, 30))
+--
+-- Commits are not kept here: their units are spent for good and need no
+-- later diff.
 var allocated : (Text, (Text, int));
+
+-- inverses : (inverse action, (forward action, answer)). engine.py installs
+-- one row per local action that has an inverse, once, and never retracts
+-- it. The answer is the JSON every inverse returns, "null".
+--
+--   (checkout$compensate, (checkout, null))
 let inverses = input "inverses" : (Text, (Text, Text));
+
+-- reversible : ((owner, forward operation ID, forward action), (lane, units)).
+-- A right to return exactly these units once. Section 5 earns and spends
+-- it. Invariant: at most one set of legs per forward operation, since an
+-- operation ID is unique and earned once.
 var reversible : ((Owner, Text, Text), (Text, int));
+
+-- reversing : (resource, ((owner, forward operation, forward action), answer)).
+-- The local offers that are inverse actions. An inverse's request key is
+-- the operation ID of the commit it reverses (saga.py keys a compensation
+-- by acquired.operation), so the key here names the operation, not a cart.
+--
+--   (r', ((O1, op7, checkout), null))     r' is the compensation's resource
 let reversing = local_offers | map((r, offer : Offer) ->
     (offer.request.name, (r, offer.owner, offer.request.key)))
     | join(inverses, (_, ((r, o, op), (forward, answer))) -> (r, ((o, op, forward), answer)));
+
+-- undo_legs : (resource, (lane, units)). For each inverse offer, the legs
+-- its forward operation earned. The owner must match too, so one command
+-- cannot spend another command's right. No right, no rows.
+--
+--   (r', (stock/west, 2))  (r', (credit/alice, 30))
 let undo_legs = reversing | map((r, (key, _)) -> (key, r)) | join(reversible, (_, (r, leg)) -> (r, leg));
 
+-- ---------------------------------------------------------------------------
+-- 3. Signed differences and the fit test
+-- ---------------------------------------------------------------------------
+--
 -- A replacement from two boxes to three needs one more. Promotion keeps the
 -- same units. Undo has no new target and returns the entire hold. A
 -- reversal uses the original operation's units even if prices have changed.
+--
+--   request              target legs      prior legs       differences
+--   hold 2 (epoch 5)     west 2, alice 30 none             west +2, alice +30
+--   resize 3 (epoch 8)   west 3, alice 30 west 2, alice 30 west +1, alice 0
+--   promote (epoch 11)   west 3, alice 30 west 3, alice 30 west 0, alice 0
+--   undo                 none             west 3, alice 30 west -3, alice -30
+--   reversal of op7      none             west 2, alice 30 west -2, alice -30
+
+-- prior_units : (resource, (lane, units)). What each offered resource
+-- holds now: its current local hold, or the legs a reversal may return.
 let prior_units = (allocated | join(local_offers, (r, (leg, _)) -> (r, leg))) + undo_legs;
+
+-- differences : ((resource, lane), signed units) = target - prior. sum
+-- adds the two signed contributions per (resource, lane).
+--
+--   ((r, stock/west), 1)  ((r, credit/alice), 0)        the epoch-8 resize
 let differences = (target | map((r, (k, n)) -> ((r, k), n)))
     + (prior_units | map((r, (k, n)) -> ((r, k), (0, n) sub))) | sum;
+
+-- available_now : (lane, (a, p, n, h)). The balance after this epoch's
+-- permanent decisions (finals.ddp), before any local action. finals keys
+-- it by (lane, ""); drop the empty second field.
 let available_now = preliminary | map(((k, _), (a, p, n, h)) -> (k, (a, p, n, h)));
+
+-- The three names the fit template expects for the local stage:
+--
+--   local_room : (lane, (room, price)), room = a - h - n * p
+--     (stock/west, (10, 1))  (credit/alice, (50, 1))
+--   local_requests : (resource, ()), every local offer, in resource order
+--   local_legs : (resource, (lane, gross, net)). Local legs are net
+--     differences, so gross and net are equal. A zero or negative leg
+--     never needs room; only positive legs are debits.
+--     (r, (stock/west, 2, 2))  (r, (credit/alice, 30, 30))
 let local_room = available_now | map((k, (a, p, n, h)) -> (k, (((a, h) sub, (n, p) mul) sub, p)));
 let local_requests = local_offers | map((r, _) -> (r, ()));
 let local_legs = differences | map(((r, k), n) -> (r, (k, n, n)));
+
+-- The fit template is spliced in here. It defines local_wins and
+-- local_losses, both (resource, ()). A resource wins only if every
+-- positive leg fits after the debits of earlier winners in resource order,
+-- so a cart gets both stock and credit or neither. A resource with no
+-- positive legs always wins. A resource with a positive leg on a lane that
+-- has no supply row is in neither set: a missing limit means wait, so it
+-- gets no verdict this epoch.
 -- FIT local
+
+-- accepted_local, refused_local : (resource, Offer). The verdict of each
+-- local offer. An offer is in at most one of them, and in neither while a
+-- lane it needs has no supply.
 let accepted_local = local_offers(r, offer) * local_wins(r, _) |- (r, offer);
 let refused_local = local_offers(r, offer) * local_losses(r, _) |- (r, offer);
+
+-- new_holds : the accepted offers that are holds (Maintain).
 let new_holds = accepted_local | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq);
+
+-- Closing allocated: a winning resource drops its old legs whatever the
+-- kind (a resize, promotion, undo or commit all end the old hold). A
+-- winning hold then stores its new target legs. A loser keeps its old
+-- legs, so a refused resize leaves the two-box hold in force.
+--
+-- Only resources with a current local hold have rows.
 set allocated = allocated - (allocated(r, leg) * local_wins(r, _) |- (r, leg))
     + (target | join(new_holds, (r, (leg, _)) -> (r, leg)));
 
+-- ---------------------------------------------------------------------------
+-- 4. Backorders and the new balance
+-- ---------------------------------------------------------------------------
+
 -- Watch the exact balances behind a backorder. A changed partition
--- invalidates that refusal in receipts.ddp. Commits never reopen.
+-- invalidates that refusal in receipts.ddp, so the hold is offered again
+-- after a restock or release. Commits never reopen: a refused commit is
+-- definitive and is not watched.
+--
+-- backorders : (resource, Offer). Refused holds.
 let backorders = refused_local | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq);
+
+-- watch_new : (resource, (lane, a, p, n, h)). The opening balance of each
+-- lane the refused target needed. Suppose West held only one box:
+--
+--   (r, (stock/west, 1, 1, 0, 0))  (r, (credit/alice, 50, 1, 0, 0))
 let watch_new = target | join(backorders, (r, ((k, _), _)) -> (k, r))
     | join(available_now, (k, (r, (a, p, n, h))) -> (r, (k, a, p, n, h)));
+
+-- Keep an older watch while its balance is unchanged (stable) and its
+-- refusal still stands (failures, both receipts.ddp), and add this
+-- epoch's new watches.
 set watched = (stable | join(failures, (r, (v, _)) -> (r, v))) + watch_new;
 
 -- The balance and operation history change together in this epoch. The pump
 -- immediately advances another epoch at the same source time, so the graph
 -- can read the receipt before any new source edits arrive.
+--
+-- adjustments : (lane, signed units). The winning differences, summed per
+-- lane across all winning resources.
+--
+--   (stock/west, 2)  (credit/alice, 30)                epoch 5
 let adjustments = differences | map(((r, k), n) -> (r, (k, n)))
     | join(local_wins, (_, (leg, _)) -> leg) | sum;
+
+-- units : (lane, units used). Carried to E+1, where finals.ddp opens from it.
 set units = closing_units + adjustments | sum;
+
+-- after_local : (lane, (a, p, n, h)). The balance after permanent
+-- decisions and local actions. Lanes without an adjustment pass through;
+-- adjusted lanes add the delta to n.
+--
+--   (stock/west, (10, 1, 2, 0))  (credit/alice, (50, 1, 30, 0))
+--
+-- Invariant: one row per lane, like available_now.
 let unchanged_room = available_now - (available_now(k, v) * adjustments(k, _) |- (k, v));
 let adjusted = available_now | join(adjustments, (k, ((a, p, n, h), delta)) -> (k, (a, p, (n, delta) add, h)));
 let after_local = unchanged_room + adjusted;
 
+-- ---------------------------------------------------------------------------
+-- 5. Receipts, including saga reversals
+-- ---------------------------------------------------------------------------
+--
 -- The pump supplies one random value per epoch. Pairing it with the
 -- resource distinguishes successive purchases even at the same source time.
 -- A promotion keeps the original operation ID.
+--
+-- nonce : ((), (random ID, refusal text)), a pulse. engine.py sends
+-- (uuid hex, "insufficient capacity") on every epoch of an app with
+-- resources.
 let nonce = input "nonce" : ((), (Text, Text));
+
+-- local_time : ((), ((ID, refusal), now)). The nonce with the source clock.
 let local_time = nonce | join(clock);
+
+-- ok_local, no_local : ((), (resource, Offer, success flag)). Keyed by ()
+-- so one join with local_time stamps them all.
 let ok_local = accepted_local | map((r, v) -> ((), (r, v, 1)));
 let no_local = refused_local | map((r, v) -> ((), (r, v, 0)));
 
 -- A local purchase returns its target as the receipt. A refusal gives a
 -- reason and leaves the prior balance intact. Updating a hold preserves its
 -- original start time for promotion.
+--
+-- verdicts : (resource, (Record, old target)).
+--
+--   operation  promotion: the hold's original ID (offer.prior);
+--              otherwise the nonce followed by the resource bytes
+--   outcome    Success(target) or Refusal(insufficient capacity)
+--   since      a fresh request starts now; a resized or promoted hold
+--              keeps its start
+--   expires    0: local receipts never expire
+--
+--   (r, ({ owner = O1, request = (Maintain, checkout, C1, {west: 2, ...}),
+--          operation = n5 ++ r, outcome = Success({west: 2, ...}),
+--          since = 1000, expires = 0 }, ""))
 let verdicts = ok_local + no_local
     | join(local_time, (_, ((r, offer : Offer, ok), ((id, refusal), now))) ->
         (r, (Record {
@@ -85,9 +351,19 @@ let verdicts = ok_local + no_local
             outcome = (ok, offer.request.target inject Success, refusal inject Refusal) select,
             since = ((offer.since, 0) eq, now, offer.since) select, expires = 0
         }, offer.old)));
+
 -- Inverse actions return JSON null. Remove their charge once, keeping
 -- both permanent receipts so a replay cannot earn a second reversal.
+--
+-- regular : verdicts of every non-inverse local action, unchanged.
 let regular = verdicts - (verdicts(r, v) * reversing(r, _) |- (r, v));
+
+-- inversions : verdicts of inverse actions, with the outcome payload
+-- replaced by the registered answer (null) in both branches. A reversal
+-- has only negative legs, and fit charges only positive ones, so it
+-- always wins.
+-- An inverse whose right is already spent has no legs at all; it still
+-- succeeds and returns nothing.
 let inversions = verdicts | join(reversing, (r,
     ((Record { owner, request, operation, outcome, since, expires }, old), (_, answer))) ->
     let ok = outcome match (Success (_ -> 1), Refusal (_ -> 0)) in
@@ -98,64 +374,166 @@ let results_local = regular + inversions;
 -- A successful commit with a registered inverse earns the right to return
 -- its exact units once. The inverse consumes that right independently of
 -- the permanent record of the original purchase.
+--
+-- Saga example. Epoch 20: the saga commits checkout on C1 (two boxes,
+-- 30 credit) and succeeds with operation op7. A later provider step is
+-- refused, so at epoch 23 the saga commits checkout$compensate keyed op7:
+--
+--   epoch 20  rights   (r, (O1, op7, checkout))
+--             earned   ((O1, op7, checkout), (stock/west, 2)), (..., (credit/alice, 30))
+--   epoch 23  undo_legs gives r' those legs; differences -2 and -30 win;
+--             spent_rights ((O1, op7, checkout), ()) removes the right.
+--   replay    a second compensation keyed op7 finds no right: no legs,
+--             no units returned.
+
+-- forward_names : (action, ()). Actions that have an inverse.
 let forward_names = inverses | map((_, (name, _)) -> (name, ())) | distinct;
+
+-- rights : (resource, (owner, operation, action)). Successful commits of
+-- forward actions in this epoch. Only Commit earns a right; a promoted
+-- hold does not.
 let rights = regular | filter((_, (record : Record, _)) ->
         ((record.request.kind, () inject Commit) eq, record.outcome match (Success (_ -> 1), Refusal (_ -> 0))) all)
     | map((r, (record : Record, _)) -> (record.request.name, (r, record.owner, record.operation)))
     | join(forward_names, (name, ((r, o, op), _)) -> (r, (o, op, name)));
+
+-- earned : ((owner, operation, action), (lane, units)). The committed legs.
+-- These are the target's gross units, not the difference, because a
+-- commit starts from no hold.
 let earned = rights | join(target, (_, (key, leg)) -> (key, leg));
+
+-- spent_rights : ((owner, operation, action), ()). Every inverse that
+-- settled in this epoch spends its right, whatever the outcome.
 let spent_rights = reversing | join(inversions, (_, ((key, _), _)) -> (key, ()));
 set reversible = reversible - (reversible(k, leg) * spent_rights(k, _) |- (k, leg)) + earned;
 
 -- The same verdict serves two readers. The next epoch uses it as evidence.
 -- The bridge needs it now, along with the old target, for operation
 -- history.
+--
+-- local_records : (resource, Record), read at E+1 by receipts.ddp exactly
+-- like a provider settlement.
 set local_records = results_local | map((r, (record, _)) -> (r, record));
+
+-- "allocations" : (resource, (WireRecord, old target)). Request kinds
+-- become their integer tags for the wire. engine.py appends each new row
+-- to delivery_log in the same mirror transaction as "balances", and the
+-- pump runs a feedback epoch so the receipt becomes readable.
 output "allocations" = results_local | map((r, (record : Record, old)) ->
     let (kind, name, key, target, update, delay) = record.request in
     let (answer, success) = record.outcome match (Success (v -> (v, 1)), Refusal (v -> (v, 0))) in
     (r, ((record.owner, (kind enlist unweave .0 head, name, key, target, update, delay),
           record.operation, answer, success, record.since, record.expires), old)));
 
+-- ---------------------------------------------------------------------------
+-- 6. Physical stock: reconciliation and fresh counts
+-- ---------------------------------------------------------------------------
+--
 -- Which stock counts do we need? The signed policy quote links a local
 -- purchase to its physical action. Only an acquired target can release
 -- units later. Keep the link even if the workflow driver disappears.
+--
+-- Example: West's supply of 10 comes from a sampled count (samples.ddp).
+-- The cart's two boxes are shipped by a provider action. Until that
+-- provider settles, a new count might or might not include the shipment.
+
+-- SampleRequest : what samples.ddp keeps per acquisition: the lane and
+-- units charged, and the count query (name, JSON args, time to live).
 struct SampleRequest = { lane: Text, units: int, name: Text, args: Json, ttl: Millis };
+
+-- StockQuote : a local quote tied to a physical action. sample is
+-- (provider resource, count query name, count args, count TTL).
+--
+--   { r, {west: 2, ...}, stock/west, 2, (p, warehouse_count, ["west"], 60000) }
+--
+-- p is the resource ID of the provider action that ships this cart.
 struct StockQuote = { resource: Text, target: Json, lane: Text, units: int, sample: (Text, Text, Json, Millis) };
+
+-- stock_in : (ticket, (Question, StockQuote)), pulsed by admission.py
+-- alongside the plain quote for the same leg.
 let stock_in = input "stock" : (Ticket, (Question, StockQuote));
+
+-- stock_quotes : (NodeKey, StockQuote). Saved with the same
+-- replace-on-touch and reachability rules as quotes_saved above.
 var stock_quotes : (NodeKey, StockQuote);
 let new_stock = stock_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
 let old_stock = stock_quotes - (stock_quotes(n, v) * touched(n, _) |- (n, v));
 let stock = old_stock + new_stock | join(reach::keep, (n, (v, _)) -> (n, v));
 set stock_quotes = stock;
+
+-- stock_index : ((owner, resource, target), (lane, units, sample)).
 let stock_index = stock | map(((o, _), (r, v, k, n, info)) -> ((o, r, v), (k, n, info))) | distinct;
+
+-- buying : (resource, (target, lane, units, sample)). Local offers whose
+-- exact target touches physical stock.
+--
+--   (r, ({west: 2, ...}, stock/west, 2, (p, warehouse_count, ["west"], 60000)))
 let buying = requests_local | join(stock_index, ((_, r, v), (_, (k, n, info))) -> (r, (v, k, n, info)));
 
 -- Only a successful purchase or promotion starts reconciliation. A
 -- temporary hold may still be undone locally and has no corresponding
 -- physical change.
+--
+-- acquired : ((provider resource, target), SampleRequest shape).
+--
+--   ((p, {west: 2, ...}), (stock/west, 2, warehouse_count, ["west"], 60000))
 let acquired = buying | join(accepted_local)
     | filter((_, (_, offer : Offer)) ->
         ((offer.request.kind, () inject Commit) eq, (offer.request.kind, () inject Promote) eq) any)
     | map((_, ((v, k, n, (provider, name, args, ttl)), _)) -> ((provider, v), (k, n, name, args, ttl)));
+
+-- acquisitions (samples.ddp) keeps the link until provider p settles the
+-- same target.
 set acquisitions = unfinished_stock + acquired;
 
 -- A single observation serves all contenders on one partition. A new
 -- count after settlement also wakes the engine when no cart is waiting.
+--
+-- needed_counts : (lane, (query, args, ttl)). Lanes a current buyer needs,
+-- plus lanes with settled purchases still awaiting a clean count.
 let needed_counts = (buying | map((_, (_, k, _, (_, name, args, ttl))) -> (k, (name, args, ttl))))
     + (remaining_stock | map((k, (_, _, name, args, ttl)) -> (k, (name, args, ttl)))) | distinct;
+
+-- unavailable_counts : (lane, ()). Lanes that already have an unexpired
+-- count (a failed count included, until its TTL) or a purchase in flight.
+-- A count taken during a shipment could be off by the shipment.
 let unavailable_counts = (current_counts | map((k, _) -> (k, ()))) + in_flight | distinct;
+
+-- ask : the needed lanes with nothing usable and nothing in flight.
 let ask = needed_counts(k, v) * !unavailable_counts(k, _) |- (k, v);
+
+-- sampling : (lane, Offer). A Sample offer keyed by the lane itself, so
+-- one count per lane can be in flight. The owner has an empty workflow
+-- name; delay carries the count's TTL.
+--
+--   (stock/west, { owner = ("", stock/west),
+--                  request = (Sample, warehouse_count, stock/west, ["west"], 0, 60000), ... })
 let sampling = ask | map((k, (name, args, ttl)) -> (k, Offer {
     owner = ((0, 0) range, k),
     request = Request { kind = () inject Sample, name, key = k, target = args, update = 0, delay = ttl },
     old = (0, 0) range, receipt = (0, 0) range, prior = (0, 0) range, since = 0
 }));
 
+-- ---------------------------------------------------------------------------
+-- 7. The external offer index
+-- ---------------------------------------------------------------------------
+--
 -- External delivery starts here. A local verdict is already settled. Stock
 -- observations still need a worker, alongside ordinary provider requests.
+--
+-- offers : (resource, Offer). Every provider option except local ones,
+-- plus count requests keyed by lane. options holds one offer per resource
+-- (providers.ddp) and ask one count per lane.
 let offers = options - local_offers + sampling;
+
+-- WireOffer : Offer with the request kind as an integer tag (WireRequest).
+-- Field order must match OFFER in providers.py.
 struct WireOffer = { owner: Owner, request: WireRequest, old: Text, receipt: Text, prior: Text, since: Millis };
+
+-- "offers" : (resource, WireOffer). A lookup, not a tail. providers.py
+-- peeks the row for its resource at the assignment epoch, and the pump
+-- peeks it again at the current epoch: a worker delivers only if the two
+-- rows are identical.
 output "offers" = offers | map((r, (owner, (kind, name, key, target, update, delay), old, receipt, prior, since)) ->
     (r, WireOffer {
         owner, request = (kind enlist unweave .0 head, name, key, target, update, delay), old, receipt, prior, since

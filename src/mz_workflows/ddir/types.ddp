@@ -1,24 +1,114 @@
--- The dataflow maintains facts as rows arrive and leave. A worker supplies
--- a proof, meaning an answer together with the reads, calls and requests
--- that justify it. The engine decides which proofs still hold.
+-- ===========================================================================
+-- types.ddp · Reading guide and shared vocabulary
+-- ===========================================================================
 --
--- Read a top-level var as state inherited from the previous epoch. Its set
--- defines what the next epoch inherits. Inside a named scope such as
--- resolve, the rules instead settle together within this epoch.
+-- The DDIR workflow engine is one differential dataflow program. engine.py
+-- builds it by concatenating these files in a fixed order:
 --
--- Text holds UTF-8 bytes. Json is one encoded value. Even null takes four
--- bytes, so the Python boundary can use zero bytes to signal no value.
--- These aliases document the meaning of bytes that look alike to DDIR.
+--   types.ddp       vocabulary shared by every other file (this file)
+--   resolver.ddp    optimistic concurrency: which proposed writes win
+--   inputs.ddp      worker slots, clocks, source rows and drivers
+--   samples.ddp     physical stock counts and in-flight purchases
+--   resources.ddp   supply, limits, metered costs and rolling windows
+--   authority.ddp   whether a review still sees the terms it approved
+--   finals.ddp      permanent business decisions, reviews and capacity
+--   nodes.ddp       the saved graph of proofs, reads and calls
+--   receipts.ddp    provider receipts, refusals and what waits on them
+--   graph.ddp       validity, invalidation, reuse and repair demand
+--   providers.ddp   which external operations to offer, and to whom
+--   operations.ddp  local allocations settled inside the dataflow
+--   dispatch.ddp    provider costs, cleanup pricing and total demand
+--   assignment.ddp  match demand to free worker slots, pin snapshots
+--   fit.ddp         a template spliced in three times (see `-- FIT`)
+--
+-- Every file is a fragment of the same root scope. A name defined in one
+-- file can be used in any other file; statement order never matters inside
+-- a scope. Each file therefore opens with a short "Place in the program"
+-- block that lists what it reads from other files and what it defines for
+-- them.
+--
+-- ---------------------------------------------------------------------------
+-- How one epoch flows
+-- ---------------------------------------------------------------------------
+--
+-- The pump in engine.py advances one integer epoch E at a time. Each epoch
+-- feeds a closed batch: source edits from Materialize, worker replies,
+-- provider settlements, free slots and the current source clock. Then:
+--
+--   opening state (vars, as set at E-1)
+--        │
+--        ├── resolver.ddp settles which replies may write (ticket order)
+--        ├── nodes.ddp / receipts.ddp fold winners into the saved graph
+--        ├── finals.ddp admits permanent decisions against capacity
+--        ├── graph.ddp checks every saved read and call against the world
+--        ├── providers.ddp / operations.ddp decide which actions to take
+--        └── dispatch.ddp + assignment.ddp pair demand with free workers
+--        │
+--   closing state (each `set x = ...`) becomes the opening state at E+1
+--
+-- Outputs published at E ("assigned", "live", "rows", ...) are what the
+-- pump and the workers read. A worker assigned at E keeps reading the
+-- snapshot at E for its whole run, however many epochs it takes.
+--
+-- ---------------------------------------------------------------------------
+-- Notation primer
+-- ---------------------------------------------------------------------------
+--
+-- A collection is a multiset of (key, value) rows. The DDIR reference is
+-- vendor/differential-dataflow/interactive/LANGUAGE.md. The idioms that
+-- recur most often here:
+--
+--   a(k, v) * b(k, w) |- (k, (v, w))   join fragment: match atoms on shared
+--                                      variables, then build the head row
+--   a(k, v) * !b(k, _) |- (k, v)       antijoin: rows of a whose k is absent
+--                                      from b
+--   a(k, v) * ?b(k, _) |- (k, v)       semijoin: rows of a whose k is present
+--   a - (a(k, v) * gone(k, _) |- (k, v))
+--                                      "remove exactly the rows of a whose
+--                                      key is in gone"; the subtraction of
+--                                      a matching subset
+--   x | map(... -> ((), x)) | join(clock)
+--                                      broadcast the single clock row (or
+--                                      tick row) to every row of x
+--   (mask, a, b) select                if mask then a else b
+--   (x, y) lt / le / eq / ne / gt / ge comparisons, giving 0 or 1
+--   (a, b, c) all / any                logical and / or over flags
+--   v inject Variant                   build an enum value
+--   (0, 0) range                       the empty list, i.e. empty Text
+--
+-- A top-level `var x` holds the value `set x` had at the previous epoch.
+-- It is how state survives from E-1 to E. A `var` inside a named scope
+-- (`resolve: { ... }`) is different: it iterates to a fixed point within
+-- one epoch and never carries anything across epochs.
+--
+-- Many inputs are one-tick pulses: the pump feeds +1 at E and -1 at E+1.
+-- Replies, proposals, evidence and the tick are pulses. Anything that must
+-- outlive its epoch is copied into a `var` by the rules below.
+--
+-- Shapes in comments use the notation `name : (key, value)`. Example rows
+-- use bare words for Text, so (quote, A17) is the pair of byte strings
+-- "quote" and "A17".
+
+-- ---------------------------------------------------------------------------
+-- Scalar vocabulary
+-- ---------------------------------------------------------------------------
+
+-- Text holds UTF-8 bytes. Json is one encoded JSON value. Every JSON value
+-- has a nonempty encoding (even null is four bytes), so the Python boundary
+-- uses zero bytes to mean "no value". These aliases only document intent:
+-- DDIR sees List(int) in both cases.
 type Text = List(int);
 type Json = Text;
 
--- An epoch is one advance of the dataflow. A worker assigned in epoch 7
--- keeps reading snapshot 7 even if its reply arrives in epoch 10.
+-- An epoch is one advance of the dataflow. It orders engine transitions and
+-- names snapshots. A worker assigned in epoch 7 keeps reading snapshot 7
+-- even if its reply arrives in epoch 10. Epochs are never dates.
 type Epoch = int;
 
--- Millis measures source time. A cut includes all source changes through a
--- given time. Several epochs can use that same cut while workers finish, so
--- taking more turns cannot make a timeout fire sooner.
+-- Millis measures source time from Materialize. A cut includes all source
+-- changes through a given time. Several epochs can share one cut while
+-- workers finish, so taking more turns cannot make a timeout fire sooner.
+-- Deadlines, TTLs and windows compare against Millis, never Epoch.
 type Millis = int;
 
 -- A ticket groups the reads and writes of one proposal. They pass or fail
@@ -26,31 +116,52 @@ type Millis = int;
 -- write to X, ticket 2 cannot rely on an earlier read of X, even if it only
 -- wants to write Y.
 --
--- The input loop in engine.py numbers worker replies afresh in each batch.
--- Ticket 0 belongs to source changes, so they can veto stale replies first.
--- A permanent decision has a separate ID for later review.
+-- The input loop in engine.py numbers worker replies 1, 2, 3, ... afresh in
+-- each batch. Ticket 0 belongs to source changes, so they can veto stale
+-- replies first. A ticket is meaningless after its epoch. A permanent
+-- decision carries a separate text ID (finals.ddp) for later review.
 type Ticket = int;
 
--- Field order is also tuple order in Python. A driver is the row that asks
--- a workflow to run. For a quote driven by order A17, (quote, A17) owns the
--- answer, its calls and its declarations. Editing the order keeps the same
--- owner.
+-- ---------------------------------------------------------------------------
+-- Identities
+-- ---------------------------------------------------------------------------
+--
+-- Field order is also tuple order on the wire and in Python NamedTuples;
+-- tests/ddir/test_program.py checks that they agree.
+
+-- A driver is the source row that asks a workflow to run. The owner pairs
+-- the workflow with that row's key.
+--
+--   Owner { workflow = quote, key = A17 }
+--
+-- (quote, A17) owns the answer, its helper calls and its declarations.
+-- Editing order A17 keeps the same owner; deleting it retires the owner.
 struct Owner = { workflow: Text, key: Text };
 
--- A read names a row in a source, such as (prices, West). Many owners can
--- depend on that row. Workflow outputs can be sources too.
+-- A row key names one row of one source. Many owners can depend on it.
+-- Workflow outputs are sources too, so (quotes, A17) is a valid RowKey.
+--
+--   RowKey { source = prices, key = West }
 struct RowKey = { source: Text, key: Text };
 
--- A question names a computation by function and encoded arguments. Empty
--- bytes denote the root, whose arguments come from the current driver row.
--- A helper called with no arguments still has an encoded argument list.
+-- A question names a computation by function and encoded arguments.
+--
+--   Question { fn = quote, args = "" }          the root
+--   Question { fn = price, args = ["West"] }    a helper
+--
+-- Empty args denote the root, whose real arguments come from the current
+-- driver row, so editing the driver re-asks the same question. A helper
+-- called with no arguments still has a nonempty encoding such as "[]".
 struct Question = { fn: Text, args: Text };
 
--- A node is one owner's answer to a question. Two calls to price(West) can
--- share one proof within A17. Another order needs its own proof so that
--- either order can change or disappear independently.
+-- A node is one owner's answer to one question. Two calls to price(West)
+-- inside A17 share one node. Order B9 asking price(West) gets its own node
+-- so that either order can change or disappear independently.
+--
+--   NodeKey { owner = (quote, A17), question = (price, ["West"]) }
 struct NodeKey = { owner: Owner, question: Question };
 
--- A slot is one worker connection. Pairing it with the epoch when a job
--- began tells successive jobs on the same connection apart.
+-- A slot is one worker connection. Pairing it with the epoch in which a job
+-- began tells successive jobs on the same connection apart, so a late
+-- completion for (3, 7) cannot release the newer assignment (3, 9).
 struct AssignmentId = { slot: int, epoch: Epoch };

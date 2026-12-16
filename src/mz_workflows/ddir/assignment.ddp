@@ -1,66 +1,252 @@
--- When should a worker take its snapshot?
+-- ===========================================================================
+-- assignment.ddp · Which job gets which free worker, and which snapshot?
+-- ===========================================================================
 --
 -- Demand can wait for a worker. An order that changes from West to East
 -- while it waits must start with East. Capture the payload and time in
 -- the same row, at the instant the dataflow assigns a free worker.
+--
+-- This file pairs waiting jobs with free worker slots, oldest job first and
+-- lowest slot first, and stamps each pair with the current epoch. That
+-- epoch is the worker's snapshot for its whole run: every fetch it makes,
+-- however late, reads the dataflow as of that epoch. The file then reserves
+-- the units of each started provider call and publishes the closing
+-- balances.
+--
+-- Place in the program
+--   Reads:    slots, tick, held (inputs.ddp); demand, requested_costs
+--             (dispatch.ddp); after_local (operations.ddp); open_costs
+--             (resources.ddp)
+--   Defines:  queued, pair::matched, assigned
+--   Sets:     busy (inputs.ddp), outstanding (resources.ddp)
+--   Read by:  inputs.ddp derives held from busy. resources.ddp charges
+--             outstanding to its lanes until the matching completion.
+--   Outputs:  "assigned" (pump tail: engine.py hands each new row to the
+--             worker on that slot, pinned at its epoch)
+--             "balances" (pump tail: bridge.py mirrors each lane's
+--             closing balance into Materialize)
+--
+-- ---------------------------------------------------------------------------
+-- Running example
+-- ---------------------------------------------------------------------------
+--
+-- Three workers are connected: slots 1, 2 and 3. Slot 1 runs job Z, slot 3
+-- runs job Y. Two jobs need work:
+--
+--   A = Evaluate((quote, A17))   ready since epoch 6
+--   B = Evaluate((quote, B9))    ready since epoch 7
+--
+-- At epoch 9 slot 2 is the only free slot. A is older, so A gets slot 2 at
+-- epoch 9 and B keeps waiting with age 7. A17's driver changes from West to
+-- East at epoch 10; A's worker still reads epoch 9 and sees West. Its reply
+-- arrives at epoch 12. The resolver finds A's read of the driver stale, A
+-- is still wanted, and A re-enters the line with age 12. B, at age 7, now
+-- goes before A.
+
+-- ---------------------------------------------------------------------------
+-- 1. Free slots and ready jobs
+-- ---------------------------------------------------------------------------
+
+-- occupied : (slot, ()). Slots whose assignment has no completion yet.
+-- running : (Job, ()). Jobs with a worker. held already excludes the
+-- assignments completed in this epoch, so a reply frees its slot and its
+-- job in the same epoch it arrives.
+--
+--   occupied (1, ()) (3, ())        running (Z, ()) (Y, ())
 let occupied = held | map((id : AssignmentId, _) -> (id.slot, ()));
 let running = held | map((_, job) -> (job, ()));
+
+-- free : (slot, ()). Connected slots with nothing running.
+--
+--   (2, ())
 let free = slots - (slots(slot, ()) * occupied(slot, _) |- (slot, ()));
 
 -- Demand can persist across many epochs. A running owner or resource cannot
 -- start again just because the desired work changed mid-call.
+--
+-- ready_jobs : (Job, call). Demand of jobs without a worker. The call is
+-- the current payload: for a root, the driver row as of this epoch.
+--
+--   (A, (quote, {"region": "West", "boxes": 3}))
+--   (B, (quote, {"region": "East", "boxes": 1}))
 let ready_jobs = demand - (demand(job, v) * running(job, _) |- (job, v));
 
+-- ---------------------------------------------------------------------------
+-- 2. The line
+-- ---------------------------------------------------------------------------
+--
 -- Give every waiting job a place in line. Suppose A and B need work
 -- but only one slot is free. A goes first. If A is already stale when
 -- it finishes, B must go next. Preserve the arrival epoch for B even if
 -- its driver changed while waiting. Read its payload only upon selection.
+
+-- queued : (Job, arrival epoch). Jobs that were waiting at the end of
+-- E-1. At epoch 9: (A, 6) and (B, 7).
 var queued : (Job, Epoch);
+
+-- still_waiting : (Job, arrival epoch). Queued jobs that are still ready.
+-- The join is on the job alone, so a changed payload keeps its age. A job
+-- that stopped being ready (its demand vanished, or it is running) drops
+-- out, and returns later as a new arrival.
 let still_waiting = queued | join(ready_jobs, (job, (age, _)) -> (job, age));
+
+-- needed, arrivals : (Job, ()). Ready jobs, and the ready jobs not yet in
+-- line.
 let needed = ready_jobs | map((job, _) -> (job, ()));
 let arrivals = needed - (needed(job, ()) * still_waiting(job, _) |- (job, ()));
+
+-- entering : (Job, E). A new arrival's age is this epoch. Broadcast the
+-- tick to every arrival.
 let entering = arrivals | map((job, _) -> ((), job)) | join(tick, (_, (job, e)) -> (job, e));
+
+-- line : (Job, age). Everyone waiting at epoch E, old and new. Invariant:
+-- one row per job, as long as demand holds one call per job.
+--
+--   (A, 6)  (B, 7)
 let line = still_waiting + entering;
 
+-- ---------------------------------------------------------------------------
+-- 3. Pairing, one job per round
+-- ---------------------------------------------------------------------------
+--
 -- Each inner round takes the oldest job and the lowest free slot.
 -- Subtract pairs already chosen in this epoch before picking another.
 -- If K workers are free, at most K rounds select work, regardless of the
 -- size of the backlog. Every selected worker sees the same closed cut.
+--
+-- matched : (Job, slot) is the scope's feedback variable. It starts empty
+-- and each round adds exactly one pair, the oldest unmatched job with the
+-- lowest unused slot, until either side runs out. Ages tie when jobs
+-- arrive together; then the Job itself breaks the tie (Service sorts
+-- before Evaluate, then by resource or owner), so the choice is
+-- deterministic.
+--
+-- The running example, one free slot:
+--
+--   round  matched (in)   remaining  available        next_pair
+--   0      {}             {2}        {A:6, B:7}       (A, 2)
+--   1      {(A, 2)}       {}         {B:7}            none
+--   2      {(A, 2)}       unchanged: fixed point
+--
+-- With slots 2 and 4 free and a third job C of age 8:
+--
+--   round  matched (in)           remaining  available    next_pair
+--   0      {}                     {2, 4}     {A, B, C}    (A, 2)
+--   1      {(A, 2)}               {4}        {B, C}       (B, 4)
+--   2      {(A, 2), (B, 4)}       {}         {C}          none
+--
+-- Termination: matched only grows, and each pair uses up one free slot,
+-- so after at most K pairs a round adds nothing and the scope stops. A job never pairs
+-- twice (available excludes it) and a slot never pairs twice (remaining
+-- excludes it).
 pair: {
+    -- used : (slot, ()). Slots taken in earlier rounds.
     let used = matched | map((_, slot) -> (slot, ()));
+    -- remaining : (slot, ()). Free slots not yet used.
     let remaining = free - (free(slot, ()) * used(slot, _) |- (slot, ()));
+    -- available : (Job, age). Jobs in line not yet paired.
     let available = line - (line(job, age) * matched(job, _) |- (job, age));
+    -- worker : ((), slot). The lowest remaining slot; no row when none.
     let worker = remaining | map((slot, _) -> ((), slot)) | min;
+    -- oldest : ((), (age, Job)). The oldest available job; no row when none.
     let oldest = available | map((job, age) -> ((), (age, job))) | min;
+    -- next_pair : (Job, slot). At most one row per round.
     let next_pair = oldest | join(worker, (_, ((_, job), slot)) -> (job, slot));
     set matched = matched + next_pair | distinct;
 }
 
 -- A paired job leaves the queue. Its assignment stays in busy until
 -- a matching completion arrives, even if the driver disappears meanwhile.
+--
+-- Closing queued at epoch 9: (B, 7).
 set queued = line - (line(job, age) * pair::matched(job, _) |- (job, age));
 
+-- ---------------------------------------------------------------------------
+-- 4. Pinning the snapshot
+-- ---------------------------------------------------------------------------
+--
 -- The assignment epoch pins every fetch for this job. A new payload
 -- arriving later can make the result stale, but cannot change what this
 -- worker sees.
+--
+-- How the pin works across files:
+--
+--   here        the AssignmentId is { slot, epoch = E } and the payload is
+--               the call in ready_jobs at E
+--   engine.py   accepts a new row only if its epoch is the current one and
+--               the slot has no pin, then pins the slot at E. Every peek
+--               the worker makes reads as of E, and the trim floor never
+--               passes the oldest pin, so E stays readable
+--   resolver    the reply's accesses carry seen = E. If A17's driver was
+--               rewritten after E, the reply loses and retries
+--   inputs.ddp  only a completion for exactly { slot, E } releases the
+--               slot, so a late reply cannot free a newer assignment
+--
+-- In the example A runs as { slot = 2, epoch = 9 } with the West payload.
+-- The East edit at epoch 10 changes ready_jobs, not A's assignment.
+
+-- selected : (Job, AssignmentId). Broadcast the tick to every new pair.
+--
+--   (A, { slot = 2, epoch = 9 })
 let selected = pair::matched | map((job, slot) -> ((), (job, slot)))
     | join(tick, (_, ((job, slot), epoch)) -> (job, AssignmentId { slot, epoch }));
+
+-- assigned : (AssignmentId, (Job, call)). The payload is read here, at the
+-- moment of selection, not when the job joined the line.
+--
+--   ({ slot = 2, epoch = 9 }, (A, (quote, {"region": "West", "boxes": 3})))
+--
+-- Invariant: one row per assignment. This needs demand to hold one call
+-- per job; engine.py rejects a second row for the same slot as a protocol
+-- error.
 let assigned = selected | join(ready_jobs, (job, (id, v)) -> (id, (job, v)));
+
+-- busy (inputs.ddp) : the open assignments carried to E+1, i.e. those
+-- without a completion plus the new ones.
 set busy = held + (assigned | map((id, (job, _)) -> (id, job)));
 
 -- Only the wire uses an empty workflow name for service. The resource lets
 -- providers.py look up the exact offer at the epoch of assignment.
+--
+-- "assigned" : ((slot, epoch), (owner, (function, args))).
+--
+--   ((2, 9), ((quote, A17), (quote, {"region": "West", "boxes": 3})))
+--   ((4, 9), (("", h), ("", h)))                   a provider call on h
 output "assigned" = assigned | map((id, (job, call)) ->
     (id, (job match (Service (r -> ("", r)), Evaluate (owner -> owner)), call)));
 
+-- ---------------------------------------------------------------------------
+-- 5. Reservations and the closing balance
+-- ---------------------------------------------------------------------------
+--
 -- Only actual assignments reserve their quotes. A contender that could
 -- afford a call but found no worker has spent nothing.
+--
+-- reservations : (AssignmentId, (resource, (lane, units, mode))).
+--
+--   ({ slot = 4, epoch = 9 }, (h, (api/wms, 1, 1)))
 let reservations = assigned(id, (Service(r), _)) * requested_costs(r, cost)
     |- (id, (r, cost));
+
+-- outstanding (resources.ddp) : reservations still open, carried to E+1.
+-- resources.ddp settles each one when its own completion arrives.
 set outstanding = open_costs + reservations;
 
 -- Publish the same closing balance the next cut will open with.
+--
+-- start_costs : (lane, units). Units reserved by calls started at E.
+-- Service lanes are internal limits priced at 1 per unit (admission.py
+-- only meters internal resources), so adding units to h adds value.
 let start_costs = reservations | map((_, (_, (k, n, _))) -> (k, n)) | sum;
+
+-- idle_room : lanes with no new reservation, unchanged.
+-- reserved_room : lanes with new reservations, h raised by their units.
+--
+--   (api/wms, (5, 1, 0, 0)) becomes (api/wms, (5, 1, 0, 1))
 let idle_room = after_local - (after_local | join(start_costs, (k, (v, _)) -> (k, v)));
 let reserved_room = after_local | join(start_costs, (k, ((a, p, n, h), u)) -> (k, (a, p, n, (h, u) add)));
+
+-- "balances" : ((lane, ""), (a, p, n, h)). One row per lane. bridge.py
+-- writes each as JSON. At E+1, finals.ddp rebuilds the same values from
+-- units, outstanding and the holds.
 output "balances" = idle_room + reserved_room | map((k, v) -> ((k, (0, 0) range), v));

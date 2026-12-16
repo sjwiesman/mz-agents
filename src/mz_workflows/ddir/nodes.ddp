@@ -1,26 +1,138 @@
+-- ===========================================================================
+-- nodes.ddp · Which proofs does the engine keep?
+-- ===========================================================================
+--
+-- A worker reply is a batch of proofs. Each proof says "owner O asked
+-- question Q and got answer A, and here is what it read and called on the
+-- way". This file folds the proofs of winning replies into a saved graph
+-- that survives from epoch to epoch, and prunes that graph to what is still
+-- reachable from a live root.
+--
+-- The graph has three parts, all keyed by NodeKey (owner, question):
+--
+--   nodes   the answer itself (completed or suspended), plus a deadline
+--           and a gap flag
+--   reads   every source row the evaluation fetched, at its position
+--   links   every helper it called, at its position, with the answer the
+--           caller actually received
+--
+-- This file decides what to *retain*. It does not decide what is *true*.
+-- A retained node may well be stale. graph.ddp compares each saved read and
+-- link against the world at this epoch and decides validity, reuse and
+-- repair. Keeping stale nodes is deliberate: the stale path from a root to
+-- a broken helper is exactly the path that repair walks down.
+--
+-- Place in the program
+--   Reads:    returns, evidence, calls (inputs, one-tick pulses per epoch)
+--             owners, present, tick                       (inputs.ddp)
+--             members, taken_keys, blocked_workflows      (finals.ddp)
+--   Defines:  NodeResult, ReadResult, Node, Read, Edge, Invocation,
+--             touched, invocations, roots, known, gone, attached, anchors,
+--             reach::keep, graph, current_reads, current_links, retired
+--   Read by:  graph.ddp      graph, current_reads, current_links,
+--                            invocations, known, gone, attached, anchors
+--             receipts.ddp   touched, reach::keep (intents follow nodes)
+--             operations.ddp touched, reach::keep (local quotes and stock)
+--             authority.ddp  retired
+--   Outputs:  "witnesses", peeked by Drain.witnesses in engine.py (tests
+--             use it to see which evaluation supplied a read).
+--
+-- ---------------------------------------------------------------------------
+-- Running example
+-- ---------------------------------------------------------------------------
+--
+-- Order A17 asks the quote workflow to price three boxes shipped West.
+-- The root calls the helper price(West), which reads prices[West] = $4:
+--
+--   quote(A17)                        NodeKey ((quote, A17), (quote, ""))
+--     read  -1  orders[A17]           the driver row itself
+--     call   0  price(West) -> 4
+--   price(West)                       NodeKey ((quote, A17), (price, ["West"]))
+--     read   0  prices[West] = {price: 4}
+--   answer 12
+--
+-- A worker assigned at epoch 6 replies at epoch 7 as ticket 1. The
+-- resolver accepts ticket 1's write to the owner (quote, A17), so the
+-- whole batch enters the graph at epoch 7. When West later moves to $5,
+-- nothing here changes: the proofs stay saved and graph.ddp marks them
+-- stale. When the repaired price(West) arrives, only that one node and its
+-- read are replaced; the root keeps its old proof until it reruns too.
+--
+-- Positions are slot indexes in the worker's trace. They put reads and
+-- calls of one node in one order, so graph.ddp can find the earliest
+-- broken assumption. The driver read sits at -1, before anything the
+-- workflow code can do.
+
+-- ---------------------------------------------------------------------------
+-- 1. Record shapes
+-- ---------------------------------------------------------------------------
+--
 -- A node records one owner's answer to a question and the evidence for it.
 -- A proof can be useful even when the run suspended. It tells the engine
 -- what the worker was waiting for and which earlier reads could change its
 -- mind.
+--
+--   NodeResult  Completed(json) is a finished answer. Suspended means the
+--               run stopped before answering (a wait, a blocked read, a
+--               step, or a child without an answer).
+--   ReadResult  Present(json) saw a row. Missing saw a confirmed absence.
+--               Blocked saw neither: the source was loading or the key was
+--               ambiguous, so the read promises nothing.
 enum NodeResult = Completed Json | Suspended;
 enum ReadResult = Present Json | Missing | Blocked;
 
 -- A deadline asks for another evaluation at a source time. A gap marks work
 -- left over when the worker exhausted its budget. Positions put reads and
 -- calls in one order so repair can find the earliest broken assumption.
+--
+--   Node   deadline is Millis, 0 for none. gap is 1 for a loop range the
+--          worker had no budget to start; graph.ddp treats it as needing
+--          another turn at the same question.
+--   Read   one fetch: position, which row, and what it saw.
+--   Edge   one call: position, the child question, the answer the caller
+--          used (expected), and seal = 1 for the one call whose result the
+--          worker asked to freeze as a step.
+--
+-- For the running example:
+--
+--   Node { result = Completed(12), deadline = 0, gap = 0 }
+--   Read { position = 0, source = prices, key = West, result = Present({price: 4}) }
+--   Edge { position = 0, child = (price, ["West"]), expected = Completed(4), seal = 0 }
 struct Node = { result: NodeResult, deadline: Millis, gap: int };
 struct Read = { position: int, source: Text, key: Text, result: ReadResult };
 struct Edge = { position: int, child: Question, expected: NodeResult, seal: int };
 
+-- ---------------------------------------------------------------------------
+-- 2. Decode this epoch's replies
+-- ---------------------------------------------------------------------------
+--
 -- Only the Python boundary uses empty bytes for absent JSON. Both null
 -- and the empty JSON string have nonempty encodings. A blocked read says
 -- nothing about the presence of a row and cannot certify absence.
+--
+-- The wire records below carry flat bytes and flags. Completion.changes in
+-- engine.py pulses one row per proof, read and call, tagged with the
+-- ticket of the reply. Field order matches the NamedTuples in engine.py.
 struct NodeInput = { result: Text, deadline: Millis, gap: int };
 struct ReadInput = { position: int, source: Text, key: Text, value: Text, blocked: int };
 struct EdgeInput = { position: int, child: Question, expected: Text, seal: int };
+
+-- returns : (ticket, (question, Node)), one row per distinct question in
+-- the reply. Empty result bytes decode to Suspended.
+--
+--   (1, ((quote, ""), Node { result = Completed(12), deadline = 0, gap = 0 }))
+--   (1, ((price, ["West"]), Node { result = Completed(4), deadline = 0, gap = 0 }))
 let returns = input "returns" : (Ticket, (Question, NodeInput))
     | map((t, (q, (v, deadline, gap))) ->
         (t, (q, Node { result = (v len, v inject Completed, () inject Suspended) select, deadline, gap })));
+
+-- evidence : (ticket, (question, Read)). The blocked flag wins over the
+-- bytes; otherwise empty bytes mean Missing.
+--
+--   (1, ((quote, ""),
+--        Read { position = -1, source = orders, key = A17, result = Present(order) }))
+--   (1, ((price, ["West"]),
+--        Read { position = 0, source = prices, key = West, result = Present({price: 4}) }))
 let evidence = input "evidence" : (Ticket, (Question, ReadInput))
     | map((t, (q, (position, source, key, v, blocked))) ->
         let available = (v len, v inject Present, () inject Missing) select in
@@ -29,30 +141,84 @@ let evidence = input "evidence" : (Ticket, (Question, ReadInput))
 -- A call records what the caller actually saw, even if the child has since
 -- been evaluated again. A seal marks the one step whose result the worker
 -- asked to freeze.
+--
+-- calls : (ticket, (caller question, Edge)). expected is the child's
+-- answer as the caller received it, either computed in this reply or
+-- reused from the "reuse" lookup.
+--
+--   (1, ((quote, ""),
+--        Edge { position = 0, child = (price, ["West"]), expected = Completed(4), seal = 0 }))
 let calls = input "calls" : (Ticket, (Question, EdgeInput))
     | map((t, (q, (position, child, v, seal))) ->
         (t, (q, Edge { position, child, expected = (v len, v inject Completed, () inject Suspended) select, seal })));
 
+-- ---------------------------------------------------------------------------
+-- 3. Keep only winning replies
+-- ---------------------------------------------------------------------------
+--
 -- A single worker reply may contain the root and several helpers. They
 -- share one write to the owner in resolver.ddp. A losing ticket must leave
 -- no cached children, dangling reads or proposed steps.
+--
+-- owners (inputs.ddp) : (ticket, Owner) holds the positive tickets whose
+-- owner write won this epoch. Joining on the ticket both filters out
+-- losers and attaches the owner, turning each question into a NodeKey.
+-- Because a ticket wins or loses as a whole, a reply enters the graph all
+-- together or not at all.
+--
+-- answers : (NodeKey, Node)
+--   (((quote, A17), (quote, "")), Node { result = Completed(12), .. })
+--   (((quote, A17), (price, ["West"])), Node { result = Completed(4), .. })
+-- observations : (NodeKey, Read)   edges : (NodeKey, Edge)
+-- touched : (NodeKey, ()), every node this epoch's winners replace.
+--
+-- Invariant: at most one winning ticket per owner per epoch (the owner key
+-- has one winner), and engine.py sends one Node per question, so answers
+-- has at most one row per NodeKey.
 let answers = owners | join(returns, (_, (owner, (q, result))) -> ((owner, q), result));
 let observations = owners | join(evidence, (_, (owner, (q, row))) -> ((owner, q), row));
 let edges = owners | join(calls, (_, (owner, (q, edge))) -> ((owner, q), edge));
 let touched = answers | map((n, _) -> (n, ()));
 
+-- ---------------------------------------------------------------------------
+-- 4. Replace touched nodes wholesale
+-- ---------------------------------------------------------------------------
+--
 -- Start with the previous graph. Replacing a node also replaces all of
 -- its reads and outgoing edges, including any that disappeared entirely.
+--
+-- These three root variables hold the retained graph as set at E-1.
+--
+--   nodes : (NodeKey, Node)    at most one row per NodeKey
+--   reads : (NodeKey, Read)    many rows per NodeKey, one per position
+--   links : (NodeKey, Edge)    many rows per NodeKey, one per position
 var nodes : (NodeKey, Node);
 var reads : (NodeKey, Read);
 var links : (NodeKey, Edge);
 
 -- If the new run took a branch that skips West, a change to West must no
 -- longer wake the caller. Untouched helpers keep their evidence for reuse.
+--
+-- Each line uses the "remove exactly the rows whose key is in touched"
+-- idiom from types.ddp, then adds the new rows. Removal is by NodeKey, not
+-- by position: a rerun that no longer reads West leaves no read of West
+-- behind, because every old read of that node goes.
+--
+-- Example: the repaired price(West) arrives at epoch 10. Its old Node and
+-- its read of {price: 4} leave; Completed(5) and a read of {price: 5}
+-- enter. The root is not touched, so its edge still says expected =
+-- Completed(4) until the root reruns.
+--
+-- candidates : (NodeKey, Node), next_reads, next_links: the graph after
+-- this epoch's replies, before pruning.
 let candidates = nodes - (nodes(n, v) * touched(n, _) |- (n, v)) + answers;
 let next_reads = reads - (reads(n, v) * touched(n, _) |- (n, v)) + observations;
 let next_links = links - (links(n, v) * touched(n, _) |- (n, v)) + edges;
 
+-- ---------------------------------------------------------------------------
+-- 5. Roots, and the owners that no longer want them
+-- ---------------------------------------------------------------------------
+--
 -- Which proofs still have an owner? Removing A17 retires its graph even if
 -- a late reply just arrived. A duplicate or loading driver holds its graph
 -- but cannot publish it. A permanent binding ends the need for a live
@@ -61,11 +227,33 @@ let next_links = links - (links(n, v) * touched(n, _) |- (n, v)) + edges;
 -- The root records the driver at position -1, before anything the workflow
 -- can read. Changing the box count invalidates that read while keeping the
 -- same root. Helpers and loop ranges retain their exact arguments.
+--
+-- engine.py sends a root with empty args and every other question with
+-- its exact encoded arguments, so the length of args alone tells them
+-- apart. A loop range is a Call whose args encode the range and its
+-- incoming state.
+--
+-- invocations : (NodeKey, Invocation)
+--   (((quote, A17), (quote, "")), Root)
+--   (((quote, A17), (price, ["West"])), Call)
 enum Invocation = Root | Call;
 let invocations = candidates | map((n : NodeKey, _) ->
     (n, (n.question.args len, () inject Call, () inject Root) select));
+
+-- roots : (Owner, NodeKey). The root question is (workflow, ""), so each
+-- owner has at most one root.
+--   ((quote, A17), ((quote, A17), (quote, "")))
+-- known : (Owner, ()), owners that have a saved root.
 let roots = invocations((o, q), Root()) |- (o, (o, q));
 let known = roots | map((o, _) -> (o, ()));
+
+-- absent : known owners with no driver row at all. present (inputs.ddp)
+-- counts every row of the driver source, duplicates included, so a
+-- duplicated A17 is not absent.
+-- missing_drivers : (workflow, key), the same owners as a plain pair.
+-- withdrawn : those whose driver source is not loading. While a source
+-- loads, a missing row proves nothing; blocked_workflows (finals.ddp)
+-- names the reactive workflows whose driver source is loading.
 let absent = known - (known(o, ()) * present(o, _) |- (o, ()));
 let missing_drivers = absent | map(((fn, k), _) -> (fn, k));
 let withdrawn = missing_drivers - (missing_drivers(fn, k) * blocked_workflows(fn, _) |- (fn, k));
@@ -73,21 +261,75 @@ let withdrawn = missing_drivers - (missing_drivers(fn, k) * blocked_workflows(fn
 -- this epoch's binding back into the graph that justifies that binding.
 -- The scheduler suppresses bound drivers immediately. Retire any old
 -- suspension on the next epoch using the inherited decision keys.
+--
+-- retired : (Owner, ()). members (finals.ddp) lists each owner's business
+-- keys; taken_keys reads the decisions variable, i.e. the bindings as of
+-- E-1. A key bound at E therefore retires its owner's graph at E+1.
+-- authority.ddp also reads retired, to stop watching a bound request.
+--
+-- gone : (Owner, ()), owners whose graph must go: withdrawn or retired.
+-- attached : (Owner, NodeKey), the roots that survive.
+-- anchors : (NodeKey, ()), the same roots keyed by node, where reach starts.
+--
+-- Example: deleting order A17 (with orders ready) puts (quote, A17) in
+-- withdrawn, so its root is not attached and, below, every node under it
+-- drops out of the graph at this epoch.
 let retired = members(o, k) * ?taken_keys(k, _) |- (o, ()) | distinct;
 let gone = (withdrawn | map((fn, k) -> ((fn, k), ()))) + retired | distinct;
 let attached = roots(o, n) * !gone(o, _) |- (o, n);
 let anchors = attached | map((_, n) -> (n, ()));
 
+-- ---------------------------------------------------------------------------
+-- 6. Reachability: the reach scope
+-- ---------------------------------------------------------------------------
+--
 -- Walk edges down from every root. A changed branch can disconnect a
 -- whole subtree. Shared callees stay until the last path disappears.
+--
+-- keep : (NodeKey, ()), every node reachable from an attached root by
+-- following next_links. A link names its child by Question; the child is
+-- in the same owner, so the child NodeKey is (owner, edge.child).
+--
+-- The scope starts with keep empty and recomputes it each round from the
+-- previous round. For the running example:
+--
+--   round   keep
+--   1       quote(A17)                         (the anchors)
+--   2       quote(A17), price(West)            (one link down)
+--   3       unchanged: fixed point
+--
+-- A loop of eight turns is a chain of range helpers [0,1) [1,2) [2,4)
+-- [4,8) called by the root, and each wide range calls its two halves (the
+-- right one only if the left continues), so keep grows one level of that
+-- tree per round.
+--
+-- Termination: the rule only adds nodes (no negation inside the scope)
+-- and distinct keeps each node once, so keep grows monotonically within a
+-- finite set of NodeKeys. The number of rounds is the depth of the graph.
+-- Because the scope is recomputed incrementally, a dropped link (the root
+-- now asks price(East) instead of price(West)) retracts price(West) from
+-- keep, unless another kept caller still links to it.
 reach: {
     let children = keep | join(next_links, ((o, _), (_, edge : Edge)) -> ((o, edge.child), ()));
     set keep = anchors + children | distinct;
 }
 
+-- ---------------------------------------------------------------------------
+-- 7. Prune and carry the graph to the next epoch
+-- ---------------------------------------------------------------------------
+--
 -- Reachability decides what to retain. Validity is a separate question in
 -- graph.ddp. Discarding every stale node would also discard the path to the
 -- helper that needs repair.
+--
+-- graph : (NodeKey, Node), current_reads : (NodeKey, Read),
+-- current_links : (NodeKey, Edge): the candidates restricted to keep. A
+-- winning reply for a gone owner (a late reply after A17 was deleted) is
+-- dropped here in the same epoch it arrives.
+--
+-- Invariant: every node, read and link in the closing graph belongs to a
+-- node reachable from an attached root. A link may still name a child
+-- that has no node (graph.ddp treats that call as broken).
 let graph = candidates(n, node) * reach::keep(n, _) |- (n, node);
 let current_reads = next_reads(n, read) * reach::keep(n, _) |- (n, read);
 let current_links = next_links(n, edge) * reach::keep(n, _) |- (n, edge);
@@ -95,12 +337,31 @@ set nodes = graph;
 set reads = current_reads;
 set links = current_links;
 
+-- ---------------------------------------------------------------------------
+-- 8. Witnesses: which evaluation supplied each read
+-- ---------------------------------------------------------------------------
+--
 -- A witness identifies the evaluation that supplied a read. A new
 -- evaluation can change the evidence while returning exactly the same
 -- value.
+--
+-- versions : (NodeKey, epoch), the epoch at which each retained node was
+-- last replaced. tick (inputs.ddp) is the single row ((), E); broadcasting
+-- it stamps every touched node with this epoch.
+--
+--   (((quote, A17), (price, ["West"])), 7)     first proof
+--   (((quote, A17), (price, ["West"])), 10)    after the $5 repair
+--
+-- recorded prunes versions to reach::keep, like the graph itself.
+-- Invariant: one row per retained NodeKey.
 var versions : (NodeKey, Epoch);
 let fresh_versions = touched | map((n, _) -> ((), n)) | join(tick, (_, (n, e)) -> (n, e));
 let all_versions = versions - (versions(n, v) * touched(n, _) |- (n, v)) + fresh_versions;
 let recorded = all_versions | join(reach::keep, (n, (v, _)) -> (n, v));
 set versions = recorded;
+-- witnesses : (source, (key, NodeKey, epoch)). Keyed by source so a test
+-- can peek every saved read of, say, prices and learn which node read
+-- which key and in which epoch that evidence was recorded.
+--
+--   (prices, (West, ((quote, A17), (price, ["West"])), 10))
 output "witnesses" = current_reads | join(recorded, (n, (read : Read, e)) -> (read.source, (read.key, n, e)));
