@@ -1,0 +1,21 @@
+-- An agent supplies catalog choices, never account, quantity, price cap
+-- or expiry. A trusted projection filters those choices against approved
+-- supplier documents. This private instruction has an independent budget.
+let choices = input 4 : (int,int);         -- purchase -> supplier ID
+let permitted = input 5 : ((int,int),()); -- exact approved pair
+let bounds = input 6 : (int,(int,int));    -- cap, exclusive expiry
+let quotes = input 7 : (int,int);         -- unique live offer per supplier
+var purchases : (int,(int,int,int));
+
+-- A quote can be present for a single timestamp. A judgment from another
+-- revision, lost permission or expiry at that timestamp vetoes purchase.
+let elapsed = bounds | delay((_,(_,end)) -> end);
+let valid_bounds = bounds - elapsed;
+let eligible = choices(i,s) * permitted((i,s),_) * cleared(i,_)
+    * valid_bounds(i,(cap,_)) * quotes(s,p) * @le(p,cap) * @ge(p,0)
+    * !purchases(i,_) |- (i,(p,s));
+let orders = eligible | min | map((i,v) -> ((),(i,v)))
+    | join(now, (_,((i,(p,s)),t)) -> (i,(s,p,t)));
+let complete = purchases + orders;
+set purchases = complete;
+output "purchases" = complete;
