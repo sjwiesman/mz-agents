@@ -17,3 +17,12 @@ async def test_exchange_or_nothing(workers):
         await cut((5, 1, (1, 5)))
         await cut((3, 1, 1, -1))
         assert await cut.rows("committed") == await cut.rows("plan") == {(1, (1, 5))}
+
+
+@trace
+async def test_lost_permission_keeps_hold_but_blocks_dispatch(workers):
+    async with run(program("promotion"), 5, workers) as cut:
+        await cut((1, 1, 1), (2, (), 1), (4, (), 1), (3, 1, 1))
+        await cut((1, 1, 1, -1), (5, 1, (1, 1)))
+        assert await cut.rows("plan") == {(1, (1, 1))}
+        assert not await cut.rows("committed")

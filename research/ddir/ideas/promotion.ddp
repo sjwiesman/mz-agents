@@ -33,7 +33,7 @@ let plan = same + fresh;
 
 -- Check authorization *after* replacement. An A to B to A move still
 -- has a new generation. Promotion changes no occupancy.
-let promote = plan(r,ref) * allowed(r,ref) |- (r,ref);
+let promote = plan(r,(u,g)) * allowed(r,(u,g)) * permitted(r,u) |- (r,(u,g));
 let committed = locked + promote | distinct;
 set locked = committed;
 set assigned = plan;
