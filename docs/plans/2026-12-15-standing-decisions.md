@@ -1,5 +1,7 @@
 # Standing decisions and shared resources
 
+[Prototype findings and branch index](../ddir-prototype-findings.md) compare the executable subsets and proposed SDK choices.
+
 **Design proposal for the DDIR branch.** A workflow author should be able to say which outcomes are acceptable, which resources each one needs, and when the choice becomes permanent. The engine should keep those promises as the inputs change, even while every Python worker is busy.
 
 Start with [the trading desk](#the-trading-desk). It needs ordered decisions, two-sided exposure and a deadline. [The warehouse](#competing-alternatives) adds multiple ways to fulfill one request. [The view operators](#views-that-remember) cover incidents, recalls and fleeting opportunities without requiring a resource.

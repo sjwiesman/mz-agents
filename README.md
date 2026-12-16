@@ -12,6 +12,8 @@ Build the [vendored DDIR server](vendor/README.md) with Rust and Cargo. Run `scr
 
 On `prototype/awaitable-admission`, [run the grant experiment](research/ddir/grants/README.md) with `uv run python -m research.ddir.grants.demo`. A separate DDIR program evaluates trades and dock bookings. The installed SDK and SQL comparison below are unchanged.
 
+[Compare the workflow and agent prototypes](docs/ddir-prototype-findings.md) for measured trade-offs, SDK recommendations and the branch index. The combined experiments live on `prototype/comparison`.
+
 ## Where DDIR differs from SQL
 
 Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30). See the [implementation plan](docs/plans/2026-12-15-ddir-runtime.md) and [side-by-side measurements](docs/ddir-evaluation.md). Keep this list current whenever a runtime change affects the comparison.

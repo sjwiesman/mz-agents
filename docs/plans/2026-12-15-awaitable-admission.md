@@ -1,5 +1,7 @@
 # Awaiting admission in a workflow
 
+[Prototype findings and branch index](../ddir-prototype-findings.md) compare the executable subsets and proposed SDK choices.
+
 **Design proposal for the DDIR branch.** Let a workflow ask for several things together, wait without occupying a worker, use the reservation to perform one action, then publish a final receipt. The engine owns admission order and the lifetime of the reservation. Python decides what the result means to the application.
 
 **Generalize the thing we reserve.** A reservation can claim a quantity, a time interval, membership in a set or permission to coexist with other claims. Each rule answers the same question. If we add this whole request to the outstanding promises, can we still honor them?
