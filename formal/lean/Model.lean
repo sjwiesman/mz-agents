@@ -220,4 +220,17 @@ theorem repair (terms : Nat) (approve : Bool) :
 theorem expiry (terms : Nat) (proof : Evidence) (approve : Bool) :
     resolve terms proof approve true = released := by rfl
 
+/-- The absolute deadline is frozen when the proposal binds. -/
+def review (now deadline terms : Nat) (proof : Evidence) (approve reject : Bool) : Status :=
+  if now < deadline then resolve terms proof approve reject else released
+
+theorem deadlineWins (now deadline terms : Nat) (proof : Evidence) (approve reject : Bool)
+    (due : deadline ≤ now) : review now deadline terms proof approve reject = released := by
+  simp [review, Nat.not_lt.mpr due]
+
+theorem conversion (now deadline terms : Nat) (proof : Evidence) (approve reject : Bool) :
+    review now deadline terms proof approve reject = booked ↔
+      now < deadline ∧ reject = false ∧ approve = true ∧ proof = live terms := by
+  by_cases timely : now < deadline <;> simp [review, timely, exact]
+
 end MzAgents.Authority

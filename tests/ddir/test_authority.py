@@ -46,8 +46,12 @@ class Pause:
 
 
 @asynccontextmanager
-async def lab(monkeypatch, *, agent=False, guard=True, send=False, recheck_send=False, checked=False, stubborn=False):
-    app, setup, calls = build(guard=guard, agent=agent, recheck_send=recheck_send, checked=checked, stubborn=stubborn)
+async def lab(
+    monkeypatch, *, timeout=None, agent=False, guard=True, send=False, recheck_send=False, checked=False, stubborn=False
+):
+    app, setup, calls = build(
+        timeout=timeout, guard=guard, agent=agent, recheck_send=recheck_send, checked=checked, stubborn=stubborn
+    )
     gate = Pause(monkeypatch, "deliver" if send else "invoke")
     async with sandbox(app, setup, workers=3) as demo, asyncio.timeout(32):
         try:
@@ -70,16 +74,16 @@ def submit(demo):
 async def held(demo):
     submit(demo)
     await wait(demo, ROOM, [(60,)])
-    [(token,)] = demo.rows("SELECT admission_id FROM pending_decisions")
+    [(token,)] = demo.rows("SELECT review_id FROM pending_decisions")
     return token
 
 
-def both(demo, token, cents, label="approved"):
+def both(demo, token, cents):
     # The proposal and the driver stay byte-identical. Only a fact
     # underneath the workflow changes in the same cut as the vote.
     with demo.db.transaction():
         demo.db.execute("INSERT INTO app.prices VALUES ('West/rail',2,%s)", (cents,))
-        demo.db.execute("INSERT INTO app.votes VALUES (%s,%s)", (token, label))
+        demo.db.execute("INSERT INTO app.votes VALUES (%s,true)", (token,))
 
 
 @pytest.mark.parametrize("agent", [False, True])
@@ -94,7 +98,7 @@ def test_vote_and_input_change(monkeypatch, agent, cents):
             await wait(demo, COST, [])
             assert demo.rows(RESULT) == []
             assert demo.rows(ROOM) == [(60,)]
-            assert demo.rows("SELECT admission_id FROM pending_decisions") == [(token,)]
+            assert demo.rows("SELECT review_id FROM pending_decisions") == [(token,)]
             assert "sent" not in calls
             gate.release.set()
             await wait(demo, COST, [(cents // 100,)])
@@ -106,7 +110,7 @@ def test_vote_and_input_change(monkeypatch, agent, cents):
             assert "rate" in calls
             if same:
                 assert "plan" not in calls and not any(c.startswith("model") for c in calls)
-            assert not demo.rows("SELECT admission_id FROM pending_decisions")
+            assert not demo.rows("SELECT review_id FROM pending_decisions")
 
     asyncio.run(run())
 
@@ -151,7 +155,7 @@ def test_frozen_terms_control(monkeypatch):
 @pytest.mark.parametrize("event", ["expired", "withdrawn", "unrelated", "vote-disappears"])
 def test_while_paused(monkeypatch, event):
     async def run():
-        async with lab(monkeypatch, agent=True) as (demo, gate, calls):
+        async with lab(monkeypatch, agent=True, timeout=3 if event == "expired" else None) as (demo, gate, calls):
             token = await held(demo)
             gate.target = "plan"
             if event == "withdrawn":
@@ -161,11 +165,11 @@ def test_while_paused(monkeypatch, event):
             elif event == "unrelated":
                 with demo.db.transaction():
                     demo.db.execute("INSERT INTO app.prices VALUES ('West/air',2,2000)")
-                    demo.db.execute("INSERT INTO app.votes VALUES (%s,'approved')", (token,))
+                    demo.db.execute("INSERT INTO app.votes VALUES (%s,true)", (token,))
                 await wait(demo, DISPATCH, [("rail",)])
                 assert calls == ["sent"] and not gate.paused.is_set()
             elif event == "expired":
-                both(demo, token, 7000, "expired")
+                both(demo, token, 7000)
                 await gate.paused.wait()
                 await wait(demo, RESULT, [("expired",)])
                 assert demo.rows(ROOM) == [(100,)]
@@ -178,7 +182,7 @@ def test_while_paused(monkeypatch, event):
                 await demo.drain.wait()
                 assert demo.rows(RESULT) == []
                 assert demo.rows(ROOM) == [(60,)]
-                demo.db.execute("INSERT INTO app.votes VALUES (%s,'approved')", (token,))
+                demo.db.execute("INSERT INTO app.votes VALUES (%s,true)", (token,))
                 await wait(demo, DISPATCH, [("rail",)])
 
     asyncio.run(run())
@@ -190,7 +194,7 @@ def test_change_after_acceptance(monkeypatch, recheck):
         async with lab(monkeypatch, send=True, recheck_send=recheck) as (demo, gate, calls):
             token = await held(demo)
             gate.target = "send"
-            demo.db.execute("INSERT INTO app.votes VALUES (%s,'approved')", (token,))
+            demo.db.execute("INSERT INTO app.votes VALUES (%s,true)", (token,))
             await gate.paused.wait()
             demo.db.execute("INSERT INTO app.prices VALUES ('West/rail',2,7000)")
             await wait(demo, COST, [(70,)])
@@ -215,7 +219,7 @@ def test_policy_gap(monkeypatch, checked, stubborn):
             else:
                 with demo.db.transaction():
                     demo.db.execute("INSERT INTO app.prices VALUES ('West/air',2,2000)")
-                    demo.db.execute("INSERT INTO app.votes VALUES (%s,'approved')", (token,))
+                    demo.db.execute("INSERT INTO app.votes VALUES (%s,true)", (token,))
             await wait(demo, DISPATCH, [("superseded" if checked else "rail",)])
             await demo.drain.wait()
             assert demo.rows(COST) == [(40,)]
@@ -252,7 +256,7 @@ def test_ambiguous_producer_blocks_instead_of_releasing(monkeypatch):
             token = await held(demo)
             with demo.db.transaction():
                 demo.db.execute("INSERT INTO app.loads VALUES ('A','East')")
-                demo.db.execute("INSERT INTO app.votes VALUES (%s,'approved')", (token,))
+                demo.db.execute("INSERT INTO app.votes VALUES (%s,true)", (token,))
             await wait(demo, COST, [])
             await demo.drain.wait()
             assert demo.rows(RESULT) == [] and demo.rows(ROOM) == [(60,)]
@@ -299,7 +303,7 @@ def test_review_and_terminal_views_drive_workflows():
             token = await held(demo)
             await wait(demo, inbox_rows, [(token, "Q/A")])
             assert demo.rows(status_rows) == [("waiting",)]
-            demo.db.execute("INSERT INTO app.votes VALUES (%s,'approved')", (token,))
+            demo.db.execute("INSERT INTO app.votes VALUES (%s,true)", (token,))
             await wait(demo, inbox_rows, [])
             await wait(demo, status_rows, [("accepted",)])
             await wait(demo, DISPATCH, [("rail",)])
@@ -313,7 +317,7 @@ def test_unready_source_cannot_confirm_withdrawal_or_authorize_approval(monkeypa
             token = await held(demo)
             with demo.db.transaction():
                 demo.db.execute("INSERT INTO app.readiness VALUES (false)")
-                demo.db.execute("INSERT INTO app.votes VALUES (%s,'approved')", (token,))
+                demo.db.execute("INSERT INTO app.votes VALUES (%s,true)", (token,))
             await wait(demo, COST, [])
             await demo.drain.wait()
             assert demo.rows(RESULT) == []
@@ -332,15 +336,15 @@ def test_unready_source_cannot_confirm_withdrawal_or_authorize_approval(monkeypa
     asyncio.run(run())
 
 
-def test_reviewer_cannot_choose_runtime_release(monkeypatch):
+def test_null_approval_cannot_select_a_release(monkeypatch):
     async def run():
         async with lab(monkeypatch) as (demo, _, calls):
             token = await held(demo)
-            demo.db.execute("INSERT INTO app.votes VALUES (%s,'superseded')", (token,))
+            demo.db.execute("INSERT INTO app.votes VALUES (%s,NULL)", (token,))
             await demo.drain.wait()
             assert demo.rows(RESULT) == []
             assert demo.rows(ROOM) == [(60,)]
-            demo.db.execute("UPDATE app.votes SET outcome='rejected'")
+            demo.db.execute("UPDATE app.votes SET approved=false")
             await wait(demo, RESULT, [("rejected",)])
             assert demo.rows(ROOM) == [(100,)]
             assert "sent" not in calls

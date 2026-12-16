@@ -2,7 +2,7 @@ CREATE TABLE app.notices (depot text, message text);
 CREATE TABLE app.loads (id text, depot text, chilled bool);
 CREATE TABLE app.gate_events (depot text, revision int, closed bool);
 CREATE TABLE app.requests (id text, load text, terms jsonb);
-CREATE TABLE app.votes (admission_id text, outcome text);
+CREATE TABLE app.votes (review_id text, approved bool);
 
 CREATE VIEW app.submitted AS SELECT count(*) AS attempts FROM app.requests;
 CREATE DEFAULT INDEX ON app.submitted;
@@ -27,7 +27,7 @@ CREATE INDEX ON app.booked (id);
 CREATE VIEW app.queue AS
 SELECT l.id, l.depot, l.chilled, w.value AS terms,
        CASE WHEN b.id IS NOT NULL THEN 'booked'
-            WHEN p.admission_id IS NOT NULL THEN 'review'
+            WHEN p.review_id IS NOT NULL THEN 'review'
             WHEN w.row_key IS NULL THEN 'evaluating'
             WHEN w.value = 'null'::jsonb THEN 'blocked'
             ELSE 'ready' END AS state

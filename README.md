@@ -23,6 +23,7 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | How many calls can start | Separate limits cover business value and provider attempts. | [Claims](src/mz_workflows/ddir/fit.ddp) share a balance across final decisions, local actions and providers. Several calls to one pool can start in a cut. Only assigned calls reserve units. |
 | How admission is ordered | One SQL prefix orders protected inputs, settlements and capacity tickets. | DDIR applies settlements, expirations and review outcomes first. [Final tickets](src/mz_workflows/ddir/finals.ddp) bind after checking live evidence and before ordinary downstream reads. [Local claims](src/mz_workflows/ddir/operations.ddp) and then [provider calls](src/mz_workflows/ddir/dispatch.ddp) compete in stable key order. |
 | What authorizes a review | A pending decision keeps the submitted terms. | A [decision](#publish-a-final-decision) can also require a current workflow result. [DDIR](src/mz_workflows/ddir/authority.ddp) checks the producer graph before binding and again before converting a hold. |
+| Who sets the review deadline | A source view emits an expiry row. | [Review](#ask-for-approval) declares an absolute instant or a duration in Python. DDIR uses source time to expire holds before processing votes. |
 | When a decision can retry | Missing supply installs a witness on that partition. | An unpriced final request parks until a guarded source changes. An unrelated edit can cause an extra evaluation. A declined hold watches its quoted partitions. A declined commit stays final. |
 | How a stock sample retires purchases | A sample may retire a covered prefix and stay unavailable until a later clean read. | [Sampling](src/mz_workflows/ddir/samples.ddp) discards the entire count if a purchase overlaps. A new count must start after every settlement it retires. The balance disappears while a purchase is in flight. |
 | What numbers fit | SQL uses numeric arithmetic for aggregate balances. | DDIR uses signed 64-bit integers. Keep all intermediate products, sums and time arithmetic in range. |
@@ -397,46 +398,61 @@ With a ceiling of 1,000 cents and a price of 150 cents, six shares fit. Buying f
 
 Both maintained and committed allocations follow the current price, as do booked final decisions. A pending review holds its original value until answered. A configured price must be a positive integer. When the price is unavailable, new consumption waits, while a release can still proceed. Quantity observables always use a unit price of 1.
 
-### Wait for a view before publishing a decision
+### Ask for approval
 
-The [trading workflow](examples/workflows/trading/app.py) reserves exposure when an order fits and waits for review on larger orders. The same pattern works for a delivery confirmation or a cancellation. Without an allocation, omit `otherwise`.
+The [trading desk](examples/workflows/trading/app.py) holds exposure while a large order waits for review. The approval comes from an upstream service. It writes to its own database, and Materialize exposes the authorized replies as a keyed view.
 
 ```python
-from mz_workflows import Until
+from datetime import timedelta
+from mz_workflows import DecisionCtx, Review
 
 
-class Resolution(BaseModel):
-    outcome: str
-    reviewer: str | None
-    vote_id: str | None
+class Approval(BaseModel):
+    approved: bool
+    reviewer: str
+    vote_id: str
 
 
-resolutions = app.view("app.trade_resolutions", "admission_id", Resolution)
+approvals = app.view("app.trade_approvals", key="review_id", model=Approval)
 
 
-@app.decision(over=requests, reads=[resolutions], admission=exposure)
+@app.decision(over=requests, reads=[approvals], admission=exposure)
 def book(ctx: DecisionCtx, trade: Trade) -> Receipt:
     review = None
-    if trade.review_ms:
-        review = Until(
-            resolutions,
-            accept="approved",
-            release={"rejected": trade.receipt("rejected"), "expired": trade.receipt("expired")},
+    if abs(trade.quantity) * trade.price > trade.threshold:
+        review = Review(
+            from_view=approvals,
+            on_rejected=trade.receipt("rejected"),
+            expires_after=timedelta(milliseconds=trade.review_ms),
+            on_expired=trade.receipt("expired"),
         )
-    return ctx.finalize(trade.receipt("booked"), otherwise=trade.receipt("insufficient"), pending=review)
+    return ctx.finalize(
+        trade.receipt("booked"),
+        otherwise=trade.receipt("insufficient"),
+        review=review,
+    )
 ```
 
-A shortage immediately publishes `insufficient`. Successful admission freezes the request, proposed result and any gross hold. Pending decisions grant no destination credit. The driver can disappear and the decision stays pending. Use the indexed inbox to see which admission an upstream service should act on.
+A shortage publishes `insufficient` immediately. When an order fits and needs review, DDIR reserves the full debit, freezes the terms and generates a unique `review_id`. The hold grants no credit. Removing the submitted order leaves its review open. Review also works without resource claims. In that case omit `admission` and `otherwise`.
+
+A reviewer can find the exact proposal in the indexed inbox. Both times are Unix milliseconds.
 
 ```sql
-SELECT admission_id, row_key, request, proposed, admitted_at
+SELECT review_id, row_key, request, proposed, admitted_at, expires_at_ms
 FROM mw.pending_decisions
 WHERE workflow = 'book';
 ```
 
-The view in `Until` must be declared in `reads`, keyed by the admission ID, and expose a text field named `outcome`. Include any other fields you want to preserve with the winning row. A unique, ready row with the acceptance label publishes the proposed result. A release label publishes the associated alternative. Missing, ambiguous or unrecognized rows leave the decision pending. Only the terminal result appears in `mw.final_outputs` and `ctx.rows(book)`.
+The review service uses that ID as the key of its response. The [approval view](examples/workflows/trading/inputs.sql) filters unauthorized votes and breaks ties. Declare it in `reads` and point `from_view` at it. A single ready row with `approved = true` selects the proposed result. A false value selects `on_rejected` and frees the hold. Missing, ambiguous or nonboolean responses cannot decide the review. DDIR records the winning response, including any reviewer details, in `mw.final_bindings.resolution`.
 
-The first eligible row in Materialize time wins permanently, even if it disappears before the subscription catches up. [Trading SQL](examples/workflows/trading/inputs.sql) selects authorized votes before the deadline and emits an `expired` row at the deadline. The review service writes to its own database. A vote that reaches Materialize late cannot win on the strength of an earlier timestamp supplied by the reviewer. Without a matching row or a timeout in the view, the hold can remain indefinitely.
+Choose one deadline or omit both to wait indefinitely.
+
+| Python option | When a review expires |
+| --- | --- |
+| `expires_after=timedelta(minutes=5)` | Five minutes after DDIR reserves the order. |
+| `expires_at=trade.valid_until` | At the given timezone-aware datetime, even if the worker returns late. |
+
+Supply `on_expired` exactly when there is a deadline. DDIR closes the review as source time reaches that instant. Expiry wins a tie with approval and frees all held resources. No application SQL timer or worker poll is needed. Once final, the result appears in `mw.final_outputs` and `ctx.rows(book)`. Later votes have no effect.
 
 A timely approval replaces the hold with the booked position at the current price. Rejection or expiration releases it. This policy checks risk at admission. A subsequent price change can take approved exposure over its limit. The [demo](examples/workflows/trading/demo.py) shows how that blocks an additional buy while permitting a sell. Run `uv run python -m examples.workflows.trading.demo`.
 
@@ -447,7 +463,7 @@ For the [interactive trading desk](examples/workflows/trading/README.md), run `u
 A carrier offers a van for $100. The dispatcher submits those exact terms for review. If the depot closes as the dispatcher approves the booking, the van must stay put. In the [dispatch example](examples/agents/dispatch/app.py), the workflow `eligible` reads the gate and an agent's assessment of the carrier. A separate upstream row submits one attempt with a load ID and its terms.
 
 ```python
-from mz_workflows import Current, DecisionCtx, Pending, Result, Until
+from mz_workflows import Current, DecisionCtx, Pending, Result, Review
 
 
 @app.decision(
@@ -463,13 +479,10 @@ def book(ctx: DecisionCtx, req: RequestTrip) -> Receipt:
     return ctx.finalize(
         result("booked"),
         otherwise=result("over_limit"),
-        pending=Until(
-            votes,
-            accept="approved",
-            release={
-                "rejected": result("rejected"),
-                "superseded": result("superseded"),
-            },
+        review=Review(
+            from_view=votes,
+            on_rejected=result("rejected"),
+            on_superseded=result("superseded"),
         ),
     )
 
@@ -488,12 +501,12 @@ async def dispatch(ctx: Ctx, result: Result[Receipt]) -> str:
 
 1. DDIR looks up `eligible[req.load]`. The entire typed result must equal `req.terms` before the request can bind. An unmatched request waits without taking any units. The cost policy claims both the load's one booking right and the depot's rolling allowance.
 2. A winning review remembers the original lookup key and value. Editing the request cannot redirect a vote. A change anywhere in the producer's live reads pauses approval immediately, even while Python is still computing the new answer. The hold stays in place.
-3. An equal answer restores authority. An approval must still be present when the proof is valid. A different answer, including a completed `None`, or a confirmed withdrawal of the producer's driver releases the hold as `superseded`. DDIR reserves that release label. An explicit rejection or expiry can release during a pause.
+3. An equal answer restores authority. An approval must still be present when the proof is valid. A different answer, including a completed `None`, or a confirmed withdrawal of the producer's driver frees the hold and publishes `on_superseded`. Supply that result for every review guarded by `Current`. Only the runtime can select it. An explicit rejection or expiry can release during a pause.
 4. A final answer stands through later changes. Dispatch uses the booked terms. A subsequent problem needs its own business response.
 
 `Current` accepts a read-only live workflow, including helpers, loops and observations. Its dependency graph cannot declare actions or read decisions. A guard checks the evidence the workflow used. Business rules such as which load is eligible belong in that workflow. A model recommendation alone cannot establish a rule it never checked.
 
-The SDK installs indexed projections for the consumers you register. `book.pending` is keyed by admission ID. `book.results` is keyed by the original decision key. Both arrive through Materialize and can lag the internal decision. A short review can end before the inbox runs. Use `ctx.rows(book)` for a direct lookup of a terminal answer in the DDIR snapshot. Use `Current` for authorization at settlement.
+The SDK installs indexed projections for the consumers you register. `book.pending` is keyed by `review_id`. `book.results` is keyed by the original decision key. Both arrive through Materialize and can lag the internal decision. A short review can end before the inbox runs. Use `ctx.rows(book)` for a direct lookup of a terminal answer in the DDIR snapshot. Use `Current` for authorization at settlement.
 
 ### When the warehouse reports remaining stock
 

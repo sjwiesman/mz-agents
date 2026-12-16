@@ -33,7 +33,7 @@ The workflow expects four relations already available in Materialize. Create the
 | `upstream.orders` | `id text, symbol text, quantity bigint, requested_at bigint` | One immutable, retained row per ID. Positive quantities buy and negative quantities sell. |
 | `upstream.instruments` | `symbol text, company text, reference_price bigint, ceiling bigint, threshold bigint, window_ms bigint` | One row per symbol with the exposure limit, review threshold and review duration. |
 | `upstream.marks` | `symbol text, at_ms bigint, price bigint` | One positive price per symbol and timestamp. The latest mark drives admission. |
-| `upstream.reviews` | `admission_id text, vote_id text, reviewer text, approved boolean, authorized boolean` | One immutable row per unique vote ID. The upstream service authenticates the reviewer and checks authority for that admission. |
+| `upstream.reviews` | `review_id text, vote_id text, reviewer text, approved boolean, authorized boolean` | One immutable row per unique vote ID. The upstream service authenticates the reviewer and checks authority for that admission. |
 
 The order service writes to its source database and owns idempotency. Reusing an ID with different terms violates the contract. Keep the order rows available because the portfolio joins them with the permanent receipts. An order waits for its instrument and first price.
 
@@ -52,21 +52,22 @@ The runnable demo substitutes [local source tables](simulation.sql) for replicat
 
 ## Review an order
 
-Read the frozen request and its admission ID from the indexed inbox.
+Read the frozen request and its review ID from the indexed inbox.
 
 ```sql
-SELECT admission_id, id, request, proposed, deadline
-FROM app.pending_trades;
+SELECT review_id, row_key, request, proposed, expires_at_ms
+FROM mw.pending_decisions
+WHERE workflow = 'book';
 ```
 
-Use that admission ID in the review service. For example, the simulator can accept a vote with a blind insert.
+Use that review ID in the review service. For example, the simulator can accept a vote with a blind insert.
 
 ```sql
-INSERT INTO sim.reviews (admission_id, vote_id, reviewer, approved, authorized)
-VALUES ('<admission ID>', 'vote-42', 'risk-desk', true, true);
+INSERT INTO sim.reviews (review_id, vote_id, reviewer, approved, authorized)
+VALUES ('<review ID>', 'vote-42', 'risk-desk', true, true);
 ```
 
-The [resolution view](inputs.sql) filters out unauthorized votes. Among votes first visible at the same Materialize timestamp, the lowest vote ID wins. At the deadline the view emits `expired` instead of votes. A vote has to reach this view before the deadline, including replication delay. The first eligible row survives later replacements and retractions. The [history view](outputs.sql) reads the reviewer from the frozen row.
+The [approval view](inputs.sql) filters out unauthorized votes. Among votes first visible at the same Materialize timestamp, the lowest vote ID wins. `approved = true` books the trade. A false value selects `on_rejected`. The [Python decision](app.py) sets `expires_after` from the instrument's review window. DDIR starts the timer at admission and returns `on_expired` at the deadline, even when the desk is idle. The response must reach Materialize strictly before the deadline.
 
 ## Follow one order through the system
 

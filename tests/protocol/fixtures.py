@@ -25,7 +25,9 @@ def frames() -> str:
                         result="true",
                         finalized=True,
                         otherwise="false",
-                        pending=pb.Until(source="app.results", accept="ok", release={"cancel": "false"}),
+                        review=pb.Review(
+                            source="app.results", on_rejected="false", expires_after_ms=5000, on_expired="false"
+                        ),
                     )
                 ]
             ),

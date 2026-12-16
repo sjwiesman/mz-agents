@@ -80,10 +80,17 @@ message Slot {
     string sealed = 7;
   }
 }
-message Until {
+// The source supplies a boolean and its evidence. Only the worker supplies
+// typed alternatives. An absolute deadline uses Unix time in milliseconds.
+message Review {
   string source = 1;
-  string accept = 2;
-  map<string, string> release = 3;
+  string on_rejected = 2;
+  optional string on_superseded = 3;
+  oneof expiry {
+    int64 expires_at_ms = 4;
+    int64 expires_after_ms = 5;
+  }
+  optional string on_expired = 6;
 }
 message Trace {
   string fn = 1;
@@ -100,7 +107,7 @@ message Trace {
   bool finalized = 10;
   // Typed alternatives only. The runtime owns accounting and native timestamps.
   optional string otherwise = 11;
-  Until pending = 12;
+  Review review = 12;
 }
 message RoundResult { repeated Trace nodes = 1; }
 message Frame {

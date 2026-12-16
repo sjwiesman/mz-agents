@@ -23,9 +23,8 @@ def test_authority_is_typed_and_part_of_the_manifest():
         with pytest.raises(ValueError, match="Current"):
             app.decision(over=requests, requires=guard)
     decision = app.functions["authorize"]
-    assert not decision.allows_pending("app.votes", "approved", ["rejected"])
-    assert not decision.allows_pending("app.votes", "superseded", ["superseded"])
-    assert decision.allows_pending("app.votes", "approved", ["superseded"])
+    assert decision.allows_review("app.votes")
+    assert not decision.allows_review("app.loads")
 
 
 def test_authority_rejects_transitive_writes_and_terminal_inputs():

@@ -36,7 +36,7 @@ async def main():
         await expect("A", "booked")
         place("B", 50)
         async with asyncio.timeout(45):
-            while not (pending := demo.rows("SELECT admission_id FROM app.pending_trades")):
+            while not (pending := demo.rows("SELECT review_id FROM mw.pending_decisions WHERE workflow='book'")):
                 await asyncio.sleep(0.1)
         assert balances() == {"ABC/buy": 30, "ABC/sell": 120, "orders_per_minute": 1}
         print("B awaits approval. Its buy side and one order slot are reserved.", balances())

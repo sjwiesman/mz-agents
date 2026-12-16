@@ -1,6 +1,7 @@
 ------------------------------- MODULE Model --------------------------------
 \* Authority.tla checks which live terms can enter this ordered prefix or
-\* convert a pending hold.
+\* convert a pending hold. At the review deadline the release precedes
+\* new charges even when approval and expiry share a timestamp.
 \* Claims.tla specializes this shared fit test to timed and measured settlements.
 \* Dispatch.tla checks the slot and epoch guard before a settlement enters this prefix.
 \* Each close seals one DDIR epoch. Feedback corresponds to taking the

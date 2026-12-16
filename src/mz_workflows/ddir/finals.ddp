@@ -3,7 +3,7 @@
 -- and several business keys. members lists them before any worker runs.
 struct BusinessKey = { workflow: Text, key: Text };
 let members = input "members" : (Owner, BusinessKey);
-let labels = input "labels" : (RowKey, (Text, Json));
+let responses = input "responses" : (RowKey, (int, Json));
 let final_names = input "final_names" : (Text, ());
 
 -- A proposal carries the answer for one business key. Its id follows the
@@ -12,16 +12,14 @@ let final_names = input "final_names" : (Text, ());
 -- successful proposal can require review.
 struct Proposal = {
     key: BusinessKey, id: Text, body: Json,
-    success: Json, shortage: Text, pending: int
+    success: Json, shortage: Text
 };
 
 -- A leg describes what the proposal would take from and return to one lane.
--- branches lists the outcomes a reviewer can choose. negatives lists
--- permanent answers the worker relied on being absent.
-struct Leg = { lane: Text, consumed: int, credited: int, pending: int };
+-- negatives lists permanent answers the worker relied on being absent.
+struct Leg = { lane: Text, consumed: int, credited: int };
 let proposals_in = input "proposals" : (Ticket, Proposal);
 let legs = input "legs" : (Ticket, Leg);
-let branches = input "branches" : (Ticket, (ChoiceKey, (int, Json)));
 let negatives = input "negatives" : (Ticket, BusinessKey) | distinct;
 
 -- Only the resolver's winning owner writes can compete. This excludes a
@@ -29,17 +27,53 @@ let negatives = input "negatives" : (Ticket, BusinessKey) | distinct;
 let valid_tickets = owners(t, owner) * !paused(owner, _) |- (t, ());
 let entries = proposals_in(t, entry) * valid_tickets(t, _) |- (t, entry);
 
--- Resolve existing holds first. A choice names the exact admission,
--- source and allowed label. All three must match. The first closed cut
--- with a match consumes the choices, even if no worker is free. Preserve
--- the full evidence row for the application, including reviewer details.
-struct ChoiceKey = { source: Text, admission: Text, label: Text };
-var choices : (ChoiceKey, (int, Json));
-let votes = labels | join(authoritative, ((s, id), ((label, body), _)) -> ((s, id, label), body));
-let voted = votes | join(choices, ((_, id, _), (body, (ok, result))) -> (id, (ok, result, body)));
+-- What did the decision ask us to review?
+--
+-- Python declares the indexed source, typed alternatives and optional
+-- deadline. Empty bytes denote an omitted alternative. Even a JSON null
+-- is four bytes. Compute a relative deadline once at the winning cut,
+-- independent of the time spent in the worker or the review inbox.
+struct ReviewInput = {
+    source: Text, rejected: Json, absolute: Millis,
+    duration: Millis, expired: Json, superseded: Json
+};
+let reviews = input "reviews" : (Ticket, ReviewInput);
+let schedule = reviews | map((t, r) -> ((), (t, r))) | join(clock, (_, ((t, r : ReviewInput), now)) ->
+    let due = (r.duration, (now, r.duration) add, r.absolute) select in
+    (t, (r, due, now)));
+
+-- An absolute deadline can pass while the proposal is in flight.
+-- Such a ticket still competes for its key, but never for capacity.
+let overdue = schedule | filter((_, (r : ReviewInput, due, now)) ->
+    (r.expired len, (due, now) le) all) | map((t, (r : ReviewInput, due, _)) -> (t, (r.expired, due)));
+
+-- A response names one review. Keep the original row as evidence.
+-- Only a unique, ready row with a real boolean can select an outcome.
+-- Timers and graph changes are independent of response availability.
+struct Review = {
+    source: Text, accepted: Json, rejected: Json,
+    due: Millis, expired: Json, superseded: Json
+};
+var inbox : (Text, Review);
+let votes = responses | join(authoritative, (key, (response, _)) -> (key, response));
+let requested_reviews = inbox | map((id, r : Review) -> ((r.source, id), r));
+let voted = requested_reviews | join(votes, ((_, id), (r : Review, (ok, proof))) ->
+    (id, (ok, (ok, r.accepted, r.rejected) select, proof)));
+
+-- Expiry wins at equality, even if an approval arrives in the same
+-- source transaction. Rejection also works while a graph is repairing.
+-- Materialize progress can close a deadline without a new response.
+let timed_reviews = inbox | filter((_, r : Review) -> r.expired len)
+    | map((id, r : Review) -> ((), (id, r.due, r.expired))) | join(clock);
+let timeouts = timed_reviews | filter((_, ((_, due, _), now)) -> (due, now) le)
+    | map((_, ((id, _, value), _)) -> (id, (0, value, "expired")));
+let accepted_votes = voted(id, (1, value, proof)) * !unverified(id, _) |- (id, (1, value, proof));
+let declined = voted(id, (0, value, proof)) |- (id, (0, value, proof));
+let revoked = superseded(id, _) * inbox(id, Review { superseded = value, .. })
+    * !declined(id, _) |- (id, (0, value, "superseded"));
+let responses_now = accepted_votes + declined + revoked;
+let resolutions = timeouts + (responses_now(id, answer) * !timeouts(id, _) |- (id, answer));
 let resolved = resolutions | map((id, _) -> (id, ()));
-let old_choices = choices | map(((s, id, label), v) -> (id, (s, label, v)));
-let remaining_choices = old_choices - (old_choices(id, v) * resolved(id, _) |- (id, v));
 
 -- Store each admission's net units separately from the fixed value
 -- reserved at entry. Buying 50 at $1 holds $50. A move to $2 leaves
@@ -68,16 +102,23 @@ let final_room = free_zero + (supply | join(used, (k, ((cap, p), u)) -> (k, ((ca
 
 -- A deferred credit cannot fund a second request until approval. Unknown
 -- prices postpone the entire ticket, including credit-only partitions.
-let final_legs = legs | map((t, (k, n, c, wait)) -> (t, (k, n, ((wait, 1) eq, n, (n, c) sub) select)));
-let waiting = legs(t, (k, _, _, _)) * !supply(k, _) |- (t, ()) | distinct;
+-- The review row alone determines whether all legs are provisional.
+let live_legs = legs(t, leg) * !overdue(t, _) |- (t, leg);
+let outright = live_legs(t, leg) * !reviews(t, _) |- (t, leg);
+let provisional = live_legs(t, leg) * ?reviews(t, _) |- (t, leg);
+let final_legs = (outright | map((t, (k, n, c)) -> (t, (k, n, (n, c) sub))))
+    + (provisional(t, (k, n, _)) |- (t, (k, n, n)));
+let waiting = live_legs(t, (k, _, _)) * ?entries(t, _) * !supply(k, _) |- (t, ()) | distinct;
 
 -- A decision passes through two boundaries. Admission takes the key,
 -- preventing another booking. Publication makes its answer readable. A
 -- pending review has crossed only the first. Final records an immediate
--- answer and Resolved carries the evidence that completed a review.
-enum DecisionStatus = Pending | Final | Resolved Json;
+-- answer. Resolved carries either the original JSON object supplied by
+-- the response view or the runtime marker "expired" or "superseded".
+-- A marker cannot be confused with an object from the view.
+enum DecisionStatus = Pending | Final | Resolved Text;
 struct Decision = {
-    id: Text, start: Millis, body: Json, value: Json, status: DecisionStatus, end: Millis
+    id: Text, start: Millis, body: Json, value: Json, status: DecisionStatus, end: Millis, due: Millis
 };
 var decisions : (BusinessKey, Decision);
 
@@ -101,23 +142,22 @@ let possible = contenders(t, ()) * !conflicts(t, _) |- (t, ());
 -- answer. Only paying winners consume capacity.
 bind_keys: {
     let winners = possible - (possible | join(retry, (t, _) -> (t, ())));
-    let writes = entries | join(winners, (t, ((k, _, _, _, _, _), _)) -> (k, t));
+    let writes = entries | join(winners, (t, ((k, _, _, _, _), _)) -> (k, t));
     let clash = claims + absence | join(writes, (_, (t, other)) -> (t, other))
         | filter((t, other) -> (other, t) lt) | map((t, _) -> (t, ()));
     set retry = clash | distinct;
 }
-let final_requests = bind_keys::winners;
+let final_requests = bind_keys::winners(t, _) * !overdue(t, _) |- (t, ());
 -- FIT final
 
 -- The net change is carried in units. Review delays both booking and
 -- the start of any rolling window until approval. Preserve the opposite
 -- leg for conversion, but never expose a provisional credit.
-let admitted_legs = legs | join(final_wins, (t, (v, _)) -> (t, v));
-let booked_units = admitted_legs(t, (k, n, c, 0)) |- (k, (n, c));
+let booked_units = outright(t, (k, n, c)) * final_wins(t, _) |- (k, (n, c));
 let booked_net = booked_units | map((k, (n, c)) -> (k, (n, c) sub));
 let paid_entries = entries | join(final_wins, (t, (v, _)) -> (t, v));
-let pending_ids = paid_entries(t, (_, id, _, _, _, 1)) |- (t, id);
-let pending_legs = admitted_legs(t, (k, n, c, 1)) * pending_ids(t, id) |- (k, (id, n, c));
+let pending_ids = paid_entries(t, (_, id, _, _, _)) * ?reviews(t, _) |- (t, id);
+let pending_legs = provisional(t, (k, n, c)) * pending_ids(t, id) |- (k, (id, n, c));
 let locked = pending_legs | join(supply, (k, ((id, n, c), (_, p))) -> (id, (k, (n, c) sub, (n, p) mul)));
 let closing_holds = continuing + locked;
 let closing_units = opening + booked_net | sum;
@@ -129,37 +169,47 @@ set window_charges = deadlines_now;
 let refunds = deadlines_now | map(((_, end), _) -> ((), end));
 
 set holds_by_id = closing_holds;
-set choices = (remaining_choices | map((id, (s, label, v)) -> ((s, id, label), v)))
-    + (branches | join(pending_ids, (_, (v, _)) -> v));
 
--- A shortage completes immediately even when success would have required
--- review. For a pending success, start is the time of admission. Resolution
--- preserves that time and records when the answer became final.
+-- Store a single review per winning request. Only outstanding reviews
+-- can schedule a wakeup. Settling the last one removes the timer.
+let opened = paid_entries | join(schedule, (_, (p : Proposal, (r : ReviewInput, due, _))) ->
+    (p.id, Review { source = r.source, accepted = p.success, rejected = r.rejected,
+        due, expired = r.expired, superseded = r.superseded }));
+let outstanding_reviews = (inbox(id, r) * !resolved(id, _) |- (id, r)) + opened;
+set inbox = outstanding_reviews;
+let review_deadlines = outstanding_reviews | filter((_, r : Review) -> r.expired len)
+    | map((_, r : Review) -> ((), r.due));
 
+-- A shortage completes immediately. An already expired request also
+-- closes directly, without publishing a transient hold or inbox row.
 let denied_entries = entries | join(final_losses, (_, (p : Proposal, _)) ->
-    ((), (p.key, p.id, p.body, p.shortage, 0)));
-let successful = paid_entries | map((_, p : Proposal) ->
-    ((), (p.key, p.id, p.body, p.success, p.pending)));
-let admitted = successful + denied_entries | join(clock, (_, ((k, id, body, value, pending), now)) ->
-    (k, Decision { id, start = now, body, value,
-        status = (pending, () inject Pending, () inject Final) select, end = now }));
+    ((), (p.key, p.id, p.body, p.shortage, () inject Final, 0)));
+let direct = paid_entries(t, (k, id, body, value, _)) * !reviews(t, _) |- (k, (id, body, value));
+let successful = direct | map((k, (id, body, value)) ->
+    ((), (k, id, body, value, () inject Final, 0)));
+let reviewing = paid_entries | join(schedule, (_, (p : Proposal, (_, due, _))) ->
+    ((), (p.key, p.id, p.body, p.success, () inject Pending, due)));
+let late = entries | join(bind_keys::winners, (t, (p, _)) -> (t, p))
+    | join(overdue, (_, (p : Proposal, (value, due))) ->
+        ((), (p.key, p.id, p.body, value, "expired" inject Resolved, due)));
+let admitted = successful + denied_entries + reviewing + late
+    | join(clock, (_, ((k, id, body, value, status, due), now)) ->
+        (k, Decision { id, start = now, body, value, status, end = now, due }));
 
--- A reviewer can change the outcome only through one of the stored choices.
--- Keep the original request and attach the exact row that selected that
--- outcome.
-let indexed_old = decisions | map((k, d : Decision) -> (d.id, (k, d.start, d.body)));
-let finished = indexed_old | join(resolutions, (id, ((k, start, body), (_, result, proof))) ->
-    ((), (k, id, start, body, result, proof)))
-    | join(clock, (_, ((k, id, start, body, value, proof), now)) ->
-        (k, Decision { id, start, body, value, status = proof inject Resolved, end = now }));
+-- Preserve the winning deadline and the actual evidence that closed it.
+let indexed_old = decisions | map((k, d : Decision) -> (d.id, (k, d.start, d.body, d.due)));
+let finished = indexed_old | join(resolutions, (id, ((k, start, body, due), (_, result, proof))) ->
+    ((), (k, id, start, body, result, proof, due)))
+    | join(clock, (_, ((k, id, start, body, value, proof, due), now)) ->
+        (k, Decision { id, start, body, value, status = proof inject Resolved, end = now, due }));
 let unchanged = decisions - (decisions(k, v) * closed_keys(k, _) |- (k, v));
 let bindings_now = unchanged + admitted + finished;
 set decisions = bindings_now;
--- Only a resolved decision carries reviewer evidence in the mirror.
+-- Only a resolved decision carries resolution evidence in the mirror.
 output "bindings" = bindings_now | map((key, d : Decision) ->
     let (pending, proof) = d.status match (
         Pending (_ -> (1, "")), Final (_ -> (0, "")), Resolved (body -> (0, body))
-    ) in (key, (d.id, d.start, d.body, d.value, pending, proof, d.end)));
+    ) in (key, (d.id, d.start, d.body, d.value, pending, proof, d.end, d.due)));
 
 -- graph.ddp can expose these values to readers immediately. Pending rows
 -- remain visible only to the application managing the review.
@@ -194,11 +244,22 @@ let malformed = final_drivers(o, v) * !valid_members(o, _) |- (o, v);
 -- driver until a guarded input changes. This wakeup is deliberately broad
 -- because the missing supply may have had no row to watch.
 let revision = resolve::accepted | filter((t, _) -> (t, 0) eq) | map((_, _) -> ((), ())) | distinct;
-var parked : ((), Owner);
-let still_parked = parked(unit, owner) * !revision(unit, _) |- (unit, owner);
-let asleep_final = still_parked + (waiting | join(owners, (_, (_, o)) -> ((), o))) | distinct;
+-- An absolute deadline must also wake an unpriced request. A relative
+-- duration has not started yet because the request has no hold.
+let absolute = reviews | filter((_, r : ReviewInput) -> (r.absolute, 0) gt)
+    | map((t, r : ReviewInput) -> (t, r.absolute));
+let unpriced = waiting(t, _) * owners(t, o) |- (t, o);
+let waking_at = unpriced(t, o) * absolute(t, due) |- ((), (o, due));
+let unscheduled = unpriced(t, o) * !absolute(t, _) |- ((), (o, 0));
+var parked : ((), (Owner, Millis));
+let parked_now = parked(unit, item) * !revision(unit, _) |- (unit, item);
+let still_parked = parked_now | join(clock)
+    | filter((_, ((_, due), now)) -> ((due, 0) eq, (due, now) gt) any)
+    | map((_, (item, _)) -> ((), item));
+let asleep_final = still_parked + waking_at + unscheduled | distinct;
 set parked = asleep_final;
-let suppressed = paused + bound_drivers + (asleep_final | map((_, o) -> (o, ()))) | distinct;
+let retry_deadlines = asleep_final(_, (_, due)) * @gt(due, 0) |- ((), due);
+let suppressed = paused + bound_drivers + (asleep_final | map((_, (o, _)) -> (o, ()))) | distinct;
 let eligible = driving - malformed - (driving | join(suppressed, (o, (v, _)) -> (o, v)));
 
 -- A loading reactive driver blocks reads of its outputs. Permanent answers

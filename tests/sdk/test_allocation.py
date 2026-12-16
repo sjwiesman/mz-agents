@@ -59,8 +59,8 @@ def test_transfer_cannot_fund_itself():
 
 @pytest.mark.parametrize("quantity,side,other", [(5, "buy", "sell"), (-5, "sell", "buy")])
 def test_trade_claims_shares_and_one_rolling_slot(quantity, side, other):
-    for price, review in [(10, 1000), (12, None)]:
-        trade = Trade(symbol="X", quantity=quantity, price=price, ceiling=100, threshold=40, review_ms=review)
+    for price, threshold in [(10, 40), (12, 100)]:
+        trade = Trade(symbol="X", quantity=quantity, price=price, ceiling=100, threshold=threshold, review_ms=1000)
         assert changes(trading, book, trade.model_dump_json()) == {
             room.prefix + "X/" + side: Change(consumed=5),
             room.prefix + "X/" + other: Change(credited=5),

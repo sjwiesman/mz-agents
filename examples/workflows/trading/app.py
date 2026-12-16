@@ -10,7 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, PositiveInt
 
-from mz_workflows import App, DecisionCtx, Until
+from mz_workflows import App, DecisionCtx, Review
 
 
 class Limit(BaseModel):
@@ -26,19 +26,19 @@ class Receipt(Limit):
     threshold: int
 
 
-class Resolution(BaseModel):
-    outcome: str
-    reviewer: str | None
-    vote_id: str | None
+class Approval(BaseModel):
+    approved: bool
+    reviewer: str
+    vote_id: str
 
 
 class Trade(Limit):
     symbol: str
-    # Positive shares buy, negative shares sell. The input view computes
-    # the review window from the order value. NULL means no review.
+    # Positive shares buy, negative shares sell. Each instrument supplies
+    # the value threshold and the time a reviewer has to respond.
     quantity: int
     threshold: int
-    review_ms: PositiveInt | None
+    review_ms: PositiveInt
 
     def receipt(self, status: Decision) -> Receipt:
         # The original price and rules explain a decision after the market moves.
@@ -53,7 +53,7 @@ app = App("trading")
 # advances the queue even if a reviewer still needs to answer.
 requests = app.view("app.next_requests", "id", Trade)
 limits = app.view("app.limits", "side", Limit)
-resolutions = app.view("app.trade_resolutions", "admission_id", Resolution)
+approvals = app.view("app.trade_approvals", key="review_id", model=Approval)
 
 # Each side has a monetary ceiling and a price per share. Materialize
 # reprices the booked shares as the price changes, even when no trade runs.
@@ -81,21 +81,22 @@ def exposure(trade: Trade):
 # Each order ID gets one binding. DDIR checks all three claims against
 # competing orders at admission. Python never reads a balance and writes
 # back a new one, which would let two buyers spend the same room.
-@app.decision(over=requests, reads=[resolutions], admission=exposure)
+@app.decision(over=requests, reads=[approvals], admission=exposure)
 def book(ctx: DecisionCtx, trade: Trade) -> Receipt:
     review = None
-    if trade.review_ms:
+    if abs(trade.quantity) * trade.price > trade.threshold:
         # Review starts only if the order fits. While pending, it holds the
         # debit at the admission price. The opposite side gets no credit yet.
         # Approval converts the hold into a position valued at the live price.
         # Rejection and expiry both release the hold without booking shares.
-        # inputs.sql owns reviewer eligibility and the deadline. Until
-        # selects a future row by admission ID, even if this order disappears.
-        review = Until(
-            resolutions,
-            accept="approved",
-            release={"rejected": trade.receipt("rejected"), "expired": trade.receipt("expired")},
+        # The upstream service checks who may review. The clock starts
+        # when the order gets its hold, even if the source row later disappears.
+        review = Review(
+            from_view=approvals,
+            on_rejected=trade.receipt("rejected"),
+            expires_after=timedelta(milliseconds=trade.review_ms),
+            on_expired=trade.receipt("expired"),
         )
     # A refusal is final for this ID even if capacity opens up later.
     # A pending review publishes its result only when answered or expired.
-    return ctx.finalize(trade.receipt("booked"), otherwise=trade.receipt("insufficient"), pending=review)
+    return ctx.finalize(trade.receipt("booked"), otherwise=trade.receipt("insufficient"), review=review)

@@ -2670,10 +2670,12 @@ class App:
     def workflow(self, **options):
         def register(fn):
             self.fn = fn
-            self.policy = options.get("allocation")
+            self.policy = options.get("admission")
             return fn
 
         return register
+
+    decision = workflow
 
     def compute(self, **options):
         return lambda fn: fn
@@ -2685,10 +2687,10 @@ class App:
         self.life = options["ttl_ms"]
         return lambda fn: fn
 
-    def capacity(self, **options):
+    def resource(self, **options):
         return self
 
-    def consume(self, truck, n):
+    def consume(self, n=1, key=None):
         return n
 
 
@@ -2701,10 +2703,15 @@ class Action:
         return fn
 
 
-class Until:
-    def __init__(self, source, accept, release):
-        self.accept = accept
-        self.release = release
+class Review:
+    def __init__(self, from_view, on_rejected, expires_after, on_expired):
+        self.rejected = on_rejected
+        self.expired = on_expired
+        self.minutes = expires_after
+
+
+def timedelta(minutes):
+    return minutes
 
 
 class Continue:
@@ -2869,8 +2876,11 @@ class Ctx:
             note("Use the saved reply", "This order has a fresh answer. There is no new yard call.", "ctx.observe")
         return state["answer"]
 
-    def finalize(self, value, otherwise=None, pending=None):
-        return value, otherwise, pending
+    def finalize(self, value, otherwise=None, review=None):
+        return value, otherwise, review
+
+
+DecisionCtx = Ctx
 
 
 async def run():
@@ -3013,7 +3023,7 @@ async def decide(ctx, order):
         offers = []
         for key in [first, second]:
             order.id = key
-            offers.append((key, await app.fn(ctx, order), sum(app.policy(order))))
+            offers.append((key, app.fn(ctx, order), sum(app.policy(order))))
         note(
             "Propose both orders",
             "Each worker proposes booked and a fallback. Neither has to wait for the other.",
@@ -3042,34 +3052,39 @@ async def decide(ctx, order):
         state["decisions"] = results
         return results
     if "pending" not in state:
-        yes, no, wait = await app.fn(ctx, order)
+        yes, no, wait = app.fn(ctx, order)
         cost = sum(app.policy(order))
-        state.update(pending=True, yes=yes, accept=wait.accept, release=wait.release, held=cost, units=0)
+        state.update(pending=True, yes=yes, rejected=wait.rejected, expired=wait.expired, minutes=wait.minutes, held=cost, units=0)
         note("Read the truck limit", "One spot is free. The request fits.", "room.consume", 0)
         note(
             "Hold the spot",
-            "Save the request and the choices under one key. The admission ID here is R1.",
-            "pending=wait",
+            "Save the request and the choices under one key. The review ID here is R1.",
+            "review=wait",
         )
-        note("Wait for a view row", "mw.pending_decisions has R1. The final view has no row for A17 yet.", "Until(", 2)
+        note("Wait for a view row", "mw.pending_decisions has R1. The final view has no row for A17 yet.", "Review(", 2)
         return None
     if not state["pending"]:
-        note("Check the decision key", "This order has already moved past its pending version.", "Until(", 0)
+        note("Check the decision key", "This order has already moved past its pending version.", "Review(", 0)
         note(
             "Ignore the late reply",
             "Only the first valid reply can change the key. No new Python run is needed.",
-            "pending=wait",
+            "review=wait",
         )
         note("Keep the result", "The slot and final answer both stay put.", "ctx.finalize", 2)
         return state["result"]
     if s["vote"] == "waiting":
-        note("Still waiting", "No row has arrived for R1. The hold stays in place.", "Until(", 0)
+        note("Still waiting", "No row has arrived for R1. The hold stays in place.", "Review(", 0)
         return None
-    ok = s["vote"] == state["accept"]
+    if s["vote"] == "expiry":
+        state.update(pending=False, held=0, units=0)
+        note("Advance the clock", "The " + str(state["minutes"]) + " minute review window has closed.", "expires_after=", 0)
+        note("Free the spot", "The timer releases the hold even without a reply.", "on_expired=", 2)
+        return state["expired"]
+    ok = s["vote"] == "yes"
     note(
         "Read reply " + s["vote"],
-        "The view links the reply to R1. SQL builds a change for this exact version.",
-        "Until(",
+        "The view links the reply to R1. DDIR checks this exact version.",
+        "Review(",
         0,
     )
     state["pending"] = False
@@ -3079,15 +3094,15 @@ async def decide(ctx, order):
         "Book the spot" if ok else "Free the spot",
         "The fixed hold falls to zero. "
         + ("One live unit takes its place." if ok else "The truck has room for a new order."),
-        "accept=" if ok else "release=",
+        "ctx.finalize" if ok else "on_rejected=",
     )
     note(
         "Save the final answer",
-        "One key changes from pending to final. SQL does this without running review again.",
+        "One key changes from pending to final. DDIR does this without running review again.",
         "ctx.finalize",
         2,
     )
-    return state["yes"] if ok else state["release"][s["vote"]]
+    return state["yes"] if ok else state["rejected"]
 
 
 def simulate(payload):
@@ -3408,7 +3423,7 @@ async def dispatch(ctx: Ctx, order: Order) -> str:
           input: 'First ticket',
           output: 'Final results',
           seed: { first: 'A17' },
-          setup: base('    truck: str', trucks),
+          setup: base('    truck: str', trucks, ', DecisionCtx'),
           code: `${one}
 
 
@@ -3447,18 +3462,18 @@ def load(ctx: DecisionCtx, order: Order) -> str:
           input: 'Review view',
           output: 'Order A17',
           seed: { vote: 'waiting' },
-          setup: base(
+          setup: 'from datetime import timedelta\n' + base(
             '    truck: str',
             trucks +
               `
 
 
 class Reply(BaseModel):
-    outcome: str
+    approved: bool
 
 
-replies = app.view("shop.replies", "admission_id", Reply)`,
-            ', Until',
+replies = app.view("shop.replies", "review_id", Reply)`,
+            ', DecisionCtx, Review',
           ),
           code: `${one}
 
@@ -3466,30 +3481,34 @@ replies = app.view("shop.replies", "admission_id", Reply)`,
 @app.decision(over=orders, reads=[replies],
               admission=one_slot)
 def review(ctx: DecisionCtx, order: Order) -> str:
-    wait = Until(replies, accept="yes",
-                 release={"no": "released"})
+    wait = Review(
+        from_view=replies,
+        on_rejected="released",
+        expires_after=timedelta(minutes=5),
+        on_expired="expired",
+    )
     return ctx.finalize("booked", otherwise="full",
-                        pending=wait)`,
+                        review=wait)`,
           try: 'Send yes, then no. Only the first reply counts. Reset the lesson and send no first.',
           notes: [
             [
               'What is pending?',
-              'The first win saves a request and holds its cost. It has an admission ID. That ID ties the reply to this exact request. There is no final result yet. The order can even leave the driver view.',
+              'The first win saves a request and holds its cost. It has a review ID. That ID ties the reply to this exact request. There is no final result yet. The order can even leave the driver view.',
             ],
             [
               'Why can only one reply win?',
-              'The app picks one valid row for this ID. SQL builds a change for the saved version of the decision. The first winner moves that key from pending to final. A later reply refers to an old version and can’t change it.',
+              'The app picks one valid row for this ID. DDIR checks the response and the deadline. The first winner moves that key from pending to final. A later reply refers to an old version and can’t change it.',
             ],
             [
               'What happens to the hold?',
-              'Both paths take off the fixed hold. A yes adds the booked units. A no frees the space. If the price can change, use live units × current price + fixed holds. A view can also emit a timeout as a release. No Python worker has to watch the clock.',
+              'Both paths take off the fixed hold. A yes adds the booked units. A no frees the space. If the price can change, use live units × current price + fixed holds. DDIR frees the spot at the deadline if the review is still open. No Python worker has to watch the clock.',
             ],
           ],
           rows: "('A17', 'T1')",
           cols: 'id text, truck text',
           other: [
             ['trucks', 'id text, slots int', "('T1', 1)"],
-            ['replies', 'admission_id text, outcome text', ''],
+            ['replies', 'review_id text, approved boolean', ''],
           ],
         },
       ]
@@ -3692,6 +3711,7 @@ CREATE INDEX ON shop.${name} (${cols.split(' ')[0]});${vals ? '\nINSERT INTO sho
             choice('vote', [
               ['yes', 'Send yes'],
               ['no', 'Send no'],
+              ['expiry', 'Advance 5 min'],
             ]),
         ]
         const root = $('controls'),
@@ -3881,7 +3901,7 @@ CREATE INDEX ON shop.${name} (${cols.split(' ')[0]});${vals ? '\nINSERT INTO sho
       }
       function inlineQuery() {
         const pending = page === 7 && state.pending
-        const cols = pending ? ['workflow', 'row_key', 'admission_id'] : ['workflow', 'row_key', 'value']
+        const cols = pending ? ['workflow', 'row_key', 'review_id'] : ['workflow', 'row_key', 'value']
         const rows = pending
           ? [[lesson.name, 'A17', 'R1']]
           : page === 6
@@ -3894,7 +3914,7 @@ CREATE INDEX ON shop.${name} (${cols.split(' ')[0]});${vals ? '\nINSERT INTO sho
 FROM mw.${view}
 WHERE workflow = '${lesson.name}'
 ORDER BY row_key;`
-        return `<pre>${esc(query)}</pre><table><thead><tr>${cols.map((x) => '<th>' + x + '</th>').join('')}</tr></thead><tbody>${rows.map((r) => '<tr>' + r.map((c) => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') || '<tr><td colspan="3">No rows yet</td></tr>'}</tbody></table><p>${pending ? 'This is the waiting list. The final view is empty until a reply wins. R1 is a short sample ID.' : page >= 6 ? 'These results are final. A change in the driver can’t replace a saved answer.' : 'The live view shows a row only while its proof fits. Another workflow can read it with ctx.rows(' + lesson.name + ').get("A17").'}</p>`
+        return `<pre>${esc(query)}</pre><table><thead><tr>${cols.map((x) => '<th>' + x + '</th>').join('')}</tr></thead><tbody>${rows.map((r) => '<tr>' + r.map((c) => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') || '<tr><td colspan="3">No rows yet</td></tr>'}</tbody></table><p>${pending ? 'This is the waiting list. The final view stays empty until a reply or the deadline closes the review. R1 is a short sample ID.' : page >= 6 ? 'These results are final. A change in the driver can’t replace a saved answer.' : 'The live view shows a row only while its proof fits. Another workflow can read it with ctx.rows(' + lesson.name + ').get("A17").'}</p>`
       }
       function paint() {
         const r = state.result
@@ -4155,7 +4175,7 @@ psql "$MZ_URL" -v ON_ERROR_STOP=1 -f inputs.sql</pre>
 uv run mz-workflows run lesson:app</pre>
  <h3>3. Start a worker in a second terminal</h3><pre>uv run mz-workflows serve lesson:app</pre>
  <h3>4. Check the view in SQL</h3><pre>${esc(query)}</pre>
- <p>${page === 5 ? 'The sample waits for 10:00 UTC on January 1, 2030. Use a past date in inputs.sql to skip the wait.' : page === 7 ? 'Look up the real ID in mw.pending_decisions. Insert it with yes or no in shop.replies_data. Read the result in mw.final_outputs.' : 'The files start with the sample rows. Changes in the browser only affect this page. The Python file includes any edits you ran.'}</p>`,
+ <p>${page === 5 ? 'The sample waits for 10:00 UTC on January 1, 2030. Use a past date in inputs.sql to skip the wait.' : page === 7 ? 'Look up the real ID in mw.pending_decisions. Insert it with true or false in shop.replies_data. Read the result in mw.final_outputs.' : 'The files start with the sample rows. Changes in the browser only affect this page. The Python file includes any edits you ran.'}</p>`,
         )
         $('getPy').onclick = () => download('lesson.py', lesson.setup.trim() + '\n\n\n' + code + '\n')
         $('getSql').onclick = () => download('inputs.sql', schema(lesson))
@@ -4166,7 +4186,7 @@ uv run mz-workflows run lesson:app</pre>
           `
  <p>Start with a row. Read only the keys you need. Then choose how long each decision should last.</p>
  <h3>Keep an answer live</h3><p>Use a plain return for the current answer. Read a key with <code>rows</code>. Use <code>compute</code> to check a helper on its own, and <code>loop</code> to reuse parts of a long job.</p>
- <h3>Save an answer</h3><p>Use <code>step</code> to save a helper’s first valid answer. Use <code>finalize</code> to bind a whole result to its business key. A capacity can limit which choices fit. <code>Until</code> can hold the choice open for a row.</p>
+ <h3>Save an answer</h3><p>Use <code>step</code> to save a helper’s first valid answer. Use <code>finalize</code> to bind a whole result to its business key. A capacity can limit which choices fit. <code>Review</code> can hold the choice open until a reply or a deadline.</p>
  <h3>Work with the outside world</h3><p>Use <code>observe</code> to ask a question, <code>maintain</code> to keep a change in place and <code>commit</code> to make it last. Use <code>sleep_until</code> to wake at a deadline.</p>
  <div class="row"><button class="primary" id="restart">Start again</button><button class="outline" id="seeMap">Explore the runtime</button></div>`,
         )
@@ -4261,7 +4281,7 @@ uv run mz-workflows run lesson:app</pre>
             ],
           ],
           [
-            [worker, 'RoundResult', 'Send the proposed result, the reply view and the allowed labels.'],
+            [worker, 'RoundResult', 'Send the proposed result, the approval view, the deadline and the possible results.'],
             [
               'Materialize → runtime',
               'SUBSCRIBE',

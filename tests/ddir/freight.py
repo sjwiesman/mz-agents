@@ -1,10 +1,11 @@
 """Same shipment terms, produced by either a helper or an agent tool."""
 
+from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, Current, DecisionCtx, Result, Until
+from mz_workflows import App, Ctx, Current, DecisionCtx, Result, Review
 from mz_workflows.agents import Agent, Call, Final, Reply, Request, Tool, run_agent
 
 
@@ -31,7 +32,7 @@ class Submission(BaseModel):
 
 
 class Vote(BaseModel):
-    outcome: str
+    approved: bool
 
 
 class Receipt(BaseModel):
@@ -39,12 +40,12 @@ class Receipt(BaseModel):
     request: Submission
 
 
-def build(*, guard=True, agent=False, recheck_send=False, checked=False, stubborn=False):
+def build(*, timeout=None, guard=True, agent=False, recheck_send=False, checked=False, stubborn=False):
     app = App("authority-lab")
     loads = app.view("app.loads", "id", Load, readiness="app.readiness")
     rates = app.view("app.rates", "lane", Tariff)
     requests = app.view("app.requests", "id", Submission)
-    votes = app.view("app.votes", "admission_id", Vote)
+    votes = app.view("app.votes", "review_id", Vote)
     credit = app.resource("credit", limit=100)
     calls = []
 
@@ -118,10 +119,11 @@ def build(*, guard=True, agent=False, recheck_send=False, checked=False, stubbor
         return ctx.finalize(
             verdict("accepted"),
             otherwise=verdict("shortage"),
-            pending=Until(
-                votes,
-                accept="approved",
-                release={label: verdict(label) for label in ("expired", "rejected", "superseded")},
+            review=Review(
+                from_view=votes,
+                on_rejected=verdict("rejected"),
+                **({"on_superseded": verdict("superseded")} if guard else {}),
+                **({"expires_after": timedelta(seconds=timeout), "on_expired": verdict("expired")} if timeout else {}),
             ),
         )
 
@@ -151,6 +153,6 @@ def build(*, guard=True, agent=False, recheck_send=False, checked=False, stubbor
                       FROM app.prices ORDER BY lane, revision DESC""")
         db.execute("CREATE INDEX ON app.rates(lane)")
         db.execute("CREATE TABLE app.requests(id text, load text, terms jsonb)")
-        db.execute("CREATE TABLE app.votes(admission_id text,outcome text)")
+        db.execute("CREATE TABLE app.votes(review_id text,approved bool)")
 
     return app, setup, calls

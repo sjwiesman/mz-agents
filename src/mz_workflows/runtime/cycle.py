@@ -44,14 +44,8 @@ def finalize(fn: Function, job: graph.Work, root: Proof, pin: int) -> Proposal:
             reads.add(("input", f"{len(source)}:{source}{key}"))
             reads.add(("blocked", source))
     condition = {}
-    if isinstance(root, FinalProof) and (pending := root.pending) is not None:
-        condition = dict(
-            status="pending",
-            request=job.args,
-            source=pending.source,
-            accept=pending.accept,
-            release=dict(pending.release),
-        )
+    if isinstance(root, FinalProof) and root.review is not None:
+        condition = dict(status="pending", request=job.args, source=root.review.source)
     writes = {
         ("final", f"{fn.name}:{key}"): json.dumps(
             dict(workflow=fn.name, owner=job.owner, key=key, encoded=value, **condition), separators=(",", ":")

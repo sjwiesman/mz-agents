@@ -1,12 +1,14 @@
 """A permanent result must never depend on an obsolete read or a partial transfer."""
 
 import asyncio
+from datetime import UTC, datetime
 
 import pytest
+from pydantic import BaseModel
 
 from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
-from mz_workflows import App, DecisionCtx
+from mz_workflows import App, DecisionCtx, Review
 from mz_workflows.ddir.codec import Update
 from mz_workflows.ddir.engine import INPUTS, PROGRAM
 from mz_workflows.ddir.server import pulse, server
@@ -84,12 +86,12 @@ def test_ordered_admission_and_fleeting_vote(workers):
             edits = []
             # First ticket cannot fund its own gross debit with its credit.
             # Its denial leaves enough for a hold but not for the last request.
-            for t, units, credit, pending in [(1, 11, 6, 0), (2, 6, 0, 1), (3, 5, 0, 0)]:
+            for t, units, credit in [(1, 11, 6), (2, 6, 0), (3, 5, 0)]:
                 key = ("claim", str(t))
                 edits.extend(pulse("accesses", (t, key, 1), (1, 2, ""), 2))
-                edits.extend(pulse("proposals", t, (key, str(t), "{}", "yes", "no", pending), 2))
-                edits.extend(pulse("legs", t, ("x", units, credit, pending), 2))
-            edits.extend(pulse("branches", 2, (("vote", "2", "approve"), (1, "yes")), 2))
+                edits.extend(pulse("proposals", t, (key, str(t), "{}", "yes", "no"), 2))
+                edits.extend(pulse("legs", t, ("x", units, credit), 2))
+            edits.extend(pulse("reviews", 2, ("vote", "no", 0, 0, "", ""), 2))
             await db.advance(edits)
             assert [r.value for r in await db.peek("balances", 2)] == [(10, 1, 0, 6)]
             assert sorted(
@@ -100,9 +102,7 @@ def test_ordered_admission_and_fleeting_vote(workers):
                 (("claim", "3"), "no", 0),
             ]
             # There are no worker slots. The row lives for exactly one epoch.
-            await db.advance(
-                [*pulse("rows", ("vote", "2"), "ok", 3), *pulse("labels", ("vote", "2"), ("approve", "ok"), 3)]
-            )
+            await db.advance([*pulse("rows", ("vote", "2"), "ok", 3), *pulse("responses", ("vote", "2"), (1, "ok"), 3)])
             await db.advance()
             assert [r.value for r in await db.peek("balances", 4)] == [(10, 1, 6, 0)]
             assert [r.value[5] for r in await db.peek("bindings", 4, ("claim", "2")) if isinstance(r.value, tuple)] == [
@@ -121,7 +121,7 @@ def test_desk_withdrawal_and_vote_tie(mz):
         async with sandbox(trading.app, setup) as demo, asyncio.timeout(45):
             schema.script(demo.db, "outputs.sql")
             demo.db.execute("INSERT INTO sim.orders(id,symbol,quantity) VALUES ('A','ABC',50)")
-            while not (pending := demo.rows("SELECT approval_id FROM app.trades WHERE status='pending'")):
+            while not (pending := demo.rows("SELECT review_id FROM app.trades WHERE status='pending'")):
                 await asyncio.sleep(0.05)
             demo.db.execute("DELETE FROM sim.orders")
             demo.db.execute(
@@ -154,5 +154,134 @@ def test_local_saga_returns_only_its_own_units(mz):
             await wait(demo.db, "SELECT value->>'status' FROM workflow_outputs", [("compensated",)])
             assert demo.rows("SELECT available FROM capacity_usage") == [(10,)]
             assert demo.rows("SELECT count(*) FROM operation_history") == [(3,)]
+
+    asyncio.run(run())
+
+
+def test_review_time_precedence_and_exact_release():
+    """Drive the source clock directly so equality is deterministic."""
+
+    async def run():
+        async with server(PROGRAM, INPUTS) as db:
+            await db.advance([("clock", Update((), 100)), *pulse("internal", "x", (3, 0), 1)])
+            edits = []
+            # The first offer is already late. Two deadlines coincide and
+            # a third is still in the future when all the votes arrive.
+            for t, absolute, duration in [(1, 100, 0), (2, 120, 0), (3, 0, 20), (4, 121, 0)]:
+                key = ("claim", str(t))
+                edits.extend(pulse("accesses", (t, key, 1), (1, 2, ""), 2))
+                edits.extend(pulse("proposals", t, (key, str(t), "{}", "yes", "no"), 2))
+                edits.extend(pulse("legs", t, ("x", 1, 0), 2))
+                edits.extend(pulse("reviews", t, ("vote", "rejected", absolute, duration, "timeout", ""), 2))
+            await db.advance(edits)
+
+            async def results(epoch):
+                return {
+                    r.key[1]: (r.value[3], r.value[4], r.value[7])
+                    for r in await db.peek("bindings", epoch)
+                    if isinstance(r.key, tuple) and isinstance(r.value, tuple)
+                }
+
+            assert await results(2) == {
+                "1": ("timeout", 0, 100),
+                "2": ("yes", 1, 120),
+                "3": ("yes", 1, 120),
+                "4": ("yes", 1, 121),
+            }
+            assert [r.value for r in await db.peek("balances", 2)] == [(3, 1, 0, 3)]
+            assert [r.value for r in await db.peek("next_timer", 2)] == [120]
+            changes = [("clock", Update((), 100, -1)), ("clock", Update((), 120))]
+            for key, approved in [("2", 1), ("3", 0), ("4", 1)]:
+                changes.extend(pulse("rows", ("vote", key), "proof", 3))
+                changes.extend(pulse("responses", ("vote", key), (approved, "proof"), 3))
+            # A new ticket in this cut can immediately use both released units.
+            changes.extend(pulse("accesses", (1, ("claim", "5"), 1), (2, 3, ""), 3))
+            changes.extend(pulse("proposals", 1, (("claim", "5"), "5", "{}", "won", "lost"), 3))
+            changes.extend(pulse("legs", 1, ("x", 2, 0), 3))
+            await db.advance(changes)
+            assert await results(3) == {
+                "1": ("timeout", 0, 100),
+                "2": ("timeout", 0, 120),
+                "3": ("timeout", 0, 120),
+                "4": ("yes", 0, 121),
+                "5": ("won", 0, 0),
+            }
+            assert [r.value for r in await db.peek("balances", 3)] == [(3, 1, 3, 0)]
+            assert not await db.peek("next_timer", 3)
+            await db.advance([("clock", Update((), 120, -1)), ("clock", Update((), 130))])
+            assert await results(4) == await results(3)
+
+    asyncio.run(run())
+
+
+def test_unpriced_request_wakes_at_absolute_deadline():
+    async def run():
+        async with server(PROGRAM, INPUTS) as db:
+            key = ("claim", "A")
+            await db.advance(
+                [
+                    ("clock", Update((), 100)),
+                    ("rows", Update(("orders", "A"), "{}")),
+                    ("bindings", Update("orders", ("claim", "@claim"))),
+                    ("members", Update(key, key)),
+                    ("final_names", Update("claim")),
+                ]
+            )
+            await db.advance(
+                [
+                    *pulse("accesses", (1, key, 1), (1, 2, ""), 2),
+                    *pulse("proposals", 1, (key, "id", "{}", "yes", "no"), 2),
+                    *pulse("legs", 1, ("missing", 1, 0), 2),
+                    *pulse("reviews", 1, ("vote", "no", 110, 0, "timeout", ""), 2),
+                    ("slots", Update(1)),
+                    *pulse("tick", (), 2, 2),
+                ]
+            )
+            assert not await db.peek("bindings", 2)
+            assert not await db.peek("assigned", 2)
+            assert [r.value for r in await db.peek("next_timer", 2)] == [110]
+            await db.advance([("clock", Update((), 100, -1)), ("clock", Update((), 110)), *pulse("tick", (), 3, 3)])
+            assert len(await db.peek("assigned", 3)) == 1
+            assert not await db.peek("next_timer", 3)
+
+    asyncio.run(run())
+
+
+def test_expired_review_never_takes_a_hold(mz):
+    class Vote(BaseModel):
+        approved: bool
+
+    app = App("deadline")
+    orders = app.view("app.orders", "id", Order)
+    votes = app.view("app.votes", "review_id", Vote)
+    room = app.resource("room", limit=1)
+
+    def cost(order: Order):
+        return room.consume(order.boxes)
+
+    @app.decision(over=orders, reads=[votes], admission=cost)
+    def book(ctx: DecisionCtx, order: Order) -> str:
+        return ctx.finalize(
+            "booked",
+            otherwise="full",
+            review=Review(
+                from_view=votes,
+                on_rejected="declined",
+                expires_at=datetime(1970, 1, 1, tzinfo=UTC),
+                on_expired="expired",
+            ),
+        )
+
+    def setup(db):
+        db.execute("CREATE TABLE app.orders(id text, boxes int, zone text)")
+        db.execute("CREATE TABLE app.votes(review_id text, approved bool)")
+        db.execute("INSERT INTO app.orders VALUES ('A',2,'West')")
+
+    async def run():
+        async with sandbox(app, setup) as demo, asyncio.timeout(30):
+            await wait(demo.db, "SELECT value FROM final_outputs", [("expired",)])
+            assert demo.rows("SELECT expires_at_ms FROM final_bindings") == [(0,)]
+            assert not demo.rows("SELECT review_id FROM pending_decisions")
+            assert demo.rows("SELECT available FROM capacity_usage") == [(1,)]
 
     asyncio.run(run())

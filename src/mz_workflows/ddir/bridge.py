@@ -36,7 +36,7 @@ def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Conn
         if not isinstance(view, DecisionView):
             continue
         projection = (
-            sql.SQL("SELECT row_key AS key, admission_id, request FROM mw.pending_decisions")
+            sql.SQL("SELECT row_key AS key, review_id, expires_at_ms, request FROM mw.pending_decisions")
             if view.pending
             else sql.SQL("SELECT row_key AS key, row_key, value FROM mw.final_outputs")
         )
@@ -116,7 +116,7 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
                     batch[key] = json.dumps(row.value)
                 elif kind == "bindings":
                     assert isinstance(row.value, tuple)
-                    admission, start, raw, value, pending, proof, end = row.value
+                    admission, start, raw, value, pending, proof, end, due = row.value
                     assert isinstance(raw, str) and isinstance(proof, str)
                     body = json.loads(raw)
                     # Review adds evidence to the original admission. A shortage can instead
@@ -124,7 +124,10 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
                     # should remain visible.
                     if proof:
                         body.update(
-                            status="resolved", resolution=json.loads(proof), admission_id=admission, admitted_at=start
+                            status="resolved",
+                            resolution={"outcome": proof} if proof in ("expired", "superseded") else json.loads(proof),
+                            review_id=admission,
+                            admitted_at=start,
                         )
                     elif not pending and "source" in body:
                         body = {k: body[k] for k in ("workflow", "key", "owner")}
@@ -134,6 +137,7 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
                             id=admission,
                             start=start,
                             end=end,
+                            expires_at_ms=due if due or proof == "expired" else None,
                             body=body,
                             completion=f"{epoch}:{admission}" if proof else admission,
                         )

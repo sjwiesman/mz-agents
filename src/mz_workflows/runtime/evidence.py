@@ -1,6 +1,7 @@
 """Verify evidence against invocation-local capabilities before appending a batch."""
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import NamedTuple
 from uuid import uuid4
 
@@ -70,7 +71,12 @@ class Proof:
 @dataclass
 class FinalProof(Proof):
     otherwise: str | None = None
-    pending: pb.Until | None = None
+    review: pb.Review | None = None
+
+
+# Bound wire durations to Python's timedelta domain before DDIR adds them
+# to the admission timestamp. The last fractional millisecond rounds up.
+_MAX_DURATION_MS = timedelta.max // timedelta(milliseconds=1) + 1
 
 
 def final_proof(fn: Function, trace: pb.Trace) -> FinalProof:
@@ -78,16 +84,23 @@ def final_proof(fn: Function, trace: pb.Trace) -> FinalProof:
     fallback = trace.otherwise if trace.HasField("otherwise") else None
     if (fallback is not None) != (fn.admission is not None):
         raise ProtocolError("missing or unauthorized allocation fallback")
-    pending = trace.pending if trace.HasField("pending") else None
+    review = trace.review if trace.HasField("review") else None
     alternatives = [] if fallback is None else [fallback]
-    if pending is not None:
-        if not fn.allows_pending(pending.source, pending.accept, pending.release):
-            raise ProtocolError("invalid pending contract")
-        alternatives.extend(pending.release.values())
+    if review is not None:
+        expiry = review.WhichOneof("expiry")
+        if (
+            not fn.allows_review(review.source)
+            or review.HasField("on_superseded") != (fn.requires is not None)
+            or review.HasField("on_expired") != (expiry is not None)
+            or (expiry == "expires_after_ms" and not 0 < review.expires_after_ms <= _MAX_DURATION_MS)
+        ):
+            raise ProtocolError("invalid review contract")
+        alternatives.append(review.on_rejected)
+        alternatives.extend(getattr(review, name) for name in ("on_expired", "on_superseded") if review.HasField(name))
     for raw in alternatives:
         if encode(fn.result, fn.result.validate_json(raw, strict=True)) != raw:
             raise ProtocolError("noncanonical final alternative")
-    return FinalProof(trace.fn, trace.args, trace.result, otherwise=fallback, pending=pending)
+    return FinalProof(trace.fn, trace.args, trace.result, otherwise=fallback, review=review)
 
 
 class Ledger:
@@ -268,7 +281,7 @@ class Ledger:
                 or {slot.read for slot in trace.slots} != self.reads.keys()
             ):
                 raise ProtocolError("expected a pure final root covering every fetch")
-            if not trace.finalized and (trace.HasField("otherwise") or trace.HasField("pending")):
+            if not trace.finalized and (trace.HasField("otherwise") or trace.HasField("review")):
                 raise ProtocolError("final alternatives require a completed decision")
             proof = final_proof(fn, trace) if trace.finalized else Proof(trace.fn, trace.args, value)
             declared: dict[bytes, int] = {}

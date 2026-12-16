@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from mz_workflows.ddir import providers
-from mz_workflows.ddir.admission import Leg, Proposal
+from mz_workflows.ddir.admission import Leg, Proposal, ReviewInput
 from mz_workflows.ddir.codec import Update
 from mz_workflows.ddir.engine import INPUTS, PROGRAM, EdgeInput, NodeInput, Question, ReadInput
 from mz_workflows.ddir.providers import Intent, Offer, Price, Record, Request
@@ -25,7 +25,8 @@ def test_inputs():
 
 
 @pytest.mark.parametrize(
-    "record", [Question, NodeInput, ReadInput, EdgeInput, Leg, Proposal, Intent, Offer, Price, Record, Request]
+    "record",
+    [Question, NodeInput, ReadInput, EdgeInput, Leg, Proposal, ReviewInput, Intent, Offer, Price, Record, Request],
 )
 def test_field_order(record):
     prefix = "Wire" if record in (Request, Intent, Record, Offer) else ""

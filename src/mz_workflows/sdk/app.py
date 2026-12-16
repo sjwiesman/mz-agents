@@ -238,10 +238,11 @@ class FinalPage:
 
 
 class Pending[T](BaseModel):
-    """The exact request under review, keyed by admission_id."""
+    """The exact request under review, keyed by review_id."""
 
     key: str
-    admission_id: str
+    review_id: str
+    expires_at_ms: int | None
     request: T
 
 
@@ -337,18 +338,14 @@ class Function:
     def inputs(self) -> dict[str, View | Function]:
         return {v.name if isinstance(v, View) else v.source: v for v in self.reads}
 
-    def allows_pending(self, source: str, accept: str, release: Iterable[str]) -> bool:
-        """Only a single final result can wait on a declared view with a text outcome."""
+    def allows_review(self, source: str) -> bool:
+        """A review is a single decision joined to a declared boolean response."""
         view = self.inputs().get(source)
         return (
             self.final is True
-            and (self.requires is None or "superseded" in release)
             and isinstance(view, View)
-            and (field := view.model.model_fields.get("outcome")) is not None
-            and field.annotation is str
-            and isinstance(accept, str)
-            and bool(accept.strip())
-            and all(isinstance(k, str) and k.strip() and k != accept for k in release)
+            and (field := view.model.model_fields.get("approved")) is not None
+            and field.annotation is bool
         )
 
     def arguments(self, raw: str) -> tuple:
@@ -732,7 +729,7 @@ class App:
 
                 def projection(model, pending):
                     suffix = "pending" if pending else "results"
-                    column = "admission_id" if pending else "row_key"
+                    column = "review_id" if pending else "row_key"
                     return DecisionView(f"mw.{name}_{suffix}", column, model, decision=name, pending=pending)
 
                 fn = Decision(
@@ -860,4 +857,4 @@ class App:
             for fn in self.functions.values()
             if (r := fn.requires) is not None
         )
-        return digest("decisions-v1", [manifest, requirements])
+        return digest("decisions-v2", [manifest, requirements])

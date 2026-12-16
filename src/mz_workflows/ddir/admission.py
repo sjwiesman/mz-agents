@@ -24,14 +24,21 @@ class Proposal(NamedTuple):
     body: str
     success: str
     shortage: str
-    pending: int
+
+
+class ReviewInput(NamedTuple):
+    source: str
+    rejected: str
+    absolute: int
+    duration: int
+    expired: str
+    superseded: str
 
 
 class Leg(NamedTuple):
     lane: str
     consumed: int
     credited: int
-    pending: int
 
 
 def project(app: App, updates: list[tuple[str, Update]], epoch: int):
@@ -56,8 +63,8 @@ def project(app: App, updates: list[tuple[str, Update]], epoch: int):
         # These projections only describe possible evidence. finals.ddp still checks
         # readiness and uniqueness. A malformed limit must never silently become zero supply.
         fields = json.loads(row.value)
-        if isinstance(fields.get("outcome"), str):
-            yield "labels", Update(row.key, (fields["outcome"], row.value), row.diff)
+        if type(fields.get("approved")) is bool:
+            yield "responses", Update(row.key, (int(fields["approved"]), row.value), row.diff)
         for c in app.resources.values():
             if not isinstance(c.over, View) or c.over.name != source:
                 continue
@@ -106,7 +113,7 @@ def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
     for _, source, key, value, _ in proof.reads:
         if source.startswith("@") and value is None:
             yield from pulse("negatives", ticket, (source[1:], key), epoch)
-    pending = proof.pending
+    review = proof.review
     # Policy can depend on a price the workflow did not explicitly fetch. Guard that input and
     # its readiness as part of the same proposal.
     if fn.admission:
@@ -116,7 +123,7 @@ def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
                 source = resource.name
                 guards.update({("$input", f"{len(source)}:{source}{key}"), ("$blocked", source)})
             yield from internal(app, lane, epoch)
-            yield from pulse("legs", ticket, Leg(lane, leg.consumed, leg.credited, int(pending is not None)), epoch)
+            yield from pulse("legs", ticket, Leg(lane, leg.consumed, leg.credited), epoch)
     for guard in guards:
         yield from pulse("accesses", (ticket, guard, 0), (job.epoch, epoch, ""), epoch)
     for body in proposal.writes.values():
@@ -130,26 +137,23 @@ def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
                 body,
                 data["encoded"],
                 proof.otherwise or "",
-                int(pending is not None),
             ),
             epoch,
         )
-        # Record the allowed review outcomes now. A later reviewer selects a branch and cannot
-        # supply a replacement payload.
-        if pending:
-            if fn.requires:
-                yield from pulse(
-                    "cancellations", ticket, (pending.release["superseded"], '{"outcome":"superseded"}'), epoch
-                )
-            for label, result in {**pending.release, pending.accept: data["encoded"]}.items():
-                if fn.requires and label == "superseded":
-                    continue
-                yield from pulse(
-                    "branches",
-                    ticket,
-                    ((pending.source, proposal.ticket, label), (int(label == pending.accept), result)),
-                    epoch,
-                )
+        if review is not None:
+            yield from pulse(
+                "reviews",
+                ticket,
+                ReviewInput(
+                    review.source,
+                    review.on_rejected,
+                    review.expires_at_ms,
+                    review.expires_after_ms,
+                    review.on_expired,
+                    review.on_superseded,
+                ),
+                epoch,
+            )
 
 
 def partition(app: App, lane: str):

@@ -164,25 +164,24 @@ class Slot(_message.Message):
     sealed: str
     def __init__(self, read: _Optional[str] = ..., cached: _Optional[str] = ..., local: _Optional[int] = ..., declare: _Optional[_Union[Declaration, _Mapping]] = ..., receipt: _Optional[str] = ..., observation: _Optional[str] = ..., sealed: _Optional[str] = ...) -> None: ...
 
-class Until(_message.Message):
-    __slots__ = ("source", "accept", "release")
-    class ReleaseEntry(_message.Message):
-        __slots__ = ("key", "value")
-        KEY_FIELD_NUMBER: _ClassVar[int]
-        VALUE_FIELD_NUMBER: _ClassVar[int]
-        key: str
-        value: str
-        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+class Review(_message.Message):
+    __slots__ = ("source", "on_rejected", "on_superseded", "expires_at_ms", "expires_after_ms", "on_expired")
     SOURCE_FIELD_NUMBER: _ClassVar[int]
-    ACCEPT_FIELD_NUMBER: _ClassVar[int]
-    RELEASE_FIELD_NUMBER: _ClassVar[int]
+    ON_REJECTED_FIELD_NUMBER: _ClassVar[int]
+    ON_SUPERSEDED_FIELD_NUMBER: _ClassVar[int]
+    EXPIRES_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    EXPIRES_AFTER_MS_FIELD_NUMBER: _ClassVar[int]
+    ON_EXPIRED_FIELD_NUMBER: _ClassVar[int]
     source: str
-    accept: str
-    release: _containers.ScalarMap[str, str]
-    def __init__(self, source: _Optional[str] = ..., accept: _Optional[str] = ..., release: _Optional[_Mapping[str, str]] = ...) -> None: ...
+    on_rejected: str
+    on_superseded: str
+    expires_at_ms: int
+    expires_after_ms: int
+    on_expired: str
+    def __init__(self, source: _Optional[str] = ..., on_rejected: _Optional[str] = ..., on_superseded: _Optional[str] = ..., expires_at_ms: _Optional[int] = ..., expires_after_ms: _Optional[int] = ..., on_expired: _Optional[str] = ...) -> None: ...
 
 class Trace(_message.Message):
-    __slots__ = ("fn", "args", "result", "slots", "waits", "deadline_ms", "missing", "proposal", "gap", "finalized", "otherwise", "pending")
+    __slots__ = ("fn", "args", "result", "slots", "waits", "deadline_ms", "missing", "proposal", "gap", "finalized", "otherwise", "review")
     FN_FIELD_NUMBER: _ClassVar[int]
     ARGS_FIELD_NUMBER: _ClassVar[int]
     RESULT_FIELD_NUMBER: _ClassVar[int]
@@ -194,7 +193,7 @@ class Trace(_message.Message):
     GAP_FIELD_NUMBER: _ClassVar[int]
     FINALIZED_FIELD_NUMBER: _ClassVar[int]
     OTHERWISE_FIELD_NUMBER: _ClassVar[int]
-    PENDING_FIELD_NUMBER: _ClassVar[int]
+    REVIEW_FIELD_NUMBER: _ClassVar[int]
     fn: str
     args: str
     result: str
@@ -206,8 +205,8 @@ class Trace(_message.Message):
     gap: bool
     finalized: bool
     otherwise: str
-    pending: Until
-    def __init__(self, fn: _Optional[str] = ..., args: _Optional[str] = ..., result: _Optional[str] = ..., slots: _Optional[_Iterable[_Union[Slot, _Mapping]]] = ..., waits: _Optional[_Iterable[str]] = ..., deadline_ms: _Optional[int] = ..., missing: _Optional[_Iterable[str]] = ..., proposal: _Optional[str] = ..., gap: _Optional[bool] = ..., finalized: _Optional[bool] = ..., otherwise: _Optional[str] = ..., pending: _Optional[_Union[Until, _Mapping]] = ...) -> None: ...
+    review: Review
+    def __init__(self, fn: _Optional[str] = ..., args: _Optional[str] = ..., result: _Optional[str] = ..., slots: _Optional[_Iterable[_Union[Slot, _Mapping]]] = ..., waits: _Optional[_Iterable[str]] = ..., deadline_ms: _Optional[int] = ..., missing: _Optional[_Iterable[str]] = ..., proposal: _Optional[str] = ..., gap: _Optional[bool] = ..., finalized: _Optional[bool] = ..., otherwise: _Optional[str] = ..., review: _Optional[_Union[Review, _Mapping]] = ...) -> None: ...
 
 class RoundResult(_message.Message):
     __slots__ = ("nodes",)

@@ -102,11 +102,11 @@ async def run(*, cohorts=1, seconds=12, live=False, workers=6):
             await settle()
 
         async def approve(*, close=False):
-            tokens = demo.rows("SELECT admission_id FROM pending_decisions")
+            tokens = demo.rows("SELECT review_id FROM pending_decisions")
             with db.transaction(), db.cursor() as cur:
                 if close:
                     db.execute("INSERT INTO app.gate_events VALUES ('Joliet',2,true)")
-                cur.executemany("INSERT INTO app.votes VALUES (%s,'approved')", tokens)
+                cur.executemany("INSERT INTO app.votes VALUES (%s,true)", tokens)
             await until(lambda: count("SELECT count(*) FROM pending_decisions") == 0, "resolving reviews")
             await until(
                 lambda: (

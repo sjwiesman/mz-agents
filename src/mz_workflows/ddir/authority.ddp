@@ -8,18 +8,14 @@ struct Basis = { producer: Owner, expected: Json };
 let bases = input "bases" : (Owner, Basis);
 
 -- A pending review retains its own basis. Changing the request cannot
--- retarget its approval. Resolution removes the watch. A cancellation
--- carries the typed negative result and a runtime-authored explanation
--- for the public decision view.
-struct Cancellation = { result: Json, explanation: Json };
-let cancellations = input "cancellations" : (Ticket, Cancellation);
-var watches : (Text, (Basis, Cancellation));
+-- retarget its approval. Resolution removes the watch.
+var watches : (Text, Basis);
 
 -- Bound requests may remain in the source forever. Only unbound
 -- drivers and outstanding reviews need to follow the producer graph.
 let waiting_bases = bases(o, b) * !retired(o, _) |- (o, b);
 let required = (waiting_bases | map((_, b : Basis) -> (b.producer, ())))
-    + (watches | map((_, (b : Basis, _)) -> (b.producer, ()))) | distinct;
+    + (watches | map((_, b : Basis) -> (b.producer, ()))) | distinct;
 
 -- A guard producer can depend on other live workflows, helpers, loops
 -- and recorded observations. It cannot perform actions or read a final
@@ -66,22 +62,16 @@ let paused = waiting_bases(owner, (o, value)) * !current_terms(o, value) |- (own
 -- expiry always release. A different live answer or confirmed driver
 -- withdrawal supersedes the review. A duplicate or loading source is
 -- inconclusive: keep the hold until repair or an explicit release.
-let verified = watches(id, ((o, v), _)) * current_terms(o, v) |- (id, ());
-let replaced_terms = watches(id, ((o, v), _)) * current_terms(o, next)
+let verified = watches(id, (o, v)) * current_terms(o, v) |- (id, ());
+let replaced_terms = watches(id, (o, v)) * current_terms(o, next)
     * @ne(v, next) |- (id, ());
-let producer_withdrawn = watches(id, (((fn, key), _), _)) * !present((fn, key), _)
+let producer_withdrawn = watches(id, ((fn, key), _)) * !present((fn, key), _)
     * !blocked_workflows(fn, _) |- (id, ());
 let superseded = replaced_terms + producer_withdrawn | distinct;
 let unverified = watches(id, _) * !verified(id, _) |- (id, ());
-let accepted_votes = voted(id, (1, value, proof)) * !unverified(id, _) |- (id, (1, value, proof));
-let releases = voted(id, (0, value, proof)) |- (id, (0, value, proof));
-let revoked = superseded(id, _) * watches(id, (_, (value, proof)))
-    * !releases(id, _) |- (id, (0, value, proof));
-let resolutions = accepted_votes + releases + revoked;
 
--- Only winning pending tickets create a watch. Removing the watch uses
--- exactly the same resolution that converts or releases its held units.
-let new_watches = pending_ids(t, id) * owners(t, owner) * bases(owner, basis)
-    * cancellations(t, cancellation) |- (id, (basis, cancellation));
+-- Only winning pending tickets create a watch. The same resolution
+-- converts or releases the held units and retires the original basis.
+let new_watches = pending_ids(t, id) * owners(t, owner) * bases(owner, basis) |- (id, basis);
 let continuing_watches = watches(id, w) * !resolved(id, _) |- (id, w);
 set watches = continuing_watches + new_watches;

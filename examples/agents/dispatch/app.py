@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from examples.agents import provider
-from mz_workflows import App, Ctx, Current, DecisionCtx, Result, Until
+from mz_workflows import App, Ctx, Current, DecisionCtx, Result, Review
 from mz_workflows.agents import Agent, Final, Limits, Reply, Request, run_agent
 
 # These messages and loads are synthetic. Each message covers an entire depot.
@@ -47,7 +47,7 @@ class RequestTrip(BaseModel):
 
 
 class Vote(BaseModel):
-    outcome: str
+    approved: bool
 
 
 class Receipt(BaseModel):
@@ -61,7 +61,7 @@ def build(cohorts: int, seconds: int, live: bool):
     loads = app.view("app.loads", "id", Load)
     gates = app.view("app.gates", "depot", Gate)
     requests = app.view("app.requests", "id", RequestTrip)
-    votes = app.view("app.votes", "admission_id", Vote)
+    votes = app.view("app.votes", "review_id", Vote)
 
     # A burst of three messages must share two calls. The timer wakes
     # the third request even when no new shipment arrives.
@@ -119,9 +119,7 @@ def build(cohorts: int, seconds: int, live: bool):
         return ctx.finalize(
             result("booked"),
             otherwise=result("over_limit"),
-            pending=Until(
-                votes, accept="approved", release={"rejected": result("rejected"), "superseded": result("superseded")}
-            ),
+            review=Review(from_view=votes, on_rejected=result("rejected"), on_superseded=result("superseded")),
         )
 
     @app.action(key=lambda terms: terms.id)

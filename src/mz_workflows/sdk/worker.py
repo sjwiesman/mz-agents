@@ -22,23 +22,71 @@ class _Blocked(BaseException):
     pass
 
 
-@dataclass(frozen=True)
-class Until[T]:
-    """The first matching outcome keyed by admission ID accepts or releases the pending result."""
-
-    view: View
-    accept: str
-    release: dict[str, T]
+class _Unset:
+    """Distinguish omitted alternatives from a typed JSON null."""
 
 
-_UNSET = object()
+_UNSET = _Unset()
+
+
+@dataclass(frozen=True, kw_only=True)
+class Review[T]:
+    """Wait for a unique row with approved: bool, keyed by the pending review ID."""
+
+    from_view: View
+    on_rejected: T
+    expires_at: datetime | None = None
+    expires_after: timedelta | None = None
+    on_expired: T | _Unset = _UNSET
+    on_superseded: T | _Unset = _UNSET
+
+    def __post_init__(self):
+        if self.expires_at is not None and self.expires_after is not None:
+            raise ValueError("choose either expires_at or expires_after")
+        timed = self.expires_at is not None or self.expires_after is not None
+        if timed != (self.on_expired is not _UNSET):
+            raise ValueError("a deadline and on_expired must be supplied together")
+        if self.expires_at is not None and (
+            not isinstance(self.expires_at, datetime) or self.expires_at.utcoffset() is None
+        ):
+            raise ValueError("expires_at requires a timezone-aware datetime")
+        if self.expires_after is not None and (
+            not isinstance(self.expires_after, timedelta) or self.expires_after <= timedelta(0)
+        ):
+            raise ValueError("expires_after requires a positive timedelta")
+
+    def _encode(self, fn: Function) -> pb.Review:
+        if (
+            not isinstance(self.from_view, View)
+            or fn.inputs().get(self.from_view.name) is not self.from_view
+            or not fn.allows_review(self.from_view.name)
+        ):
+            raise ProtocolError("Review requires a declared view with approved: bool on a single decision")
+        if (fn.requires is not None) != (self.on_superseded is not _UNSET):
+            raise ProtocolError("on_superseded is required exactly for reviews guarded by Current")
+        message = pb.Review(source=self.from_view.name, on_rejected=encode(fn.result, self.on_rejected))
+        if self.on_superseded is not _UNSET:
+            message.on_superseded = encode(fn.result, self.on_superseded)
+        if self.on_expired is not _UNSET:
+            message.on_expired = encode(fn.result, self.on_expired)
+        if self.expires_at is not None:
+            message.expires_at_ms = _millis(self.expires_at - datetime(1970, 1, 1, tzinfo=UTC))
+        if self.expires_after is not None:
+            message.expires_after_ms = _millis(self.expires_after)
+        return message
+
+
+def _millis(delta: timedelta) -> int:
+    """Round up so a sub-millisecond deadline never fires early."""
+    whole, remainder = divmod(delta, timedelta(milliseconds=1))
+    return whole + bool(remainder)
 
 
 @dataclass(frozen=True)
 class _Final:
     value: Any
     otherwise: Any
-    pending: Until | None
+    review: pb.Review | None
 
 
 class Rows:
@@ -107,22 +155,13 @@ class DecisionCtx:
         self.rows = ctx.rows
         self._fn = ctx.fn
 
-    def finalize[T](self, value: T, *, otherwise: Any = _UNSET, pending: Until | None = None) -> T:
+    def finalize[T](self, value: T, *, otherwise: Any = _UNSET, review: Review[T] | None = None) -> T:
         """Return this marker directly from a decision. The runtime supplies the keys."""
         if (otherwise is not _UNSET) != (self._fn.admission is not None):
             raise ProtocolError("otherwise is required exactly for final allocations")
-        if pending is not None and (
-            not isinstance(pending, Until)
-            or not isinstance(pending.view, View)
-            or not isinstance(pending.release, dict)
-            or self._fn.inputs().get(pending.view.name) is not pending.view
-            or not self._fn.allows_pending(pending.view.name, pending.accept, pending.release)
-        ):
-            reason = "expected Until with a declared outcome view and distinct labels on a single decision"
-            if self._fn.requires:
-                reason += " including a superseded release for Current"
-            raise ProtocolError(reason)
-        return cast(T, _Final(value, otherwise, pending))
+        if review is not None and not isinstance(review, Review):
+            raise ProtocolError("expected Review")
+        return cast(T, _Final(value, otherwise, review._encode(self._fn) if review else None))
 
 
 class Ctx:
@@ -154,9 +193,8 @@ class Ctx:
             raise ProtocolError("sleep_until requires a workflow")
         if when.utcoffset() is None:
             raise ValueError("expected a timezone-aware deadline")
-        # Round upward so a sub-millisecond deadline never fires early.
         delta = when.astimezone(UTC) - datetime(1970, 1, 1, tzinfo=UTC)
-        deadline = -((-delta) // timedelta(milliseconds=1))
+        deadline = _millis(delta)
         if self.read_at < deadline:
             self.trace.deadline_ms = deadline
             raise _Blocked()
@@ -343,14 +381,8 @@ class Ctx:
                     self.trace.finalized = True
                     if value.otherwise is not _UNSET:
                         self.trace.otherwise = encode(self.fn.result, value.otherwise)
-                    if (pending := value.pending) is not None:
-                        self.trace.pending.CopyFrom(
-                            pb.Until(
-                                source=pending.view.name,
-                                accept=pending.accept,
-                                release={k: encode(self.fn.result, v) for k, v in pending.release.items()},
-                            )
-                        )
+                    if value.review is not None:
+                        self.trace.review.CopyFrom(value.review)
                     value = value.value
                 self.trace.result = encode(self.fn.result, value)
         except _Blocked:

@@ -86,4 +86,4 @@ if the machine cannot finish the late-arrival wave inside the first window.
 [Application](app.py) · [Source and queue views](setup.sql) · [Workload driver](demo.py) ·
 [Integration checks](../../../tests/examples/test_dispatch.py)
 
-The booking decision requires the current eligibility workflow output. Its results drive a dispatch workflow. The courier action is simulated.
+The dispatcher reads `review_id` from `mw.pending_decisions` and writes a boolean `approved` response to `app.votes`. The booking decision requires the current eligibility workflow output. A closure makes the terms invalid and selects `on_superseded`. This example has no review deadline. The rolling allowance starts at approval, so a review can outlive a spending window. Its results drive a dispatch workflow. The courier action is simulated.

@@ -1,12 +1,14 @@
 """Accounting authority is derived from deployment and the pinned driver."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
 from examples.workflows.trading.app import Trade, app as trading
-from mz_workflows import App, DecisionCtx, FinalPage, Until
+from mz_workflows import App, DecisionCtx, FinalPage, Review
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.accounting import Change, changes
@@ -63,22 +65,26 @@ def test_wire_alternatives():
 
     result = asyncio.run(evaluate(trading, job, exchange))
     [trace] = result.nodes
-    assert trace.pending.source == "app.trade_resolutions"
-    assert trace.pending.accept == "approved"
-    assert trace.pending.release["expired"] == trade.receipt("expired").model_dump_json()
+    assert trace.review.source == "app.trade_approvals"
+    assert trace.review.expires_after_ms == 4000
+    assert trace.review.on_rejected == trade.receipt("rejected").model_dump_json()
+    assert trace.review.on_expired == trade.receipt("expired").model_dump_json()
     assert trace.otherwise == trade.receipt("insufficient").model_dump_json()
     Ledger(trading, job).verify(result)
     for invalid in ("app.limits", "app.next_requests", "unknown"):
-        trace.pending.source = invalid
-        with pytest.raises(ProtocolError, match="pending"):
+        trace.review.source = invalid
+        with pytest.raises(ProtocolError, match="review"):
             Ledger(trading, job).verify(result)
-    trace.pending.source = "app.trade_resolutions"
-    for invalid in ("", "  ", "rejected"):
-        trace.pending.accept = invalid
-        with pytest.raises(ProtocolError, match="pending"):
+    trace.review.source = "app.trade_approvals"
+    for invalid in (0, -1, 2**63 - 1):
+        trace.review.expires_after_ms = invalid
+        with pytest.raises(ProtocolError, match="review"):
             Ledger(trading, job).verify(result)
-    trace.pending.accept = "approved"
-    trace.pending.release["expired"] = '"unknown"'
+    trace.review.expires_after_ms = 4000
+    trace.review.ClearField("on_expired")
+    with pytest.raises(ProtocolError, match="review"):
+        Ledger(trading, job).verify(result)
+    trace.review.on_expired = '"unknown"'
     with pytest.raises(ValueError):
         Ledger(trading, job).verify(result)
     trace.ClearField("otherwise")
@@ -91,32 +97,30 @@ def test_plain_condition():
     items = app.view("app.items", "id", Item)
 
     class Status(BaseModel):
-        outcome: str
+        approved: bool
 
     status = app.view("app.status", "id", Status)
 
     @app.decision(over=items, reads=[status])
     def review(ctx: DecisionCtx, item: Item) -> str | None:
-        return ctx.finalize(
-            "received", pending=Until(status, accept="delivered", release={"lost": None, "returned": "closed"})
-        )
+        return ctx.finalize("received", review=Review(from_view=status, on_rejected=None))
 
     async def exchange(_):
         raise AssertionError("unexpected lookup")
 
     job = pb.Invoke(owner="review:item", fn="review", args=Item(units=1, price=1).model_dump_json())
     result = asyncio.run(evaluate(app, job, exchange))
-    assert result.nodes[0].pending.source == "app.status"
-    assert result.nodes[0].pending.release["lost"] == "null"
+    assert result.nodes[0].review.source == "app.status"
+    assert result.nodes[0].review.on_rejected == "null"
     Ledger(app, job).verify(result)
     result.nodes[0].otherwise = "null"
     with pytest.raises(ProtocolError, match="fallback"):
         Ledger(app, job).verify(result)
 
 
-def test_condition_requires_authorized_view_and_distinct_labels():
+def test_review_requires_declared_boolean_view():
     class Status(BaseModel):
-        outcome: str
+        approved: bool
 
     app = App("shipping")
     items = app.view("app.items", "id", Item)
@@ -126,19 +130,43 @@ def test_condition_requires_authorized_view_and_distinct_labels():
 
     @app.decision(over=items, reads=[statuses, items])
     def ship(ctx: DecisionCtx, item: Item) -> str:
-        return ctx.finalize("done", pending=condition)
+        return ctx.finalize("done", review=condition)
 
     async def exchange(_):
         raise AssertionError("unexpected lookup")
 
     job = pb.Invoke(owner="ship:item", fn="ship", args=Item(units=1, price=1).model_dump_json())
-    for invalid in (
-        Until(private, "yes", {}),
-        Until(foreign, "yes", {}),
-        Until(items, "yes", {}),
-        Until(statuses, "yes", {"yes": "no"}),
-        Until(statuses, "yes", {"": "no"}),
-    ):
-        condition = invalid
-        with pytest.raises(ProtocolError, match="Until"):
+    for invalid in (private, foreign, items):
+        condition = Review(from_view=invalid, on_rejected="no")
+        with pytest.raises(ProtocolError, match="Review"):
             asyncio.run(evaluate(app, job, exchange))
+    condition = Review(from_view=statuses, on_rejected="no", on_superseded="stale")
+    with pytest.raises(ProtocolError, match="on_superseded"):
+        asyncio.run(evaluate(app, job, exchange))
+
+
+def test_deadline_validation_and_absolute_wire_time():
+    trade = Trade(symbol="X", quantity=3, price=20, ceiling=100, threshold=40, review_ms=4000)
+    args: dict[str, Any] = dict(from_view=trading.views["app.trade_approvals"], on_rejected=trade.receipt("rejected"))
+    end = datetime(1970, 1, 1, 1, tzinfo=UTC) + timedelta(microseconds=1)
+    duration = timedelta(seconds=2)
+    expired = trade.receipt("expired")
+    for invalid in (
+        dict(expires_at=end),
+        dict(expires_after=duration),
+        dict(on_expired=expired),
+        dict(expires_at=end.replace(tzinfo=None), on_expired=expired),
+        dict(expires_at=end, expires_after=duration, on_expired=expired),
+        dict(expires_after=timedelta(0), on_expired=expired),
+        dict(expires_after=-duration, on_expired=expired),
+    ):
+        with pytest.raises(ValueError):
+            Review(**args, **invalid)
+    review = Review(**args, expires_at=end, on_expired=expired)
+    wire = review._encode(trading.functions["book"])
+    assert wire.expires_at_ms == 3_600_001
+    assert wire.WhichOneof("expiry") == "expires_at_ms"
+    tiny = Review(**args, expires_after=timedelta(microseconds=1), on_expired=expired)
+    assert tiny._encode(trading.functions["book"]).expires_after_ms == 1
+    longest = Review(**args, expires_after=timedelta.max, on_expired=expired)
+    assert longest._encode(trading.functions["book"]).expires_after_ms == 86_400_000_000_000_000

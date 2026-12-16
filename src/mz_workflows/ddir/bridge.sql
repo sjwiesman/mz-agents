@@ -75,6 +75,7 @@ CREATE MATERIALIZED VIEW final_bindings AS
 SELECT workflow || ':' || row_key AS k, workflow, row_key,
        b->>'id' AS ticket, (b->>'start')::bigint AS epoch,
        b->>'completion' AS current_ticket, (b->>'end')::bigint AS current_epoch,
+       (b->>'expires_at_ms')::bigint AS expires_at_ms,
        b->'body' AS body, b->'body'->>'source' AS source,
        b->'body'->'resolution' AS resolution, coalesce(b->'body'->>'status', 'direct') AS status
 FROM (
@@ -87,10 +88,10 @@ CREATE INDEX binding_key ON final_bindings (workflow, row_key);
 -- see the proposal while ordinary readers of final_outputs still see no
 -- answer.
 CREATE VIEW pending_decisions AS
-SELECT ticket AS admission_id, workflow, row_key, epoch AS admitted_at,
+SELECT ticket AS review_id, workflow, row_key, epoch AS admitted_at, expires_at_ms,
        (body->>'request')::jsonb AS request, (body->>'encoded')::jsonb AS proposed
 FROM final_bindings WHERE status = 'pending';
-CREATE INDEX pending_key ON pending_decisions (admission_id);
+CREATE INDEX pending_key ON pending_decisions (review_id);
 
 CREATE MATERIALIZED VIEW final_outputs AS
 SELECT workflow, row_key, body->>'encoded' AS encoded, (body->>'encoded')::jsonb AS value,

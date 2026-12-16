@@ -32,4 +32,4 @@ let service_legs = requested_costs | map((r, (k, n, _)) -> (r, (k, n, n)));
 -- FIT service
 let services = service_wins | map((r, _) -> (r inject Service, ("", r)));
 let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call))) + services;
-output "next_timer" = deadlines + promotions + expires + refunds + sample_deadlines | min;
+output "next_timer" = deadlines + promotions + expires + refunds + sample_deadlines + review_deadlines + retry_deadlines | min;
