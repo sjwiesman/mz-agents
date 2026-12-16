@@ -1,0 +1,24 @@
+-- Evidence belongs to a (tenant, permission scope, terms revision) key.
+-- A trusted source supplies non-reused revision IDs, including after ABA.
+-- Every affected load shares a single question. Keep its answer separately
+-- from today's demand, otherwise removing demand invalidates its own cause.
+type Question = (int,int,int);
+let now = input 0 : ((),int);
+let loads = input 1 : (int,Question);
+let authorized = input 2 : (Question,());
+let answers = input 3 : (Question,(int,int));  -- disposition, exclusive expiry
+
+-- Only one ready answer can qualify. Unknown is an assessment that needs
+-- more evidence (2), distinct from a cache miss. Expiry is a signed timer.
+let expired_answers = answers | delay((_,(_,end)) -> end);
+let live_answers = answers - expired_answers;
+let count_answers = live_answers | map((q,_) -> (q,())) | count;
+let valid = live_answers(q,(v,_)) * count_answers(q,1) |- (q,v);
+let dependencies = loads(i,q) * authorized(q,_) |- (q,i);
+let question_keys = dependencies | map((q,_) -> (q,())) | distinct;
+let ask = question_keys(q,_) * !count_answers(q,_) |- (q,());
+let cleared = dependencies(q,i) * valid(q,1) |- (i,q);
+let investigate = dependencies(q,i) * valid(q,2) |- (i,q);
+output "ask" = ask;
+output "cleared" = cleared;
+output "investigate" = investigate;
