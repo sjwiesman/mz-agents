@@ -1,27 +1,136 @@
--- What does the worker depend on?
+-- ===========================================================================
+-- receipts.ddp · What does the worker depend on, and what has the world said?
+-- ===========================================================================
 --
--- An intent records a request at a particular position in a proof. Declared
--- means the workflow asked for an action and continued. Waiting means it
--- stopped for lack of an answer. Consumed records the answer it used,
--- including a refusal if the provider declined.
+-- A workflow does not call providers itself. It *declares* the external
+-- operations it wants (hold this seat, observe this exchange rate) and, when
+-- it needs the answer, it *waits* for a receipt. This file keeps both sides
+-- of that conversation:
+--
+--   intents   what each saved proof declared, waited for or consumed,
+--             keyed by the resource it concerns;
+--   records   the last successful external state of each resource (a
+--             receipt), including observations and their expiry;
+--   refused   refusals that still apply, so the same request is not
+--             retried until the world has moved.
+--
+-- It then compares the two. A receipt that appears, changes or disappears
+-- under a position that waited for it or consumed it becomes a
+-- receipt_issue, and graph.ddp invalidates that position.
+--
+-- Place in the program
+--   Reads:    intents (input, one-tick pulse of worker replies)
+--             owners (inputs.ddp), touched and reach::keep (nodes.ddp)
+--             external (samples.ddp: provider settlements for busy slots)
+--             local_records and watched (vars set in operations.ddp)
+--             preliminary (finals.ddp: lane balances before local actions)
+--             clock (inputs.ddp)
+--   Defines:  the Expectation, Outcome and Operation enums; Request,
+--             Intent, Record and the wire structs; uses, attached_uses,
+--             by_resource, records, applied, active, refused, failures,
+--             stable, outcomes, expires, receipt_issues, collisions
+--   Read by:  providers.ddp (by_resource, attached_uses, active, failures,
+--             collisions) decides which operations to offer.
+--             operations.ddp (Request, Record, failures, stable) settles
+--             local allocations and sets local_records and watched.
+--             samples.ddp decodes settlements into Record.
+--             dispatch.ddp (applied, expires) prices cleanup and wakes the
+--             pump. authority.ddp (attached_uses, active) checks consumed
+--             model answers. graph.ddp (receipt_issues, collisions)
+--             invalidates proofs and withholds ambiguous output.
+--   Outputs:  "receipts", which providers.py `answers` peeks by resource at
+--             the assignment epoch to answer a worker's fetch.
+--
+-- ---------------------------------------------------------------------------
+-- Running example
+-- ---------------------------------------------------------------------------
+--
+-- Owner B4 = (booking, B4) books a seat on row 7 and prices it in euros.
+-- Resources are digests chosen by the SDK; here they are written R_seat
+-- (the action `seat` with key row7) and R_fx (the fingerprint of the
+-- observation fx(["EUR"])). Times are Millis of source time.
+--
+--   1000   B4's root awaits maintain(seat, 7A, promote_after = 60000).
+--          It stops at position 3, Waiting.
+--   1200   The provider confirms the hold. Receipt op1, answer r7A,
+--          since = 1200. The waiter wakes and consumes op1.
+--   2000   B4 awaits observe(fx, ["EUR"]) with a TTL of 30000. The answer
+--          "+1.08" settles with expires = 32000.
+--   5000   The driver changes to seat 7B. The hold is replaced: receipt
+--          op2, answer r7B, and since stays 1200.
+--   32000  The observation expires. The position that consumed it loses
+--          its answer and runs again.
+--   61200  The promotion delay has elapsed (1200 + 60000). The hold is
+--          promoted: a Promote receipt with the same op2 and answer r7B.
+--
+-- Alternative ending: if B4's decision stops declaring the seat before
+-- 61200, providers.ddp offers an Undo instead. Its success removes the
+-- receipt entirely, and a later hold starts a fresh promotion clock.
+
+-- ---------------------------------------------------------------------------
+-- 1. Vocabulary
+-- ---------------------------------------------------------------------------
+
+-- An intent records a request at one position in a proof. Its expectation
+-- says how far the proof got with that request:
+--
+--   Declared     the workflow asked for the action and carried on without
+--                the answer (a declaration it never awaited).
+--   Waiting      the workflow stopped at this position for lack of an
+--                answer. A receipt appearing here must wake it.
+--   Consumed x   the workflow used answer x and continued. For an effect
+--                x is the operation ID; for an observation it is the
+--                signed answer bytes (section 7). A refusal it caught
+--                counts as consumed too.
+--
+-- An Outcome is what the provider said: Success with the receipt or
+-- answer, or Refusal with its reason.
 enum Expectation = Declared | Waiting | Consumed Text;
 enum Outcome = Success Text | Refusal Text;
 
--- Observe reads an external value. Maintain holds a reversible effect.
--- Commit makes an effect permanent. Promote adopts an existing hold
--- permanently. Undo releases it. Sample refreshes a stock count. Keep this
--- order in sync with the integer tags in providers.py.
+-- The kinds of operation, with their wire tags:
+--
+--   0 Observe   read an external value (memoized, optionally with a TTL)
+--   1 Maintain  hold a reversible effect while it stays declared
+--   2 Commit    make an effect permanent
+--   3 Promote   adopt an existing hold permanently, without a new call
+--   4 Undo      release a hold
+--   5 Sample    refresh a stock count (samples.ddp)
+--
+-- The integer tag is the variant's position here. Keep this order in sync
+-- with the constants OBSERVE ... SAMPLE in providers.py;
+-- tests/ddir/test_program.py checks that they agree.
 enum Operation = Observe | Maintain | Commit | Promote | Undo | Sample;
 
--- The resource identifies what can have only one applied state. The target
--- is the requested value or query arguments. update grants permission to
--- change a hold. A negative delay disables promotion or expiry.
+-- A request says what to do to one resource. The resource itself (on the
+-- Intent, and as the key of every receipt) identifies something that can
+-- have only one applied state at a time.
+--
+--   kind    an Operation
+--   name    the action or observable name, e.g. seat or fx
+--   key     the action's business key, e.g. row7 (empty for observations)
+--   target  the requested value, e.g. 7A, or the observation's arguments
+--   update  1 if the action may change an existing hold to a new target
+--   delay   Maintain: promotion delay; Commit: normally 0, meaning "adopt
+--           an exact hold of mine now"; Observe: the TTL. Negative
+--           disables promotion or expiry.
+--
+--   Request { kind = Maintain, name = seat, key = row7, target = 7A,
+--             update = 1, delay = 60000 }
+--   Request { kind = Observe, name = fx, key = "", target = ["EUR"],
+--             update = 0, delay = 30000 }
 struct Request = { kind: Operation, name: Text, key: Text, target: Text, update: int, delay: Millis };
 struct Intent = { position: int, resource: Text, request: Request, expectation: Expectation };
 
--- The wire carries integer tags and optional bytes. Decode them here so an
--- absent answer has a different meaning from a declaration that never asked
--- for one. Keep the tuple layouts in sync with providers.py.
+-- The wire carries integer tags and optional bytes instead of enums. The
+-- tuple layouts match the NamedTuples Request, Intent and Record in
+-- providers.py; tests/ddir/test_program.py checks the field order.
+--
+--   WireIntent.awaited   1 if the workflow stopped at this position
+--   WireIntent.expected  the consumed answer, or empty bytes for none
+--   WireRecord.success   1 for Success, 0 for Refusal; answer holds either
+--   WireRecord.since     when the hold first settled (promotion clock)
+--   WireRecord.expires   when an observation stops counting; 0 = never
 struct WireRequest = { kind: int, name: Text, key: Text, target: Text, update: int, delay: Millis };
 struct WireIntent = { position: int, resource: Text, request: WireRequest, awaited: int, expected: Text };
 struct WireRecord = {
@@ -29,8 +138,24 @@ struct WireRecord = {
     answer: Text, success: int, since: Millis, expires: Millis
 };
 
--- An empty expected value can mean that a caller continued without asking,
--- or that it stopped to wait. The awaited flag disambiguates those cases.
+-- ---------------------------------------------------------------------------
+-- 2. Decoding the declarations in a reply
+-- ---------------------------------------------------------------------------
+
+-- intents : (ticket, (Question, Intent)), pulsed for one epoch.
+--
+-- Empty expected bytes alone are ambiguous: the caller either continued
+-- without asking (Declared) or stopped to wait (Waiting). The awaited flag
+-- tells them apart. Nonempty bytes are always a consumed answer, because
+-- every operation ID and every signed observation is nonempty.
+-- `((), kind) branch Operation` turns the wire tag into the variant at that
+-- position.
+--
+-- At 1000, B4's reply (ticket 1) carries:
+--
+--   (1, ((booking, ""), { position = 3, resource = R_seat,
+--        request = { Maintain, seat, row7, 7A, 1, 60000 },
+--        expectation = Waiting }))
 let intents = input "intents" : (Ticket, (Question, WireIntent))
     | map((t, (q, (position, resource, (kind, name, key, target, update, delay), awaited, expected))) ->
         let unanswered = (awaited, () inject Waiting, () inject Declared) select in
@@ -40,78 +165,263 @@ let intents = input "intents" : (Ticket, (Question, WireIntent))
             expectation = (expected len, expected inject Consumed, unanswered) select
         })));
 
--- Intents belong to the proof that declared them. A new branch can drop an
--- intent before the provider returns. The receipt belongs to the resource
--- and can outlive that branch.
+-- ---------------------------------------------------------------------------
+-- 3. Which declarations are still attached to the graph?
+-- ---------------------------------------------------------------------------
+--
+-- Intents belong to the proof that declared them, exactly like reads and
+-- calls in nodes.ddp. A new run of the node replaces all of its intents,
+-- and a node that becomes unreachable takes its intents with it. A new
+-- branch can therefore drop an intent before the provider returns. The
+-- receipt, by contrast, belongs to the resource (section 4) and can outlive
+-- the branch that asked for it.
+
+-- uses : (NodeKey, Intent). The attached intents at the close of E-1.
 var uses : (NodeKey, Intent);
+
+-- offered : (NodeKey, Intent). This epoch's intents from winning tickets
+-- only. Joining with owners (resolver winners, ticket > 0) drops intents
+-- from losing replies along with the rest of the reply.
+--
+--   (((booking, B4), (booking, "")), { position = 3, resource = R_seat, ... })
 let offered = owners | join(intents, (_, (o, (q, intent))) -> ((o, q), intent));
+
+-- carry : the previous intents of every node that was not rerun. A node in
+-- touched replaced its whole proof, so all of its old intents go, including
+-- ones the new run no longer declares.
 let carry = uses - (uses(n, intent) * touched(n, _) |- (n, intent));
+
+-- attached_uses : (NodeKey, Intent). Old plus new, restricted to nodes
+-- still reachable from a live root (reach::keep in nodes.ddp).
+--
+-- After B4 consumes the hold at 1200 its root carries:
+--
+--   (((booking, B4), (booking, "")), { position = 3, resource = R_seat,
+--     request = { Maintain, seat, row7, 7A, 1, 60000 },
+--     expectation = Consumed op1 })
 let attached_uses = carry + offered | join(reach::keep, (n, (intent, _)) -> (n, intent));
 set uses = attached_uses;
+
+-- by_resource : (resource, (NodeKey, position, Request, Expectation)).
+-- The same facts re-keyed by resource, so they can meet receipts.
+--
+--   (R_seat, (((booking, B4), (booking, "")), 3, { Maintain, ..., 7A, ... }, Consumed op1))
 let by_resource = attached_uses | map((n, intent : Intent) ->
     (intent.resource, (n, intent.position, intent.request, intent.expectation)));
 
--- A local allocation uses the same receipt format. It needs no worker
--- slot. Its verdict at the close of E becomes readable at E + 1.
+-- ---------------------------------------------------------------------------
+-- 4. Settlements become receipts
+-- ---------------------------------------------------------------------------
+
+-- A Record is a settled operation on one resource, in the same format
+-- whether a provider or a local allocation produced it.
+--
+--   owner      who the operation was for
+--   request    the request that was carried out
+--   operation  its operation ID. A promotion keeps the ID of the hold it
+--              adopts, so a consumer of that hold sees no change.
+--   outcome    Success (receipt or signed observation) or Refusal
+--   since      Maintain: when the hold first settled. Replacement keeps it.
+--   expires    Observe: settlement time + TTL; 0 means it never expires.
+--
+--   (R_seat, { owner = (booking, B4), request = { Maintain, seat, row7, 7A, 1, 60000 },
+--              operation = op1, outcome = Success r7A, since = 1200, expires = 0 })
+--   (R_fx,   { owner = (booking, B4), request = { Observe, fx, "", ["EUR"], 0, 30000 },
+--              operation = op3, outcome = Success "+1.08", since = 0, expires = 32000 })
+--
+-- A local allocation needs no worker slot. operations.ddp settles it inside
+-- the dataflow and sets local_records at the close of E, so its verdict is
+-- readable here at E + 1, before any new source edits enter (the pump runs
+-- an extra epoch at the same source time).
 struct Record = {
     owner: Owner, request: Request, operation: Text,
     outcome: Outcome, since: Millis, expires: Millis
 };
 var local_records : (Text, Record);
+
+-- settled : (resource, Record). Everything that settled this epoch:
+-- provider replies matched to their busy slot (external, samples.ddp) and
+-- last epoch's local verdicts.
+--
+-- providers.ddp offers at most one operation per resource, and dispatch.ddp
+-- starts no second call on a resource while one is being served, so this
+-- normally holds one row per resource. That keeps records at one row per
+-- resource.
 let settled = external + local_records;
 
--- Keep the last successful external state, including a transferred hold.
--- Undo removes it. A refusal leaves the previous receipt in force. An
--- observation refusal is itself an answer and has no expiry.
+-- records : (resource, Record). The last applied state of each resource,
+-- at most one row per resource. A transferred (promoted) hold stays here
+-- under its new kind.
 var records : (Text, Record);
+
+-- applied : the settlements that replace the current receipt. That is every
+-- success, and every observation, including a refused one: an observation
+-- refusal is itself the answer to that question (signed "-...", see
+-- providers.py) and gets no expiry, so it is never asked again.
+--
+-- Every other refusal leaves the previous receipt in force. A refused
+-- replacement of 7A by 7B keeps the 7A hold.
 let applied = settled | filter((_, r : Record) ->
     ((r.request.kind, () inject Observe) eq, r.outcome match (Success (_ -> 1), Refusal (_ -> 0))) any);
+
+-- previous_receipts : records minus every resource with a new applied
+-- settlement. "Subtract the matching subset" replaces rather than adds.
 let previous_receipts = records - (records(r, v) * applied(r, _) |- (r, v));
+
+-- keep_receipts : applied minus successful undos. A successful Undo
+-- removes the old receipt above and adds nothing, so the resource is empty
+-- again. A later hold on it settles with a fresh `since`, which is why
+-- successful cleanup resets the promotion clock.
 let keep_receipts = applied | filter((_, r : Record) -> (r.request.kind, () inject Undo) ne);
+
+-- receipts : (resource, Record), before expiry.
+--
+-- Running example, at 5000 after the replacement settles:
+--
+--   (R_seat, { Maintain ... 7B, operation = op2, Success r7B, since = 1200 })
+--   (R_fx,   { Observe ..., operation = op3, Success "+1.08", expires = 32000 })
 let receipts = previous_receipts + keep_receipts;
 
--- An expired observation stops satisfying reads at its deadline. Include
--- future expiries in the next wakeup even if no source rows are changing.
+-- An observation with a TTL stops satisfying reads at its deadline. Broadcast
+-- the clock to every receipt with expires > 0, then split by deadline:
+--
+--   expiring : ((), ((resource, expires), now))
+--   expired  : (resource, ())     expires <= now; expiry wins at equality
+--   expires  : ((), deadline)     still in the future
+--
+-- `expires` feeds next_timer in dispatch.ddp, so the pump wakes at 32000
+-- even if no source rows are changing.
 let expiring = receipts | filter((_, r : Record) -> (r.expires, 0) gt)
     | map((r, record : Record) -> ((), (r, record.expires))) | join(clock);
 let expired = expiring | filter((_, ((_, end), now)) -> (end, now) le)
     | map((_, ((r, _), _)) -> (r, ()));
 let expires = expiring | filter((_, ((_, end), now)) -> (end, now) gt)
     | map((_, ((_, end), _)) -> ((), end));
+
+-- active : (resource, Record). The receipts in force at this cut. At 32000
+-- the R_fx row leaves; R_seat stays. Expired rows are dropped from the
+-- state as well, so a new observation starts from an empty resource.
 let active = receipts - (receipts(r, v) * expired(r, _) |- (r, v));
 set records = active;
 
--- Refusals are specific to an owner, lifecycle and target. They cease
--- to apply when the resource moves. Keep the operation that supplied the
--- refusal so the worker can record it as evidence just like a receipt.
+-- ---------------------------------------------------------------------------
+-- 5. Refusals that still apply
+-- ---------------------------------------------------------------------------
+--
+-- A refusal is specific to an owner, a kind and a target. providers.ddp
+-- uses it to suppress exactly that request (its `denied`), so the engine
+-- does not hammer a provider with a request it just declined. The record
+-- keeps the operation that supplied the refusal, so the worker can cite it
+-- as evidence just like a receipt.
+
+-- refused : (resource, Record). Refusals still in force at the close of
+-- E-1. A resource may have several (different owners or targets).
 var refused : (Text, Record);
+
+-- rejected : this epoch's refusals of non-observations (settled minus
+-- applied).
+--
+--   (R_seat, { owner = (booking, B9), request = { Maintain ... 7A ... },
+--              operation = op5, outcome = Refusal "taken", ... })
 let rejected = settled - applied;
--- A declined hold can become possible after a restock or release.
--- Watch only its own partitions. A declined commit stays definitive.
+
+-- A declined local hold (a backorder) can become possible after a restock
+-- or a release. operations.ddp records, for each such refusal, the lane
+-- balances it was refused against:
+--
+--   watched : (resource, (lane, available, price, units, holds))
+--
+-- and keeps a row only while it is stable and the refusal still applies.
+-- (The `set watched` lives in operations.ddp.) A declined commit is never
+-- watched: it stays definitive.
 var watched : (Text, (Text, int, int, int, int));
+
+-- snapshots : ((lane, available, price, units, holds), ()). The current
+-- balance of every lane, flattened into the key so a whole snapshot can be
+-- compared with one join. preliminary (finals.ddp) is the balance after
+-- permanent decisions and before local actions.
 let snapshots = preliminary | map(((k, _), (a, p, n, h)) -> ((k, a, p, n, h), ()));
+
+-- stable : (resource, snapshot). Watched snapshots that still match the
+-- lane exactly. operations.ddp carries these forward.
 let stable = watched | map((r, snap) -> (snap, r)) | join(snapshots, (snap, (r, _)) -> (r, snap));
+
+-- refresh : (resource, ()). Resources with at least one watched lane that
+-- moved. A refusal watching two lanes is refreshed when either changes.
 let refresh = watched - stable | map((r, _) -> (r, ())) | distinct;
+
+-- forgotten : resources whose refusals no longer apply: their balances
+-- moved, or a new state was applied to the resource (a success replaces
+-- the facts a refusal was about).
 let forgotten = refresh + (applied | map((r, _) -> (r, ()))) | distinct;
 let refused_now = refused + rejected;
+
+-- failures : (resource, Record). The refusals in force at this cut.
+-- Only local hold refusals are watched. Any other refusal (every commit
+-- refusal, every provider refusal) lasts until the resource next has an
+-- applied settlement.
 let failures = refused_now(r, v) * !forgotten(r, _) |- (r, v);
 set refused = failures;
 
--- An unsuccessful update can leave two facts about one resource. The old
+-- ---------------------------------------------------------------------------
+-- 6. Publishing what a worker may fetch
+-- ---------------------------------------------------------------------------
+
+-- outcomes : (resource, Record). Receipts and refusals together.
+--
+-- An unsuccessful update leaves two facts about one resource: the old
 -- target still holds and the new target was refused. The worker needs both
--- to answer a fetch for either target.
+-- to answer a fetch for either target:
+--
+--   (R_seat, { Maintain ... 7A ..., Success r7A })      still held
+--   (R_seat, { Maintain ... 7B ..., Refusal "full" })   replacement refused
+--
+-- An observation resource always has exactly one row, because observations
+-- never enter `failures`; providers.py relies on that when it unpacks a
+-- single row for an observation fetch.
 let outcomes = active + failures;
+
+-- "receipts" : (resource, WireRecord). The same rows with the enums turned
+-- back into the wire's integer tag and success flag. providers.py `answers`
+-- peeks it by resource at the worker's assignment epoch.
 output "receipts" = outcomes | map((r, record : Record) ->
     let (kind, name, key, target, update, delay) = record.request in
     let (answer, success) = record.outcome match (Success (v -> (v, 1)), Refusal (v -> (v, 0))) in
     (r, (record.owner, (kind enlist unweave .0 head, name, key, target, update, delay),
          record.operation, answer, success, record.since, record.expires)));
 
--- Availability here must agree with the fetch rules in providers.py. A
--- successful permanent effect on the exact target can satisfy any owner. A
--- commit refusal can answer another commit for that target. Other receipts
--- require the same owner and kind of request.
+-- ---------------------------------------------------------------------------
+-- 7. Which positions must wake?
+-- ---------------------------------------------------------------------------
+--
+-- Availability here must agree with the fetch rules in providers.py
+-- (`answers`): a position is answered by an outcome on its resource with the
+-- same target when
+--
+--   (a) the outcome is a successful permanent effect (Commit or Promote):
+--       it can satisfy any owner;
+--   (b) both are commits: a commit refusal answers another commit for that
+--       target, whoever asked;
+--   (c) otherwise, the outcome has the same owner and the same kind.
+--
+-- After 61200 the seat's Promote receipt answers B4 under rule (a), and
+-- would equally answer another owner's commit(seat, 7B).
+
+-- awaited : by_resource rows that waited for or consumed an answer. A bare
+-- declaration never asked, so no receipt can wake it.
 let awaited = by_resource | filter((_, (_, _, _, expectation)) -> (expectation, () inject Declared) ne);
+
+-- available : ((NodeKey, position), (Expectation, answer)). Each awaited
+-- position paired with an answer it can see now. The answer compared is
+-- the signed answer bytes for an observation and the operation ID for an
+-- effect: a new effect can return the same payload, so only its ID shows
+-- that it is a different operation.
+--
+--   ((B4 root, 3), (Waiting, op2))              the 7B hold has just settled
+--   ((B4 root, 5), (Consumed "+1.08", "+1.08")) the fx observation, unchanged
+--
+-- (After the driver moved to 7B, the rerun root waits for 7B at position 3.
+-- The 7A receipt has a different target, so it answered nothing there.)
 let available = awaited | join(outcomes)
     | filter((_, (((owner, _), _, req : Request, _), record : Record)) ->
         let mode = record.request.kind in
@@ -126,19 +436,41 @@ let available = awaited | join(outcomes)
         let observed = (req.kind, () inject Observe) eq in
         ((node, position), (expectation, (observed, record.outcome unwrap, record.operation) select)));
 
--- A newly available answer wakes a waiter. A consumer wakes if its answer
--- changed or disappeared. Compare signed answer bytes for observations and
--- operation IDs for effects, since a new effect can return the same
--- payload.
+-- Three ways a position can need another run:
+--
+--   mismatch  an answer is available but differs from what the position
+--             holds. A Waiting position always mismatches an available
+--             answer: this is how a newly settled receipt wakes a waiter.
+--   lost      a Consumed position has no available answer any more, for
+--             example because the observation expired (R_fx at 32000).
+--
+-- read_back : ((NodeKey, position), ()). Positions with some answer.
+-- consumed  : ((NodeKey, position), ()). Positions that used an answer.
+-- Promotion keeps op2, so the promoted seat matches Consumed op2 and wakes
+-- nothing.
 let read_back = available | map((np, _) -> (np, ()));
 let mismatch = available | filter((_, (expected, actual)) -> (expected, actual inject Consumed) ne)
     | map((np, _) -> (np, ()));
 let consumed = attached_uses(n, Intent { position, expectation = Consumed(_), .. }) |- ((n, position), ());
 let lost = consumed - (consumed(np, ()) * read_back(np, _) |- (np, ()));
+
+-- receipt_issues : ((NodeKey, position), ()). graph.ddp adds these to its
+-- local issues; the earliest one in a node is where repair starts.
 let receipt_issues = mismatch + lost | distinct;
 
--- Count declarations by owner across every reachable node. Observations
--- are shared reads, so two children may ask the same question freely.
+-- ---------------------------------------------------------------------------
+-- 8. Ambiguous declarations
+-- ---------------------------------------------------------------------------
+
+-- collisions : (Owner, ()). Owners that declare the same resource at more
+-- than one position anywhere in their reachable graph. Such a decision is
+-- ambiguous (which target does it want?), so providers.ddp neither acts on
+-- it nor cleans up by omission, and graph.ddp withholds its output.
+-- Observations are shared reads, so two children may ask the same question
+-- freely and are not counted.
+--
+--   two children both calling maintain(seat, ...) for row7
+--   count ((B4, R_seat)) = 2  ->  ((booking, B4), ())
 let collisions = by_resource | filter((_, (_, _, req : Request, _)) -> (req.kind, () inject Observe) ne)
     | map((r, ((o, _), _, _, _)) -> ((o, r), ())) | count
     | filter((_, n) -> (n, 1) gt) | map(((o, _), _) -> (o, ())) | distinct;

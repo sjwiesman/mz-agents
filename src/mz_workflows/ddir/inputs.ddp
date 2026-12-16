@@ -1,6 +1,79 @@
+-- ===========================================================================
+-- inputs.ddp · What is true at the start of this epoch?
+-- ===========================================================================
+--
+-- Every other file reasons about the same few facts: which workers are
+-- free, what time it is, which source rows exist, which of them may drive
+-- a workflow, and which worker replies won the right to write. This file
+-- turns the raw inputs the pump feeds into those facts, once, so that no
+-- later rule has to repeat a uniqueness or readiness check.
+--
+-- Two clocks run side by side. The tick is the epoch number E and moves on
+-- every turn of the pump. The clock is source time in Millis and moves only
+-- when Materialize closes a later timestamp. Several epochs can share one
+-- clock value, so spending turns on worker replies never ages a deadline.
+--
+-- Place in the program
+--   Reads:    slots, done, tick, clock, rows, blocked_sources, bindings
+--             (inputs); busy (set in assignment.ddp); resolve::accepted
+--             (resolver.ddp)
+--   Defines:  Job, held, clock, tick, unique_rows, duplicates, counts,
+--             ready, driving, present, blocked_drivers, names, owners
+--   Read by:  assignment.ddp (slots, held, tick), dispatch.ddp (held),
+--             samples.ddp (busy, tick, clock), resources.ddp (done, ready,
+--             clock), finals.ddp (driving, blocked_drivers, owners, clock),
+--             graph.ddp (unique_rows, duplicates, counts, names,
+--             blocked_sources, present, clock), nodes.ddp (present, owners,
+--             tick), authority.ddp (present, owners), providers.ddp
+--             (present), operations.ddp and receipts.ddp (owners, clock)
+--   Outputs:  none. unique_rows and duplicates reach the worker lookups
+--             "rows" and "duplicates" through graph.ddp.
+--
+-- ---------------------------------------------------------------------------
+-- Running example
+-- ---------------------------------------------------------------------------
+--
+-- The deployment binds the driver source orders to the workflow quote,
+-- whose answers other workflows read from the source quotes. At this epoch:
+--
+--   rows:     ((orders, A17), {"boxes": 3, "region": "West"})
+--             ((orders, B9),  {"boxes": 1, "region": "East"})   two copies
+--             ((prices, West), {"price": 4})
+--   blocked_sources: (empty)
+--
+-- A17 is unique and its source is ready, so (quote, A17) is driving and
+-- may start a worker. B9 arrived twice, so it is a duplicate: no worker
+-- may start for it and no proof may read it, but it is still present, so
+-- its earlier answer is not withdrawn. A worker that reads West at $4 and
+-- returns $12 for three boxes wins (quote, A17) in the resolver as ticket
+-- 1, which makes (1, (quote, A17)) a row of owners.
+
+-- ---------------------------------------------------------------------------
+-- 1. Workers and clocks
+-- ---------------------------------------------------------------------------
+
 -- A slot represents a worker available for one workflow evaluation
 -- or a provider request. A completion returns the slot even if the resolver
 -- rejects the worker's answer.
+--
+-- slots : (slot, ()). engine.py adds slot n when the n-th worker connects
+-- and keeps it while the runtime lives; it is not a pulse.
+--
+--   (1, ())  (2, ())  (3, ())
+--
+-- done : (AssignmentId, ()), pulsed for the one epoch in which a worker's
+-- reply or a provider settlement arrives. Every reply sends it, including
+-- a skipped provider call and a losing ticket. distinct makes a repeated
+-- completion count once, because resources.ddp subtracts the reservations
+-- of done assignments and must not subtract one twice.
+--
+--   ((3, 7), ())       slot 3, assigned at epoch 7, has finished
+--
+-- tick : ((), E), pulsed with the current epoch number. A rule that needs
+-- "now" in epochs joins it on the unit key (broadcast the tick), as
+-- samples.ddp and assignment.ddp do.
+--
+--   ((), 9)
 let slots = input "slots" : (int, ());
 let done = input "done" : (AssignmentId, ()) | distinct;
 let tick = input "tick" : ((), Epoch);
@@ -9,17 +82,52 @@ let tick = input "tick" : ((), Epoch);
 -- a resource, such as a payment. Evaluate names an owner, even when the
 -- work is to repair one of its helpers. Service sorts first when two jobs
 -- have waited equally long.
+--
+--   Evaluate((quote, A17))       evaluate order A17's quote and its helpers
+--   Service(<resource id>)       deliver one provider offer, or take one
+--                                stock count (the resource is then the lane)
+--
+-- The variant order matters: assignment.ddp picks the least (age, job), and
+-- an enum compares by variant first, so Service wins a tie on age.
 enum Job = Service Text | Evaluate Owner;
 
 -- Only the matching assignment can release a slot. A late completion for an
 -- earlier assignment must leave its successor alone.
+--
+-- busy : (AssignmentId, Job). The opening set of running jobs, as
+-- assignment.ddp set it at E-1: every assignment not yet completed.
+--
+--   ((3, 7), Evaluate((quote, A17)))
+--   ((1, 8), Service(r42))
+--
+-- held : (AssignmentId, Job). busy minus the assignments that report done
+-- in this epoch (antijoin on the full AssignmentId). Keying by (slot,
+-- epoch) rather than slot is what keeps a stale done for (3, 7) from
+-- releasing the newer assignment (3, 9). If done = {(3, 7)} above:
+--
+--   ((1, 8), Service(r42))
+--
+-- assignment.ddp builds the next busy from held, so a slot that finishes in
+-- this epoch can take new work in this same epoch. samples.ddp
+-- deliberately reads busy, not held, because a settlement arrives in the
+-- same epoch as its done.
 var busy : (AssignmentId, Job);
 let held = busy(id, job) * !done(id, _) |- (id, job);
 
 -- tick advances on every turn. clock advances with the source, so a turn
 -- spent processing replies need not age a receipt.
+--
+-- clock : ((), Millis). One row once the first source cut arrives: the pump
+-- retracts the previous source time whenever it adds the next. Deadlines, TTLs and rolling
+-- windows in every file compare against it, never against the tick.
+--
+--   ((), 1765843200000)
 let clock = input "clock" : ((), Millis);
 
+-- ---------------------------------------------------------------------------
+-- 2. Source rows: unique, ready and present
+-- ---------------------------------------------------------------------------
+--
 -- Which rows can a worker rely on?
 --
 -- A driver is a row that asks a workflow to run. Order A17 asks quote to
@@ -31,12 +139,41 @@ let clock = input "clock" : ((), Millis);
 -- A source reports additions and removals. An absent key is a valid
 -- answer. Two copies, even identical ones, make a key ambiguous. A loading
 -- source cannot answer any key, including one with no row.
+--
+-- rows : (RowKey, Json). The current contents of every installed source
+-- view, maintained by bridge.py from the Materialize subscription. A
+-- multiset: nothing upstream promises one row per key.
+--
+--   ((orders, A17), {"boxes": 3, "region": "West"})
+--   ((prices, West), {"price": 4})
+--
+-- blocked_sources : (source, ()). Sources that currently cannot answer at
+-- all (the subscription reported a source-wide readiness failure). The feed
+-- may repeat a source, so distinct makes it a set.
 let rows = input "rows" : (RowKey, Json);
 let blocked_sources = input "blocked_sources" : (Text, ()) | distinct;
 
 -- A binding connects a driver source (orders) to a workflow (quote) and the
 -- source where others read its results (quotes). This is deployment
 -- metadata. finals.ddp also calls a permanent decision a binding.
+--
+-- bindings : (driver source, (workflow, output source)). Installed once by
+-- the pump before the first snapshot and never changed.
+--
+--   (orders, (quote, quotes))
+--
+-- drivers : (driver source, workflow)      (orders, quote)
+-- names   : (workflow, output source)      (quote, quotes)
+--
+-- counts : (RowKey, n). How many rows each key has right now, counting
+-- identical copies separately. Keys of blocked sources are counted too.
+--
+--   ((orders, A17), 1)  ((orders, B9), 2)  ((prices, West), 1)
+--
+-- duplicates : (RowKey, ()). Keys whose count is not exactly one. graph.ddp
+-- treats them as unusable and publishes them in the "duplicates" lookup.
+--
+--   ((orders, B9), ())
 let bindings = input "bindings" : (Text, (Text, Text));
 let drivers = bindings | map((s, (fn, _)) -> (s, fn));
 let names = bindings | map((_, pair) -> pair);
@@ -45,11 +182,46 @@ let duplicates = counts | filter((_, n) -> (n, 1) ne) | map((k, _) -> (k, ()));
 
 -- Counting before checking values catches two identical copies. Choosing
 -- either copy would allow a proof to depend on an ambiguous key.
+--
+-- unique_rows : (RowKey, Json). rows minus every row of a duplicate key
+-- (the "remove exactly the rows whose key is in gone" idiom).
+--
+-- Invariant: at most one row per key. Both copies of B9 are gone:
+--
+--   ((orders, A17), {"boxes": 3, "region": "West"})
+--   ((prices, West), {"price": 4})
 let unique_rows = rows - (rows(k, v) * duplicates(k, _) |- (k, v));
 
 -- A driver can start work only if both checks passed. Keep a separate
 -- presence test for withdrawal. A blocked or duplicate driver cannot
 -- authorize dropping a prior answer.
+--
+-- by_source : (source, (key, Json)). unique_rows re-keyed by source so that
+-- a whole source can be tested at once.
+--
+-- ready : (source, (key, Json)). Unique rows whose source is not blocked.
+-- resources.ddp reads it as the authoritative row set behind limits and
+-- review responses. Invariant: at most one row per (source, key).
+--
+--   (orders, (A17, {"boxes": 3, "region": "West"}))
+--   (prices, (West, {"price": 4}))
+--
+-- driving : (Owner, Json). Ready rows of driver sources, re-keyed by the
+-- owner they drive. These rows may ask for evaluation; finals.ddp filters
+-- them further (paused, bound, malformed or parked drivers).
+--
+--   ((quote, A17), {"boxes": 3, "region": "West"})
+--
+-- present : (Owner, ()). Every driver key with at least one row, whether
+-- unique or duplicate, ready or blocked. Only absence from present lets
+-- nodes.ddp and providers.ddp treat an owner as withdrawn, so a loading
+-- source or a duplicated row never retracts an answer that was given.
+--
+--   ((quote, A17), ())  ((quote, B9), ())
+--
+-- blocked_drivers : (workflow, ()). Workflows whose driver source is
+-- blocked. finals.ddp keeps reactive ones as blocked_workflows, which hide
+-- their outputs from readers until the source is ready again.
 let by_source = unique_rows | map(((s, k), v) -> (s, (k, v)));
 let ready = by_source(s, kv) * !blocked_sources(s, _) |- (s, kv);
 let driving = ready | join(drivers, (_, ((k, v), fn)) -> ((fn, k), v));
@@ -59,8 +231,24 @@ let present = counts
 let blocked_drivers = drivers
     | join(blocked_sources, (_, (fn, ())) -> (fn, ()));
 
+-- ---------------------------------------------------------------------------
+-- 3. Which worker replies won
+-- ---------------------------------------------------------------------------
+
 -- Only positive tickets can supply workflow evidence. Ticket zero can veto
 -- a proposal based on an old source revision. An already permanent decision
 -- survives subsequent source edits.
+--
+-- owners : (ticket, Owner). One row per worker reply that won its owner
+-- write in resolver.ddp this epoch. A worker reply writes exactly one key,
+-- its owner; its guards are reads. So the (scope, name) of the winning
+-- write is the Owner itself. Ticket 0 (source revision guards) is dropped:
+-- it carries no evidence. A pulse, like the accesses it comes from.
+--
+--   (1, (quote, A17))
+--
+-- Every file that accepts worker output (nodes, receipts, operations,
+-- finals, authority) joins its ticket-keyed input against owners, so a
+-- losing or stale reply contributes nothing anywhere.
 let owners = resolve::accepted | filter((t, _) -> (t, 0) gt)
     | map((t, (owner, _)) -> (t, owner));

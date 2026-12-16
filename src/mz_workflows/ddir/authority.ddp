@@ -1,77 +1,314 @@
--- Can this request still use the terms the reviewer saw?
+-- ===========================================================================
+-- authority.ddp · Can this request still use the terms the reviewer saw?
+-- ===========================================================================
 --
+-- Some permanent decisions act on terms that another, live workflow
+-- produced. A shipment request says "ship load A by rail for $4" because
+-- the planning workflow said so. If the tariff moves to $5 after the
+-- request was written, the $4 terms are no longer the planner's answer,
+-- and neither a worker nor a reviewer may book them as if they were.
+--
+-- This file decides, at every epoch, whether such a request still matches
+-- the producer's current, trusted answer. The answer has two consumers:
+--
+--   * an unbound request is paused. It neither runs nor admits returned
+--     tickets until the producer agrees with it again (`paused`).
+--   * a pending review keeps the exact basis it was admitted with. An
+--     approval counts only while that basis is verified; a different live
+--     answer or a withdrawn producer supersedes the review (`verified`,
+--     `unverified`, `superseded`).
+--
+-- Ordinary decisions declare no such requirement. They keep their frozen
+-- terms even when the originating request disappears, and never appear
+-- in this file.
+--
+-- Place in the program
+--   Reads:    bases (input, follows the driver rows)
+--             retired (nodes.ddp), owners, present (inputs.ddp)
+--             consumers, early_mismatches, unavailable, different_child,
+--             awake, gaps, completed (graph.ddp)
+--             attached_uses, active, Intent, Record (receipts.ddp)
+--             pending_ids, resolved, blocked_workflows (finals.ddp)
+--   Defines:  watches, required_graph::needs, veto::bad, current_terms,
+--             paused, verified, superseded, unverified
+--   Read by:  finals.ddp: `paused` gates valid_tickets and eligibility;
+--             `unverified` blocks approvals; `superseded` revokes reviews.
+--   Outputs:  none. Its verdicts reach the mirror through finals.ddp.
+--
+-- ---------------------------------------------------------------------------
+-- Running example (tests/ddir/freight.py, the `checked` variant)
+-- ---------------------------------------------------------------------------
+--
+--   load A          a row of app.loads on lane West. It drives two live
+--                   workflows. Owner (plan, A) prices the load and answers
+--                   Terms { service = rail, cost = 4 }. Owner (eligible, A)
+--                   reads plan's output for A, checks it against the rates
+--                   and returns the same terms.
+--   request R1      a row of app.requests: { load = A, terms = (rail, 4) }.
+--                   It drives the decision `authorize`, owner
+--                   (authorize, R1), declared with
+--                   requires = Current(eligible, key = load, value = terms).
+--
+-- So R1 may be admitted only while (eligible, A) currently answers exactly
+-- (rail, 4). Three things can happen while R1 waits or is under review:
+--
+--   West moves 400 -> 410 cents   plan's tariff read goes stale; both
+--                                 owners are vetoed for a moment; the rerun
+--                                 answers (rail, 4) again (whole dollars),
+--                                 and the same right is restored.
+--   West moves 400 -> 500 cents   the rerun answers (rail, 5). R1 stays
+--                                 paused; a pending review is superseded.
+--   load A is deleted             a pending review is superseded.
+
+-- ---------------------------------------------------------------------------
+-- 1. Bases and watches
+-- ---------------------------------------------------------------------------
+
 -- A request names an existing workflow owner and a typed answer. The
--- runtime obtains both from the registered driver. They are never a
--- worker's choice. Ordinary decisions without such a requirement keep
--- their frozen terms even when the originating request disappears.
+-- runtime obtains both from the registered driver row (admission.py calls
+-- Current.basis on the request). They are never a worker's choice: a
+-- worker cannot weaken the guard by reading something else or replying
+-- late.
+--
+-- bases : (Owner, Basis). The decision owner and what it requires. The
+-- collection follows the driver row: editing the request replaces its row,
+-- deleting the request retracts it.
+--
+--   ((authorize, R1), { producer = (eligible, A), expected = {"service":"rail","cost":4} })
 struct Basis = { producer: Owner, expected: Json };
 let bases = input "bases" : (Owner, Basis);
 
--- A pending review retains its own basis. Changing the request cannot
--- retarget its approval. Resolution removes the watch.
+-- watches : (admission id, Basis)
+--
+-- A pending review retains its own copy of the basis from the epoch it
+-- was admitted. Editing the request afterwards cannot retarget the
+-- approval to new terms. Resolution removes the watch (section 6).
+--
+--   (P1, { producer = (eligible, A), expected = {"service":"rail","cost":4} })
+--
+-- Invariant: at most one row per admission id, and only for a review that
+-- is still outstanding.
 var watches : (Text, Basis);
 
--- Bound requests may remain in the source forever. Only unbound
--- drivers and outstanding reviews need to follow the producer graph.
+-- ---------------------------------------------------------------------------
+-- 2. Which owners must be followed?
+-- ---------------------------------------------------------------------------
+
+-- waiting_bases : (Owner, Basis). Bases of requests that have not bound
+-- yet. `retired` (nodes.ddp) lists drivers whose business key already has
+-- a decision. A bound request may stay in the source forever, but its
+-- terms no longer matter: only unbound drivers and outstanding reviews
+-- need to follow the producer graph.
+--
+--   ((authorize, R1), { producer = (eligible, A), .. })   until R1 binds
 let waiting_bases = bases(o, b) * !retired(o, _) |- (o, b);
+
+-- required : (Owner, ()). The producers named directly by a waiting basis
+-- or by a watch.
+--
+--   ((eligible, A), ())
 let required = (waiting_bases | map((_, b : Basis) -> (b.producer, ())))
     + (watches | map((_, b : Basis) -> (b.producer, ()))) | distinct;
 
 -- A guard producer can depend on other live workflows, helpers, loops
 -- and recorded observations. It cannot perform actions or read a final
--- function. This keeps its proof independent of this cut's decisions.
--- Follow only actual output reads. All the internal calls still in
--- current_reads and current_links are already reachable from their root.
+-- function (Current.validate enforces this at registration). This keeps
+-- its proof independent of this cut's decisions.
+--
+-- Follow only reads of another owner's output. Every internal call still
+-- in current_reads and current_links belongs to the same owner and is
+-- already reachable from its root, so an owner-level edge is enough.
+--
+-- upstream : (reader owner, producer owner). consumers (graph.ddp) is
+-- (producer node, (reader node, position)); both nodes are reduced to
+-- their owners.
+--
+--   ((eligible, A), (plan, A))      eligible reads plan's output for A
 let upstream = consumers((parent, _), ((child, _), _)) |- (child, parent) | distinct;
+
+-- required_graph::needs : (Owner, ()). The required producers and,
+-- transitively, every owner whose output they read.
+--
+--   round   needs
+--   0       (eligible, A)
+--   1       (eligible, A)  (plan, A)
+--   2       (unchanged: fixed point)
+--
+-- Termination: needs only grows, and it is bounded by the finite set of
+-- live owners. distinct makes revisiting an owner (even in a cycle) a
+-- no-op.
 required_graph: {
     let parents = needs(owner, _) * upstream(owner, dep) |- (dep, ());
     set needs = required + parents | distinct;
 }
 
--- A consumed model answer must still be active. Reuse the same receipt
--- table as ordinary actions, including TTL and recorded failures. This
--- check does not consult local action refusals: those depend on the
--- balances that these very decisions can change.
+-- ---------------------------------------------------------------------------
+-- 3. Recorded observations
+-- ---------------------------------------------------------------------------
+
+-- A consumed model answer must still be active. This reuses the receipt
+-- table of ordinary actions (receipts.ddp), including TTL expiry and
+-- recorded failures. It does not consult local action refusals: those
+-- depend on the balances that these very decisions can change, which
+-- would make a decision depend on itself.
+--
+-- observed : (resource, (NodeKey, position, consumed answer)). Every
+-- Consumed intent of a node whose owner is in needs. In the agent variant
+-- of the freight example, the planner's model reply is such an answer.
 let observed = attached_uses((o, q), Intent { position, resource, expectation = Consumed(v), .. })
     * required_graph::needs(o, _) |- (resource, ((o, q), position, v));
+
+-- matches : ((NodeKey, position), ()). The active receipt for the
+-- resource holds exactly the bytes the node consumed.
 let matches = observed | join(active)
     | filter((_, ((_, _, expected), record : Record)) -> (expected, record.outcome unwrap) eq)
     | map((_, ((n, position, _), _)) -> ((n, position), ()));
+
+-- observations_due : ((NodeKey, position), ()). Every such position.
 let observations_due = observed | map((_, (n, position, _)) -> ((n, position), ()));
+
+-- missing_answer : ((NodeKey, position), ()). Positions whose answer has
+-- expired, changed or disappeared. matches is derived from observed, so
+-- the subtraction only removes positions that are actually due.
 let missing_answer = observations_due - matches;
 
+-- ---------------------------------------------------------------------------
+-- 4. Which producers currently answer?
+-- ---------------------------------------------------------------------------
+--
 -- A change anywhere under a required owner pauses its use immediately,
 -- even before Python computes the replacement. This reduces a whole
 -- reachable tree to one veto per owner, independent of the number of
--- reviews sharing that owner. An equal answer restores the same right.
+-- reviews sharing that owner. An equal answer restores the same right:
+-- once the rerun completes with the same bytes, the veto disappears and
+-- nothing downstream changes.
+
+-- early_issues : ((NodeKey, position), ()). Positions that no longer
+-- agree with the world. graph.ddp supplies the read and call checks. It
+-- uses early_mismatches rather than mismatches on purpose: the early form
+-- ignores this cut's terminal publications, which a guard producer may
+-- not read anyway, so no decision of this epoch can veto its own basis.
+--
+--   (((plan, A), (tariff, ["West"])), p)   the helper's read of the West
+--                                          rail rate, after West moves
 let early_issues = early_mismatches + unavailable + different_child + missing_answer | distinct;
+
+-- broken : (NodeKey, ()). Nodes with an issue, plus nodes whose timer has
+-- fired (awake) or that ran out of budget mid-range (gaps).
 let broken = (early_issues | map(((n, _), _) -> (n, ()))) + awake + gaps | distinct;
+
+-- bad_owners : (Owner, ()). Required owners with any broken node. A
+-- broken helper deep inside plan vetoes the owner (plan, A) as a whole.
+-- When West moves, eligible's own read of the rates breaks too:
+--
+--   ((plan, A), ())  ((eligible, A), ())
 let bad_owners = broken((o, _), _) * required_graph::needs(o, _) |- (o, ()) | distinct;
+
+-- veto::bad : (Owner, ()). A vetoed producer also vetoes every required
+-- owner that reads it, transitively. Had only plan broken (as in the
+-- agent variant, when its consumed model answer expires), the scope runs:
+--
+--   round   bad
+--   0       (plan, A)
+--   1       (plan, A)  (eligible, A)
+--   2       (unchanged: fixed point)
+--
+-- Termination: bad only grows within the finite set needs.
 veto: {
     let downstream = upstream(o, parent) * bad(parent, _) * required_graph::needs(o, _) |- (o, ());
     set bad = bad_owners + downstream | distinct;
 }
+
+-- candidates_now : (Owner, answer). The completed root answer of each
+-- required owner (graph.ddp `completed`: at most one per owner).
+--
+--   ((eligible, A), {"service":"rail","cost":4})
 let candidates_now = completed(o, value) * required_graph::needs(o, _) |- (o, value);
+
+-- current_terms : (Owner, answer). The answers that can authorize
+-- something right now: completed and not vetoed. An owner that is
+-- repairing, blocked or not yet answered has no row.
+--
+-- Invariant: at most one row per owner.
 let current_terms = candidates_now(o, value) * !veto::bad(o, _) |- (o, value);
 
--- Gate dispatch AND returned tickets. Unlike a shortage, a lost proof
--- takes neither the permanent business key nor any of its resources.
+-- ---------------------------------------------------------------------------
+-- 5. Pausing unbound requests
+-- ---------------------------------------------------------------------------
+
+-- paused : (decision owner, ()). An unbound request whose expected terms
+-- are not exactly the producer's current answer.
+--
+--   ((authorize, R1), ())   while (eligible, A) is vetoed or answers (rail, 5)
+--
+-- finals.ddp uses it twice: it keeps the driver from being dispatched
+-- (suppressed), and it discards a ticket that returns from a worker while
+-- paused (valid_tickets). Unlike a shortage, a lost proof takes neither
+-- the permanent business key nor any of its resources; the request simply
+-- waits until the producer agrees with it again or the request changes.
 let paused = waiting_bases(owner, (o, value)) * !current_terms(o, value) |- (owner, ()) | distinct;
 
+-- ---------------------------------------------------------------------------
+-- 6. Verdicts for outstanding reviews
+-- ---------------------------------------------------------------------------
+--
 -- Only an exact current answer can authorize approval. Rejection and
--- expiry always release. A different live answer or confirmed driver
--- withdrawal supersedes the review. A duplicate or loading source is
--- inconclusive: keep the hold until repair or an explicit release.
+-- expiry always release (finals.ddp never gates them). A different live
+-- answer or confirmed driver withdrawal supersedes the review. A duplicate
+-- or loading source is inconclusive: it neither verifies nor supersedes,
+-- so the hold stays until repair or an explicit release.
+--
+--   producer state             verified  superseded  unverified
+--   answers (rail, 4)          yes       no          no
+--   answers (rail, 5)          no        yes         yes
+--   load A deleted             no        yes         yes
+--   repairing / source loading no        no          yes
+
+-- verified : (admission id, ()). The watched terms are current.
+--
+--   (P1, ())
 let verified = watches(id, (o, v)) * current_terms(o, v) |- (id, ());
+
+-- replaced_terms : (admission id, ()). The producer currently answers
+-- something else. Because current_terms has at most one row per owner,
+-- this excludes verified.
 let replaced_terms = watches(id, (o, v)) * current_terms(o, next)
     * @ne(v, next) |- (id, ());
+
+-- producer_withdrawn : (admission id, ()). The producer's driver row is
+-- confirmed absent: no copy of it exists (`present`, inputs.ddp) and its
+-- workflow is not loading (`blocked_workflows`, finals.ddp). A loading
+-- source cannot prove absence.
 let producer_withdrawn = watches(id, ((fn, key), _)) * !present((fn, key), _)
     * !blocked_workflows(fn, _) |- (id, ());
+
+-- superseded : (admission id, ()). finals.ddp resolves these reviews with
+-- their on_superseded answer unless a rejection arrived first.
 let superseded = replaced_terms + producer_withdrawn | distinct;
+
+-- unverified : (admission id, ()). Every watch that is not verified right
+-- now. finals.ddp ignores an approval vote for these ids.
 let unverified = watches(id, _) * !verified(id, _) |- (id, ());
 
--- Only winning pending tickets create a watch. The same resolution
--- converts or releases the held units and retires the original basis.
+-- ---------------------------------------------------------------------------
+-- 7. Watch lifecycle
+-- ---------------------------------------------------------------------------
+
+-- Only winning pending tickets create a watch. pending_ids (finals.ddp)
+-- lists tickets that won capacity and asked for review; owners (inputs.ddp)
+-- maps the ticket to its decision owner; bases supplies the basis as it
+-- stands in this epoch. The same resolution that converts or releases the
+-- held units (finals.ddp) also removes the watch.
+--
+-- new_watches : (admission id, Basis)
+--
+--   (P1, { producer = (eligible, A), expected = {"service":"rail","cost":4} })
 let new_watches = pending_ids(t, id) * owners(t, owner) * bases(owner, basis) |- (id, basis);
+
+-- continuing_watches : (admission id, Basis). Watches whose review did not
+-- resolve in this epoch.
 let continuing_watches = watches(id, w) * !resolved(id, _) |- (id, w);
+
+-- Closing state for the next epoch. An id becomes pending only in the
+-- epoch its business key binds, so a new watch never duplicates an old one.
 set watches = continuing_watches + new_watches;

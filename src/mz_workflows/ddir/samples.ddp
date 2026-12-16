@@ -1,14 +1,76 @@
--- When can we trust a warehouse count?
+-- ===========================================================================
+-- samples.ddp · When can we trust a warehouse count?
+-- ===========================================================================
+--
+-- Some capacities have no view that the engine can watch. The warehouse
+-- answers only "how many of SKU A are left right now?" when asked. This
+-- file decides when such a count may be used as supply, and when a
+-- count already accounts for units the engine has charged locally, so
+-- the local charge can be retired without counting the same units twice.
 --
 -- Reserve two of ten. The purchase might already have reduced physical
 -- stock to eight even though its reply has not arrived. A count taken
 -- now could charge the same two units twice. Pair each acquisition with
 -- its provider resource and exact target until the provider settles.
 --
+-- The rule is conservative and needs no lock and no lifetime sales counter
+-- (docs/plans/2026-12-15-stock-only.md): a count started at epoch S covers
+-- every purchase that settled at or before S. If any purchase settled after
+-- S, or is still running, the count is discarded and asked again.
+--
+-- This file also decodes provider settlements, because a settled purchase
+-- is what starts the reconciliation.
+--
+-- Place in the program
+--   Reads:    settlements, reports (inputs); busy, tick, clock (inputs.ddp);
+--             acquisitions (set in operations.ddp)
+--   Defines:  provider_slots, external, acquisitions, unfinished_stock,
+--             in_flight, unsettled, remaining_stock, reconcile, samples,
+--             current_counts, sample_deadlines, sampled
+--   Read by:  receipts.ddp (external), operations.ddp (unfinished_stock,
+--             in_flight, remaining_stock, current_counts), finals.ddp
+--             (reconcile), resources.ddp (sampled), dispatch.ddp
+--             (sample_deadlines)
+--   Outputs:  none directly. sample_deadlines feeds "next_timer" in
+--             dispatch.ddp, and sampled reaches "balances" through supply.
+--
+-- ---------------------------------------------------------------------------
+-- Running example
+-- ---------------------------------------------------------------------------
+--
+-- Lanes are written short: stock/A stands for resource/<digest>/A, the
+-- partition for SKU A. Cart C1 buys two units. Its purchase is a provider
+-- resource called buy1 with target t1 (the cart's exact payload).
+--
+--   epoch  event                                       samples   units
+--   5      a count of stock/A returns 10               10        0
+--   6      C1's local commit wins (operations.ddp)     10        2
+--   7      buy1 is assigned to slot 1: in flight       10 (held) 2
+--   9      buy1 settles; old count is dropped          -         2
+--   10     a fresh count is assigned to slot 2         -         2
+--   12     it returns 8 and covers the charge of 2     8         0
+--
+-- Room for new carts is 10 - 2 = 8 at epoch 6 and 8 - 0 = 8 at epoch 12.
+-- From epoch 7 to 11 stock/A has no supply row at all, so new carts wait
+-- rather than trust a number the purchase may or may not have changed.
+
+-- ---------------------------------------------------------------------------
+-- 1. Provider settlements
+-- ---------------------------------------------------------------------------
+
 -- A definitive provider outcome belongs to its original assignment.
 -- The slot, assignment epoch and resource must all match. A withdrawal
 -- during delivery leaves the reservation in force. A skipped delivery
 -- has no settlement and cannot retire a charge.
+--
+-- settlements : (AssignmentId, (resource, Record)). Pulsed in the epoch a
+-- provider reply arrives (providers.py, Settlement.changes). The map
+-- decodes the wire form: the integer kind tag becomes an Operation via
+-- branch, and the success flag picks Success(answer) or Refusal(answer).
+--
+--   ((1, 7), (buy1, Record { owner = (checkout, C1),
+--                            request = { kind = Commit, target = t1, .. },
+--                            outcome = Success(...), .. }))
 let settlements = input "settlements" : (AssignmentId, (Text, WireRecord))
     | map((id, (r, (owner, (kind, name, key, target, update, delay), operation, answer, success, since, expires))) ->
         (id, (r, Record {
@@ -18,14 +80,49 @@ let settlements = input "settlements" : (AssignmentId, (Text, WireRecord))
 
 -- Use the opening set of busy workers. A reply also frees its slot in this
 -- epoch and the slot may be reassigned immediately.
+--
+-- provider_slots : (AssignmentId, resource). Every running Service job,
+-- read from busy (not held), so the job whose settlement arrives in this
+-- epoch is still listed.
+--
+--   ((1, 7), buy1)
+--
+-- external : (resource, Record). A settlement survives only if its
+-- assignment is a running Service job for the same resource. A late or
+-- forged reply for another assignment matches nothing. receipts.ddp merges
+-- these with local verdicts into the permanent receipt store.
+--
+--   (buy1, Record { request = { kind = Commit, target = t1, .. }, .. })
 let provider_slots = busy(id, Service(resource)) |- (id, resource);
 let external = settlements(id, (resource, answer)) * provider_slots(id, resource)
     |- (resource, answer);
+
+-- ---------------------------------------------------------------------------
+-- 2. Purchases that may be changing physical stock
+-- ---------------------------------------------------------------------------
 
 -- An acquisition links a local purchase to the external action that can
 -- change physical stock. Keep the details needed for a fresh count until
 -- that action returns. Even a refusal requires a clean count. The permanent
 -- receipt prevents the purchase from being applied twice.
+--
+-- acquisitions : ((provider resource, target), SampleRequest). Set in
+-- operations.ddp to unfinished_stock plus purchases committed or promoted
+-- in this epoch. The SampleRequest names the lane and units charged, and
+-- how to ask for a count (observable name, its JSON args, the count's TTL).
+--
+--   ((buy1, t1), { lane = stock/A, units = 2, name = inventory,
+--                  args = ["A"], ttl = 30000 })
+--
+-- returned : ((resource, target), ()). Commit settlements this epoch,
+-- success or refusal alike: either way the provider has finished touching
+-- stock.
+--
+-- applied_stock : the acquisitions whose purchase returned (epoch 9).
+-- unfinished_stock : the rest, carried forward by operations.ddp.
+--
+-- busy_resources : (resource, ()). The resources of running Service jobs.
+-- A resource runs at most one job at a time, so at most one row each.
 var acquisitions : ((Text, Json), SampleRequest);
 let returned = external | filter((_, record : Record) -> (record.request.kind, () inject Commit) eq)
     | map((r, record : Record) -> ((r, record.request.target), ()));
@@ -35,13 +132,35 @@ let busy_resources = provider_slots | map((_, r) -> (r, ()));
 
 -- While a purchase might be changing a partition, even an unexpired earlier
 -- count is unsafe as the basis for another purchase.
+--
+-- in_flight : (lane, ()). Lanes with an acquisition whose provider job is
+-- running. An acquisition that is not yet assigned cannot be changing
+-- stock, so it does not count. In the example: epochs 7, 8 and 9 (at 9
+-- busy still opens with the settling job).
+--
+--   (stock/A, ())
 let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
     | join(busy_resources, (_, (k, _)) -> (k, ())) | distinct;
+
+-- ---------------------------------------------------------------------------
+-- 3. Charges that wait for a clean count
+-- ---------------------------------------------------------------------------
 
 -- Remember exactly which charges await a clean sample. A count starting
 -- at S can retire settlements through S. If any purchase is still busy
 -- or settled after S, discard the entire count and ask again. This
 -- conservative rule needs neither cumulative sales nor an external lock.
+--
+-- unsettled : (lane, (units, settled epoch, name, args, ttl)). Local
+-- charges whose purchase has settled but which no clean count has covered
+-- yet. The settled epoch is the epoch the settlement arrived in.
+--
+-- newly_due : the same shape for purchases that settle in this epoch,
+-- stamped with the current epoch by broadcasting the tick.
+--
+--   (stock/A, (2, 9, inventory, ["A"], 30000))        at epoch 9
+--
+-- awaiting = unsettled + newly_due: every charge waiting for a count.
 var unsettled : (Text, (int, int, Text, Text, int));
 let newly_due = applied_stock | map((_, v) -> ((), v))
     | join(tick, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
@@ -49,6 +168,29 @@ let awaiting = unsettled + newly_due;
 
 -- Use the epoch when the count was requested. The time it arrived says
 -- nothing about whether the warehouse had seen a concurrent purchase.
+--
+-- reports : (AssignmentId, (lane, amount, end)). Pulsed when a stock
+-- count returns. A Sample job's resource is the lane itself, and end is
+-- the source time at which the count expires (arrival time plus its TTL).
+-- A negative amount means the count failed.
+--
+--   ((2, 10), (stock/A, 8, 1765843260000))
+--
+-- valid_reports : (lane, (start epoch, amount, end)). Only a report from a
+-- running Service job for that same lane counts. start is the assignment
+-- epoch, the snapshot the count was requested at.
+--
+--   (stock/A, (10, 8, 1765843260000))
+--
+-- overlap : (lane, ()). Some awaiting charge on the lane settled strictly
+-- after the count started. The count may or may not include it, so it can
+-- prove nothing. Had a second cart's purchase of 3 settled at epoch 11,
+-- (stock/A, (3, 11, ..)) would make the count from epoch 10 overlap.
+--
+-- unsafe_sample : overlap or in_flight, as a set of lanes.
+--
+-- clean : (lane, (start, amount, end)). The reports that survive. Every
+-- awaiting charge on a clean lane settled at or before start.
 let reports = input "reports" : (AssignmentId, (Text, int, Millis));
 let valid_reports = reports((slot, start), (k, amount, end)) * provider_slots((slot, start), k)
     |- (k, (start, amount, end));
@@ -62,16 +204,55 @@ let clean = valid_reports(k, v) * !unsafe_sample(k, _) |- (k, v);
 -- settled purchase it covers. Remove the matching local charges in the same
 -- epoch or the next cart would see only six. A failed count cannot retire
 -- any charges.
+--
+-- good : clean reports with amount >= 0.
+-- covered : every awaiting charge on a lane with a good count. Because the
+-- lane is clean, that is all of them.
+--
+--   (stock/A, (2, 9, inventory, ["A"], 30000))        at epoch 12
+--
+-- remaining_stock : awaiting minus covered, the next unsettled. Its lanes
+-- also tell operations.ddp which counts to ask for.
+--
+-- reconcile : (lane, -units). One negative delta per covered charge.
+-- finals.ddp adds it to the opening units, so the charge leaves the local
+-- balance in the same epoch that the count becomes supply.
+--
+--   (stock/A, -2)
 let good = clean | filter((_, (_, amount, _)) -> (amount, 0) ge);
 let covered = awaiting | join(good, (k, (v, _)) -> (k, v));
 let remaining_stock = awaiting - covered;
 set unsettled = remaining_stock;
 let reconcile = covered | map((k, (n, _, _, _, _)) -> (k, (0, n) sub));
 
+-- ---------------------------------------------------------------------------
+-- 4. Remembered counts and the supply they give
+-- ---------------------------------------------------------------------------
+
 -- Zero is a usable count for an empty warehouse. A negative reply means the
 -- count failed. Remember that failure for its time to live (TTL) to avoid
 -- continuously polling, but give admission no supply. A settlement
 -- invalidates an old count immediately.
+--
+-- samples : (lane, (amount, end)). The last clean count per lane, kept
+-- until its end passes on the clock. Failed counts (negative amounts) are
+-- kept too: operations.ddp does not ask again while one is current.
+--
+--   (stock/A, (10, 1765843230000))        epochs 5 to 8
+--   (stock/A, (8, 1765843260000))         from epoch 12
+--
+-- replaced_counts : lanes whose stored count gives way this epoch, because
+-- a purchase on the lane settled (newly_due) or a clean count arrived.
+-- earlier_counts : stored counts that survive. counts_now adds the clean
+-- reports. A lane cannot be both newly due and clean in one epoch (that
+-- would be an overlap), so counts_now keeps at most one row per lane.
+--
+-- current_counts : counts_now whose end is still in the future (broadcast
+-- the clock, keep end > now). Invariant: at most one row per lane.
+--
+-- sample_deadlines : ((), end). dispatch.ddp takes the minimum of these and
+-- other deadlines as "next_timer", so the pump wakes when a count expires
+-- even if no source row changes.
 var samples : (Text, (int, Millis));
 let replaced_counts = (newly_due | map((k, _) -> (k, ())))
     + (clean | map((k, _) -> (k, ()))) | distinct;
@@ -86,5 +267,13 @@ let sample_deadlines = current_counts | map((_, (_, end)) -> ((), end));
 -- A count can remain in memory while delivery is in flight. Withhold it
 -- from new buyers until it is safe to use again or a settlement replaces
 -- it.
+--
+-- usable_counts : current counts on lanes with no purchase in flight. The
+-- 10 stays in samples during epochs 7 and 8 but is not usable.
+--
+-- sampled : (lane, (amount, price)). Usable, non-negative counts as supply
+-- rows with a unit price of 1. resources.ddp merges them into supply.
+--
+--   (stock/A, (8, 1))        from epoch 12
 let usable_counts = current_counts(k, v) * !in_flight(k, _) |- (k, v);
 let sampled = usable_counts | filter((_, (n, _)) -> (n, 0) ge) | map((k, (n, _)) -> (k, (n, 1)));
