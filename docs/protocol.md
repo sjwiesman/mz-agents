@@ -1,5 +1,7 @@
 # Pinned function evaluation
 
+The worker wire contract applies on both branches. The scheduling and SQL details below describe the SQL reference. On this branch [DDIR assignment](../src/mz_workflows/ddir/assignment.ddp) pins the closed cut directly. The [guarded publication model](../formal/MODEL.md#ddir-assignment-and-guarded-publication) defines the checks on returning workers.
+
 The [protobuf contract](../proto/mz_workflows/protocol/runtime.proto) runs over binary WebSocket frames at `/connect`. Run one runtime per installation. Each active connection has one invocation in flight. The runtime caps frames at 8 MiB and defaults to a 30 second timeout per work item. The runtime assumes uninterrupted subscriptions and definitive provider replies.
 
 1. The worker sends a manifest digest in `Hello`. It covers the explicit build ID, schemas, inputs, capabilities and codec version. It does not authenticate the worker.

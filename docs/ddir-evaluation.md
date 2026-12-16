@@ -1,5 +1,7 @@
 # DDIR runtime evaluation
 
+This is the SQL parity baseline at `aca9ba1`. See [the current DDIR measurements](ddir-research.md#measurements) for ranked dispatch and source guards. The general resolver lives in [the reference program](../research/ddir/general.ddp).
+
 The DDIR branch can run the workflow and agent gallery. The most useful simplification is the assignment cut. The dataflow can hand a worker a closed snapshot and keep processing other owners while it runs. Python checks the protocol, moves rows, evaluates application policies and calls providers. The dataflow decides which work is current and which writes survive.
 
 **Recommendation.** Keep this as a separate research runtime. Use it when workers can read each other's results directly and SQL consumers can tolerate mirror lag. Keep the SQL runtime for a query that must see source rows and derived decisions on one timeline. A newer source value can appear beside an older mirrored decision. A binding guard protects an already admitted identity. It cannot give an arbitrary SQL join a cross-engine snapshot.

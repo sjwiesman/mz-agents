@@ -80,8 +80,8 @@ let conflicts = (claims | join(taken_keys, (_, (t, _)) -> (t, ())))
 let contenders = entries | map((t, _) -> (t, ())) | distinct;
 let possible = contenders - (contenders | join(conflicts, (t, _) -> (t, ())));
 
--- Recompute denials from the current guess of earlier successes. Like
--- the OCC resolver, each verdict depends strictly on smaller tickets.
+-- Recompute denials from the current guess of earlier successes. Each
+-- verdict depends strictly on smaller tickets in this cut.
 -- A denied ticket still binds its fallback. A stale ticket binds nothing.
 admit: {
     let winners = possible - (possible | join(retry, (t, _) -> (t, ())));
@@ -156,7 +156,7 @@ let final_drivers = driving | map(((fn, k), v) -> (fn, (k, v)))
     | join(final_names, (fn, ((k, v), _)) -> ((fn, k), v));
 let valid_members = members | map((o, _) -> (o, ())) | distinct;
 let malformed = final_drivers - (final_drivers | join(valid_members, (o, (v, _)) -> (o, v)));
-let revision = resolve::accepted | filter((t, _) -> (t, 0) eq) | map((_, _) -> ((), ())) | distinct;
+let revision = edits | map((_, _) -> ((), ())) | distinct;
 var parked : ((), (List(int), List(int)));
 let still_parked = parked - (parked | join(revision, (_, (o, _)) -> ((), o)));
 let asleep_final = still_parked + (waiting | join(owners, (_, (_, o)) -> ((), o))) | distinct;

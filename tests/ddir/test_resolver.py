@@ -6,7 +6,9 @@ from random import Random
 import pytest
 
 from mz_workflows.ddir.codec import Update, term
-from mz_workflows.ddir.server import RESOLVER, ServerError, pulse, server
+from mz_workflows.ddir.engine import INPUTS, program
+from mz_workflows.ddir.server import ServerError, pulse, server
+from research.ddir.probes import GENERAL
 
 
 @pytest.fixture(params=[1, 4])
@@ -17,7 +19,7 @@ def workers(request):
 def test_resolver(workers):
     async def check():
         rng = Random(713)
-        async with server(RESOLVER, 1, workers) as db:
+        async with server(GENERAL, 1, workers) as db:
             heads = {}
             for epoch in range(1, 101):
                 changes = []
@@ -81,7 +83,7 @@ def test_bounds():
 
 def test_dependencies_and_compaction(workers):
     async def check():
-        async with server(RESOLVER, 1, workers) as db:
+        async with server(GENERAL, 1, workers) as db:
             # Odd tickets win. Each even ticket loses its read, so its
             # proposed write cannot block the next ticket in this chain.
             changes = []
@@ -107,5 +109,40 @@ def test_dependencies_and_compaction(workers):
             assert len(await db.peek("current", 13)) == 16
             with pytest.raises(ServerError, match="read floor"):
                 await db.peek("current", 11, key)
+
+    asyncio.run(check())
+
+
+def test_guarded_publication(workers):
+    async def check():
+        # Use the installed channel numbers. No dependency on the
+        # isolated benchmark's renumbering or serial access format.
+        probe = program(1) + '\noutput "winners" = owners;\noutput "versions" = latest;\n'
+        async with server(probe, INPUTS, workers) as db:
+            key = ("$input", "x")
+            ready = ("$blocked", "prices")
+            await db.advance([*pulse(0, key, 1, 1)])
+            await db.advance([*pulse(0, key, 2, 2)])
+            await db.advance([*pulse(0, key, 3, 3)])
+            await db.request("trim mw::versions 3")
+            # One ABA, two failed checks in the same ticket, a read of
+            # the newest version and an ordinary unguarded completion.
+            rows = [*pulse(0, ready, 4, 4)]
+            for t in range(1, 6):
+                rows.extend(pulse(30, t, ("job", str(t)), 4))
+            for t, k, pin in [
+                (1, key, 1),
+                (2, key, 2),
+                (2, ready, 2),
+                (3, key, 3),
+                (4, ready, 3),
+                (3, ("$input", "absent"), 3),
+            ]:
+                rows.extend(pulse(29, k, (t, pin), 4))
+            await db.advance(reversed(rows))
+            assert set(await db.peek("winners", 4)) == {Update(t, ("job", str(t))) for t in (3, 5)}
+            await db.advance()
+            assert not await db.peek("winners", 5)
+            assert set(await db.peek("versions", 5)) == {Update(key, 3), Update(ready, 4)}
 
     asyncio.run(check())

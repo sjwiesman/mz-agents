@@ -15,7 +15,7 @@ from .server import pulse
 
 
 def project(app: App, updates: list[tuple[int, Update]], epoch: int):
-    """Ticket zero advances revision guards even for deletions and ABA changes."""
+    """Advance revision guards even for deletions and ABA changes."""
     guards = set()
     tracked = app.guarded_sources() | {c.over.name for c in app.capacities.values()}
     for channel, row in updates:
@@ -53,7 +53,7 @@ def project(app: App, updates: list[tuple[int, Update]], epoch: int):
                 assert isinstance(member, str)
                 yield 16, Update((fn.name, key), (fn.name, member), row.diff)
     for guard in guards:
-        yield from pulse(0, (0, guard, 1), (epoch - 1, epoch, ""), epoch)
+        yield from pulse(0, guard, epoch, epoch)
 
 
 def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
@@ -72,7 +72,7 @@ def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
             guards.update({("$input", f"{len(source)}:{source}{key}"), ("$blocked", source)})
             yield from pulse(19, ticket, (lane, leg.consumed, leg.credited, int(pending is not None)), epoch)
     for guard in guards:
-        yield from pulse(0, (ticket, guard, 0), (job.epoch, epoch, ""), epoch)
+        yield from pulse(29, guard, (ticket, job.epoch), epoch)
     for body in proposal.writes.values():
         data = json.loads(body)
         yield from pulse(

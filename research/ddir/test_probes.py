@@ -7,11 +7,10 @@ from random import Random
 import pytest
 
 from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.server import RESOLVER, pulse, server
-from tests.ddir import test_assignment
+from mz_workflows.ddir.server import pulse, server
 
 from .guards import measure
-from .probes import GUARDS, ROOT, ranked
+from .probes import GENERAL, GUARDS, ROOT
 
 
 @pytest.fixture(params=[1, 4])
@@ -19,13 +18,8 @@ def workers(request):
     return request.param
 
 
-def test_rank(monkeypatch, workers):
-    monkeypatch.setattr(test_assignment, "PROGRAM", ranked(4))
-    test_assignment.test_parallel_assignment(workers)
-
-
 def test_guards(workers):
-    for program in (GUARDS, RESOLVER):
+    for program in (GUARDS, GENERAL):
         asyncio.run(measure(program, workers, 16, turns=55))
 
 
@@ -33,9 +27,18 @@ def test_two_writers_need_general_occ():
     # Outside the pump's contract. Pin the counterexample to prevent
     # treating the specialization as a general transaction protocol.
     async def check():
-        for program, expected in ((RESOLVER, [Update(2)]), (GUARDS, [])):
-            async with server(program, 1) as db:
-                await db.advance([row for t in (1, 2) for row in pulse(0, (t, ("job", "x"), 1), (0, 1, str(t)), 1)])
+        for program, count, expected in (
+            (GENERAL, 1, [Update(2)]),
+            (GUARDS + '\noutput "retry" = stale_replies;\n', 3, []),
+        ):
+            async with server(program, count) as db:
+                rows = []
+                for t in (1, 2):
+                    if count == 1:
+                        rows.extend(pulse(0, (t, ("job", "x"), 1), (0, 1, str(t)), 1))
+                    else:
+                        rows.extend(pulse(2, t, ("job", "x"), 1))
+                await db.advance(rows)
                 assert await db.peek("retry", 1) == expected
 
     asyncio.run(check())

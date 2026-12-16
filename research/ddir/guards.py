@@ -5,12 +5,12 @@ from random import Random
 from time import perf_counter
 
 from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.server import RESOLVER, pulse, server
+from mz_workflows.ddir.server import pulse, server
 
-from .probes import GUARDS, summary
+from .probes import GENERAL, GUARDS, summary
 
 
-def trace(size, turns, seed=187):
+def trace(size, turns, general, seed=187):
     # Disjoint jobs with arbitrary overlapping source reads. A job may
     # only start at or after that owner's last reply. Its read set is
     # discovered at return. Include deletions and ABA as blind revisions.
@@ -24,8 +24,7 @@ def trace(size, turns, seed=187):
         retry = set()
         for k in rng.sample(keys, 4):
             revisions[k] = e
-            batch.extend(pulse(0, (0, k, 1), (e - 1, e, ""), e))
-            accepted.add(Update(0, (k, (e, ""))))
+            batch.extend(pulse(0, (0, k, 1), (e - 1, e, ""), e) if general else pulse(0, k, e, e))
         if e > 1:
             for t, i in enumerate(rng.sample(range(4 * size), size), 1):
                 owner = ("job", str(i))
@@ -33,21 +32,28 @@ def trace(size, turns, seed=187):
                 last_reply[owner] = e
                 reads = rng.sample(keys, 0 if i % 2 else 4)
                 for k in reads:
-                    batch.extend(pulse(0, (t, k, 0), (pin, e, ""), e))
-                batch.extend(pulse(0, (t, owner, 1), (pin, e, str(e)), e))
+                    batch.extend(pulse(0, (t, k, 0), (pin, e, ""), e) if general else pulse(1, k, (t, pin), e))
+                batch.extend(pulse(0, (t, owner, 1), (pin, e, str(e)), e) if general else pulse(2, t, owner, e))
                 if any(revisions.get(k, 0) > pin for k in reads):
                     retry.add(Update(t))
                 else:
-                    accepted.add(Update(t, (owner, (e, str(e)))))
+                    accepted.add(Update(t, owner))
         rng.shuffle(batch)
         yield e, batch, accepted, retry
 
 
 async def measure(program, workers, size, turns=35):
-    scope = "resolve::" if program == RESOLVER else ""
+    general = program == GENERAL
+    if general:
+        program += """
+output "won" = resolve::accepted | filter((t, _) -> (t, 0) gt)
+    | map((t, (owner, _)) -> (t, owner));
+"""
+    else:
+        program += '\noutput "won" = owners;\noutput "retry" = stale_replies;\n'
     times = []
-    async with server(program + f'\noutput "won" = {scope}accepted;\n', 1, workers) as db:
-        for e, rows, accepted, retry in trace(size, turns):
+    async with server(program, 1 if general else 3, workers) as db:
+        for e, rows, accepted, retry in trace(size, turns, general):
             start = perf_counter()
             await db.advance(rows)
             times.append((perf_counter() - start) * 1000)
@@ -61,7 +67,7 @@ async def main():
     print("workers,jobs,occ_p50_ms,occ_p95_ms,guards_p50_ms,guards_p95_ms", flush=True)
     for workers in (1, 4):
         for size in (8, 64, 256):
-            old = await measure(RESOLVER, workers, size)
+            old = await measure(GENERAL, workers, size)
             new = await measure(GUARDS, workers, size)
             print(workers, size, *old, *new, sep=",", flush=True)
 

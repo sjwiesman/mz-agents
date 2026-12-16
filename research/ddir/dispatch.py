@@ -4,10 +4,10 @@ import asyncio
 from time import perf_counter
 
 from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, PROGRAM
+from mz_workflows.ddir.engine import INPUTS, program
 from mz_workflows.ddir.server import pulse, server
 
-from .probes import ranked, summary
+from .probes import recursive, summary
 
 
 async def measure(program, slots, backlog, workers, turns=35):
@@ -42,8 +42,8 @@ async def main():
     print("workers,slots,owners,recursive_p50_ms,recursive_p95_ms,rank_p50_ms,rank_p95_ms", flush=True)
     for workers in (1, 4):
         for slots, backlog in [(1, 512), (8, 512), (32, 512), (32, 8), (32, 4096)]:
-            old = await measure(PROGRAM, slots, backlog, workers)
-            new = await measure(ranked(slots), slots, backlog, workers)
+            old = await measure(recursive(slots), slots, backlog, workers)
+            new = await measure(program(slots), slots, backlog, workers)
             print(workers, slots, backlog, *old, *new, sep=",", flush=True)
 
 

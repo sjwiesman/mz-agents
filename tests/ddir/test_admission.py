@@ -8,7 +8,7 @@ from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
 from mz_workflows import App, Ctx
 from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, PROGRAM
+from mz_workflows.ddir.engine import INPUTS, program
 from mz_workflows.ddir.server import pulse, server
 from mz_workflows.sdk import worker
 from tests.ddir.test_quote import Order, Rate, running, wait
@@ -74,7 +74,7 @@ def test_overlapping_pages_are_indivisible(mz):
 @pytest.mark.parametrize("workers", [1, 4])
 def test_ordered_admission_and_fleeting_vote(workers):
     async def run():
-        async with server(PROGRAM, INPUTS, workers) as db:
+        async with server(program(1), INPUTS, workers) as db:
             rows = [(6, Update((), 100)), (1, Update(("cap", "x"), "value")), (15, Update(("cap", "x"), ("x", 10, 1)))]
             await db.advance(rows)
             edits = []
@@ -82,7 +82,7 @@ def test_ordered_admission_and_fleeting_vote(workers):
             # Its denial leaves enough for a hold but not for the last request.
             for t, units, credit, pending in [(1, 11, 6, 0), (2, 6, 0, 1), (3, 5, 0, 0)]:
                 key = ("claim", str(t))
-                edits.extend(pulse(0, (t, key, 1), (1, 2, ""), 2))
+                edits.extend(pulse(30, t, key, 2))
                 edits.extend(pulse(18, t, (key, str(t), "{}", "yes", "no", pending), 2))
                 edits.extend(pulse(19, t, ("x", units, credit, pending), 2))
             edits.extend(pulse(20, 2, (("vote", "2", "approve"), (1, "yes")), 2))

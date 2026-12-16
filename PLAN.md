@@ -6,7 +6,7 @@ Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) on `ddir-r
 
 ### Stage 0
 
-[The resolver](src/mz_workflows/ddir/resolver.ddp) carries winning versions and values across epochs. Run `scripts/build_ddir.sh` and `uv run pytest -q tests/ddir/test_resolver.py`. The tests compare 100 epochs to a serial execution on one and four dataflow workers and hold a delayed read through an update and compaction.
+[The general reference](research/ddir/general.ddp) carries winning versions and values across epochs. The installed [resolver](src/mz_workflows/ddir/resolver.ddp) keeps guarded source versions only. Run `scripts/build_ddir.sh` and `uv run pytest -q tests/ddir/test_resolver.py`. The tests compare 100 epochs to a serial execution on one and four dataflow workers and hold a delayed read through an update and compaction.
 
 ### Stage 1
 
@@ -34,9 +34,13 @@ The [CLI test](tests/ddir/test_cli.py) runs install, run, serve and maintain in 
 
 [The evaluation](docs/ddir-evaluation.md) compares the same quote, loop, trading and scripted freight workloads on the SQL and DDIR branches. It includes a separate fixed-key retention probe, reproduction commands and limits on interpreting the timing results.
 
+## Ranked dispatch and source guards
+
+The [formal model](formal/MODEL.md#ddir-assignment-and-guarded-publication) checks the conditions for dropping the recursive matching and ordinary owner conflict loops. The listener supplies its lifetime pool limit to [assignment](src/mz_workflows/ddir/assignment.ddp). It validates exclusive owners and exact completions before forwarding [guarded writes](src/mz_workflows/ddir/resolver.ddp). Business admission retains its own ordering and resource checks. [Measurements and reproduction](docs/ddir-research.md#measurements) cover both substitutions.
+
 ## DDIR research
 
-[Source-time decisions and runtime simplifications](docs/ddir-research.md) compares rank matching and source guards with the installed engine. The [standalone programs](research/ddir/) test capturing first and stable offers and booking from a shared lane. These are research results. The stage 0–6 runtime remains in place.
+The [standalone programs](research/ddir/) test capturing first and stable offers and booking from a shared lane. [Source-time decisions](docs/ddir-research.md) describes the proposed SDK and open questions.
 
 ## Reference material
 

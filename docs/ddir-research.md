@@ -1,6 +1,6 @@
 # What can a workflow remember?
 
-**Research on the DDIR branch, December 2026.** These [experiments](../research/ddir/) run alongside the [installed engine](../src/mz_workflows/ddir/engine.py). They leave the runtime and SDK unchanged.
+**Research on the DDIR branch, December 2026.** The [installed engine](../src/mz_workflows/ddir/engine.py) uses ranked matching and guarded publication. The [source-time experiments](../research/ddir/) are standalone. The SDK has no capture API.
 
 Imagine a freight desk willing to pay up to $5 per pallet. Every worker is busy. The price goes from $9 to $4 and back to $9.
 
@@ -11,7 +11,7 @@ Imagine a freight desk willing to pay up to $5 per pallet. Every worker is busy.
 | Did that price hold for a full minute? | No, if it lasted only a few milliseconds. A scheduled check can tell. |
 | Did I get space on the truck? | Only if an allocation won at the same time. Remembering a price alone gives no right to use it. |
 
-**Recommendation.** Ship the simpler worker matcher first. Prototype one new user concept, a view that keeps the first eligible row per business key. Keep general OCC as a reference while we test a smaller conflict rule. Keep multi-resource admission separate.
+**Next research question.** Can a view that keeps the first eligible row per business key serve as a workflow driver? Keep multi-resource admission separate.
 
 ## What changes when a view can remember
 
@@ -95,21 +95,21 @@ Do not expose a free-standing balance mutator yet. To integrate, give standing r
 
 ### Match workers by rank
 
-[Assignment](../src/mz_workflows/ddir/assignment.ddp) picks the oldest waiting owner and the lowest free slot, removes both and repeats inside a recursive scope. Neither choice changes the order of the rest. [rank.ddp](../research/ddir/rank.ddp) computes two sorted prefixes and joins them by position. If two slots are free, only the first two owners can match. Every selected job keeps the same snapshot, fairness and reservation rules.
+The [recursive reference](../research/ddir/recursive.ddp) picks the oldest waiting owner and the lowest free slot, removes both and repeats. Neither choice changes the order of the rest. [Assignment](../src/mz_workflows/ddir/assignment.ddp) computes two sorted prefixes and joins them by position. If two slots are free, only the first two owners can match. Every selected job keeps the same snapshot, fairness and reservation rules.
 
-`reduce(limit K, ...)` bounds the prefix passed to the ranking code. The backing arrangement still stores the queue. One group orders all owners, so this is still a global decision. K is a literal at program load. The installed listener admits workers dynamically. Establish a real pool bound or use an explicit dispatch batch size with more turns when work remains. An arbitrary cap could strand free slots on a quiet system.
+`reduce(limit K, ...)` bounds the prefix passed to the ranking code. The backing arrangement still stores the queue. One group orders all owners, so this is still a global decision. K is the configured listener limit, supplied as a literal at program load. A [late connection test](../tests/ddir/test_assignment.py) keeps one slot busy while the other 39 join and checks all free slots get work on that cut.
 
 ### Keep OCC only where there is a race
 
-A surprising property of the [pump](../src/mz_workflows/ddir/engine.py) is that it gives the [general resolver](../src/mz_workflows/ddir/resolver.ddp) a restricted set of transactions.
+The [formal proof](../formal/MODEL.md#ddir-assignment-and-guarded-publication) identifies when a check of source revisions gives the same verdicts as the [general resolver](../research/ddir/general.ddp).
 
-1. An assignment keeps its owner busy through its completion. Each accepted worker response writes one owner. Two valid concurrent responses cannot write that owner. A later assignment can start in the completion cut and sees that cut's changes.
-2. Only ticket zero writes [source revision keys](../src/mz_workflows/ddir/admission.py), including withdrawals and readiness changes. Permanent proposals can read those keys. The source and owner namespaces are disjoint.
+1. Each workflow response writes one owner. The [pump](../src/mz_workflows/ddir/engine.py) checks that every active slot and owner is unique and that each response matches its active assignment. A later assignment can start in the completion cut and sees that cut's changes.
+2. Only [source edits](../src/mz_workflows/ddir/admission.py) advance guarded keys, including withdrawals and readiness changes. Permanent proposals can read those keys. The inputs for revisions, reads and completed owners are separate.
 3. Competing final identities, absent output reads, pages and resource claims are resolved separately by admission. Ordinary results still pass through [graph validity](../src/mz_workflows/ddir/graph.ddp). A newly installed graph can already be stale.
 
-Given valid pins and one completion per assignment, no returning worker can veto another worker in this first resolver. [guards.ddp](../research/ddir/guards.ddp) keeps just the most recent source change per guarded key. Reject a whole proposal if any of its keys changed after its pin, **including in this cut**. A change from A to B to A still invalidates it. This saves the recursive conflict loop and the persistent owner heads. The private `current` output becomes source versions only. The installed pump only trims that output.
+[Source guards](../src/mz_workflows/ddir/resolver.ddp) keep just the most recent source change per guarded key. Reject a whole proposal if any of its keys changed after its pin, **including in this cut**. A change from A to B to A still invalidates it. The engine needs no recursive owner conflict loop, persistent owner version index or private current and retry outputs. Guarded source revisions, including absences, can still grow with the number of distinct keys.
 
-This still performs optimistic validation. It relies on the scheduler for write exclusion. The [counterexample](../research/ddir/test_probes.py) sends two simultaneous writes to one owner. The general resolver retries ticket 2. The specialization accepts both. Before adoption, enforce one valid completion per active assignment, reject malformed pins and duplicate owners, and make the restricted write shape explicit at the input boundary. Keep the general resolver if we introduce speculative duplicate workers, shared writable nodes or multi-owner writes. The experiment does not retire old source keys or prove the new invariants.
+The [counterexample](../research/ddir/test_probes.py) bypasses the pump and sends two simultaneous writes to one owner. The general resolver retries ticket 2. The narrower rule would accept both. The installed pump rejects duplicate assignment or completion as a protocol error. Speculative duplicate workers, shared writable nodes or multi-owner writes would require arbitration again.
 
 ### Keep the clocks straight
 
@@ -128,33 +128,50 @@ For immediate capture, the existing pump already preserves distinct source chang
 
 ## Measurements
 
-Local Apple M4 Max, vendored release server. Values are milliseconds per cut, **median / p95**. The tables show the first run per configuration, with five warm-up cuts and 30 timed samples. A second run of the 4,096-owner case with one dataflow worker measured 23.21 ms versus 4.17 ms at the median. Times include the Python client, local server protocol, input sealing and [spin](../vendor/differential-dataflow/interactive/server/README.md). They exclude Materialize, mirror writes, worker code and server startup. These measurements compare operators within DDIR. They do not predict end-to-end latency.
+Local Apple M4 Max, vendored release server. Values are milliseconds per cut, **median / p95**. Each configuration uses five warm-up cuts and 30 timed samples. Times include the Python client, local server protocol, input sealing and [spin](../vendor/differential-dataflow/interactive/server/README.md). The operator comparisons exclude Materialize, mirror writes, worker code and server startup.
 
 | Dataflow workers | Free slots | Owners | Recursive pairing | Rank pairing |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1 | 512 | 3.30 / 3.76 | 2.93 / 3.21 |
-| 1 | 8 | 512 | 5.94 / 6.25 | 3.22 / 3.60 |
-| 1 | 32 | 512 | 15.33 / 15.91 | 3.81 / 4.22 |
-| 1 | 32 | 8 | 3.90 / 4.26 | 2.78 / 3.04 |
-| 1 | 32 | 4096 | 23.08 / 24.30 | 3.97 / 4.32 |
-| 4 | 32 | 4096 | 24.14 / 25.50 | 4.55 / 5.03 |
+| 1 | 1 | 512 | 3.12 / 3.40 | 2.94 / 3.37 |
+| 1 | 8 | 512 | 5.87 / 6.34 | 3.08 / 3.49 |
+| 1 | 32 | 512 | 15.30 / 15.95 | 3.75 / 4.21 |
+| 1 | 32 | 8 | 3.83 / 4.17 | 2.87 / 3.34 |
+| 1 | 32 | 4096 | 22.96 / 24.13 | 4.04 / 4.33 |
+| 4 | 32 | 4096 | 24.35 / 28.52 | 4.41 / 5.08 |
 
 [Dispatch](../research/ddir/dispatch.py) loads the full graph, continuously returns assigned slots without a proof and drains the assignment tail inside the timer. The queue oracle checked every assignment across 700 cuts, including warm-ups and configurations omitted above. A separate randomized check changes drivers and includes partial returns and duplicate completions. The benefit grows when many slots are available. Four dataflow workers did not improve these small global reductions.
 
 | Dataflow workers | Returning jobs | General resolver | Source guards |
 | ---: | ---: | ---: | ---: |
-| 1 | 8 | 1.67 / 1.97 | 1.34 / 1.59 |
-| 1 | 64 | 7.43 / 8.17 | 5.67 / 6.34 |
-| 1 | 256 | 26.57 / 27.47 | 20.64 / 21.75 |
-| 4 | 256 | 25.69 / 28.04 | 20.40 / 21.81 |
+| 1 | 8 | 1.67 / 1.92 | 0.84 / 1.17 |
+| 1 | 64 | 7.61 / 8.32 | 2.97 / 3.31 |
+| 1 | 256 | 27.19 / 28.28 | 9.78 / 10.37 |
+| 4 | 256 | 26.72 / 29.40 | 9.87 / 11.19 |
 
-[Guards](../research/ddir/guards.py) isolates the resolver. Four source keys change per cut. Jobs write distinct owners and check either zero or four source keys. A serial oracle checks exact accepted writes and retries outside the timer. The test uses synthetic valid pins. The public result and graph checks come from the separate integration run.
+[Guards](../research/ddir/guards.py) isolates the resolver. Four source keys change per cut. Jobs write distinct owners and check either zero or four source keys. A serial oracle checks accepted owner tickets and retries outside the timer. The comparison includes the narrower input records and removal of output indexes. It cannot isolate the cost of recursion alone.
+
+### Time through the SQL mirror
+
+The [quote benchmark](../scripts/compare_runtime.py) ran three times per version with four WebSocket workers and one dataflow worker. In the first two pairs we ran the baseline at `ad60968` first. We reversed the order for the last pair. Some runs overlapped TLC. Host load varied. Every run made 229 Python calls and 687 keyed peeks across 129 epochs.
+
+These are the medians of each run’s p50 and p95 in milliseconds. The first two rows include the SQL mirror and polling for visible answers. The other rows time individual stages.
+
+| Workload | General OCC and recursive pairing | Source guards and ranked pairing |
+| --- | ---: | ---: |
+| One order | 119.54 / 146.94 | 117.13 / 127.45 |
+| Eight orders | 212.88 / 241.48 | 210.73 / 236.64 |
+| Batch advancement | 8.70 / 13.21 | 7.67 / 9.71 |
+| Nonempty SQL mirror write | 18.46 / 68.29 | 18.15 / 67.77 |
+
+The median batch advance fell about 12%. End-to-end medians moved by only 1–2%, less than the variation between runs. The one-order p95 reached 207.84 ms on one run with the new engine. Five updates while holding an old read pin took a median 1,173 ms before and 1,169 ms after. The strongest evidence for a speedup is in the high-contention operator tests. These small quote runs do not establish a general latency improvement.
+
+### Source-time experiment
 
 [Stable offers](../research/ddir/dwell.py) compares a clock join to `delay` on a source clock. With 10,000 unchanged offers on one worker, quiet cuts measured **1.05 / 1.15** versus **0.77 / 0.86**. Both captured all 10,000 offers at 37. This small improvement alone would be a weak reason to change clocks. The stronger result is the ability to skip empty times entirely and retain the exact deadline.
 
 ## Reproduce
 
-Run from the DDIR checkout. The first group needs the vendored server only. The last two commands also need a local Materialize accepting the test connection or `MZ_URL`.
+Run from the DDIR checkout. The first group needs the vendored server only. The last three commands also need a local Materialize accepting the test connection or `MZ_URL`.
 
 ```sh
 scripts/build_ddir.sh --release
@@ -165,14 +182,13 @@ uv run python -m research.ddir.guards
 uv run python -m research.ddir.dwell
 
 uv run python -m research.ddir.first
-MZ_REQUIRED=1 uv run python -m research.ddir.check_runtime
+MZ_REQUIRED=1 uv run pytest -q tests/ddir
+uv run python -m scripts.compare_runtime
 ```
 
-The 13 research tests cover one and four workers, a serial model of 107 freight cuts, stable payloads, ambiguous keys, frontier jumps and the two-writer counterexample. The [integration harness](../research/ddir/check_runtime.py) substitutes both runtime experiments in process. All 22 selected DDIR tests passed, including an ABA race, admission, graph repair and provider delivery. The CLI starts a fresh interpreter and would load the installed program. The general resolver tests allow transactions outside the restricted contract. The harness excludes those two files.
+The research tests cover one and four workers, a serial model of 107 freight cuts, stable payloads, ambiguous keys, frontier jumps and the two-writer counterexample. The [runtime suite](../tests/ddir/) covers the installed graph and compares the general reference separately.
 
-## Order of work
+## Open experiments
 
-1. Integrate rank matching with an explicit bound and a test for more connected slots than the bound. Compare time through the SQL mirror under backpressure.
-2. Expose the first captured row as a workflow driver and indexed output. Hold every worker busy during the one-cut offer. Verify exactly one delivery request and its original terms after release. Include duplicate, blocked and withdrawn keys.
-3. Validate the source guard specialization against the formal model and the full workload suite before removing any OCC machinery. Compare retained state with many short-lived owners.
-4. Add stable intervals only after a source-time adapter passes the sparse frontier test with real subscription progress. Try standing allocation last, against a balance shared with ordinary final decisions.
+1. Expose the first captured row as a workflow driver and indexed output. Hold every worker busy during the one-cut offer. Verify exactly one delivery request and its original terms after release. Include duplicate, blocked and withdrawn keys.
+2. Add stable intervals only after a source-time adapter passes the sparse frontier test with real subscription progress. Try standing allocation against a balance shared with ordinary final decisions.

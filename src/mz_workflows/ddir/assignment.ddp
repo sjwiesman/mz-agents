@@ -20,24 +20,33 @@ let arrivals = needed - (needed | join(still_waiting, (o, _) -> (o, ())));
 let entering = arrivals | map((o, _) -> ((), o)) | join(tick, (_, (o, e)) -> (o, e));
 let line = still_waiting + entering;
 
--- Each inner round takes the oldest owner and the lowest free slot.
--- Subtract pairs already chosen in this epoch before picking another.
--- If K workers are free, at most K rounds select work, regardless of the
--- size of the backlog. Every selected worker sees the same closed cut.
-pair: {
-    let used = matched | map((_, slot) -> (slot, ()));
-    let remaining = free - (free | join(used, (slot, _) -> (slot, ())));
-    let available = line - (line | join(matched, (o, (age, _)) -> (o, age)));
-    let worker = remaining | map((slot, _) -> ((), slot)) | min;
-    let job = available | map((o, age) -> ((), (age, o))) | min;
-    let next_pair = job | join(worker, (_, ((_, o), slot)) -> (o, slot));
-    set matched = matched + next_pair | distinct;
-}
+-- How many dispatch rounds does a cut need?
+--
+-- The queue has one entry per owner. The free set has one entry per
+-- slot. Pairing the least of each, then repeating, is exactly a zip
+-- of the sorted prefixes. The ordering is (arrival, owner) on the job
+-- side and slot number on the other side.
+--
+-- At most K jobs can start. K is the listener limit, a literal
+-- in the loaded program. Keeping just the first K avoids collecting an
+-- unbounded backlog into a single list. Every value has weight one here.
+let jobs = line | map((owner, age) -> ((), (age, owner)))
+    | reduce(limit WORKERS, (_, xs) -> ((0, xs len) range, xs) zip
+        map ((rank, ((_, owner), _)) -> ((rank, owner), 1)))
+    | map((_, pair) -> pair);
+let workers = free | map((slot, _) -> ((), slot))
+    | reduce(limit WORKERS, (_, xs) -> ((0, xs len) range, xs) zip
+        map ((rank, (slot, _)) -> ((rank, slot), 1)))
+    | map((_, pair) -> pair);
+
+-- Join on rank to truncate to the shorter prefix. A direct zip of
+-- unequal lists would pad missing elements with zero, a valid slot!
+let matched = jobs(i, owner) * workers(i, slot) |- (owner, slot);
 
 -- A paired owner leaves the queue. Its assignment stays in busy until
 -- a matching completion arrives, even if the driver disappears meanwhile.
-set queued = line - (line | join(pair::matched, (o, (age, _)) -> (o, age)));
-let selected = pair::matched | map((o, slot) -> ((), (o, slot)))
+set queued = line - (line | join(matched, (o, (age, _)) -> (o, age)));
+let selected = matched | map((o, slot) -> ((), (o, slot)))
     | join(tick, (_, ((o, slot), e)) -> (o, (slot, e)));
 let assigned = selected | join(ready_jobs, (o, (id, v)) -> (id, (o, v)));
 set busy = held + (assigned | map((id, (o, _)) -> (id, o)));

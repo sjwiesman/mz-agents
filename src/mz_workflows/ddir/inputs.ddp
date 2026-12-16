@@ -46,8 +46,3 @@ let present = counts
     | join(drivers, (_, (k, fn)) -> ((fn, k), ()));
 let blocked_drivers = drivers
     | join(blocked_sources, (_, (fn, ())) -> (fn, ()));
-
--- A source revision uses ticket zero. It can invalidate a permanent
--- decision, but it cannot supply a node or a receipt.
-let owners = resolve::accepted | filter((t, _) -> (t, 0) gt)
-    | map((t, (owner, _)) -> (t, owner));

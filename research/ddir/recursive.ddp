@@ -1,0 +1,14 @@
+-- Each inner round takes the oldest owner and the lowest free slot.
+-- Subtract pairs already chosen in this epoch before picking another.
+-- If K workers are free, at most K rounds select work, regardless of the
+-- size of the backlog. Every selected worker sees the same closed cut.
+pair: {
+    let used = matched | map((_, slot) -> (slot, ()));
+    let remaining = free - (free | join(used, (slot, _) -> (slot, ())));
+    let available = line - (line | join(matched, (o, (age, _)) -> (o, age)));
+    let worker = remaining | map((slot, _) -> ((), slot)) | min;
+    let job = available | map((o, age) -> ((), (age, o))) | min;
+    let next_pair = job | join(worker, (_, ((_, o), slot)) -> (o, slot));
+    set matched = matched + next_pair | distinct;
+}
+let matched = pair::matched;

@@ -4,7 +4,7 @@
 
 Build the [vendored DDIR server](vendor/README.md) with Rust and Cargo. Run `scripts/build_ddir.sh --release` for an optimized build or `scripts/build_ddir.sh` for a debug build, then paste the printed export into your shell. The server builds from this checkout.
 
-[What can a workflow remember?](docs/ddir-research.md) explores capturing a fleeting offer, waiting for stable prices and allocating capacity before a worker is free. It also measures two simpler runtime designs. These are separate experiments.
+[What can a workflow remember?](docs/ddir-research.md) explores capturing a fleeting offer, waiting for stable prices and allocating capacity before a worker is free. It also measures the ranked matcher and source guards used here. The capture examples remain standalone experiments.
 
 ## Where DDIR differs from SQL
 
@@ -14,8 +14,8 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | --- | --- | --- |
 | Who chooses work | A subscription hints at a job. Python opens a new transaction and reads the work again. | [Assignment](src/mz_workflows/ddir/assignment.ddp) pairs a free slot with a current driver. Its output time is the snapshot pin. Queued demand has no pin yet. |
 | What `read_at` means | A Materialize read timestamp pins the worker's transaction. | `ctx.read_at` still counts source milliseconds for deadlines. The runtime privately pins DDIR epoch E. Every dynamic lookup uses `as-of E`. Several epochs can share one source time. |
-| Who goes first | Dispatch follows the subscription queue. | Free slots go to the oldest waiting owners. An owner that immediately needs another attempt goes to the back. Tickets within a reply batch follow arrival order. |
-| How results commit | A relay writes timestamps back to tables. SQL resolves the surviving prefix and maintenance copies checkpoints. | The [resolver](src/mz_workflows/ddir/resolver.ddp) checks one closed batch against the prior heads. Successful writes feed the next epoch. A worker reply always enters a later epoch. |
+| Who goes first | Dispatch follows the subscription queue. | DDIR pairs the oldest waiting owners with free slots by rank. The listener’s worker limit bounds both sorted lists. An immediate retry goes to the back. Tickets within a reply batch follow arrival order. |
+| How results commit | A relay writes timestamps back to tables. SQL resolves the surviving prefix and maintenance copies checkpoints. | Only one assignment can write an owner. The pump checks the exact reply. [Source guards](src/mz_workflows/ddir/resolver.ddp) reject permanent proposals that read an input changed after assignment, including in the closing cut. [Admission](src/mz_workflows/ddir/admission.ddp) settles competing business keys and claims. |
 | How a caller follows a repair | A repair writes new parent proofs with new child IDs. | An edge holds the scoped question and the exact answer consumed. When a child returns the same answer, DDIR revalidates the edge directly. |
 | How state expires | Maintenance deletes obsolete engine records in Materialize. | [Proofs and witnesses](src/mz_workflows/ddir/nodes.ddp) are replaced in the dataflow. The runtime trims lookup history through the oldest outstanding pin. |
 | What survives suspension | A prior complete graph can keep a disconnected loop suffix available for reuse. | DDIR keeps reachable nodes and the last complete value. A detached suffix may need to run again. The SDK still composes changed ranges. |
@@ -27,7 +27,7 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | When a decision can retry | Missing supply installs a witness on that partition. | An unpriced final request parks until a guarded source changes. An unrelated edit can cause an extra evaluation. A declined hold watches its quoted partitions. A declined commit stays final. |
 | How a stock sample retires purchases | A sample may retire a covered prefix and stay unavailable until a later clean read. | [Sampling](src/mz_workflows/ddir/samples.ddp) discards the entire count if a purchase overlaps. A new count must start after every settlement it retires. The balance disappears while a purchase is in flight. |
 | What numbers fit | SQL uses numeric arithmetic for aggregate balances. | DDIR uses signed 64-bit integers. Keep all intermediate products, sums and time arithmetic in range. |
-| What maintenance removes | The maintainer checkpoints the prefix and retires historical engine rows. | `maintain` only removes superseded output mirror rows. DDIR retains business bindings and version heads in memory. The delivery log grows separately. |
+| What maintenance removes | The maintainer checkpoints the prefix and retires historical engine rows. | `maintain` only removes superseded output mirror rows. DDIR retains business bindings and guarded source revisions in memory. Ordinary owner versions need no separate index. The delivery log grows separately. |
 | How workers disconnect | A slot can be reused after a disconnect. | A slot lasts for one connection. Run one uninterrupted installation with a fixed pool. |
 | What SQL readers see | Input and output views share one Materialize timeline. | A [bridge](src/mz_workflows/ddir/bridge.py) publishes each epoch's changed answers atomically. A SQL query can see newer inputs alongside older workflow answers. |
 
@@ -59,7 +59,7 @@ Query `mw.workflow_outputs` for live results and `mw.decision_status` for the la
 
 [The runtime](src/mz_workflows/ddir/engine.py) loads these files in order. Each file explains its inputs and why the next relation is needed.
 
-1. [Resolve tickets](src/mz_workflows/ddir/resolver.ddp) and [identify ready rows](src/mz_workflows/ddir/inputs.ddp).
+1. [Check source revisions](src/mz_workflows/ddir/resolver.ddp) and [identify ready rows](src/mz_workflows/ddir/inputs.ddp).
 2. [Reconcile stock](src/mz_workflows/ddir/samples.ddp) and [bind permanent decisions](src/mz_workflows/ddir/admission.ddp).
 3. [Attach nodes](src/mz_workflows/ddir/nodes.ddp), [compare receipts](src/mz_workflows/ddir/receipts.ddp) and [find the first stale read](src/mz_workflows/ddir/graph.ddp).
 4. [Find authorized operations](src/mz_workflows/ddir/providers.ddp), [apply local changes](src/mz_workflows/ddir/allocations.ddp) and [check rolling budgets](src/mz_workflows/ddir/budgets.ddp).

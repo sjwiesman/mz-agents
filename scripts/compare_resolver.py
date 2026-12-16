@@ -8,13 +8,14 @@ from tempfile import TemporaryDirectory
 
 from psycopg import sql
 
-from mz_workflows.ddir.server import RESOLVER, Update, pulse, server
+from mz_workflows.ddir.server import Update, pulse, server
+from research.ddir.probes import GENERAL
 from tests.conftest import MZ_URL
 from tests.reference.db import scratch
 
 
 async def compare(db):
-    async with server(RESOLVER, 1, 4) as ddir:
+    async with server(GENERAL, 1, 4) as ddir:
         rng = Random(713)
         count = loss = 0
         for e in range(1, 101):
