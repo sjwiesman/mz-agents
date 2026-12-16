@@ -1,0 +1,72 @@
+-- A freight desk wants a booking when the quoted price is low enough.
+--
+-- What should happen if a quote is good for only one source timestamp
+-- while every Python worker is busy? The commitment can be an output of
+-- the dataflow itself. Workers can deliver it later using the frozen price.
+--
+-- This experiment runs on SOURCE time, with one closed cut per timestamp.
+-- A request ID names one lifetime. A withdrawn request cannot win while absent.
+-- Input weights are nonnegative. Every quote supplies a gross ceiling.
+-- The adapter would have to project source fields into these typed tuples.
+type Request = (int, int, int, int, int);
+type Booking = (int, int, int, int);
+let requests_in = input 0 : (int, Request); -- id -> lane, pallets, max price, rank, deadline
+let quotes_in = input 1 : (int, (int, int));    -- lane -> quote price, total pallet slots
+let cut = input 2 : ((), int);             -- one timestamp for receipt provenance
+let blocked = input 3 : ((), ()) | distinct; -- either source still loading
+
+-- Multiple rows for one key, even identical rows, make it unsafe to
+-- act. Preserve the instruction while the price is unknown. If either
+-- source is loading, no new booking can be authorized on this cut.
+let request_counts = requests_in | map((id, _) -> (id, ())) | count;
+let quote_counts = quotes_in | map((lane, _) -> (lane, ())) | count;
+let instructions = requests_in(id, row) * request_counts(id, 1) |- (id, row)
+    | filter((_, (_, n, _, _, _)) -> (n, 0) gt);
+let quotes = quotes_in(lane, row) * quote_counts(lane, 1) |- ((), (lane, row));
+let ready_quotes = quotes - (quotes | join(blocked, (_, (v, _)) -> ((), v)));
+let prices = ready_quotes | map((_, row) -> row)
+    | filter((_, (price, n)) -> ((price, 0) ge, (n, 0) ge) all);
+
+-- The small amount of history that must survive a disappearing quote.
+-- Bookings are immutable, even after the instruction itself disappears.
+-- The outstanding capacity is derived from them, so never also deduct
+-- bookings from the input ceiling. This is a gross ceiling, not a sample.
+var prior : (int, Booking);                  -- id -> lane, pallets, price, booked at
+let open_orders = instructions(id, request) * !prior(id, _) |- (id, request);
+let used = prior | map((_, (lane, n, _, _)) -> (lane, n)) | sum;
+let capacity = prices | map((lane, (_, n)) -> (lane, n));
+let remaining = capacity - used | sum;
+
+-- A scheduled copy arrives at max(arrival, deadline). Subtracting that
+-- copy makes the interval half-open. A withdrawal before expiry also
+-- retracts the scheduled copy. No clock change scans the waiting orders.
+-- The deadline wins a tie with an attractive price.
+let expired = open_orders | delay((_, (_, _, _, _, end)) -> end);
+let eligible = open_orders - expired;
+let offers = eligible(id, (lane, n, ceiling, rank, _))
+    * prices(lane, (price, _)) * @le(price, ceiling)
+    |- (lane, (rank, id, n, price));
+
+-- This is a single-resource decision. Collect in (priority, ID) order
+-- within each lane. Skip an order that does not fit and let a smaller
+-- one try. Never split a booking. A zero remainder is absent after sum,
+-- which is safe here because every request has positive size.
+let winners = offers | collect
+    | join(remaining, (lane, (orders, space)) ->
+        let (_, verdicts) = (space, orders) foldscan ((left, (_, id, n, price)) ->
+            let fits = (n, left) le in
+            let next = (fits, (left, n) sub, left) select in
+            (next, (fits, (id, n, price)))) in
+        (lane, verdicts filter))
+    | flatmap((lane, orders) -> (lane, orders) cap_list);
+
+-- Only a new winner needs the clock. The current cut includes its
+-- booking, and on the next cut the anti-join suppresses its instruction.
+-- A worker can be absent for the whole run. Query the persistent result
+-- when it returns. External execution still needs a delivery protocol.
+let won = winners | map((lane, (id, n, price)) -> ((), (id, lane, n, price)))
+    | join(cut, (_, ((id, lane, n, price), t)) -> (id, (lane, n, price, t)));
+let closing = prior + won;
+set prior = closing;
+output "booked" = closing;
+output "waiting" = eligible(id, order) * !won(id, _) |- (id, order);

@@ -1,0 +1,22 @@
+-- Keep the first eligible row for each instruction, in source time.
+--
+-- The indexed view supplies an ID and an opaque payload. An empty view
+-- means there is no offer. Ignore ambiguous IDs even when both payloads
+-- are identical. The view must remove offers when a source is unready.
+type Bytes = List(int);
+let offers = input 0 : (Bytes, Bytes);
+let stamp = input 1 : ((), int);             -- one pulse per changed source time
+let counts = offers | map((id, _) -> (id, ())) | count;
+
+-- Each cut has a single opening state. Two changes at the same source
+-- time are considered together, regardless of their order on the wire.
+-- A later retraction cannot revoke a capture already made.
+var prior : (Bytes, (Bytes, int));
+let fresh = offers(id, v) * counts(id, 1) * !prior(id, _) |- ((), (id, v));
+let won = fresh | join(stamp, (_, ((id, v), t)) -> (id, (v, t)));
+
+-- Publish this cut's winners immediately. Feedback suppresses repeated
+-- matches starting at the next time, including on a quiet input.
+let closing = prior + won;
+set prior = closing;
+output "captured" = closing;

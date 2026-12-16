@@ -34,6 +34,10 @@ The [CLI test](tests/ddir/test_cli.py) runs install, run, serve and maintain in 
 
 [The evaluation](docs/ddir-evaluation.md) compares the same quote, loop, trading and scripted freight workloads on the SQL and DDIR branches. It includes a separate fixed-key retention probe, reproduction commands and limits on interpreting the timing results.
 
+## DDIR research
+
+[Source-time decisions and runtime simplifications](docs/ddir-research.md) compares rank matching and source guards with the installed engine. The [standalone programs](research/ddir/) test capturing first and stable offers and booking from a shared lane. These are research results. The stage 0–6 runtime remains in place.
+
 ## Reference material
 
 The [SQL implementation notes](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/PLAN.md) describe SQL-specific tests and studies. The [formal model](formal/MODEL.md) defines the shared semantics. Run `formal/spec/check.sh` and `formal/lean/check.sh` after changes.

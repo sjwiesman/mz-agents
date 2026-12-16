@@ -1,0 +1,31 @@
+-- Pay only after the same offer has been good for two source ticks.
+--
+-- Upstream owns the business predicate. For each instruction it publishes
+-- one eligible payload or none. A changed payload resets the wait. Include
+-- all the terms that must stay fixed, and exclude irrelevant metadata.
+-- The source retracts the offer on withdrawal, ambiguity or loss of readiness.
+let offers = input 0 : (int, int);
+let now = input 1 : ((), int);              -- source time, present once per cut
+type Run = (int, int);                      -- payload, start
+
+-- Track only an unfilled instruction's current run. At time 7, a new
+-- price starts a new run even if the old price began at 5 and would
+-- otherwise qualify right now. A continuing offer keeps its old start.
+var runs : (int, Run);
+var filled : (int, (int, int, int));        -- payload, start, captured at
+let open_offers = offers(id, v) * !filled(id, _) |- (id, v);
+let continuing = open_offers(id, v) * runs(id, (v, start)) |- (id, (v, start));
+let fresh = open_offers(id, v) * !continuing(id, _) |- ((), (id, v));
+let starts = fresh | join(now, (_, ((id, v), t)) -> (id, (v, t)));
+let active = continuing + starts;
+set runs = active;
+
+-- A run installs its own wake-up. Withdrawing the offer retracts that
+-- wake-up at max(withdrawal, start + 2). The original and retraction
+-- cancel if it went away too soon, including on the exact boundary.
+-- Only starts touch the clock. Advancing time needs no join over all offers.
+let mature = active | delay((_, (_, start)) -> (start, 2) add);
+let captured = mature | map((id, (v, start)) -> (id, (v, start, (start, 2) add)));
+let closing = filled + captured;
+set filled = closing;
+output "captured" = closing;
