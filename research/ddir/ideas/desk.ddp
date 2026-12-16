@@ -1,0 +1,42 @@
+-- A preinstalled view rule. One immutable ID has one live instruction
+-- (symbol, priority, signed shares, deadline). The source may rerank a
+-- waiting instruction. Missing quotes keep it outstanding. Here the ceiling
+-- applies separately in each direction. No execution step intervenes.
+let now = input 0 : ((), int);
+let orders = input 1 : (int, (int, int, int, int));
+let market = input 2 : (int, (int, int));       -- symbol -> ceiling, mark
+var old_book : (int, (int, int, int, int));      -- symbol, signed shares, price, time
+var old_expiry : (int, int);
+let open_rows = orders(i, row) * !old_book(i, _) * !old_expiry(i, _) |- (i, row);
+let timeout = open_rows | delay((_, (_, _, _, end)) -> end);
+let expiring = timeout | map((i, (_, _, _, end)) -> (i, end));
+let expired = old_expiry + expiring | distinct;
+set old_expiry = expired;
+let queue = open_rows(i, row) * !expired(i, _) |- (i, row);
+let demand = queue(i, (s, rank, n, _)) * market(s, (cap, p)) |- (s, (rank,i,n,cap,p));
+let positions = old_book | map((_, (s, n, _, _)) -> (s,n));
+
+-- This cut can contain a sale that frees buy room. Selecting *all*
+-- initially feasible orders would allow a lower-ranked buy to leapfrog
+-- a newly feasible one. Choose one per symbol per round and recheck.
+pick: {
+    let booked = positions + (chosen | map((_, (s, n, _)) -> (s,n))) | sum;
+    let remaining = demand | map((s, (r,i,n,cap,p)) -> (i,(s,r,n,cap,p)));
+    let pending = remaining - (remaining | join(chosen, (i,(v,_)) -> (i,v)));
+    let by_symbol = pending | map((i,(s,r,n,cap,p)) -> (s,(r,i,n,cap,p)));
+    let flat = by_symbol - (by_symbol | join(booked, (s,(v,_)) -> (s,v)));
+    let with_position = (flat | map((s,v) -> (s,(v,0)))) + (by_symbol | join(booked));
+    let possible = with_position | filter((_, ((_,_,n,cap,p),b)) ->
+        let marked = ((b,n) add,p) mul in
+        (((n,0) gt,(marked,cap) le) all, ((n,0) lt,(marked,(0,cap) sub) ge) all) any)
+        | map((s, ((r,i,n,_,p),_)) -> (s,(r,i,n,p)));
+    let next_order = possible | min | map((s,(_,i,n,p)) -> (i,(s,n,p)));
+    set chosen = chosen + next_order | distinct;
+}
+let additions = pick::chosen | map((i,v) -> ((),(i,v)))
+    | join(now, (_,((i,(s,n,p)),t)) -> (i,(s,n,p,t)));
+let book = old_book + additions;
+set old_book = book;
+output "book" = book;
+output "expired" = expired;
+output "waiting" = queue(i, row) * !book(i, _) |- (i,row);
