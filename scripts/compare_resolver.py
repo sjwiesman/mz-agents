@@ -14,7 +14,7 @@ from tests.reference.db import scratch
 
 
 async def compare(db):
-    async with server(RESOLVER, 1, 4) as ddir:
+    async with server(RESOLVER, ("accesses",), 4) as ddir:
         rng = Random(713)
         count = loss = 0
         for e in range(1, 101):
@@ -28,7 +28,7 @@ async def compare(db):
                 ids.append((ticket, e))
                 for k in keys:
                     seen = rng.choice([0, e - 1, e - 1, e - 1, rng.randrange(e)])
-                    changes.extend(pulse(0, (t, ("key", str(k)), int(k in writes)), (seen, e, str(t)), e))
+                    changes.extend(pulse("accesses", (t, ("key", str(k)), int(k in writes)), (seen, e, str(t)), e))
                     accesses.append((ticket, seen, "key", str(k), k in writes, str(t), None))
             rng.shuffle(changes)
             with db.transaction():

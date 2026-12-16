@@ -16,6 +16,9 @@ from mz_workflows.sdk.app import encode
 
 from .server import Server, pulse
 
+# These tags cross the boundary as the Operation enum in receipts.ddp. Undo appears in
+# application history as a maintain operation with no target. Stock samples never enter that
+# history.
 OBSERVE, MAINTAIN, COMMIT, PROMOTE, UNDO, SAMPLE = range(6)
 KINDS = ("observe", "maintain", "commit", "promote", "maintain")
 
@@ -29,15 +32,44 @@ class Request(NamedTuple):
     delay: int
 
 
+class Intent(NamedTuple):
+    position: int
+    resource: str
+    request: Request
+    awaited: int
+    expected: str
+
+
+class Offer(NamedTuple):
+    owner: tuple[str, str]
+    request: Request
+    old: str
+    receipt: str
+    prior: str
+    since: int
+
+
+class Price(NamedTuple):
+    resource: str
+    kind: int
+    target: str
+    lane: tuple[int, str, str]
+    units: int
+    limit: int
+    window: int
+
+
+# A business charge and a provider maximum can apply to the same call. Keep the quotes separate
+# so measured usage can release only the unused provider allowance.
 def costs(node: Proof, app: App):
     limits = {name: (cap, span) for name, cap, span in app.limits()}
     for d in node.declarations:
         kind = MAINTAIN if d.kind == "maintain" else COMMIT
         for lane, (budget, bucket, units) in d.quotes.items():
-            yield d.resource, kind, d.payload, (int(lane == "provider"), budget, bucket), units, *limits[budget]
+            yield Price(d.resource, kind, d.payload, (int(lane == "provider"), budget, bucket), units, *limits[budget])
     for obs in node.observations:
         for budget, bucket, units in obs.quotes.values():
-            yield obs.fingerprint, OBSERVE, obs.args, (1, budget, bucket), units, *limits[budget]
+            yield Price(obs.fingerprint, OBSERVE, obs.args, (1, budget, bucket), units, *limits[budget])
 
 
 def intents(node: Proof, app: App):
@@ -46,11 +78,13 @@ def intents(node: Proof, app: App):
         delay = -1 if d.promote_ms is None else d.promote_ms
         kind = MAINTAIN if d.kind == "maintain" else COMMIT
         req = Request(kind, d.action, d.key, d.payload, int(d.can_update), delay)
+        # The workflow may ask about a receipt after declaring the action. A changed receipt
+        # invalidates the position that depended on its answer.
         pos = node.receipt_slots.get(d.pos, d.pos)
-        yield pos, d.resource, req, int(d.awaited), receipts.get(pos, "")
+        yield Intent(pos, d.resource, req, int(d.awaited), receipts.get(pos, ""))
     for obs in node.observations:
         req = Request(OBSERVE, obs.name, "", obs.args, 0, app.observables[obs.name].ttl_ms or -1)
-        yield obs.pos, obs.fingerprint, req, int(obs.expected is None), obs.expected or ""
+        yield Intent(obs.pos, obs.fingerprint, req, int(obs.expected is None), obs.expected or "")
 
 
 class Record(NamedTuple):
@@ -64,7 +98,7 @@ class Record(NamedTuple):
 
 
 RECORD = TypeAdapter(Record)
-OFFER = TypeAdapter(tuple[tuple[str, str], Request, str, str, str, int])
+OFFER = TypeAdapter(Offer)
 
 
 async def answers(db: Server, epoch: int, ledger: Ledger, fetch: pb.Fetch) -> pb.Values:
@@ -74,6 +108,9 @@ async def answers(db: Server, epoch: int, ledger: Ledger, fetch: pb.Fetch) -> pb
     for d in fetch.effects:
         bound = ledger.bind(ledger.function(fetch.fn), d)
         hit = None
+        # Match the evidence rules in receipts.ddp. An exact permanent effect can satisfy
+        # another owner. A temporary hold has to belong to the caller, and an unsuccessful
+        # update may coexist with the original hold.
         for row in await db.peek("receipts", epoch, bound.resource):
             assert isinstance(row.value, tuple)
             record = RECORD.validate_python(row.value)
@@ -122,20 +159,24 @@ class Settlement:
     sample: tuple[int, int] | None = None
 
     def changes(self, epoch: int, millis: int):
+        # Every outcome returns the slot. Only a definitive reply can establish a receipt or
+        # charge usage. A stock report has its own lifetime in samples.ddp.
         key = self.slot, self.assignment
-        yield from pulse(8, key, (), epoch)
+        yield from pulse("done", key, (), epoch)
         if self.sample:
             amount, ttl = self.sample
-            yield from pulse(27, key, (self.resource, amount, millis + ttl), epoch)
+            yield from pulse("reports", key, (self.resource, amount, millis + ttl), epoch)
         if self.record:
             record = self.record
             req = Request(*record.request)
+            # Replacing a hold preserves its original promotion clock. A fresh observation gets
+            # its full lifetime starting at settlement.
             if req.kind == MAINTAIN and not record.since:
                 record = record._replace(since=millis)
             if req.kind == OBSERVE and req.delay > 0 and record.success:
                 record = record._replace(expires=millis + req.delay)
-            yield from pulse(12, key, (self.resource, record), epoch)
-            yield from pulse(14, key, (self.usage, millis), epoch)
+            yield from pulse("settlements", key, (self.resource, record), epoch)
+            yield from pulse("measured", key, (self.usage, millis), epoch)
 
 
 async def deliver(db: Server, socket: ServerConnection, app: App, events: asyncio.Queue, job) -> Settlement:
@@ -151,6 +192,9 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
         if lane[0] != 0:
             limit = units
     usage = -1
+    # The assignment pins the payload and its spending limit. A newer decision may have
+    # withdrawn permission to send it. Ask the pump to compare the exact offer after catching up
+    # with source changes.
     check = Check(resource, offer.value, asyncio.get_running_loop().create_future())
     await events.put(check)
     if not await check.authorized:
@@ -186,6 +230,8 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
             schema = app.actions[req.name].outcome(req.kind == UNDO)
         await socket.send(frame.SerializeToString())
         outcome = decode(await socket.recv(), "outcome", pin=frame).outcome
+        # No usage figure leaves the maximum charge in place. An explicit zero releases all of
+        # the provider reservation.
         if outcome.HasField("usage"):
             usage = outcome.usage
             if usage < 0 or (limit is not None and usage > limit):
@@ -197,6 +243,8 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
             result = outcome.refusal
         else:
             raise ProtocolError("provider needs a definitive reply")
+    # A failed count gives no evidence about stock. The negative marker delays another attempt
+    # without reporting an empty warehouse.
     if req.kind == SAMPLE:
         amount = int(result) if ok else -1
         return Settlement(job.slot, job.epoch, resource, sample=(amount, req.delay))
@@ -216,11 +264,15 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
         job.epoch,
     )
     if req.kind == OBSERVE:
+        # An observation is identified by its answer. Keep success and refusal distinct even
+        # when they have identical text.
         result = ("+" if ok else "-") + result
     record = Record(owner, req, prior if req.kind == PROMOTE else operation, result, int(ok), since, 0)
     return Settlement(job.slot, job.epoch, resource, record, history, usage)
 
 
+# Local actions start and settle at the same source time. Their DDIR epoch still orders
+# successive actions when source time stands still.
 def local_history(row, epoch: int, millis: int):
     record, old = row.value
     owner, req, operation, result, ok, _, _ = RECORD.validate_python(record)

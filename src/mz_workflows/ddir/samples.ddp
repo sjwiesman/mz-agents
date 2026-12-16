@@ -6,63 +6,85 @@
 -- its provider resource and exact target until the provider settles.
 --
 -- A definitive provider outcome belongs to its original assignment.
--- Skips have no settlement and cannot retire any charge.
-let settlements = input 12 : ((int, int), (List(int),
-    ((List(int), List(int)), (int, List(int), List(int), List(int), int, int),
-     List(int), List(int), int, int, int)));
-let external = settlements
-    | join(busy, (_, ((r, answer), (fn, key))) -> ((fn, key, r), answer))
-    | filter(((fn, key, r), _) -> ((fn len, 0) eq, (key, r) eq) all)
-    | map(((_, _, r), answer) -> (r, answer));
+-- The slot, assignment epoch and resource must all match. A withdrawal
+-- during delivery leaves the reservation in force. A skipped delivery
+-- has no settlement and cannot retire a charge.
+let settlements = input "settlements" : (AssignmentId, (Text, WireRecord))
+    | map((id, (r, (owner, (kind, name, key, target, update, delay), operation, answer, success, since, expires))) ->
+        (id, (r, Record {
+            owner, request = Request { kind = ((), kind) branch Operation, name, key, target, update, delay },
+            operation, outcome = (success, answer inject Success, answer inject Refusal) select, since, expires
+        })));
 
+-- Use the opening set of busy workers. A reply also frees its slot in this
+-- epoch and the slot may be reassigned immediately.
+let provider_slots = busy(id, Service(resource)) |- (id, resource);
+let external = settlements(id, (resource, answer)) * provider_slots(id, resource)
+    |- (resource, answer);
 
--- Store (partition, units, observable, arguments, TTL) only until the
--- matching purchase returns. A refusal also requires a clean count. The
--- permanent acquisition receipt remains the deduplication authority.
-var acquisitions : ((List(int), List(int)), (List(int), int, List(int), List(int), int));
-let returned = external | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _, _)) -> (kind, 2) eq)
-    | map((r, (_, (_, _, _, v, _, _), _, _, _, _, _)) -> ((r, v), ()));
+-- An acquisition links a local purchase to the external action that can
+-- change physical stock. Keep the details needed for a fresh count until
+-- that action returns. Even a refusal requires a clean count. The permanent
+-- receipt prevents the purchase from being applied twice.
+var acquisitions : ((Text, Json), SampleRequest);
+let returned = external | filter((_, record : Record) -> (record.request.kind, () inject Commit) eq)
+    | map((r, record : Record) -> ((r, record.request.target), ()));
 let applied_stock = acquisitions | join(returned, (key, (v, _)) -> (key, v));
 let unfinished_stock = acquisitions - applied_stock;
-let provider_slots = busy | filter((_, (fn, _)) -> (fn len, 0) eq)
-    | map((_, (_, r)) -> (r, ()));
+let busy_resources = provider_slots | map((_, r) -> (r, ()));
+
+-- While a purchase might be changing a partition, even an unexpired earlier
+-- count is unsafe as the basis for another purchase.
 let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
-    | join(provider_slots, (_, (k, _)) -> (k, ())) | distinct;
+    | join(busy_resources, (_, (k, _)) -> (k, ())) | distinct;
 
 -- Remember exactly which charges await a clean sample. A count starting
 -- at S can retire settlements through S. If any purchase is still busy
 -- or settled after S, discard the entire count and ask again. This
 -- conservative rule needs neither cumulative sales nor an external lock.
-var unsettled : (List(int), (int, int, List(int), List(int), int));
+var unsettled : (Text, (int, int, Text, Text, int));
 let newly_due = applied_stock | map((_, v) -> ((), v))
     | join(tick, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
 let awaiting = unsettled + newly_due;
-let reports = input 27 : ((int, int), (List(int), int, int));
-let valid_reports = reports | join(busy)
-    | filter((_, ((k, _, _), (fn, r))) -> ((fn len, 0) eq, (k, r) eq) all)
-    | map(((_, start), ((k, amount, end), _)) -> (k, (start, amount, end)));
+
+-- Use the epoch when the count was requested. The time it arrived says
+-- nothing about whether the warehouse had seen a concurrent purchase.
+let reports = input "reports" : (AssignmentId, (Text, int, Millis));
+let valid_reports = reports((slot, start), (k, amount, end)) * provider_slots((slot, start), k)
+    |- (k, (start, amount, end));
 let overlap = valid_reports | join(awaiting)
     | filter((_, ((start, _, _), (_, settled_at, _, _, _))) -> (settled_at, start) gt)
     | map((k, _) -> (k, ()));
 let unsafe_sample = overlap + in_flight | distinct;
-let clean = valid_reports - (valid_reports | join(unsafe_sample, (k, (v, _)) -> (k, v)));
+let clean = valid_reports(k, v) * !unsafe_sample(k, _) |- (k, v);
+
+-- If a fresh count says eight, those eight already account for every
+-- settled purchase it covers. Remove the matching local charges in the same
+-- epoch or the next cart would see only six. A failed count cannot retire
+-- any charges.
 let good = clean | filter((_, (_, amount, _)) -> (amount, 0) ge);
 let covered = awaiting | join(good, (k, (v, _)) -> (k, v));
 let remaining_stock = awaiting - covered;
 set unsettled = remaining_stock;
 let reconcile = covered | map((k, (n, _, _, _, _)) -> (k, (0, n) sub));
 
--- A negative reply suppresses new requests until TTL but supplies no
--- balance. A purchase invalidates the previous count immediately.
-var samples : (List(int), (int, int));
+-- Zero is a usable count for an empty warehouse. A negative reply means the
+-- count failed. Remember that failure for its time to live (TTL) to avoid
+-- continuously polling, but give admission no supply. A settlement
+-- invalidates an old count immediately.
+var samples : (Text, (int, Millis));
 let replaced_counts = (newly_due | map((k, _) -> (k, ())))
     + (clean | map((k, _) -> (k, ()))) | distinct;
-let earlier_counts = samples - (samples | join(replaced_counts, (k, (v, _)) -> (k, v)));
+let earlier_counts = samples(k, v) * !replaced_counts(k, _) |- (k, v);
 let counts_now = earlier_counts + (clean | map((k, (_, n, end)) -> (k, (n, end))));
 let current_counts = counts_now | map((k, v) -> ((), (k, v))) | join(clock)
     | filter((_, ((_, (_, end)), now)) -> (end, now) gt)
     | map((_, ((k, v), _)) -> (k, v));
 set samples = current_counts;
 let sample_deadlines = current_counts | map((_, (_, end)) -> ((), end));
-let usable_counts = current_counts - (current_counts | join(in_flight, (k, (v, _)) -> (k, v)));
+
+-- A count can remain in memory while delivery is in flight. Withhold it
+-- from new buyers until it is safe to use again or a settlement replaces
+-- it.
+let usable_counts = current_counts(k, v) * !in_flight(k, _) |- (k, v);
 let sampled = usable_counts | filter((_, (n, _)) -> (n, 0) ge) | map((k, (n, _)) -> (k, (n, 1)));

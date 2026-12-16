@@ -1,16 +1,22 @@
 -- Can a cart take its stock and credit together?
 --
--- The policy supplies positive units for each partition. A replacement
--- needs only the difference from the existing hold. Promoting the exact
--- target therefore costs zero. Undo needs no supply report.
-let quotes_in = input 24 : (int, ((List(int), List(int)), (List(int), List(int), List(int), int)));
-var quotes_saved : (((List(int), List(int)), (List(int), List(int))), (List(int), List(int), List(int), int));
+-- A local allocation is an action the dataflow can settle without a
+-- provider. A cart may need both stock and credit. Each quote names the
+-- units needed in one lane, such as stock at one warehouse. The cart must
+-- get every leg or leave all balances alone.
+struct Quote = { resource: Text, target: Json, lane: Text, units: int };
+let quotes_in = input "quotes" : (Ticket, (Question, Quote));
+var quotes_saved : (NodeKey, Quote);
 let proposed_quotes = quotes_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
-let retained_quotes = quotes_saved - (quotes_saved | join(touched, (n, (v, _)) -> (n, v)));
+let retained_quotes = quotes_saved - (quotes_saved(n, v) * touched(n, _) |- (n, v));
 let quotes_now = retained_quotes + proposed_quotes | join(reach::keep, (n, (v, _)) -> (n, v));
 set quotes_saved = quotes_now;
-let demand_index = quotes_now | map(((o, _), (r, v, k, n)) -> ((o, r, v), (k, n))) | distinct;
-let requests_local = local_offers | map((r, (o, (_, _, _, v, _, _), _, _, _, _)) -> ((o, r, v), ()));
+
+-- A quote is evidence for one exact target. If the cart changes from two
+-- boxes to three, its previous quote cannot authorize the new request.
+let demand_index = quotes_now | map(((o, _), q : Quote) ->
+    ((o, q.resource, q.target), (q.lane, q.units))) | distinct;
+let requests_local = local_offers | map((r, offer : Offer) -> ((offer.owner, r, offer.request.target), ()));
 let target = requests_local | join(demand_index, ((_, r, _), (_, leg)) -> (r, leg));
 
 -- Store the units of the applied hold separately from its desired value.
@@ -18,97 +24,142 @@ let target = requests_local | join(demand_index, ((_, r, _), (_, leg)) -> (r, le
 -- reversal returns only the legs acquired by this exact operation.
 -- The ledger verifies the receipt and the reverse order. The join
 -- checks the owner, operation ID and forward action at settlement.
-var allocated : (List(int), (List(int), int));
-let inverses = input 28 : (List(int), (List(int), List(int)));
-var reversible : (((List(int), List(int)), List(int), List(int)), (List(int), int));
-let reversing = local_offers | map((r, (o, (_, name, op, _, _, _), _, _, _, _)) -> (name, (r, o, op)))
+var allocated : (Text, (Text, int));
+let inverses = input "inverses" : (Text, (Text, Text));
+var reversible : ((Owner, Text, Text), (Text, int));
+let reversing = local_offers | map((r, offer : Offer) ->
+    (offer.request.name, (r, offer.owner, offer.request.key)))
     | join(inverses, (_, ((r, o, op), (forward, answer))) -> (r, ((o, op, forward), answer)));
 let undo_legs = reversing | map((r, (key, _)) -> (key, r)) | join(reversible, (_, (r, leg)) -> (r, leg));
+
+-- A replacement from two boxes to three needs one more. Promotion keeps the
+-- same units. Undo has no new target and returns the entire hold. A
+-- reversal uses the original operation's units even if prices have changed.
 let prior_units = (allocated | join(local_offers, (r, (leg, _)) -> (r, leg))) + undo_legs;
 let differences = (target | map((r, (k, n)) -> ((r, k), n)))
     + (prior_units | map((r, (k, n)) -> ((r, k), (0, n) sub))) | sum;
 let increases = differences | filter((_, n) -> (n, 0) gt) | map(((r, k), n) -> (k, (r, n)));
-let available_now = preliminary | map(((k, _), (a, p, n, h)) -> (k, (a, p, n, h)));
-let lacking = increases - (increases | join(available_now, (k, (v, _)) -> (k, v)));
-let suspended = lacking | map((_, (r, _)) -> (r, ())) | distinct;
-let contenders_local = local_offers - (local_offers | join(suspended, (r, (v, _)) -> (r, v)));
 
--- Final tickets close first. Each remaining partition admits its first
--- resource in key order. A cart advances only if it wins every partition.
--- A deferred cart tries again on the feedback cut. The smallest key can
--- always advance, so there is no cycle of carts waiting for each other.
+-- Start from the balance left by permanent decisions in admission.ddp. Only
+-- an increase needs fresh supply. Missing supply suspends the whole cart,
+-- leaving it eligible when a report arrives.
+let available_now = preliminary | map(((k, _), (a, p, n, h)) -> (k, (a, p, n, h)));
+let lacking = increases - (increases(k, v) * available_now(k, _) |- (k, v));
+let suspended = lacking | map((_, (r, _)) -> (r, ())) | distinct;
+let contenders_local = local_offers(r, v) * !suspended(r, _) |- (r, v);
+
+-- Permanent decisions spend first. Each remaining partition admits its
+-- first resource in key order. A cart advances only if it wins every
+-- partition. A deferred cart tries again next epoch. The smallest contender
+-- can always advance, so there is no cycle of carts waiting for each other.
 let competing = differences | map(((r, k), _) -> (r, k))
     | join(contenders_local, (r, (k, _)) -> (k, r));
 let deferred = competing - (competing | min) | map((_, r) -> (r, ())) | distinct;
-let selected_local = contenders_local - (contenders_local | join(deferred, (r, (v, _)) -> (r, v)));
+let selected_local = contenders_local(r, v) * !deferred(r, _) |- (r, v);
+
+-- Only selected carts can receive a verdict. A cart that lost its turn to
+-- another resource has yet to be priced against that resource's changes. A
+-- selected cart with insufficient room receives a refusal now.
 let over = increases | join(available_now)
     | filter((_, ((_, add), (a, p, n, h))) -> (((n, add) add, p) mul, (a, h) sub) gt)
     | map((_, ((r, _), _)) -> (r, ())) | distinct;
-let local_losses = selected_local | join(over, (r, (v, _)) -> (r, v));
+let local_losses = selected_local(r, offer) * ?over(r, _) |- (r, offer);
 let local_wins = selected_local - local_losses;
-let new_holds = local_wins | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _)) -> (kind, 1) eq);
-set allocated = allocated - (allocated | join(local_wins, (r, (leg, _)) -> (r, leg)))
+
+-- Only a reversible hold needs an allocation to replace later. A promoted
+-- hold stops being replaceable while its units remain charged.
+let new_holds = local_wins | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq);
+set allocated = allocated - (allocated(r, leg) * local_wins(r, _) |- (r, leg))
     + (target | join(new_holds, (r, (leg, _)) -> (r, leg)));
 
 -- Watch the exact balances behind a backorder. A changed partition
 -- invalidates that refusal in receipts.ddp. Commits never reopen.
-let backorders = local_losses | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _)) -> (kind, 1) eq);
+let backorders = local_losses | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq);
 let watch_new = target | join(backorders, (r, ((k, _), _)) -> (k, r))
     | join(available_now, (k, (r, (a, p, n, h))) -> (r, (k, a, p, n, h)));
 set watched = (stable | join(failures, (r, (v, _)) -> (r, v))) + watch_new;
 
--- Materialize the balance and the history entry at this cut. Feedback
--- makes the receipt available to the graph on the immediately following
--- cut, before any new source changes enter. No worker performs this job.
+-- The balance and operation history change together in this epoch. The pump
+-- immediately advances another epoch at the same source time, so the graph
+-- can read the receipt before any new source edits arrive.
 let adjustments = differences | map(((r, k), n) -> (r, (k, n)))
     | join(local_wins, (_, (leg, _)) -> leg) | sum;
 set units = closing_units + adjustments | sum;
-let unchanged_room = available_now - (available_now | join(adjustments, (k, (v, _)) -> (k, v)));
+let unchanged_room = available_now - (available_now(k, v) * adjustments(k, _) |- (k, v));
 let adjusted = available_now | join(adjustments, (k, ((a, p, n, h), delta)) -> (k, (a, p, (n, delta) add, h)));
 output "balances" = unchanged_room + adjusted | map((k, v) -> ((k, (0, 0) range), v));
 
--- A fresh nonce scopes operation IDs to this epoch. A promotion
--- references the exact prior receipt and carries no provider cost.
-let nonce = input 25 : ((), (List(int), List(int)));
+-- The pump supplies one random value per epoch. Pairing it with the
+-- resource distinguishes successive purchases even at the same source time.
+-- A promotion keeps the original operation ID.
+let nonce = input "nonce" : ((), (Text, Text));
 let local_time = nonce | join(clock);
 let ok_local = local_wins | map((r, v) -> ((), (r, v, 1)));
 let no_local = local_losses | map((r, v) -> ((), (r, v, 0)));
+
+-- A local purchase returns its target as the receipt. A refusal gives a
+-- reason and leaves the prior balance intact. Updating a hold preserves its
+-- original start time for promotion.
 let verdicts = ok_local + no_local
-    | join(local_time, (_, ((r, (o, (kind, name, key, v, can, delay), old, _, op, since), ok), ((id, refusal), now))) ->
-        (r, ((o, (kind, name, key, v, can, delay), ((kind, 3) eq, op, (id, r) append) select,
-            ((ok, 1) eq, v, refusal) select, ok, ((since, 0) eq, now, since) select, 0), old)));
+    | join(local_time, (_, ((r, offer : Offer, ok), ((id, refusal), now))) ->
+        (r, (Record {
+            owner = offer.owner, request = offer.request,
+            operation = ((offer.request.kind, () inject Promote) eq, offer.prior, (id, r) append) select,
+            outcome = (ok, offer.request.target inject Success, refusal inject Refusal) select,
+            since = ((offer.since, 0) eq, now, offer.since) select, expires = 0
+        }, offer.old)));
 -- Inverse actions return JSON null. Remove their charge once, keeping
 -- both permanent receipts so a replay cannot earn a second reversal.
-let regular = verdicts - (verdicts | join(reversing, (r, (v, _)) -> (r, v)));
-let inversions = verdicts | join(reversing, (r, (((o, req, op, _, ok, since, end), old), (_, answer))) ->
-    (r, ((o, req, op, answer, ok, since, end), old)));
+let regular = verdicts - (verdicts(r, v) * reversing(r, _) |- (r, v));
+let inversions = verdicts | join(reversing, (r,
+    ((Record { owner, request, operation, outcome, since, expires }, old), (_, answer))) ->
+    let ok = outcome match (Success (_ -> 1), Refusal (_ -> 0)) in
+    (r, (Record { owner, request, operation,
+        outcome = (ok, answer inject Success, answer inject Refusal) select, since, expires }, old)));
 let results_local = regular + inversions;
+
+-- A successful commit with a registered inverse earns the right to return
+-- its exact units once. The inverse consumes that right independently of
+-- the permanent record of the original purchase.
 let forward_names = inverses | map((_, (name, _)) -> (name, ())) | distinct;
-let rights = regular | filter((_, ((_, (kind, _, _, _, _, _), _, _, ok, _, _), _)) ->
-        ((kind, 2) eq, (ok, 1) eq) all)
-    | map((r, ((o, (_, name, _, _, _, _), op, _, _, _, _), _)) -> (name, (r, o, op)))
+let rights = regular | filter((_, (record : Record, _)) ->
+        ((record.request.kind, () inject Commit) eq, record.outcome match (Success (_ -> 1), Refusal (_ -> 0))) all)
+    | map((r, (record : Record, _)) -> (record.request.name, (r, record.owner, record.operation)))
     | join(forward_names, (name, ((r, o, op), _)) -> (r, (o, op, name)));
 let earned = rights | join(target, (_, (key, leg)) -> (key, leg));
 let spent_rights = reversing | join(inversions, (_, ((key, _), _)) -> (key, ()));
-set reversible = reversible - (reversible | join(spent_rights, (k, (leg, _)) -> (k, leg))) + earned;
+set reversible = reversible - (reversible(k, leg) * spent_rights(k, _) |- (k, leg)) + earned;
+
+-- The same verdict serves two readers. The next epoch uses it as evidence.
+-- The bridge needs it now, along with the old target, for operation
+-- history.
 set local_records = results_local | map((r, (record, _)) -> (r, record));
-output "allocations" = results_local;
+output "allocations" = results_local | map((r, (record : Record, old)) ->
+    let (kind, name, key, target, update, delay) = record.request in
+    let (answer, success) = record.outcome match (Success (v -> (v, 1)), Refusal (v -> (v, 0))) in
+    (r, ((record.owner, (kind enlist unweave .0 head, name, key, target, update, delay),
+          record.operation, answer, success, record.since, record.expires), old)));
 
 -- Which stock counts do we need? The signed policy quote links a local
 -- purchase to its physical action. Only an acquired target can release
 -- units later. Keep the link even if the workflow driver disappears.
-let stock_in = input 26 : (int, ((List(int), List(int)),
-    (List(int), List(int), List(int), int, (List(int), List(int), List(int), int))));
-var stock_quotes : (((List(int), List(int)), (List(int), List(int))),
-    (List(int), List(int), List(int), int, (List(int), List(int), List(int), int)));
+struct SampleRequest = { lane: Text, units: int, name: Text, args: Json, ttl: Millis };
+struct StockQuote = { resource: Text, target: Json, lane: Text, units: int, sample: (Text, Text, Json, Millis) };
+let stock_in = input "stock" : (Ticket, (Question, StockQuote));
+var stock_quotes : (NodeKey, StockQuote);
 let new_stock = stock_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
-let old_stock = stock_quotes - (stock_quotes | join(touched, (n, (v, _)) -> (n, v)));
+let old_stock = stock_quotes - (stock_quotes(n, v) * touched(n, _) |- (n, v));
 let stock = old_stock + new_stock | join(reach::keep, (n, (v, _)) -> (n, v));
 set stock_quotes = stock;
 let stock_index = stock | map(((o, _), (r, v, k, n, info)) -> ((o, r, v), (k, n, info))) | distinct;
 let buying = requests_local | join(stock_index, ((_, r, v), (_, (k, n, info))) -> (r, (v, k, n, info)));
+
+-- Only a successful purchase or promotion starts reconciliation. A
+-- temporary hold may still be undone locally and has no corresponding
+-- physical change.
 let acquired = buying | join(local_wins)
-    | filter((_, (_, (_, (kind, _, _, _, _, _), _, _, _, _))) -> ((kind, 2) eq, (kind, 3) eq) any)
+    | filter((_, (_, offer : Offer)) ->
+        ((offer.request.kind, () inject Commit) eq, (offer.request.kind, () inject Promote) eq) any)
     | map((_, ((v, k, n, (provider, name, args, ttl)), _)) -> ((provider, v), (k, n, name, args, ttl)));
 set acquisitions = unfinished_stock + acquired;
 
@@ -117,8 +168,18 @@ set acquisitions = unfinished_stock + acquired;
 let needed_counts = (buying | map((_, (_, k, _, (_, name, args, ttl))) -> (k, (name, args, ttl))))
     + (remaining_stock | map((k, (_, _, name, args, ttl)) -> (k, (name, args, ttl)))) | distinct;
 let unavailable_counts = (current_counts | map((k, _) -> (k, ()))) + in_flight | distinct;
-let ask = needed_counts - (needed_counts | join(unavailable_counts, (k, (v, _)) -> (k, v)));
-let sampling = ask | map((k, (name, args, ttl)) ->
-    (k, (((0, 0) range, k), (5, name, k, args, 0, ttl), (0, 0) range, (0, 0) range, (0, 0) range, 0)));
+let ask = needed_counts(k, v) * !unavailable_counts(k, _) |- (k, v);
+let sampling = ask | map((k, (name, args, ttl)) -> (k, Offer {
+    owner = ((0, 0) range, k),
+    request = Request { kind = () inject Sample, name, key = k, target = args, update = 0, delay = ttl },
+    old = (0, 0) range, receipt = (0, 0) range, prior = (0, 0) range, since = 0
+}));
+
+-- External delivery starts here. A local verdict is already settled. Stock
+-- observations still need a worker, alongside ordinary provider requests.
 let offers = options - local_offers + sampling;
-output "offers" = offers;
+struct WireOffer = { owner: Owner, request: WireRequest, old: Text, receipt: Text, prior: Text, since: Millis };
+output "offers" = offers | map((r, (owner, (kind, name, key, target, update, delay), old, receipt, prior, since)) ->
+    (r, WireOffer {
+        owner, request = (kind enlist unweave .0 head, name, key, target, update, delay), old, receipt, prior, since
+    }));

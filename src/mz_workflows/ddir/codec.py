@@ -4,6 +4,9 @@ import struct
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+# DDIR commands and binary replies share this vocabulary. Struct fields cross in declaration
+# order. Text and JSON cross as UTF-8 bytes so equality includes the exact encoding the worker
+# relied on.
 type Term = int | str | tuple[Term, ...]
 
 
@@ -19,6 +22,8 @@ def term(value: Term) -> str:
             raise ValueError(f"not a DDIR term: {value!r}")
 
 
+# A positive diff adds copies and a negative diff retracts them. On input, time zero asks the
+# pump to use the epoch being assembled.
 @dataclass(frozen=True)
 class Update:
     key: Term
@@ -48,6 +53,9 @@ class Image:
         end = self.offset + size
         if self.take(2) != (int.from_bytes(b"CORGIAR1", "little"), rows):
             raise ValueError("invalid column header")
+        # A column can contain nested tuples and variable-length lists. The descriptors give
+        # their shape before any values arrive. Each child belongs to exactly one parent in that
+        # shape.
         nodes = []
         count = 1
         while len(nodes) < count:
@@ -61,7 +69,8 @@ class Image:
             nodes.append((kind, arg, extra, range(count, count + children)))
             count += children
 
-        # List lengths precede the leaves. All lists here encode UTF-8 text.
+        # Tuple fields have one entry per parent. A list's child has one entry per item across
+        # all parents. The lengths tell us how many bytes belong to each UTF-8 value.
         counts = [rows]
         lengths = {}
         for i, (kind, arg, extra, _) in enumerate(nodes):
@@ -84,6 +93,8 @@ class Image:
                     columns[i] = self.take(n, "q")
                 else:
                     raise ValueError("expected integer leaf")
+        # A wrong size would shift every subsequent column, potentially pairing a valid key with
+        # someone else's answer.
         if self.offset != end:
             raise ValueError("wrong column length")
         for i in reversed(range(count)):
@@ -100,6 +111,8 @@ class Image:
 def updates(payload: bytes) -> Iterator[Update]:
     image = Image(payload)
     rows, lanes, ks, vs = image.take(4)
+    # A peek can omit time. A tail carries one scalar epoch per change. The pump cannot order
+    # changes with more than one time coordinate.
     if lanes not in (0, 1):
         raise ValueError("expected scalar time")
     keys, vals = image.column(ks, rows), image.column(vs, rows)

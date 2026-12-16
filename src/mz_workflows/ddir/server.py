@@ -12,7 +12,7 @@ from pathlib import Path
 from .codec import Term, Update, term, updates
 
 ROOT = Path(__file__).parent
-RESOLVER = (ROOT / "resolver.ddp").read_text()
+RESOLVER = (ROOT / "types.ddp").read_text() + (ROOT / "resolver.ddp").read_text()
 
 
 class ServerError(RuntimeError):
@@ -25,8 +25,12 @@ class Tail:
     pending: list[Update] = field(default_factory=list)
 
     def drain(self, epoch: int) -> list[Update]:
+        # The frontier is the earliest epoch that could still receive a change. An empty buffer
+        # alone cannot tell us whether the epoch is complete.
         if self.upper <= epoch:
             raise ServerError(f"incomplete tail at {epoch}, frontier {self.upper}")
+        # Different dataflow workers can report contributions that cancel. Only the net change
+        # at each time can dispatch work or update the mirror.
         net = Counter()
         for row in self.pending:
             if row.time <= epoch:
@@ -36,7 +40,7 @@ class Tail:
 
 
 class Server:
-    def __init__(self, writer: asyncio.StreamWriter, inputs: int):
+    def __init__(self, writer: asyncio.StreamWriter, inputs: tuple[str, ...]):
         self.writer, self.inputs = writer, inputs
         self.epoch = 0
         self.requests = count(1)
@@ -45,6 +49,8 @@ class Server:
         self.tails: dict[str, Tail] = {}
 
     async def read(self, reader: asyncio.StreamReader):
+        # One reader owns stdout. Replies to pinned reads can arrive amid updates to several
+        # live tails. The tag routes each frame back to the request that opened it.
         while line := await reader.readline():
             tag, kind, *rest = line.decode().strip().split(" ", 2)
             message = rest[0] if rest else ""
@@ -60,6 +66,8 @@ class Server:
                 elif name != "schema":
                     raise ServerError(message)
             elif kind in ("ok", "err"):
+                # For a peek this reply ends the request. For a tail it acknowledges the
+                # subscription and later frames still belong to the same buffer.
                 waiter = self.waiters.pop(tag)
                 result = self.rows[tag] if tag in self.tails else self.rows.pop(tag)
                 if not waiter.done():
@@ -90,16 +98,20 @@ class Server:
         arg = "" if key is None else " " + term(key)
         return await self.request(f"peek mw::{name}{arg} as-of {epoch} as corgi")
 
-    async def advance(self, rows: Iterable[tuple[int, Update]] = ()) -> int:
+    async def advance(self, rows: Iterable[tuple[str, Update]] = ()) -> int:
         """Only the input pump seals epochs. Worker reads may overlap a batch."""
         epoch = self.epoch + 1
         commands = ["open"]
         for channel, row in rows:
+            if channel not in self.inputs:
+                raise ValueError(f"unknown input {channel!r}")
             commands.append(
                 f"feed mw {channel} {term(row.key)} val={term(row.value)} "
                 f"diff={term(row.diff)} time={row.time or epoch}"
             )
-        commands.extend(f"seal mw {i} {epoch + 1}" for i in range(self.inputs))
+        # Closing every input promises that no more changes through this epoch can arrive. A
+        # channel with no updates must make the same promise.
+        commands.extend(f"seal mw {i} {epoch + 1}" for i in self.inputs)
         # A single barrier flushes all tails for this batch, including empty ones.
         commands.extend(["spin", "shut"])
         await self.request("\n".join(commands))
@@ -107,8 +119,10 @@ class Server:
         return epoch
 
 
-def pulse(channel: int, key: Term, value: Term, epoch: int):
+def pulse(channel: str, key: Term, value: Term, epoch: int):
     """One input row visible only at this epoch."""
+    # A completion or ticket is an event. Without the matching retraction it would compete again
+    # on every subsequent turn.
     yield channel, Update(key, value, 1, epoch)
     yield channel, Update(key, value, -1, epoch + 1)
 
@@ -119,14 +133,21 @@ def binary() -> Path:
 
 
 @asynccontextmanager
-async def server(program: str, inputs: int, workers: int = 1) -> AsyncGenerator[Server]:
+async def server(program: str, inputs: tuple[str, ...], workers: int = 1) -> AsyncGenerator[Server]:
     if not binary().is_file():
         raise FileNotFoundError("Build DDIR with scripts/build_ddir.sh or set MZ_WORKFLOWS_DDIR_SERVER")
     process = await asyncio.create_subprocess_exec(
         binary(),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
-        env={**os.environ, "DDIR_WORKERS": str(workers), "DDIR_BIND": "127.0.0.1:0", "DDIR_WS_BIND": "127.0.0.1:0"},
+        env={
+            # Size this private server for its one load, including the trailing newline.
+            "DDIR_MAX_PROGRAM_BYTES": str(len(program.encode()) + 1),
+            **os.environ,
+            "DDIR_WORKERS": str(workers),
+            "DDIR_BIND": "127.0.0.1:0",
+            "DDIR_WS_BIND": "127.0.0.1:0",
+        },
     )
     assert process.stdin and process.stdout
     client = Server(process.stdin, inputs)

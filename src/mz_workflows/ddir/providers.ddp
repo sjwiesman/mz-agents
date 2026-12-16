@@ -7,11 +7,15 @@
 let complete_owners = live | map((o, _) -> (o, ()));
 let sleeping = timers | map((_, (n, _)) -> (n, ()));
 let asleep = sleeping - awake;
-let safe_sleep = asleep - (asleep | join(invalid, (n, _) -> (n, ())));
+let safe_sleep = asleep - (asleep(n, ()) * invalid(n, _) |- (n, ()));
 let complete_or_asleep = complete_owners + (safe_sleep | map(((o, _), _) -> (o, ()))) | distinct;
-let decided = complete_or_asleep - (complete_or_asleep | join(collisions, (o, _) -> (o, ())));
-let desired = by_resource | filter((_, (_, _, (kind, _, _, _, _, _), _, _)) -> (kind, 0) gt)
-    | map((r, ((o, _), _, req, _, _)) -> ((o, r), req));
+let decided = complete_or_asleep(o, ()) * !collisions(o, _) |- (o, ());
+
+-- A declaration says what the owner wants to keep. A complete decision can
+-- also authorize removing a previous hold by omitting it. Until then,
+-- silence about a resource proves nothing.
+let desired = by_resource | filter((_, (_, _, req : Request, _)) -> (req.kind, () inject Observe) ne)
+    | map((r, ((o, _), _, req, _)) -> ((o, r), req));
 let complete_requests = desired | map(((o, r), req) -> (o, (r, req)))
     | join(decided, (o, ((r, req), _)) -> (r, (o, req)));
 
@@ -19,38 +23,64 @@ let complete_requests = desired | map(((o, r), req) -> (o, (r, req)))
 -- Examples include a missing model answer and an awaited payment.
 -- When a consumed observation expires, the node first executes again to
 -- discover whether the same question is still needed.
-let actionable = walk::visit - (walk::visit | join(invalid, (n, _) -> (n, ())));
-let waiting_for = attached_uses
-    | filter((_, (_, _, _, wait, expected)) -> ((wait, 1) eq, (expected len, 0) eq) all)
-    | join(actionable, ((o, _), ((_, r, req, _, _), _)) -> (r, (o, req)));
+let actionable = walk::visit - (walk::visit(n, ()) * invalid(n, _) |- (n, ()));
+let waiting_for = attached_uses((owner, q), Intent { resource, request, expectation = Waiting(), .. })
+    * actionable((owner, q), _) |- (resource, (owner, request));
 let requests_by_owner = waiting_for | map((r, (o, req)) -> (o, (r, req)));
-let unambiguous = requests_by_owner - (requests_by_owner | join(collisions, (o, (pair, _)) -> (o, pair)));
+let unambiguous = requests_by_owner(o, pair) * !collisions(o, _) |- (o, pair);
 let requested = complete_requests + (unambiguous | map((o, (r, req)) -> (r, (o, req)))) | distinct;
 
--- The worker can install a new resource, change its own hold, or adopt
--- an exact hold after the declared delay. A permanent receipt never
--- reopens. The empty pair here means no previous target or receipt.
--- A definitive commit refusal fences the resource for every owner.
--- Only readers asking for that exact target can consume the refusal.
-let final_refusals = failures | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _, _)) -> (kind, 2) eq)
+-- Which transitions are still possible for this resource?
+--
+-- A resource without a receipt can accept a new request. A successful
+-- commit or promotion closes it permanently. A definitive commit refusal
+-- also closes it for every owner, though only a reader asking for the exact
+-- target can consume the refusal.
+let final_refusals = failures | filter((_, r : Record) -> (r.request.kind, () inject Commit) eq)
     | map((r, _) -> (r, ())) | distinct;
 let occupied_resources = (active | map((r, _) -> (r, ()))) + final_refusals | distinct;
-let initial = requested - (requested | join(occupied_resources, (r, (v, _)) -> (r, v)));
-let create = initial | map((r, (o, req)) -> (r, (o, req, (0, 0) range, (0, 0) range, (0, 0) range, 0)));
-let holds = active | filter((_, (_, (mode, _, _, _, _, _), _, _, _, _, _)) -> (mode, 1) eq);
+let initial = requested(r, v) * !occupied_resources(r, _) |- (r, v);
+
+-- An offer describes one proposed transition. The provider needs the old
+-- target and its receipt to replace or undo a hold. The prior operation ID
+-- ties a promotion to that exact hold. Its start time determines when
+-- promotion is allowed.
+struct Offer = {
+    owner: Owner, request: Request, old: Text,
+    receipt: Text, prior: Text, since: Millis
+};
+let create = initial | map((r, (owner, request)) -> (r, Offer {
+    owner, request, old = (0, 0) range, receipt = (0, 0) range, prior = (0, 0) range, since = 0
+}));
+
+-- Only the current owner can change a hold. A different target requires
+-- explicit permission to update. A refused replacement must leave the old
+-- hold available for later cleanup.
+let holds = active | filter((_, r : Record) -> (r.request.kind, () inject Maintain) eq);
 let own = requested | join(holds)
-    | filter((_, ((o, _), (holder, _, _, _, _, _, _))) -> (o, holder) eq);
+    | filter((_, ((o, _), held : Record)) -> (o, held.owner) eq);
 let replace_hold = own
-    | filter((_, ((_, (mode, _, _, v, can, _)), (_, (_, _, _, old, _, _), _, _, _, _, _))) ->
-        ((mode, 1) eq, (v, old) ne, (can, 1) eq) all)
-    | map((r, ((o, req), (_, (_, _, _, old, _, _), op, answer, _, since, _))) ->
-        (r, (o, req, old, answer, op, since)));
+    | filter((_, ((_, req : Request), held : Record)) ->
+        ((req.kind, () inject Maintain) eq, (req.target, held.request.target) ne, (req.update, 1) eq) all)
+    | map((r, ((owner, request), held : Record)) -> (r, Offer {
+        owner, request, old = held.request.target, receipt = held.outcome unwrap,
+        prior = held.operation, since = held.since
+    }));
+
+-- Promotion makes an existing hold permanent without delivering it again.
+-- The target must still match when the delay elapses.
 let transfers = own
-    | filter((_, ((_, (_, _, _, v, _, delay)), (_, (_, _, _, old, _, _), _, _, _, _, _))) ->
-        ((v, old) eq, (delay, 0) ge) all)
-    | map((r, ((o, (_, name, k, v, _, delay)), (_, _, op, answer, _, since, _))) ->
-        ((), ((since, delay) add, r, (o, (3, name, k, v, 0, 0), v, answer, op, since))))
+    | filter((_, ((_, req : Request), held : Record)) ->
+        ((req.target, held.request.target) eq, (req.delay, 0) ge) all)
+    | map((r, ((owner, Request { name, key, target, delay, .. }), held : Record)) ->
+        ((), ((held.since, delay) add, r, Offer {
+            owner, request = Request { kind = () inject Promote, name, key, target, update = 0, delay = 0 },
+            old = target, receipt = held.outcome unwrap, prior = held.operation, since = held.since
+        })))
     | join(clock);
+
+-- A hold that has reached its deadline can compete for service now. Future
+-- deadlines belong to the timer, so no worker sits idle waiting for one.
 let promote = transfers | filter((_, ((due, _, _), now)) -> (due, now) le)
     | map((_, ((_, r, v), _)) -> (r, v));
 let promotions = transfers | filter((_, ((due, _, _), now)) -> (due, now) gt)
@@ -58,32 +88,54 @@ let promotions = transfers | filter((_, ((due, _, _), now)) -> (due, now) gt)
 
 -- No current driver is conclusive only after its source becomes ready.
 -- A hold can outlive the graph if the owner left during a provider call.
-let hold_owners = holds | map((_, (o, _, _, _, _, _, _)) -> (o, ())) | distinct;
-let departed = hold_owners - (hold_owners | join(present, (o, _) -> (o, ())));
+let hold_owners = holds | map((_, held : Record) -> (held.owner, ())) | distinct;
+let departed = hold_owners - (hold_owners(o, ()) * present(o, _) |- (o, ()));
 let absent_owners = departed | map(((fn, k), _) -> (fn, k));
-let clearable = absent_owners - (absent_owners | join(blocked_workflows, (fn, (k, _)) -> (fn, k)));
+let clearable = absent_owners - (absent_owners(fn, k) * blocked_workflows(fn, _) |- (fn, k));
 let cleanup = decided + (clearable | map((fn, k) -> ((fn, k), ()))) | distinct;
-let owned = holds | map((r, (o, req, op, answer, _, since, _)) -> (o, (r, req, op, answer, since)))
+let owned = holds | map((r, held : Record) ->
+    (held.owner, (r, held.request, held.operation, held.outcome unwrap, held.since)))
     | join(cleanup, (o, ((r, req, op, answer, since), _)) -> ((o, r), (req, op, answer, since)));
-let still_wanted = desired | map((key, _) -> (key, ())) | distinct;
-let removed = owned - (owned | join(still_wanted, (key, (v, _)) -> (key, v)));
-let undo = removed | map(((o, r), ((_, name, k, old, _, _), op, answer, since)) ->
-    (r, (o, (4, name, k, (0, 0) range, 0, 0), old, answer, op, since)));
 
--- Resource ownership is the reservation. Choose one target before
--- assigning a slot. A refused target cannot retry against unchanged state.
+-- Changing the requested value is a replacement, never an implicit release.
+-- Undo is available only when the resource itself is no longer wanted.
+let still_wanted = desired | map((key, _) -> (key, ())) | distinct;
+let removed = owned(key, v) * !still_wanted(key, _) |- (key, v);
+let undo = removed | map(((owner, r), (Request { name, key, target, .. }, prior, receipt, since)) ->
+    (r, Offer {
+        owner, request = Request { kind = () inject Undo, name, key, target = (0, 0) range, update = 0, delay = 0 },
+        old = target, receipt, prior, since
+    }));
+
+-- A refusal suppresses exactly the failed request while its evidence holds.
+-- Multiple owners may still want an unclaimed resource. Choose one offer
+-- per resource in a stable order before competing for budget or a worker.
 let proposals_for_service = create + replace_hold + promote + undo;
-let denied = failures | map((r, (o, (kind, _, _, v, _, _), _, _, _, _, _)) -> ((r, o, kind, v), ())) | distinct;
-let indexed = proposals_for_service | map((r, (o, (kind, name, k, v, can, delay), old, answer, op, since)) ->
-    ((r, o, kind, v), (name, k, can, delay, old, answer, op, since)));
-let permitted = indexed - (indexed | join(denied, (key, (v, _)) -> (key, v)));
+let denied = failures | map((r, record : Record) ->
+    ((r, record.owner, record.request.kind, record.request.target), ())) | distinct;
+let indexed = proposals_for_service | map((r, offer : Offer) ->
+    ((r, offer.owner, offer.request.kind, offer.request.target),
+     (offer.request.name, offer.request.key, offer.request.update, offer.request.delay,
+      offer.old, offer.receipt, offer.prior, offer.since)));
+let permitted = indexed(key, v) * !denied(key, _) |- (key, v);
+
+-- The minimum is over the complete offer, starting with owner. The other
+-- contenders remain declarations and can become eligible if this offer goes
+-- away.
 let options = permitted
-    | map(((r, o, kind, v), (name, k, can, delay, old, answer, op, since)) ->
-        (r, (o, (kind, name, k, v, can, delay), old, answer, op, since))) | min;
+    | map(((r, owner, kind, target), (name, key, update, delay, old, receipt, prior, since)) ->
+        (r, Offer {
+            owner, request = Request { kind, name, key, target, update, delay },
+            old, receipt, prior, since
+        })) | min;
 -- Local capacity operations settle in the dataflow. Keep the external
 -- offer index free of calls that must never be sent to a provider.
-let local_names = input 23 : (List(int), ());
-let local_offers = options | map((r, (o, (kind, name, k, v, can, delay), old, answer, op, since)) ->
-    (name, (r, o, kind, k, v, can, delay, old, answer, op, since)))
-    | join(local_names, (name, ((r, o, kind, k, v, can, delay, old, answer, op, since), _)) ->
-        (r, (o, (kind, name, k, v, can, delay), old, answer, op, since)));
+let local_names = input "local_names" : (Text, ());
+let local_offers = options | map((r, Offer {
+        owner, request = Request { kind, name, key, target, update, delay }, old, receipt, prior, since
+    }) -> (name, (r, owner, kind, key, target, update, delay, old, receipt, prior, since)))
+    | join(local_names, (name, ((r, owner, kind, key, target, update, delay, old, receipt, prior, since), _)) ->
+        (r, Offer {
+            owner, request = Request { kind, name, key, target, update, delay },
+            old, receipt, prior, since
+        }));

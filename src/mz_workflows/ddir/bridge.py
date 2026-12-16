@@ -35,6 +35,8 @@ def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Conn
     if setup:
         setup(conn)
         conn.execute("SET search_path=mw")
+    # Application views feed one subscription. Install the manifest last so seeing the
+    # deployment marker also means those views are available.
     conn.execute(adapter(app))
     conn.execute("CREATE INDEX input_idx ON input_rows (source,k)")
     conn.execute("INSERT INTO deployment VALUES (%s)", (app.manifest,))
@@ -43,7 +45,7 @@ def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Conn
 @dataclass
 class Cut:
     time: int
-    rows: list[tuple[int, Update]]
+    rows: list[tuple[str, Update]]
 
 
 async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
@@ -53,18 +55,26 @@ async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
     async for stamp, progress, diff, source, key, payload in stream:
         t = int(stamp)
         if not progress:
+            # The adapter emits a marker even when all views are empty. Until its timestamp is
+            # closed, an empty stream cannot certify that every key is absent.
             if source == "":
                 snapshot = t
             elif key is None:
-                pending[t].append((2, Update(source, (), int(diff))))
+                # A null key signals a source-wide readiness failure. Ignoring it would
+                # turn unavailable data into apparent absence.
+                pending[t].append(("blocked_sources", Update(source, (), int(diff))))
             else:
-                pending[t].append((1, Update((source, key), payload, int(diff))))
+                pending[t].append(("rows", Update((source, key), payload, int(diff))))
             continue
         if snapshot is None or t <= snapshot:
             continue
+        # Keep distinct timestamps in order. Collapsing them could hide a temporary withdrawal
+        # or the first review that resolved a pending decision.
         for closed in sorted(k for k in pending if k < t):
             yield Cut(closed, pending.pop(closed))
         if t:
+            # Progress without edits can still release replies waiting on a source barrier or
+            # wake a workflow whose deadline has arrived.
             yield Cut(t - 1, [])
     raise ConnectionError("input subscription ended")
 
@@ -88,6 +98,9 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
                     admission, start, raw, value, pending, proof, end = row.value
                     assert isinstance(raw, str) and isinstance(proof, str)
                     body = json.loads(raw)
+                    # Review adds evidence to the original admission. A shortage can instead
+                    # close a proposed review immediately, in which case no pending request
+                    # should remain visible.
                     if proof:
                         body.update(
                             status="resolved", resolution=json.loads(proof), admission_id=admission, admitted_at=start
@@ -107,6 +120,8 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
                 else:
                     batch[key] = row.value
             else:
+                # A retraction alone publishes a tombstone. In a replacement the positive row
+                # wins regardless of which change arrived first.
                 batch.setdefault(key, None)
     if batch:
         values = sql.SQL(",").join([sql.SQL("(%s,%s,%s,%s,%s)")] * len(batch))

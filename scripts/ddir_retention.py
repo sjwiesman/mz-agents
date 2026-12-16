@@ -15,16 +15,16 @@ async def main():
         owner = ("quote", "a")
         question = ("quote", "")
         key = ("orders", "a")
-        rows = [(3, Update("orders", ("quote", "@quote")))]
+        rows = [("bindings", Update("orders", ("quote", "@quote")))]
         for epoch in range(1, 2001):
             value = str(epoch)
             if epoch > 1:
-                rows.append((1, Update(key, str(epoch - 1), -1)))
-            rows.append((1, Update(key, value)))
-            rows.extend(pulse(0, (1, owner, 1), (epoch - 1, epoch, value), epoch))
-            rows.extend(pulse(4, 1, (question, (value, 0, 0)), epoch))
-            rows.extend(pulse(5, 1, (question, (-1, *key, value, 0)), epoch))
-            rows.extend(pulse(9, (), epoch, epoch))
+                rows.append(("rows", Update(key, str(epoch - 1), -1)))
+            rows.append(("rows", Update(key, value)))
+            rows.extend(pulse("accesses", (1, owner, 1), (epoch - 1, epoch, value), epoch))
+            rows.extend(pulse("returns", 1, (question, (value, 0, 0)), epoch))
+            rows.extend(pulse("evidence", 1, (question, (-1, *key, value, 0)), epoch))
+            rows.extend(pulse("tick", (), epoch, epoch))
             await db.advance(rows)
             rows = []
             floor = 100 if 100 <= epoch <= 1000 else epoch
