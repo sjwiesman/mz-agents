@@ -6,26 +6,30 @@
 -- its provider resource and exact target until the provider settles.
 --
 -- A definitive provider outcome belongs to its original assignment.
--- Skips have no settlement and cannot retire any charge.
-let settlements = input "settlements" : (AssignmentId, (Text, Record));
-let external = settlements
-    | join(busy, (_, ((r, answer), (fn, key))) -> ((fn, key, r), answer))
-    | filter(((fn, key, r), _) -> ((fn len, 0) eq, (key, r) eq) all)
-    | map(((_, _, r), answer) -> (r, answer));
-
+-- The slot, assignment epoch and resource must all match. A withdrawal
+-- during delivery leaves the reservation in force. A skipped delivery
+-- has no settlement and cannot retire a charge.
+let settlements = input "settlements" : (AssignmentId, (Text, WireRecord))
+    | map((id, (r, (owner, (kind, name, key, target, update, delay), operation, answer, success, since, expires))) ->
+        (id, (r, Record {
+            owner, request = Request { kind = ((), kind) branch Operation, name, key, target, update, delay },
+            operation, outcome = (success, answer inject Success, answer inject Refusal) select, since, expires
+        })));
+let provider_slots = busy(id, Service(resource)) |- (id, resource);
+let external = settlements(id, (resource, answer)) * provider_slots(id, resource)
+    |- (resource, answer);
 
 -- Store (partition, units, observable, arguments, TTL) only until the
 -- matching purchase returns. A refusal also requires a clean count. The
 -- permanent acquisition receipt remains the deduplication authority.
 var acquisitions : ((Text, Json), SampleRequest);
-let returned = external | filter((_, record : Record) -> (record.request.kind, 2) eq)
+let returned = external | filter((_, record : Record) -> (record.request.kind, () inject Commit) eq)
     | map((r, record : Record) -> ((r, record.request.target), ()));
 let applied_stock = acquisitions | join(returned, (key, (v, _)) -> (key, v));
 let unfinished_stock = acquisitions - applied_stock;
-let provider_slots = busy | filter((_, (fn, _)) -> (fn len, 0) eq)
-    | map((_, (_, r)) -> (r, ()));
+let busy_resources = provider_slots | map((_, r) -> (r, ()));
 let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
-    | join(provider_slots, (_, (k, _)) -> (k, ())) | distinct;
+    | join(busy_resources, (_, (k, _)) -> (k, ())) | distinct;
 
 -- Remember exactly which charges await a clean sample. A count starting
 -- at S can retire settlements through S. If any purchase is still busy
@@ -36,9 +40,8 @@ let newly_due = applied_stock | map((_, v) -> ((), v))
     | join(tick, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
 let awaiting = unsettled + newly_due;
 let reports = input "reports" : (AssignmentId, (Text, int, Millis));
-let valid_reports = reports | join(busy)
-    | filter((_, ((k, _, _), (fn, r))) -> ((fn len, 0) eq, (k, r) eq) all)
-    | map(((_, start), ((k, amount, end), _)) -> (k, (start, amount, end)));
+let valid_reports = reports((slot, start), (k, amount, end)) * provider_slots((slot, start), k)
+    |- (k, (start, amount, end));
 let overlap = valid_reports | join(awaiting)
     | filter((_, ((start, _, _), (_, settled_at, _, _, _))) -> (settled_at, start) gt)
     | map((k, _) -> (k, ()));

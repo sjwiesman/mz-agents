@@ -78,15 +78,14 @@ let priced = needs | join(room, (lane, ((t, consumed, credited, pending), (amoun
 -- A permanent key can bind once. Read-only witnesses of absence need
 -- the same protection against an earlier publication. A pending binding
 -- is invisible to readers until its choice is resolved.
+enum DecisionStatus = Pending | Final | Resolved Json;
 struct Decision = {
-    id: Text, start: Millis, body: Json, value: Json,
-    pending: int, proof: Text, end: Millis
+    id: Text, start: Millis, body: Json, value: Json, status: DecisionStatus, end: Millis
 };
 var decisions : (BusinessKey, Decision);
 let taken_keys = decisions | map((k, _) -> (k, ()));
-let closed_keys = decisions | map((k, d : Decision) -> (d.id, (k, d.pending)))
-    | join(resolved, (_, ((k, _), _)) -> (k, ()));
-let published = (decisions | filter((_, d : Decision) -> (d.pending, 0) eq)
+let closed_keys = decisions(k, Decision { id, .. }) * resolved(id, _) |- (k, ());
+let published = (decisions | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
     | map((k, _) -> (k, ()))) + closed_keys;
 let claims = entries | map((t, p : Proposal) -> (p.key, t));
 let absence = negatives | map((t, k) -> (k, t));
@@ -142,17 +141,22 @@ let denied_entries = entries | join(losses, (_, (p : Proposal, _)) ->
 let successful = paid_entries | map((_, p : Proposal) ->
     ((), (p.key, p.id, p.body, p.success, p.pending)));
 let admitted = successful + denied_entries | join(clock, (_, ((k, id, body, value, pending), now)) ->
-    (k, Decision { id, start = now, body, value, pending, proof = (0, 0) range, end = now }));
+    (k, Decision { id, start = now, body, value,
+        status = (pending, () inject Pending, () inject Final) select, end = now }));
 let indexed_old = decisions | map((k, d : Decision) -> (d.id, (k, d.start, d.body)));
 let finished = indexed_old | join(resolutions, (id, ((k, start, body), (_, result, proof))) ->
     ((), (k, id, start, body, result, proof)))
     | join(clock, (_, ((k, id, start, body, value, proof), now)) ->
-        (k, Decision { id, start, body, value, pending = 0, proof, end = now }));
+        (k, Decision { id, start, body, value, status = proof inject Resolved, end = now }));
 let unchanged = decisions - (decisions(k, v) * closed_keys(k, _) |- (k, v));
 let bindings_now = unchanged + admitted + finished;
 set decisions = bindings_now;
-output "bindings" = bindings_now;
-let terminal = bindings_now | filter((_, d : Decision) -> (d.pending, 0) eq)
+-- Only a resolved decision carries reviewer evidence in the mirror.
+output "bindings" = bindings_now | map((key, d : Decision) ->
+    let (pending, proof) = d.status match (
+        Pending (_ -> (1, "")), Final (_ -> (0, "")), Resolved (body -> (0, body))
+    ) in (key, (d.id, d.start, d.body, d.value, pending, proof, d.end)));
+let terminal = bindings_now | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
     | map((k, Decision { value, .. }) -> (k, value));
 
 -- Show the same closing cut to SQL readers. Keep units and holds separate

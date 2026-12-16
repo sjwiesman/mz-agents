@@ -128,7 +128,14 @@ async def server(program: str, inputs: tuple[str, ...], workers: int = 1) -> Asy
         binary(),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
-        env={**os.environ, "DDIR_WORKERS": str(workers), "DDIR_BIND": "127.0.0.1:0", "DDIR_WS_BIND": "127.0.0.1:0"},
+        env={
+            # Size this private server for its one load, including the trailing newline.
+            "DDIR_MAX_PROGRAM_BYTES": str(len(program.encode()) + 1),
+            **os.environ,
+            "DDIR_WORKERS": str(workers),
+            "DDIR_BIND": "127.0.0.1:0",
+            "DDIR_WS_BIND": "127.0.0.1:0",
+        },
     )
     assert process.stdin and process.stdout
     client = Server(process.stdin, inputs)

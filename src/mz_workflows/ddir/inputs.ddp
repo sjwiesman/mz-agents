@@ -5,8 +5,11 @@ let tick = input "tick" : ((), Epoch);
 -- A slot can be busy across many epochs. Only a completion for this exact
 -- (slot, assignment epoch) returns it to the pool. A delayed duplicate
 -- cannot free a slot already serving a different invocation.
-var busy : (AssignmentId, Owner);
-let held = busy(id, owner) * !done(id, _) |- (id, owner);
+-- Service sorts first on an age tie, as the empty workflow name does
+-- in the assignment sent to Python. Resource and owner break further ties.
+enum Job = Service Text | Evaluate Owner;
+var busy : (AssignmentId, Job);
+let held = busy(id, job) * !done(id, _) |- (id, job);
 let clock = input "clock" : ((), Millis);
 
 -- When can we use a saved answer?

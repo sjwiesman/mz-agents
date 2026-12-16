@@ -19,7 +19,8 @@ set prices = current_prices;
 -- Match a price to the exact offer, including the declaring owner.
 -- Cleanup needs the original provider quote even after the owner leaves.
 let price_index = current_prices
-    | map(((o, _), (r, kind, v, lane, units, cap, span)) -> ((r, o, kind, v), (lane, units, cap, span))) | distinct;
+    | map(((o, _), (r, kind, v, lane, units, cap, span)) ->
+        ((r, o, ((), kind) branch Operation, v), (lane, units, cap, span))) | distinct;
 let service_keys = offers | map((r, offer : Offer) ->
     ((r, offer.owner, offer.request.kind, offer.request.target), ()));
 let quoted = service_keys | join(price_index, ((r, _, _, _), (_, cost)) -> (r, cost));
@@ -59,7 +60,7 @@ let spent = (retained_charges | map((_, (lane, units, _)) -> (lane, units)))
 let taken = outstanding | map((_, pair) -> pair);
 let save = taken | join(applied)
     | filter((_, (((lane, _, _), _, _, _), record : Record)) ->
-        ((lane, 1) eq, (record.request.kind, 1) eq) all)
+        ((lane, 1) eq, (record.request.kind, () inject Maintain) eq) all)
     | map((r, (((_, name, bucket), u, c, w), _)) -> (r, ((2, name, bucket), u, c, w)));
 set cleanup_prices = (cleanup_prices - (cleanup_prices(r, v) * applied(r, _) |- (r, v))) + save;
 
@@ -71,13 +72,13 @@ let over_limit = requested_costs | filter((_, cost : Cost) -> (cost.units, cost.
 let full = requested_costs | map((r, cost : Cost) -> (cost.lane, (r, cost.units, cost.limit)))
     | join(spent, (_, ((r, u, cap), used)) -> (r, (u, (cap, used) sub)))
     | filter((_, (u, room)) -> (u, room) gt) | map((r, _) -> (r, ()));
-let booked = held | filter((_, (fn, _)) -> (fn len, 0) eq) | map((_, (_, r)) -> (r, ()));
+let booked = held(_, Service(resource)) |- (resource, ());
 let denied_budget = over_limit + full + booked | distinct;
 let affordable = offers(r, v) * !denied_budget(r, _) |- (r, v);
 let races = requested_costs | join(affordable, (r, ((lane, _, _, _), _)) -> (lane, r));
 let first_in_lane = races | min;
 let defer = (races - first_in_lane) | map((_, r) -> (r, ())) | distinct;
 let funded = affordable(r, v) * !defer(r, _) |- (r, v);
-let services = funded | map((r, _) -> (((0, 0) range, r), ((0, 0) range, r)));
-let demand = evaluations + services;
+let services = funded | map((r, _) -> (r inject Service, ("", r)));
+let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call))) + services;
 output "next_timer" = deadlines + promotions + expires + refunds + sample_deadlines | min;

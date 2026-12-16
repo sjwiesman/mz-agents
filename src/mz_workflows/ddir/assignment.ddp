@@ -3,48 +3,49 @@
 -- Demand can wait for a worker. An order that changes from West to East
 -- while it waits must start with East. Capture the payload and time in
 -- the same row, at the instant the dataflow assigns a free worker.
-let occupied = held | map(((slot, _), _) -> (slot, ()));
-let running = held | map((_, o) -> (o, ()));
+let occupied = held | map((id : AssignmentId, _) -> (id.slot, ()));
+let running = held | map((_, job) -> (job, ()));
 let free = slots - (slots(slot, ()) * occupied(slot, _) |- (slot, ()));
-let ready_jobs = demand - (demand(o, v) * running(o, _) |- (o, v));
+let ready_jobs = demand - (demand(job, v) * running(job, _) |- (job, v));
 
--- Give every waiting owner a place in line. Suppose A and B need work
+-- Give every waiting job a place in line. Suppose A and B need work
 -- but only one slot is free. A goes first. If A is already stale when
 -- it finishes, B must go next. Preserve the arrival epoch for B even if
 -- its driver changed while waiting. Read its payload only upon selection.
-var queued : (Owner, Epoch);
-let still_waiting = queued | join(ready_jobs, (o, (age, _)) -> (o, age));
-let needed = ready_jobs | map((o, _) -> (o, ()));
-let arrivals = needed - (needed(o, ()) * still_waiting(o, _) |- (o, ()));
-let entering = arrivals | map((o, _) -> ((), o)) | join(tick, (_, (o, e)) -> (o, e));
+var queued : (Job, Epoch);
+let still_waiting = queued | join(ready_jobs, (job, (age, _)) -> (job, age));
+let needed = ready_jobs | map((job, _) -> (job, ()));
+let arrivals = needed - (needed(job, ()) * still_waiting(job, _) |- (job, ()));
+let entering = arrivals | map((job, _) -> ((), job)) | join(tick, (_, (job, e)) -> (job, e));
 let line = still_waiting + entering;
 
--- Each inner round takes the oldest owner and the lowest free slot.
+-- Each inner round takes the oldest job and the lowest free slot.
 -- Subtract pairs already chosen in this epoch before picking another.
 -- If K workers are free, at most K rounds select work, regardless of the
 -- size of the backlog. Every selected worker sees the same closed cut.
 pair: {
     let used = matched | map((_, slot) -> (slot, ()));
     let remaining = free - (free(slot, ()) * used(slot, _) |- (slot, ()));
-    let available = line - (line(o, age) * matched(o, _) |- (o, age));
+    let available = line - (line(job, age) * matched(job, _) |- (job, age));
     let worker = remaining | map((slot, _) -> ((), slot)) | min;
-    let job = available | map((o, age) -> ((), (age, o))) | min;
-    let next_pair = job | join(worker, (_, ((_, o), slot)) -> (o, slot));
+    let oldest = available | map((job, age) -> ((), (age, job))) | min;
+    let next_pair = oldest | join(worker, (_, ((_, job), slot)) -> (job, slot));
     set matched = matched + next_pair | distinct;
 }
 
--- A paired owner leaves the queue. Its assignment stays in busy until
+-- A paired job leaves the queue. Its assignment stays in busy until
 -- a matching completion arrives, even if the driver disappears meanwhile.
-set queued = line - (line(o, age) * pair::matched(o, _) |- (o, age));
-let selected = pair::matched | map((o, slot) -> ((), (o, slot)))
-    | join(tick, (_, ((o, slot), e)) -> (o, (slot, e)));
-let assigned = selected | join(ready_jobs, (o, (id, v)) -> (id, (o, v)));
-set busy = held + (assigned | map((id, (o, _)) -> (id, o)));
-output "assigned" = assigned;
+set queued = line - (line(job, age) * pair::matched(job, _) |- (job, age));
+let selected = pair::matched | map((job, slot) -> ((), (job, slot)))
+    | join(tick, (_, ((job, slot), epoch)) -> (job, AssignmentId { slot, epoch }));
+let assigned = selected | join(ready_jobs, (job, (id, v)) -> (id, (job, v)));
+set busy = held + (assigned | map((id, (job, _)) -> (id, job)));
+-- The bridge dispatches a service using the resource as its argument.
+output "assigned" = assigned | map((id, (job, call)) ->
+    (id, (job match (Service (r -> ("", r)), Evaluate (owner -> owner)), call)));
 
 -- Only actual assignments reserve their quotes. A contender that could
 -- afford a call but found no worker has spent nothing.
-let reservations = assigned | filter((_, ((fn, _), _)) -> (fn len, 0) eq)
-    | map((id, ((_, r), _)) -> (r, id))
-    | join(requested_costs, (r, (id, cost)) -> (id, (r, cost)));
+let reservations = assigned(id, (Service(r), _)) * requested_costs(r, cost)
+    |- (id, (r, cost));
 set outstanding = open_costs + reservations;

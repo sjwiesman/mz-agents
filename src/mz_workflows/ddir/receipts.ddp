@@ -1,35 +1,45 @@
 -- What does it mean to wait for a receipt?
 --
--- A worker can ask for several operations at once. For each use it records
--- its position, resource, request and the answer it consumed. Zero is an
--- observation, one a maintained action, two a permanent action. An empty
--- answer on an awaited request means the worker had to stop here.
---
--- Request and Record follow the field order of the Python tuples in providers.py.
--- A negative delay means no automatic promotion or expiration. The owner
--- and the exact question come from the same winning node as its reads.
-struct Request = { kind: int, name: Text, key: Text, target: Text, update: int, delay: int };
-struct Intent = { position: int, resource: Text, request: Request, awaited: int, expected: Text };
-let intents = input "intents" : (Ticket, (Question, Intent));
+-- A declaration may stand alone, stop at a missing receipt, or depend on
+-- an answer. An observation compares the exact signed answer bytes. An
+-- action compares the operation ID that supplied its receipt.
+enum Expectation = Declared | Waiting | Consumed Text;
+enum Outcome = Success Text | Refusal Text;
+-- Operation order is the Python tag order and breaks ties in provider min.
+enum Operation = Observe | Maintain | Commit | Promote | Undo | Sample;
+-- Negative delay disables automatic promotion or expiry.
+struct Request = { kind: Operation, name: Text, key: Text, target: Text, update: int, delay: Millis };
+struct Intent = { position: int, resource: Text, request: Request, expectation: Expectation };
+
+-- Python feeds tuples. Branch converts a tag to a variant. At output
+-- boundaries, enlist unweave .0 head extracts the tag from one variant.
+struct WireRequest = { kind: int, name: Text, key: Text, target: Text, update: int, delay: Millis };
+struct WireIntent = { position: int, resource: Text, request: WireRequest, awaited: int, expected: Text };
+struct WireRecord = {
+    owner: Owner, request: WireRequest, operation: Text,
+    answer: Text, success: int, since: Millis, expires: Millis
+};
+let intents = input "intents" : (Ticket, (Question, WireIntent))
+    | map((t, (q, (position, resource, (kind, name, key, target, update, delay), awaited, expected))) ->
+        let unanswered = (awaited, () inject Waiting, () inject Declared) select in
+        (t, (q, Intent {
+            position, resource,
+            request = Request { kind = ((), kind) branch Operation, name, key, target, update, delay },
+            expectation = (expected len, expected inject Consumed, unanswered) select
+        })));
 var uses : (NodeKey, Intent);
 let offered = owners | join(intents, (_, (o, (q, intent))) -> ((o, q), intent));
 let carry = uses - (uses(n, intent) * touched(n, _) |- (n, intent));
 let attached_uses = carry + offered | join(reach::keep, (n, (intent, _)) -> (n, intent));
 set uses = attached_uses;
 let by_resource = attached_uses | map((n, intent : Intent) ->
-    (intent.resource, (n, intent.position, intent.request, intent.awaited, intent.expected)));
+    (intent.resource, (n, intent.position, intent.request, intent.expectation)));
 
--- A reservation is a busy worker slot scoped to exactly one resource.
--- The bridge echoes its (slot, epoch). Even if the driver changed during
--- delivery, the real provider reply still settles that exact reservation.
--- A completion for an already released slot has no authority.
---
--- The bridge uses kind 3 for a promotion and 4 for an undo.
 -- A local allocation uses the same receipt format. It needs no worker
 -- slot. Its verdict at the close of E becomes readable at E + 1.
 struct Record = {
     owner: Owner, request: Request, operation: Text,
-    answer: Text, success: int, since: Millis, expires: Millis
+    outcome: Outcome, since: Millis, expires: Millis
 };
 var local_records : (Text, Record);
 let settled = external + local_records;
@@ -39,9 +49,9 @@ let settled = external + local_records;
 -- observation refusal is itself an answer and has no expiry.
 var records : (Text, Record);
 let applied = settled | filter((_, r : Record) ->
-    ((r.request.kind, 0) eq, (r.success, 1) eq) any);
+    ((r.request.kind, () inject Observe) eq, r.outcome match (Success (_ -> 1), Refusal (_ -> 0))) any);
 let previous_receipts = records - (records(r, v) * applied(r, _) |- (r, v));
-let keep_receipts = applied | filter((_, r : Record) -> (r.request.kind, 4) ne);
+let keep_receipts = applied | filter((_, r : Record) -> (r.request.kind, () inject Undo) ne);
 let receipts = previous_receipts + keep_receipts;
 let expiring = receipts | filter((_, r : Record) -> (r.expires, 0) gt)
     | map((r, record : Record) -> ((), (r, record.expires))) | join(clock);
@@ -68,33 +78,37 @@ let refused_now = refused + rejected;
 let failures = refused_now(r, v) * !forgotten(r, _) |- (r, v);
 set refused = failures;
 let outcomes = active + failures;
-output "receipts" = outcomes;
+output "receipts" = outcomes | map((r, record : Record) ->
+    let (kind, name, key, target, update, delay) = record.request in
+    let (answer, success) = record.outcome match (Success (v -> (v, 1)), Refusal (v -> (v, 0))) in
+    (r, (record.owner, (kind enlist unweave .0 head, name, key, target, update, delay),
+         record.operation, answer, success, record.since, record.expires)));
 
--- A read-only query compares exact answer bytes, including failures.
--- For actions compare the operation identity. An exact committed target
--- can supply every owner. A hold belongs only to its declaring owner.
-let awaited = by_resource | filter((_, (_, _, _, wait, expected)) ->
-    ((wait, 1) eq, (expected len, 0) gt) any);
+-- An exact committed target can supply every owner. A hold belongs only
+-- to its declaring owner. A refusal fences other commits to this target.
+let awaited = by_resource | filter((_, (_, _, _, expectation)) -> (expectation, () inject Declared) ne);
 let available = awaited | join(outcomes)
-    | filter((_, (((owner, _), _, req : Request, _, _), record : Record)) ->
+    | filter((_, (((owner, _), _, req : Request, _), record : Record)) ->
+        let mode = record.request.kind in
+        let success = record.outcome match (Success (_ -> 1), Refusal (_ -> 0)) in
+        let permanent = ((mode, () inject Commit) eq, (mode, () inject Promote) eq) any in
         ((req.target, record.request.target) eq, (
-            ((record.success, 1) eq, (record.request.kind, 2) ge) all,
-            ((req.kind, 2) eq, (record.request.kind, 2) eq) all,
-            ((record.owner, owner) eq, (req.kind, record.request.kind) eq) all
+            (success, permanent) all,
+            ((req.kind, () inject Commit) eq, (mode, () inject Commit) eq) all,
+            ((record.owner, owner) eq, (req.kind, mode) eq) all
         ) any) all)
-    | map((r, (((o, q), p, req : Request, _, expected), record : Record)) ->
-        (((o, q), p), (r, req.kind, expected, record.operation, record.answer)));
+    | map((_, ((node, position, req : Request, expectation), record : Record)) ->
+        let observed = (req.kind, () inject Observe) eq in
+        ((node, position), (expectation, (observed, record.outcome unwrap, record.operation) select)));
 let read_back = available | map((np, _) -> (np, ()));
-let mismatch = available | filter((_, (_, kind, expected, op, answer)) ->
-    (((kind, 0) eq, (expected, answer) ne) all, ((kind, 0) ne, (expected, op) ne) all) any)
+let mismatch = available | filter((_, (expected, actual)) -> (expected, actual inject Consumed) ne)
     | map((np, _) -> (np, ()));
-let consumed = attached_uses | filter((_, intent : Intent) -> (intent.expected len, 0) gt)
-    | map((n, intent : Intent) -> ((n, intent.position), ()));
+let consumed = attached_uses(n, Intent { position, expectation = Consumed(_), .. }) |- ((n, position), ());
 let lost = consumed - (consumed(np, ()) * read_back(np, _) |- (np, ()));
 let receipt_issues = mismatch + lost | distinct;
 
 -- Count declarations by owner across every reachable node. Observations
 -- are shared reads, so two children may ask the same question freely.
-let collisions = by_resource | filter((_, (_, _, req : Request, _, _)) -> (req.kind, 0) gt)
-    | map((r, ((o, _), _, _, _, _)) -> ((o, r), ())) | count
+let collisions = by_resource | filter((_, (_, _, req : Request, _)) -> (req.kind, () inject Observe) ne)
+    | map((r, ((o, _), _, _, _)) -> ((o, r), ())) | count
     | filter((_, n) -> (n, 1) gt) | map(((o, _), _) -> (o, ())) | distinct;

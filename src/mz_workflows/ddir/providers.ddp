@@ -10,8 +10,8 @@ let asleep = sleeping - awake;
 let safe_sleep = asleep - (asleep(n, ()) * invalid(n, _) |- (n, ()));
 let complete_or_asleep = complete_owners + (safe_sleep | map(((o, _), _) -> (o, ()))) | distinct;
 let decided = complete_or_asleep(o, ()) * !collisions(o, _) |- (o, ());
-let desired = by_resource | filter((_, (_, _, req : Request, _, _)) -> (req.kind, 0) gt)
-    | map((r, ((o, _), _, req, _, _)) -> ((o, r), req));
+let desired = by_resource | filter((_, (_, _, req : Request, _)) -> (req.kind, () inject Observe) ne)
+    | map((r, ((o, _), _, req, _)) -> ((o, r), req));
 let complete_requests = desired | map(((o, r), req) -> (o, (r, req)))
     | join(decided, (o, ((r, req), _)) -> (r, (o, req)));
 
@@ -20,9 +20,8 @@ let complete_requests = desired | map(((o, r), req) -> (o, (r, req)))
 -- When a consumed observation expires, the node first executes again to
 -- discover whether the same question is still needed.
 let actionable = walk::visit - (walk::visit(n, ()) * invalid(n, _) |- (n, ()));
-let waiting_for = attached_uses
-    | filter((_, intent : Intent) -> ((intent.awaited, 1) eq, (intent.expected len, 0) eq) all)
-    | join(actionable, ((o, _), (intent : Intent, _)) -> (intent.resource, (o, intent.request)));
+let waiting_for = attached_uses((owner, q), Intent { resource, request, expectation = Waiting(), .. })
+    * actionable((owner, q), _) |- (resource, (owner, request));
 let requests_by_owner = waiting_for | map((r, (o, req)) -> (o, (r, req)));
 let unambiguous = requests_by_owner(o, pair) * !collisions(o, _) |- (o, pair);
 let requested = complete_requests + (unambiguous | map((o, (r, req)) -> (r, (o, req)))) | distinct;
@@ -32,7 +31,7 @@ let requested = complete_requests + (unambiguous | map((o, (r, req)) -> (r, (o, 
 -- reopens. The empty pair here means no previous target or receipt.
 -- A definitive commit refusal fences the resource for every owner.
 -- Only readers asking for that exact target can consume the refusal.
-let final_refusals = failures | filter((_, r : Record) -> (r.request.kind, 2) eq)
+let final_refusals = failures | filter((_, r : Record) -> (r.request.kind, () inject Commit) eq)
     | map((r, _) -> (r, ())) | distinct;
 let occupied_resources = (active | map((r, _) -> (r, ()))) + final_refusals | distinct;
 let initial = requested(r, v) * !occupied_resources(r, _) |- (r, v);
@@ -43,14 +42,14 @@ struct Offer = {
 let create = initial | map((r, (owner, request)) -> (r, Offer {
     owner, request, old = (0, 0) range, receipt = (0, 0) range, prior = (0, 0) range, since = 0
 }));
-let holds = active | filter((_, r : Record) -> (r.request.kind, 1) eq);
+let holds = active | filter((_, r : Record) -> (r.request.kind, () inject Maintain) eq);
 let own = requested | join(holds)
     | filter((_, ((o, _), held : Record)) -> (o, held.owner) eq);
 let replace_hold = own
     | filter((_, ((_, req : Request), held : Record)) ->
-        ((req.kind, 1) eq, (req.target, held.request.target) ne, (req.update, 1) eq) all)
+        ((req.kind, () inject Maintain) eq, (req.target, held.request.target) ne, (req.update, 1) eq) all)
     | map((r, ((owner, request), held : Record)) -> (r, Offer {
-        owner, request, old = held.request.target, receipt = held.answer,
+        owner, request, old = held.request.target, receipt = held.outcome unwrap,
         prior = held.operation, since = held.since
     }));
 let transfers = own
@@ -58,8 +57,8 @@ let transfers = own
         ((req.target, held.request.target) eq, (req.delay, 0) ge) all)
     | map((r, ((owner, Request { name, key, target, delay, .. }), held : Record)) ->
         ((), ((held.since, delay) add, r, Offer {
-            owner, request = Request { kind = 3, name, key, target, update = 0, delay = 0 },
-            old = target, receipt = held.answer, prior = held.operation, since = held.since
+            owner, request = Request { kind = () inject Promote, name, key, target, update = 0, delay = 0 },
+            old = target, receipt = held.outcome unwrap, prior = held.operation, since = held.since
         })))
     | join(clock);
 let promote = transfers | filter((_, ((due, _, _), now)) -> (due, now) le)
@@ -75,13 +74,13 @@ let absent_owners = departed | map(((fn, k), _) -> (fn, k));
 let clearable = absent_owners - (absent_owners(fn, k) * blocked_workflows(fn, _) |- (fn, k));
 let cleanup = decided + (clearable | map((fn, k) -> ((fn, k), ()))) | distinct;
 let owned = holds | map((r, held : Record) ->
-    (held.owner, (r, held.request, held.operation, held.answer, held.since)))
+    (held.owner, (r, held.request, held.operation, held.outcome unwrap, held.since)))
     | join(cleanup, (o, ((r, req, op, answer, since), _)) -> ((o, r), (req, op, answer, since)));
 let still_wanted = desired | map((key, _) -> (key, ())) | distinct;
 let removed = owned(key, v) * !still_wanted(key, _) |- (key, v);
 let undo = removed | map(((owner, r), (Request { name, key, target, .. }, prior, receipt, since)) ->
     (r, Offer {
-        owner, request = Request { kind = 4, name, key, target = (0, 0) range, update = 0, delay = 0 },
+        owner, request = Request { kind = () inject Undo, name, key, target = (0, 0) range, update = 0, delay = 0 },
         old = target, receipt, prior, since
     }));
 
