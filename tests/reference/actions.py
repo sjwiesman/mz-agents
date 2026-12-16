@@ -7,8 +7,8 @@ from typing import get_args, get_origin, get_type_hints
 from pydantic import TypeAdapter
 
 from mz_workflows.protocol.framed import digest
-from mz_workflows.sdk.app import Action, App as SDK
-from mz_workflows.sdk.policy import Quotes, integer, receipt_type
+from mz_workflows.sdk.app import Action, App as SDK, Quotes
+from mz_workflows.sdk.policy import integer, receipt_type
 
 
 @dataclass(frozen=True)
@@ -70,10 +70,10 @@ class App(SDK):
 
         return wrap
 
-    def action(self, kind=None, *, key, budget=None, calls=None, timeout_ms=10_000, retry=None):
+    def action(self, kind=None, *, key, admission=None, timeout_ms=10_000, retry=None):
         retry = retry or Retry(timeout_ms=timeout_ms)
         if kind is None:
-            return super().action(key=key, budget=budget, calls=calls, timeout_ms=retry.timeout_ms)
+            return super().action(key=key, admission=admission, timeout_ms=retry.timeout_ms)
 
         def register(body):
             name = body.__name__
@@ -95,7 +95,7 @@ class App(SDK):
             if receipt_type(hints.get("return", object())) != receipt:
                 raise ValueError("action must return the declared receipt type")
             action = FixtureAction(
-                name, key, body, TypeAdapter(payload), TypeAdapter(receipt), budget, calls, retry.timeout_ms
+                name, key, body, TypeAdapter(payload), TypeAdapter(receipt), admission, retry.timeout_ms
             )
             self.retries[action] = retry
             action.kind = kind

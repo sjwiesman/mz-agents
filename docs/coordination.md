@@ -7,14 +7,14 @@ A workflow still has one owner per driver key. Changing how you key the inputs c
 The [seat example](../examples/workflows/claims/app.py) reads two indexed views. Each checkout has an immutable request ID and names a seat generation. Each seat generation has one available slot. The [demo](../examples/workflows/claims/demo.py) collapses identical retries in its input view. The source must prevent reuse of an ID for a different request.
 
 ```python
-inventory = app.capacity(over=seats, limit="slots")
+inventory = app.resource(over=seats, limit="slots")
 
 
 def claim_one(request: Request):
-    yield inventory.consume(request.seat, 1)
+    yield inventory.consume(key=request.seat)
 
 
-@app.workflow(over=requests, final=True, allocation=claim_one)
+@app.workflow(over=requests, final=True, admission=claim_one)
 async def claim(ctx: Ctx, request: Request) -> str:
     return ctx.finalize("won", otherwise="lost")
 ```
@@ -87,7 +87,7 @@ async def book(saga: Saga, order: Order) -> list[str]:
 
 The [orders view](../examples/workflows/saga/demo.py) exposes one immutable row per trip. The application must keep it present and unchanged through resolution and use a fresh trip ID for each new command. Scope each action key by command and stage, especially when another consumer would be harmed by cancellation. The saga context exposes only sequential `commit`. Use ordinary workflows for mutable reads, parallel awaits and reversible state.
 
-An action must supply `compensate(receipt)` or `undo(receipt)`. A custom compensation takes precedence during saga reversal. For example, cancelling a purchase can require a refund even when releasing a temporary hold is free. The inverse receives the original receipt and may take an `ActionCtx` with a fresh operation ID and the original business key. It uses the provider call budget for the original target and incurs no second business charge.
+An action must supply `compensate(receipt)` or `undo(receipt)`. A custom compensation takes precedence during saga reversal. For example, cancelling a purchase can require a refund even when releasing a temporary hold is free. The inverse receives the original receipt and may take an `ActionCtx` with a fresh operation ID and the original business key. Its provider claims use the cleanup pool for the original target.
 
 | Typed output | Meaning |
 | --- | --- |

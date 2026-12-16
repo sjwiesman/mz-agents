@@ -141,6 +141,7 @@ function ticket() {
   const value = valid ? qty() * p.price : 0;
   $("#ticker").textContent = selected;
   $("#price").textContent = money(p.price);
+  $("#slots").textContent = p.slots ?? "—";
   $("#limit").textContent = money(p.limit);
   const held = (side === "buy" ? p.limit - p.value : p.limit + p.value) - p[side];
   $("#reserved").hidden = held <= 0;
@@ -152,13 +153,13 @@ function ticket() {
   button.textContent = submitting
     ? "Submitting…"
     : `${sideOf(side === "buy" ? 1 : -1)} ${valid ? number(qty()) + " " : ""}${selected}`;
-  const over = value > p[side],
+  const over = p.slots === 0 || value > p[side],
     review = value > p.threshold;
   $("#hint").className = !valid || over ? "down" : review ? "amber" : "";
   $("#hint").textContent = !valid
     ? "Enter 1 to 1,000,000 whole shares"
     : over
-      ? "Exceeds available capacity at this price"
+      ? (p.slots === 0 ? "No order slots left for this symbol" : "Exceeds available capacity at this price")
       : review
         ? `Approval required · ${p.window / 1000}s to review`
         : `Auto-book up to ${money(p.threshold).slice(0, -3)} within limit`;
@@ -305,6 +306,7 @@ $(".help").onclick = () => {
   $("#details").innerHTML =
     `<p>Play both trader and reviewer. All prices and fills are simulated. No orders leave this demo.</p>
     <p>${html(p.symbol)} has a <b>${money(p.limit)} limit</b> in either direction. Larger orders above ${money(p.threshold)} reserve room while you have ${p.window / 1000} seconds to decide.</p>
+    <p>Each symbol has three order slots. A pending order holds one. Booking uses it for one minute. Rejection or expiry frees it immediately.</p>
     <p>The admission price stays fixed. Pending orders hold their original value. Booked shares use the latest mark for capacity. The table shows booked exposure only. Profit uses FIFO cost basis.</p>
     <p>Select any trade in history for its receipt.</p>`;
   dialog.showModal();

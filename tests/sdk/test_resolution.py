@@ -9,7 +9,7 @@ from examples.workflows.trading.app import Trade, app as trading
 from mz_workflows import App, Ctx, FinalPage, Until
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.accounting import changes
+from mz_workflows.runtime.accounting import Change, changes
 from mz_workflows.runtime.evidence import Ledger
 from mz_workflows.sdk.worker import evaluate
 
@@ -22,39 +22,37 @@ class Item(BaseModel):
 def test_credits_are_backed():
     app = App("inventory")
     source = app.view("app.stock", "sku", Item)
-    stock = app.capacity(over=source, limit="units", price="price")
+    stock = app.resource(over=source, limit="units", price="price")
     with pytest.raises(ValueError, match="valuation"):
-        app.capacity(over=source, limit="units")
-    cash = app.capacity(over=source, limit="price")
+        app.resource(over=source, limit="units")
+    cash = app.resource(over=source, limit="price")
 
     def transfer(row: Item):
-        yield stock.consume("A", row.units)
-        yield stock.credit("B", row.price)
+        yield stock.consume(row.units, key="A")
+        yield stock.credit(row.price, key="B")
 
     def mix(row: Item):
-        yield stock.consume("A", row.units)
-        yield cash.credit("B", row.units)
+        yield stock.consume(row.units, key="A")
+        yield cash.credit(row.units, key="B")
 
     async def send(ctx: Ctx, row: Item) -> str:
         return ctx.finalize("ok", otherwise="short")
 
     with pytest.raises(ValueError, match="single final"):
-        app.workflow(over=source, allocation=transfer)
+        app.workflow(over=source, admission=transfer)
     with pytest.raises(ValueError, match="single final"):
-        app.workflow(over=source, allocation=transfer, final=FinalPage(items="lines", key="id", limit=4))
+        app.workflow(over=source, admission=transfer, final=FinalPage(items="lines", key="id", limit=4))
     with pytest.raises(ValueError, match="integer price"):
-        app.capacity(over=source, limit="price", price="missing")
+        app.resource(over=source, limit="price", price="missing")
     for policy in (transfer, mix):
         send.__name__ = policy.__name__
-        fn = app.workflow(over=source, final=True, allocation=policy)(send)
+        fn = app.workflow(over=source, final=True, admission=policy)(send)
         with pytest.raises(ValueError, match="unbacked"):
             changes(app, fn, Item(units=4, price=5).model_dump_json())
 
     fn = app.functions["transfer"]
     legs = changes(app, fn, Item(units=4, price=4).model_dump_json())
-    assert legs[stock.prefix + "A"].quote(20, 3, True) == (0, 20, 12, 3)
-    assert legs[stock.prefix + "B"].quote(20, 3, True) == (0, None, 0, 3)
-    assert legs[stock.prefix + "B"].quote(20, 3, False) == (-4, None, 0, 3)
+    assert legs == {stock.prefix + "A": Change(consumed=4), stock.prefix + "B": Change(credited=4)}
 
 
 def test_wire_alternatives():

@@ -7,14 +7,15 @@
 --
 -- A definitive provider outcome belongs to its original assignment.
 -- Skips have no settlement and cannot retire any charge.
+-- Each reply brings both the answer and its measured usage. One join
+-- checks the assignment identity for both. A skipped call supplies neither.
 let settlements = input 12 : ((int, int), (List(int),
     ((List(int), List(int)), (int, List(int), List(int), List(int), int, int),
-     List(int), List(int), int, int, int)));
-let external = settlements
-    | join(busy, (_, ((r, answer), (fn, key))) -> ((fn, key, r), answer))
-    | filter(((fn, key, r), _) -> ((fn len, 0) eq, (key, r) eq) all)
-    | map(((_, _, r), answer) -> (r, answer));
-
+     List(int), List(int), int, int, int), int));
+let returned_calls = settlements | join(busy)
+    | filter((_, ((r, _, _), (fn, key))) -> ((fn len, 0) eq, (key, r) eq) all);
+let external = returned_calls | map((_, ((r, answer, _), _)) -> (r, answer));
+let measured = returned_calls | map((id, ((_, _, used), _)) -> (id, used));
 
 -- Store (partition, units, observable, arguments, TTL) only until the
 -- matching purchase returns. A refusal also requires a clean count. The

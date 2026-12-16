@@ -15,26 +15,40 @@ from mz_workflows.protocol.session import ProtocolError, decode, reply
 from mz_workflows.runtime.evidence import FinalProof, Ledger, Proof
 from mz_workflows.runtime.prefix import connect
 
-from .admission import decision, project, sampling
+from .admission import decision, node_claims, project
 from .bridge import Cut, cuts, publish, validate
 from .codec import Update
-from .providers import Check, Settlement, answers, costs, deliver, intents, local_history
+from .providers import Check, Settlement, answers, deliver, intents, local_history
 from .server import RESOLVER, ROOT, Server, pulse, server
 
-INPUTS = 29
-PARTS = (
-    "inputs",
-    "samples",
-    "admission",
-    "nodes",
-    "receipts",
-    "graph",
-    "providers",
-    "allocations",
-    "budgets",
-    "assignment",
-)
-PROGRAM = RESOLVER + "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
+INPUTS = 28
+
+
+def _load() -> str:
+    """Expand one pure fit rule at the three causally ordered decision points."""
+    order = (
+        "inputs",
+        "samples",
+        "resources",
+        "finals",
+        "nodes",
+        "receipts",
+        "graph",
+        "providers",
+        "operations",
+        "dispatch",
+        "assignment",
+    )
+    parts = [RESOLVER, *((ROOT / f"{part}.ddp").read_text() for part in order)]
+    fit = (ROOT / "fit.ddp").read_text()
+    for stage in ("final", "local", "service"):
+        parts = [s.replace(f"-- FIT {stage}", fit.replace("STAGE", stage)) for s in parts]
+    # The server caps the loaded program at 64 KiB. Keep the full explanation
+    # beside each rule on disk and send only executable lines.
+    return "\n".join(line for part in parts for line in part.splitlines() if not line.lstrip().startswith("--"))
+
+
+PROGRAM = _load()
 TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations", "next_timer")
 LOOKUPS = ("blocked", "duplicates", "rows", "reuse", "seals", "offers", "receipts", "limits")
 
@@ -83,13 +97,7 @@ class Completion:
             yield from pulse(4, ticket, (q, (node.result or "", node.deadline or 0, int(node.gap))), epoch)
             for pos, source, key, value, blocked in node.reads:
                 yield from pulse(5, ticket, (q, (pos, source, key, value or "", int(blocked))), epoch)
-            for d in node.declarations:
-                for lane, n in (d.allocation or {}).items():
-                    yield from pulse(24, ticket, (q, (d.resource, d.payload, lane, n)), epoch)
-                    if sample := sampling(app, d, lane):
-                        yield from pulse(26, ticket, (q, (d.resource, d.payload, lane, n, sample)), epoch)
-            for cost in costs(node, app):
-                yield from pulse(13, ticket, (q, cost), epoch)
+            yield from node_claims(app, node, q, ticket, epoch)
             for intent in intents(node, app):
                 yield from pulse(11, ticket, (q, intent), epoch)
             for pos, child in node.children.items():
@@ -188,7 +196,7 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
     pending.extend((22, Update(fn.name)) for fn in app.functions.values() if fn.final)
     pending.extend((23, Update(a.name)) for a in app.actions.values() if a.local)
     pending.extend(
-        (28, Update(a.name, (a.inverse_of.name, "null"))) for a in app.actions.values() if a.local and a.inverse_of
+        (14, Update(a.name, (a.inverse_of.name, "null"))) for a in app.actions.values() if a.local and a.inverse_of
     )
     feedback = False
     millis = clock = 0
@@ -249,7 +257,7 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
             clock = millis
         epoch = db.epoch + 1
         pending.extend(pulse(9, (), epoch, epoch))
-        if app.capacities:
+        if app.resources:
             pending.extend(pulse(25, (), (uuid4().hex, "insufficient capacity"), epoch))
         await db.advance(pending)
         pending.clear()

@@ -29,17 +29,6 @@ class Request(NamedTuple):
     delay: int
 
 
-def costs(node: Proof, app: App):
-    limits = {name: (cap, span) for name, cap, span in app.limits()}
-    for d in node.declarations:
-        kind = MAINTAIN if d.kind == "maintain" else COMMIT
-        for lane, (budget, bucket, units) in d.quotes.items():
-            yield d.resource, kind, d.payload, (int(lane == "provider"), budget, bucket), units, *limits[budget]
-    for obs in node.observations:
-        for budget, bucket, units in obs.quotes.values():
-            yield obs.fingerprint, OBSERVE, obs.args, (1, budget, bucket), units, *limits[budget]
-
-
 def intents(node: Proof, app: App):
     receipts = dict(node.receipts)
     for d in node.declarations:
@@ -134,8 +123,7 @@ class Settlement:
                 record = record._replace(since=millis)
             if req.kind == OBSERVE and req.delay > 0 and record.success:
                 record = record._replace(expires=millis + req.delay)
-            yield from pulse(12, key, (self.resource, record), epoch)
-            yield from pulse(14, key, (self.usage, millis), epoch)
+            yield from pulse(12, key, (self.resource, record, self.usage), epoch)
 
 
 async def deliver(db: Server, socket: ServerConnection, app: App, events: asyncio.Queue, job) -> Settlement:
@@ -143,13 +131,9 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
     [offer] = await db.peek("offers", job.epoch, resource)
     assert isinstance(offer.value, tuple)
     owner, req, old, receipt, prior, since = OFFER.validate_python(offer.value)
-    limit = None
-    for cost in await db.peek("limits", job.epoch, resource):
-        assert isinstance(cost.value, tuple)
-        lane, units, _, _ = cost.value
-        assert isinstance(lane, tuple) and isinstance(units, int)
-        if lane[0] != 0:
-            limit = units
+    limits = await db.peek("limits", job.epoch, resource)
+    limit = limits[0].value if limits else None
+    assert limit is None or isinstance(limit, int)
     usage = -1
     check = Check(resource, offer.value, asyncio.get_running_loop().create_future())
     await events.put(check)

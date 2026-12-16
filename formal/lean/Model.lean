@@ -168,3 +168,23 @@ theorem cleanSample (pin : Nat) (outstanding : Nat → Prop)
   exact clean ⟨t, ht, h⟩
 
 end MzAgents.Capacity
+
+namespace MzAgents.Claims
+
+/-- A single conjunction admits the whole vector. Each partition sees
+    at most its reservation even after the worker returns actual usage. -/
+theorem settle {K : Type} (used limit reserved actual : K → Nat)
+    (fits : ∀ k, used k + reserved k ≤ limit k)
+    (bounded : ∀ k, actual k ≤ reserved k) :
+    ∀ k, used k + actual k ≤ limit k := by
+  intro k
+  exact Nat.le_trans (Nat.add_le_add_left (bounded k) _) (fits k)
+
+/-- A final decision and a provider may share capacity. Any subset of
+    the funded calls that gets a worker still fits after earlier work. -/
+theorem dispatch (used booked funded assigned cap : Nat)
+    (fits : used + booked + funded ≤ cap) (subset : assigned ≤ funded) :
+    used + booked + assigned ≤ cap := by
+  omega
+
+end MzAgents.Claims
