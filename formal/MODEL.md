@@ -14,7 +14,23 @@ Start with the [resolver theorem](lean/Model.lean) and the [bounded resolver](sp
 - A provider's actual charge is bounded by its quote. An unresolved call can stay unresolved. The finite `Cycle` progress check assumes fair execution and eventual replies. The `Hold` check assumes weak fairness for continuously enabled holds.
 - Failure recovery, resuming subscriptions, mixed code versions and provider internals are outside the model. The [earlier models](https://github.com/sjwiesman/mz-agents/tree/78c90ebb25b1fda406d5b9c1105fc1f590215cb7/formal) are available in Git history.
 
-## Resolver
+## DDIR assignment and guarded publication
+
+[Lean](lean/Model.lean) · [TLC](spec/Guard.tla) · [Exact replies](spec/Dispatch.tla)
+
+Start with a closed epoch E. A free slot is either idle or has received its exact completion in this batch. An owner is the pair of workflow and row key, or the separate service identity of a provider job. No two active slots may serve the same owner. Only a completion matching the active slot, pin and owner can supply a proposal. A second completion for the same assignment has no authority. A driver edit or withdrawal leaves the busy slot intact until its worker returns.
+
+**Matching.** Remove held owners from demand. Preserve arrival epochs for continuous waiters. Newly ready owners start at E, including a returning owner that needs to run again. Order owners by arrival epoch then identity, and free slots by number. Join their zero-based ranks. The listener admits at most K slots for its lifetime. The Lean theorem `ranked` shows that taking K from each ordered list and matching by position equals recursively pairing and removing the two heads. Bounding only by currently connected slots at program load would be unsafe when another worker connects.
+
+**Publication.** Apply every source revision first, including withdrawals, readiness changes and changes in E itself. A revision records E even when a later edit restores the earlier value. A returning workflow at pin P writes exactly its owner. It may guard source reads. The guard passes exactly when every source revision it read is at most P. An empty read set passes. A failed guard suppresses the entire ticket. Selections for business identities and debits follow in the separate admission stage.
+
+For the serial comparison imagine retaining a version for each owner. At assignment the owner's version is at most its pin. While the job is active, no other writer can change that version. If an owner returns and is assigned again at E, its new pin is E, which already covers that return. The Lean lemma `owner_bound` proves this invariant is preserved for each owner, so the owner version check is redundant. All source writes precede the batch. All remaining writes have distinct owners and are disjoint from every other ticket's reads. In the general resolver these tickets have no permanent keys, alternatives or lane charges. Under these conditions `guard_equivalent` proves the same verdict list as the general fixed point, from any starting guesses of matching length, for arbitrary batch sizes. Only guarded source revisions need to persist in this stage.
+
+The [finite model](spec/Guard.cfg) explores four closes, three owners, two slots, arbitrary demand, partial returns and a representative source guard. It checks owner exclusion, the version bound, exact pairing and agreement with serial validation. Mutations admit a held owner, truncate the prefix, use opening revisions or reuse an old pin. Each violates its named invariant. The Lean proof assumes ordered input lists and a valid independent batch. The slot protocol and input projections must guarantee these assumptions. Two concurrent writers for one owner are outside this model and require arbitration.
+
+Graph evidence still controls live output and provider authority. The guard proof does not replace the checks for overlapping final pages, negative output reads, resource admission or provisional holdings.
+
+## General resolver
 
 [SQL](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/prefix.sql) · [Lean](lean/Resolver.lean) · [TLC](spec/Model.tla) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_prefix.py)
 

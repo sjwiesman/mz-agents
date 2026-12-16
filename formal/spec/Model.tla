@@ -1,4 +1,6 @@
 ------------------------------- MODULE Model --------------------------------
+\* Guard.tla checks the single-owner specialization against this version rule.
+\* The full serial rule still applies to overlapping writers and lane charges.
 \* Dispatch.tla checks the slot and epoch guard before a settlement enters this prefix.
 \* Each close seals one DDIR epoch. Feedback corresponds to taking the
 \* checkpoint after every close. A read pin precedes the write epoch even

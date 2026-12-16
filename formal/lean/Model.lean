@@ -168,3 +168,118 @@ theorem cleanSample (pin : Nat) (outstanding : Nat → Prop)
   exact clean ⟨t, ht, h⟩
 
 end MzAgents.Capacity
+
+namespace MzAgents.Assignment
+
+/-- Both lists are already ordered. One recursive round takes their heads. -/
+def pair : List Nat → List Nat → List (Nat × Nat)
+  | a :: as, s :: ss => (a, s) :: pair as ss
+  | _, _ => []
+
+/-- The listener's slot limit suffices even with arbitrarily many queued owners. -/
+theorem ranked (owners slots : List Nat) (k : Nat) (bound : slots.length ≤ k) :
+    (owners.take k).zip (slots.take k) = pair owners slots := by
+  induction slots generalizing owners k with
+  | nil => cases owners <;> simp [pair]
+  | cons s ss ih =>
+    cases k with
+    | zero => simp at bound
+    | succ k =>
+      cases owners with
+      | nil => simp [pair]
+      | cons a as =>
+        simp only [List.length_cons, Nat.succ_le_succ_iff] at bound
+        simp [pair, ih as k bound]
+
+/-- Project the scheduler onto one owner. A held assignment keeps its pin.
+    A return releases the owner even when validation fails. The same close
+    can issue a new pin after publishing the previous result. -/
+def advance (pin : Option Nat) (epoch : Nat) (returns start : Bool) :=
+  if start then some epoch else if returns then none else pin
+
+theorem owner_bound (pin : Option Nat) (version epoch : Nat) (returns win start : Bool)
+    (prior : ∀ p, pin = some p → version ≤ p)
+    (closed : version ≤ epoch) (authorized : win → returns) :
+    ∀ p, advance pin epoch returns start = some p → (if win then epoch else version) ≤ p := by
+  cases start <;> cases returns <;> cases win <;>
+    simp_all [advance]
+
+end MzAgents.Assignment
+
+namespace MzAgents.Resolver
+
+open Classical
+
+/-- At the closing source revision each reply has one exclusively owned
+    write. Admission handles permanent identities and charges separately. -/
+def assigned (s : Image) (t : Tx) : Prop :=
+  t.pin < t.epoch ∧ t.once = [] ∧ t.lanes = [] ∧ t.alternatives = [] ∧
+  ∃ owner, t.writes = [owner] ∧ s.version owner ≤ t.pin
+
+/-- Sending two replies for one owner or writing a source key that another
+    worker reads would violate this relation. -/
+def independent (a b : Tx) : Prop :=
+  ∀ k ∈ b.reads ++ b.writes, k ∉ a.writes
+
+noncomputable def guard (s : Image) (t : Tx) : Verdict :=
+  if ∀ k ∈ t.reads, s.version k ≤ t.pin then .accept else .skip
+
+theorem owner_check (s : Image) (t : Tx) (ok : assigned s t) :
+    verdict s t = guard s t := by
+  obtain ⟨pin, once, lanes, alt, owner, write, version⟩ := ok
+  have eq : (∀ k, k ∈ t.reads ∨ k = owner → s.version k ≤ t.pin) ↔
+            (∀ k ∈ t.reads, s.version k ≤ t.pin) := by
+    constructor
+    · exact fun h k hk => h k (.inl hk)
+    · rintro h k (hk | rfl)
+      · exact h k hk
+      · exact version
+  simp [verdict, choose, guard, bound, pin, once, lanes, write, eq]
+
+/-- Applying any verdict for the head leaves every other ticket's version
+    checks unchanged, including guards discovered only at completion. -/
+theorem untouched (s : Image) (a b : Tx) (sep : independent a b) (v : Verdict)
+    (k : Nat) (hk : k ∈ b.reads ++ b.writes) :
+    (applyVerdict s a v).version k = s.version k := by
+  have absent := sep k hk
+  have alt : k ∉ a.alternatives := fun h => absent (a.subset k h)
+  cases v <;> simp [applyVerdict, publish, fallback, absent, alt]
+
+/-- Evaluate all guards against one source snapshot. The result is exactly
+    the serial verdict list for an arbitrary number of returning workers. -/
+theorem guard_serial (s : Image) (batch : List Tx)
+    (valid : ∀ t ∈ batch, assigned s t) (sep : batch.Pairwise independent) :
+    run s batch = batch.map (guard s) := by
+  induction batch generalizing s with
+  | nil => rfl
+  | cons a rest ih =>
+    obtain ⟨apart, later⟩ := List.pairwise_cons.mp sep
+    let next := applyVerdict s a (verdict s a)
+    have same (b : Tx) (hb : b ∈ rest) (k : Nat) (hk : k ∈ b.reads ++ b.writes) :
+        next.version k = s.version k := untouched s a b (apart b hb) _ k hk
+    have validNext : ∀ b ∈ rest, assigned next b := by
+      intro b hb
+      obtain ⟨pin, once, lanes, alt, o, w, head⟩ := valid b (List.mem_cons_of_mem _ hb)
+      exact ⟨pin, once, lanes, alt, o, w, by rw [same b hb o (by simp [w])]; exact head⟩
+    have mapped : rest.map (guard next) = rest.map (guard s) := by
+      apply List.map_congr_left
+      intro b hb
+      unfold guard
+      have eq : (∀ k ∈ b.reads, next.version k ≤ b.pin) ↔
+                (∀ k ∈ b.reads, s.version k ≤ b.pin) := by
+        constructor <;> intro h k hk
+        · rw [← same b hb k (List.mem_append_left _ hk)]
+          exact h k hk
+        · rw [same b hb k (List.mem_append_left _ hk)]
+          exact h k hk
+      simp only [eq]
+    rw [run, List.map_cons, ih next validNext later, mapped, owner_check s a (valid a (by simp))]
+
+/-- Specializing the general fixed point is sound for the scheduler's batch. -/
+theorem guard_equivalent (prior batch : List Tx) (guesses : List Verdict)
+    (size : guesses.length = batch.length)
+    (valid : ∀ t ∈ batch, assigned (checkpoint prior) t) (sep : batch.Pairwise independent) :
+    rounds prior batch batch.length guesses = batch.map (guard (checkpoint prior)) := by
+  rw [equivalent prior batch guesses size, guard_serial _ _ valid sep]
+
+end MzAgents.Resolver
