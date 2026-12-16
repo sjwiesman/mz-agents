@@ -8,6 +8,8 @@ Build the [vendored DDIR server](vendor/README.md) with Rust and Cargo. Run `scr
 
 [Standing decisions and shared resources](docs/plans/2026-12-15-standing-decisions.md) proposes a simpler trading desk, [priority for waiting orders](docs/plans/2026-12-15-standing-decisions.md#prioritizing-waiting-orders), competing alternatives and [agents that can act on changing offers](docs/plans/2026-12-15-standing-decisions.md#agents-that-leave-useful-decisions-behind).
 
+[Awaiting admission in a workflow](docs/plans/2026-12-15-awaitable-admission.md) explores `ctx.admit`, external trade execution and reservations for time intervals, distinct members and compatible cargo.
+
 ## Where DDIR differs from SQL
 
 Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30). See the [implementation plan](docs/plans/2026-12-15-ddir-runtime.md) and [side-by-side measurements](docs/ddir-evaluation.md). Keep this list current whenever a runtime change affects the comparison.

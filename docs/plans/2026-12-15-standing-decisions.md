@@ -15,6 +15,8 @@ The SDK examples are sketches. The trading parity SQL targets the existing fixtu
 
 **Reading guide.** [Trading desk](#the-trading-desk) · [Shared ordering](#what-is-shared) · [Waiting and priority](#prioritizing-waiting-orders) · [Competing alternatives](#competing-alternatives) · [Promotion](#promote-exactly-the-chosen-hold) · [Views and agents](#views-that-remember) · [Agents](#agents-that-leave-useful-decisions-behind) · [Engine design](#how-small-can-the-engine-stay) · [Validation](#validation-and-rollout)
 
+For an external execution between admission and finalization, see [Awaiting admission in a workflow](2026-12-15-awaitable-admission.md). It also covers reservations for constraints beyond sums.
+
 ## The trading desk
 
 ### What the author should write
