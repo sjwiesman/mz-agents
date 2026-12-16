@@ -48,6 +48,7 @@ GROUP BY symbol;
 -- state. A raw market tick can still be in flight at this snapshot.
 CREATE VIEW app.positions AS
 SELECT i.symbol, i.company, i.reference_price, i.threshold, i.ceiling, i.window_ms,
+       flow.available AS order_slots,
        b.price, b.available AS buy_room, s.available AS sell_room,
        coalesce(h.shares, 0) AS shares, coalesce(h.basis, 0) AS basis,
        coalesce(h.shares, 0) * b.price AS market_value,
@@ -57,6 +58,9 @@ FROM upstream.instruments i
 JOIN mw.capacities c ON c.source = 'app.limits'
 JOIN mw.capacity_balances b ON b.k = c.prefix || i.symbol || '/buy'
 JOIN mw.capacity_balances s ON s.k = c.prefix || i.symbol || '/sell'
+-- Static partitions appear on the first request for each symbol.
+LEFT JOIN mw.capacity_usage flow
+  ON flow.source = 'orders_per_minute' AND flow.partition_key = i.symbol
 LEFT JOIN app.holdings h ON i.symbol = h.symbol;
 
 CREATE INDEX ON app.positions (symbol);
@@ -75,7 +79,7 @@ CREATE VIEW app.feed AS
 SELECT 'position'::text AS kind, symbol AS id, jsonb_build_object(
     'symbol', symbol, 'name', company, 'reference', reference_price,
     'threshold', threshold, 'limit', ceiling, 'window', window_ms,
-    'price', price, 'buy', buy_room, 'sell', sell_room, 'shares', shares,
+    'slots', order_slots, 'price', price, 'buy', buy_room, 'sell', sell_room, 'shares', shares,
     'basis', basis, 'value', market_value, 'pnl', unrealized
 ) AS data FROM app.positions
 UNION ALL

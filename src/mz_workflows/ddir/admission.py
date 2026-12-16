@@ -17,7 +17,7 @@ from .server import pulse
 def project(app: App, updates: list[tuple[int, Update]], epoch: int):
     """Advance revision guards even for deletions and ABA changes."""
     guards = set()
-    tracked = app.guarded_sources() | {c.over.name for c in app.capacities.values()}
+    tracked = app.guarded_sources() | {c.over.name for c in app.resources.values() if isinstance(c.over, View)}
     for channel, row in updates:
         if channel == 2:
             if row.key in tracked:
@@ -32,10 +32,10 @@ def project(app: App, updates: list[tuple[int, Update]], epoch: int):
         fields = json.loads(row.value)
         if isinstance(fields.get("outcome"), str):
             yield 17, Update(row.key, (fields["outcome"], row.value), row.diff)
-        for c in app.capacities.values():
-            if c.over.name != source or not isinstance(c.over, View):
+        for c in app.resources.values():
+            if not isinstance(c.over, View) or c.over.name != source:
                 continue
-            amount, price = fields.get(c.limit), fields.get(c.price) if c.price else 1
+            amount, price = fields.get(str(c.limit)), fields.get(c.price) if c.price else 1
             if type(amount) is int and type(price) is int and 0 <= amount < 2**63 and 0 < price < 2**63:
                 yield 15, Update(row.key, (c.prefix + key, amount, price), row.diff)
         for fn in app.functions.values():
@@ -65,11 +65,13 @@ def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
         if source.startswith("@") and value is None:
             yield from pulse(21, ticket, (source[1:], key), epoch)
     pending = proof.pending
-    if fn.allocation:
+    if fn.admission:
         for lane, leg in changes(app, fn, job.args).items():
-            prefix, key = lane.split("/", 2)[1:]
-            source = app.capacities["capacity/" + prefix + "/"].over.name
-            guards.update({("$input", f"{len(source)}:{source}{key}"), ("$blocked", source)})
+            resource, key = partition(app, lane)
+            if resource.over is not None:
+                source = resource.name
+                guards.update({("$input", f"{len(source)}:{source}{key}"), ("$blocked", source)})
+            yield from internal(app, lane, epoch)
             yield from pulse(19, ticket, (lane, leg.consumed, leg.credited, int(pending is not None)), epoch)
     for guard in guards:
         yield from pulse(29, guard, (ticket, job.epoch), epoch)
@@ -98,11 +100,22 @@ def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
                 )
 
 
+def partition(app: App, lane: str):
+    prefix, key = lane.removeprefix("/").split("/", 2)[1:]
+    return app.resources["resource/" + prefix + "/"], key
+
+
+def internal(app: App, lane: str, epoch: int):
+    resource, _ = partition(app, lane)
+    if isinstance(resource.limit, int):
+        yield from pulse(24, lane, (resource.limit, resource.window_ms), epoch)
+
+
 def sampling(app: App, d, lane: str):
     provider = app.actions[d.action].applied_by
     if not provider:
         return None
     resource = digest("resource", [provider.name, d.key])
-    c = next(c for c in app.capacities.values() if lane.startswith(c.prefix))
-    assert not isinstance(c.over, View) and c.over.ttl_ms
+    c, _ = partition(app, lane)
+    assert c.over and not isinstance(c.over, View) and c.over.ttl_ms
     return resource, c.over.name, json.dumps([lane[len(c.prefix) :]], ensure_ascii=False), c.over.ttl_ms

@@ -237,7 +237,6 @@ def test_private_observations_and_seal_handles():
 
 
 def test_policy_validation_and_timeout():
-    from mz_workflows import Budget
     from mz_workflows.sdk.worker import call_provider
 
     with pytest.raises(ValueError):
@@ -245,7 +244,7 @@ def test_policy_validation_and_timeout():
     with pytest.raises(ValueError):
         App("test").observable(timeout_ms=True)
     with pytest.raises(ValueError):
-        Budget("calls", True, 100)
+        App("test").resource("calls", limit=True)
     app = App("timeout")
 
     @app.observable(timeout_ms=10)

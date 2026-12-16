@@ -18,7 +18,7 @@ class Limit(BaseModel):
 
 app = App("grants")
 limits = app.view("limits", "lane", Limit)
-room = app.capacity(over=limits, limit="ceiling", price="price")
+room = app.resource(over=limits, limit="ceiling", price="price")
 
 
 class Trade(Request):
@@ -43,7 +43,7 @@ class Trade(Request):
 
 
 def exposure(trade: Trade):
-    return room.consume(trade.debit_side, trade.shares), room.credit(trade.credit_side, trade.shares)
+    return room.consume(trade.shares, key=trade.debit_side), room.credit(trade.shares, key=trade.credit_side)
 
 
 async def execute_trade(trade: Trade) -> Execution:
@@ -55,8 +55,8 @@ async def execute_trade(trade: Trade) -> Execution:
 @workflow(over=Trade, admission=exposure, commit=(execute_trade,))
 async def book(ctx: Ctx, trade: Trade):
     reservation = await ctx.admit(
-        room.consume(trade.debit_side, trade.shares),
-        room.credit(trade.credit_side, trade.shares),
+        room.consume(trade.shares, key=trade.debit_side),
+        room.credit(trade.shares, key=trade.credit_side),
         wait=Wait(until=trade.valid_until),
     )
     if reservation.expired:
@@ -75,7 +75,7 @@ class Load(Request):
 
 
 def loading(load: Load):
-    return Interval(load.dock, load.start, load.end), room.consume("pallets", load.pallets)
+    return Interval(load.dock, load.start, load.end), room.consume(load.pallets, key="pallets")
 
 
 @workflow(over=Load, admission=loading)

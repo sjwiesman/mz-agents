@@ -7,7 +7,7 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from mz_workflows.sdk.app import Demand
+from mz_workflows.sdk.app import Claim as Demand
 
 
 class Request(BaseModel):

@@ -33,7 +33,7 @@ uv run python -m examples.workflows.reviews.demo
 
 | Example | What changes | What the demo checks |
 | --- | --- | --- |
-| [Trading](workflows/trading/app.py) · [scenario](workflows/trading/demo.py) | A price doubles during review. A second review goes unanswered. | The hold keeps its original price, approval converts it once, and expiration restores the other hold. |
+| [Trading](workflows/trading/app.py) · [scenario](workflows/trading/demo.py) | A price doubles during review. A review expires and a sale hits the order rate limit. | A sale needs both exposure and an order slot. Expiry returns both. |
 | [Warehouse](workflows/warehouse/app.py) · [scenario](workflows/warehouse/demo.py) | A warehouse deducts purchases directly from remaining stock. | Buy two of ten, then all eight remaining. Each debit leaves the outstanding balance exactly once. |
 | [Checkout](workflows/checkout/app.py) · [scenario](workflows/checkout/demo.py) | A warehouse restocks a backorder. Payment arrives. A second order exceeds credit. | All items and credit move together. Promotion charges once and refusal leaves the balances intact. |
 | [Inspection](workflows/inspection/app.py) · [scenario](workflows/inspection/demo.py) | Eight samples arrive with a gap. A late sample fills it, then gets corrected. | The correction replaces exactly two leaves. The flag at position 7 keeps its original operation. |
@@ -68,11 +68,11 @@ uv run --extra openai --env-file .env python -m examples.agents.cash_application
 uv run --extra openai --env-file .env python -m examples.agents.quality.demo
 ```
 
-**Each run makes billable requests.** Each [provider request](agents/provider.py) allows 256 output tokens. The budgets below limit request attempts per ten minutes in each scratch database. Starting a new demo creates a fresh budget and cache. The demos print actual token usage and check results against synthetic data. A different model decision can fail a scenario check.
+**Each run makes billable requests.** Each [provider request](agents/provider.py) allows 256 output tokens. The shared resources below limit request attempts per ten minutes in each scratch database. Starting a new demo creates fresh limits and an empty cache. The demos print actual token usage and check results against synthetic data. A different model decision can fail a scenario check.
 
 ### Freight recovery
 
-[Workflow](agents/freight/app.py) · [SQL and scenario](agents/freight/demo.py) · Budget of 8 requests
+[Workflow](agents/freight/app.py) · [SQL and scenario](agents/freight/demo.py) · Limit of 8 requests
 
 One standby trailer serves the Chicago to Memphis lane. Rail closes at minute 120 of the shift. The truck departs at minute 180, has an 18,000 kg limit and costs an extra $800. Materialize selects the latest tracking and capacity records, eliminates infeasible loads and ranks the rest by net avoided penalty. The model sees only the shipping instructions and the carrier’s service description.
 
@@ -89,7 +89,7 @@ The demo assumes one dedicated recovery slot per lane and one lane per load. Con
 
 ### Cash application
 
-[Workflow](agents/cash_application/app.py) · [SQL and scenario](agents/cash_application/demo.py) · Budget of 5 requests
+[Workflow](agents/cash_application/app.py) · [SQL and scenario](agents/cash_application/demo.py) · Limit of 5 requests
 
 Payment P91 arrives for $14,500. Its bank memo identifies two invoices, a credit note and a third invoice deferred to the next run. The agent extracts just the references in scope. The workflow checks that they appear in the memo, belong to the correct account and currency, and have the expected debit or credit sign.
 
@@ -106,7 +106,7 @@ The bank memo is interpreted once. [Negative tests](../tests/examples/test_cash_
 
 ### Manufacturing quality containment
 
-[Workflow](agents/quality/app.py) · [SQL and scenario](agents/quality/demo.py) · Budget of 10 requests shared across agents
+[Workflow](agents/quality/app.py) · [SQL and scenario](agents/quality/demo.py) · Limit of 10 requests shared across agents
 
 A liner defect on roll R1 affects material that split into lots A and B. Both lots went into PACK1, and B also went into PACK2. Materialize follows the production records recursively with `WITH MUTUALLY RECURSIVE`. The dispatch workflow maintains one block per exposed shipment. It needs no model response.
 

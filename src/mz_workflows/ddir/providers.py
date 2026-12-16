@@ -30,14 +30,25 @@ class Request(NamedTuple):
 
 
 def costs(node: Proof, app: App):
-    limits = {name: (cap, span) for name, cap, span in app.limits()}
+    """Local actions and service calls attach the same partitioned rows to a node."""
     for d in node.declarations:
         kind = MAINTAIN if d.kind == "maintain" else COMMIT
-        for lane, (budget, bucket, units) in d.quotes.items():
-            yield d.resource, kind, d.payload, (int(lane == "provider"), budget, bucket), units, *limits[budget]
+        for lane, n in (d.allocation or {}).items():
+            yield d.resource, kind, d.payload, lane, n, 0
+        for claim in d.quotes:
+            lane = "/" + claim.lane if app.actions[d.action].inverse_of else claim.lane
+            yield d.resource, kind, d.payload, lane, claim.units, mode(app, claim)
     for obs in node.observations:
-        for budget, bucket, units in obs.quotes.values():
-            yield obs.fingerprint, OBSERVE, obs.args, (1, budget, bucket), units, *limits[budget]
+        for claim in obs.quotes:
+            yield obs.fingerprint, OBSERVE, obs.args, claim.lane, claim.units, mode(app, claim)
+
+
+def mode(app, claim):
+    if claim.resource.over is not None or app.resources.get(claim.resource.prefix) is not claim.resource:
+        raise ValueError("dispatch requires a registered internal resource")
+    if claim.kind == "credit":
+        raise ValueError("dispatch cannot issue credits")
+    return {"consume": 0, "reserve": 1, "hold": 2}[claim.kind]
 
 
 def intents(node: Proof, app: App):
@@ -134,8 +145,7 @@ class Settlement:
                 record = record._replace(since=millis)
             if req.kind == OBSERVE and req.delay > 0 and record.success:
                 record = record._replace(expires=millis + req.delay)
-            yield from pulse(12, key, (self.resource, record), epoch)
-            yield from pulse(14, key, (self.usage, millis), epoch)
+            yield from pulse(12, key, (self.resource, record, self.usage), epoch)
 
 
 async def deliver(db: Server, socket: ServerConnection, app: App, events: asyncio.Queue, job) -> Settlement:
@@ -143,13 +153,9 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
     [offer] = await db.peek("offers", job.epoch, resource)
     assert isinstance(offer.value, tuple)
     owner, req, old, receipt, prior, since = OFFER.validate_python(offer.value)
-    limit = None
-    for cost in await db.peek("limits", job.epoch, resource):
-        assert isinstance(cost.value, tuple)
-        lane, units, _, _ = cost.value
-        assert isinstance(lane, tuple) and isinstance(units, int)
-        if lane[0] != 0:
-            limit = units
+    limits = await db.peek("limits", job.epoch, resource)
+    limit = limits[0].value if limits else None
+    assert limit is None or isinstance(limit, int)
     usage = -1
     check = Check(resource, offer.value, asyncio.get_running_loop().create_future())
     await events.put(check)

@@ -12,7 +12,7 @@
 type Key = (List(int), List(int));
 let edits = input 0 : (Key, int);           -- source guard -> revision epoch
 let checks = input 29 : (Key, (int, int));  -- source guard -> ticket, pin
-let replies = input 30 : (int, Key);        -- ticket -> exclusive owner
+let replies = input 14 : (int, Key);        -- ticket -> exclusive owner
 
 -- Replace just the edited entries. Include this cut's source changes
 -- before testing replies. Absence from the index means never edited.

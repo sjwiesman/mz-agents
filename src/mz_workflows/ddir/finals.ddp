@@ -1,15 +1,3 @@
--- What can a decision spend?
---
--- A seat has a limit of one. Two buyers may both have seen it available
--- when their work started. Each proposes a claim. Only a winning claim
--- consumes a seat, but BOTH buyers must get a permanent answer.
---
--- The source projects numbers alongside the original row. Join back to
--- the unique ready row so a duplicate, even a malformed duplicate, can
--- never authorize a debit. A missing limit means wait, not zero.
-let limits_in = input 15 : ((List(int), List(int)), (List(int), int, int));
-let authoritative = ready | map((s, (k, _)) -> ((s, k), ()));
-let supply = sampled + (limits_in | join(authoritative, (_, ((lane, amount, price), _)) -> (lane, (amount, price))));
 let members = input 16 : ((List(int), List(int)), (List(int), List(int)));
 let labels = input 17 : ((List(int), List(int)), (List(int), List(int)));
 let final_names = input 22 : (List(int), ());
@@ -44,25 +32,16 @@ let converted = holds_by_id | join(resolutions)
     | filter((_, (_, (ok, _, _))) -> (ok, 1) eq)
     | map((_, ((lane, net, _), _)) -> (lane, net));
 let continuing = holds_by_id - released;
-var units : (List(int), int);
-let opening = units + converted + reconcile | sum;
-let fixed_cost = continuing | map((_, (lane, _, amount)) -> (lane, amount)) | sum;
-
--- Supply is present even if both totals are zero. A sum can have no
--- row for zero, so anchor the calculation with the supply itself.
+-- Pending review fixes a value. Dispatch reservations fix a maximum.
+-- Neither may be spent again by an earlier phase on the next cut.
+let opening = units + converted + reconcile + billed + expired_units | sum;
+let fixed_cost = in_use + (continuing | map((_, (k, _, n)) -> (k, n))) | sum;
 let marked = supply | join(opening, (k, ((_, p), n)) -> (k, (n, p) mul));
 let used = marked + fixed_cost | sum;
 let free_zero = supply - (supply | join(used, (k, (v, _)) -> (k, v)));
-let room = free_zero + (supply | join(used, (k, ((cap, p), u)) -> (k, ((cap, u) sub, p))));
-
--- Each leg quotes gross consumption and credit separately. Credits
--- apply only after success, so a transfer cannot fund its own debit.
--- Earlier tickets can change the available amount in this same epoch.
-let needs = legs | map((t, (lane, n, c, wait)) -> (lane, (t, n, c, wait)));
-let unpriced = needs - (needs | join(room, (k, (v, _)) -> (k, v)));
-let waiting = unpriced | map((_, (t, _, _, _)) -> (t, ())) | distinct;
-let priced = needs | join(room, (k, ((t, n, c, wait), (amount, p))) ->
-    (t, (k, (n, p) mul, (n, c) sub, wait, p, amount)));
+let final_room = free_zero + (supply | join(used, (k, ((cap, p), u)) -> (k, ((cap, u) sub, p))));
+let final_legs = legs | map((t, (k, n, c, wait)) -> (t, (k, n, ((wait, 1) eq, n, (n, c) sub) select)));
+let waiting = legs(t, (k, _, _, _)) * !supply(k, _) |- (t, ()) | distinct;
 
 -- A permanent key can bind once. Read-only witnesses of absence need
 -- the same protection against an earlier publication. A pending binding
@@ -80,40 +59,36 @@ let conflicts = (claims | join(taken_keys, (_, (t, _)) -> (t, ())))
 let contenders = entries | map((t, _) -> (t, ())) | distinct;
 let possible = contenders - (contenders | join(conflicts, (t, _) -> (t, ())));
 
--- Recompute denials from the current guess of earlier successes. Each
--- verdict depends strictly on smaller tickets in this cut.
--- A denied ticket still binds its fallback. A stale ticket binds nothing.
-admit: {
+-- Key ownership precedes pricing. A shortage still binds its fallback,
+-- so only a prior key conflict may remove a ticket from this order.
+bind_keys: {
     let winners = possible - (possible | join(retry, (t, _) -> (t, ())));
     let writes = entries | join(winners, (t, ((k, _, _, _, _, _), _)) -> (k, t));
     let clash = claims + absence | join(writes, (_, (t, other)) -> (t, other))
         | filter((t, other) -> (other, t) lt) | map((t, _) -> (t, ()));
     set retry = clash | distinct;
-
-    let paying = winners - (winners | join(denied, (t, _) -> (t, ())));
-    let charges = priced | join(paying, (t, ((k, gross, net, wait, p, _), _)) ->
-        (k, (t, ((wait, 1) eq, gross, (net, p) mul) select)));
-    let earlier = needs | join(charges)
-        | filter((_, ((t, _, _, _), (other, _))) -> (other, t) lt)
-        | map((k, ((t, _, _, _), (_, amount))) -> ((t, k), amount)) | sum;
-    let debits = priced | filter((_, (_, gross, _, _, _, _)) -> (gross, 0) gt)
-        | map((t, (k, gross, _, _, _, amount)) -> ((t, k), (gross, amount)));
-    let alone = debits - (debits | join(earlier, (tk, (v, _)) -> (tk, v)));
-    let combined = debits | join(earlier, (tk, ((gross, amount), prior)) -> (tk, (gross, (amount, prior) sub)));
-    set denied = alone + combined | filter((_, (gross, amount)) -> (gross, amount) gt)
-        | map(((t, _), _) -> (t, ())) | distinct;
 }
+let final_requests = bind_keys::winners;
+-- FIT final
 
--- Carry forward only paid legs. Retain pending legs by admission ID so
--- a later release is exact. Completed business keys survive withdrawal.
-let booked_units = priced | filter((_, (_, _, _, wait, _, _)) -> (wait, 0) eq)
-    | join(admit::paying, (_, ((k, _, net, _, _, _), _)) -> (k, net));
-let paid_entries = entries | join(admit::paying, (t, (v, _)) -> (t, v));
-let pending_ids = paid_entries | filter((_, (_, _, _, _, _, wait)) -> (wait, 1) eq)
-    | map((t, (_, id, _, _, _, _)) -> (t, id));
-let locked = priced | join(pending_ids, (_, ((k, gross, net, _, _, _), id)) -> (id, (k, net, gross)));
+-- The net change is carried in units. Review delays both booking and
+-- the start of any rolling window until approval. Preserve the opposite
+-- leg for conversion, but never expose a provisional credit.
+let admitted_legs = legs | join(final_wins, (t, (v, _)) -> (t, v));
+let booked_units = admitted_legs(t, (k, n, c, 0)) |- (k, (n, c));
+let booked_net = booked_units | map((k, (n, c)) -> (k, (n, c) sub));
+let paid_entries = entries | join(final_wins, (t, (v, _)) -> (t, v));
+let pending_ids = paid_entries(t, (_, id, _, _, _, 1)) |- (t, id);
+let pending_legs = admitted_legs(t, (k, n, c, 1)) * pending_ids(t, id) |- (k, (id, n, c));
+let locked = pending_legs | join(supply, (k, ((id, n, c), (_, p))) -> (id, (k, (n, c) sub, (n, p) mul)));
 let closing_holds = continuing + locked;
-let closing_units = opening + booked_units | sum;
+let closing_units = opening + booked_net | sum;
+let new_charges = converted + billed + booked_net | sum;
+let dated = new_charges | join(windows, (k, (n, span)) -> ((), (k, n, span)))
+    | join(clock, (_, ((k, n, span), now)) -> ((k, (now, span) add), n));
+let deadlines_now = window_charges - elapsed + dated | sum;
+set window_charges = deadlines_now;
+let refunds = deadlines_now | map(((_, end), _) -> ((), end));
 
 set holds_by_id = closing_holds;
 set choices = (remaining_choices | map((id, (s, label, v)) -> ((s, id, label), v)))
@@ -121,8 +96,8 @@ set choices = (remaining_choices | map((id, (s, label, v)) -> ((s, id, label), v
 
 -- The public record carries both admission time and completion time.
 -- Resolution replaces a pending record in one step with its final value.
-let losses = admit::winners - admit::paying;
-let denied_entries = entries | join(losses, (_, ((k, id, body, _, alt, _), _)) -> ((), (k, id, body, alt, 0)));
+
+let denied_entries = entries | join(final_losses, (_, ((k, id, body, _, alt, _), _)) -> ((), (k, id, body, alt, 0)));
 let successful = paid_entries | map((_, (k, id, body, v, _, wait)) -> ((), (k, id, body, v, wait)));
 let admitted = successful + denied_entries | join(clock, (_, ((k, id, body, v, wait), now)) ->
     (k, (id, now, body, v, wait, (0, 0) range, now)));
@@ -139,13 +114,13 @@ let terminal = bindings_now | filter((_, (_, _, _, _, wait, _, _)) -> (wait, 0) 
 
 -- Show the same closing cut to SQL readers. Keep units and holds separate
 -- so the next market tick only reprices live units.
-let closing_fixed = closing_holds | map((_, (k, _, gross)) -> (k, gross)) | sum;
+let closing_fixed = in_use + (closing_holds | map((_, (k, _, gross)) -> (k, gross))) | sum;
 let bare = supply - (supply | join(closing_units, (k, (v, _)) -> (k, v)));
 let valued = (bare | map((k, (a, p)) -> (k, (a, p, 0))))
     + (supply | join(closing_units, (k, ((a, p), n)) -> (k, (a, p, n))));
 let no_hold = valued - (valued | join(closing_fixed, (k, (v, _)) -> (k, v)));
-let preliminary = (no_hold | map((k, (a, p, n)) -> ((k, (0, 0) range), (a, p, n, 0))))
-    + (valued | join(closing_fixed, (k, ((a, p, n), h)) -> ((k, (0, 0) range), (a, p, n, h))));
+let balances = (no_hold | map((k, (a, p, n)) -> (k, (a, p, n, 0))))
+    + (valued | join(closing_fixed, (k, ((a, p, n), h)) -> (k, (a, p, n, h))));
 
 -- Never wait for the mirror to echo a binding back to the driver.
 -- A page with even one bound member is ineligible as a whole. A driver

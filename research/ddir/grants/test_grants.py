@@ -206,7 +206,7 @@ def test_joint_claims_against_serial_priority(workers):
 def test_unauthorized_bundle():
     @workflow(over=Trade, admission=exposure)
     async def bad(ctx: Ctx, t: Trade):
-        await ctx.admit(room.credit(t.credit_side, 10), wait=Wait(until=t.valid_until))
+        await ctx.admit(room.credit(10, key=t.credit_side), wait=Wait(until=t.valid_until))
 
     async def check():
         async with experiment(room) as desk:

@@ -30,8 +30,13 @@ def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Conn
     for statement in (ROOT / "bridge.sql").read_text().split(";"):
         if statement.strip():
             conn.execute(cast(LiteralString, statement))
-    for c in app.capacities.values():
-        conn.execute("INSERT INTO registrations VALUES (%s,%s,%s,%s)", (c.prefix, c.over.name, c.limit, c.price))
+    for c in app.resources.values():
+        field = c.limit if c.over else "limit"
+        conn.execute("INSERT INTO registrations VALUES (%s,%s,%s,%s)", (c.prefix, c.name, field, c.price))
+        if c.over is None:
+            conn.execute(
+                "INSERT INTO registrations VALUES (%s,%s,%s,%s)", ("/" + c.prefix, "cleanup/" + c.name, field, None)
+            )
     if setup:
         setup(conn)
         conn.execute("SET search_path=mw")

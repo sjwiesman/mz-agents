@@ -22,7 +22,7 @@ def recursive(slots: int):
 
 # The isolated guard benchmark has three inputs. Keep their original
 # shapes and make the channel numbers contiguous for the server.
-GUARDS = RESOLVER.replace("input 29 ", "input 1 ").replace("input 30 ", "input 2 ")
+GUARDS = RESOLVER.replace("input 29 ", "input 1 ").replace("input 14 ", "input 2 ")
 
 
 def summary(samples):

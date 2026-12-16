@@ -8,7 +8,7 @@ from typing import Any
 
 from mz_workflows.ddir.codec import Update
 from mz_workflows.ddir.server import Server, Tail, pulse, server
-from mz_workflows.sdk.app import Capacity, Demand
+from mz_workflows.sdk.app import Claim as Demand, Resource
 
 from .api import Claim, Execution, Granted, Interval, Phase, Request, Workflow, replay
 
@@ -17,7 +17,7 @@ type Quote = tuple[int, int]
 type Command = tuple[int, Phase, str]
 
 
-def project(row: Request, claims: tuple[Claim, ...], capacity: Capacity):
+def project(row: Request, claims: tuple[Claim, ...], capacity: Resource):
     """One calendar and one capacity family. Never accept a naked credit."""
     seen = set()
     debit = credit = 0
@@ -28,9 +28,9 @@ def project(row: Request, claims: tuple[Claim, ...], capacity: Capacity):
                 raise ValueError("only one interval per bundle")
             interval = True
             yield 2, Update(row.id, (claim.dock, claim.start, claim.end))
-        elif isinstance(claim, Demand) and claim.capacity is capacity and claim.key not in seen:
+        elif isinstance(claim, Demand) and claim.resource is capacity and claim.key not in seen:
             seen.add(claim.key)
-            n, c = (0, claim.units) if claim.credit else (claim.units, 0)
+            n, c = (0, claim.units) if claim.kind == "credit" else (claim.units, 0)
             debit += n
             credit += c
             yield 1, Update(row.id, (claim.key, n, c))
@@ -41,7 +41,7 @@ def project(row: Request, claims: tuple[Claim, ...], capacity: Capacity):
 
 
 class Pump:
-    def __init__(self, db: Server, tail: Tail, capacity: Capacity):
+    def __init__(self, db: Server, tail: Tail, capacity: Resource):
         self.db, self.tail, self.capacity = db, tail, capacity
         self.now = 0
         # Bound the sum of all possible gross debits and credits, including
@@ -161,7 +161,7 @@ class Pump:
 
 
 @asynccontextmanager
-async def experiment(capacity: Capacity, workers: int = 1) -> AsyncGenerator[Pump]:
+async def experiment(capacity: Resource, workers: int = 1) -> AsyncGenerator[Pump]:
     async with server(PROGRAM, 7, workers) as db:
         pump = Pump(db, await db.tail("decisions"), capacity)
         try:

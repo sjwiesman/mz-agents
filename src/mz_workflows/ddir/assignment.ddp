@@ -3,9 +3,7 @@
 -- Demand can wait for a worker. An order that changes from West to East
 -- while it waits must start with East. Capture the payload and time in
 -- the same row, at the instant the dataflow assigns a free worker.
-let held = busy - (busy | join(done, (id, (o, ())) -> (id, o)));
 let occupied = held | map(((slot, _), _) -> (slot, ()));
-let running = held | map((_, o) -> (o, ()));
 let free = slots - (slots | join(occupied, (slot, _) -> (slot, ())));
 let ready_jobs = demand - (demand | join(running, (o, (v, ())) -> (o, v)));
 
@@ -58,3 +56,9 @@ let reservations = assigned | filter((_, ((fn, _), _)) -> (fn len, 0) eq)
     | map((id, ((_, r), _)) -> (r, id))
     | join(requested_costs, (r, (id, cost)) -> (id, (r, cost)));
 set outstanding = open_costs + reservations;
+
+-- Publish the same closing balance the next cut will open with.
+let start_costs = reservations | map((_, (_, (k, n, _))) -> (k, n)) | sum;
+let idle_room = after_local - (after_local | join(start_costs, (k, (v, _)) -> (k, v)));
+let reserved_room = after_local | join(start_costs, (k, ((a, p, n, h), u)) -> (k, (a, p, n, (h, u) add)));
+output "balances" = idle_room + reserved_room | map((k, v) -> ((k, (0, 0) range), v));

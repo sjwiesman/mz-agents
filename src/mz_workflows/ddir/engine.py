@@ -15,26 +15,38 @@ from mz_workflows.protocol.session import ProtocolError, decode, reply
 from mz_workflows.runtime.evidence import FinalProof, Ledger, Proof
 from mz_workflows.runtime.prefix import connect
 
-from .admission import decision, project, sampling
+from .admission import decision, internal, project, sampling
 from .bridge import Cut, cuts, publish, validate
 from .codec import Update
-from .providers import Check, Settlement, answers, costs, deliver, intents, local_history
+from .providers import MAINTAIN, Check, Settlement, answers, costs, deliver, intents, local_history
 from .server import RESOLVER, ROOT, Server, pulse, server
 
-INPUTS = 31
-PARTS = (
-    "inputs",
-    "samples",
-    "admission",
-    "nodes",
-    "receipts",
-    "graph",
-    "providers",
-    "allocations",
-    "budgets",
-    "assignment",
-)
-_TEMPLATE = RESOLVER + "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
+INPUTS = 30
+
+
+def _load() -> str:
+    """Expand one pure fit rule at the three causally ordered decision points."""
+    order = (
+        "inputs",
+        "samples",
+        "resources",
+        "finals",
+        "nodes",
+        "receipts",
+        "graph",
+        "providers",
+        "operations",
+        "dispatch",
+        "assignment",
+    )
+    parts = [RESOLVER, *((ROOT / f"{part}.ddp").read_text() for part in order)]
+    fit = (ROOT / "fit.ddp").read_text()
+    for stage in ("final", "local", "service"):
+        parts = [s.replace(f"-- FIT {stage}", fit.replace("STAGE", stage)) for s in parts]
+    return "\n".join(parts)
+
+
+_TEMPLATE = _load()
 TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations", "next_timer")
 LOOKUPS = ("blocked", "duplicates", "rows", "reuse", "seals", "offers", "receipts", "limits")
 
@@ -71,7 +83,7 @@ class Completion:
     def changes(self, ticket: int, epoch: int, app: App):
         job = self.job
         yield from pulse(8, (job.slot, job.epoch), (), epoch)
-        yield from pulse(30, ticket, job.owner, epoch)
+        yield from pulse(14, ticket, job.owner, epoch)
 
         if isinstance(root := self.proofs[-1], FinalProof):
             yield from decision(app, job, root, ticket, epoch)
@@ -92,11 +104,14 @@ class Completion:
                 yield from pulse(5, ticket, (q, (pos, source, key, value or "", int(blocked))), epoch)
             for d in node.declarations:
                 for lane, n in (d.allocation or {}).items():
-                    yield from pulse(24, ticket, (q, (d.resource, d.payload, lane, n)), epoch)
                     if sample := sampling(app, d, lane):
                         yield from pulse(26, ticket, (q, (d.resource, d.payload, lane, n, sample)), epoch)
             for cost in costs(node, app):
-                yield from pulse(13, ticket, (q, cost), epoch)
+                r, kind, target, lane, amount, mode = cost
+                yield from internal(app, lane, epoch)
+                if kind == MAINTAIN:
+                    yield from internal(app, "/" + lane, epoch)
+                yield from pulse(13, ticket, (q, (r, target, lane, amount, mode)), epoch)
             for intent in intents(node, app):
                 yield from pulse(11, ticket, (q, intent), epoch)
             for pos, child in node.children.items():
@@ -282,7 +297,7 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
             clock = millis
         epoch = db.epoch + 1
         pending.extend(pulse(9, (), epoch, epoch))
-        if app.capacities:
+        if app.resources:
             pending.extend(pulse(25, (), (uuid4().hex, "insufficient capacity"), epoch))
         await db.advance(pending)
         pending.clear()

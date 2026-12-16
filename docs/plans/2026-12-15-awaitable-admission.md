@@ -229,7 +229,7 @@ Do not put arbitrary Python callbacks in the serial decision loop. A Python pred
 
 ## Execution in DDIR
 
-The current [SDK](../../src/mz_workflows/sdk/app.py) separates pure final workflows from action workflows. [Local allocation](../../src/mz_workflows/ddir/allocations.ddp) supports positive quantities, [final admission](../../src/mz_workflows/ddir/admission.ddp) supports signed legs and protected review holds, and [provider dispatch](../../src/mz_workflows/ddir/providers.ddp) tracks action ownership. None currently implements this combined contract. Avoid simply removing the SDK restriction.
+The current [SDK](../../src/mz_workflows/sdk/app.py) separates pure final workflows from action workflows. [Local allocation](../../src/mz_workflows/ddir/operations.ddp) supports positive quantities, [final admission](../../src/mz_workflows/ddir/finals.ddp) supports signed legs and protected review holds, and [provider dispatch](../../src/mz_workflows/ddir/providers.ddp) tracks action ownership. None currently implements this combined contract. Avoid simply removing the SDK restriction.
 
 ### Keep three identities separate
 

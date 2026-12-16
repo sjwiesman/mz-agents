@@ -129,7 +129,7 @@ def test_guarded_publication(workers):
             # the newest version and an ordinary unguarded completion.
             rows = [*pulse(0, ready, 4, 4)]
             for t in range(1, 6):
-                rows.extend(pulse(30, t, ("job", str(t)), 4))
+                rows.extend(pulse(14, t, ("job", str(t)), 4))
             for t, k, pin in [
                 (1, key, 1),
                 (2, key, 2),

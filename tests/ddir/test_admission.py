@@ -82,7 +82,7 @@ def test_ordered_admission_and_fleeting_vote(workers):
             # Its denial leaves enough for a hold but not for the last request.
             for t, units, credit, pending in [(1, 11, 6, 0), (2, 6, 0, 1), (3, 5, 0, 0)]:
                 key = ("claim", str(t))
-                edits.extend(pulse(30, t, key, 2))
+                edits.extend(pulse(14, t, key, 2))
                 edits.extend(pulse(18, t, (key, str(t), "{}", "yes", "no", pending), 2))
                 edits.extend(pulse(19, t, ("x", units, credit, pending), 2))
             edits.extend(pulse(20, 2, (("vote", "2", "approve"), (1, "yes")), 2))
@@ -125,7 +125,7 @@ def test_desk_withdrawal_and_vote_tie(mz):
             )
             await wait(demo.db, "SELECT value->>'status' FROM final_outputs", [("rejected",)])
             assert demo.rows("SELECT resolution->>'reviewer' FROM final_bindings") == [("first",)]
-            assert demo.rows("SELECT buy_room,sell_room FROM app.positions") == [(100, 100)]
+            assert demo.rows("SELECT buy_room,sell_room,order_slots FROM app.positions") == [(100, 100, 3)]
 
     asyncio.run(run())
 

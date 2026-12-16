@@ -42,7 +42,7 @@ A second use case is field service. Each engineer has one afternoon visit. A cus
 | Protected allocation | An exact assignment has crossed the dispatch boundary. Both endpoints leave the movable problem. |
 | Commitment | Existing `commit` semantics apply to an exact action target. Permanent receipts survive later changes to the plan. |
 
-The [current local allocator](../../src/mz_workflows/ddir/allocations.ddp) already accounts for replacement deltas. The [admission program](../../src/mz_workflows/ddir/admission.ddp) already treats related choices as a unit. The missing capability is **reassigning several tentative owners together**. The [worker scheduler](../../src/mz_workflows/ddir/assignment.ddp) assigns compute slots and has no role in this business policy.
+The [current local allocator](../../src/mz_workflows/ddir/operations.ddp) already accounts for replacement deltas. The [admission program](../../src/mz_workflows/ddir/finals.ddp) already treats related choices as a unit. The missing capability is **reassigning several tentative owners together**. The [worker scheduler](../../src/mz_workflows/ddir/assignment.ddp) assigns compute slots and has no role in this business policy.
 
 A pool must exclusively control its slots. Mixing its allocations with independent capacity claims against the same supply requires a shared admission authority. Initially reject overlapping registrations. Give a reusable physical vehicle a fresh slot ID for each disjoint wave. Never free capacity by deleting a permanent receipt.
 
