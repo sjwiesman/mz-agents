@@ -1,0 +1,29 @@
+-- An immutable load contains one or more distinct cargo classes. Orders
+-- arrive and depart as complete sets. A single forbidden pair vetoes
+-- the entire load, including a pair within that load on an empty truck.
+let now = input 0 : ((),int);
+let rows = input 1 : (int,(int,int));        -- load -> (truck,class)
+let banned = input 2 : (int,int);
+let reverse = banned | map((a,b) -> (b,a));
+let forbidden = banned + reverse | distinct;
+let ids = rows | map((i,_) -> (i,())) | distinct;
+let cargo = rows | map((i,(t,c)) -> (c,(i,t)));
+let cannot = cargo(a,(i,t)) * forbidden(a,b) * cargo(b,(j,t)) |- (i,j) | distinct;
+var held : (int,());
+let protected = held(i,_) * ids(i,_) |- (i,());
+let bad = cannot(i,i) * !protected(i,_) |- (i,());
+let blocked = cannot(i,j) * protected(j,_) * !protected(i,_) |- (i,());
+let clash = bad + blocked | distinct;
+let pending = ids(i,_) * !protected(i,_) * !clash(i,_) |- (i,());
+let earlier = cannot(i,j) * @lt(j,i) |- (j,i);
+
+-- Only earlier *accepted* loads exclude a new one. A policy change
+-- reports a violation between existing promises without evicting either.
+select_loads: {
+    let chosen = pending - (pending | join(denied, (i,_) -> (i,())));
+    set denied = earlier | join(chosen, (_, (i,_)) -> (i,())) | distinct;
+}
+let closing = protected + select_loads::chosen;
+set held = closing;
+output "accepted" = closing;
+output "violations" = cannot(i,j) * closing(i,_) * closing(j,_) |- (i,j);
