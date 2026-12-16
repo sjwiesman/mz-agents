@@ -1,0 +1,14 @@
+-- A trigger can remain visible forever. Consume it once when its group
+-- is ready. The separate cut marker is also proof of an empty snapshot.
+var sealed_groups : (int, (int, int));
+var sealed_rows : ((int, int), int);
+let triggers = recalls(r, group) * !sealed_groups(r, _) * !blocked(group, _) |- (group, r);
+let cut_ids = triggers | map((g, r) -> ((), (g, r)))
+    | join(now, (_, ((g, r), t)) -> (r, (g, t)));
+let copy = triggers(g, r) * shipments(g, (s, v)) |- ((r, s), v);
+let cohorts = sealed_groups + cut_ids;
+let members_at_cut = sealed_rows + copy;
+set sealed_groups = cohorts;
+set sealed_rows = members_at_cut;
+output "cohorts" = cohorts;
+output "snapshot" = members_at_cut;
