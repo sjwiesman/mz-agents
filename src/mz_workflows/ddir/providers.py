@@ -29,28 +29,6 @@ class Request(NamedTuple):
     delay: int
 
 
-def costs(node: Proof, app: App):
-    """Local actions and service calls attach the same partitioned rows to a node."""
-    for d in node.declarations:
-        kind = MAINTAIN if d.kind == "maintain" else COMMIT
-        for lane, n in (d.allocation or {}).items():
-            yield d.resource, kind, d.payload, lane, n, 0
-        for claim in d.quotes:
-            lane = "/" + claim.lane if app.actions[d.action].inverse_of else claim.lane
-            yield d.resource, kind, d.payload, lane, claim.units, mode(app, claim)
-    for obs in node.observations:
-        for claim in obs.quotes:
-            yield obs.fingerprint, OBSERVE, obs.args, claim.lane, claim.units, mode(app, claim)
-
-
-def mode(app, claim):
-    if claim.resource.over is not None or app.resources.get(claim.resource.prefix) is not claim.resource:
-        raise ValueError("dispatch requires a registered internal resource")
-    if claim.kind == "credit":
-        raise ValueError("dispatch cannot issue credits")
-    return {"consume": 0, "reserve": 1, "hold": 2}[claim.kind]
-
-
 def intents(node: Proof, app: App):
     receipts = dict(node.receipts)
     for d in node.declarations:

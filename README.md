@@ -481,6 +481,30 @@ The observable takes one text key and returns a nonnegative integer. Its TTL sch
 
 Run `uv run python -m examples.workflows.warehouse.demo` to buy two items, then the remaining eight. The [example](examples/workflows/warehouse/app.py) uses an in-process warehouse for the demo. The [stock study](docs/plans/2026-12-15-stock-only.md) explains why a passive feed of numbers is insufficient.
 
+## Share a resource across workflows
+
+The [satellite imagery example](examples/workflows/imagery/app.py) has two GPUs. A live wildfire alert keeps one ready for a response team. Routine imagery jobs can still use the other. The two workflows refer to the same `devices` resource.
+
+```sh
+uv run python -m examples.workflows.imagery.demo
+```
+
+| Event | Free GPUs | Project seconds left | Why |
+| --- | ---: | ---: | --- |
+| Alert arrives | 1 | 600 | A local action holds one device while the alert is present. |
+| Two jobs arrive | 1 | 550 | Shore finishes using 50 seconds. Delta needs two GPUs and waits without spending. |
+| Alert clears and Delta starts | 0 | 150 | Delta reserves two devices and at most 400 seconds together. |
+| Delta finishes | 2 | 350 | The worker reports 200 seconds. The remaining 200 return immediately. |
+| A label changes | 2 | 350 | Only the catalog entry changes. The render arguments still match. |
+
+The demo uses a simulated renderer. The engine does not preempt a running call. An alert that arrives while both GPUs are busy has to wait. A job that needs more than the entire pool can wait forever. Validate the maximum job size at intake.
+
+The same pattern has other uses.
+
+* **Specialist agents** can share a model's concurrency slots while reserving tokens against different customers. A task with no remaining tokens leaves a slot free for a different customer. A token ceiling must cover the prompt as well as the reply.
+* **Freight dispatch** can reserve dock doors for a live recall and lend the remainder to routine loading. Hold a door until a departure row arrives with `ctx.maintain` if sending the truck request finishes before loading does.
+* **Manual and automatic review** can share a daily allowance. A final manual decision consumes a fixed amount, while an automated inspection reserves a maximum and reports actual usage. A rolling 24-hour window ages each charge separately. Use a date in the resource key for a calendar day.
+
 ## Bound provider work
 
 An admission policy receives the same arguments as an observation or the target of an action. Return one claim or yield several. The runtime evaluates this policy from verified arguments. The worker cannot choose a larger allowance.

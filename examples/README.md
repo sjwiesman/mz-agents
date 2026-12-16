@@ -16,6 +16,7 @@ From the repository root, follow the [local setup](../README.md#try-it-locally) 
 
 ```sh
 uv run python -m examples.workflows.inspection.demo
+uv run python -m examples.workflows.imagery.demo
 uv run python -m examples.workflows.checkout.demo
 uv run python -m examples.workflows.trading.demo
 uv run python -m examples.workflows.warehouse.demo
@@ -33,6 +34,7 @@ uv run python -m examples.workflows.reviews.demo
 
 | Example | What changes | What the demo checks |
 | --- | --- | --- |
+| [Satellite imagery](workflows/imagery/app.py) · [scenario](workflows/imagery/demo.py) | A wildfire alert ends. A two-GPU render can now start. | A standing claim and a provider share the same devices. The provider returns unused GPU seconds. A label edit reuses the result. |
 | [Trading](workflows/trading/app.py) · [scenario](workflows/trading/demo.py) | A price doubles during review. A review expires and a sale hits the order rate limit. | A sale needs both exposure and an order slot. Expiry returns both. |
 | [Warehouse](workflows/warehouse/app.py) · [scenario](workflows/warehouse/demo.py) | A warehouse deducts purchases directly from remaining stock. | Buy two of ten, then all eight remaining. Each debit leaves the outstanding balance exactly once. |
 | [Checkout](workflows/checkout/app.py) · [scenario](workflows/checkout/demo.py) | A warehouse restocks a backorder. Payment arrives. A second order exceeds credit. | All items and credit move together. Promotion charges once and refusal leaves the balances intact. |

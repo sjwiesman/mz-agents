@@ -2,11 +2,11 @@
 
 import json
 
-from mz_workflows import App, FinalPage
+from mz_workflows import App, Claim, FinalPage
 from mz_workflows.protocol.framed import digest
 from mz_workflows.runtime.accounting import changes
 from mz_workflows.runtime.cycle import finalize
-from mz_workflows.runtime.evidence import FinalProof
+from mz_workflows.runtime.evidence import FinalProof, Proof
 from mz_workflows.runtime.graph import Work
 from mz_workflows.sdk.app import View
 
@@ -111,11 +111,38 @@ def internal(app: App, lane: str, epoch: int):
         yield from pulse(24, lane, (resource.limit, resource.window_ms), epoch)
 
 
-def sampling(app: App, d, lane: str):
-    provider = app.actions[d.action].applied_by
-    if not provider:
-        return None
-    resource = digest("resource", [provider.name, d.key])
-    c, _ = partition(app, lane)
-    assert c.over and not isinstance(c.over, View) and c.over.ttl_ms
-    return resource, c.over.name, json.dumps([lane[len(c.prefix) :]], ensure_ascii=False), c.over.ttl_ms
+def node_claims(app: App, node: Proof, question: tuple[str, str], ticket: int, epoch: int):
+    """Attach a node's claims and the exact authority for each partition."""
+
+    def service(r: str, target: str, claim: Claim, *, placement=False, inverse=False):
+        c = claim.resource
+        if not isinstance(c.limit, int) or app.resources.get(c.prefix) is not c:
+            raise ValueError("dispatch requires a registered internal resource")
+        if claim.kind == "credit":
+            raise ValueError("dispatch cannot issue credits")
+        mode = {"consume": 0, "reserve": 1, "hold": 2}[claim.kind]
+        lane = "/" + claim.lane if inverse else claim.lane
+        yield from pulse(24, lane, (c.limit, c.window_ms), epoch)
+        if placement:
+            # Only an external hold can need a later, independently funded undo.
+            yield from pulse(24, "/" + lane, (c.limit, c.window_ms), epoch)
+        yield from pulse(13, ticket, (question, (r, target, lane, claim.units, mode)), epoch)
+
+    for d in node.declarations:
+        action = app.actions[d.action]
+        for lane, n in (d.allocation or {}).items():
+            yield from internal(app, lane, epoch)
+            yield from pulse(13, ticket, (question, (d.resource, d.payload, lane, n, 0)), epoch)
+            if provider := action.applied_by:
+                resource = digest("resource", [provider.name, d.key])
+                c, key = partition(app, lane)
+                assert c.over and not isinstance(c.over, View) and c.over.ttl_ms
+                sample = resource, c.over.name, json.dumps([key], ensure_ascii=False), c.over.ttl_ms
+                yield from pulse(26, ticket, (question, (d.resource, d.payload, lane, n, sample)), epoch)
+        for claim in d.quotes:
+            yield from service(
+                d.resource, d.payload, claim, placement=d.kind == "maintain", inverse=action.inverse_of is not None
+            )
+    for obs in node.observations:
+        for claim in obs.quotes:
+            yield from service(obs.fingerprint, obs.args, claim)

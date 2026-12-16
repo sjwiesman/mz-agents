@@ -15,10 +15,10 @@ from mz_workflows.protocol.session import ProtocolError, decode, reply
 from mz_workflows.runtime.evidence import FinalProof, Ledger, Proof
 from mz_workflows.runtime.prefix import connect
 
-from .admission import decision, internal, project, sampling
+from .admission import decision, node_claims, project
 from .bridge import Cut, cuts, publish, validate
 from .codec import Update
-from .providers import MAINTAIN, Check, Settlement, answers, costs, deliver, intents, local_history
+from .providers import Check, Settlement, answers, deliver, intents, local_history
 from .server import RESOLVER, ROOT, Server, pulse, server
 
 INPUTS = 30
@@ -102,16 +102,7 @@ class Completion:
             yield from pulse(4, ticket, (q, (node.result or "", node.deadline or 0, int(node.gap))), epoch)
             for pos, source, key, value, blocked in node.reads:
                 yield from pulse(5, ticket, (q, (pos, source, key, value or "", int(blocked))), epoch)
-            for d in node.declarations:
-                for lane, n in (d.allocation or {}).items():
-                    if sample := sampling(app, d, lane):
-                        yield from pulse(26, ticket, (q, (d.resource, d.payload, lane, n, sample)), epoch)
-            for cost in costs(node, app):
-                r, kind, target, lane, amount, mode = cost
-                yield from internal(app, lane, epoch)
-                if kind == MAINTAIN:
-                    yield from internal(app, "/" + lane, epoch)
-                yield from pulse(13, ticket, (q, (r, target, lane, amount, mode)), epoch)
+            yield from node_claims(app, node, q, ticket, epoch)
             for intent in intents(node, app):
                 yield from pulse(11, ticket, (q, intent), epoch)
             for pos, child in node.children.items():
