@@ -1,0 +1,23 @@
+-- One equal-cost model token is available. Aggregate the best outstanding
+-- opportunity per independent lane. A token is charged only by a start.
+-- An in-flight question remains occupied even if its last consumer exits.
+-- The pump accepts starts for the offered key, and one definitive finish.
+let starts = input 3 : (int,int);           -- scoped question -> start time
+let finishes = input 4 : (int,int);         -- same question and start generation
+let outstanding = starts - finishes;
+let occupied_calls = outstanding | map((q,_) -> (q,())) | distinct;
+let refund = finishes | delay((_,t) -> (t,3) add);
+let paid = finishes - refund;
+let busy = outstanding + paid | map((_,_) -> ((),())) | distinct;
+
+-- A single call can affect several lanes. This sum is unsafe when
+-- alternatives compete for the same trailer. Only independent lanes
+-- feed this particular policy. A lower question ID wins a tie.
+let gain = potential | map((q,(_,v)) -> (q,(0,v) sub)) | sum;
+let wanted = potential | map((q,_) -> (q,())) | distinct;
+let empty = wanted(q,_) * !gain(q,_) |- (q,0);
+let value = gain + empty;
+let candidates = value(q,n) * !occupied_calls(q,_) |- ((),(n,q));
+let free_calls = candidates - (candidates | join(busy, (_,(pair,_)) -> ((),pair)));
+let preferred = free_calls | min;
+output "offer" = preferred;
