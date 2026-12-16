@@ -129,8 +129,10 @@ let returns = input "returns" : (Ticket, (Question, NodeInput))
 -- evidence : (ticket, (question, Read)). The blocked flag wins over the
 -- bytes; otherwise empty bytes mean Missing.
 --
---   (1, ((quote, ""), Read { position = -1, source = orders, key = A17, result = Present(order) }))
---   (1, ((price, ["West"]), Read { position = 0, source = prices, key = West, result = Present({price: 4}) }))
+--   (1, ((quote, ""),
+--        Read { position = -1, source = orders, key = A17, result = Present(order) }))
+--   (1, ((price, ["West"]),
+--        Read { position = 0, source = prices, key = West, result = Present({price: 4}) }))
 let evidence = input "evidence" : (Ticket, (Question, ReadInput))
     | map((t, (q, (position, source, key, v, blocked))) ->
         let available = (v len, v inject Present, () inject Missing) select in
@@ -144,7 +146,8 @@ let evidence = input "evidence" : (Ticket, (Question, ReadInput))
 -- answer as the caller received it, either computed in this reply or
 -- reused from the "reuse" lookup.
 --
---   (1, ((quote, ""), Edge { position = 0, child = (price, ["West"]), expected = Completed(4), seal = 0 }))
+--   (1, ((quote, ""),
+--        Edge { position = 0, child = (price, ["West"]), expected = Completed(4), seal = 0 }))
 let calls = input "calls" : (Ticket, (Question, EdgeInput))
     | map((t, (q, (position, child, v, seal))) ->
         (t, (q, Edge { position, child, expected = (v len, v inject Completed, () inject Suspended) select, seal })));

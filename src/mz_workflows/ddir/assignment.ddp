@@ -118,7 +118,8 @@ let line = still_waiting + entering;
 -- and each round adds exactly one pair, the oldest unmatched job with the
 -- lowest unused slot, until either side runs out. Ages tie when jobs
 -- arrive together; then the Job itself breaks the tie (Service sorts
--- before Evaluate, then by name), so the choice is deterministic.
+-- before Evaluate, then by resource or owner), so the choice is
+-- deterministic.
 --
 -- The running example, one free slot:
 --
@@ -135,7 +136,7 @@ let line = still_waiting + entering;
 --   2      {(A, 2), (B, 4)}       {}         {C}          none
 --
 -- Termination: matched only grows, and each pair uses up one free slot,
--- so there are at most K + 1 rounds for K free slots. A job never pairs
+-- so after at most K pairs a round adds nothing and the scope stops. A job never pairs
 -- twice (available excludes it) and a slot never pairs twice (remaining
 -- excludes it).
 pair: {

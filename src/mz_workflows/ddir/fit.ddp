@@ -1,10 +1,95 @@
--- Can the whole request fit?
+-- ===========================================================================
+-- fit.ddp · Can the whole request fit?
+-- ===========================================================================
 --
+-- Three places in the program ask the same question: given candidates in
+-- a fixed order, each needing units from one or more lanes, which of them
+-- fit when every earlier fitting candidate has already taken its share?
+-- This file is the one ordered answer, written once as a template.
+--
+-- engine.py splices it in at three marker comments. Before each splice it
+-- replaces the placeholder prefix of every name below (comments included)
+-- with the stage name, so the names read final_..., local_... and
+-- service_... in the assembled program:
+--
+--   stage     marker in        candidates                  request id t
+--   final     finals.ddp       final decisions             Ticket (int)
+--   local     operations.ddp   local allocations           resource (Text)
+--   service   dispatch.ddp     provider calls to dispatch  resource (Text)
+--
+-- "In order" means the natural order of t: ticket order for final
+-- decisions, the byte order of resource IDs for local and service.
+--
+-- The contract each splice site satisfies, written for this splice:
+--
+--   STAGE_requests : (t, ())               the candidates, one row each
+--   STAGE_legs     : (t, (lane, n, d))     one row per (candidate, lane):
+--                                          n = gross units required,
+--                                          d = signed change in usage
+--   STAGE_room     : (lane, (free, p))     free = room in value units,
+--                                          p = price per unit; at most
+--                                          one row per lane
+--
+-- and what this template provides back to it:
+--
+--   STAGE_wins     : (t, ())               candidates that fit
+--   STAGE_losses   : (t, ())               candidates that do not fit
+--
+-- A candidate with a positive leg on a lane that has no room row is in
+-- neither output: it waits. finals.ddp reports such tickets separately as
+-- waiting; operations.ddp and dispatch.ddp simply see no verdict yet.
+-- What the sites do with the outputs:
+--
+--   final    wins book their legs and publish the success answer;
+--            losses publish the shortage answer permanently
+--   local    wins apply the allocation; losses are refused, and a
+--            refused hold is watched as a backorder
+--   service  wins become provider jobs for assignment.ddp; losses have
+--            no reader, so an unaffordable call stays unscheduled and
+--            is tested again in the next epoch
+--
+-- Gross and net are separate on purpose. Moving five units from lane X back
+-- to X is the leg (X, 5, 0): it changes usage by nothing, yet it needs five
+-- units of room. A sale is (X, 0, -40): it needs no room and frees 40 for
+-- the candidates after it. In finals.ddp a leg awaiting review is passed
+-- as (X, n, n), so its credit cannot fund anyone until approval.
+--
+-- ---------------------------------------------------------------------------
+-- Running example
+-- ---------------------------------------------------------------------------
+--
+-- One lane L with 100 free at price 1. Three candidates, in order:
+--
+--   t1  (L, 60, 60)      t2  (L, 60, 60)      t3  (L, 30, 30)
+--
+-- Serially, t1 takes 60 and leaves 40, t2 needs 60 and fails, and t3 needs
+-- 30 of the remaining 40 and fits. The expected verdict is wins {t1, t3},
+-- losses {t2}. Testing each candidate against "everyone before me" in one
+-- pass gets t3 wrong: it would count t2's 60 even though t2 fails. Section
+-- 2 settles that chain with a nested scope, as resolver.ddp does for
+-- tickets that touch the same keys.
+
+-- ---------------------------------------------------------------------------
+-- 1. Candidates that can be priced
+-- ---------------------------------------------------------------------------
+
 -- The loader gives this rule a private name at each decision point.
 -- STAGE_requests names candidates in order. STAGE_legs has one row per
 -- (request, partition) with a gross requirement and a signed change,
 -- both in units. STAGE_room holds (available value, price per unit).
 -- A candidate with no charges passes. Releasing a hold needs no price.
+--
+-- STAGE_needs : (lane, (t, n, d)). The legs re-keyed by lane, so they can
+-- meet the room.
+--
+--   (L, (t1, 60, 60))  (L, (t2, 60, 60))  (L, (t3, 30, 30))
+--
+-- STAGE_missing : (t, ()). Candidates with a positive gross leg on a lane
+-- with no room row. A leg with n <= 0 (a credit or a release) does not
+-- need a price, so it never makes its candidate missing.
+--
+-- STAGE_ready : (t, ()). The candidates that can be decided now: all of
+-- them except the missing ones. In the example, t1, t2 and t3.
 let STAGE_needs = STAGE_legs | map((t, (k, n, d)) -> (k, (t, n, d)));
 let STAGE_missing = STAGE_needs(k, (t, n, _)) * !STAGE_room(k, _) * @gt(n, 0) |- (t, ()) | distinct;
 let STAGE_ready = STAGE_requests(t, _) * !STAGE_missing(t, _) |- (t, ());
@@ -12,29 +97,98 @@ let STAGE_ready = STAGE_requests(t, _) * !STAGE_missing(t, _) |- (t, ());
 -- Price the candidate legs. Keep gross and net separate.
 -- Moving five units from A back to A changes the balance by zero but
 -- still requires five available units. A credit never needs headroom.
+--
+-- STAGE_priced : (t, (lane, gross value, change value, free)). Every leg on
+-- a lane with room, multiplied by that lane's price. Legs on lanes without
+-- room drop out here; they cannot matter, because only priced lanes carry
+-- debits that need to know what came before.
+--
+--   (t1, (L, 60, 60, 100))  (t2, (L, 60, 60, 100))  (t3, (L, 30, 30, 100))
+--
+-- STAGE_debits : (lane, (t, gross value, free)). The legs of ready
+-- candidates that need room (gross value > 0). Only these can be rejected.
+-- A ready candidate with no debit is never rejected, so it always wins.
+--
+--   (L, (t1, 60, 100))  (L, (t2, 60, 100))  (L, (t3, 30, 100))
 let STAGE_priced = STAGE_needs | join(STAGE_room, (k, ((t, n, d), (free, p))) ->
     (t, (k, (n, p) mul, (d, p) mul, free)));
 let STAGE_debits = STAGE_priced | join(STAGE_ready, (t, ((k, n, _, free), _)) -> (k, (t, n, free)))
     | filter((_, (_, n, _)) -> (n, 0) gt);
+
+-- ---------------------------------------------------------------------------
+-- 2. Serial order within the epoch
+-- ---------------------------------------------------------------------------
 
 -- Only earlier winners on the same partition can affect this debit.
 -- A first pass may count a request that failed elsewhere. Removing all
 -- its legs can make a later request fit. Each iteration settles at least
 -- the next unresolved request because the dependency points strictly
 -- backwards in ticket or operation order.
+--
+-- The scope iterates on rejected, which starts empty. Each round recomputes
+-- it from the previous round's passing set. For the running example:
+--
+--   round   rejected in   passing        prior of t2, t3   rejected out
+--   1       {}            {t1, t2, t3}   60, 120           {t2, t3}
+--   2       {t2, t3}      {t1}           60, 60            {t2}
+--   3       {t2}          {t1, t3}       60, 60            {t2}  fixed point
+--
+-- t1 has no earlier candidate, so its verdict is right from round 1. t2
+-- depends only on t1, so it is settled once t1 is. t3 is settled once t1
+-- and t2 are. Candidates on disjoint lanes settle in the same round, so the
+-- number of rounds is bounded by the longest chain of candidates sharing
+-- lanes, not by the number of candidates.
+--
+-- A candidate with debits on several lanes is rejected if any one of them
+-- does not fit. The next round then removes all of its legs, on every
+-- lane, from passing: a request is all or nothing.
 STAGE_fit: {
+    -- passing : (t, ()). Ready candidates not (yet) known to fail. At the
+    -- fixed point this is the set of winners.
     let passing = STAGE_ready - rejected;
+
+    -- delta : (lane, (t, change value)). What each passing candidate does
+    -- to each priced lane. A credit is negative and funds later debits.
     let delta = STAGE_priced | join(passing, (t, ((k, _, change, _), _)) -> (k, (t, change)));
+
+    -- prior : ((t, lane), used). For each debit, the summed change of every
+    -- passing candidate strictly before t on the same lane. Round 1 above:
+    --
+    --   ((t2, L), 60)  ((t3, L), 120)
     let prior = STAGE_debits | join(delta)
         | filter((_, ((t, _, _), (other, _))) -> (other, t) lt)
         | map((k, ((t, _, _), (_, amount))) -> ((t, k), amount)) | sum;
 
     -- Empty sums have no row. Test those requests against opening room.
+    --
+    -- A sum of exactly zero has no row either, which is harmless: free - 0
+    -- is free.
+    --
+    -- gross : ((t, lane), (gross value, free)). Every debit.
+    -- first : the debits with no earlier usage on their lane, tested as is.
+    -- rest  : the others, with free reduced by the earlier usage.
+    --
+    --   first  ((t1, L), (60, 100))
+    --   rest   ((t2, L), (60, 40))  ((t3, L), (30, -20))      round 1
+    --
+    -- rejected : (t, ()). Candidates with some debit larger than the room
+    -- left for it. distinct, because a candidate can fail on several lanes
+    -- and is subtracted from STAGE_ready once.
     let gross = STAGE_debits | map((k, (t, n, free)) -> ((t, k), (n, free)));
     let first = gross(pair, v) * !prior(pair, _) |- (pair, v);
     let rest = gross | join(prior, (pair, ((n, free), used)) -> (pair, (n, (free, used) sub)));
     set rejected = first + rest | filter((_, (n, free)) -> (n, free) gt)
         | map(((t, _), _) -> (t, ())) | distinct;
 }
+
+-- ---------------------------------------------------------------------------
+-- 3. Verdicts
+-- ---------------------------------------------------------------------------
+
+-- STAGE_wins : (t, ()). The fixed point of passing.     (t1, ())  (t3, ())
+-- STAGE_losses : (t, ()). The fixed point of rejected.  (t2, ())
+--
+-- Invariant: the two are disjoint and their union is STAGE_ready. A
+-- missing candidate is in neither.
 let STAGE_wins = STAGE_fit::passing;
 let STAGE_losses = STAGE_fit::rejected;

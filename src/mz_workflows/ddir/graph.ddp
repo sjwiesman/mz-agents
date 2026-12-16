@@ -160,7 +160,7 @@ let unfinished = announced - (announced(k, ()) * outputs(k, _) |- (k, ()));
 -- worker to infer absence.
 --
 -- blocked_views : (source, ()), loading sources plus the output sources of
--- reactive workflows whose driver source is loading. May repeat a name;
+-- reactive workflows whose driver source is loading. Not deduplicated;
 -- every consumer only tests for presence.
 let blocked_views = blocked_sources + (blocked_workflows | join(names, (_, (_, name)) -> (name, ())));
 -- Source rows and live producers are available before irreversible
@@ -213,7 +213,8 @@ let unavailable = (questions(row, slot) * unusable(row, _) |- (slot, ()))
 -- same_value : slots whose Present bytes equal the current early row.
 -- same_absence : slots whose Missing still holds (key not occupied).
 -- early_mismatches : every read slot that matched neither. A Blocked read
--- always lands here, so it reruns once the key can be read.
+-- always lands here. While its key is still unreadable the slot is also
+-- unavailable and the node waits; once readable, the node reruns.
 --
 -- Epoch 8 of the running example: prices[West] is now {price: 5}, so the
 -- slot (price(West), 0) is not in same_value and becomes a mismatch.
@@ -235,8 +236,8 @@ let early_mismatches = positions - same_value - same_absence;
 -- the early check passed them, so they are added.
 -- mismatches : (slot, ()), the read slots that no longer hold.
 --
--- authority.ddp uses early_mismatches, not mismatches: its guard must not
--- depend on decisions made in this same epoch.
+-- authority.ddp uses early_mismatches, not mismatches: its verdict gates
+-- the decisions that produce terminal_rows, so it cannot depend on them.
 let terminal_hits = current_reads(n, Read { position, source, key, result = Present(v) })
     * terminal_rows((source, key), v) |- ((n, position), ());
 let terminal_misses = current_reads(n, Read { position, source, key, result = Missing() })
@@ -346,11 +347,11 @@ let gaps = graph | filter((_, node : Node) -> (node.gap, 1) eq) | map((n, _) -> 
 -- at most as many rounds as the longest chain of callers and consumers.
 --
 -- Retraction: the scope is the least fixed point of its inputs, and it is
--- maintained incrementally. When the repaired price(West) arrives with the
--- same answer, its mismatch leaves local, nothing else derives
--- price(West), and every row derived from it, via_child (quote, 0), then
--- quote(A17), then via_output (report, 0) and report(A17), retracts in
--- the same epoch. No rule has to "undo" anything, and no worker runs. If
+-- maintained incrementally. When a repaired price(West) arrives with the
+-- same answer (as low(West) does in the low-band case), its mismatch
+-- leaves local and nothing else derives price(West). Every row derived
+-- from it, via_child (quote, 0), then quote(A17), then via_output
+-- (report, 0) and report(A17), retracts in the same epoch. No rule has to "undo" anything, and no worker runs. If
 -- the answer differs instead, (quote, 0) re-enters through
 -- different_child as a local issue, and quote stays bad on its own.
 --
@@ -511,8 +512,8 @@ let stop_here = wanted - (wanted(n, ()) * waits(n, _) |- (n, ()))
 -- ask for work while its driver is ambiguous or unavailable.
 --
 -- starts : (root NodeKey, ()), attached roots whose owner is eligible
--- (finals.ddp: a ready, unique driver that is not paused, bound or
--- parked).
+-- (finals.ddp: a ready, unique, well-formed driver that is not paused,
+-- bound or parked).
 --
 -- Inside the scope:
 --   visit : (NodeKey, ()), the nodes on the first-broken path of some

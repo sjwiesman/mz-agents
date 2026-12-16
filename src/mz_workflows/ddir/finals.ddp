@@ -1,121 +1,405 @@
+-- ===========================================================================
+-- finals.ddp · Which permanent decisions bind, and what do they cost?
+-- ===========================================================================
+--
+-- A final workflow answers a business question exactly once: "may booking
+-- B1 have seat 3A?" Its worker proposes an answer. This file decides, in
+-- ticket order, whether that answer binds its business key, whether it
+-- fits the capacity it consumes, and whether it must first wait for a
+-- human review. It then keeps the decision, any capacity held for the
+-- review and the review itself across epochs until the review resolves.
+--
+-- A decision passes through two boundaries:
+--
+--   admission    the business key is taken. No other proposal can bind it.
+--   publication  the answer becomes readable by other workflows.
+--
+-- An immediate answer (success without review, or a shortage) crosses both
+-- in the same epoch. A pending review crosses only the first; approval,
+-- rejection, expiry or supersession later crosses the second.
+--
+-- Place in the program
+--   Reads:    members, responses, final_names, proposals, legs, negatives,
+--             reviews (inputs)
+--             clock, owners, driving, blocked_drivers (inputs.ddp)
+--             resolve::accepted (resolver.ddp)
+--             units, supply, windows, window_charges, elapsed, in_use,
+--             billed, expired_units, authoritative (resources.ddp)
+--             reconcile (samples.ddp)
+--             paused, superseded, unverified (authority.ddp)
+--   Defines:  decisions, inbox, holds_by_id, bind_keys::*, final_room,
+--             final_legs, final_requests, the fit names final_wins and
+--             final_losses, closing_units, resolved, pending_ids, terminal,
+--             preliminary, eligible, blocked_workflows
+--   Read by:  authority.ddp (pending_ids, resolved, blocked_workflows)
+--             nodes.ddp (taken_keys, members), graph.ddp (terminal,
+--             eligible, blocked_workflows), operations.ddp (closing_units,
+--             preliminary), receipts.ddp (preliminary),
+--             providers.ddp (blocked_workflows), resources.ddp
+--             (window_charges is set here), dispatch.ddp (refunds,
+--             review_deadlines, retry_deadlines feed "next_timer")
+--   Outputs:  "bindings", a pump tail (engine.py TAILS). bridge.publish
+--             turns each row into the JSON mirror of one business key.
+--
+-- ---------------------------------------------------------------------------
+-- Running example
+-- ---------------------------------------------------------------------------
+--
+-- Seat 3A is an internal resource lane with a limit of one at price 1.
+-- (Lane names are written informally as seat/3A.) The final workflow `book`
+-- runs over a source of booking requests and asks for review by a human,
+-- with a relative deadline of 60 s and an on_expired answer.
+--
+--   epoch 7, clock 1000 ms
+--     ticket 1   booking B1 (admission id P1) consumes 1 of seat/3A
+--     ticket 2   booking B2 (admission id P2) consumes 1 of seat/3A
+--     Both workers saw the seat free. B1 and B2 are different business
+--     keys, so both bind. Only ticket 1 fits: B1 becomes Pending with a
+--     hold on the seat and a review due at 61000. B2 gets its shortage
+--     answer at once, as a Final decision. BOTH get a permanent answer.
+--
+--   epoch 12, clock 5000 ms
+--     The votes view shows row P1 with approved = true. The review
+--     resolves: the hold turns into one booked unit and B1's decision
+--     becomes Resolved, carrying the vote row as evidence.
+--
+--   alternatives for P1
+--     rejected          the hold is erased; the seat is free again.
+--     no vote by 61000  expiry resolves it with the on_expired answer.
+--
+-- Answers are written as words: booked (success), soldout (shortage),
+-- declined (on_rejected), lapsed (on_expired). b1 and b2 are the proposal
+-- bodies; v1 is the JSON of the vote row.
+
+-- ---------------------------------------------------------------------------
+-- 1. Admission inputs
+-- ---------------------------------------------------------------------------
+
 -- An owner identifies the driver that requested work. A business key
 -- identifies what can be decided once. One page of bookings has one owner
--- and several business keys. members lists them before any worker runs.
+-- and several business keys. members lists them before any worker runs
+-- (admission.py derives them from the driver row and withholds all of
+-- them if the page is malformed).
+--
+-- members : (Owner, BusinessKey). Follows the driver rows.
+--
+--   ((book, B1), (book, B1))        a single decision: owner key = business key
+--   ((seats, page7), (seats, 3A))   a page: one owner,
+--   ((seats, page7), (seats, 3B))   several business keys
 struct BusinessKey = { workflow: Text, key: Text };
 let members = input "members" : (Owner, BusinessKey);
+
+-- responses : (RowKey, (approved, row)). Each row of a tracked source
+-- that has a real boolean `approved` field (admission.py), with the whole
+-- row kept as evidence. Readiness and uniqueness are checked below.
+--
+--   ((votes, P1), (1, v1))
 let responses = input "responses" : (RowKey, (int, Json));
+
+-- final_names : (workflow, ()). The names of all final workflows.
+--
+--   (book, ())
 let final_names = input "final_names" : (Text, ());
 
 -- A proposal carries the answer for one business key. Its id follows the
 -- admission through review, long after this epoch's Ticket has expired. A
--- page shares one Ticket so its members succeed or fail together. Only a
--- successful proposal can require review.
+-- page shares one Ticket so its members succeed or fail together. The
+-- members of a page also share one id (admission.py emits one proposal per
+-- member from a single worker proposal). Only a successful proposal can
+-- require review.
+--
+--   body      the JSON written for the key (the mirror's body)
+--   success   the encoded answer if the decision fits
+--   shortage  the encoded answer if it does not (empty if none)
 struct Proposal = {
     key: BusinessKey, id: Text, body: Json,
     success: Json, shortage: Text
 };
 
--- A leg describes what the proposal would take from and return to one lane.
--- negatives lists permanent answers the worker relied on being absent.
+-- A leg describes what the proposal would take from and return to one lane,
+-- in units. negatives lists permanent answers the worker relied on being
+-- absent: reads of a final workflow's output that found no row.
 struct Leg = { lane: Text, consumed: int, credited: int };
+
+-- proposals_in : (Ticket, Proposal), pulsed.
+--
+--   (1, { key = (book, B1), id = P1, body = b1, success = booked, shortage = soldout })
+--   (2, { key = (book, B2), id = P2, body = b2, success = booked, shortage = soldout })
 let proposals_in = input "proposals" : (Ticket, Proposal);
+
+-- legs : (Ticket, Leg), pulsed.
+--
+--   (1, { lane = seat/3A, consumed = 1, credited = 0 })
+--   (2, { lane = seat/3A, consumed = 1, credited = 0 })
 let legs = input "legs" : (Ticket, Leg);
+
+-- negatives : (Ticket, BusinessKey), pulsed. distinct because a worker can
+-- read the same absent key more than once.
 let negatives = input "negatives" : (Ticket, BusinessKey) | distinct;
 
 -- Only the resolver's winning owner writes can compete. This excludes a
--- reply if a guarded source changed while the worker was deciding.
+-- reply if a guarded source changed while the worker was deciding. A
+-- request whose required terms are not current (authority.ddp `paused`)
+-- is excluded too.
+--
+-- valid_tickets : (Ticket, ())         (1, ())  (2, ())
+-- entries       : (Ticket, Proposal)   the proposals of valid tickets
 let valid_tickets = owners(t, owner) * !paused(owner, _) |- (t, ());
 let entries = proposals_in(t, entry) * valid_tickets(t, _) |- (t, entry);
 
--- What did the decision ask us to review?
+-- ---------------------------------------------------------------------------
+-- 2. What did the decision ask us to review?
+-- ---------------------------------------------------------------------------
 --
 -- Python declares the indexed source, typed alternatives and optional
 -- deadline. Empty bytes denote an omitted alternative. Even a JSON null
 -- is four bytes. Compute a relative deadline once at the winning cut,
 -- independent of the time spent in the worker or the review inbox.
+
+-- reviews : (Ticket, ReviewInput), pulsed. One row per proposal of a
+-- ticket that asked for review.
+--
+--   absolute  an absolute deadline in Millis, 0 for none
+--   duration  a relative deadline in Millis, 0 for none
+--
+--   (1, { source = votes, rejected = declined, absolute = 0,
+--         duration = 60000, expired = lapsed, superseded = "" })
 struct ReviewInput = {
     source: Text, rejected: Json, absolute: Millis,
     duration: Millis, expired: Json, superseded: Json
 };
 let reviews = input "reviews" : (Ticket, ReviewInput);
+
+-- schedule : (Ticket, (ReviewInput, due, now)). Broadcast the clock to
+-- every review. A nonzero duration starts now; otherwise the absolute
+-- deadline (possibly 0) applies.
+--
+--   (1, (r1, 61000, 1000))
 let schedule = reviews | map((t, r) -> ((), (t, r))) | join(clock, (_, ((t, r : ReviewInput), now)) ->
     let due = (r.duration, (now, r.duration) add, r.absolute) select in
     (t, (r, due, now)));
 
 -- An absolute deadline can pass while the proposal is in flight.
 -- Such a ticket still competes for its key, but never for capacity.
+-- It binds directly as expired (`late`, section 10).
+--
+-- overdue : (Ticket, (on_expired answer, due)). Only reviews that have an
+-- on_expired answer can be overdue.
+--
+--   (5, (lapsed, 900))    a ticket whose absolute deadline 900 <= now 1000
 let overdue = schedule | filter((_, (r : ReviewInput, due, now)) ->
     (r.expired len, (due, now) le) all) | map((t, (r : ReviewInput, due, _)) -> (t, (r.expired, due)));
 
+-- ---------------------------------------------------------------------------
+-- 3. Reviews and their resolutions
+-- ---------------------------------------------------------------------------
+--
 -- A response names one review. Keep the original row as evidence.
 -- Only a unique, ready row with a real boolean can select an outcome.
 -- Timers and graph changes are independent of response availability.
+
+-- inbox : (admission id, Review). One row per outstanding review, set in
+-- section 9. accepted is the proposal's success answer; the rest come from
+-- its ReviewInput; due was fixed at admission.
+--
+--   (P1, { source = votes, accepted = booked, rejected = declined,
+--          due = 61000, expired = lapsed, superseded = "" })
+--
+-- Invariant: at most one row per admission id for a single decision.
 struct Review = {
     source: Text, accepted: Json, rejected: Json,
     due: Millis, expired: Json, superseded: Json
 };
 var inbox : (Text, Review);
+
+-- votes : (RowKey, (approved, row)). Responses whose source row is unique
+-- and ready (`authoritative`, resources.ddp). A duplicate or loading row
+-- selects nothing.
+--
+--   ((votes, P1), (1, v1))                         from epoch 12
 let votes = responses | join(authoritative, (key, (response, _)) -> (key, response));
+
+-- requested_reviews : ((source, admission id), Review). The inbox keyed by
+-- the row each review listens for.
 let requested_reviews = inbox | map((id, r : Review) -> ((r.source, id), r));
+
+-- voted : (admission id, (approved, chosen answer, row)). The answer is the
+-- review's accepted answer on approval and its rejected answer otherwise.
+--
+--   (P1, (1, booked, v1))
 let voted = requested_reviews | join(votes, ((_, id), (r : Review, (ok, proof))) ->
     (id, (ok, (ok, r.accepted, r.rejected) select, proof)));
 
 -- Expiry wins at equality, even if an approval arrives in the same
 -- source transaction. Rejection also works while a graph is repairing.
 -- Materialize progress can close a deadline without a new response.
+--
+-- timed_reviews : ((), ((admission id, due, on_expired), now)). Reviews
+-- that have an on_expired answer, with the clock broadcast to each.
 let timed_reviews = inbox | filter((_, r : Review) -> r.expired len)
     | map((id, r : Review) -> ((), (id, r.due, r.expired))) | join(clock);
+
+-- timeouts : (admission id, (0, on_expired, "expired")).
+--
+--   (P1, (0, lapsed, "expired"))      only once the clock reaches 61000
 let timeouts = timed_reviews | filter((_, ((_, due, _), now)) -> (due, now) le)
     | map((_, ((id, _, value), _)) -> (id, (0, value, "expired")));
+
+-- accepted_votes : (admission id, (1, accepted, row)). An approval counts
+-- only if authority.ddp does not report the review as unverified. Reviews
+-- without a required basis have no watch and are never unverified.
+--
+--   (P1, (1, booked, v1))
 let accepted_votes = voted(id, (1, value, proof)) * !unverified(id, _) |- (id, (1, value, proof));
+
+-- declined : (admission id, (0, rejected, row)). A rejection always counts.
 let declined = voted(id, (0, value, proof)) |- (id, (0, value, proof));
+
+-- revoked : (admission id, (0, on_superseded, "superseded")). The required
+-- terms changed or the producer was withdrawn (authority.ddp). A rejection
+-- in the same epoch takes precedence.
 let revoked = superseded(id, _) * inbox(id, Review { superseded = value, .. })
     * !declined(id, _) |- (id, (0, value, "superseded"));
+
+-- responses_now : (admission id, (approved, answer, evidence)).
 let responses_now = accepted_votes + declined + revoked;
+
+-- resolutions : (admission id, (approved, answer, evidence)). The
+-- evidence is the response row or the marker "expired" / "superseded".
+-- A timeout replaces any response for the same id.
+--
+--   (P1, (1, booked, v1))             epoch 12 in the example
 let resolutions = timeouts + (responses_now(id, answer) * !timeouts(id, _) |- (id, answer));
+
+-- resolved : (admission id, ()). Read by authority.ddp to drop watches.
 let resolved = resolutions | map((id, _) -> (id, ()));
 
+-- ---------------------------------------------------------------------------
+-- 4. Holds and room
+-- ---------------------------------------------------------------------------
+--
 -- Store each admission's net units separately from the fixed value
 -- reserved at entry. Buying 50 at $1 holds $50. A move to $2 leaves
 -- the hold at $50. Approval replaces it with 50 live units worth $100.
 -- A rejection simply erases the hold. Neither outcome needs a new price.
+
+-- holds_by_id : (admission id, (lane, net units, fixed value)). One row
+-- per lane of each pending admission. Set in section 8.
+--
+--   (P1, (seat/3A, 1, 1))             from epoch 7 until P1 resolves
 var holds_by_id : (Text, (Text, int, int));
+
+-- released : (admission id, (lane, net, value)). Every hold whose review
+-- resolves now, whatever the outcome.
 let released = holds_by_id | join(resolutions, (id, (leg, _)) -> (id, leg));
+
+-- converted : (lane, net units). Only approvals turn a hold into units.
+--
+--   (seat/3A, 1)                      epoch 12
 let converted = holds_by_id | join(resolutions)
     | filter((_, (_, (ok, _, _))) -> (ok, 1) eq)
     | map((_, ((lane, net, _), _)) -> (lane, net));
+
+-- continuing : the holds that stay pending. released is a subset of
+-- holds_by_id, so the subtraction is exact.
 let continuing = holds_by_id - released;
 
 -- The opening balance adds approved units and removes charges already
 -- reflected in a physical count (reconcile in samples.ddp). Only pending
 -- holds still need their original fixed reservation.
+--
+-- opening : (lane, units). units is last epoch's closing balance
+-- (operations.ddp); billed is settled provider usage; expired_units
+-- retires rolling-window charges whose window has ended (resources.ddp).
+--
+--   (seat/3A, 1)                      epoch 12, after the approval
+--
+-- fixed_cost : (lane, value). Provider reservations still in flight
+-- (in_use) plus the fixed value of every continuing hold.
+--
+--   (seat/3A, 1)                      epochs 8 to 11, the pending hold
 let opening = units + converted + reconcile + billed + expired_units | sum;
 let fixed_cost = in_use + (continuing | map((_, (k, _, n)) -> (k, n))) | sum;
 
 -- Room is the amount available for new decisions after repricing live units
 -- and subtracting fixed reservations. A lane with no usage has its full
 -- limit. A missing supply row has no known room at all.
+--
+-- supply : (lane, (limit value, price)) comes from resources.ddp.
+--
+-- marked     : (lane, units * current price)
+-- used       : (lane, marked + fixed value)
+-- free_zero  : supply rows of lanes with no usage at all
+-- final_room : (lane, (free value, price)). The room the fit test reads.
+--
+--   (seat/3A, (1, 1))                 epoch 7: nothing used yet
+--   (seat/3A, (0, 1))                 epoch 8: the hold uses the seat
+--   (seat/3A, (0, 1))                 epoch 12: the booked unit uses it
+--
+-- Invariant: one row per lane that has a supply row (assuming supply has
+-- one row per lane); free_zero and the join cover disjoint lanes.
 let marked = supply | join(opening, (k, ((_, p), n)) -> (k, (n, p) mul));
 let used = marked + fixed_cost | sum;
 let free_zero = supply - (supply(k, v) * used(k, _) |- (k, v));
 let final_room = free_zero + (supply | join(used, (k, ((cap, p), u)) -> (k, ((cap, u) sub, p))));
 
+-- ---------------------------------------------------------------------------
+-- 5. What each ticket asks of capacity
+-- ---------------------------------------------------------------------------
+--
 -- A deferred credit cannot fund a second request until approval. Unknown
 -- prices postpone the entire ticket, including credit-only partitions.
 -- The review row alone determines whether all legs are provisional.
+
+-- live_legs : (Ticket, (lane, consumed, credited)). Overdue tickets never
+-- compete for capacity.
 let live_legs = legs(t, leg) * !overdue(t, _) |- (t, leg);
+
+-- outright    : legs of tickets without review. They book immediately.
+-- provisional : legs of tickets with review. They become holds.
+--
+-- In the example both tickets asked for review, so both are provisional.
 let outright = live_legs(t, leg) * !reviews(t, _) |- (t, leg);
 let provisional = live_legs(t, leg) * ?reviews(t, _) |- (t, leg);
+
+-- final_legs : (Ticket, (lane, gross units, net change)). The shape the
+-- fit template expects. An outright leg changes the balance by
+-- consumed - credited. A provisional leg counts its consumption only: its
+-- credit is hidden until approval, so a later ticket cannot spend it.
+--
+--   (1, (seat/3A, 1, 1))  (2, (seat/3A, 1, 1))
 let final_legs = (outright | map((t, (k, n, c)) -> (t, (k, n, (n, c) sub))))
     + (provisional(t, (k, n, _)) |- (t, (k, n, n)));
+
+-- waiting : (Ticket, ()). A valid ticket with a leg on a lane that has no
+-- supply row (its price or limit is unknown). It cannot contend at all
+-- (section 6) and its driver is parked (section 12).
 let waiting = live_legs(t, (k, _, _)) * ?entries(t, _) * !supply(k, _) |- (t, ()) | distinct;
 
+-- ---------------------------------------------------------------------------
+-- 6. Decisions and binding keys
+-- ---------------------------------------------------------------------------
+--
 -- A decision passes through two boundaries. Admission takes the key,
 -- preventing another booking. Publication makes its answer readable. A
 -- pending review has crossed only the first. Final records an immediate
 -- answer. Resolved carries either the original JSON object supplied by
 -- the response view or the runtime marker "expired" or "superseded".
 -- A marker cannot be confused with an object from the view.
+--
+-- decisions : (BusinessKey, Decision). Every key ever decided.
+--
+--   start  the clock when the key bound
+--   end    the clock when the decision became terminal (= start if at once)
+--   due    the review deadline, 0 if none
+--
+--   ((book, B1), { id = P1, start = 1000, body = b1, value = booked,
+--                  status = Pending, end = 1000, due = 61000 })   epochs 7-11
+--   ((book, B2), { id = P2, start = 1000, body = b2, value = soldout,
+--                  status = Final, end = 1000, due = 0 })
+--
+-- Invariant: at most one row per business key. A key binds once and the
+-- row is only ever replaced by its own resolution.
 enum DecisionStatus = Pending | Final | Resolved Text;
 struct Decision = {
     id: Text, start: Millis, body: Json, value: Json, status: DecisionStatus, end: Millis, due: Millis
@@ -125,12 +409,34 @@ var decisions : (BusinessKey, Decision);
 -- A review resolved in this epoch counts as published already. A worker
 -- that relied on the key being absent must reconsider, even if it wants to
 -- write a different key.
+--
+-- taken_keys  : (BusinessKey, ()). Every bound key, pending or not.
+--               nodes.ddp reads it to retire finished drivers.
+-- closed_keys : (BusinessKey, ()). Keys whose review resolves now.
+-- published   : (BusinessKey, ()). Keys whose answer is readable.
+--
+-- A pending key is taken but not published. Readers cannot see it yet
+-- (graph.ddp only exposes `terminal`), so relying on its absence is still
+-- correct until it resolves.
 let taken_keys = decisions | map((k, _) -> (k, ()));
 let closed_keys = decisions(k, Decision { id, .. }) * resolved(id, _) |- (k, ());
 let published = (decisions | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
     | map((k, _) -> (k, ()))) + closed_keys;
+
+-- claims  : (BusinessKey, Ticket). The keys each proposal wants to bind.
+-- absence : (BusinessKey, Ticket). The keys each ticket read as absent.
+--
+--   ((book, B1), 1)  ((book, B2), 2)
 let claims = entries | map((t, p : Proposal) -> (p.key, t));
 let absence = negatives | map((t, k) -> (k, t));
+
+-- conflicts : (Ticket, ()). Doomed before meeting another ticket of this
+-- epoch: it claims a key that is already taken, or it relied on the
+-- absence of a key that is now published, or its price is unknown.
+--
+--   (9, ())   a late duplicate ticket for B1 at epoch 9: (book, B1) is taken
+--
+-- possible : (Ticket, ()). Contenders without such a conflict.
 let conflicts = (claims | join(taken_keys, (_, (t, _)) -> (t, ())))
     + (absence | join(published, (_, (t, _)) -> (t, ()))) + waiting | distinct;
 let contenders = entries | map((t, _) -> (t, ())) | distinct;
@@ -140,27 +446,114 @@ let possible = contenders(t, ()) * !conflicts(t, _) |- (t, ());
 -- so, can it afford its success answer? An earlier winner excludes
 -- competing claims and reads of absence even if it only won a shortage
 -- answer. Only paying winners consume capacity.
+--
+-- bind_keys answers the first question. It is the resolver's serial-order
+-- loop again, over business keys. Example, separate from the seats:
+--
+--   ticket 1  claims K
+--   ticket 2  claims K and L
+--   ticket 3  read L as absent, claims M
+--
+--   round   retry    writes                 clashes
+--   0       {}       K:{1,2}  L:2  M:3      2 (K by 1), 3 (L by 2)
+--   1       {2, 3}   K:1                    2 (K by 1)
+--   2       {2}      K:1  M:3               2 (K by 1)
+--   3       {2}      (unchanged: fixed point)
+--
+-- Tickets 1 and 3 bind. Ticket 2 binds nothing, not even L.
+--
+-- Termination: a verdict depends only on smaller ticket numbers, so each
+-- round settles at least the earliest undecided ticket.
 bind_keys: {
+    -- winners : (Ticket, ()). Possible tickets not (yet) known to lose.
     let winners = possible - (possible | join(retry, (t, _) -> (t, ())));
+    -- writes : (BusinessKey, Ticket). Every key a winner binds.
     let writes = entries | join(winners, (t, ((k, _, _, _, _), _)) -> (k, t));
+    -- clash : (Ticket, ()). A strictly earlier winner binds a key this
+    -- ticket claims or read as absent. A ticket never clashes with itself.
     let clash = claims + absence | join(writes, (_, (t, other)) -> (t, other))
         | filter((t, other) -> (other, t) lt) | map((t, _) -> (t, ()));
+    -- retry : (Ticket, ()). distinct so a ticket is subtracted only once.
     set retry = clash | distinct;
 }
+
+-- final_requests : (Ticket, ()). Key winners that may compete for
+-- capacity. An overdue winner still binds its key, but as expired.
+--
+--   (1, ())  (2, ())
 let final_requests = bind_keys::winners(t, _) * !overdue(t, _) |- (t, ());
+
+-- ---------------------------------------------------------------------------
+-- 7. Fit
+-- ---------------------------------------------------------------------------
+--
+-- The marker below splices in fit.ddp with the stage name `final`. The
+-- template reads final_requests (candidates in ticket order), final_legs
+-- (gross and net units per lane) and final_room (free value and price per
+-- lane). It defines final_wins and final_losses, both (Ticket, ()), plus
+-- private helpers named final_needs, final_ready, final_fit and so on.
+--
+-- In the example, ticket 1 is tested against the opening room of 1 and
+-- fits. Ticket 2 sees ticket 1's earlier debit of 1, leaving 0, and fails:
+--
+--   final_wins   (1, ())
+--   final_losses (2, ())
+--
+-- A key winner with no legs at all passes. Every final_request ends up in
+-- exactly one of the two, because `waiting` already removed every ticket
+-- with a lane that has no room row.
 -- FIT final
 
+-- ---------------------------------------------------------------------------
+-- 8. Booking
+-- ---------------------------------------------------------------------------
+--
 -- The net change is carried in units. Review delays both booking and
 -- the start of any rolling window until approval. Preserve the opposite
 -- leg for conversion, but never expose a provisional credit.
+
+-- booked_units : (lane, (consumed, credited)). Outright legs of fitting
+-- tickets. booked_net : (lane, consumed - credited).
 let booked_units = outright(t, (k, n, c)) * final_wins(t, _) |- (k, (n, c));
 let booked_net = booked_units | map((k, (n, c)) -> (k, (n, c) sub));
+
+-- paid_entries : (Ticket, Proposal). Proposals of tickets that fit.
+--
+--   (1, { key = (book, B1), id = P1, .. })
 let paid_entries = entries | join(final_wins, (t, (v, _)) -> (t, v));
+
+-- pending_ids : (Ticket, admission id). Paid tickets that asked for
+-- review. authority.ddp opens a watch for each.
+--
+--   (1, P1)
 let pending_ids = paid_entries(t, (_, id, _, _, _)) * ?reviews(t, _) |- (t, id);
+
+-- pending_legs : (lane, (admission id, consumed, credited)).
+-- locked : (admission id, (lane, net units, fixed value)). The fixed value
+-- prices the gross consumption at the price of this epoch, and never
+-- changes afterwards.
+--
+--   (P1, (seat/3A, 1, 1))
 let pending_legs = provisional(t, (k, n, c)) * pending_ids(t, id) |- (k, (id, n, c));
 let locked = pending_legs | join(supply, (k, ((id, n, c), (_, p))) -> (id, (k, (n, c) sub, (n, p) mul)));
+
+-- closing_holds : the holds for the next epoch.
+-- closing_units : (lane, units). The balance after permanent decisions.
+-- operations.ddp adds local allocations to it and sets `units`.
 let closing_holds = continuing + locked;
 let closing_units = opening + booked_net | sum;
+
+-- Rolling windows. new_charges : (lane, units) charged in this epoch:
+-- approvals, settled provider usage and outright bookings. A lane with a
+-- window (resources.ddp `windows`) dates each charge to now + span; when
+-- the clock reaches that end, resources.ddp retires it as expired_units.
+--
+-- dated          : ((lane, end), units)
+-- deadlines_now  : ((lane, end), units). Every charge still inside its
+--                  window, summed per lane and end.
+-- refunds        : ((), end). Wakeups for "next_timer" (dispatch.ddp).
+--
+--   ((lane, 3605000), 1)   approval at 5000 on a lane with a one-hour window
 let new_charges = converted + billed + booked_net | sum;
 let dated = new_charges | join(windows, (k, (n, span)) -> ((), (k, n, span)))
     | join(clock, (_, ((k, n, span), now)) -> ((k, (now, span) add), n));
@@ -170,42 +563,112 @@ let refunds = deadlines_now | map(((_, end), _) -> ((), end));
 
 set holds_by_id = closing_holds;
 
+-- ---------------------------------------------------------------------------
+-- 9. The review inbox
+-- ---------------------------------------------------------------------------
+--
 -- Store a single review per winning request. Only outstanding reviews
 -- can schedule a wakeup. Settling the last one removes the timer.
+
+-- opened : (admission id, Review). New reviews of paid tickets, with the
+-- deadline computed in section 2.
+--
+--   (P1, { source = votes, accepted = booked, rejected = declined,
+--          due = 61000, expired = lapsed, superseded = "" })
 let opened = paid_entries | join(schedule, (_, (p : Proposal, (r : ReviewInput, due, _))) ->
     (p.id, Review { source = r.source, accepted = p.success, rejected = r.rejected,
         due, expired = r.expired, superseded = r.superseded }));
+
+-- outstanding_reviews : the inbox without resolved reviews, plus new ones.
 let outstanding_reviews = (inbox(id, r) * !resolved(id, _) |- (id, r)) + opened;
 set inbox = outstanding_reviews;
+
+-- review_deadlines : ((), due). Wakeups for "next_timer", one per review
+-- that can expire.
+--
+--   ((), 61000)                       epochs 7-11
 let review_deadlines = outstanding_reviews | filter((_, r : Review) -> r.expired len)
     | map((_, r : Review) -> ((), r.due));
 
+-- ---------------------------------------------------------------------------
+-- 10. Publication
+-- ---------------------------------------------------------------------------
+--
 -- A shortage completes immediately. An already expired request also
 -- closes directly, without publishing a transient hold or inbox row.
+--
+-- Each of the four streams below has the row shape
+--   ((), (key, id, body, value, status, due))
+-- so that one join with the clock can stamp start and end.
+
+-- denied_entries : every proposal of a ticket that did not fit, with its
+-- shortage answer. A requested review is skipped entirely.
+--
+--   ((), ((book, B2), P2, b2, soldout, Final, 0))
 let denied_entries = entries | join(final_losses, (_, (p : Proposal, _)) ->
     ((), (p.key, p.id, p.body, p.shortage, () inject Final, 0)));
+
+-- direct / successful : fitting proposals without review.
 let direct = paid_entries(t, (k, id, body, value, _)) * !reviews(t, _) |- (k, (id, body, value));
 let successful = direct | map((k, (id, body, value)) ->
     ((), (k, id, body, value, () inject Final, 0)));
+
+-- reviewing : fitting proposals with review. The value is already the
+-- success answer; publication waits for the resolution.
+--
+--   ((), ((book, B1), P1, b1, booked, Pending, 61000))
 let reviewing = paid_entries | join(schedule, (_, (p : Proposal, (_, due, _))) ->
     ((), (p.key, p.id, p.body, p.success, () inject Pending, due)));
+
+-- late : key winners whose absolute deadline had already passed. They
+-- bind directly with their on_expired answer.
+--
+--   ((), ((book, B5), P5, b5, lapsed, Resolved "expired", 900))
 let late = entries | join(bind_keys::winners, (t, (p, _)) -> (t, p))
     | join(overdue, (_, (p : Proposal, (value, due))) ->
         ((), (p.key, p.id, p.body, value, "expired" inject Resolved, due)));
+
+-- admitted : (BusinessKey, Decision). The keys that bind in this epoch.
+-- Every winning key is untaken (conflicts) and claimed by one ticket only
+-- (bind_keys), so admitted adds at most one row per key.
+--
+--   ((book, B1), { id = P1, start = 1000, .., status = Pending, end = 1000, due = 61000 })
+--   ((book, B2), { id = P2, start = 1000, .., status = Final, end = 1000, due = 0 })
 let admitted = successful + denied_entries + reviewing + late
     | join(clock, (_, ((k, id, body, value, status, due), now)) ->
         (k, Decision { id, start = now, body, value, status, end = now, due }));
 
 -- Preserve the winning deadline and the actual evidence that closed it.
+--
+-- indexed_old : (admission id, (key, start, body, due)).
+-- finished    : (BusinessKey, Decision). Pending decisions resolving now,
+--               with the resolution's answer and evidence.
+--
+--   ((book, B1), { id = P1, start = 1000, body = b1, value = booked,
+--                  status = Resolved v1, end = 5000, due = 61000 })   epoch 12
 let indexed_old = decisions | map((k, d : Decision) -> (d.id, (k, d.start, d.body, d.due)));
 let finished = indexed_old | join(resolutions, (id, ((k, start, body, due), (_, result, proof))) ->
     ((), (k, id, start, body, result, proof, due)))
     | join(clock, (_, ((k, id, start, body, value, proof, due), now)) ->
         (k, Decision { id, start, body, value, status = proof inject Resolved, end = now, due }));
+
+-- unchanged : decisions whose key did not close now. closed_keys is
+-- derived from decisions, so the subtraction removes exactly the rows that
+-- finished replaces.
 let unchanged = decisions - (decisions(k, v) * closed_keys(k, _) |- (k, v));
 let bindings_now = unchanged + admitted + finished;
 set decisions = bindings_now;
+
 -- Only a resolved decision carries resolution evidence in the mirror.
+--
+-- "bindings" : (BusinessKey, (id, start, body, value, pending, proof, end,
+-- due)). pending is 1 for a Pending decision; proof is the resolution
+-- evidence or empty. bridge.publish turns a Resolved row into a body with
+-- status "resolved" and the review's outcome.
+--
+--   ((book, B1), (P1, 1000, b1, booked, 1, "", 1000, 61000))   epochs 7-11
+--   ((book, B1), (P1, 1000, b1, booked, 0, v1, 5000, 61000))   from epoch 12
+--   ((book, B2), (P2, 1000, b2, soldout, 0, "", 1000, 0))
 output "bindings" = bindings_now | map((key, d : Decision) ->
     let (pending, proof) = d.status match (
         Pending (_ -> (1, "")), Final (_ -> (0, "")), Resolved (body -> (0, body))
@@ -213,55 +676,120 @@ output "bindings" = bindings_now | map((key, d : Decision) ->
 
 -- graph.ddp can expose these values to readers immediately. Pending rows
 -- remain visible only to the application managing the review.
+--
+-- terminal : (BusinessKey, answer).
+--
+--   ((book, B2), soldout)              from epoch 7
+--   ((book, B1), booked)               from epoch 12
 let terminal = bindings_now | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
     | map((k, Decision { value, .. }) -> (k, value));
 
+-- ---------------------------------------------------------------------------
+-- 11. The balance handed to local actions
+-- ---------------------------------------------------------------------------
+--
 -- This is the balance after permanent decisions, before local actions.
 -- operations.ddp starts from it and publishes the combined balance. The
 -- mirror key uses the lane as its first field and an empty second field.
+
+-- closing_fixed : (lane, value). In-flight provider reservations plus the
+-- fixed value of every hold that survives this epoch.
 let closing_fixed = in_use + (closing_holds | map((_, (k, _, gross)) -> (k, gross))) | sum;
+
+-- valued : (lane, (limit, price, units)). Every supplied lane, with 0
+-- units where closing_units has no row (`bare`).
 let bare = supply - (supply(k, v) * closing_units(k, _) |- (k, v));
 let valued = (bare | map((k, (a, p)) -> (k, (a, p, 0))))
     + (supply | join(closing_units, (k, ((a, p), n)) -> (k, (a, p, n))));
+
+-- preliminary : ((lane, ""), (limit, price, units, fixed value)). Every
+-- supplied lane, with 0 fixed value where closing_fixed has no row
+-- (`no_hold`). (0, 0) range is the empty Text.
+--
+--   ((seat/3A, ""), (1, 1, 0, 1))      epochs 7-11: held, not booked
+--   ((seat/3A, ""), (1, 1, 1, 0))      from epoch 12: booked
 let no_hold = valued - (valued(k, v) * closing_fixed(k, _) |- (k, v));
 let preliminary = (no_hold | map((k, (a, p, n)) -> ((k, (0, 0) range), (a, p, n, 0))))
     + (valued | join(closing_fixed, (k, ((a, p, n), h)) -> ((k, (0, 0) range), (a, p, n, h))));
 
+-- ---------------------------------------------------------------------------
+-- 12. Eligibility and parking
+-- ---------------------------------------------------------------------------
+--
 -- Never wait for the mirror to echo a binding back to the driver.
 -- A page with even one bound member is ineligible as a whole. A driver
 -- missing supply sleeps until the next guarded source revision.
+
+-- bound_drivers : (Owner, ()). Drivers with any member bound, as of this
+-- epoch's closing decisions.
+--
+--   ((book, B1), ())  ((book, B2), ())  from epoch 7
 let bound_drivers = members | map((o, k) -> (k, o))
     | join(bindings_now, (_, (o, _)) -> (o, ())) | distinct;
+
+-- final_drivers : (Owner, driver row). The ready, unique driver rows of
+-- final workflows (`driving` restricted to final_names).
 let final_drivers = driving | map(((fn, k), v) -> (fn, (k, v)))
     | join(final_names, (fn, ((k, v), _)) -> ((fn, k), v));
 
 -- An invalid page or malformed guarded request has no members. It cannot
 -- ask for evaluation until the source supplies a well-formed request.
+--
+-- malformed : (Owner, driver row).
 let valid_members = members | map((o, _) -> (o, ())) | distinct;
 let malformed = final_drivers(o, v) * !valid_members(o, _) |- (o, v);
 
 -- Retrying without a price would occupy a worker indefinitely. Park the
 -- driver until a guarded input changes. This wakeup is deliberately broad
 -- because the missing supply may have had no row to watch.
+--
+-- revision : ((), ()). Present when ticket 0 (source changes, see
+-- resolver.ddp) won any guard write in this epoch.
 let revision = resolve::accepted | filter((t, _) -> (t, 0) eq) | map((_, _) -> ((), ())) | distinct;
+
 -- An absolute deadline must also wake an unpriced request. A relative
 -- duration has not started yet because the request has no hold.
+--
+-- absolute    : (Ticket, absolute deadline)
+-- unpriced    : (Ticket, Owner). Waiting tickets and their drivers.
+-- waking_at   : ((), (Owner, due)). Park until the deadline.
+-- unscheduled : ((), (Owner, 0)). Park until a revision; 0 means no timer.
 let absolute = reviews | filter((_, r : ReviewInput) -> (r.absolute, 0) gt)
     | map((t, r : ReviewInput) -> (t, r.absolute));
 let unpriced = waiting(t, _) * owners(t, o) |- (t, o);
 let waking_at = unpriced(t, o) * absolute(t, due) |- ((), (o, due));
 let unscheduled = unpriced(t, o) * !absolute(t, _) |- ((), (o, 0));
+
+-- parked : ((), (Owner, due)). Sleeping drivers. All rows share the unit
+-- key so that one revision row can wake every one of them at once.
+--
+--   ((), ((book, B3), 0))       B3's lane had no supply row
 var parked : ((), (Owner, Millis));
+
+-- parked_now    : everything, unless a revision happened.
+-- still_parked  : of those, rows with no timer or a timer still ahead.
+-- asleep_final  : the closing set, including drivers parked just now.
 let parked_now = parked(unit, item) * !revision(unit, _) |- (unit, item);
 let still_parked = parked_now | join(clock)
     | filter((_, ((_, due), now)) -> ((due, 0) eq, (due, now) gt) any)
     | map((_, (item, _)) -> ((), item));
 let asleep_final = still_parked + waking_at + unscheduled | distinct;
 set parked = asleep_final;
+
+-- retry_deadlines : ((), due). Wakeups for "next_timer".
 let retry_deadlines = asleep_final(_, (_, due)) * @gt(due, 0) |- ((), due);
+
+-- suppressed : (Owner, ()). Drivers that must not run now: paused by
+-- authority.ddp, already bound, or parked.
 let suppressed = paused + bound_drivers + (asleep_final | map((_, (o, _)) -> (o, ()))) | distinct;
+
+-- eligible : (Owner, driver row). Every ready driver, of any workflow,
+-- that may be evaluated. graph.ddp starts its demand walk from it.
 let eligible = driving - malformed - (driving | join(suppressed, (o, (v, _)) -> (o, v)));
 
 -- A loading reactive driver blocks reads of its outputs. Permanent answers
 -- have their own lifetime, so loading the original driver cannot hide them.
+--
+-- blocked_workflows : (workflow, ()). Reactive workflows whose driver
+-- source is loading.
 let blocked_workflows = blocked_drivers - (blocked_drivers(fn, ()) * final_names(fn, _) |- (fn, ()));
