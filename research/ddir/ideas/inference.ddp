@@ -1,0 +1,22 @@
+-- One free trailer per independent lane. Candidates carry a scoped question
+-- ID and positive savings. No answer means unscreened, 0 means incompatible,
+-- 1 compatible and 2 requires manual evidence. Lower ID breaks value ties.
+let now = input 0 : ((),int);
+let loads = input 1 : (int,(int,int,int));   -- load -> lane, savings, question
+let known = input 2 : (int,int);
+let scored = loads | map((i,(l,v,q)) -> (q,(l,(0,v) sub,i)));
+let certain = scored(q,(l,n,i)) * known(q,1) |- (l,(n,i,q));
+let unknown = scored(q,(l,n,i)) * !known(q,_) |- (l,(n,i,q));
+
+-- If the optimistic winner is confirmed, no further calls can change
+-- this lane. Otherwise ask the best unresolved question. Measure gain
+-- against the best confirmed fallback, or zero if the truck would idle.
+let best = certain | min;
+let possible = certain + unknown | min;
+let needed = possible(l,(n,_,q)) * !known(q,_) |- (l,(n,q));
+let alone = needed(l,(n,q)) * !best(l,_) |- (q,(l,n));
+let improvement = needed | join(best, (l,((n,q),(m,_,_))) -> (q,(l,(m,n) sub)));
+let potential = improvement + (alone | map((q,(l,n)) -> (q,(l,(0,n) sub))));
+let ready = possible(l,(_,i,q)) * known(q,1) |- (l,i);
+output "ready" = ready;
+output "questions" = potential;
