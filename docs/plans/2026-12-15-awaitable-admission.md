@@ -6,6 +6,8 @@
 
 [Trading example](#a-trade-from-request-to-receipt) · [Lifetime](#what-the-await-means) · [Beyond sums](#beyond-sums) · [DDIR](#execution-in-ddir) · [Experiments](#validation-plan)
 
+An [executable prototype](../../research/ddir/grants/README.md) tests trading, dock intervals and joint bundles in isolation. See [the example workflows](../../research/ddir/grants/demo.py) for the supported subset and [the Materialize probe](../../research/ddir/grants/source.py) for one-cut eligibility.
+
 ## A trade from request to receipt
 
 Suppose an upstream order asks for room to buy 30 shares of ABC. The desk must reserve that room before a deadline. Buying consumes buy room and eventually creates sell room. A broker can still reject the order after the desk has set aside the 30 shares. Another order must never spend that prospective sell credit before execution succeeds.

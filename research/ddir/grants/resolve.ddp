@@ -1,0 +1,131 @@
+-- A driver asks once. Can it reserve its entire bundle, wait for a
+-- provider, and publish exactly one result? The same question applies to
+-- a trade, an interval, or a job needing both room and an interval.
+--
+-- The trusted adapter sends immutable instructions and normalized rows.
+-- Requests share a global integer ID. Each has at most one interval and
+-- one leg per lane. Every quantity is positive on exactly one side of
+-- the leg. The quote is the only mutable business input.
+type Request = (int, int, int);                 -- rank, deadline, external
+type Leg = (List(int), int, int);                     -- lane, gross debit, credit
+type Slot = (List(int), int, int);                    -- dock, inclusive start, exclusive end
+type Answer = (int, int, List(int));            -- generation, phase, final payload
+let requests = input 0 : (int, Request);
+let legs = input 1 : (int, Leg);
+let slots = input 2 : (int, Slot);
+let quotes = input 3 : (List(int), (int, int));        -- lane -> ceiling, mark
+let commands = input 4 : (int, Answer);         -- one-cut pulses
+let withdrawn = input 5 : (int, ()) | distinct;
+let clock = input 6 : ((), (int, int));         -- epoch and source milliseconds
+
+-- Which transitions can change a promise from a previous cut?
+--
+-- 1 held -> 2 dispatched -> 3 filled or 4 refused -> 5 booked or 6 rejected.
+-- An internal booking can move directly from 1 to 5. A waiting deadline
+-- produces 7, with only formatting left (9). Cancellation produces 8.
+-- There is no outgoing edge from any terminal state. A replay cannot
+-- create a second generation. The epoch distinguishes simultaneous sends
+-- for different IDs when paired with the decision key.
+var previous : (int, Answer);
+let applied = previous(i, (g, p, _)) * commands(i, (g, q, body))
+    * requests(i, (_, _, ext)) |- (i, (g, p, q, body, ext));
+let single = commands | map((i, _) -> (i, ())) | count;
+let legal = applied | filter((_, (_, p, q, _, ext)) ->
+    (((p, 1) eq, (q, 2) eq, (ext, 1) eq) all,
+     ((p, 1) eq, (q, 5) eq, (ext, 0) eq) all,
+     ((p, 2) eq, ((q, 3) eq, (q, 4) eq) any) all,
+     ((p, 3) eq, (q, 5) eq) all,
+     ((p, 4) eq, (q, 6) eq) all,
+     ((p, 7) eq, (q, 9) eq) all) any);
+let steps = legal(i, (g, _, q, body, _)) * single(i, 1) |- (i, (g, q, body));
+
+-- A withdrawal beats dispatch in the same cut. After dispatch the
+-- settlement owner outlives the driver. Even an expired waiting result
+-- is fenced while its formatter is away.
+let open = requests(i, r) * !previous(i, _) |- (i, r);
+let cancel_held = previous(i, (g, 1, _)) * withdrawn(i, _) |- (i, g);
+let cancel_open = open(i, _) * withdrawn(i, _) |- (i, ())
+    | map((i, _) -> ((), i)) | join(clock, (_, (i, (e, _))) -> (i, e));
+let canceled = cancel_held + cancel_open | map((i, g) -> (i, (g, 8, (0, 0) range)));
+let timed_out = open(i, (_, end, _)) * !withdrawn(i, _) |- (i, end)
+    | map((i, end) -> ((), (i, end))) | join(clock)
+    | filter((_, ((_, end), (_, now))) -> (end, now) le)
+    | map((_, ((i, _), (e, _))) -> (i, e));
+let expired = timed_out | map((i, e) -> (i, (e, 7, (0, 0) range)));
+let changed = canceled + expired + (steps(i, row) * !canceled(i, _) |- (i, row));
+let settled = changed + (previous(i, row) * !changed(i, _) |- (i, row));
+
+-- What is still occupied? Calendar rows keep the same footprint through
+-- promotion. Quantities change representation: a fixed gross hold becomes
+-- marked net units only on success. Credits under review cannot fund buys.
+let active = settled(i, (_, p, _)) * @le(p, 5) |- (i, p);
+let occupied = active(i, _) * slots(i, s) |- (i, s);
+let held = active(i, p) * @lt(p, 5) |- (i, ());
+var fixed : (int, (List(int), int));                   -- owner -> lane, original gross
+let retained = fixed(i, v) * held(i, _) |- (i, v);
+let booked = legs(i, row) * active(i, 5) |- (i, row);
+let net = booked | map((_, (l, n, c)) -> (l, (n, c) sub)) | sum;
+
+-- While a confirmed fill awaits formatting its known position could
+-- exceed the original hold. Pause fresh admission only on affected lanes.
+let frozen = legs(i, (l, _, _)) * active(i, 3) |- (l, ()) | distinct;
+let marks = quotes(l, row) * !frozen(l, _) |- (l, row);
+let marked = net | join(quotes, (l, (n, (_, price))) -> (l, (n, price) mul));
+let spent = marked + (retained | map((_, v) -> v)) | sum;
+let zero = marks(l, row) * !spent(l, _) |- (l, row);
+let room = zero + (marks | join(spent, (l, ((cap, price), used)) -> (l, ((cap, used) sub, price))));
+
+-- An expired or already bound key can never rejoin the queue. A missing
+-- quote blocks the entire bundle. No Python worker has to resubmit it.
+let queue = requests(i, (rank, _, _)) * !settled(i, _) |- (i, rank);
+let needs = legs(i, (l, n, _)) * queue(i, _) |- (l, (i, n));
+let missing = needs(l, (i, _)) * !marks(l, _) |- (i, ());
+let priced = needs | join(room, (l, ((i, n), (free, price))) -> (i, (l, (n, price) mul, free)))
+    | filter((_, (_, amount, _)) -> (amount, 0) gt);
+let calendar = slots(i, s) * queue(i, _) |- (i, s);
+let dock_index = occupied | map((_, (d, a, b)) -> (d, (a, b)));
+let taken = calendar(i, (dock, a, b)) * dock_index(dock, (x, y)) * @lt(a, y) * @lt(x, b) |- (i, ());
+
+-- Precompute earlier overlapping contenders. The smaller (rank, ID)
+-- wins a tie. A conflict only counts if that earlier bundle actually
+-- wins every leg. An over-budget job cannot take the dock from a rival.
+let ordered = calendar(i, (d, a, b)) * queue(i, r) |- (d, (r, i, a, b));
+let overlaps = ordered(d, (r, i, a, b)) * ordered(d, (s, j, x, y))
+    * @lt(a, y) * @lt(x, b) |- (j, (i, r, s));
+let conflicts = overlaps | filter((j, (i, r, s)) -> ((s, r) lt, ((s, r) eq, (j, i) lt) all) any)
+    | map((j, (i, _, _)) -> (j, i));
+let impossible = missing + taken | distinct;
+let candidates = queue(i, r) * !impossible(i, _) |- (i, r);
+let debits = priced(i, (l, n, free)) * candidates(i, r) |- (l, (r, i, n, free));
+
+-- Solve first fit at this cut. Every dependency points strictly backward
+-- in the total order. One more prefix position becomes final per round
+-- at worst. All grants hold gross debits, so within this pass no winner
+-- can make a previous loser feasible. Settlements above can do that.
+choose: {
+    let winners = candidates - (candidates | join(denied, (i, (r, _)) -> (i, r)));
+    let busy = conflicts | join(winners, (_, (i, _)) -> (i, ()));
+    let charges = priced | join(winners, (i, ((l, n, _), r)) -> (l, (r, i, n)));
+    let prior = debits | join(charges)
+        | filter((_, ((r, i, _, _), (s, j, _))) -> ((s, r) lt, ((s, r) eq, (j, i) lt) all) any)
+        | map((l, ((_, i, _, _), (_, _, n))) -> ((i, l), n)) | sum;
+    let amounts = debits | map((l, (_, i, n, free)) -> ((i, l), (n, free)));
+    let alone = amounts - (amounts | join(prior, (k, (v, _)) -> (k, v)));
+    let combined = amounts | join(prior, (k, ((n, free), used)) -> (k, (n, (free, used) sub)));
+    let full = alone + combined | filter((_, (n, free)) -> (n, free) gt) | map(((i, _), _) -> (i, ()));
+    set denied = full + busy | distinct;
+}
+
+-- Expose only settled records and actual winners. A grant is the only
+-- new debit. The booking, calendar and balances share the same close.
+let won = choose::winners | map((i, _) -> ((), i)) | join(clock, (_, (i, (e, _))) ->
+    (i, (e, 1, (0, 0) range)));
+let reserved = priced(i, (l, n, _)) * won(i, _) |- (i, (l, n));
+let closing = settled + won;
+let holds = retained + reserved;
+set previous = closing;
+set fixed = holds;
+output "decisions" = closing;
+output "waiting" = queue(i, r) * !won(i, _) |- (i, r);
+output "calendar" = occupied + (slots(i, s) * won(i, _) |- (i, s));
+output "used" = marked + (holds | map((_, v) -> v)) | sum;
