@@ -1,51 +1,68 @@
-"""Try the proposed surface using pure business functions and the existing provider quote contract."""
+"""Check the claims the runtime derives from submitted terms."""
 
 import pytest
+from pydantic import BaseModel
 
-from mz_workflows.sdk.policy import quotes
-from tests.reference.allocation import Change, Ctx
-from tests.reference.capacity_examples import (
-    Order,
-    Trade,
-    Transfer,
-    admit,
-    buy,
-    credit,
-    fulfill,
-    sell,
-    stock,
-    tokens,
-    transfer,
-)
+from examples.workflows.trading.app import Trade, app as trading, book, flow, room
+from mz_workflows import App, DecisionCtx
+from mz_workflows.runtime.accounting import Change, changes
+
+
+class Order(BaseModel):
+    account: str
+    items: list[tuple[str, int]]
+    total: int
 
 
 def test_checkout_groups_duplicate_skus_and_requires_credit():
-    result = fulfill(Ctx(), Order("A", "client", (("x", 2), ("y", 1), ("x", 3)), 90))
-    assert result.value == "allocated" and result.otherwise == "review"
-    assert {key: c.value(1) for key, c in result.allocation.changes.items()} == {
-        stock.key("x"): (5, 5),
-        stock.key("y"): (1, 1),
-        credit.key("client"): (90, 90),
+    app = App("shop")
+    orders = app.view("app.orders", "id", Order)
+    stock = app.resource("inventory", limit=5)
+    credit = app.resource("credit", limit=100)
+
+    def cost(order: Order):
+        for sku, count in order.items:
+            yield stock.consume(count, key=sku)
+        yield credit.consume(order.total, key=order.account)
+
+    @app.decision(over=orders, admission=cost)
+    def fulfill(ctx: DecisionCtx, order: Order) -> str:
+        return ctx.finalize("allocated", otherwise="review")
+
+    order = Order(account="client", items=[("x", 2), ("y", 1), ("x", 3)], total=90)
+    assert changes(app, fulfill, order.model_dump_json()) == {
+        stock.prefix + "x": Change(consumed=5),
+        stock.prefix + "y": Change(consumed=1),
+        credit.prefix + "client": Change(consumed=90),
     }
     for invalid in [-5, 0, True]:
         with pytest.raises(ValueError):
-            stock.consume("x", invalid)
+            stock.consume(invalid, key="x")
 
 
 def test_transfer_cannot_fund_itself():
-    move = transfer(Transfer("M", "x", "x", 3))
-    assert move.changes == {stock.key("x"): Change(3, 0)}
+    app = App("transfer")
+    orders = app.view("app.orders", "id", Order)
+    stock = app.resource("inventory", limit=5)
+
+    def transfer(order: Order):
+        yield stock.consume(order.total, key=order.account)
+        yield stock.credit(order.total, key=order.account)
+
+    @app.decision(over=orders, admission=transfer)
+    def move(ctx: DecisionCtx, order: Order) -> str:
+        return ctx.finalize("moved", otherwise="insufficient")
+
+    raw = Order(account="x", items=[], total=3).model_dump_json()
+    assert changes(app, move, raw) == {stock.prefix + "x": Change(consumed=3, credited=3)}
 
 
-def test_price_changes_affect_booked_positions_only():
-    held = admit(Ctx(), Trade("T", "X", 5, 10))
-    booked = admit(Ctx(), Trade("T", "X", 5))
-    assert held.allocation.key == booked.allocation.key
-    assert held.allocation.changes[buy.key("X")].value(12) == (50, 50)
-    assert sell.key("X") not in held.allocation.changes
-    assert booked.allocation.changes[buy.key("X")].value(12) == (60, 60)
-    assert booked.allocation.changes[sell.key("X")].value(12) == (0, -60)
-
-
-def test_token_estimates_use_existing_provider_quotes():
-    assert quotes("worker", "tenant", 60, calls=tokens) == {"provider": ("tokens", "tenant", 60)}
+@pytest.mark.parametrize("quantity,side,other", [(5, "buy", "sell"), (-5, "sell", "buy")])
+def test_trade_claims_shares_and_one_rolling_slot(quantity, side, other):
+    for price, review in [(10, 1000), (12, None)]:
+        trade = Trade(symbol="X", quantity=quantity, price=price, ceiling=100, threshold=40, review_ms=review)
+        assert changes(trading, book, trade.model_dump_json()) == {
+            room.prefix + "X/" + side: Change(consumed=5),
+            room.prefix + "X/" + other: Change(credited=5),
+            flow.prefix + "X": Change(consumed=1),
+        }

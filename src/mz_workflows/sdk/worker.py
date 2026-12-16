@@ -100,6 +100,31 @@ class Batch:
     cold: set[str]
 
 
+class DecisionCtx:
+    """Only direct snapshot reads and predeclared outcomes are available."""
+
+    def __init__(self, ctx: "Ctx"):
+        self.rows = ctx.rows
+        self._fn = ctx.fn
+
+    def finalize[T](self, value: T, *, otherwise: Any = _UNSET, pending: Until | None = None) -> T:
+        """Return this marker directly from a decision. The runtime supplies the keys."""
+        if (otherwise is not _UNSET) != (self._fn.admission is not None):
+            raise ProtocolError("otherwise is required exactly for final allocations")
+        if pending is not None and (
+            not isinstance(pending, Until)
+            or not isinstance(pending.view, View)
+            or not isinstance(pending.release, dict)
+            or self._fn.inputs().get(pending.view.name) is not pending.view
+            or not self._fn.allows_pending(pending.view.name, pending.accept, pending.release)
+        ):
+            reason = "expected Until with a declared outcome view and distinct labels on a single decision"
+            if self._fn.requires:
+                reason += " including a superseded release for Current"
+            raise ProtocolError(reason)
+        return cast(T, _Final(value, otherwise, pending))
+
+
 class Ctx:
     def __init__(
         self,
@@ -123,24 +148,6 @@ class Ctx:
         if self.fn.final:
             raise ProtocolError("final workflows cannot depend on the clock")
         return self._read_at
-
-    def finalize[T](self, value: T, *, otherwise: Any = _UNSET, pending: Until | None = None) -> T:
-        """Return this marker directly from a final workflow. The runtime supplies the keys."""
-        if not self.fn.final:
-            raise ProtocolError("finalize requires a final workflow")
-        if (otherwise is not _UNSET) != (self.fn.allocation is not None):
-            raise ProtocolError("otherwise is required exactly for final allocations")
-        if pending is not None and (
-            not isinstance(pending, Until)
-            or not isinstance(pending.view, View)
-            or not isinstance(pending.release, dict)
-            or self.fn.inputs().get(pending.view.name) is not pending.view
-            or not self.fn.allows_pending(pending.view.name, pending.accept, pending.release)
-        ):
-            raise ProtocolError(
-                "expected Until with a declared outcome view and distinct labels on a single final decision"
-            )
-        return cast(T, _Final(value, otherwise, pending))
 
     async def sleep_until(self, when: datetime) -> None:
         if not self.fn.driver:

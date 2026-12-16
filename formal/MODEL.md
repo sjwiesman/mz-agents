@@ -146,24 +146,63 @@ The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) 
 
 ### DDIR provider assignments
 
-A resource reservation holds a worker slot and the quoted budget until its
+A resource reservation holds a worker slot and all quoted claims until its
 exact (slot, assignment epoch) completes. A fresh cut checks authority before
 delivery. A skip releases the reservation. Once sent, the actual reply
 settles even if the owner has left. The resulting hold can then need undo.
 [Dispatch](spec/Dispatch.tla) checks that delayed duplicates cannot free
 a newer assignment. The transport admits one definitive reply per exchange.
 
-### DDIR admission order
+### Shared resource claims
 
-At each closed cut, guarded source changes precede proposals. Eligible
-outcomes convert or release prior holds. Fresh final proposals follow in
-ticket order. A page binds all its keys together. A permanent denial
-binds its fallback without charging a lane. A missing report parks the
-request. Local changes follow these decisions. Overlapping local requests
-defer to the first resource key on each partition. Disjoint winners
-commute. Their receipts feed the next cut before any new source changes.
+[Claims](spec/Claims.tla) checks a decision competing with provider
+reservations, including skips, actual usage and two expiry times.
+[Lean](lean/Model.lean) proves that settling below a reservation and
+dispatching a subset of funded calls preserve the per-key bound.
+
+A closed cut applies authoritative samples, releases and settlements first.
+Every producer checks the same opening balance plus earlier accepted
+changes. A candidate needs all its gross debits to fit before any of its
+credits become available. Final keys bind in ticket order, including the
+fallback on shortage. Pending outcomes freeze gross value until resolution.
+Local replacements charge the change from the applied target. A failed
+replacement preserves the old receipt. Providers wait on shortage. Only
+actual worker assignments reserve claims. A skip charges nothing. Dispatch
+holds expire on completion, measured reservations settle to bounded usage
+and fixed charges settle at face value, including definitive refusals.
+Windowed charges leave at settlement time plus the window. A worker's
+outstanding reservation has no time expiry. Promotion consumes nothing twice.
+Undo has independent dispatch capacity so a saturated forward lane cannot
+prevent cleanup. Changes to supply or valuation can put previously admitted
+work over a limit. They never create permission for another positive debit.
 
 For sampled stock the start pin must cover every retiring settlement on
 that lane. A busy purchase or a later settlement invalidates the whole
 sample. A usable sample retires each covered charge once. Permanent
 acquisition identity remains separate from the transient charge.
+
+### Current terms and irreversible decisions
+
+[Authority](spec/Authority.tla) models a submitted value, a leaf that can
+change without changing that value, and a vote in the same closed cut.
+[Lean](lean/Model.lean) proves that conversion requires approval, exact
+current evidence and no release. The mutations use a previous snapshot,
+admit a stale ticket, or confuse a repair gap with withdrawal.
+
+The deployment fixes the live producer. The trusted request supplies its
+key and exact encoded terms. Direct source revisions still fence worker
+tickets. An additional check gates assignment and binding on valid current
+terms. A pending binding keeps its own copy of those terms. A changed
+request cannot retarget a vote. Only a matching current result and a
+current positive resolution can convert a hold. A real release, a different
+valid result or a confirmed withdrawal closes it without a debit. Suspended,
+ambiguous and loading producers retain the hold. On closure the watch
+disappears with the hold. A terminal answer never reopens.
+
+A guard producer and its transitive dependencies may use recorded
+observations but may not read a decision function or perform actions.
+Their validity is independent of this cut's terminal publications and local
+action refusals. Other readers see new terminal results in the closing cut.
+An indexed SQL mirror fed back as application data has its own source time.
+The check covers tracked evidence and exact output equality. It does not
+establish that the chosen business policy is complete.

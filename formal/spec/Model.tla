@@ -1,4 +1,7 @@
 ------------------------------- MODULE Model --------------------------------
+\* Authority.tla checks which live terms can enter this ordered prefix or
+\* convert a pending hold.
+\* Claims.tla specializes this shared fit test to timed and measured settlements.
 \* Dispatch.tla checks the slot and epoch guard before a settlement enters this prefix.
 \* Each close seals one DDIR epoch. Feedback corresponds to taking the
 \* checkpoint after every close. A read pin precedes the write epoch even
@@ -16,6 +19,7 @@ Lanes == {"a", "b"}
 \* Lane a has no price field. Lane b has a fractional unit of slack.
 Price(k) == IF k = "a" THEN 1 ELSE 2
 Limit(k) == IF k = "a" THEN 1 ELSE 3
+Fits(k, units, fixed) == units * Price(k) + fixed <= Limit(k)
 Epoch(i) == IF i = 1 THEN 1 ELSE i - 1
 Request(r,w,q,p,fallback,amount) ==
     [reads |-> r, writes |-> w, lanes |-> q, pin |-> p,
@@ -47,7 +51,7 @@ Serial(n) ==
                  /\ \A k \in t.writes \cap FinalKeys : prev.head[k] = 0
                  /\ \A k \in t.reads \cup t.writes : prev.head[k] <= t.pin
         fits == t.delta < 0 \/ (\A k \in t.lanes :
-            (prev.spent[k] + t.delta) * Price(k) + prev.held[k] + t.fixed <= Limit(k))
+            Fits(k, prev.spent[k] + t.delta, prev.held[k] + t.fixed))
     IN IF ~fresh \/ (~fits /\ t.alternate = {}) THEN prev ELSE
         [head |-> [k \in Keys |-> IF k \in (IF fits THEN t.writes ELSE t.alternate) THEN Epoch(n) ELSE prev.head[k]],
          spent |-> [k \in Lanes |-> prev.spent[k] + (IF fits /\ k \in t.lanes THEN t.delta ELSE 0)],

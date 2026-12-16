@@ -3003,7 +3003,7 @@ async def decide(ctx, order):
         if "decisions" in state:
             if changed == "extra":
                 state["free"] += 1
-            note("Look up both order IDs", "Both keys already have final answers.", "final=True", 0)
+            note("Look up both order IDs", "Both keys already have final answers.", "@app.decision", 0)
             note(
                 "Skip both workers", "More room can help a new order. It cannot reopen these two decisions.", "one_slot"
             )
@@ -3023,7 +3023,7 @@ async def decide(ctx, order):
         note(
             "Put the tickets in order",
             "Progress has passed their shared time. In this race " + first + " has the earlier ticket.",
-            "final=True",
+            "@app.decision",
         )
         results = {}
         for key, offer, need in offers:
@@ -3126,9 +3126,9 @@ rates = app.view("shop.rates", "zone", Rate)`,
 
 
 trucks = app.view("shop.trucks", "id", Truck)
-room = app.capacity(over=trucks, limit="slots")`
+room = app.resource(over=trucks, limit="slots")`
       const one = `def one_slot(order: Order):
-    yield room.consume(order.truck, 1)`
+    yield room.consume(key=order.truck)`
       const lessons = [
         {
           short: 'One row',
@@ -3389,7 +3389,7 @@ async def dispatch(ctx: Ctx, order: Order) -> str:
             ],
             [
               'Where would an agent fit?',
-              'A model call is one kind of observation. The run_agent helper runs a loop. It gives the model only the tools you allow. A tool can read a row or ask for an action. A shared budget can cap the cost of new calls.',
+              'A model call is one kind of observation. The run_agent helper runs a loop. It gives the model only the tools you allow. A tool can read a row or ask for an action. A shared resource can cap the cost of new calls.',
             ],
             [
               'How long can we use the answer?',
@@ -3412,8 +3412,8 @@ async def dispatch(ctx: Ctx, order: Order) -> str:
           code: `${one}
 
 
-@app.workflow(over=orders, final=True, allocation=one_slot)
-async def load(ctx: Ctx, order: Order) -> str:
+@app.decision(over=orders, admission=one_slot)
+def load(ctx: DecisionCtx, order: Order) -> str:
     return ctx.finalize("booked", otherwise="full")`,
           try: 'Pick a different first ticket to run a fresh race. Then add a spot to the truck after the race.',
           notes: [
@@ -3463,9 +3463,9 @@ replies = app.view("shop.replies", "admission_id", Reply)`,
           code: `${one}
 
 
-@app.workflow(over=orders, reads=[replies],
-              final=True, allocation=one_slot)
-async def review(ctx: Ctx, order: Order) -> str:
+@app.decision(over=orders, reads=[replies],
+              admission=one_slot)
+def review(ctx: DecisionCtx, order: Order) -> str:
     wait = Until(replies, accept="yes",
                  release={"no": "released"})
     return ctx.finalize("booked", otherwise="full",
@@ -5774,7 +5774,7 @@ uv run mz-workflows run lesson:app</pre>
             [
               'Settle the operation',
               skip
-                ? 'The runtime proposes a skipped settlement. It spends no provider budget and leaves no booking.'
+                ? 'The runtime proposes a skipped settlement. It uses no provider capacity and leaves no booking.'
                 : (late ? 'The order closes after the send. ' : '') +
                   'The service returns a receipt. The settlement uses the reservation time as its bound. Even a stale owner must keep the real reply.',
               'Check demand again',

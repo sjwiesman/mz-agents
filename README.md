@@ -17,11 +17,12 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | How a caller follows a repair | A repair writes new parent proofs with new child IDs. | An edge holds the scoped question and the exact answer consumed. When a child returns the same answer, DDIR revalidates the edge directly. |
 | How state expires | Maintenance deletes obsolete engine records in Materialize. | [Proofs and witnesses](src/mz_workflows/ddir/nodes.ddp) are replaced in the dataflow. The runtime trims lookup history through the oldest outstanding pin. |
 | What survives suspension | A prior complete graph can keep a disconnected loop suffix available for reuse. | DDIR keeps reachable nodes and the last complete value. A detached suffix may need to run again. The SDK still composes changed ranges. |
-| What reserves an operation | A winning proposal creates an open operation in SQL. | A [worker assignment](src/mz_workflows/ddir/assignment.ddp) holds the resource and its budget. Delivery checks the offer at a fresh source cut. Only the original slot and epoch can settle it. A skipped offer leaves no delivery log entry. |
+| What reserves an operation | A winning proposal creates an open operation in SQL. | A [worker assignment](src/mz_workflows/ddir/assignment.ddp) holds the resource and its claims. Delivery checks the offer at a fresh source cut. Only the original slot and epoch can settle it. A skipped offer leaves no delivery log entry. |
 | When a step seals | A separate dispatch checks authority and copies the step result. | The [graph](src/mz_workflows/ddir/graph.ddp) seals a valid step in the cut that accepts its proof. There is no additional dispatch window for cancellation. |
 | How local receipts arrive | A reservation and settlement pass through the SQL prefix. | An allocation changes balances and publishes history at the closing cut. Its receipt feeds the next epoch before more source changes enter. |
-| How many calls can start | Multiple calls can win against the same budget in one batch. | [Budget checks](src/mz_workflows/ddir/budgets.ddp) admit at most one new call per shared lane per epoch. Independent lanes can start together. A promotion occupies a slot without contacting a provider. |
-| How admission is ordered | One SQL prefix orders protected inputs, settlements and capacity tickets. | [Admission](src/mz_workflows/ddir/admission.ddp) applies source revisions and prior review outcomes first. It then resolves final tickets in arrival order. [Local allocations](src/mz_workflows/ddir/allocations.ddp) follow in resource order, one winner per partition per cut. Disjoint requests can win together. |
+| How many calls can start | Separate limits cover business value and provider attempts. | [Claims](src/mz_workflows/ddir/fit.ddp) share a balance across final decisions, local actions and providers. Several calls to one pool can start in a cut. Only assigned calls reserve units. |
+| How admission is ordered | One SQL prefix orders protected inputs, settlements and capacity tickets. | DDIR applies settlements, expirations and review outcomes first. [Final tickets](src/mz_workflows/ddir/finals.ddp) bind after checking live evidence and before ordinary downstream reads. [Local claims](src/mz_workflows/ddir/operations.ddp) and then [provider calls](src/mz_workflows/ddir/dispatch.ddp) compete in stable key order. |
+| What authorizes a review | A pending decision keeps the submitted terms. | A [decision](#publish-a-final-decision) can also require a current workflow result. [DDIR](src/mz_workflows/ddir/authority.ddp) checks the producer graph before binding and again before converting a hold. |
 | When a decision can retry | Missing supply installs a witness on that partition. | An unpriced final request parks until a guarded source changes. An unrelated edit can cause an extra evaluation. A declined hold watches its quoted partitions. A declined commit stays final. |
 | How a stock sample retires purchases | A sample may retire a covered prefix and stay unavailable until a later clean read. | [Sampling](src/mz_workflows/ddir/samples.ddp) discards the entire count if a purchase overlaps. A new count must start after every settlement it retires. The balance disappears while a purchase is in flight. |
 | What numbers fit | SQL uses numeric arithmetic for aggregate balances. | DDIR uses signed 64-bit integers. Keep all intermediate products, sums and time arithmetic in range. |
@@ -31,7 +32,7 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 
 **Example.** A quote waits for a worker at epoch 10. West costs $4 when a worker takes it at 12. West rises to $5 at 13. Even a fetch sent after that change reads $4 at 12. The $12 quote for three boxes can win its write but fails the live evidence check. The next invocation publishes $15. [Run this scenario](tests/ddir/test_quote.py) with `MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_quote.py`.
 
-**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal, timers, `compute`, `step`, incremental loops and workflow output dependencies. It also runs `observe`, TTLs, rolling budgets, `maintain`, `commit`, promotion, undo and SDK sagas. It supports final decisions, atomic pages, review outcomes, capacity and sampled stock. These [admission tests](tests/ddir/test_admission.py) cover competing tickets, a one-epoch vote, a withdrawn order and an input that changes and changes back. The examples run with scripted model replies in CI. Use a fresh installation for each run. The public projections cover these examples. Internal SQL tables and diagnostic columns from the reference engine are unavailable.
+**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal, timers, `compute`, `step`, incremental loops and workflow output dependencies. It also runs `observe`, TTLs, rolling limits, `maintain`, `commit`, promotion, undo and SDK sagas. It supports final decisions, atomic pages, review outcomes, capacity and sampled stock. These [admission tests](tests/ddir/test_admission.py) cover competing tickets, a one-epoch vote, a withdrawn order and an input that changes and changes back. The examples run with scripted model replies in CI. Use a fresh installation for each run. The public projections cover these examples. Internal SQL tables and diagnostic columns from the reference engine are unavailable.
 
 ## Run the first workflow
 
@@ -58,9 +59,9 @@ Query `mw.workflow_outputs` for live results and `mw.decision_status` for the la
 Start with the [shared types](src/mz_workflows/ddir/types.ddp). An `Owner` identifies a workflow and its driver key. A `NodeKey` adds the question that the owner asked. A worker receives an `AssignmentId` that pairs its slot with the epoch when it took the job. The [runtime](src/mz_workflows/ddir/engine.py) loads the rules below as one program.
 
 1. [Resolve tickets](src/mz_workflows/ddir/resolver.ddp) and [identify ready rows](src/mz_workflows/ddir/inputs.ddp).
-2. [Reconcile stock](src/mz_workflows/ddir/samples.ddp) and [bind permanent decisions](src/mz_workflows/ddir/admission.ddp).
-3. [Attach nodes](src/mz_workflows/ddir/nodes.ddp), [compare receipts](src/mz_workflows/ddir/receipts.ddp) and [find the first stale read](src/mz_workflows/ddir/graph.ddp).
-4. [Find authorized operations](src/mz_workflows/ddir/providers.ddp), [apply local changes](src/mz_workflows/ddir/allocations.ddp) and [check rolling budgets](src/mz_workflows/ddir/budgets.ddp).
+2. [Attach nodes](src/mz_workflows/ddir/nodes.ddp), [compare receipts](src/mz_workflows/ddir/receipts.ddp) and [check the live evidence](src/mz_workflows/ddir/authority.ddp) behind submitted terms.
+3. [Reconcile stock](src/mz_workflows/ddir/samples.ddp) and [bind decisions](src/mz_workflows/ddir/finals.ddp). Feed newly published results into the [graph](src/mz_workflows/ddir/graph.ddp) so readers of missing keys wake in the same epoch.
+4. [Find authorized operations](src/mz_workflows/ddir/providers.ddp), [apply local changes](src/mz_workflows/ddir/operations.ddp) and [check rolling limits](src/mz_workflows/ddir/dispatch.ddp).
 5. [Assign free workers](src/mz_workflows/ddir/assignment.ddp). The next closed epoch incorporates their replies.
 
 To trace a read, follow the named `evidence` input from `Completion.changes` into `nodes.ddp`. The bridge sends a tuple in `ReadInput` field order. The dataflow turns it into `Present`, `Missing` or `Blocked`. In `graph.ddp`, `same_absence` matches only a saved `Missing` read whose key remains unoccupied. A JSON `null` is a present value.
@@ -100,10 +101,11 @@ The SDK supports keyed reads, reactive helpers, incremental loops, sealed steps,
 
 ## Explore the examples
 
-The [example guide](examples/README.md) includes workflows and three OpenAI agent demos. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
+The [example guide](examples/README.md) includes workflows and four OpenAI agent demos. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
 
 | Question | Start here |
 | --- | --- |
+| What if a depot closes while a dispatcher approves a booking? | [Dispatch desk](examples/agents/dispatch/README.md) · [Interactive replay](examples/agents/dispatch/replay.html) |
 | Can I hold exposure while a trade awaits approval? | [Trade booking](examples/workflows/trading/app.py) · [Interactive desk](examples/workflows/trading/README.md) |
 | Can I reserve inventory and credit atomically? | [Checkout](examples/workflows/checkout/app.py) |
 | Can I correct one sample without replaying the batch? | [Inspection](examples/workflows/inspection/app.py) |
@@ -200,12 +202,12 @@ Use `await ctx.compute(fn, *args)` to track a helper independently. Use `await c
 Register a read-only provider with `@app.observable`. The worker calls it separately from the pure workflow. A miss suspends the caller. For example, an app with a registered `invoices` view and an async `lookup_rate` provider can use the same helper for a current quote and a frozen quote.
 
 ```python
-from mz_workflows import Budget
+from datetime import timedelta
 
-rates = Budget("rates", limit=100, window_ms=60_000)
+rates = app.resource("rates", limit=100, window=timedelta(minutes=1))
 
 
-@app.observable(version="1", ttl_ms=60_000, calls=rates, timeout_ms=5000)
+@app.observable(version="1", ttl_ms=60_000, admission=lambda po: rates.consume(), timeout_ms=5000)
 async def rate(po: str) -> int:
     return await lookup_rate(po)
 
@@ -226,18 +228,21 @@ A workflow may also declare `observes=[rate]` directly. Observations share answe
 
 ## Publish a final decision
 
-Use a normal return when a change should revise the decision. Use `return ctx.finalize(value)` when the first valid decision must stand. For example, an accepted quote keeps the rate that applied when the decision won, even if the rate changes or the request disappears.
+A workflow answers “What should we do now?” Its output can change. A decision answers “Which outcome stands for this request?” Use a synchronous `@app.decision` and return `ctx.finalize(value)` to bind the first valid answer. For example, an accepted quote keeps the rate that applied when the decision won, even if the rate changes or the request disappears.
 
 ```python
-@app.workflow(over=requests, reads=[rates], final=True)
-async def quote(ctx: Ctx, request: Request) -> int:
+from mz_workflows import DecisionCtx
+
+
+@app.decision(over=requests, reads=[rates])
+def quote(ctx: DecisionCtx, request: Request) -> int:
     rate = ctx.rows(rates)[request.region]
     return ctx.finalize(rate.cents * request.units)
 ```
 
-The driver key identifies the decision within `quote`. Give a new request a new key. A list, a rejection and JSON null are all legitimate single results. The worker proposes a value synchronously. Publication happens later, when Materialize validates the driver, fetched keys and source readiness together. A withdrawal before that cutoff cancels the attempt. A changed rate causes another attempt if the request is still eligible.
+The driver key identifies the decision within `quote`. Give a new request a new key. A list, a rejection and JSON null are all legitimate single results. The worker proposes a value synchronously. Publication happens later, when DDIR validates the driver, fetched keys and source readiness together. A withdrawal before that cutoff cancels the attempt. A changed rate causes another attempt if the request is still eligible.
 
-A downstream workflow declares `reads=[quote]` and uses `ctx.rows(quote).get(request_id)`. This also works inside another final workflow or one that allocates capacity. Missing and pending results both appear absent. A downstream workflow can permanently finalize a fallback on that absence. To require a published result, join the driver to `mw.final_outputs` in SQL before running the workflow. SQL readers use the indexed materialized view directly.
+A downstream workflow declares `reads=[quote]` and uses `ctx.rows(quote).get(request_id)`. This also works inside another decision or a workflow that allocates capacity. Missing and pending results both appear absent. A downstream decision can permanently bind a fallback on that absence. To run once a result exists, drive a workflow from `quote.results`. SQL readers use the indexed materialized view directly.
 
 ```sql
 SELECT row_key, value, epoch, ticket
@@ -253,15 +258,15 @@ from mz_workflows import FinalPage
 batch = FinalPage(items="orders", key="id", limit=32)
 
 
-@app.workflow(over=pages, reads=[rules], final=batch)
-async def screen(ctx: Ctx, page: Page) -> list[bool]:
+@app.decision(over=pages, reads=[rules], page=batch)
+def screen(ctx: DecisionCtx, page: Page) -> list[bool]:
     maximum = ctx.rows(rules)[page.region].maximum
     return ctx.finalize([order.qty <= maximum for order in page.orders])
 ```
 
 Here `ctx.rows(screen)[order_id]` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The [two-worker example](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_finalize.py) passes its page view definition to `install(db, app, setup=setup)`. The installer runs it after creating `mw.final_outputs` and before binding workflow inputs.
 
-Keep final workflows pure. They can use the driver, direct view reads, other final results and ordinary deterministic Python. Put timers, helpers, incremental loops, observations and actions in other workflows. A plain final decision consumes no capacity. Attach a [capacity policy](#bind-capacity-to-a-final-result) when the decision and its charges must win together.
+Keep decisions pure. They can use the driver, direct view reads, other final results and ordinary deterministic Python. Put timers, helpers, incremental loops, observations and actions in other workflows. A plain final decision consumes no capacity. Attach a [capacity policy](#bind-capacity-to-a-final-result) when the decision and its charges must win together.
 
 ## Declare actions
 
@@ -315,17 +320,17 @@ Pass an absolute timezone-aware datetime to `sleep_until`. Materialize wakes the
 
 ## Allocate shared capacity
 
-Use an allocation to take several resources together. In [checkout](examples/workflows/checkout/app.py), two orders can compete for the same item, the same buyer's credit, or both. The workflow awaits an ordinary action. Materialize executes it locally.
+Use an allocation to take several resources together. In [checkout](examples/workflows/checkout/app.py), two orders can compete for the same item, the same buyer's credit, or both. The workflow awaits an ordinary action. DDIR executes it locally.
 
 ```python
 inventory = app.view("app.inventory", "sku", Inventory)
-stock = app.capacity(over=inventory, limit="units")
+stock = app.resource(over=inventory, limit="units")
 
 
-@app.allocation(key=lambda cart: cart.id)
+@app.claim(key=lambda cart: cart.id)
 def reserve(cart: Cart):
     for sku, units in cart.lines.items():
-        yield stock.consume(sku, units)
+        yield stock.consume(units, key=sku)
 
 
 @app.workflow(over=orders, maintain=[reserve], commit=[reserve])
@@ -342,7 +347,7 @@ async def fulfill(ctx: Ctx, order: Order) -> str:
 
 The capacity view supplies a nonnegative integer limit per text key. Supply excludes deductions made by this allocation system. For example, publish total receipts from a warehouse. The engine subtracts the units held and committed by workflows. A missing, invalid or ambiguous limit blocks increases until authoritative data arrives. A known zero can return a refusal.
 
-The allocation key identifies a cart. Each consumption key identifies a partition such as a SKU. The deterministic policy takes one typed target and yields one or more positive integer demands. Repeated keys add together. The runtime evaluates the policy from the target. SQL applies every adjustment atomically. A successful await returns that typed target as its receipt.
+The allocation key identifies a cart. Each consumption key identifies a partition such as a SKU. The deterministic policy takes one typed target and yields one or more positive integer demands. Repeated keys add together. The runtime evaluates the policy from the target. DDIR applies every adjustment atomically. A successful await returns that typed target as its receipt.
 
 | What happened | What the workflow sees |
 | --- | --- |
@@ -350,11 +355,11 @@ The allocation key identifies a cart. Each consumption key identifies a partitio
 | A replacement cannot fit | The previous quantities remain held. The refusal describes the proposed replacement. |
 | A commit cannot fit | A permanent refusal for this identity. A new attempt requires a new business key. |
 | Payment arrives | An exact target held by this owner promotes without consuming again. Confirm any resize before changing to commit. |
-| A hold is withdrawn | SQL releases the last confirmed quantities. A committed allocation stays charged. |
+| A hold is withdrawn | DDIR releases the last confirmed quantities. A committed allocation stays charged. |
 
 A lower supply can leave availability negative. Existing holdings remain valid. Reductions and releases can still proceed. To inspect balances, query the indexed view `mw.capacity_usage` by `source`, `field` and `partition_key`. It returns `supply`, `used` and `available` at the published prefix.
 
-Allocation workflows can use direct view reads, loops, helpers, ordinary provider actions and nonexpiring observations. They can read final workflow results. Registration rejects dependencies on revisable workflow outputs or expiring observations, including through helpers. The [ordering protocol](docs/protocol.md#allocation-actions) needs complete input coverage. Competing proposals resolve in native timestamp and ticket order. There is no FIFO or starvation guarantee.
+Allocation workflows can use direct view reads, loops, helpers, ordinary provider actions and nonexpiring observations. They can read final workflow results. Registration rejects dependencies on revisable workflow outputs or expiring observations, including through helpers. The [ordering protocol](docs/protocol.md#allocation-actions) needs complete input coverage. Competing local requests resolve in stable operation key order within each cut. There is no FIFO or starvation guarantee.
 
 Use one allocation for an atomic group. Independent `ctx.all` siblings can succeed separately. If shipping depends on a reservation, await it first. In a saga an owned allocation against a gross limit has automatic compensation. Give each reversible stage its own immutable business key. A reused receipt confers no right to release another command's stock.
 
@@ -362,31 +367,31 @@ Run `uv run python -m examples.workflows.checkout.demo` to try a restock, a prom
 
 ### Bind capacity to a final result
 
-A warehouse transfer needs its entire source quantity available before it credits the destination. A single final workflow already has a business key, so its policy is a synchronous function of the typed driver. The runtime computes the required amounts from the pinned request.
+A warehouse transfer needs its entire source quantity available before it credits the destination. A single decision already has a business key, so its policy is a synchronous function of the typed driver. The runtime computes the required amounts from the pinned request.
 
 ```python
 def transfer(move: Transfer):
-    yield stock.consume(move.source, move.units)
-    yield stock.credit(move.destination, move.units)
+    yield stock.consume(move.units, key=move.source)
+    yield stock.credit(move.units, key=move.destination)
 
 
-@app.workflow(over=moves, final=True, allocation=transfer)
-async def relocate(ctx: Ctx, move: Transfer) -> str:
+@app.decision(over=moves, admission=transfer)
+def relocate(ctx: DecisionCtx, move: Transfer) -> str:
     return ctx.finalize("moved", otherwise="insufficient")
 ```
 
-Materialize publishes the result and all charges together. A known shortage permanently binds `"insufficient"` and changes no balance. A missing source or destination limit suspends the decision. A stale input causes a retry. Even a move from A to A must fit before it can return `"moved"`. Each capacity can credit at most as many units as it consumes across its partitions. Use a new driver key to try a declined request again.
+DDIR binds the result and all charges together. A known shortage permanently binds `"insufficient"` and changes no balance. A missing source or destination limit suspends the decision. A stale input causes a retry. Even a move from A to A must fit before it can return `"moved"`. Each capacity can credit at most as many units as it consumes across its partitions. Use a new driver key to try a declined request again.
 
 ### Value each unit at its current price
 
 Every allocation counts units. Each unit costs **1** by default. To value those units at a changing rate, specify the price column once on the capacity.
 
 ```python
-stock = app.capacity(over=inventory, limit="units")
-room = app.capacity(over=limits, limit="ceiling", price="price")
+stock = app.resource(over=inventory, limit="units")
+room = app.resource(over=limits, limit="ceiling", price="price")
 ```
 
-Inside an allocation policy, `yield stock.consume("sku-42", 5)` requests five items. In the trading policy, `yield room.consume("ABC/buy", 5)` requests five shares at their current price. Each capacity has one valuation rule for all its allocations.
+Inside an allocation policy, `yield stock.consume(5, key="sku-42")` requests five items. In the trading policy, `yield room.consume(5, key="ABC/buy")` requests five shares at their current price. Each capacity has one valuation rule for all its allocations.
 
 With a ceiling of 1,000 cents and a price of 150 cents, six shares fit. Buying five leaves 250 cents available. If the price rises to 180 cents, Materialize revalues those shares and leaves 100 cents available. The workflow does not need to run again.
 
@@ -409,8 +414,8 @@ class Resolution(BaseModel):
 resolutions = app.view("app.trade_resolutions", "admission_id", Resolution)
 
 
-@app.workflow(over=requests, reads=[resolutions], final=True, allocation=exposure)
-async def book(ctx: Ctx, trade: Trade) -> Receipt:
+@app.decision(over=requests, reads=[resolutions], admission=exposure)
+def book(ctx: DecisionCtx, trade: Trade) -> Receipt:
     review = None
     if trade.review_ms:
         review = Until(
@@ -437,6 +442,59 @@ A timely approval replaces the hold with the booked position at the current pric
 
 For the [interactive trading desk](examples/workflows/trading/README.md), run `uv run python -m examples.workflows.trading.server` and open [127.0.0.1:8088](http://127.0.0.1:8088). It runs the same workflow with simulated quotes, a review queue and live portfolio P&L.
 
+### Require a current recommendation
+
+A carrier offers a van for $100. The dispatcher submits those exact terms for review. If the depot closes as the dispatcher approves the booking, the van must stay put. In the [dispatch example](examples/agents/dispatch/app.py), the workflow `eligible` reads the gate and an agent's assessment of the carrier. A separate upstream row submits one attempt with a load ID and its terms.
+
+```python
+from mz_workflows import Current, DecisionCtx, Pending, Result, Until
+
+
+@app.decision(
+    over=requests,
+    reads=[votes],
+    admission=cost,
+    requires=Current(eligible, key="load", value="terms"),
+)
+def book(ctx: DecisionCtx, req: RequestTrip) -> Receipt:
+    def result(status):
+        return Receipt(status=status, terms=req.terms)
+
+    return ctx.finalize(
+        result("booked"),
+        otherwise=result("over_limit"),
+        pending=Until(
+            votes,
+            accept="approved",
+            release={
+                "rejected": result("rejected"),
+                "superseded": result("superseded"),
+            },
+        ),
+    )
+
+
+@app.workflow(over=book.pending)
+async def inbox(ctx: Ctx, review: Pending[RequestTrip]) -> str:
+    return review.request.load
+
+
+@app.workflow(over=book.results, commit=[courier])
+async def dispatch(ctx: Ctx, result: Result[Receipt]) -> str:
+    if result.value.status != "booked":
+        return result.value.status
+    return await ctx.commit(courier, result.value.terms)
+```
+
+1. DDIR looks up `eligible[req.load]`. The entire typed result must equal `req.terms` before the request can bind. An unmatched request waits without taking any units. The cost policy claims both the load's one booking right and the depot's rolling allowance.
+2. A winning review remembers the original lookup key and value. Editing the request cannot redirect a vote. A change anywhere in the producer's live reads pauses approval immediately, even while Python is still computing the new answer. The hold stays in place.
+3. An equal answer restores authority. An approval must still be present when the proof is valid. A different answer, including a completed `None`, or a confirmed withdrawal of the producer's driver releases the hold as `superseded`. DDIR reserves that release label. An explicit rejection or expiry can release during a pause.
+4. A final answer stands through later changes. Dispatch uses the booked terms. A subsequent problem needs its own business response.
+
+`Current` accepts a read-only live workflow, including helpers, loops and observations. Its dependency graph cannot declare actions or read decisions. A guard checks the evidence the workflow used. Business rules such as which load is eligible belong in that workflow. A model recommendation alone cannot establish a rule it never checked.
+
+The SDK installs indexed projections for the consumers you register. `book.pending` is keyed by admission ID. `book.results` is keyed by the original decision key. Both arrive through Materialize and can lag the internal decision. A short review can end before the inbox runs. Use `ctx.rows(book)` for a direct lookup of a terminal answer in the DDIR snapshot. Use `Current` for authorization at settlement.
+
 ### When the warehouse reports remaining stock
 
 Use a fresh quantity observable if the warehouse already deducts purchases from the number it returns. **A successful purchase must mean the debit is visible to any read started afterwards.** An order acknowledgement that only queues shipment cannot provide that guarantee. An `EffectFailed` response must mean nothing was deducted.
@@ -447,7 +505,7 @@ async def available(sku: str) -> int:
     return await warehouse.available(sku)
 
 
-inventory = app.capacity(over=available)
+inventory = app.resource(over=available)
 
 
 @app.action(key=lambda order: order.id)
@@ -455,9 +513,9 @@ async def purchase(order: Order) -> str:
     return await warehouse.purchase(order)
 
 
-@app.allocation(applied_by=purchase)
+@app.claim(applied_by=purchase)
 def stock(order: Order):
-    yield inventory.consume(order.sku, order.units)
+    yield inventory.consume(order.units, key=order.sku)
 
 
 @app.workflow(over=orders, commit=[stock, purchase])
@@ -470,15 +528,70 @@ async def fulfill(ctx: Ctx, order: Order) -> str:
 
 For ten items and a purchase of two, the resolver first records ten reported, two outstanding and eight available. A fresh read after the purchase reports eight and clears the two outstanding units in one ticket. Availability stays at eight. The permanent receipts survive. If another purchase crosses the read, the affected limit is unavailable until a clean sample arrives. A busy partition can wait through several reads. Other partitions continue.
 
-The observable takes one text key and returns a nonnegative integer. Its TTL schedules refresh for active demand, including backorders. A settled purchase triggers reconciliation even if the driver disappears. An invalid or unavailable response leaves the charge in place and the affected key waits for another read. Quantity observables require a TTL and do not support `calls=`. One paired allocation may cover several sampled keys. Keep gross view limits and local saga inverses out of that allocation. The warehouse must enforce its own stock limits if other channels can sell between reads.
+The observable takes one text key and returns a nonnegative integer. Its TTL schedules refresh for active demand, including backorders. A settled purchase triggers reconciliation even if the driver disappears. An invalid or unavailable response leaves the charge in place and the affected key waits for another read. Quantity observables require a TTL and cannot themselves require admission. One paired allocation may cover several sampled keys. Keep gross view limits and local saga inverses out of that allocation. The warehouse must enforce its own stock limits if other channels can sell between reads.
 
 Run `uv run python -m examples.workflows.warehouse.demo` to buy two items, then the remaining eight. The [example](examples/workflows/warehouse/app.py) uses an in-process warehouse for the demo. The [stock study](docs/plans/2026-12-15-stock-only.md) explains why a passive feed of numbers is insufficient.
 
+## Share a resource across workflows
+
+The [satellite imagery example](examples/workflows/imagery/app.py) has two GPUs. A live wildfire alert keeps one ready for a response team. Routine imagery jobs can still use the other. The two workflows refer to the same `devices` resource.
+
+```sh
+uv run python -m examples.workflows.imagery.demo
+```
+
+| Event | Free GPUs | Project seconds left | Why |
+| --- | ---: | ---: | --- |
+| Alert arrives | 1 | 600 | A local action holds one device while the alert is present. |
+| Two jobs arrive | 1 | 550 | Shore finishes using 50 seconds. Delta needs two GPUs and waits without spending. |
+| Alert clears and Delta starts | 0 | 150 | Delta reserves two devices and at most 400 seconds together. |
+| Delta finishes | 2 | 350 | The worker reports 200 seconds. The remaining 200 return immediately. |
+| A label changes | 2 | 350 | Only the catalog entry changes. The render arguments still match. |
+
+The demo uses a simulated renderer. The engine does not preempt a running call. An alert that arrives while both GPUs are busy has to wait. A job that needs more than the entire pool can wait forever. Validate the maximum job size at intake.
+
+The same pattern has other uses.
+
+* **Specialist agents** can share a model's concurrency slots while reserving tokens against different customers. A task with no remaining tokens leaves a slot free for a different customer. A token ceiling must cover the prompt as well as the reply.
+* **Freight dispatch** can reserve dock doors for a live recall and lend the remainder to routine loading. Hold a door until a departure row arrives with `ctx.maintain` if sending the truck request finishes before loading does.
+* **Manual and automatic review** can share a daily allowance. A final manual decision consumes a fixed amount, while an automated inspection reserves a maximum and reports actual usage. A rolling 24-hour window ages each charge separately. Use a date in the resource key for a calendar day.
+
 ## Bound provider work
 
-Use `budget=` on an action for a rolling business limit and `calls=` on an action or observation to meter provider attempts. The same budget name shares capacity within its lane. By default one request costs one unit in a common partition. Supply `partition=lambda owner, request: request.vendor` and `units=lambda request: request.cents` to limit business value per vendor. For observations the functions receive the observation arguments, with the owner prepended only for partitioning. Use exact nonnegative integers.
+An admission policy receives the same arguments as an observation or the target of an action. Return one claim or yield several. The runtime evaluates this policy from verified arguments. The worker cannot choose a larger allowance.
 
-Same-pin requests can share the remaining capacity. A winning reservation charges all applicable lanes at once. Cache hits and skipped deliveries cost nothing. Return `Measured(value, units)` with annotation `Measured[T]` to settle actual usage. A provider must stay within its reservation. Completed charges expire from settlement time. Clearing a maintained resource uses separate provider capacity.
+```python
+from datetime import timedelta
+from mz_workflows import Measured
+
+requests = app.resource("requests", limit=60, window=timedelta(minutes=1))
+slots = app.resource("workers", limit=4)
+pages = app.resource("pages", limit=500, window=timedelta(hours=1))
+
+
+def cost(document: Document):
+    yield requests.consume()
+    yield slots.hold()
+    yield pages.reserve(document.page_count, key=document.tenant)
+
+
+@app.observable(admission=cost)
+async def extract(document: Document) -> Measured[str]:
+    result = await scanner.read(document)
+    return Measured(result.text, result.pages_read)
+```
+
+If a tenant has 12 pages left and asks for 15, the call waits and takes no slot. A call for 10 can start. Reading six leaves six available. A cache hit or skipped dispatch spends nothing. The [integration test](tests/ddir/test_claims.py) shows a decision competing with a call in flight.
+
+| Claim | What happens after dispatch |
+| --- | --- |
+| `consume(n)` | An attempted call charges all n, including a definitive refusal. |
+| `hold(n)` | The worker holds n until it returns. |
+| `reserve(n)` | The worker holds n and settles to measured usage. Missing usage costs n. Exceeding n is a protocol error. |
+
+Use one claim per resource and key on a call, with at most one measured claim. The default is one unit on key `"all"`. A static limit is shared across workflows in the deployment. A window starts at settlement. Without a window, consumption lasts for the installation. Undo and saga compensation use a separate cleanup pool with the same limits. Promotions reuse the original receipt for free.
+
+[Supply](src/mz_workflows/ddir/resources.ddp) can also come from a view or a fresh quantity observation. Provider dispatch accepts static resources. Local actions consume nonexpiring resources and derive any releases from the prior receipt. Final decisions can mix view limits and static resources, including rolling limits. Only final decisions can issue backed credits, and only on nonexpiring resources. A pending decision holds room until resolution. Acceptance starts its window. Release returns the room immediately.
 
 Set `timeout_ms=2000` on an action or observable to limit each call to two seconds. Keep it below the runtime’s work-item timeout, which defaults to 30 seconds. The runtime makes one attempt. A nondefinitive answer stops the experiment.
 
@@ -541,7 +654,7 @@ A tool without a handler stages a proposal. Validate the decision and proposal s
 
 `Limits` bounds turns, calls, proposals and the serialized request size. A final answer on the last turn succeeds. A tool request there fails before the tool runs. History defaults to all exchanges. Choose `history=4` for just the four most recent completed tool exchanges, or zero for none. Omitted exchanges remain dependencies of the reached prefix. Full history increases both prompt and storage costs. See the [scaling results](docs/plans/2026-12-13-scaling.md) for the measured costs and remaining SQL overhead.
 
-`decision.units` sums the usage in the selected answers. Enforce spending across runs and specialists with a shared `Budget` on the model observables. The default charge counts attempts. For token accounting, reserve an upper bound with `units=` on the budget and return `Measured(reply, reply.units)` from a provider annotated `Measured[Reply]`. A cache hit adds no provider charge. A per-run turn limit alone cannot bound repeated decisions.
+`decision.units` sums the usage in selected answers. A shared resource on the model observables can cap attempts across repeated runs and specialists. To count tokens, reserve an upper bound covering both input and output and return `Measured(reply, reply.units)` from a provider annotated `Measured[Reply]`. Cache hits cost nothing.
 
 ## Run an application
 

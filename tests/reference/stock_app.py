@@ -25,13 +25,13 @@ class Inventory(BaseModel):
 
 
 inventory = app.view("app.inventory", "sku", Inventory)
-supply = app.capacity(over=inventory, limit="supply")
+supply = app.resource(over=inventory, limit="supply")
 
 
-@app.allocation(key=lambda cart: cart.id)
+@app.claim(key=lambda cart: cart.id)
 def stock(cart: Cart):
     for sku, units in cart.items.items():
-        yield supply.consume(sku, units)
+        yield supply.consume(units, key=sku)
 
 
 @app.action(key=str)

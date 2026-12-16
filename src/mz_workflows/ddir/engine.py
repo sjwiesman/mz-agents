@@ -16,10 +16,10 @@ from mz_workflows.protocol.session import ProtocolError, decode, reply
 from mz_workflows.runtime.evidence import FinalProof, Ledger, Proof
 from mz_workflows.runtime.prefix import connect
 
-from .admission import decision, project, sampling
+from .admission import decision, node_claims, project
 from .bridge import Cut, cuts, publish, validate
 from .codec import Update
-from .providers import Check, Settlement, answers, costs, deliver, intents, local_history
+from .providers import Check, Settlement, answers, deliver, intents, local_history
 from .server import RESOLVER, ROOT, Server, pulse, server
 
 # The pump is the only writer to the dataflow. Each input must advance even on a turn with no
@@ -27,16 +27,18 @@ from .server import RESOLVER, ROOT, Server, pulse, server
 # this epoch.
 INPUTS = (
     "accesses",
+    "bases",
     "bindings",
     "blocked_sources",
     "branches",
     "calls",
+    "cancellations",
     "clock",
-    "costs",
     "done",
     "evidence",
     "final_names",
     "intents",
+    "internal",
     "inverses",
     "labels",
     "legs",
@@ -59,16 +61,29 @@ INPUTS = (
 PARTS = (
     "inputs",
     "samples",
-    "admission",
+    "resources",
+    "authority",
+    "finals",
     "nodes",
     "receipts",
     "graph",
     "providers",
-    "allocations",
-    "budgets",
+    "operations",
+    "dispatch",
     "assignment",
 )
-PROGRAM = RESOLVER + "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
+
+
+def program():
+    """Instantiate the same ordered fit rule for decisions, local actions and provider jobs."""
+    source = RESOLVER + "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
+    fit = (ROOT / "fit.ddp").read_text()
+    for stage in ("final", "local", "service"):
+        source = source.replace(f"-- FIT {stage}", fit.replace("STAGE", stage))
+    return source
+
+
+PROGRAM = program()
 
 # The pump follows changes to the tails. Workers ask point questions against the lookups,
 # sometimes long after the pump has moved on. That difference determines how much history each
@@ -134,7 +149,7 @@ class Completion:
         yield from pulse("done", (job.slot, job.epoch), (), epoch)
         yield from pulse("accesses", (ticket, job.owner, 1), (job.epoch, epoch, self.proofs[-1].eid), epoch)
 
-        # A final workflow proposes permanent business decisions. admission.ddp resolves them
+        # A final workflow proposes permanent business decisions. finals.ddp resolves them
         # against current capacity and any previous claims on the same keys.
         if isinstance(root := self.proofs[-1], FinalProof):
             yield from decision(app, job, root, ticket, epoch)
@@ -155,13 +170,7 @@ class Completion:
             )
             for pos, source, key, value, blocked in node.reads:
                 yield from pulse("evidence", ticket, (q, ReadInput(pos, source, key, value or "", int(blocked))), epoch)
-            for d in node.declarations:
-                for lane, n in (d.allocation or {}).items():
-                    yield from pulse("quotes", ticket, (q, (d.resource, d.payload, lane, n)), epoch)
-                    if sample := sampling(app, d, lane):
-                        yield from pulse("stock", ticket, (q, (d.resource, d.payload, lane, n, sample)), epoch)
-            for cost in costs(node, app):
-                yield from pulse("costs", ticket, (q, cost), epoch)
+            yield from node_claims(app, node, q, ticket, epoch)
             for intent in intents(node, app):
                 yield from pulse("intents", ticket, (q, intent), epoch)
             # Keep the value that justified the caller alongside the child it came from. A later
@@ -343,7 +352,7 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
             clock = millis
         epoch = db.epoch + 1
         pending.extend(pulse("tick", (), epoch, epoch))
-        if app.capacities:
+        if app.resources:
             pending.extend(pulse("nonce", (), (uuid4().hex, "insufficient capacity"), epoch))
         await db.advance(pending)
         pending.clear()

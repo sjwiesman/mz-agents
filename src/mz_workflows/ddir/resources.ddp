@@ -1,0 +1,45 @@
+-- What can a decision spend?
+--
+-- A seat has a limit of one. Two buyers may both have seen it available
+-- when their work started. Each proposes a claim. Only a winning claim
+-- consumes a seat, but BOTH buyers must get a permanent answer.
+--
+-- The source projects numbers alongside the original row. Join back to
+-- the unique ready row so a duplicate, even a malformed duplicate, can
+-- never authorize a debit. A missing limit means wait, not zero.
+let limits_in = input "limits" : (RowKey, (Text, int, int));
+let authoritative = ready | map((s, (k, _)) -> ((s, k), ()));
+let reported = sampled + (limits_in | join(authoritative, (_, ((lane, amount, price), _)) -> (lane, (amount, price))));
+
+-- A partition starts when the first claim names it. Its internal
+-- limit and duration come from the deployment, never from worker data.
+-- Static, view-backed and sampled quantities all enter one supply index.
+let internal = input "internal" : (Text, (int, int));
+var definitions : (Text, (int, int));
+let defined = definitions + internal | distinct;
+set definitions = defined;
+let supply = reported + (defined | map((k, (cap, _)) -> (k, (cap, 1))));
+let windows = defined(k, (_, span)) * @gt(span, 0) |- (k, span);
+
+-- Assigned calls reserve their full quote until the matching slot
+-- and epoch return. A skipped call has no measurement. Holds (2)
+-- disappear. Fixed consumption (0) settles at face value. Reservations
+-- (1) settle at measured usage, or the maximum if the reply omits it.
+let measured = input "measured" : (AssignmentId, int);
+var outstanding : (AssignmentId, (Text, (Text, int, int)));
+let open_costs = outstanding - (outstanding | join(done, (id, (v, _)) -> (id, v)));
+let in_use = open_costs | map((_, (_, (k, n, _))) -> (k, n));
+let billed = outstanding | join(measured)
+    | filter((_, ((_, (_, _, mode)), _)) -> (mode, 2) ne)
+    | map((_, ((_, (k, n, mode)), actual)) ->
+        (k, (((mode, 1) eq, (actual, 0) ge) all, actual, n) select));
+
+-- One expiry row per partition and deadline regardless of whether a
+-- final decision or a provider incurred the charge. Usage stays in
+-- units until the deadline, then a single negative delta retires it.
+var window_charges : ((Text, int), int);
+let timed = window_charges | map(((k, end), n) -> ((), (k, end, n))) | join(clock);
+let elapsed = timed | filter((_, ((_, end, _), now)) -> (end, now) le)
+    | map((_, ((k, end, n), _)) -> ((k, end), n));
+let expired_units = elapsed | map(((k, _), n) -> (k, (0, n) sub));
+var units : (Text, int);

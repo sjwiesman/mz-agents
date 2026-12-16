@@ -109,7 +109,7 @@ let undo = removed | map(((owner, r), (Request { name, key, target, .. }, prior,
 
 -- A refusal suppresses exactly the failed request while its evidence holds.
 -- Multiple owners may still want an unclaimed resource. Choose one offer
--- per resource in a stable order before competing for budget or a worker.
+-- per resource in a stable order before competing for units or a worker.
 let proposals_for_service = create + replace_hold + promote + undo;
 let denied = failures | map((r, record : Record) ->
     ((r, record.owner, record.request.kind, record.request.target), ())) | distinct;

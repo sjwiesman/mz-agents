@@ -168,3 +168,56 @@ theorem cleanSample (pin : Nat) (outstanding : Nat → Prop)
   exact clean ⟨t, ht, h⟩
 
 end MzAgents.Capacity
+
+namespace MzAgents.Claims
+
+/-- A single conjunction admits the whole vector. Each partition sees
+    at most its reservation even after the worker returns actual usage. -/
+theorem settle {K : Type} (used limit reserved actual : K → Nat)
+    (fits : ∀ k, used k + reserved k ≤ limit k)
+    (bounded : ∀ k, actual k ≤ reserved k) :
+    ∀ k, used k + actual k ≤ limit k := by
+  intro k
+  exact Nat.le_trans (Nat.add_le_add_left (bounded k) _) (fits k)
+
+/-- A final decision and a provider may share capacity. Any subset of
+    the funded calls that gets a worker still fits after earlier work. -/
+theorem dispatch (used booked funded assigned cap : Nat)
+    (fits : used + booked + funded ≤ cap) (subset : assigned ≤ funded) :
+    used + booked + assigned ≤ cap := by
+  omega
+
+end MzAgents.Claims
+
+namespace MzAgents.Authority
+
+inductive Status where
+  | waiting | booked | released
+  deriving DecidableEq
+
+inductive Evidence where
+  | stale | withdrawn | live (value : Nat)
+
+open Status Evidence
+
+/-- Only a current vote on matching terms can convert this reservation.
+    The vote is a snapshot input. It is never latched during repair. -/
+def resolve (terms : Nat) (proof : Evidence) (approve release : Bool) : Status :=
+  if release then released else
+    match proof with
+    | stale => waiting
+    | withdrawn => released
+    | live v => if v = terms then (if approve then booked else waiting) else released
+
+theorem exact (terms : Nat) (proof : Evidence) (approve release : Bool) :
+    resolve terms proof approve release = booked ↔
+      release = false ∧ approve = true ∧ proof = live terms := by
+  cases proof <;> cases release <;> cases approve <;> simp [resolve] <;> split <;> simp_all
+
+theorem repair (terms : Nat) (approve : Bool) :
+    resolve terms stale approve false = waiting := by rfl
+
+theorem expiry (terms : Nat) (proof : Evidence) (approve : Bool) :
+    resolve terms proof approve true = released := by rfl
+
+end MzAgents.Authority

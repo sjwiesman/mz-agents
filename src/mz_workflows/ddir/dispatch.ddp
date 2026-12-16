@@ -1,0 +1,35 @@
+-- A provider needs room only when its exact offer reaches dispatch.
+-- Promotions reuse a receipt and have no matching quote. An undo can
+-- outlive the last graph node, so keep the applied target's quote until
+-- it is replaced or removed. Prefixing a slash (47) selects the reserved
+-- cleanup pool, so exhausting ordinary calls cannot strand a hold.
+let service_keys = offers | filter((_, offer : Offer) ->
+        let kind = offer.request.kind in
+        ((kind, () inject Observe) eq, (kind, () inject Maintain) eq, (kind, () inject Commit) eq) any)
+    | map((r, offer : Offer) -> ((offer.owner, r, offer.request.target), ()));
+let quoted = service_keys | join(price_index, ((_, r, _), (_, cost)) -> (r, cost));
+var cleanup_prices : (Text, (Text, int, int));
+let taken = outstanding | map((_, pair) -> pair);
+let save = taken | join(applied)
+    | filter((_, (_, record : Record)) -> (record.request.kind, () inject Maintain) eq)
+    | map((r, ((k, n, m), _)) -> (r, ((47 enlist, k) append, n, m)));
+let cleanup_now = (cleanup_prices - (cleanup_prices | join(applied, (r, (v, _)) -> (r, v)))) + save;
+
+-- A driver may already be gone when its placement returns. The undo
+-- can be assigned on this cut and must see the newly saved quote.
+set cleanup_prices = cleanup_now;
+let clearing = undo | join(cleanup_now, (r, (_, cost)) -> (r, cost));
+let requested_costs = quoted + clearing;
+output "limits" = requested_costs(r, (_, n, 1)) |- (r, n);
+
+-- Exclude calls that already own a slot before comparing offers.
+-- Multiple calls to the same provider can start together if they fit.
+-- The fit test grants eligibility. Only a slot assignment holds units.
+let booked = held(_, Service(r)) |- (r, ());
+let service_requests = offers(r, _) * !booked(r, _) |- (r, ());
+let service_room = after_local | map((k, (a, p, n, h)) -> (k, (((a, h) sub, (n, p) mul) sub, p)));
+let service_legs = requested_costs | map((r, (k, n, _)) -> (r, (k, n, n)));
+-- FIT service
+let services = service_wins | map((r, _) -> (r inject Service, ("", r)));
+let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call))) + services;
+output "next_timer" = deadlines + promotions + expires + refunds + sample_deadlines | min;

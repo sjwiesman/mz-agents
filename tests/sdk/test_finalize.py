@@ -6,7 +6,7 @@ import json
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, FinalPage
+from mz_workflows import App, Ctx, DecisionCtx, FinalPage
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.cycle import finalize
@@ -27,8 +27,16 @@ def application(final):
     app = App("final")
     view = app.view("app.pages", "symbol", Page)
 
-    @app.workflow(over=view, reads=[view], final=final)
-    async def review(ctx: Ctx, page: Page) -> list[str]:
+    if not final:
+
+        @app.workflow(over=view, reads=[view])
+        async def review(ctx: Ctx, page: Page) -> list[str]:
+            return [order.id for order in page.orders]
+
+        return app, review
+
+    @app.decision(over=view, reads=[view], page=final if isinstance(final, FinalPage) else None)
+    def review(ctx: DecisionCtx, page: Page) -> list[str]:
         return ctx.finalize([order.id for order in page.orders])
 
     return app, review
@@ -49,17 +57,17 @@ def test_registration():
     app, review = application(True)
     view = app.views["app.pages"]
 
-    async def other(ctx, page: Page) -> bool:
+    def other(ctx, page: Page) -> bool:
         return True
 
     with pytest.raises(ValueError, match="list result"):
-        app.workflow(over=view, final=contract)(other)
-    app.workflow(over=view, reads=[review], final=True)(other)
+        app.decision(over=view, page=contract)(other)
+    app.decision(over=view, reads=[review])(other)
     live, producer = application(False)
     with pytest.raises(ValueError, match="direct view"):
-        live.workflow(over=live.views["app.pages"], reads=[producer], final=True)(other)
-    with pytest.raises(ValueError, match="direct view"):
-        app.workflow(over=view, calls=[review], final=True)(other)
+        live.decision(over=live.views["app.pages"], reads=[producer])(other)
+    with pytest.raises(ValueError, match="synchronous"):
+        app.decision(over=view)(producer.body)
 
 
 def test_marker_and_evidence():
@@ -74,8 +82,8 @@ def test_marker_and_evidence():
     assert result.nodes[0].finalized
     assert ledger.verify(result)[0].result == "[]"
     ordinary, _ = application(False)
-    with pytest.raises(ProtocolError, match="final workflow"):
-        asyncio.run(evaluate(ordinary, job, exchange))
+    assert not hasattr(Ctx, "finalize")
+    assert not asyncio.run(evaluate(ordinary, job, exchange)).nodes[0].finalized
     with pytest.raises(ProtocolError, match="marker"):
         Ledger(ordinary, job).verify(result)
     trace = result.nodes[0]
@@ -93,8 +101,8 @@ def test_marker_and_evidence():
     trace.slots.add(read=read.handle)
     assert ledger.verify(result)[0].reads[0][2] == "x"
 
-    @app.workflow(over=app.views["app.pages"], final=True)
-    async def bare(ctx: Ctx, page: Page) -> bool:
+    @app.decision(over=app.views["app.pages"])
+    def bare(ctx: DecisionCtx, page: Page) -> bool:
         return True
 
     with pytest.raises(ProtocolError, match=r"ctx\.finalize"):
@@ -124,8 +132,8 @@ def test_null_is_a_completed_value():
     app = App("void")
     view = app.view("app.requests", "id", Item)
 
-    @app.workflow(over=view, final=True)
-    async def close(ctx: Ctx, item: Item) -> None:
+    @app.decision(over=view)
+    def close(ctx: DecisionCtx, item: Item) -> None:
         return ctx.finalize(None)
 
     async def exchange(_):

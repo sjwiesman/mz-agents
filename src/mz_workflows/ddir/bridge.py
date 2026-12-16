@@ -9,8 +9,8 @@ from typing import LiteralString, cast
 import psycopg
 from psycopg import AsyncConnection, sql
 
-from mz_workflows.runtime.install import adapter
-from mz_workflows.sdk.app import App
+from mz_workflows.runtime.install import adapter, relation
+from mz_workflows.sdk.app import App, DecisionView
 
 from .codec import Update
 from .server import ROOT
@@ -30,8 +30,29 @@ def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Conn
     for statement in (ROOT / "bridge.sql").read_text().split(";"):
         if statement.strip():
             conn.execute(cast(LiteralString, statement))
-    for c in app.capacities.values():
-        conn.execute("INSERT INTO registrations VALUES (%s,%s,%s,%s)", (c.prefix, c.over.name, c.limit, c.price))
+    # A decision driver is a state projection. Very short reviews may
+    # resolve before a downstream worker sees them.
+    for view in app.views.values():
+        if not isinstance(view, DecisionView):
+            continue
+        projection = (
+            sql.SQL("SELECT row_key AS key, admission_id, request FROM mw.pending_decisions")
+            if view.pending
+            else sql.SQL("SELECT row_key AS key, row_key, value FROM mw.final_outputs")
+        )
+        conn.execute(
+            sql.SQL("CREATE VIEW {} AS {} WHERE workflow = {}").format(
+                relation(view.name), projection, sql.Literal(view.decision)
+            )
+        )
+        conn.execute(sql.SQL("CREATE INDEX ON {} ({})").format(relation(view.name), sql.Identifier(view.key)))
+    for c in app.resources.values():
+        field = c.limit if c.over else "limit"
+        conn.execute("INSERT INTO registrations VALUES (%s,%s,%s,%s)", (c.prefix, c.name, field, c.price))
+        if c.over is None:
+            conn.execute(
+                "INSERT INTO registrations VALUES (%s,%s,%s,%s)", ("/" + c.prefix, "cleanup/" + c.name, field, None)
+            )
     if setup:
         setup(conn)
         conn.execute("SET search_path=mw")

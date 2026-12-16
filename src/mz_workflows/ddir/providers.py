@@ -51,25 +51,10 @@ class Offer(NamedTuple):
 
 class Price(NamedTuple):
     resource: str
-    kind: int
     target: str
-    lane: tuple[int, str, str]
+    lane: str
     units: int
-    limit: int
-    window: int
-
-
-# A business charge and a provider maximum can apply to the same call. Keep the quotes separate
-# so measured usage can release only the unused provider allowance.
-def costs(node: Proof, app: App):
-    limits = {name: (cap, span) for name, cap, span in app.limits()}
-    for d in node.declarations:
-        kind = MAINTAIN if d.kind == "maintain" else COMMIT
-        for lane, (budget, bucket, units) in d.quotes.items():
-            yield Price(d.resource, kind, d.payload, (int(lane == "provider"), budget, bucket), units, *limits[budget])
-    for obs in node.observations:
-        for budget, bucket, units in obs.quotes.values():
-            yield Price(obs.fingerprint, OBSERVE, obs.args, (1, budget, bucket), units, *limits[budget])
+    mode: int
 
 
 def intents(node: Proof, app: App):
@@ -176,7 +161,7 @@ class Settlement:
             if req.kind == OBSERVE and req.delay > 0 and record.success:
                 record = record._replace(expires=millis + req.delay)
             yield from pulse("settlements", key, (self.resource, record), epoch)
-            yield from pulse("measured", key, (self.usage, millis), epoch)
+            yield from pulse("measured", key, self.usage, epoch)
 
 
 async def deliver(db: Server, socket: ServerConnection, app: App, events: asyncio.Queue, job) -> Settlement:
@@ -184,13 +169,9 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
     [offer] = await db.peek("offers", job.epoch, resource)
     assert isinstance(offer.value, tuple)
     owner, req, old, receipt, prior, since = OFFER.validate_python(offer.value)
-    limit = None
-    for cost in await db.peek("limits", job.epoch, resource):
-        assert isinstance(cost.value, tuple)
-        lane, units, _, _ = cost.value
-        assert isinstance(lane, tuple) and isinstance(units, int)
-        if lane[0] != 0:
-            limit = units
+    limits = await db.peek("limits", job.epoch, resource)
+    limit = limits[0].value if limits else None
+    assert limit is None or isinstance(limit, int)
     usage = -1
     # The assignment pins the payload and its spending limit. A newer decision may have
     # withdrawn permission to send it. Ask the pump to compare the exact offer after catching up

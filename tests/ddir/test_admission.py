@@ -6,7 +6,7 @@ import pytest
 
 from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
-from mz_workflows import App, Ctx
+from mz_workflows import App, DecisionCtx
 from mz_workflows.ddir.codec import Update
 from mz_workflows.ddir.engine import INPUTS, PROGRAM
 from mz_workflows.ddir.server import pulse, server
@@ -22,8 +22,8 @@ def test_aba_before_binding(mz, monkeypatch):
         rates = app.view("app.rates", "zone", Rate)
         calls = []
 
-        @app.workflow(over=orders, reads=[rates], final=True)
-        async def issue(ctx: Ctx, order: Order) -> int:
+        @app.decision(over=orders, reads=[rates])
+        def issue(ctx: DecisionCtx, order: Order) -> int:
             rate = ctx.rows(rates)[order.zone]
             calls.append(rate.price)
             return ctx.finalize(rate.price)
@@ -131,7 +131,7 @@ def test_desk_withdrawal_and_vote_tie(mz):
             )
             await wait(demo.db, "SELECT value->>'status' FROM final_outputs", [("rejected",)])
             assert demo.rows("SELECT resolution->>'reviewer' FROM final_bindings") == [("first",)]
-            assert demo.rows("SELECT buy_room,sell_room FROM app.positions") == [(100, 100)]
+            assert demo.rows("SELECT buy_room,sell_room,order_slots FROM app.positions") == [(100, 100, 3)]
 
     asyncio.run(run())
 

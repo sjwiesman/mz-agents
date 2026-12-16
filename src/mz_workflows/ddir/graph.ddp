@@ -16,7 +16,7 @@ let driver_names = present | map(((fn, k), _) -> (fn, k));
 let reactive = driver_names - (driver_names(fn, k) * final_names(fn, _) |- (fn, k));
 let output_keys = reactive
     | join(names, (fn, (k, name)) -> ((name, k), (fn, k)));
-let outputs = completed + terminal | map(((fn, k), v) -> (fn, (k, v)))
+let outputs = completed | map(((fn, k), v) -> (fn, (k, v)))
     | join(names, (_, ((k, v), name)) -> ((name, k), v));
 
 -- A read of quotes[A17] depends on the root that supplied the quote.
@@ -31,7 +31,11 @@ let unfinished = announced - (announced(k, ()) * outputs(k, _) |- (k, ()));
 -- duplicate or unfinished answer blocks just one key. Neither permits a
 -- worker to infer absence.
 let blocked_views = blocked_sources + (blocked_workflows | join(names, (_, (_, name)) -> (name, ())));
-let all_rows = unique_rows + outputs;
+-- Source rows and live producers are available before irreversible
+-- decisions. Terminal outputs enter the worker snapshot after resolution.
+let early_rows = unique_rows + outputs;
+let terminal_rows = terminal((fn, key), value) * names(fn, name) |- ((name, key), value);
+let all_rows = early_rows + terminal_rows;
 let unusable = duplicates + unfinished;
 let occupied_keys = (counts | map((k, _) -> (k, ()))) + announced + (outputs | map((k, _) -> (k, ()))) | distinct;
 
@@ -49,11 +53,20 @@ let unavailable = (questions(row, slot) * unusable(row, _) |- (slot, ()))
 -- again when the key becomes readable. It matches neither a value nor an
 -- absence. A saved value can match the bytes and still be unavailable.
 let same_value = current_reads(node, Read { position, source, key, result = Present(value) })
-    * all_rows((source, key), value) |- ((node, position), ());
+    * early_rows((source, key), value) |- ((node, position), ());
 let same_absence = current_reads(node, Read { position, source, key, result = Missing() })
     * !occupied_keys((source, key), _) |- ((node, position), ());
 let positions = questions | map((_, slot) -> (slot, ()));
-let mismatches = positions - same_value - same_absence;
+let early_mismatches = positions - same_value - same_absence;
+
+-- A final key belongs to a separate namespace. A publication can turn
+-- an early missing read into a mismatch or satisfy a saved positive
+-- read. Update just those positions, including same-cut publications.
+let terminal_hits = current_reads(n, Read { position, source, key, result = Present(v) })
+    * terminal_rows((source, key), v) |- ((n, position), ());
+let terminal_misses = current_reads(n, Read { position, source, key, result = Missing() })
+    * terminal_rows((source, key), _) |- ((n, position), ());
+let mismatches = early_mismatches - terminal_hits + terminal_misses;
 
 -- Internal calls use the same comparison. A different complete child
 -- answer means the caller must run again. A child without an answer

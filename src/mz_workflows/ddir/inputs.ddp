@@ -36,7 +36,7 @@ let blocked_sources = input "blocked_sources" : (Text, ()) | distinct;
 
 -- A binding connects a driver source (orders) to a workflow (quote) and the
 -- source where others read its results (quotes). This is deployment
--- metadata. admission.ddp also calls a permanent decision a binding.
+-- metadata. finals.ddp also calls a permanent decision a binding.
 let bindings = input "bindings" : (Text, (Text, Text));
 let drivers = bindings | map((s, (fn, _)) -> (s, fn));
 let names = bindings | map((_, pair) -> pair);

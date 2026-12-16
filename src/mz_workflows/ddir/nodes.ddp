@@ -69,7 +69,12 @@ let known = roots | map((o, _) -> (o, ()));
 let absent = known - (known(o, ()) * present(o, _) |- (o, ()));
 let missing_drivers = absent | map(((fn, k), _) -> (fn, k));
 let withdrawn = missing_drivers - (missing_drivers(fn, k) * blocked_workflows(fn, _) |- (fn, k));
-let gone = (withdrawn | map((fn, k) -> ((fn, k), ()))) + bound_drivers | distinct;
+-- Only a suspended final attempt can have a cached node. Never feed
+-- this epoch's binding back into the graph that justifies that binding.
+-- The scheduler suppresses bound drivers immediately. Retire any old
+-- suspension on the next epoch using the inherited decision keys.
+let retired = members(o, k) * ?taken_keys(k, _) |- (o, ()) | distinct;
+let gone = (withdrawn | map((fn, k) -> ((fn, k), ()))) + retired | distinct;
 let attached = roots(o, n) * !gone(o, _) |- (o, n);
 let anchors = attached | map((_, n) -> (n, ()));
 

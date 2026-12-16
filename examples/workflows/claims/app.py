@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx
+from mz_workflows import App, DecisionCtx
 
 
 class Seat(BaseModel):
@@ -17,15 +17,15 @@ class Request(BaseModel):
 app = App("seats")
 seats = app.view("app.seats", "seat", Seat)
 requests = app.view("app.requests", "id", Request)
-inventory = app.capacity(over=seats, limit="slots")
+inventory = app.resource(over=seats, limit="slots")
 
 
 def claim_one(request: Request):
-    yield inventory.consume(request.seat, 1)
+    yield inventory.consume(1, key=request.seat)
 
 
-@app.workflow(over=requests, final=True, allocation=claim_one)
-async def claim(ctx: Ctx, request: Request) -> str:
+@app.decision(over=requests, admission=claim_one)
+def claim(ctx: DecisionCtx, request: Request) -> str:
     # A new sale needs a new seat generation. Repeating a request ID
     # always refers to its original decision, including a loss.
     return ctx.finalize("won", otherwise="lost")

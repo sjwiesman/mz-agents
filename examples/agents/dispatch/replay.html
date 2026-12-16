@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Missed departure · Dispatch replay</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f6;color:#123349;font:16px/1.45 "Avenir Next",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,header>div{width:min(1100px,94%);margin:auto}
+header{color:#fff;background:#123349}header>div,.bar,.totals,nav,.line,.controls{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header>div{padding:14px 0;font-weight:650}header span{display:flex;align-items:center;gap:12px}header small{color:#c6e6ed}
+h1{font-size:clamp(28px,4vw,43px);line-height:1.1;margin:0 0 10px;letter-spacing:-.042em}
+.bar{padding:27px 0 21px}p{margin:0}button,select{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulation}
+button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #176fd6;outline-offset:4px}
+nav{gap:3px}nav button{background:#dfe8ec;flex:1;font-size:14px;padding:11px 4px;font-weight:600;border-bottom:4px solid transparent}
+nav button[aria-current=true]{background:#123349;color:white;border-color:#20b695}
+nav button:hover:not([aria-current=true]){background:#cadde6}
+.controls{gap:7px;flex:none}.controls button,select{background:white;border:1px solid #b9cdd7;border-radius:6px;padding:10px 14px;font-weight:600}
+.controls button:last-child{background:#165b9f;color:white;border-color:#165b9f}
+.controls button:disabled{opacity:.45;cursor:default}
+section{background:white;box-shadow:0 2px 6px #2444510c}
+#story{padding:22px 26px;background:#e3eff4;min-height:119px}
+h2{font-size:25px;letter-spacing:-.03em;margin:0 0 4px;line-height:1.2}
+#clock{font-size:13px;font-weight:600}
+#board{padding:0 26px}.grid{display:grid;grid-template-columns:18% minmax(0,1fr) 19%;align-items:center;gap:22px;padding:16px 0;border-bottom:1px solid #dbe5e9}
+.grid small{font-size:13px;display:block;color:#4d6574}
+.grid strong{font-size:21px;letter-spacing:-.03em}
+.grid .closed{color:#ad3f32;font-weight:bold}
+.grid.heading{padding-bottom:10px;font-weight:650;color:#465f6f;font-size:14px}
+.tiles{display:grid;gap:7px;grid-template-columns:repeat(5,1fr)}
+.tile{border-radius:5px;padding:8px 0 10px;background:var(--wash);color:var(--ink);font-weight:700;font-size:14px;line-height:1.4;border-bottom:3px solid var(--ink);text-align:center}
+.tile span{display:block;font-weight:550;font-size:12px}
+.tile:hover,.tile[aria-pressed=true]{outline:2px solid #123349;outline-offset:1px}
+.ready{--wash:#e4effe;--ink:#1f5393}.review{--wash:#fff0c9;--ink:#845411}.booked{--wash:#cff2e7;--ink:#00604c}.blocked{--wash:#fce3df;--ink:#a1382e}
+.track{background:#e6edf0;height:10px;border-radius:2px;overflow:hidden;margin:7px 0 3px}.track i{display:block;height:100%;background:#137f73}
+.totals{padding:15px 26px;flex-wrap:wrap;font-size:14px;background:#f9fbfc;border-bottom:1px solid #dbe5e9}
+.totals b{font-size:19px;margin-right:3px}
+#trace{padding:18px 26px}#trace p{font-size:14px;color:#425864;margin-top:5px}
+footer{margin:18px 0 24px;font-size:14px;color:#486170}
+summary{cursor:pointer;font-weight:650}details{margin-bottom:12px}details p{margin:8px 0}
+@media(max-width:770px){.bar{flex-wrap:wrap;gap:12px}nav{display:grid;grid-template-columns:repeat(3,1fr)}nav button{font-size:12px}
+.grid{grid-template-columns:1fr 1fr;gap:9px}.tiles{grid-column:1/-1;grid-row:2;gap:5px}.grid.heading{display:none}
+.tile,.tile span{font-size:11px}.grid strong{font-size:17px}#board,#story,#trace,.totals{padding-left:12px;padding-right:12px}
+header small{display:none}.controls{width:100%}.controls button{padding:8px 13px}h2{font-size:21px}.totals{gap:9px}.line{align-items:start}
+#clock{min-width:60px;text-align:right}.totals b{font-size:16px}.totals span{font-size:12px}.grid small{font-size:12px}}
+</style>
+<header><div><span><svg aria-hidden="true" width="46" height="26" viewBox="0 0 46 26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round">
+<path d="M3 19h5m7 0h15m7 0h6v-8l-6-7h-9v15M28 4V2H4v5m25 5h13"/><circle cx="11.5" cy="20" r="3.5"/><circle cx="33.5" cy="20" r="3.5"/><path stroke="#4bdfbb" d="M0 10h19M4 14h9"/></svg>Illinois dispatch desk</span>
+<small>Recorded workload &nbsp; / &nbsp; Materialize + DDIR</small></div></header>
+<main>
+<div class="bar"><div><h1>The missed departure</h1><p>A truck left without its freight. Each backup courier run costs $100.</p></div>
+<div class="controls"><button id="back">← Back</button><button id="next">Next event →</button></div></div>
+<nav aria-label="Events"></nav>
+<section>
+<div id="story" aria-live="polite"><div class="line"><h2 id="title"></h2><span id="clock"></span></div><p id="detail"></p></div>
+<div id="board"></div><div class="totals" id="totals"></div>
+<div id="trace"></div>
+</section>
+<footer><details><summary>What did the agent see?</summary><div id="notes"></div></details>
+<details><summary>How do the decisions work?</summary>
+<p>The model classifies each depot’s service. A Python workflow checks whether the load fits that service and the gate is open. A supervisor can approve a held trip only while those exact terms are still eligible.</p>
+<p>A review holds $100. Approval starts a 12-second charge. Each charge expires separately. Closing a gate releases open holds. Each load has a separate one-use booking right, so a fresh bid cannot book it twice.</p>
+<p>A refused bid stays refused. The load can compete again in a new round. Blue means eligible for the next bid. Select a load to see its history.</p></details>
+<p>Synthetic freight and approvals. Real OpenAI classification. Courier confirmations are simulated. Elapsed time includes startup. Use the arrow keys to step through this local recording.</p></footer></main>
+<script type="application/json" id="record">{"cohorts":1,"seconds":12,"workers":6,"live":true,"coverage":{"Aurora":"all","Joliet":"all","Elgin":"dry_only"},"frames":[{"title":"Missed departure","detail":"Each depot has three dry loads and one chilled load. Elgin lacks refrigeration.","loads":[["Au-000-1","Aurora",false,"ready"],["Au-000-2","Aurora",false,"ready"],["Au-000-3","Aurora",false,"ready"],["Au-000-4","Aurora",true,"ready"],["El-000-1","Elgin",false,"ready"],["El-000-2","Elgin",false,"ready"],["El-000-3","Elgin",false,"ready"],["El-000-4","Elgin",true,"blocked"],["Jo-000-1","Joliet",false,"ready"],["Jo-000-2","Joliet",false,"ready"],["Jo-000-3","Joliet",false,"ready"],["Jo-000-4","Joliet",true,"ready"]],"usage":{},"states":{"ready":11,"review":0,"booked":0,"blocked":1},"elapsed":12.13,"decisions":{}},{"title":"Courier bids","detail":"Each depot can hold three $100 runs per group. Excess bids get a final refusal.","loads":[["Au-000-1","Aurora",false,"ready"],["Au-000-2","Aurora",false,"review"],["Au-000-3","Aurora",false,"review"],["Au-000-4","Aurora",true,"review"],["El-000-1","Elgin",false,"review"],["El-000-2","Elgin",false,"review"],["El-000-3","Elgin",false,"review"],["El-000-4","Elgin",true,"blocked"],["Jo-000-1","Joliet",false,"review"],["Jo-000-2","Joliet",false,"review"],["Jo-000-3","Joliet",false,"ready"],["Jo-000-4","Joliet",true,"review"]],"usage":{"Elgin":300,"Aurora":300,"Joliet":300},"states":{"ready":2,"review":9,"booked":0,"blocked":1},"elapsed":12.61,"decisions":{"over_limit":2}},{"title":"Gate closes","detail":"Joliet closes in the same source transaction as approvals. Its open holds release.","loads":[["Au-000-1","Aurora",false,"ready"],["Au-000-2","Aurora",false,"booked"],["Au-000-3","Aurora",false,"booked"],["Au-000-4","Aurora",true,"booked"],["El-000-1","Elgin",false,"booked"],["El-000-2","Elgin",false,"booked"],["El-000-3","Elgin",false,"booked"],["El-000-4","Elgin",true,"blocked"],["Jo-000-1","Joliet",false,"blocked"],["Jo-000-2","Joliet",false,"blocked"],["Jo-000-3","Joliet",false,"blocked"],["Jo-000-4","Joliet",true,"blocked"]],"usage":{"Elgin":300,"Aurora":300,"Joliet":0},"states":{"ready":1,"review":0,"booked":6,"blocked":5},"elapsed":13.42,"decisions":{"booked":6,"over_limit":2,"superseded":3}},{"title":"Late arrivals","detail":"Another dry load arrives at each depot. Only the two open depots can submit.","loads":[["Au-000-1","Aurora",false,"ready"],["Au-000-2","Aurora",false,"booked"],["Au-000-3","Aurora",false,"booked"],["Au-000-4","Aurora",true,"booked"],["Au-000-5","Aurora",false,"ready"],["El-000-1","Elgin",false,"booked"],["El-000-2","Elgin",false,"booked"],["El-000-3","Elgin",false,"booked"],["El-000-4","Elgin",true,"blocked"],["El-000-5","Elgin",false,"ready"],["Jo-000-1","Joliet",false,"blocked"],["Jo-000-2","Joliet",false,"blocked"],["Jo-000-3","Joliet",false,"blocked"],["Jo-000-4","Joliet",true,"blocked"],["Jo-000-5","Joliet",false,"blocked"]],"usage":{"Elgin":300,"Aurora":300,"Joliet":0},"states":{"ready":3,"review":0,"booked":6,"blocked":6},"elapsed":13.96,"decisions":{"booked":6,"over_limit":5,"superseded":3}},{"title":"Window clears","detail":"The original bookings stand. Their charges have aged out of the rolling allowance.","loads":[["Au-000-1","Aurora",false,"ready"],["Au-000-2","Aurora",false,"booked"],["Au-000-3","Aurora",false,"booked"],["Au-000-4","Aurora",true,"booked"],["Au-000-5","Aurora",false,"ready"],["El-000-1","Elgin",false,"booked"],["El-000-2","Elgin",false,"booked"],["El-000-3","Elgin",false,"booked"],["El-000-4","Elgin",true,"blocked"],["El-000-5","Elgin",false,"ready"],["Jo-000-1","Joliet",false,"blocked"],["Jo-000-2","Joliet",false,"blocked"],["Jo-000-3","Joliet",false,"blocked"],["Jo-000-4","Joliet",true,"blocked"],["Jo-000-5","Joliet",false,"blocked"]],"usage":{"Elgin":0,"Aurora":0,"Joliet":0},"states":{"ready":3,"review":0,"booked":6,"blocked":6},"elapsed":25.07,"decisions":{"booked":6,"over_limit":5,"superseded":3}},{"title":"Recovery round","detail":"New requests compete for restored capacity. The desk can see every remaining load.","loads":[["Au-000-1","Aurora",false,"booked"],["Au-000-2","Aurora",false,"booked"],["Au-000-3","Aurora",false,"booked"],["Au-000-4","Aurora",true,"booked"],["Au-000-5","Aurora",false,"booked"],["El-000-1","Elgin",false,"booked"],["El-000-2","Elgin",false,"booked"],["El-000-3","Elgin",false,"booked"],["El-000-4","Elgin",true,"blocked"],["El-000-5","Elgin",false,"booked"],["Jo-000-1","Joliet",false,"booked"],["Jo-000-2","Joliet",false,"booked"],["Jo-000-3","Joliet",false,"booked"],["Jo-000-4","Joliet",true,"ready"],["Jo-000-5","Joliet",false,"ready"]],"usage":{"Elgin":100,"Aurora":200,"Joliet":300},"states":{"ready":2,"review":0,"booked":12,"blocked":1},"elapsed":26.31,"decisions":{"booked":12,"over_limit":7,"superseded":3}}],"notes":{"Aurora":"Aurora transfer desk. All outbound vans available, including cold chain. Taking dry and chilled totes.","Elgin":"Elgin can take dry goods. Refrigeration plant down for the rest of the shift. No cold freight.","Joliet":"Joliet drivers have space on both ambient and refrigerated runs. Accepting both types of freight."}}</script>
+<script>
+const data=JSON.parse(document.querySelector('#record').textContent), frames=data.frames;
+const el=id=>document.getElementById(id),depotNames=['Aurora','Elgin','Joliet'];
+let at=0,focusLoad=frames[1].loads.find(r=>r[1]==='Joliet'&&r[3]==='review')[0];
+const stateLabel={ready:'Ready',review:'Review',booked:'Booked',blocked:'Blocked'};
+const events=[
+['Missed truck','12 loads need a ride','The agent reads three carrier updates. Elgin has no refrigeration, so its chilled load needs a different carrier.'],
+['Bids','Nine runs are held for review','Each depot can reserve up to $300. Eleven loads qualify, but Aurora and Joliet each have one more bid than they can fund.'],
+['Closure','Joliet closes as approvals arrive','DDIR blocks all three Joliet approvals and releases $300. Aurora and Elgin book six runs. Select a Joliet load to trace its history.'],
+['New loads','Three more loads arrive','The two open depots have spent their allowances. Three bids are refused. Joliet has funds again, but its gate is still closed.'],
+['Expiry','The six bookings stand','Each $100 charge ages out after 12 seconds. The open depots can fund new trips. Joliet still needs permission to reopen.'],
+['Recovery','12 of 15 loads have a booking','Joliet reopens and eight loads compete for new trips. Six get booked. Two wait for more room at Joliet and one still needs refrigeration in Elgin.']];
+const nav=document.querySelector('nav');
+nav.innerHTML=events.map(([name],i)=>'<button data-i="'+i+'">'+(i+1)+'. '+name+'</button>').join('');
+nav.onclick=e=>{if(e.target.tagName==='BUTTON')show(Number(e.target.dataset.i))};
+el('notes').innerHTML=depotNames.map(d=>'<p><b>'+d+'</b> · '+data.notes[d]+' <b>Service · '+(data.coverage[d]==='all'?'Dry and chilled':'Dry only')+'</b></p>').join('');
+function trace(){
+ const history=frames.slice(0,at+1).map(f=>f.loads.find(r=>r[0]===focusLoad));
+ const item=history.at(-1);
+ const path=history.map((r,i)=>r?events[i][0]+' · '+stateLabel[r[3]]:'').filter(Boolean);
+ el('trace').innerHTML='<b>'+focusLoad+' · '+(item[2]?'Chilled':'Dry')+' freight</b> &nbsp; Select any load to trace it.<p>'+path.join(' &nbsp; → &nbsp; ')+'</p>';
+ document.querySelectorAll('.tile').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.id===focusLoad)));
+}
+function show(i){
+ at=Math.max(0,Math.min(i,frames.length-1));const f=frames[at];
+ if(!f.loads.some(r=>r[0]===focusLoad))focusLoad=f.loads[0][0];
+ el('back').disabled=at===0;el('next').textContent=at===5?'Start over ↺':'Next event →';
+ [...nav.children].forEach((b,j)=>b.setAttribute('aria-current',String(j===at)));
+ el('title').textContent=events[at][1];el('detail').textContent=events[at][2];el('clock').textContent='+'+f.elapsed.toFixed(1)+' s';
+ el('board').innerHTML='<div class="grid heading"><span>Depot</span><span>Load number and status</span><span>Rolling allowance</span></div>'+depotNames.map(d=>{
+ const loads=f.loads.filter(r=>r[1]===d),used=f.usage[d]||0,closed=d==='Joliet'&&at>=2&&at<5;
+ return '<div class="grid"><div><strong>'+d+'</strong><small class="'+(closed?'closed':'')+'">'+(closed?'Gate closed':d==='Elgin'?'Dry freight only':'Dry and chilled')+'</small></div><div class="tiles">'+loads.map(([id,_,cold,state])=>'<button data-id="'+id+'" class="tile '+state+'"><span>'+id.slice(0,2)+' '+id.slice(-1)+(cold?' ❄':'')+'</span>'+stateLabel[state]+'</button>').join('')+'</div><div><b>$'+used+' / $300</b><div class="track"><i style="width:'+used/3+'%;background:'+(at===1?'#ba7c19':'#137f73')+'"></i></div><small>$'+(300-used)+' available</small></div></div>'
+ }).join('');
+ el('totals').innerHTML=Object.entries(stateLabel).map(([s,label])=>'<span><b>'+f.states[s]+'</b> '+label+'</span>').join('')+'<span><b>$'+(f.states.booked*100).toLocaleString('en-US')+'</b> booked to date</span>';
+ trace()
+}
+el('board').onclick=e=>{const b=e.target.closest('button');if(b){focusLoad=b.dataset.id;trace()}};
+el('back').onclick=()=>show(at-1);el('next').onclick=()=>show(at===5?0:at+1);
+onkeydown=e=>{if(e.key==='ArrowRight')show(at+1);if(e.key==='ArrowLeft')show(at-1)};
+show(0)
+</script>
+</html>

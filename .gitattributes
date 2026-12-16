@@ -1,1 +1,2 @@
 vendor/differential-dataflow/** linguist-vendored -text -whitespace
+*.ddp linguist-language=Haskell linguist-detectable=false

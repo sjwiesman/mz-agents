@@ -1,0 +1,129 @@
+{
+  "cohorts": 10,
+  "seconds": 24,
+  "workers": 6,
+  "live": false,
+  "coverage": {
+    "Aurora": "all",
+    "Joliet": "all",
+    "Elgin": "dry_only"
+  },
+  "frames": [
+    {
+      "title": "Missed departure",
+      "usage": {},
+      "states": {
+        "ready": 110,
+        "review": 0,
+        "booked": 0,
+        "blocked": 10
+      },
+      "elapsed": 10.45,
+      "decisions": {},
+      "count": 120
+    },
+    {
+      "title": "Courier bids",
+      "usage": {
+        "Elgin": 3000,
+        "Aurora": 3000,
+        "Joliet": 3000
+      },
+      "states": {
+        "ready": 20,
+        "review": 90,
+        "booked": 0,
+        "blocked": 10
+      },
+      "elapsed": 12.99,
+      "decisions": {
+        "over_limit": 20
+      },
+      "count": 120
+    },
+    {
+      "title": "Gate closes",
+      "usage": {
+        "Elgin": 3000,
+        "Aurora": 3000,
+        "Joliet": 0
+      },
+      "states": {
+        "ready": 10,
+        "review": 0,
+        "booked": 60,
+        "blocked": 50
+      },
+      "elapsed": 19.32,
+      "decisions": {
+        "booked": 60,
+        "over_limit": 20,
+        "superseded": 30
+      },
+      "count": 120
+    },
+    {
+      "title": "Late arrivals",
+      "usage": {
+        "Elgin": 3000,
+        "Aurora": 3000,
+        "Joliet": 0
+      },
+      "states": {
+        "ready": 30,
+        "review": 0,
+        "booked": 60,
+        "blocked": 60
+      },
+      "elapsed": 21.33,
+      "decisions": {
+        "booked": 60,
+        "over_limit": 50,
+        "superseded": 30
+      },
+      "count": 150
+    },
+    {
+      "title": "Window clears",
+      "usage": {
+        "Elgin": 0,
+        "Aurora": 0,
+        "Joliet": 0
+      },
+      "states": {
+        "ready": 30,
+        "review": 0,
+        "booked": 60,
+        "blocked": 60
+      },
+      "elapsed": 37.39,
+      "decisions": {
+        "booked": 60,
+        "over_limit": 50,
+        "superseded": 30
+      },
+      "count": 150
+    },
+    {
+      "title": "Recovery round",
+      "usage": {
+        "Elgin": 1000,
+        "Aurora": 2000,
+        "Joliet": 3000
+      },
+      "states": {
+        "ready": 20,
+        "review": 0,
+        "booked": 120,
+        "blocked": 10
+      },
+      "elapsed": 44.95,
+      "decisions": {
+        "booked": 120,
+        "over_limit": 70,
+        "superseded": 30
+      },
+      "count": 150
+    }
+  ]
+}

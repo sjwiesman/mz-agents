@@ -5,11 +5,12 @@ The source database owns order IDs, timestamps, symbols and share counts.
 Materialize joins each order with its price and limits before dispatch.
 """
 
+from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel, PositiveInt
 
-from mz_workflows import App, Ctx, Until
+from mz_workflows import App, DecisionCtx, Until
 
 
 class Limit(BaseModel):
@@ -56,27 +57,32 @@ resolutions = app.view("app.trade_resolutions", "admission_id", Resolution)
 
 # Each side has a monetary ceiling and a price per share. Materialize
 # reprices the booked shares as the price changes, even when no trade runs.
-room = app.capacity(over=limits, limit="ceiling", price="price")
+room = app.resource(over=limits, limit="ceiling", price="price")
+
+# A pending order occupies one slot. Approval starts its minute. Rejection
+# or expiry gives the slot back as soon as the review ends.
+flow = app.resource("orders_per_minute", limit=3, window=timedelta(minutes=1))
 
 
 def exposure(trade: Trade):
-    """Describe both changes to make together when a trade books."""
+    """Admit the order rate and both sides of the position together."""
     # A long position leaves less room to buy and more room to sell.
     # With a limit of 100 in each direction, buying 20 shares at 1 leaves
     # 80 on ABC/buy and 120 on ABC/sell. A sale reverses the two roles.
     side, opposite = ("/buy", "/sell") if trade.quantity > 0 else ("/sell", "/buy")
-    # Both legs count shares. The capacity's price field converts them to
+    # Both legs count shares. The resource's price field converts them to
     # cents, so the policy never has to multiply by the current price.
     shares = abs(trade.quantity)
-    yield room.consume(trade.symbol + side, shares)
-    yield room.credit(trade.symbol + opposite, shares)
+    yield flow.consume(key=trade.symbol)
+    yield room.consume(shares, key=trade.symbol + side)
+    yield room.credit(shares, key=trade.symbol + opposite)
 
 
-# Each order ID gets one binding. Materialize checks the allocation against
+# Each order ID gets one binding. DDIR checks all three claims against
 # competing orders at admission. Python never reads a balance and writes
 # back a new one, which would let two buyers spend the same room.
-@app.workflow(over=requests, reads=[resolutions], final=True, allocation=exposure)
-async def book(ctx: Ctx, trade: Trade) -> Receipt:
+@app.decision(over=requests, reads=[resolutions], admission=exposure)
+def book(ctx: DecisionCtx, trade: Trade) -> Receipt:
     review = None
     if trade.review_ms:
         # Review starts only if the order fits. While pending, it holds the

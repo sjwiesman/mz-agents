@@ -1,0 +1,627 @@
+{
+  "cohorts": 1,
+  "seconds": 12,
+  "workers": 6,
+  "live": true,
+  "coverage": {
+    "Aurora": "all",
+    "Joliet": "all",
+    "Elgin": "dry_only"
+  },
+  "frames": [
+    {
+      "title": "Missed departure",
+      "detail": "Each depot has three dry loads and one chilled load. Elgin lacks refrigeration.",
+      "loads": [
+        [
+          "Au-000-1",
+          "Aurora",
+          false,
+          "ready"
+        ],
+        [
+          "Au-000-2",
+          "Aurora",
+          false,
+          "ready"
+        ],
+        [
+          "Au-000-3",
+          "Aurora",
+          false,
+          "ready"
+        ],
+        [
+          "Au-000-4",
+          "Aurora",
+          true,
+          "ready"
+        ],
+        [
+          "El-000-1",
+          "Elgin",
+          false,
+          "ready"
+        ],
+        [
+          "El-000-2",
+          "Elgin",
+          false,
+          "ready"
+        ],
+        [
+          "El-000-3",
+          "Elgin",
+          false,
+          "ready"
+        ],
+        [
+          "El-000-4",
+          "Elgin",
+          true,
+          "blocked"
+        ],
+        [
+          "Jo-000-1",
+          "Joliet",
+          false,
+          "ready"
+        ],
+        [
+          "Jo-000-2",
+          "Joliet",
+          false,
+          "ready"
+        ],
+        [
+          "Jo-000-3",
+          "Joliet",
+          false,
+          "ready"
+        ],
+        [
+          "Jo-000-4",
+          "Joliet",
+          true,
+          "ready"
+        ]
+      ],
+      "usage": {},
+      "states": {
+        "ready": 11,
+        "review": 0,
+        "booked": 0,
+        "blocked": 1
+      },
+      "elapsed": 12.13,
+      "decisions": {}
+    },
+    {
+      "title": "Courier bids",
+      "detail": "Each depot can hold three $100 runs per group. Excess bids get a final refusal.",
+      "loads": [
+        [
+          "Au-000-1",
+          "Aurora",
+          false,
+          "ready"
+        ],
+        [
+          "Au-000-2",
+          "Aurora",
+          false,
+          "review"
+        ],
+        [
+          "Au-000-3",
+          "Aurora",
+          false,
+          "review"
+        ],
+        [
+          "Au-000-4",
+          "Aurora",
+          true,
+          "review"
+        ],
+        [
+          "El-000-1",
+          "Elgin",
+          false,
+          "review"
+        ],
+        [
+          "El-000-2",
+          "Elgin",
+          false,
+          "review"
+        ],
+        [
+          "El-000-3",
+          "Elgin",
+          false,
+          "review"
+        ],
+        [
+          "El-000-4",
+          "Elgin",
+          true,
+          "blocked"
+        ],
+        [
+          "Jo-000-1",
+          "Joliet",
+          false,
+          "review"
+        ],
+        [
+          "Jo-000-2",
+          "Joliet",
+          false,
+          "review"
+        ],
+        [
+          "Jo-000-3",
+          "Joliet",
+          false,
+          "ready"
+        ],
+        [
+          "Jo-000-4",
+          "Joliet",
+          true,
+          "review"
+        ]
+      ],
+      "usage": {
+        "Elgin": 300,
+        "Aurora": 300,
+        "Joliet": 300
+      },
+      "states": {
+        "ready": 2,
+        "review": 9,
+        "booked": 0,
+        "blocked": 1
+      },
+      "elapsed": 12.61,
+      "decisions": {
+        "over_limit": 2
+      }
+    },
+    {
+      "title": "Gate closes",
+      "detail": "Joliet closes in the same source transaction as approvals. Its open holds release.",
+      "loads": [
+        [
+          "Au-000-1",
+          "Aurora",
+          false,
+          "ready"
+        ],
+        [
+          "Au-000-2",
+          "Aurora",
+          false,
+          "booked"
+        ],
+        [
+          "Au-000-3",
+          "Aurora",
+          false,
+          "booked"
+        ],
+        [
+          "Au-000-4",
+          "Aurora",
+          true,
+          "booked"
+        ],
+        [
+          "El-000-1",
+          "Elgin",
+          false,
+          "booked"
+        ],
+        [
+          "El-000-2",
+          "Elgin",
+          false,
+          "booked"
+        ],
+        [
+          "El-000-3",
+          "Elgin",
+          false,
+          "booked"
+        ],
+        [
+          "El-000-4",
+          "Elgin",
+          true,
+          "blocked"
+        ],
+        [
+          "Jo-000-1",
+          "Joliet",
+          false,
+          "blocked"
+        ],
+        [
+          "Jo-000-2",
+          "Joliet",
+          false,
+          "blocked"
+        ],
+        [
+          "Jo-000-3",
+          "Joliet",
+          false,
+          "blocked"
+        ],
+        [
+          "Jo-000-4",
+          "Joliet",
+          true,
+          "blocked"
+        ]
+      ],
+      "usage": {
+        "Elgin": 300,
+        "Aurora": 300,
+        "Joliet": 0
+      },
+      "states": {
+        "ready": 1,
+        "review": 0,
+        "booked": 6,
+        "blocked": 5
+      },
+      "elapsed": 13.42,
+      "decisions": {
+        "booked": 6,
+        "over_limit": 2,
+        "superseded": 3
+      }
+    },
+    {
+      "title": "Late arrivals",
+      "detail": "Another dry load arrives at each depot. Only the two open depots can submit.",
+      "loads": [
+        [
+          "Au-000-1",
+          "Aurora",
+          false,
+          "ready"
+        ],
+        [
+          "Au-000-2",
+          "Aurora",
+          false,
+          "booked"
+        ],
+        [
+          "Au-000-3",
+          "Aurora",
+          false,
+          "booked"
+        ],
+        [
+          "Au-000-4",
+          "Aurora",
+          true,
+          "booked"
+        ],
+        [
+          "Au-000-5",
+          "Aurora",
+          false,
+          "ready"
+        ],
+        [
+          "El-000-1",
+          "Elgin",
+          false,
+          "booked"
+        ],
+        [
+          "El-000-2",
+          "Elgin",
+          false,
+          "booked"
+        ],
+        [
+          "El-000-3",
+          "Elgin",
+          false,
+          "booked"
+        ],
+        [
+          "El-000-4",
+          "Elgin",
+          true,
+          "blocked"
+        ],
+        [
+          "El-000-5",
+          "Elgin",
+          false,
+          "ready"
+        ],
+        [
+          "Jo-000-1",
+          "Joliet",
+          false,
+          "blocked"
+        ],
+        [
+          "Jo-000-2",
+          "Joliet",
+          false,
+          "blocked"
+        ],
+        [
+          "Jo-000-3",
+          "Joliet",
+          false,
+          "blocked"
+        ],
+        [
+          "Jo-000-4",
+          "Joliet",
+          true,
+          "blocked"
+        ],
+        [
+          "Jo-000-5",
+          "Joliet",
+          false,
+          "blocked"
+        ]
+      ],
+      "usage": {
+        "Elgin": 300,
+        "Aurora": 300,
+        "Joliet": 0
+      },
+      "states": {
+        "ready": 3,
+        "review": 0,
+        "booked": 6,
+        "blocked": 6
+      },
+      "elapsed": 13.96,
+      "decisions": {
+        "booked": 6,
+        "over_limit": 5,
+        "superseded": 3
+      }
+    },
+    {
+      "title": "Window clears",
+      "detail": "The original bookings stand. Their charges have aged out of the rolling allowance.",
+      "loads": [
+        [
+          "Au-000-1",
+          "Aurora",
+          false,
+          "ready"
+        ],
+        [
+          "Au-000-2",
+          "Aurora",
+          false,
+          "booked"
+        ],
+        [
+          "Au-000-3",
+          "Aurora",
+          false,
+          "booked"
+        ],
+        [
+          "Au-000-4",
+          "Aurora",
+          true,
+          "booked"
+        ],
+        [
+          "Au-000-5",
+          "Aurora",
+          false,
+          "ready"
+        ],
+        [
+          "El-000-1",
+          "Elgin",
+          false,
+          "booked"
+        ],
+        [
+          "El-000-2",
+          "Elgin",
+          false,
+          "booked"
+        ],
+        [
+          "El-000-3",
+          "Elgin",
+          false,
+          "booked"
+        ],
+        [
+          "El-000-4",
+          "Elgin",
+          true,
+          "blocked"
+        ],
+        [
+          "El-000-5",
+          "Elgin",
+          false,
+          "ready"
+        ],
+        [
+          "Jo-000-1",
+          "Joliet",
+          false,
+          "blocked"
+        ],
+        [
+          "Jo-000-2",
+          "Joliet",
+          false,
+          "blocked"
+        ],
+        [
+          "Jo-000-3",
+          "Joliet",
+          false,
+          "blocked"
+        ],
+        [
+          "Jo-000-4",
+          "Joliet",
+          true,
+          "blocked"
+        ],
+        [
+          "Jo-000-5",
+          "Joliet",
+          false,
+          "blocked"
+        ]
+      ],
+      "usage": {
+        "Elgin": 0,
+        "Aurora": 0,
+        "Joliet": 0
+      },
+      "states": {
+        "ready": 3,
+        "review": 0,
+        "booked": 6,
+        "blocked": 6
+      },
+      "elapsed": 25.07,
+      "decisions": {
+        "booked": 6,
+        "over_limit": 5,
+        "superseded": 3
+      }
+    },
+    {
+      "title": "Recovery round",
+      "detail": "New requests compete for restored capacity. The desk can see every remaining load.",
+      "loads": [
+        [
+          "Au-000-1",
+          "Aurora",
+          false,
+          "booked"
+        ],
+        [
+          "Au-000-2",
+          "Aurora",
+          false,
+          "booked"
+        ],
+        [
+          "Au-000-3",
+          "Aurora",
+          false,
+          "booked"
+        ],
+        [
+          "Au-000-4",
+          "Aurora",
+          true,
+          "booked"
+        ],
+        [
+          "Au-000-5",
+          "Aurora",
+          false,
+          "booked"
+        ],
+        [
+          "El-000-1",
+          "Elgin",
+          false,
+          "booked"
+        ],
+        [
+          "El-000-2",
+          "Elgin",
+          false,
+          "booked"
+        ],
+        [
+          "El-000-3",
+          "Elgin",
+          false,
+          "booked"
+        ],
+        [
+          "El-000-4",
+          "Elgin",
+          true,
+          "blocked"
+        ],
+        [
+          "El-000-5",
+          "Elgin",
+          false,
+          "booked"
+        ],
+        [
+          "Jo-000-1",
+          "Joliet",
+          false,
+          "booked"
+        ],
+        [
+          "Jo-000-2",
+          "Joliet",
+          false,
+          "booked"
+        ],
+        [
+          "Jo-000-3",
+          "Joliet",
+          false,
+          "booked"
+        ],
+        [
+          "Jo-000-4",
+          "Joliet",
+          true,
+          "ready"
+        ],
+        [
+          "Jo-000-5",
+          "Joliet",
+          false,
+          "ready"
+        ]
+      ],
+      "usage": {
+        "Elgin": 100,
+        "Aurora": 200,
+        "Joliet": 300
+      },
+      "states": {
+        "ready": 2,
+        "review": 0,
+        "booked": 12,
+        "blocked": 1
+      },
+      "elapsed": 26.31,
+      "decisions": {
+        "booked": 12,
+        "over_limit": 7,
+        "superseded": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+-- Can the whole request fit?
+--
+-- The loader gives this rule a private name at each decision point.
+-- STAGE_requests names candidates in order. STAGE_legs has one row per
+-- (request, partition) with a gross requirement and a signed change,
+-- both in units. STAGE_room holds (available value, price per unit).
+-- A candidate with no charges passes. Releasing a hold needs no price.
+let STAGE_needs = STAGE_legs | map((t, (k, n, d)) -> (k, (t, n, d)));
+let STAGE_missing = STAGE_needs(k, (t, n, _)) * !STAGE_room(k, _) * @gt(n, 0) |- (t, ()) | distinct;
+let STAGE_ready = STAGE_requests(t, _) * !STAGE_missing(t, _) |- (t, ());
+
+-- Price the candidate legs. Keep gross and net separate.
+-- Moving five units from A back to A changes the balance by zero but
+-- still requires five available units. A credit never needs headroom.
+let STAGE_priced = STAGE_needs | join(STAGE_room, (k, ((t, n, d), (free, p))) ->
+    (t, (k, (n, p) mul, (d, p) mul, free)));
+let STAGE_debits = STAGE_priced | join(STAGE_ready, (t, ((k, n, _, free), _)) -> (k, (t, n, free)))
+    | filter((_, (_, n, _)) -> (n, 0) gt);
+
+-- Only earlier winners on the same partition can affect this debit.
+-- A first pass may count a request that failed elsewhere. Removing all
+-- its legs can make a later request fit. Each iteration settles at least
+-- the next unresolved request because the dependency points strictly
+-- backwards in ticket or operation order.
+STAGE_fit: {
+    let passing = STAGE_ready - rejected;
+    let delta = STAGE_priced | join(passing, (t, ((k, _, change, _), _)) -> (k, (t, change)));
+    let prior = STAGE_debits | join(delta)
+        | filter((_, ((t, _, _), (other, _))) -> (other, t) lt)
+        | map((k, ((t, _, _), (_, amount))) -> ((t, k), amount)) | sum;
+
+    -- Empty sums have no row. Test those requests against opening room.
+    let gross = STAGE_debits | map((k, (t, n, free)) -> ((t, k), (n, free)));
+    let first = gross(pair, v) * !prior(pair, _) |- (pair, v);
+    let rest = gross | join(prior, (pair, ((n, free), used)) -> (pair, (n, (free, used) sub)));
+    set rejected = first + rest | filter((_, (n, free)) -> (n, free) gt)
+        | map(((t, _), _) -> (t, ())) | distinct;
+}
+let STAGE_wins = STAGE_fit::passing;
+let STAGE_losses = STAGE_fit::rejected;

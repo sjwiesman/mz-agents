@@ -17,7 +17,12 @@ async def main():
             demo.db.execute("INSERT INTO sim.orders (id, symbol, quantity) VALUES (%s, 'ABC', %s)", (key, quantity))
 
         def balances():
-            return dict(demo.rows("SELECT partition_key, available FROM capacity_usage"))
+            return dict(
+                demo.rows(
+                    "SELECT CASE WHEN source='app.limits' THEN partition_key ELSE source END, available "
+                    "FROM capacity_usage"
+                )
+            )
 
         async def expect(key, value):
             async with asyncio.timeout(45):
@@ -33,8 +38,8 @@ async def main():
         async with asyncio.timeout(45):
             while not (pending := demo.rows("SELECT admission_id FROM app.pending_trades")):
                 await asyncio.sleep(0.1)
-        assert balances() == {"ABC/buy": 30, "ABC/sell": 120}
-        print("B awaits approval. Only its buy side is reserved.", balances())
+        assert balances() == {"ABC/buy": 30, "ABC/sell": 120, "orders_per_minute": 1}
+        print("B awaits approval. Its buy side and one order slot are reserved.", balances())
 
         demo.db.execute("INSERT INTO sim.ticks VALUES ('ABC',2,2)")
         async with asyncio.timeout(45):
@@ -43,13 +48,21 @@ async def main():
         # Approval honors the original admission even when the mark has risen.
         demo.db.execute("INSERT INTO sim.reviews VALUES (%s, 'vote-b', 'risk-desk', true, true)", (pending[0][0],))
         await expect("B", "booked")
-        assert balances() == {"ABC/buy": -40, "ABC/sell": 240}
+        assert balances() == {"ABC/buy": -40, "ABC/sell": 240, "orders_per_minute": 1}
 
         place("C", 1)
         await expect("C", "insufficient")
         place("D", -25)
         await expect("D", "expired")
-        assert balances() == {"ABC/buy": -40, "ABC/sell": 240}
+        assert balances() == {"ABC/buy": -40, "ABC/sell": 240, "orders_per_minute": 1}
+
+        # D released the last slot. E can sell one share. F has plenty
+        # of exposure room, but no more slots. Neither leg of F posts.
+        place("E", -1)
+        await expect("E", "booked")
+        place("F", -1)
+        await expect("F", "insufficient")
+        assert balances() == {"ABC/buy": -38, "ABC/sell": 238, "orders_per_minute": 0}
 
 
 if __name__ == "__main__":

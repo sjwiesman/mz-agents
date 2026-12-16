@@ -58,3 +58,9 @@ output "assigned" = assigned | map((id, (job, call)) ->
 let reservations = assigned(id, (Service(r), _)) * requested_costs(r, cost)
     |- (id, (r, cost));
 set outstanding = open_costs + reservations;
+
+-- Publish the same closing balance the next cut will open with.
+let start_costs = reservations | map((_, (_, (k, n, _))) -> (k, n)) | sum;
+let idle_room = after_local - (after_local | join(start_costs, (k, (v, _)) -> (k, v)));
+let reserved_room = after_local | join(start_costs, (k, ((a, p, n, h), u)) -> (k, (a, p, n, (h, u) add)));
+output "balances" = idle_room + reserved_room | map((k, v) -> ((k, (0, 0) range), v));
