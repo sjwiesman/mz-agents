@@ -54,6 +54,8 @@ The [awaitable admission proposal](docs/plans/2026-12-15-awaitable-admission.md)
 
 [The design](docs/plans/2026-12-16-continuous-assignment.md) proposes an exclusive pool with movable assignments. Run `uv run pytest -q research/ddir/planning` for the graph and certificate checks. The next experiment is a read-only dispatch board comparing exact re-solving with incremental checks.
 
+[Use cases and quotas](docs/plans/2026-12-16-assignment-use-cases.md) adds tests for alternative matches, marginal capacity and the DDIR explanation rewrite. Compare the full closure with strongly connected components and two searches before scaling up the advisory views.
+
 ## Reference material
 
 The [SQL implementation notes](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/PLAN.md) describe SQL-specific tests and studies. The [formal model](formal/MODEL.md) defines the shared semantics. Run `formal/spec/check.sh` and `formal/lean/check.sh` after changes.

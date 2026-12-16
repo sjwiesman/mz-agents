@@ -6,6 +6,8 @@ The design has a useful division of labor. A solver searches for a better plan. 
 
 [Two executable studies](../../research/ddir/planning/) test the checks against exhaustive search. They run independently of the installed engine. The SDK and runtime changes below are proposals.
 
+[Additional use cases and evidence](2026-12-16-assignment-use-cases.md) covers assignments that stay unchanged while their alternatives change, two-sided quotas and [an executable DDIR explanation](2026-12-16-assignment-use-cases.md#a-note-for-astra-on-ddir-explain).
+
 ## A morning at a dispatch desk
 
 One delivery wave has three jobs and three drivers. A driver can take one job in this wave. Alice has a refrigerated van. Bob may have a loading permit. Carol is free.

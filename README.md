@@ -18,6 +18,8 @@ On `prototype/awaitable-admission`, [run the grant experiment](research/ddir/gra
 
 [Continuous assignment](docs/plans/2026-12-16-continuous-assignment.md) proposes movable admission for delivery jobs and driver slots. The [DDIR studies](research/ddir/planning/) check an optimizer's answer and find missing qualifications that would cover another job.
 
+[Twelve assignment use cases](docs/plans/2026-12-16-assignment-use-cases.md) explore ambiguous payments, reviewer quotas and staffing. The [explanation study](docs/plans/2026-12-16-assignment-use-cases.md#a-note-for-astra-on-ddir-explain) shows which source rows support a competing match.
+
 ## Where DDIR differs from SQL
 
 Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30). See the [implementation plan](docs/plans/2026-12-15-ddir-runtime.md) and [side-by-side measurements](docs/ddir-evaluation.md). Keep this list current whenever a runtime change affects the comparison.

@@ -1,0 +1,75 @@
+-- What can change when jobs and resources have quotas?
+--
+-- Example: a submission needs up to two independent reviews. Each
+-- reviewer has a quota, and a reviewer may take a given paper only once.
+-- Inputs are complete sets. The caller provides a feasible selection,
+-- removes fixed pairs from eligibility and subtracts their use at both
+-- endpoints. Each ID belongs to exactly one pool, quotas are nonnegative
+-- and every pair lies within a pool. The score here counts pairs only.
+let now = input 0 : ((),int);
+let jobs = input 1 : (int,(int,int));       -- job -> (pool, requested count)
+let resources = input 2 : (int,(int,int));  -- resource -> (pool, quota)
+let eligible = input 3 : (int,int);         -- job -> resource
+let selected = input 4 : (int,int);         -- movable job -> resource
+let questions = input 5 : (int,int);        -- possible new pair
+
+-- Draw a directed graph of possible changes. Vertex tags distinguish
+-- (0,pool) source, (1,job), (2,resource) and (3,pool) sink. The path
+-- source -> paper -> reviewer -> sink assigns one additional review.
+-- A selected pair can only run backward, to undo that assignment.
+let unused = eligible(j,r) * !selected(j,r) |- ((1,j),(2,r));
+let undo = selected(j,r) |- ((2,r),(1,j));
+
+-- Counts omit keys with no use. A free quota creates a forward arc.
+-- Each used unit makes a reverse move possible. A partly filled quota
+-- has both arcs. There is no need to fabricate numbered copies of slots.
+let loads = selected | map((j,_) -> (j,())) | count;
+let busy = selected | map((_,r) -> (r,())) | count;
+let empty_job = jobs(j,(p,q)) * @gt(q,0) * !loads(j,_) |- ((0,p),(1,j));
+let room_job = jobs(j,(p,q)) * loads(j,n) * @lt(n,q) |- ((0,p),(1,j));
+let used_job = jobs(j,(p,_)) * loads(j,_) |- ((1,j),(0,p));
+let idle = resources(r,(p,q)) * @gt(q,0) * !busy(r,_) |- ((2,r),(3,p));
+let room = resources(r,(p,q)) * busy(r,n) * @lt(n,q) |- ((2,r),(3,p));
+let used = resources(r,(p,_)) * busy(r,_) |- ((3,p),(2,r));
+let arcs = unused + undo + empty_job + room_job + used_job + idle + room + used;
+
+-- This small reference materializes every reachable pair in a pool.
+-- It exposes both paths and cycles. Large pools need only two searches
+-- and strongly connected components, since the full closure can be dense.
+paths: {
+    let longer = connected | map((a,b) -> (b,a))
+        | join(arcs, (_, (a,c)) -> (a,c));
+    set connected = arcs + longer | distinct;
+}
+let reach = paths::connected;
+
+-- A path from source to sink means the supplied plan can already grow.
+-- Suppress all conclusions about maximum plans until repair completes.
+let repair = reach((0,p),(3,p)) |- (p,());
+let ready = jobs(j,(p,_)) * !repair(p,_) |- (j,p);
+
+-- Is a pair fixed across ALL maximum-count solutions? Exchanging
+-- along a cycle preserves the count. A reversed selected arc r -> j
+-- is replaceable iff j can get back to r. Conversely, a forward
+-- unselected arc j -> r can enter iff r can get back to j. Cycles
+-- through source or sink also count, even with unmatched endpoints.
+let forced = selected(j,r) * ready(j,_) * !reach((1,j),(2,r)) |- (j,r);
+let replaceable = selected(j,r) * ready(j,_) * reach((1,j),(2,r)) |- (j,r);
+let possible = eligible(j,r) * ready(j,_) * !selected(j,r) * reach((2,r),(1,j)) |- (j,r);
+let optional = replaceable + possible;
+let excluded = eligible(j,r) * ready(j,_) * !selected(j,r) * !possible(j,r) |- (j,r);
+
+-- A new pair might join two reachable regions. A unit of extra quota
+-- instead adds a direct arc from one resource to the sink. Each result
+-- is a separate one-change experiment. Their benefits need not add.
+let useful = questions(j,r) * ready(j,p) * resources(r,(p,_)) * !eligible(j,r)
+    * reach((0,p),(1,j)) * reach((2,r),(3,p)) |- (j,r);
+let capacity = resources(r,(p,_)) * reach((0,p),(2,r)) * !repair(p,_) |- (r,p);
+-- The first export is the target of the server's explain transform.
+-- Ask for one optional pair to see the rows supporting an exchange.
+output "optional" = optional;
+output "repair" = repair;
+output "forced" = forced;
+output "excluded" = excluded;
+output "useful" = useful;
+output "capacity" = capacity;
