@@ -283,3 +283,30 @@ theorem guard_equivalent (prior batch : List Tx) (guesses : List Verdict)
   rw [equivalent prior batch guesses size, guard_serial _ _ valid sep]
 
 end MzAgents.Resolver
+
+namespace MzAgents.Grant
+
+/-- Any subset of a valid calendar remains valid when refusals remove rows
+    and promotion retains exactly the held interval. -/
+def Calendar (active : Nat → Prop) (lo hi : Nat → Nat) : Prop :=
+  ∀ i j, active i → active j → i ≠ j → hi i ≤ lo j ∨ hi j ≤ lo i
+
+theorem settle_subset (before after : Nat → Prop) (lo hi : Nat → Nat)
+    (safe : Calendar before lo hi) (kept : ∀ i, after i → before i) :
+    Calendar after lo hi := by
+  intro i j ai aj ne
+  exact safe i j (kept i ai) (kept j aj) ne
+
+/-- Adding one compatible interval preserves all older promises. -/
+theorem reserve (active : Nat → Prop) (lo hi : Nat → Nat) (k : Nat)
+    (safe : Calendar active lo hi)
+    (fits : ∀ i, active i → hi k ≤ lo i ∨ hi i ≤ lo k) :
+    Calendar (fun i => active i ∨ i = k) lo hi := by
+  intro i j ai aj ne
+  rcases ai with ai | rfl <;> rcases aj with aj | rfl
+  · exact safe i j ai aj ne
+  · exact (fits i ai).symm
+  · exact fits j aj
+  · exact False.elim (ne rfl)
+
+end MzAgents.Grant

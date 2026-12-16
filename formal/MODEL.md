@@ -183,3 +183,14 @@ For sampled stock the start pin must cover every retiring settlement on
 that lane. A busy purchase or a later settlement invalidates the whole
 sample. A usable sample retires each covered charge once. Permanent
 acquisition identity remains separate from the transient charge.
+
+### Awaitable admission experiment
+
+[Grant](spec/Grant.tla) interleaves four single-use requests with a shared
+two-unit bound and half-open intervals. A grant owns the whole bundle until
+pre-send cancellation or settlement. Dispatch protects it against withdrawal.
+Only the matching generation may answer. Refusal releases the bundle and
+success preserves its footprint. Expiry wins at equality for waiting requests.
+The model abstracts priority, valuation and provider transport. The Lean
+calendar lemmas prove that a compatible addition and any subset of unchanged
+intervals preserve exclusion. The separate pricing tests cover signed exposure.

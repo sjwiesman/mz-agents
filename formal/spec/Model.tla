@@ -1,4 +1,5 @@
 ------------------------------- MODULE Model --------------------------------
+\* Grant.tla checks protected execution and interval conflicts for the admission experiment.
 \* Guard.tla checks the single-owner specialization against this version rule.
 \* The full serial rule still applies to overlapping writers and lane charges.
 \* Dispatch.tla checks the slot and epoch guard before a settlement enters this prefix.
