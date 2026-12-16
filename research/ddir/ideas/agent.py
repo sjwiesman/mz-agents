@@ -21,10 +21,13 @@ class Assessment(BaseModel):
     uncertain: bool
 
 
+class Selection(BaseModel):
+    suppliers: list[int]
+
+
 async def suggestions(text: str, offers: list[int], catalog: set[int]) -> list[int]:
     app = App("procurement")
     source = app.view("bulletins", "id", Bulletin)
-    staged = []
 
     @app.observable()
     async def model(req: Request) -> Reply:
@@ -42,10 +45,11 @@ async def suggestions(text: str, offers: list[int], catalog: set[int]) -> list[i
     )
 
     @app.workflow(over=source, loops=[reader])
-    async def review(ctx, row: Bulletin) -> Assessment:
+    async def review(ctx, row: Bulletin) -> Selection:
         result = await run_agent(ctx, reader, row.text, bindings=row)
-        staged[:] = [Suggestion.model_validate(p.arguments).supplier for p in result.proposals]
-        return result.output
+        if result.output.uncertain:
+            return Selection(suppliers=[])
+        return Selection(suppliers=[Suggestion.model_validate(p.arguments).supplier for p in result.proposals])
 
     job = pb.Invoke(fn=review.name, owner="review:1", args=Bulletin(text=text).model_dump_json())
     ledger = Ledger(app, job)
@@ -59,6 +63,7 @@ async def suggestions(text: str, offers: list[int], catalog: set[int]) -> list[i
         return pb.Frame(values=pb.Values(observations=[value]))
 
     verified = ledger.verify(await evaluate(app, job, exchange))
+    staged = Selection.model_validate_json(verified[-1].result or "").suppliers
     if any(p.declarations for p in verified) or len(set(staged)) != len(staged) or not set(staged) <= catalog:
         raise ValueError("invalid options")
     return staged

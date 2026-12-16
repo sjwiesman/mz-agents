@@ -1,0 +1,35 @@
+-- Grant at most one option per request and at most one owner per unit.
+-- Each option is a complete, nonempty set of required unit keys. The
+-- request ID is its rank and the option index is preference order.
+-- Preserve the accepted footprint even if the source replaces the list.
+let now = input 0 : ((),int);
+let claims = input 1 : ((int,int),int);
+let supply = input 2 : (int,());
+var past : (int,int);
+var occupied : (int,(int,int));
+let required = claims((r,o),u) * !past(r,_) |- ((r,o),u);
+let free = supply(u,_) * !occupied(u,_) |- (u,());
+let missing = required(k,u) * !free(u,_) |- (k,()) | distinct;
+let viable = required(k,u) * !missing(k,_) |- (k,u);
+let options = viable | map((k,_) -> (k,())) | distinct;
+
+-- An earlier option can veto another because it represents the same
+-- instruction or because the two bundles intersect. A losing alternative
+-- consumes nothing. This order can strand a later single-choice request.
+let on_unit = viable | map((k,u) -> (u,k));
+let pairs = on_unit(u,(r,o)) * on_unit(u,(s,p)) * @lt(r,s) |- ((r,o),(s,p));
+let per_order = options | map(((r,o),_) -> (r,o));
+let siblings = per_order(r,o) * per_order(r,p) * @lt(o,p) |- ((r,o),(r,p));
+let edges = pairs + siblings | distinct;
+resolve: {
+    let wins = options - (options | join(lost, (k,_) -> (k,())));
+    set lost = edges | join(wins, (_, (other,_)) -> (other,())) | distinct;
+}
+let selected = resolve::wins | map(((r,o),_) -> (r,o));
+let postings = selected(r,o) * viable((r,o),u) |- (u,(r,o));
+let bindings = past + selected;
+let taken = occupied + postings;
+set past = bindings;
+set occupied = taken;
+output "booked" = bindings;
+output "owners" = taken;
