@@ -10,7 +10,7 @@
 -- and the exact question come from the same winning node as its reads.
 struct Request = { kind: int, name: Text, key: Text, target: Text, update: int, delay: int };
 struct Intent = { position: int, resource: Text, request: Request, awaited: int, expected: Text };
-let intents = input 11 : (Ticket, (Question, Intent));
+let intents = input "intents" : (Ticket, (Question, Intent));
 var uses : (NodeKey, Intent);
 let offered = owners | join(intents, (_, (o, (q, intent))) -> ((o, q), intent));
 let carry = uses - (uses | join(touched, (n, (intent, _)) -> (n, intent)));

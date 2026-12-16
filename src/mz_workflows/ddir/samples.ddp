@@ -7,7 +7,7 @@
 --
 -- A definitive provider outcome belongs to its original assignment.
 -- Skips have no settlement and cannot retire any charge.
-let settlements = input 12 : (AssignmentId, (Text, Record));
+let settlements = input "settlements" : (AssignmentId, (Text, Record));
 let external = settlements
     | join(busy, (_, ((r, answer), (fn, key))) -> ((fn, key, r), answer))
     | filter(((fn, key, r), _) -> ((fn len, 0) eq, (key, r) eq) all)
@@ -35,7 +35,7 @@ var unsettled : (Text, (int, int, Text, Text, int));
 let newly_due = applied_stock | map((_, v) -> ((), v))
     | join(tick, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
 let awaiting = unsettled + newly_due;
-let reports = input 27 : (AssignmentId, (Text, int, Millis));
+let reports = input "reports" : (AssignmentId, (Text, int, Millis));
 let valid_reports = reports | join(busy)
     | filter((_, ((k, _, _), (fn, r))) -> ((fn len, 0) eq, (k, r) eq) all)
     | map(((_, start), ((k, amount, end), _)) -> (k, (start, amount, end)));

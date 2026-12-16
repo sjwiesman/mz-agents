@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import NamedTuple
 from uuid import uuid4
 
 from psycopg import AsyncConnection
@@ -21,7 +22,37 @@ from .codec import Update
 from .providers import Check, Settlement, answers, costs, deliver, intents, local_history
 from .server import RESOLVER, ROOT, Server, pulse, server
 
-INPUTS = 29
+INPUTS = (
+    "accesses",
+    "bindings",
+    "blocked_sources",
+    "branches",
+    "calls",
+    "clock",
+    "costs",
+    "done",
+    "evidence",
+    "final_names",
+    "intents",
+    "inverses",
+    "labels",
+    "legs",
+    "limits",
+    "local_names",
+    "measured",
+    "members",
+    "negatives",
+    "nonce",
+    "proposals",
+    "quotes",
+    "reports",
+    "returns",
+    "rows",
+    "settlements",
+    "slots",
+    "stock",
+    "tick",
+)
 PARTS = (
     "inputs",
     "samples",
@@ -49,7 +80,30 @@ class Assignment:
     args: str
 
 
-type Question = tuple[str, str]
+class Question(NamedTuple):
+    fn: str
+    args: str
+
+
+class Node(NamedTuple):
+    result: str
+    deadline: int
+    gap: int
+
+
+class Read(NamedTuple):
+    position: int
+    source: str
+    key: str
+    value: str
+    blocked: int
+
+
+class Edge(NamedTuple):
+    position: int
+    child: Question
+    expected: str
+    seal: int
 
 
 @dataclass
@@ -59,12 +113,12 @@ class Completion:
     cached: dict[str, tuple[Question, str]]
 
     def question(self, node: Proof) -> Question:
-        return (node.fn, "" if node.fn == self.job.owner[0] else node.args)
+        return Question(node.fn, "" if node.fn == self.job.owner[0] else node.args)
 
     def changes(self, ticket: int, epoch: int, app: App):
         job = self.job
-        yield from pulse(8, (job.slot, job.epoch), (), epoch)
-        yield from pulse(0, (ticket, job.owner, 1), (job.epoch, epoch, self.proofs[-1].eid), epoch)
+        yield from pulse("done", (job.slot, job.epoch), (), epoch)
+        yield from pulse("accesses", (ticket, job.owner, 1), (job.epoch, epoch, self.proofs[-1].eid), epoch)
 
         if isinstance(root := self.proofs[-1], FinalProof):
             yield from decision(app, job, root, ticket, epoch)
@@ -80,22 +134,22 @@ class Completion:
                 raise ProtocolError("inconsistent results for one question")
             unique[q] = node
         for q, node in unique.items():
-            yield from pulse(4, ticket, (q, (node.result or "", node.deadline or 0, int(node.gap))), epoch)
+            yield from pulse("returns", ticket, (q, Node(node.result or "", node.deadline or 0, int(node.gap))), epoch)
             for pos, source, key, value, blocked in node.reads:
-                yield from pulse(5, ticket, (q, (pos, source, key, value or "", int(blocked))), epoch)
+                yield from pulse("evidence", ticket, (q, Read(pos, source, key, value or "", int(blocked))), epoch)
             for d in node.declarations:
                 for lane, n in (d.allocation or {}).items():
-                    yield from pulse(24, ticket, (q, (d.resource, d.payload, lane, n)), epoch)
+                    yield from pulse("quotes", ticket, (q, (d.resource, d.payload, lane, n)), epoch)
                     if sample := sampling(app, d, lane):
-                        yield from pulse(26, ticket, (q, (d.resource, d.payload, lane, n, sample)), epoch)
+                        yield from pulse("stock", ticket, (q, (d.resource, d.payload, lane, n, sample)), epoch)
             for cost in costs(node, app):
-                yield from pulse(13, ticket, (q, cost), epoch)
+                yield from pulse("costs", ticket, (q, cost), epoch)
             for intent in intents(node, app):
-                yield from pulse(11, ticket, (q, intent), epoch)
+                yield from pulse("intents", ticket, (q, intent), epoch)
             for pos, child in node.children.items():
                 target, result = answers[child]
                 seal = node.proposal is not None and pos == max(node.children)
-                yield from pulse(10, ticket, (q, (pos, target, result, int(seal))), epoch)
+                yield from pulse("calls", ticket, (q, Edge(pos, target, result, int(seal))), epoch)
 
 
 async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment) -> Completion:
@@ -115,7 +169,7 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
         if frame.HasField("lookup"):
             lookup = frame.lookup
             ledger.check_lookup(lookup)
-            question = (lookup.fn, lookup.args)
+            question = Question(lookup.fn, lookup.args)
             hits = await db.peek("seals" if lookup.step else "reuse", job.epoch, (job.owner, question))
             hit = None
             if hits:
@@ -184,11 +238,13 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
     tails = {name: await db.tail(name) for name in TAILS}
     slots = {}
     pins = {}
-    pending = [(3, Update(fn.driver.name, (fn.name, fn.source))) for fn in app.functions.values() if fn.driver]
-    pending.extend((22, Update(fn.name)) for fn in app.functions.values() if fn.final)
-    pending.extend((23, Update(a.name)) for a in app.actions.values() if a.local)
+    pending = [("bindings", Update(fn.driver.name, (fn.name, fn.source))) for fn in app.functions.values() if fn.driver]
+    pending.extend(("final_names", Update(fn.name)) for fn in app.functions.values() if fn.final)
+    pending.extend(("local_names", Update(a.name)) for a in app.actions.values() if a.local)
     pending.extend(
-        (28, Update(a.name, (a.inverse_of.name, "null"))) for a in app.actions.values() if a.local and a.inverse_of
+        ("inverses", Update(a.name, (a.inverse_of.name, "null")))
+        for a in app.actions.values()
+        if a.local and a.inverse_of
     )
     feedback = False
     millis = clock = 0
@@ -213,7 +269,7 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
             pending.extend(project(app, event.rows, db.epoch + 1))
         elif isinstance(event, Slot):
             slots[event.number] = event.jobs
-            pending.append((7, Update(event.number)))
+            pending.append(("slots", Update(event.number)))
         else:
             replies.append(event)
             # A returned proof must see all source edits already committed
@@ -244,13 +300,13 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
             replies.clear()
         if millis != clock:
             if clock:
-                pending.append((6, Update((), clock, -1)))
-            pending.append((6, Update((), millis)))
+                pending.append(("clock", Update((), clock, -1)))
+            pending.append(("clock", Update((), millis)))
             clock = millis
         epoch = db.epoch + 1
-        pending.extend(pulse(9, (), epoch, epoch))
+        pending.extend(pulse("tick", (), epoch, epoch))
         if app.capacities:
-            pending.extend(pulse(25, (), (uuid4().hex, "insufficient capacity"), epoch))
+            pending.extend(pulse("nonce", (), (uuid4().hex, "insufficient capacity"), epoch))
         await db.advance(pending)
         pending.clear()
         delta = {name: tail.drain(epoch) for name, tail in tails.items()}

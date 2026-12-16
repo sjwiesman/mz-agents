@@ -22,24 +22,24 @@ def test_parallel_assignment(workers):
             queue = {}
             values = {}
             seen = set()
-            changes = [(3, Update("orders", ("quote", "@quote"))), *((7, Update(s)) for s in slots)]
+            changes = [("bindings", Update("orders", ("quote", "@quote"))), *(("slots", Update(s)) for s in slots)]
             for epoch in range(1, 41):
                 # Every completion deliberately leaves its work outstanding.
                 # Include repeated and old completions for the same slot.
-                changes.extend(pulse(9, (), epoch, epoch))
+                changes.extend(pulse("tick", (), epoch, epoch))
                 for slot, (start, _) in list(held.items()):
                     if rng.random() < 0.7:
                         del held[slot]
-                        changes.extend(pulse(8, (slot, start), (), epoch))
-                        changes.extend(pulse(8, (slot, start), (), epoch))
-                    changes.extend(pulse(8, (slot, 0), (), epoch))
+                        changes.extend(pulse("done", (slot, start), (), epoch))
+                        changes.extend(pulse("done", (slot, start), (), epoch))
+                    changes.extend(pulse("done", (slot, 0), (), epoch))
                 for owner in owners:
                     if epoch == 1 or rng.random() < 0.1:
                         k = ("orders", owner[1])
                         if owner in values:
-                            changes.append((1, Update(k, values[owner], -1)))
+                            changes.append(("rows", Update(k, values[owner], -1)))
                         values[owner] = str(epoch)
-                        changes.append((1, Update(k, values[owner])))
+                        changes.append(("rows", Update(k, values[owner])))
                 for owner in owners:
                     if not any(o == owner for _, o in held.values()):
                         queue.setdefault(owner, epoch)

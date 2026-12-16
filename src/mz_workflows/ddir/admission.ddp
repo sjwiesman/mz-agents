@@ -7,14 +7,14 @@
 -- The source projects numbers alongside the original row. Join back to
 -- the unique ready row so a duplicate, even a malformed duplicate, can
 -- never authorize a debit. A missing limit means wait, not zero.
-let limits_in = input 15 : (RowKey, (Text, int, int));
+let limits_in = input "limits" : (RowKey, (Text, int, int));
 let authoritative = ready | map((s, (k, _)) -> ((s, k), ()));
 let supply = sampled + (limits_in | join(authoritative, (_, ((lane, amount, price), _)) -> (lane, (amount, price))));
 -- A single driver can propose a whole page of different business keys.
 struct BusinessKey = { workflow: Text, key: Text };
-let members = input 16 : (Owner, BusinessKey);
-let labels = input 17 : (RowKey, (Text, Json));
-let final_names = input 22 : (Text, ());
+let members = input "members" : (Owner, BusinessKey);
+let labels = input "labels" : (RowKey, (Text, Json));
+let final_names = input "final_names" : (Text, ());
 
 -- A page shares a single ticket. The whole page must pass every check.
 -- Only a success can require review. A shortage binds immediately.
@@ -23,10 +23,10 @@ struct Proposal = {
     success: Json, shortage: Text, pending: int
 };
 struct Leg = { lane: Text, consumed: int, credited: int, pending: int };
-let proposals_in = input 18 : (Ticket, Proposal);
-let legs = input 19 : (Ticket, Leg);
-let branches = input 20 : (Ticket, (ChoiceKey, (int, Json)));
-let negatives = input 21 : (Ticket, BusinessKey) | distinct;
+let proposals_in = input "proposals" : (Ticket, Proposal);
+let legs = input "legs" : (Ticket, Leg);
+let branches = input "branches" : (Ticket, (ChoiceKey, (int, Json)));
+let negatives = input "negatives" : (Ticket, BusinessKey) | distinct;
 let entries = proposals_in | join(owners, (t, (entry, _)) -> (t, entry));
 
 -- Resolve existing holds first. A choice names the exact admission,

@@ -29,15 +29,42 @@ class Request(NamedTuple):
     delay: int
 
 
+class Intent(NamedTuple):
+    position: int
+    resource: str
+    request: Request
+    awaited: int
+    expected: str
+
+
+class Offer(NamedTuple):
+    owner: tuple[str, str]
+    request: Request
+    old: str
+    receipt: str
+    prior: str
+    since: int
+
+
+class Price(NamedTuple):
+    resource: str
+    kind: int
+    target: str
+    lane: tuple[int, str, str]
+    units: int
+    limit: int
+    window: int
+
+
 def costs(node: Proof, app: App):
     limits = {name: (cap, span) for name, cap, span in app.limits()}
     for d in node.declarations:
         kind = MAINTAIN if d.kind == "maintain" else COMMIT
         for lane, (budget, bucket, units) in d.quotes.items():
-            yield d.resource, kind, d.payload, (int(lane == "provider"), budget, bucket), units, *limits[budget]
+            yield Price(d.resource, kind, d.payload, (int(lane == "provider"), budget, bucket), units, *limits[budget])
     for obs in node.observations:
         for budget, bucket, units in obs.quotes.values():
-            yield obs.fingerprint, OBSERVE, obs.args, (1, budget, bucket), units, *limits[budget]
+            yield Price(obs.fingerprint, OBSERVE, obs.args, (1, budget, bucket), units, *limits[budget])
 
 
 def intents(node: Proof, app: App):
@@ -47,10 +74,10 @@ def intents(node: Proof, app: App):
         kind = MAINTAIN if d.kind == "maintain" else COMMIT
         req = Request(kind, d.action, d.key, d.payload, int(d.can_update), delay)
         pos = node.receipt_slots.get(d.pos, d.pos)
-        yield pos, d.resource, req, int(d.awaited), receipts.get(pos, "")
+        yield Intent(pos, d.resource, req, int(d.awaited), receipts.get(pos, ""))
     for obs in node.observations:
         req = Request(OBSERVE, obs.name, "", obs.args, 0, app.observables[obs.name].ttl_ms or -1)
-        yield obs.pos, obs.fingerprint, req, int(obs.expected is None), obs.expected or ""
+        yield Intent(obs.pos, obs.fingerprint, req, int(obs.expected is None), obs.expected or "")
 
 
 class Record(NamedTuple):
@@ -64,7 +91,7 @@ class Record(NamedTuple):
 
 
 RECORD = TypeAdapter(Record)
-OFFER = TypeAdapter(tuple[tuple[str, str], Request, str, str, str, int])
+OFFER = TypeAdapter(Offer)
 
 
 async def answers(db: Server, epoch: int, ledger: Ledger, fetch: pb.Fetch) -> pb.Values:
@@ -123,10 +150,10 @@ class Settlement:
 
     def changes(self, epoch: int, millis: int):
         key = self.slot, self.assignment
-        yield from pulse(8, key, (), epoch)
+        yield from pulse("done", key, (), epoch)
         if self.sample:
             amount, ttl = self.sample
-            yield from pulse(27, key, (self.resource, amount, millis + ttl), epoch)
+            yield from pulse("reports", key, (self.resource, amount, millis + ttl), epoch)
         if self.record:
             record = self.record
             req = Request(*record.request)
@@ -134,8 +161,8 @@ class Settlement:
                 record = record._replace(since=millis)
             if req.kind == OBSERVE and req.delay > 0 and record.success:
                 record = record._replace(expires=millis + req.delay)
-            yield from pulse(12, key, (self.resource, record), epoch)
-            yield from pulse(14, key, (self.usage, millis), epoch)
+            yield from pulse("settlements", key, (self.resource, record), epoch)
+            yield from pulse("measured", key, (self.usage, millis), epoch)
 
 
 async def deliver(db: Server, socket: ServerConnection, app: App, events: asyncio.Queue, job) -> Settlement:

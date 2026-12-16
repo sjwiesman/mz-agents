@@ -43,7 +43,7 @@ def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Conn
 @dataclass
 class Cut:
     time: int
-    rows: list[tuple[int, Update]]
+    rows: list[tuple[str, Update]]
 
 
 async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
@@ -56,9 +56,9 @@ async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
             if source == "":
                 snapshot = t
             elif key is None:
-                pending[t].append((2, Update(source, (), int(diff))))
+                pending[t].append(("blocked_sources", Update(source, (), int(diff))))
             else:
-                pending[t].append((1, Update((source, key), payload, int(diff))))
+                pending[t].append(("rows", Update((source, key), payload, int(diff))))
             continue
         if snapshot is None or t <= snapshot:
             continue

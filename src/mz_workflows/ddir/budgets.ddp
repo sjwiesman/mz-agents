@@ -9,7 +9,7 @@ struct Cost = { lane: Lane, units: int, limit: int, window: Millis };
 struct Price = {
     resource: Text, kind: int, target: Json, lane: Lane, units: int, limit: int, window: Millis
 };
-let costs = input 13 : (Ticket, (Question, Price));
+let costs = input "costs" : (Ticket, (Question, Price));
 var prices : (NodeKey, Price);
 let bids = owners | join(costs, (_, (o, (q, price))) -> ((o, q), price));
 let old_prices = prices - (prices | join(touched, (n, (v, _)) -> (n, v)));
@@ -33,7 +33,7 @@ output "limits" = requested_costs;
 -- quoted, only actual usage stays in the rolling window. A business quote
 -- always stays at face value. The worker cannot enlarge either amount.
 var outstanding : (AssignmentId, (Text, Cost));
-let measured = input 14 : (AssignmentId, (int, Millis));
+let measured = input "measured" : (AssignmentId, (int, Millis));
 let open_costs = outstanding - (outstanding | join(done, (id, (v, _)) -> (id, v)));
 let billed = outstanding | join(measured, (id, ((_, ((lane, name, bucket), units, _, span)), (actual, paid))) ->
     (id, ((lane, name, bucket), units, actual, (paid, span) add)));

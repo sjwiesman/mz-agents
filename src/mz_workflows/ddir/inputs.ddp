@@ -1,12 +1,12 @@
-let slots = input 7 : (int, ());
-let done = input 8 : (AssignmentId, ()) | distinct;
-let tick = input 9 : ((), Epoch);
+let slots = input "slots" : (int, ());
+let done = input "done" : (AssignmentId, ()) | distinct;
+let tick = input "tick" : ((), Epoch);
 
 -- A slot can be busy across many epochs. Only a completion for this exact
 -- (slot, assignment epoch) returns it to the pool. A delayed duplicate
 -- cannot free a slot already serving a different invocation.
 var busy : (AssignmentId, Owner);
-let clock = input 6 : ((), Millis);
+let clock = input "clock" : ((), Millis);
 
 -- When can we use a saved answer?
 --
@@ -25,10 +25,10 @@ let clock = input 6 : ((), Millis);
 -- Sources arrive as signed changes. A missing key is a valid answer. Two
 -- copies, even two identical copies, mean the source cannot answer yet.
 -- A source still loading blocks every key, including keys with no row.
-let rows = input 1 : (RowKey, Json);
-let blocked_sources = input 2 : (Text, ()) | distinct;
+let rows = input "rows" : (RowKey, Json);
+let blocked_sources = input "blocked_sources" : (Text, ()) | distinct;
 -- Map a driver source to the workflow and the public name of its output.
-let bindings = input 3 : (Text, (Text, Text));
+let bindings = input "bindings" : (Text, (Text, Text));
 let drivers = bindings | map((s, (fn, _)) -> (s, fn));
 let names = bindings | map((_, pair) -> pair);
 let counts = rows | map((k, _) -> (k, ())) | count;

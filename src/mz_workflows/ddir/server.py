@@ -36,7 +36,7 @@ class Tail:
 
 
 class Server:
-    def __init__(self, writer: asyncio.StreamWriter, inputs: int):
+    def __init__(self, writer: asyncio.StreamWriter, inputs: tuple[str, ...]):
         self.writer, self.inputs = writer, inputs
         self.epoch = 0
         self.requests = count(1)
@@ -90,16 +90,18 @@ class Server:
         arg = "" if key is None else " " + term(key)
         return await self.request(f"peek mw::{name}{arg} as-of {epoch} as corgi")
 
-    async def advance(self, rows: Iterable[tuple[int, Update]] = ()) -> int:
+    async def advance(self, rows: Iterable[tuple[str, Update]] = ()) -> int:
         """Only the input pump seals epochs. Worker reads may overlap a batch."""
         epoch = self.epoch + 1
         commands = ["open"]
         for channel, row in rows:
+            if channel not in self.inputs:
+                raise ValueError(f"unknown input {channel!r}")
             commands.append(
                 f"feed mw {channel} {term(row.key)} val={term(row.value)} "
                 f"diff={term(row.diff)} time={row.time or epoch}"
             )
-        commands.extend(f"seal mw {i} {epoch + 1}" for i in range(self.inputs))
+        commands.extend(f"seal mw {i} {epoch + 1}" for i in self.inputs)
         # A single barrier flushes all tails for this batch, including empty ones.
         commands.extend(["spin", "shut"])
         await self.request("\n".join(commands))
@@ -107,7 +109,7 @@ class Server:
         return epoch
 
 
-def pulse(channel: int, key: Term, value: Term, epoch: int):
+def pulse(channel: str, key: Term, value: Term, epoch: int):
     """One input row visible only at this epoch."""
     yield channel, Update(key, value, 1, epoch)
     yield channel, Update(key, value, -1, epoch + 1)
@@ -119,7 +121,7 @@ def binary() -> Path:
 
 
 @asynccontextmanager
-async def server(program: str, inputs: int, workers: int = 1) -> AsyncGenerator[Server]:
+async def server(program: str, inputs: tuple[str, ...], workers: int = 1) -> AsyncGenerator[Server]:
     if not binary().is_file():
         raise FileNotFoundError("Build DDIR with scripts/build_ddir.sh or set MZ_WORKFLOWS_DDIR_SERVER")
     process = await asyncio.create_subprocess_exec(

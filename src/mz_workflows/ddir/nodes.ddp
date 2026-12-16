@@ -13,9 +13,9 @@
 struct Node = { result: Text, deadline: Millis, gap: int };
 struct Read = { position: int, source: Text, key: Text, value: Text, blocked: int };
 struct Edge = { position: int, child: Question, expected: Text, seal: int };
-let returns = input 4 : (Ticket, (Question, Node));
-let evidence = input 5 : (Ticket, (Question, Read));
-let calls = input 10 : (Ticket, (Question, Edge));
+let returns = input "returns" : (Ticket, (Question, Node));
+let evidence = input "evidence" : (Ticket, (Question, Read));
+let calls = input "calls" : (Ticket, (Question, Edge));
 
 -- A worker may produce many calls. One OCC write covers the whole batch.
 -- Every join below uses the same winners. A lost ticket leaves no cached

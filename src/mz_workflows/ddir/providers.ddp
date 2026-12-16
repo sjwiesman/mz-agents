@@ -103,7 +103,7 @@ let options = permitted
         })) | min;
 -- Local capacity operations settle in the dataflow. Keep the external
 -- offer index free of calls that must never be sent to a provider.
-let local_names = input 23 : (Text, ());
+let local_names = input "local_names" : (Text, ());
 let local_offers = options | map((r, Offer {
         owner, request = Request { kind, name, key, target, update, delay }, old, receipt, prior, since
     }) -> (name, (r, owner, kind, key, target, update, delay, old, receipt, prior, since)))

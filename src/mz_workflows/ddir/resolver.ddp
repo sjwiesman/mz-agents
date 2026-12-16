@@ -18,7 +18,7 @@
 -- this access accepts. Zero means "only if nobody has written this key".
 struct AccessKey = { ticket: Ticket, key: (Text, Text), writes: int };
 struct Access = { seen: Epoch, epoch: Epoch, value: Text };
-let accesses = input 0 : (AccessKey, Access);
+let accesses = input "accesses" : (AccessKey, Access);
 
 -- At the start of epoch E, heads holds the closing state of E-1.
 -- A missing key has version zero.
