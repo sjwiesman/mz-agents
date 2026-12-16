@@ -1,0 +1,21 @@
+-- Delegation edges are grouped into one proposed bundle per component.
+-- Compute closure over committed *and proposed* edges together. Two
+-- individually harmless calls can form a cycle in the same bundle.
+let now = input 0 : ((),int);
+let committed = input 1 : (int,int);
+let proposed = input 2 : (int,int);
+let links = committed + proposed | distinct;
+paths: {
+    let longer = reached | map((a,b) -> (b,a)) | join(links, (_, (a,c)) -> (a,c));
+    set reached = links + longer | distinct;
+}
+let reachable = paths::reached;
+let cycles = reachable(i,i) |- (i,());
+let veto = cycles | map((_,_) -> ((),())) | distinct;
+
+-- This is a validation result at a pin. It cannot independently
+-- authorize multiple overlapping proposals against the same graph.
+let all_edges = proposed | map((a,b) -> ((),(a,b)));
+let accepted = all_edges - (all_edges | join(veto, (_, (edge,_)) -> ((),edge)));
+output "cycle" = cycles;
+output "safe_edges" = accepted | map((_,edge) -> edge);
