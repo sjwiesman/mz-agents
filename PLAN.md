@@ -46,6 +46,10 @@ The [standing decisions design](docs/plans/2026-12-15-standing-decisions.md) pro
 
 The [awaitable admission proposal](docs/plans/2026-12-15-awaitable-admission.md) studies how to protect one reservation through an external action and generalize admission beyond sums.
 
+### Stateful relations
+
+[The proposal](docs/plans/2026-12-16-materialized-state.md) and [compiler experiment](research/ddir/state/) study previous state and reachability within one closed batch. Run `uv run pytest -q research/ddir/state` with the vendored DDIR server. Test a source-driven collections view and the timing of derived dependencies before exposing a public API.
+
 ## Reference material
 
 The [SQL implementation notes](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/PLAN.md) describe SQL-specific tests and studies. The [formal model](formal/MODEL.md) defines the shared semantics. Run `formal/spec/check.sh` and `formal/lean/check.sh` after changes.

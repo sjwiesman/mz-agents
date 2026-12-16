@@ -14,6 +14,8 @@ On `prototype/awaitable-admission`, [run the grant experiment](research/ddir/gra
 
 [Compare the workflow and agent prototypes](docs/ddir-prototype-findings.md) for measured trade-offs, SDK recommendations and the branch index. The combined experiments live on `prototype/comparison`.
 
+[Let workflows define what a view remembers](docs/plans/2026-12-16-materialized-state.md) tests collections across invoices, trading halts across linked desks and an agent whose rules DDIR checks against future inspections. The [standalone Python experiment](research/ddir/state/cases.py) compiles all three policies to DDIR on `prototype/materialized-state`.
+
 ## Where DDIR differs from SQL
 
 Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30). See the [implementation plan](docs/plans/2026-12-15-ddir-runtime.md) and [side-by-side measurements](docs/ddir-evaluation.md). Keep this list current whenever a runtime change affects the comparison.
