@@ -299,8 +299,9 @@ let anchors = attached | map((_, n) -> (n, ()));
 --   3       unchanged: fixed point
 --
 -- A loop of eight turns is a chain of range helpers [0,1) [1,2) [2,4)
--- [4,8) called by the root, and each wide range calls its two halves, so
--- keep grows one level of that tree per round.
+-- [4,8) called by the root, and each wide range calls its two halves (the
+-- right one only if the left continues), so keep grows one level of that
+-- tree per round.
 --
 -- Termination: the rule only adds nodes (no negation inside the scope)
 -- and distinct keeps each node once, so keep grows monotonically within a

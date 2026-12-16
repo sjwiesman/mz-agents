@@ -347,12 +347,13 @@ let gaps = graph | filter((_, node : Node) -> (node.gap, 1) eq) | map((n, _) -> 
 -- at most as many rounds as the longest chain of callers and consumers.
 --
 -- Retraction: the scope is the least fixed point of its inputs, and it is
--- maintained incrementally. When a repaired price(West) arrives with the
--- same answer (as low(West) does in the low-band case), its mismatch
--- leaves local and nothing else derives price(West). Every row derived
--- from it, via_child (quote, 0), then quote(A17), then via_output
--- (report, 0) and report(A17), retracts in the same epoch. No rule has to "undo" anything, and no worker runs. If
--- the answer differs instead, (quote, 0) re-enters through
+-- maintained incrementally. When the repaired price(West) arrives, its
+-- mismatch leaves local and nothing else derives price(West). Every row
+-- derived from it, via_child (quote, 0), then quote(A17), then via_output
+-- (report, 0) and report(A17), retracts in the same epoch. No rule has to
+-- "undo" anything. If the new answer equals the one the caller saw (as
+-- low(West)'s does in the low-band case), nothing re-derives those rows
+-- and no worker runs. If it differs, (quote, 0) re-enters through
 -- different_child as a local issue, and quote stays bad on its own.
 --
 -- Cycles of output reads between owners are safe for the same reason:
