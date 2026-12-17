@@ -99,11 +99,12 @@ let reusable = completed_nodes - (completed_nodes(n, v) * invalid(n, _) |- (n, v
 let live = reusable | join(publishable, ((o, _), (v, _)) -> (o, v));
 let stale_outputs = producers | map((k, n) -> (n, k)) | join(invalid, (_, (k, _)) -> (k, ()));
 
--- engine.invoke reads these indexes at the assignment epoch. The wire name
--- duplicates also covers unfinished and stale outputs. A worker must check
--- it and the source's blocked flag before trusting a row or its absence.
-output "rows" = all_rows;
-output "duplicates" = unusable + stale_outputs | distinct;
+-- A missing index entry certifies absence only at a ready source.
+-- A stale producer still has a candidate value for graph comparison,
+-- but the pinned fetch cannot use it until invalidation retracts.
+let blocked_keys = unusable + stale_outputs | distinct;
+let readable = all_rows(k, v) * !blocked_keys(k, _) |- (k, (0, v));
+output "rows" = readable + (blocked_keys | map((k, _) -> (k, (1, ""))));
 output "blocked" = blocked_views;
 output "reuse" = reusable;
 

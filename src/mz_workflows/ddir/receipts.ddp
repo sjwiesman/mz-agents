@@ -4,8 +4,9 @@
 -- means the workflow asked for an action and continued. Waiting means it
 -- stopped for lack of an answer. Consumed records the answer it used,
 -- including a refusal if the provider declined.
-enum Expectation = Declared | Waiting | Consumed Text;
-enum Outcome = Success Text | Refusal Text;
+enum Outcome = Success Json | Refusal Text;
+enum Evidence = Applied Text | Observed Outcome;
+enum Expectation = Declared | Waiting | Consumed Evidence;
 
 -- Observe reads an external value. Maintain holds a reversible effect.
 -- Commit makes an effect permanent. Promote adopts an existing hold
@@ -26,7 +27,7 @@ struct WireRequest = { kind: int, name: Text, key: Text, target: Text, update: i
 struct DeclarationInput = { kind: int, name: Text, key: Text, target: Text, delay: Millis };
 struct Capability = { update: int, ttl: Millis };
 let capabilities = input "capabilities" : ((int, Text), Capability);
-struct WireIntent = { position: int, resource: Text, request: DeclarationInput, awaited: int, expected: Text };
+struct WireIntent = { position: int, resource: Text, request: DeclarationInput, awaited: int, expected: Text, observed: int };
 struct WireRecord = {
     owner: Owner, request: WireRequest, operation: Text,
     answer: Text, success: int, since: Millis, expires: Millis
@@ -35,16 +36,19 @@ struct WireRecord = {
 -- An empty expected value can mean that a caller continued without asking,
 -- or that it stopped to wait. The awaited flag disambiguates those cases.
 let intents = input "intents" : (Ticket, (Question, WireIntent))
-    | map((t, (q, (position, resource, (kind, name, key, target, delay), awaited, expected))) ->
-        (((kind, 0) eq, name), (t, q, position, resource, kind, key, target, delay, awaited, expected)))
-    | join(capabilities, ((observe, name), ((t, q, position, resource, kind, key, target, promotion, awaited, expected),
+    | map((t, (q, (position, resource, (kind, name, key, target, delay), awaited, expected, observed))) ->
+        (((kind, 0) eq, name), (t, q, position, resource, kind, key, target, delay, awaited, expected, observed)))
+    | join(capabilities, ((observe, name), ((t, q, position, resource, kind, key, target, promotion, awaited, expected, observed),
         (update, ttl))) ->
         let delay = (observe, ttl, promotion) select in
+        let observation = ((observed, 1) eq, expected inject Success, expected inject Refusal) select in
+        let evidence = (observe, observation inject Observed, expected inject Applied) select in
+        let present = (observe, observed, expected len) select in
         let unanswered = (awaited, () inject Waiting, () inject Declared) select in
         (t, (q, Intent {
             position, resource,
             request = Request { kind = ((), kind) branch Operation, name, key, target, update, delay },
-            expectation = (expected len, expected inject Consumed, unanswered) select
+            expectation = (present, evidence inject Consumed, unanswered) select
         })));
 
 -- Intents belong to the proof that declared them. A new branch can drop an
@@ -98,39 +102,37 @@ let refused_now = refused + rejected;
 let failures = refused_now(r, v) * !forgotten(r, _) |- (r, v);
 set refused = failures;
 
--- An unsuccessful update can leave two facts about one resource. The old
--- target still holds and the new target was refused. The worker needs both
--- to answer a fetch for either target.
+-- Index by the exact question a worker asks. A permanent receipt can
+-- answer either lifecycle. A refused commit can only answer a commit.
+-- A hold and a failed replacement have different targets.
+enum Audience = Shared | Private Owner;
+struct ReceiptKey = { resource: Text, target: Text, kind: Operation, audience: Audience };
+struct Answer = { operation: Text, success: int, value: Text, acquired_by: Owner };
 let outcomes = active + failures;
-output "receipts" = outcomes | map((r, record : Record) ->
-    let (kind, name, key, target, update, delay) = record.request in
-    let (answer, success) = record.outcome match (Success (v -> (v, 1)), Refusal (v -> (v, 0))) in
-    (r, (record.owner, (kind enlist unweave .0 head, name, key, target, update, delay),
-         record.operation, answer, success, record.since, record.expires)));
+let permanent = active | filter((_, r : Record) ->
+    ((r.request.kind, () inject Commit) eq, (r.request.kind, () inject Promote) eq) any);
+let shared_commits = permanent + (failures | filter((_, r : Record) -> (r.request.kind, () inject Commit) eq));
+let scoped = outcomes - shared_commits;
+let visible = (scoped | map((r, v : Record) ->
+        ((r, v.request.target, v.request.kind, v.owner inject Private), v)))
+    + (shared_commits | map((r, v : Record) ->
+        ((r, v.request.target, () inject Commit, () inject Shared), v)))
+    + (permanent | map((r, v : Record) ->
+        ((r, v.request.target, () inject Maintain, () inject Shared), v)));
+output "receipts" = visible | map(((r, target, kind, audience), v : Record) ->
+    let scope = audience match (Shared (_ -> ("", "")), Private (owner -> owner)) in
+    let (value, success) = v.outcome match (Success (a -> (a, 1)), Refusal (a -> (a, 0))) in
+    let acquired_by = (((audience, () inject Shared) eq, success) all, v.owner, ("", "")) select in
+    ((r, target, kind enlist unweave .0 head, scope), Answer { operation = v.operation, success, value, acquired_by }));
 
--- Availability here must agree with the fetch rules in providers.py. A
--- successful permanent effect on the exact target can satisfy any owner. A
--- commit refusal can answer another commit for that target. Other receipts
--- require the same owner and kind of request.
+-- Both the pinned fetch and invalidation use visible. Effect evidence
+-- follows the operation even when two operations return the same value.
 let awaited = by_resource | filter((_, (_, _, _, expectation)) -> (expectation, () inject Declared) ne);
-let available = awaited | join(outcomes)
-    | filter((_, (((owner, _), _, req : Request, _), record : Record)) ->
-        let mode = record.request.kind in
-        let success = record.outcome match (Success (_ -> 1), Refusal (_ -> 0)) in
-        let permanent = ((mode, () inject Commit) eq, (mode, () inject Promote) eq) any in
-        ((req.target, record.request.target) eq, (
-            (success, permanent) all,
-            ((req.kind, () inject Commit) eq, (mode, () inject Commit) eq) all,
-            ((record.owner, owner) eq, (req.kind, mode) eq) all
-        ) any) all)
-    | map((_, ((node, position, req : Request, expectation), record : Record)) ->
-        let observed = (req.kind, () inject Observe) eq in
-        ((node, position), (expectation, (observed, record.outcome unwrap, record.operation) select)));
-
--- A newly available answer wakes a waiter. A consumer wakes if its answer
--- changed or disappeared. Compare signed answer bytes for observations and
--- operation IDs for effects, since a new effect can return the same
--- payload.
+let personal = awaited | map((r, ((o, q), pos, req : Request, e)) ->
+    ((r, req.target, req.kind, o inject Private), (((o, q), pos), e)));
+let public_reads = personal | map(((r, target, kind, _), slot) -> ((r, target, kind, () inject Shared), slot));
+let available = personal + public_reads | join(visible, (k : ReceiptKey, ((slot, e), v : Record)) ->
+    (slot, (e, ((k.kind, () inject Observe) eq, v.outcome inject Observed, v.operation inject Applied) select)));
 let read_back = available | map((np, _) -> (np, ()));
 let mismatch = available | filter((_, (expected, actual)) -> (expected, actual inject Consumed) ne)
     | map((np, _) -> (np, ()));

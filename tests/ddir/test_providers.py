@@ -135,3 +135,98 @@ def test_commit_refusal_is_shared(mz):
             assert calls == ["West"]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_receipt_visibility(workers):
+    """A fresh lookup and a saved dependency see the same exact receipt."""
+    from mz_workflows.ddir.codec import Update
+    from mz_workflows.ddir.providers import COMMIT, MAINTAIN, OBSERVE, PROMOTE
+    from mz_workflows.ddir.server import pulse, server
+
+    # Inject independent records and readers at the two sides of the
+    # visibility join so a worker never has to race a real provider.
+    program = (
+        engine.program(1)
+        .replace(
+            "let settled = external + local_records;",
+            """
+let probes = input "probe_records" : (Text, WireRecord);
+let settled = external + local_records + (probes
+    | map((r, (owner, (kind, name, key, target, update, delay), op, answer, ok, since, expires)) ->
+        (r, Record { owner, request = (((), kind) branch Operation, name, key, target, update, delay),
+            operation = op, outcome = (ok, answer inject Success, answer inject Refusal) select, since, expires })));
+""",
+        )
+        .replace(
+            "let awaited = by_resource |",
+            """
+let readers = input "probe_readers" : (Text, (Owner, int, int, Text, Text, int));
+let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) ->
+    let answer = ((tag, 1) eq, v inject Success, v inject Refusal) select in
+    let evidence = (tag, answer inject Observed, v inject Applied) select in
+    (r, ((o, ("fn", "")), pos, (((), kind) branch Operation, "fn", "", target, 0, 0),
+         evidence inject Consumed)))) |""",
+        )
+    )
+    program += (
+        '\noutput "valid" = available | filter((_, (e, a)) -> (e, a inject Consumed) eq) | map(((_, p), _) -> (p, ()));'
+    )
+
+    async def run():
+        a, b = ("fn", "a"), ("fn", "b")
+        shared = ("", "")
+
+        def record(r, kind, target, ok=1, op="op", end=0):
+            return r, (a, (kind, "fn", "", target, 0, 0), op, "null", ok, 1, end)
+
+        records = [
+            record("buy", COMMIT, "x"),
+            record("transfer", PROMOTE, "x"),
+            record("deny", COMMIT, "x", 0),
+            record("hold", MAINTAIN, "y", 0),
+            record("obs", OBSERVE, "x", end=4),
+        ]
+        rows = [change for rec in records for change in pulse("probe_records", *rec, 2)]
+        cases = [
+            ("buy", b, MAINTAIN, "x", shared),
+            ("transfer", b, COMMIT, "x", shared),
+            ("deny", b, COMMIT, "x", shared),
+            ("deny", a, MAINTAIN, "x", None),
+            ("hold", a, MAINTAIN, "x", a),
+            ("hold", a, MAINTAIN, "y", a),
+            ("hold", b, MAINTAIN, "y", None),
+            ("hold", b, MAINTAIN, "x", None),
+            ("hold", a, COMMIT, "x", None),
+            ("buy", a, COMMIT, "y", None),
+            ("obs", a, OBSERVE, "x", a),
+        ]
+        for pos, (resource, owner, kind, target, _) in enumerate(cases):
+            observed = int(kind == OBSERVE)
+            rows.append(
+                ("probe_readers", Update(resource, (owner, pos, kind, target, "null" if observed else "op", observed)))
+            )
+        async with server(program, (*engine.INPUTS, "probe_records", "probe_readers"), workers) as db:
+            await db.advance(pulse("probe_records", *record("hold", MAINTAIN, "x"), 1))
+            await db.advance(rows)
+            for pos, (resource, owner, kind, target, scope) in enumerate(cases):
+                for check in (shared, owner):
+                    hit = await db.peek("receipts", 2, (resource, target, kind, check))
+                    assert bool(hit) == (scope == check), (resource, kind, target, scope, check)
+                assert bool(await db.peek("valid", 2, pos)) == (scope is not None)
+            await db.advance(
+                [
+                    *pulse("probe_records", *record("obs", OBSERVE, "x", op="fresh", end=5), 3),
+                    *pulse("probe_records", *record("hold", MAINTAIN, "x", op="new"), 3),
+                ]
+            )
+            assert await db.peek("valid", 3, 10)
+            assert not await db.peek("valid", 3, 4)
+            await db.advance(pulse("probe_records", *record("obs", OBSERVE, "x", 0, op="refusal"), 4))
+            assert not await db.peek("valid", 4, 10)
+            await db.advance(pulse("probe_records", *record("obs", OBSERVE, "x", op="again", end=6), 5))
+            assert await db.peek("valid", 5, 10)
+            await db.advance([], 6)
+            assert not await db.peek("valid", 6, 10)
+
+    asyncio.run(run())

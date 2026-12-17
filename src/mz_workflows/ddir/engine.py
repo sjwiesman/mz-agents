@@ -83,7 +83,7 @@ _TEMPLATE = "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
 # sometimes long after the pump has moved on. That difference determines how much history each
 # output must retain.
 TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations", "releases")
-LOOKUPS = ("blocked", "duplicates", "rows", "reuse", "seals", "offers", "receipts", "limits")
+LOOKUPS = ("blocked", "rows", "reuse", "seals", "offers", "receipts", "limits")
 
 
 def program(workers: int) -> str:
@@ -253,17 +253,19 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
             continue
         ledger.check_fetch(fetch)
         key = (fetch.source, fetch.key)
-        # Absence is meaningful only at a ready source and an unambiguous key. All three checks
-        # use the same epoch so an arriving row cannot split the answer across snapshots.
-        unavailable, duplicate, rows = await asyncio.gather(
+        # Source readiness also governs keys absent from the row index.
+        unavailable, rows = await asyncio.gather(
             db.peek("blocked", job.epoch, fetch.source),
-            db.peek("duplicates", job.epoch, key),
             db.peek("rows", job.epoch, key),
         )
-        value = rows[0].value if rows else None
-        if value is not None and not isinstance(value, str):
-            raise ProtocolError("invalid input payload")
-        values = ledger.supply(fetch, value, bool(unavailable or duplicate))
+        blocked, value = 0, None
+        if rows:
+            [row] = rows
+            assert isinstance(row.value, tuple)
+            blocked, value = row.value
+            if not isinstance(value, str):
+                raise ProtocolError("invalid input payload")
+        values = ledger.supply(fetch, value, bool(unavailable or blocked))
         await socket.send(reply(pin, values=values))
 
 

@@ -215,7 +215,7 @@ def test_private_observations_and_seal_handles():
     q = ledger.question("private", query)
     other = ledger.question("private", pb.Query(name="price", args='["b"]'))
     assert q.fingerprint != other.fingerprint
-    answer = ledger.observed("private", q, ("+1",))
+    answer = ledger.observed("private", q, (True, "1"))
     with pytest.raises(ProtocolError):
         ledger.verify(
             pb.RoundResult(

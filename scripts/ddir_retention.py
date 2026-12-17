@@ -34,7 +34,7 @@ async def main():
             if epoch in (100, 500, 1000, 1001, 1500, 2000):
                 assert await db.peek("live", epoch) == [Update(owner, value)]
                 assert len(await db.peek("witnesses", epoch)) == 1
-                assert await db.peek("rows", floor, key) == [Update(key, str(floor))]
+                assert await db.peek("rows", floor, key) == [Update(key, (0, str(floor)))]
                 print(epoch, floor, resident_kib(), flush=True)
             if epoch == 1001:
                 try:

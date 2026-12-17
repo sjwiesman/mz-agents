@@ -10,7 +10,7 @@ from mz_workflows.ddir import providers
 from mz_workflows.ddir.admission import Leg, Proposal, Review
 from mz_workflows.ddir.codec import Update
 from mz_workflows.ddir.engine import INPUTS, EdgeInput, NodeInput, Question, ReadInput, program
-from mz_workflows.ddir.providers import DeclarationInput, Intent, Offer, Price, Record, Request
+from mz_workflows.ddir.providers import Answer, DeclarationInput, Intent, Offer, Price, Record, Request
 from mz_workflows.ddir.server import binary, pulse, server
 from research.ddir.probes import GENERAL, GUARDS
 
@@ -37,6 +37,7 @@ def test_inputs():
         Leg,
         Proposal,
         Review,
+        Answer,
         DeclarationInput,
         Intent,
         Offer,
@@ -64,7 +65,7 @@ def test_round_trip(program, tmp_path):
 
 
 def test_duplicate_and_blocked_driver():
-    """Both duplicate copies disappear from rows until exactly one remains."""
+    """Duplicate copies block a key until exactly one remains."""
 
     async def check():
         async with server(PROGRAM, INPUTS) as db:
@@ -77,8 +78,7 @@ def test_duplicate_and_blocked_driver():
                     ("slots", Update(1)),
                 ]
             )
-            assert not await db.peek("rows", 1, key)
-            assert await db.peek("duplicates", 1, key) == [Update(key)]
+            assert await db.peek("rows", 1, key) == [Update(key, (1, ""))]
             assert not await db.peek("assigned", 1)
             await db.advance(
                 [
@@ -86,8 +86,7 @@ def test_duplicate_and_blocked_driver():
                     ("blocked_sources", Update("orders", (), 2)),
                 ]
             )
-            assert await db.peek("rows", 2, key) == [Update(key, "null")]
-            assert not await db.peek("duplicates", 2, key)
+            assert await db.peek("rows", 2, key) == [Update(key, (0, "null"))]
             assert not await db.peek("assigned", 2)
             await db.advance([("blocked_sources", Update("orders", (), -1))])
             assert not await db.peek("assigned", 3)

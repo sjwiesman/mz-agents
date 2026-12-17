@@ -47,6 +47,7 @@ class Intent(NamedTuple):
     request: DeclarationInput
     awaited: int
     expected: str
+    observed: int = 0
 
 
 class Offer(NamedTuple):
@@ -90,7 +91,11 @@ def intents(node: Proof):
         yield Intent(pos, d.resource, req, int(d.awaited), receipts.get(pos, ""))
     for obs in node.observations:
         req = DeclarationInput(OBSERVE, obs.name, "", obs.args, -1)
-        yield Intent(obs.pos, obs.fingerprint, req, int(obs.expected is None), obs.expected or "")
+        if obs.expected is None:
+            yield Intent(obs.pos, obs.fingerprint, req, 1, "")
+        else:
+            success, value = obs.expected
+            yield Intent(obs.pos, obs.fingerprint, req, 0, value, 1 if success else 2)
 
 
 class Record(NamedTuple):
@@ -107,43 +112,51 @@ RECORD = TypeAdapter(Record)
 OFFER = TypeAdapter(Offer)
 
 
+class Answer(NamedTuple):
+    operation: str
+    success: int
+    value: str
+    acquired_by: tuple[str, str]
+
+
+ANSWER = TypeAdapter(Answer)
+
+
 async def answers(db: Server, epoch: int, ledger: Ledger, fetch: pb.Fetch) -> pb.Values:
     if fetch.source or fetch.key:
         raise ProtocolError("mixed fetch")
     values = pb.Values()
+    owner = tuple(ledger.invoke.owner.split(":", 1))
+
+    async def lookup(resource, target, kind):
+        # The two indexes are disjoint for an exact target and lifecycle.
+        # An empty workflow name is reserved for shared answers on the wire.
+        shared, private = await asyncio.gather(
+            *(db.peek("receipts", epoch, (resource, target, kind, scope)) for scope in (("", ""), owner))
+        )
+        if not (shared or private):
+            return None
+        [row] = shared + private
+        return ANSWER.validate_python(row.value)
+
     for d in fetch.effects:
         bound = ledger.bind(ledger.function(fetch.fn), d)
+        record = await lookup(bound.resource, bound.payload, COMMIT if bound.kind == "commit" else MAINTAIN)
         hit = None
-        # Match the evidence rules in receipts.ddp. An exact permanent effect can satisfy
-        # another owner. A temporary hold has to belong to the caller, and an unsuccessful
-        # update may coexist with the original hold.
-        for row in await db.peek("receipts", epoch, bound.resource):
-            assert isinstance(row.value, tuple)
-            record = RECORD.validate_python(row.value)
-            req = Request(*record.request)
-            owner = ":".join(record.owner)
-            permanent = record.success and req.kind in (COMMIT, PROMOTE)
-            if req.target == bound.payload and (
-                permanent
-                or (req.kind == COMMIT and bound.kind == "commit")
-                or (owner == ledger.invoke.owner and KINDS[req.kind] == bound.kind)
-            ):
-                hit = (
-                    record.operation,
-                    record.answer if record.success else None,
-                    None if record.success else record.answer,
-                    owner if permanent else None,
-                )
+        if record:
+            hit = (
+                record.operation,
+                record.value if record.success else None,
+                None if record.success else record.value,
+                ":".join(record.acquired_by),
+            )
         values.answers.append(ledger.answer(d, hit))
     for query in fetch.observations:
         q = ledger.question(fetch.fn, query)
-        rows = await db.peek("receipts", epoch, q.fingerprint)
-        observed = None
-        if rows:
-            [row] = rows
-            assert isinstance(row.value, tuple)
-            observed = (RECORD.validate_python(row.value).answer,)
-        values.observations.append(ledger.observed(fetch.fn, q, observed))
+        observed = await lookup(q.fingerprint, q.args, OBSERVE)
+        values.observations.append(
+            ledger.observed(fetch.fn, q, (bool(observed.success), observed.value) if observed else None)
+        )
     return values
 
 
@@ -274,10 +287,6 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
         job.epoch,
         job.epoch,
     )
-    if req.kind == OBSERVE:
-        # An observation is identified by its answer. Keep success and refusal distinct even
-        # when they have identical text.
-        result = ("+" if ok else "-") + result
     record = Record(owner, req, prior if req.kind == PROMOTE else operation, result, int(ok), since, 0)
     return Settlement(job.slot, job.epoch, resource, record, history, usage)
 

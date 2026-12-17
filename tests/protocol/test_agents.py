@@ -53,7 +53,7 @@ def play(replies, limits=None):
             return pb.Frame(found=ledger.found(req, None, cold=True))
         q = ledger.question(req.fn, req.observations[0])
         answer = await model.body(*model.args.validate_json(q.args))
-        value = ledger.observed(req.fn, q, ("+" + answer.model_dump_json(),))
+        value = ledger.observed(req.fn, q, (True, answer.model_dump_json()))
         return pb.Frame(values=pb.Values(observations=[value]))
 
     proof = ledger.verify(asyncio.run(evaluate(app, job, exchange)))

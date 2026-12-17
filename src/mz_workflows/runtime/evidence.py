@@ -38,7 +38,7 @@ class Observation(NamedTuple):
     fingerprint: str
     name: str
     args: str
-    expected: str | None
+    expected: tuple[bool, str] | None
     quotes: Quotes
 
 
@@ -173,14 +173,15 @@ class Ledger:
         key = digest("observe", [self.app.build, self.invoke.owner, obs.name, obs.version, query.args])
         return Observation(0, key, obs.name, query.args, None, quotes(self.invoke.owner, *args, calls=obs.calls))
 
-    def observed(self, caller: str, q: Observation, row: tuple | None) -> pb.Answer:
+    def observed(self, caller: str, q: Observation, row: tuple[bool, str] | None) -> pb.Answer:
         answer = pb.Answer(handle=uuid4().hex)
         if row:
-            if row[0].startswith("+"):
-                answer.result = row[0][1:]
+            success, value = row
+            if success:
+                answer.result = value
             else:
-                answer.refusal = row[0][1:]
-            q = q._replace(expected=row[0])
+                answer.refusal = value
+            q = q._replace(expected=row)
         self.questions[answer.handle] = (caller, q)
         return answer
 

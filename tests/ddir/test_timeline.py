@@ -115,7 +115,7 @@ def test_restock_at_receipt_time():
                     *pulse("done", (1, 100), (), 200),
                     *pulse("replies", 1, ("buy", "a"), 200),
                     *pulse("returns", 1, (q, ("", 0, 0)), 200),
-                    *pulse("intents", 1, (q, (1, "r", request, 1, "")), 200),
+                    *pulse("intents", 1, (q, (1, "r", request, 1, "", 0)), 200),
                     *pulse("quotes", 1, (q, ("r", "target", ("s", "ku"), 1, "")), 200),
                 ],
                 200,
@@ -131,10 +131,11 @@ def test_restock_at_receipt_time():
             )
             applied = sorted((r.time, r.value) for r in allocations.drain(300) if r.diff > 0)
             assert [t for t, _ in applied] == [200, 201]
-            assert not await db.peek("receipts", 200, "r")
-            assert not await db.peek("receipts", 201, "r")
-            [receipt] = await db.peek("receipts", 202, "r")
-            assert isinstance(receipt.value, tuple) and receipt.value[4:6] == (1, 201)
+            receipt_key = ("r", "target", 1, ("buy", "a"))
+            assert not await db.peek("receipts", 200, receipt_key)
+            assert not await db.peek("receipts", 201, receipt_key)
+            [receipt] = await db.peek("receipts", 202, receipt_key)
+            assert isinstance(receipt.value, tuple) and receipt.value[1:3] == (1, "target")
             assert [row.value for row in await db.peek("balances", 300)] == [(1, 1, 1, 0)]
 
     asyncio.run(run())

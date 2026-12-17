@@ -58,9 +58,9 @@ This first change keeps the existing pulse timing and isolates representation fr
 
 ### 4. Share read and receipt rules
 
-- [ ] Derive a keyed read result for present, duplicate, unfinished and stale keys in [graph.ddp](../../src/mz_workflows/ddir/graph.ddp). Retain a source-wide readiness lookup for keys with no row. Use the same facts to validate saved reads. An absent key on a loading source is blocked.
-- [ ] Derive indexed receipt visibility in [receipts.ddp](../../src/mz_workflows/ddir/receipts.ddp) for owner-scoped holds and refusals, shared permanent results and shared commit refusals. Match the exact target and lifecycle. Use these relations for both pinned fetches and proof invalidation. Remove the candidate scan and ownership predicate in [providers.answers](../../src/mz_workflows/ddir/providers.py).
-- [ ] Test every visibility case with both a fetch and a saved dependency. Include a failed replacement alongside its surviving hold, successful null, identical success and refusal text, equal refresh, expiry at equality and a different operation returning identical bytes.
+- [x] Derive a keyed read result for present, duplicate, unfinished and stale keys in [graph.ddp](../../src/mz_workflows/ddir/graph.ddp). Retain a source-wide readiness lookup for keys with no row. Use the same facts to validate saved reads. An absent key on a loading source is blocked.
+- [x] Derive indexed receipt visibility in [receipts.ddp](../../src/mz_workflows/ddir/receipts.ddp) for owner-scoped holds and refusals, shared permanent results and shared commit refusals. Match the exact target and lifecycle. Use these relations for both pinned fetches and proof invalidation. Remove the candidate scan and ownership predicate in [providers.answers](../../src/mz_workflows/ddir/providers.py).
+- [x] Test every visibility case with both a fetch and a saved dependency. Include a failed replacement alongside its surviving hold, successful null, identical success and refusal text, equal refresh, expiry at equality and a different operation returning identical bytes.
 
 ### 5. Authorize and settle from the assigned offer
 
