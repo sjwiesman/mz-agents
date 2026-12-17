@@ -124,12 +124,17 @@ set choices = (remaining_choices | map((id, (s, label, v)) -> ((s, id, label), v
 let losses = admit::winners - admit::paying;
 let denied_entries = entries | join(losses, (_, ((k, id, body, _, alt, _), _)) -> ((), (k, id, body, alt, 0)));
 let successful = paid_entries | map((_, (k, id, body, v, _, wait)) -> ((), (k, id, body, v, wait)));
-let admitted = successful + denied_entries | join(clock, (_, ((k, id, body, v, wait), now)) ->
+let admitted = successful + denied_entries | join(reply_time, (_, ((k, id, body, v, wait), now)) ->
     (k, (id, now, body, v, wait, (0, 0) range, now)));
 let indexed_old = decisions | map((k, (id, start, body, _, _, _, _)) -> (id, (k, start, body)));
+-- A vote may already exist when a pending binding enters feedback.
+-- Capture the resolution time even if no new input arrives then.
+let resolved_at = resolved | lift;
+let resolution_time = resolved_at - (resolved_at | delay((_, (_, (t))) -> (t, 1) add))
+    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
 let finished = indexed_old | join(resolutions, (id, ((k, start, body), (_, result, proof))) ->
     ((), (k, id, start, body, result, proof)))
-    | join(clock, (_, ((k, id, start, body, v, proof), now)) -> (k, (id, start, body, v, 0, proof, now)));
+    | join(resolution_time, (_, ((k, id, start, body, v, proof), now)) -> (k, (id, start, body, v, 0, proof, now)));
 let unchanged = decisions - (decisions | join(closed_keys, (k, (v, _)) -> (k, v)));
 let bindings_now = unchanged + admitted + finished;
 set decisions = bindings_now;

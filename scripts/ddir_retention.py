@@ -21,10 +21,10 @@ async def main():
             if epoch > 1:
                 rows.append((1, Update(key, str(epoch - 1), -1)))
             rows.append((1, Update(key, value)))
-            rows.extend(pulse(30, 1, owner, epoch))
+            rows.extend(pulse(9, 1, owner, epoch))
             rows.extend(pulse(4, 1, (question, (value, 0, 0)), epoch))
             rows.extend(pulse(5, 1, (question, (-1, *key, value, 0)), epoch))
-            rows.extend(pulse(9, (), epoch, epoch))
+            rows.extend(pulse(8, (1, epoch - 1), (), epoch))
             await db.advance(rows)
             rows = []
             floor = 100 if 100 <= epoch <= 1000 else epoch

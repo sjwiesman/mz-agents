@@ -28,7 +28,6 @@ async def measure(program, slots, backlog, workers, turns=35):
             for slot, owner in enumerate(sorted(waiting, key=lambda o: (waiting[o], o))[:slots]):
                 del waiting[owner]
                 expected.add(Update((slot, epoch), (owner, ("job", owner[1])), 1, epoch))
-            changes.extend(pulse(9, (), epoch, epoch))
             start = perf_counter()
             await db.advance(changes)
             assigned = [r for r in tail.drain(epoch) if r.diff > 0]

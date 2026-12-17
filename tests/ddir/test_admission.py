@@ -75,14 +75,14 @@ def test_overlapping_pages_are_indivisible(mz):
 def test_ordered_admission_and_fleeting_vote(workers):
     async def run():
         async with server(program(1), INPUTS, workers) as db:
-            rows = [(6, Update((), 100)), (1, Update(("cap", "x"), "value")), (15, Update(("cap", "x"), ("x", 10, 1)))]
+            rows = [(1, Update(("cap", "x"), "value")), (15, Update(("cap", "x"), ("x", 10, 1)))]
             await db.advance(rows)
-            edits = []
+            edits = list(pulse(8, (1, 1), (), 2))
             # First ticket cannot fund its own gross debit with its credit.
             # Its denial leaves enough for a hold but not for the last request.
             for t, units, credit, pending in [(1, 11, 6, 0), (2, 6, 0, 1), (3, 5, 0, 0)]:
                 key = ("claim", str(t))
-                edits.extend(pulse(30, t, key, 2))
+                edits.extend(pulse(9, t, key, 2))
                 edits.extend(pulse(18, t, (key, str(t), "{}", "yes", "no", pending), 2))
                 edits.extend(pulse(19, t, ("x", units, credit, pending), 2))
             edits.extend(pulse(20, 2, (("vote", "2", "approve"), (1, "yes")), 2))
@@ -99,9 +99,9 @@ def test_ordered_admission_and_fleeting_vote(workers):
             await db.advance([*pulse(1, ("vote", "2"), "ok", 3), *pulse(17, ("vote", "2"), ("approve", "ok"), 3)])
             await db.advance()
             assert [r.value for r in await db.peek("balances", 4)] == [(10, 1, 6, 0)]
-            assert [r.value[5] for r in await db.peek("bindings", 4, ("claim", "2")) if isinstance(r.value, tuple)] == [
-                "ok"
-            ]
+            [binding] = await db.peek("bindings", 4, ("claim", "2"))
+            assert isinstance(binding.value, tuple)
+            assert (binding.value[1], binding.value[5], binding.value[6]) == (2, "ok", 3)
 
     asyncio.run(run())
 

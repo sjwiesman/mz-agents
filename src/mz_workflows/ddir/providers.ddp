@@ -5,7 +5,7 @@
 -- establishes the whole desired set, including cleanup of prior holds.
 -- A blocked or ambiguous driver never means "undo everything".
 let complete_owners = live | map((o, _) -> (o, ()));
-let sleeping = timers | map((_, (n, _)) -> (n, ()));
+let sleeping = timers | map((n, _) -> (n, ()));
 let asleep = sleeping - awake;
 let safe_sleep = asleep - (asleep | join(invalid, (n, _) -> (n, ())));
 let complete_or_asleep = complete_owners + (safe_sleep | map(((o, _), _) -> (o, ()))) | distinct;
@@ -50,11 +50,8 @@ let transfers = own
         ((v, old) eq, (delay, 0) ge) all)
     | map((r, ((o, (_, name, k, v, _, delay)), (_, _, op, answer, _, since, _))) ->
         ((), ((since, delay) add, r, (o, (3, name, k, v, 0, 0), v, answer, op, since))))
-    | join(clock);
-let promote = transfers | filter((_, ((due, _, _), now)) -> (due, now) le)
-    | map((_, ((_, r, v), _)) -> (r, v));
-let promotions = transfers | filter((_, ((due, _, _), now)) -> (due, now) gt)
-    | map((_, ((due, _, _), _)) -> ((), due));
+    | delay((_, (due, _, _)) -> due);
+let promote = transfers | map((_, (_, r, v)) -> (r, v));
 
 -- No current driver is conclusive only after its source becomes ready.
 -- A hold can outlive the graph if the owner left during a provider call.

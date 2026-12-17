@@ -41,13 +41,8 @@ let applied = settled | filter((_, (_, (kind, _, _, _, _, _), _, _, ok, _, _)) -
 let previous_receipts = records - (records | join(applied, (r, (v, _)) -> (r, v)));
 let keep_receipts = applied | filter((_, (_, (kind, _, _, _, _, _), _, _, _, _, _)) -> (kind, 4) ne);
 let receipts = previous_receipts + keep_receipts;
-let expiring = receipts | filter((_, (_, _, _, _, _, _, end)) -> (end, 0) gt)
-    | map((r, (_, _, _, _, _, _, end)) -> ((), (r, end))) | join(clock);
-let expired = expiring | filter((_, ((_, end), now)) -> (end, now) le)
-    | map((_, ((r, _), _)) -> (r, ()));
-let expires = expiring | filter((_, ((_, end), now)) -> (end, now) gt)
-    | map((_, ((_, end), _)) -> ((), end));
-let active = receipts - (receipts | join(expired, (r, (v, _)) -> (r, v)));
+let expiring = receipts | filter((_, (_, _, _, _, _, _, end)) -> (end, 0) gt);
+let active = receipts - (expiring | delay((_, (_, _, _, _, _, _, end)) -> end));
 set records = active;
 
 -- Refusals are specific to an owner, lifecycle and target. They cease

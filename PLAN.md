@@ -38,6 +38,10 @@ The [CLI test](tests/ddir/test_cli.py) runs install, run, serve and maintain in 
 
 The [formal model](formal/MODEL.md#ddir-assignment-and-guarded-publication) checks the conditions for dropping the recursive matching and ordinary owner conflict loops. The listener supplies its lifetime pool limit to [assignment](src/mz_workflows/ddir/assignment.ddp). It validates exclusive owners and exact completions before forwarding [guarded writes](src/mz_workflows/ddir/resolver.ddp). Business admission retains its own ordering and resource checks. [Measurements and reproduction](docs/ddir-research.md#measurements) cover both substitutions.
 
+## Native source time
+
+The [pump](src/mz_workflows/ddir/engine.py) closes DDIR through Materialize subscription progress. The [timeline tests](tests/ddir/test_timeline.py) check reply fences, exact assignment pins across sparse progress, timer cancellation and a restock at receipt time. [The formal model](formal/MODEL.md#native-source-time) covers the timing rules. The earlier performance measurements predate this scheduling change.
+
 ## DDIR research
 
 The [standalone programs](research/ddir/) test capturing first and stable offers and booking from a shared lane. [Source-time decisions](docs/ddir-research.md) describes the proposed SDK and open questions.

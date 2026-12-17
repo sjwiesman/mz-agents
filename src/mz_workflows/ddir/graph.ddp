@@ -61,17 +61,11 @@ let local = receipt_issues + mismatches + unavailable + different_child | distin
 let callers = by_child | map((child, (np, _)) -> (child, np));
 let consumers = questions | join(producers, (_, ((n, p, _, _), producer)) -> (producer, (n, p)));
 
--- A timer wakes on equality. Only future deadlines need to wake the
--- bridge on an otherwise quiet source. A gap is a range the worker had
--- no budget to start. It needs another turn at the same question.
-
+-- Delay each change to max(its timestamp, due). Replacing a timer at
+-- or before its deadline cancels the wake, even across a frontier jump.
 let timers = graph | filter((_, (_, due, _)) -> (due, 0) gt)
-    | map((n, (_, due, _)) -> ((), (n, due)));
-let awake = timers | join(clock, (_, ((n, due), now)) -> (n, (due, now)))
-    | filter((_, (due, now)) -> (due, now) le) | map((n, _) -> (n, ()));
-let deadlines = timers | join(clock)
-    | filter((_, ((_, due), now)) -> (due, now) gt)
-    | map((_, ((_, due), _)) -> ((), due)) | min;
+    | map((n, (_, due, _)) -> (n, due));
+let awake = timers | delay((_, due) -> due) | map((n, _) -> (n, ()));
 let gaps = graph | filter((_, (_, _, gap)) -> (gap, 1) eq) | map((n, _) -> (n, ()));
 
 -- 6. A stale descendant invalidates the caller even before we know if

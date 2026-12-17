@@ -170,6 +170,8 @@ def test_closed_source_cuts():
         yield 10, False, -1, "limit", "x", "8"
         yield 11, False, -1, "input", "order", "old"
         yield 12, True, None, None, None, None
+        yield 12, True, None, None, None, None
+        yield 2000, True, None, None, None, None
 
     async def run():
         stream = cuts(rows())
@@ -178,5 +180,7 @@ def test_closed_source_cuts():
         assert first.rows == [(1, Update(("limit", "x"), "4")), (1, Update(("limit", "x"), "8", -1))]
         second = await anext(stream)
         assert second.time == 11 and second.rows == [(1, Update(("input", "order"), "old", -1))]
+        idle = await anext(stream)
+        assert idle.time == 1999 and not idle.rows
 
     asyncio.run(run())

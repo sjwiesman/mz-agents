@@ -58,7 +58,7 @@ def project(app: App, updates: list[tuple[int, Update]], epoch: int):
 
 def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
     fn = app.functions[proof.fn]
-    work = Work(":".join(job.owner), job.fn, job.owner[1], 0, "", job.fn, job.args, None, str(job.millis))
+    work = Work(":".join(job.owner), job.fn, job.owner[1], 0, "", job.fn, job.args, None, str(job.epoch))
     proposal = finalize(fn, work, proof, job.epoch)
     guards = {("$" + scope, key) for scope, key in proposal.reads if scope != "final"}
     for _, source, key, value, _ in proof.reads:
@@ -72,7 +72,7 @@ def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
             guards.update({("$input", f"{len(source)}:{source}{key}"), ("$blocked", source)})
             yield from pulse(19, ticket, (lane, leg.consumed, leg.credited, int(pending is not None)), epoch)
     for guard in guards:
-        yield from pulse(29, guard, (ticket, job.epoch), epoch)
+        yield from pulse(6, guard, (ticket, job.epoch), epoch)
     for body in proposal.writes.values():
         data = json.loads(body)
         yield from pulse(

@@ -283,3 +283,44 @@ theorem guard_equivalent (prior batch : List Tx) (guesses : List Verdict)
   rw [equivalent prior batch guesses size, guard_serial _ _ valid sep]
 
 end MzAgents.Resolver
+
+namespace MzAgents.Timeline
+
+/-- A progress frontier closes through its predecessor. Only a fresh cut
+    covering the read after arrival may incorporate this reply. -/
+def ready (upper fence progress : Nat) : Prop :=
+  upper < progress ∧ fence < progress
+
+theorem reply_closed (upper fence progress : Nat) (positive : 0 < upper) :
+    ready upper fence progress ↔ upper ≤ progress - 1 ∧ fence ≤ progress - 1 := by
+  unfold ready
+  omega
+
+/-- A revision after the pin, including a change at the fence, is in
+    the closed prefix before the reply can use its guarded read. -/
+theorem guarded_edit (pin upper fence progress edit : Nat)
+    (assigned : pin < upper) (changed : pin < edit) (committed : edit ≤ fence)
+    (closed : ready upper fence progress) :
+    pin < progress - 1 ∧ pin < edit ∧ edit ≤ progress - 1 := by
+  unfold ready at *
+  omega
+
+/-- Delaying both signs of a timer keeps the interval half open. -/
+theorem delayed_interval (start stop due t : Nat) :
+    max start due ≤ t ∧ t < max stop due ↔ start ≤ t ∧ due ≤ t ∧ t < stop := by
+  omega
+
+/-- One large frontier advance observes exactly the same event times as
+    two smaller advances, including a receipt at the separating time. -/
+theorem split_progress (lo mid hi t : Nat) (a : lo ≤ mid) (b : mid ≤ hi) :
+    lo ≤ t ∧ t < hi ↔ (lo ≤ t ∧ t < mid) ∨ (mid ≤ t ∧ t < hi) := by
+  omega
+
+/-- The receipt and a simultaneous source change first become visible
+    together, even if a single seal also closes later timestamps. -/
+theorem receipt_with_source (allocation edit upper : Nat)
+    (same : edit = allocation + 1) :
+    (allocation + 1 < upper ∧ edit < upper) ↔ allocation + 2 ≤ upper := by
+  omega
+
+end MzAgents.Timeline

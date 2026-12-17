@@ -17,7 +17,7 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | Decision | SQL runtime | DDIR runtime |
 | --- | --- | --- |
 | Who chooses work | A subscription hints at a job. Python opens a new transaction and reads the work again. | [Assignment](src/mz_workflows/ddir/assignment.ddp) pairs a free slot with a current driver. Its output time is the snapshot pin. Queued demand has no pin yet. |
-| What `read_at` means | A Materialize read timestamp pins the worker's transaction. | `ctx.read_at` still counts source milliseconds for deadlines. The runtime privately pins DDIR epoch E. Every dynamic lookup uses `as-of E`. Several epochs can share one source time. |
+| What `read_at` means | A Materialize read timestamp pins the worker's transaction. | The Materialize timestamp of the assignment is both `ctx.read_at` and the DDIR `as-of` pin. |
 | Who goes first | Dispatch follows the subscription queue. | DDIR pairs the oldest waiting owners with free slots by rank. The listener’s worker limit bounds both sorted lists. An immediate retry goes to the back. Tickets within a reply batch follow arrival order. |
 | How results commit | A relay writes timestamps back to tables. SQL resolves the surviving prefix and maintenance copies checkpoints. | Only one assignment can write an owner. The pump checks the exact reply. [Source guards](src/mz_workflows/ddir/resolver.ddp) reject permanent proposals that read an input changed after assignment, including in the closing cut. [Admission](src/mz_workflows/ddir/admission.ddp) settles competing business keys and claims. |
 | How a caller follows a repair | A repair writes new parent proofs with new child IDs. | An edge holds the scoped question and the exact answer consumed. When a child returns the same answer, DDIR revalidates the edge directly. |
@@ -25,7 +25,7 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | What survives suspension | A prior complete graph can keep a disconnected loop suffix available for reuse. | DDIR keeps reachable nodes and the last complete value. A detached suffix may need to run again. The SDK still composes changed ranges. |
 | What reserves an operation | A winning proposal creates an open operation in SQL. | A [worker assignment](src/mz_workflows/ddir/assignment.ddp) holds the resource and its budget. Delivery checks the offer at a fresh source cut. Only the original slot and epoch can settle it. A skipped offer leaves no delivery log entry. |
 | When a step seals | A separate dispatch checks authority and copies the step result. | The [graph](src/mz_workflows/ddir/graph.ddp) seals a valid step in the cut that accepts its proof. There is no additional dispatch window for cancellation. |
-| How local receipts arrive | A reservation and settlement pass through the SQL prefix. | An allocation changes balances and publishes history at the closing cut. Its receipt feeds the next epoch before more source changes enter. |
+| How local receipts arrive | A reservation and settlement pass through the SQL prefix. | An allocation changes balances and publishes history at the closing cut. Its receipt becomes visible one millisecond later, alongside any source changes at that time. |
 | How many calls can start | Multiple calls can win against the same budget in one batch. | [Budget checks](src/mz_workflows/ddir/budgets.ddp) admit at most one new call per shared lane per epoch. Independent lanes can start together. A promotion occupies a slot without contacting a provider. |
 | How admission is ordered | One SQL prefix orders protected inputs, settlements and capacity tickets. | [Admission](src/mz_workflows/ddir/admission.ddp) applies source revisions and prior review outcomes first. It then resolves final tickets in arrival order. [Local allocations](src/mz_workflows/ddir/allocations.ddp) follow in resource order, one winner per partition per cut. Disjoint requests can win together. |
 | When a decision can retry | Missing supply installs a witness on that partition. | An unpriced final request parks until a guarded source changes. An unrelated edit can cause an extra evaluation. A declined hold watches its quoted partitions. A declined commit stays final. |
@@ -34,6 +34,8 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | What maintenance removes | The maintainer checkpoints the prefix and retires historical engine rows. | `maintain` only removes superseded output mirror rows. DDIR retains business bindings and guarded source revisions in memory. Ordinary owner versions need no separate index. The delivery log grows separately. |
 | How workers disconnect | A slot can be reused after a disconnect. | A slot lasts for one connection. Run one uninterrupted installation with a fixed pool. |
 | What SQL readers see | Input and output views share one Materialize timeline. | A [bridge](src/mz_workflows/ddir/bridge.py) publishes each epoch's changed answers atomically. A SQL query can see newer inputs alongside older workflow answers. |
+
+**How time advances.** The [bridge](src/mz_workflows/ddir/bridge.py) sends application changes at their Materialize timestamps. `SUBSCRIBE WITH (PROGRESS)` advances the DDIR frontier even on idle inputs. A single advance can close many milliseconds. For example, when progress jumps from 1000 to 2001, a [timer](src/mz_workflows/ddir/graph.ddp) due at 1500 can assign an available worker at 1500. The worker keeps that pin even if its first fetch arrives after 2000. A reply must wait for a fresh closed cut. This can add latency when subscription progress is infrequent. See [the timing rules](formal/MODEL.md#native-source-time).
 
 **Example.** A quote waits for a worker at epoch 10. West costs $4 when a worker takes it at 12. West rises to $5 at 13. Even a fetch sent after that change reads $4 at 12. The $12 quote for three boxes can win its write but fails the live evidence check. The next invocation publishes $15. [Run this scenario](tests/ddir/test_quote.py) with `MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_quote.py`.
 
@@ -67,7 +69,7 @@ Query `mw.workflow_outputs` for live results and `mw.decision_status` for the la
 2. [Reconcile stock](src/mz_workflows/ddir/samples.ddp) and [bind permanent decisions](src/mz_workflows/ddir/admission.ddp).
 3. [Attach nodes](src/mz_workflows/ddir/nodes.ddp), [compare receipts](src/mz_workflows/ddir/receipts.ddp) and [find the first stale read](src/mz_workflows/ddir/graph.ddp).
 4. [Find authorized operations](src/mz_workflows/ddir/providers.ddp), [apply local changes](src/mz_workflows/ddir/allocations.ddp) and [check rolling budgets](src/mz_workflows/ddir/budgets.ddp).
-5. [Assign free workers](src/mz_workflows/ddir/assignment.ddp). The next closed epoch incorporates their replies.
+5. [Assign free workers](src/mz_workflows/ddir/assignment.ddp). A later cut incorporates each reply once subscription progress covers the Materialize read taken after its arrival.
 
 ## SQL reference guide
 

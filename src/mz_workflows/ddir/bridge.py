@@ -50,8 +50,11 @@ async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
     """A frontier F closes every native timestamp strictly less than F."""
     pending = defaultdict(list)
     snapshot = None
+    upper = 0
     async for stamp, progress, diff, source, key, payload in stream:
         t = int(stamp)
+        if t < upper:
+            raise ValueError("subscription crossed its closed frontier")
         if not progress:
             if source == "":
                 snapshot = t
@@ -60,12 +63,16 @@ async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
             else:
                 pending[t].append((1, Update((source, key), payload, int(diff))))
             continue
+        if t == upper:
+            continue
+        upper = t
         if snapshot is None or t <= snapshot:
             continue
+        # Close through the frontier even on an idle input. If the last
+        # millisecond has rows, that cut already conveys the progress.
+        pending.setdefault(t - 1, [])
         for closed in sorted(k for k in pending if k < t):
             yield Cut(closed, pending.pop(closed))
-        if t:
-            yield Cut(t - 1, [])
     raise ConnectionError("input subscription ended")
 
 

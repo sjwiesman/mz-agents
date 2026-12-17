@@ -2,11 +2,9 @@
 \* Guard.tla checks the single-owner specialization against this version rule.
 \* The full serial rule still applies to overlapping writers and lane charges.
 \* Dispatch.tla checks the slot and epoch guard before a settlement enters this prefix.
-\* Each close seals one DDIR epoch. Feedback corresponds to taking the
-\* checkpoint after every close. A read pin precedes the write epoch even
-\* when both epochs share a source clock value.
-\* Four tickets. The first two share a timestamp. Each close exposes
-\* one complete timestamp, and any closed prefix can become the checkpoint.
+\* Epochs are Materialize milliseconds. A seal closes a strict prefix
+\* that can contain several ticket times, including ties and idle gaps.
+\* Timeline.tla checks source fences, timer cancellation and local feedback.
 EXTENDS Integers, FiniteSets
 CONSTANT Off
 VARIABLES tx, last, cut, base, removed
@@ -18,7 +16,7 @@ Lanes == {"a", "b"}
 \* Lane a has no price field. Lane b has a fractional unit of slack.
 Price(k) == IF k = "a" THEN 1 ELSE 2
 Limit(k) == IF k = "a" THEN 1 ELSE 3
-Epoch(i) == IF i = 1 THEN 1 ELSE i - 1
+Epoch(i) == <<1,1,2,5>>[i]
 Request(r,w,q,p,fallback,amount) ==
     [reads |-> r, writes |-> w, lanes |-> q, pin |-> p,
      alternate |-> fallback, delta |-> amount,
@@ -101,7 +99,8 @@ Init ==
     /\ last = 0 /\ cut = 0 /\ base = Empty /\ removed = {}
 Close ==
     /\ last < 4
-    /\ last' = IF last = 0 THEN 2 ELSE last+1
+    /\ \E upper \in (Epoch(last+1)+1)..6 :
+        last' = Cardinality({i \in 1..4 : Epoch(i) < upper})
     /\ UNCHANGED <<tx, cut, base, removed>>
 Latest(k) ==
     LET writes == {i \in Bound(Survivors) : k \in Published(i,Survivors)}

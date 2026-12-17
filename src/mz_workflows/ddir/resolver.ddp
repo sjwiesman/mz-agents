@@ -11,8 +11,8 @@
 -- These three inputs are pulses. A ticket is local to one closed cut.
 type Key = (List(int), List(int));
 let edits = input 0 : (Key, int);           -- source guard -> revision epoch
-let checks = input 29 : (Key, (int, int));  -- source guard -> ticket, pin
-let replies = input 30 : (int, Key);        -- ticket -> exclusive owner
+let checks = input 6 : (Key, (int, int));  -- source guard -> ticket, pin
+let replies = input 9 : (int, Key);        -- ticket -> exclusive owner
 
 -- Replace just the edited entries. Include this cut's source changes
 -- before testing replies. Absence from the index means never edited.

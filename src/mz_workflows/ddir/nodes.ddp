@@ -61,7 +61,7 @@ set links = current_links;
 -- The inspection demo compares the exact evaluations that supplied a
 -- read. An equal result can have a new evaluation and different evidence.
 var versions : (((List(int), List(int)), (List(int), List(int))), int);
-let fresh_versions = touched | map((n, _) -> ((), n)) | join(tick, (_, (n, e)) -> (n, e));
+let fresh_versions = touched | map((n, _) -> ((), n)) | join(reply_time, (_, (n, e)) -> (n, e));
 let all_versions = versions - (versions | join(touched, (n, (v, _)) -> (n, v))) + fresh_versions;
 let recorded = all_versions | join(reach::keep, (n, (v, _)) -> (n, v));
 set versions = recorded;

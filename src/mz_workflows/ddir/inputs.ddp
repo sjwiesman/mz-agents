@@ -1,12 +1,17 @@
 let slots = input 7 : (int, ());
 let done = input 8 : ((int, int), ()) | distinct;
-let tick = input 9 : ((), int);
+
+-- An exact assignment returns once. Lift gives each signed change its
+-- own timestamp. Subtract the same update at t + 1 before projecting,
+-- so a later retraction cannot leave a permanent timestamp behind.
+let returned_slots = done | lift;
+let reply_time = returned_slots - (returned_slots | delay((_, (_, (t))) -> (t, 1) add))
+    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
 
 -- A slot can be busy across many epochs. Only a completion for this exact
 -- (slot, assignment epoch) returns it to the pool. A delayed duplicate
 -- cannot free a slot already serving a different invocation.
 var busy : ((int, int), (List(int), List(int)));
-let clock = input 6 : ((), int);
 
 -- When can we use a saved answer?
 --

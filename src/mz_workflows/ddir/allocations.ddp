@@ -59,7 +59,7 @@ set watched = (stable | join(failures, (r, (v, _)) -> (r, v))) + watch_new;
 
 -- Materialize the balance and the history entry at this cut. Feedback
 -- makes the receipt available to the graph on the immediately following
--- cut, before any new source changes enter. No worker performs this job.
+-- millisecond alongside any source edits. No worker performs this job.
 let adjustments = differences | map(((r, k), n) -> (r, (k, n)))
     | join(local_wins, (_, (leg, _)) -> leg) | sum;
 set units = closing_units + adjustments | sum;
@@ -67,10 +67,22 @@ let unchanged_room = available_now - (available_now | join(adjustments, (k, (v, 
 let adjusted = available_now | join(adjustments, (k, ((a, p, n, h), delta)) -> (k, (a, p, (n, delta) add, h)));
 output "balances" = unchanged_room + adjusted | map((k, v) -> ((k, (0, 0) range), v));
 
--- A fresh nonce scopes operation IDs to this epoch. A promotion
--- references the exact prior receipt and carries no provider cost.
+-- Each resource can settle once per millisecond. Prefix its identity
+-- with a deployment nonce and the fixed-width digits of the native time.
+-- An autonomous allocation can fire between external input batches.
 let nonce = input 25 : ((), (List(int), List(int)));
-let local_time = nonce | join(clock);
+-- A restock can invalidate a refusal at the very instant its receipt
+-- arrives. The same resource then wins again with an unchanged request.
+-- Include the prior operation so that retry has its own timestamp.
+let selected_keys = selected_local | map((r, _) -> (r, (0, 0) range));
+let prior_operations = local_records | map((r, (_, _, op, _, _, _, _)) -> (r, op));
+let selections = selected_keys + prior_operations | lift;
+let selection_time = selections - (selections | delay((_, (_, (t))) -> (t, 1) add))
+    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+let local_time = nonce | join(selection_time, (_, ((id, refusal), t)) ->
+    let scales = (1 enlist, (0, 18) range map (_ -> 10) scan_mul) append in
+    let digits = (t, scales) cap_list map ((n, d) -> (((n, d) div, 10) rem, 48) add) in
+    ((), (((id, digits) append, refusal), t)));
 let ok_local = local_wins | map((r, v) -> ((), (r, v, 1)));
 let no_local = local_losses | map((r, v) -> ((), (r, v, 0)));
 let verdicts = ok_local + no_local

@@ -121,21 +121,21 @@ class Settlement:
     usage: int = -1
     sample: tuple[int, int] | None = None
 
-    def changes(self, epoch: int, millis: int):
+    def changes(self, epoch: int):
         key = self.slot, self.assignment
         yield from pulse(8, key, (), epoch)
         if self.sample:
             amount, ttl = self.sample
-            yield from pulse(27, key, (self.resource, amount, millis + ttl), epoch)
+            yield from pulse(27, key, (self.resource, amount, epoch + ttl), epoch)
         if self.record:
             record = self.record
             req = Request(*record.request)
             if req.kind == MAINTAIN and not record.since:
-                record = record._replace(since=millis)
+                record = record._replace(since=epoch)
             if req.kind == OBSERVE and req.delay > 0 and record.success:
-                record = record._replace(expires=millis + req.delay)
+                record = record._replace(expires=epoch + req.delay)
             yield from pulse(12, key, (self.resource, record), epoch)
-            yield from pulse(14, key, (self.usage, millis), epoch)
+            yield from pulse(14, key, (self.usage, epoch), epoch)
 
 
 async def deliver(db: Server, socket: ServerConnection, app: App, events: asyncio.Queue, job) -> Settlement:
@@ -212,7 +212,7 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
         result if ok else None,
         None if ok else result,
         "result" if ok else "refusal",
-        job.millis,
+        job.epoch,
         job.epoch,
     )
     if req.kind == OBSERVE:
@@ -221,7 +221,8 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
     return Settlement(job.slot, job.epoch, resource, record, history, usage)
 
 
-def local_history(row, epoch: int, millis: int):
+def local_history(row):
+    epoch = row.time
     record, old = row.value
     owner, req, operation, result, ok, _, _ = RECORD.validate_python(record)
     return (
@@ -236,7 +237,7 @@ def local_history(row, epoch: int, millis: int):
         result if ok else None,
         None if ok else result,
         "result" if ok else "refusal",
-        millis,
         epoch,
-        millis,
+        epoch,
+        epoch,
     )

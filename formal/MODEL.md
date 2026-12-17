@@ -1,6 +1,19 @@
 # Materialized workflow model
 
-On this branch [DDIR](../src/mz_workflows/ddir/resolver.ddp) resolves one closed epoch at a time. The image after a close feeds the next epoch directly. [Assignments](../src/mz_workflows/ddir/assignment.ddp) pin the closing state at epoch E before any invocation leaves the runtime. The SDK sees the corresponding source time in milliseconds. Many epochs may share that time. Each lookup stays at E while later writes continue, and the trace floor never exceeds the oldest in-flight assignment. A returned ticket enters a strictly later epoch. [Bridge tests](../tests/ddir/test_quote.py) cover delayed reads while another worker makes progress. Mirror publication is asynchronous with respect to application inputs.
+On this branch [DDIR](../src/mz_workflows/ddir/resolver.ddp) uses Materialize milliseconds as its scalar root timestamps. A closed timestamp is called an epoch. A subscription frontier F permits sealing all DDIR inputs to F, which closes exactly the times t < F. An idle advance can close many times in one step. No worker starts until the initial snapshot is complete.
+
+[Assignments](../src/mz_workflows/ddir/assignment.ddp) pin the closing state at their own time t. The SDK sees the same t as `ctx.read_at`. Each lookup stays at t while later writes continue. The runtime drains all outputs in timestamp order, registers every assignment, then trims lookup history through the oldest active pin. Mirror publication is atomic per timestamp and asynchronous with respect to application inputs.
+
+## Native source time
+
+[Runtime](../src/mz_workflows/ddir/engine.py) · [TLC](spec/Timeline.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_timeline.py)
+
+- The bridge relays each complete set of signed source edits at its own time. It also relays the last closed millisecond of a progress message. Duplicate closure cannot reopen a timestamp. A worker slot joins at the next new cut.
+- After a reply, delivery check or drain request arrives, read a strict-serializable Materialize timestamp B. With U the first open time, use the first subsequent cut t ≥ max(U, B). Edits at t participate before guarded replies. A later request does not move an earlier request's bound. For example, with U = 101 and B = 105, a stream closed only through 104 still lacks information needed to validate a proposal. If the next cut closes through 120, the reply settles at 120. Its original read pin stays fixed.
+- Delaying both signed changes of a timer active on [a,b) to deadline d gives [max(a,d), max(b,d)). Withdrawal at d cancels the wake. Sleep and promotion start at equality. Observations, sampled counts and rolling charges expire at equality. DDIR preserves each transition time even when one frontier passes several deadlines.
+- Root feedback carries a local settlement at t into t + 1. The balance and history change at t. The graph reads the receipt alongside edits at t + 1. A restock then can immediately invalidate a refusal and permit a new attempt. A drain waits until the last such receipt is visible and there are no active jobs. Future timers can still create work.
+
+The timeline model checks closure, guarded replies, cancellation and simultaneous receipt and source visibility. The resolver model admits jumps across multiple ticket times. Lean proves the interval identity, preservation of event times under splitting an advance, and that an intervening edit through the fence is visible to the guarded reply. These results assume continued subscription progress for eventual execution. A stalled source can delay work indefinitely.
 
 The remaining sections describe the SQL reference and the obligations for each feature as it moves to DDIR. A worker proposes immutable facts. Materialize orders proposals, derives which survive, and decides which surviving facts are current enough to use. **Winning a write and having authority to act are separate conditions.** A winning proof can go stale while an operation waits for delivery.
 
@@ -177,7 +190,7 @@ ticket order. A page binds all its keys together. A permanent denial
 binds its fallback without charging a lane. A missing report parks the
 request. Local changes follow these decisions. Overlapping local requests
 defer to the first resource key on each partition. Disjoint winners
-commute. Their receipts feed the next cut before any new source changes.
+commute. Their receipts join any source changes at the next millisecond.
 
 For sampled stock the start pin must cover every retiring settlement on
 that lane. A busy purchase or a later settlement invalidates the whole

@@ -111,11 +111,11 @@ The [formal proof](../formal/MODEL.md#ddir-assignment-and-guarded-publication) i
 
 The [counterexample](../research/ddir/test_probes.py) bypasses the pump and sends two simultaneous writes to one owner. The general resolver retries ticket 2. The narrower rule would accept both. The installed pump rejects duplicate assignment or completion as a protocol error. Speculative duplicate workers, shared writable nodes or multi-owner writes would require arbitration again.
 
-### Keep the clocks straight
+### Source time in the runtime
 
-A DDIR worker epoch E is a snapshot pin. Source time M is in milliseconds. Multiple E can have the same M. A single E can also span a large jump in M. Scheduling a source deadline directly as an E would silently change when it fires. The vendored [language](../vendor/differential-dataflow/interactive/LANGUAGE.md#operators-that-read-time) supports multidimensional times, but root feedback needs a one-coordinate root. A pair of clocks does not solve this by itself.
+The [runtime](../src/mz_workflows/ddir/engine.py) feeds each source cut at its native millisecond and seals all inputs through the last closed time. The [dataflow](../src/mz_workflows/ddir/graph.ddp) uses `delay` for deadlines. [Dispatch](../src/mz_workflows/ddir/assignment.ddp) uses `lift` to capture the time of a change, including a wake between two external inputs. Subtracting the lifted change one millisecond later bounds its lifetime. Projecting a retraction directly with `lift` would stamp it with a different time from the insertion.
 
-For immediate capture, the existing pump already preserves distinct source changes. Install a rule before dispatch and stamp it with M. For scheduled source rules, try a second dataflow fed solely by the source subscription. Close it through the actual progress frontier, including idle progress. Drain outputs in timestamp order, feed each closed group into the workflow engine before dispatch for that time, and carry the original M in its payload. A feed can yield several expiry times. Never coalesce those into one final snapshot. A source-only stage cannot consume asynchronous worker decisions retroactively. Keep the current clock joins for worker-owned timers until there is a proven mapping.
+A worker reads the exact assignment time. The [freshness check](../formal/MODEL.md#native-source-time) orders its later reply after source edits already committed when the reply arrived. A standing rule can capture an earlier offer. A worker cannot retroactively claim it. The [frontier tests](../tests/ddir/test_timeline.py) exercise sparse progress and a source change coinciding with a receipt.
 
 ### Other uses worth testing
 

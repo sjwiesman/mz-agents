@@ -129,7 +129,7 @@ def test_guarded_publication(workers):
             # the newest version and an ordinary unguarded completion.
             rows = [*pulse(0, ready, 4, 4)]
             for t in range(1, 6):
-                rows.extend(pulse(30, t, ("job", str(t)), 4))
+                rows.extend(pulse(9, t, ("job", str(t)), 4))
             for t, k, pin in [
                 (1, key, 1),
                 (2, key, 2),
@@ -138,7 +138,7 @@ def test_guarded_publication(workers):
                 (4, ready, 3),
                 (3, ("$input", "absent"), 3),
             ]:
-                rows.extend(pulse(29, k, (t, pin), 4))
+                rows.extend(pulse(6, k, (t, pin), 4))
             await db.advance(reversed(rows))
             assert set(await db.peek("winners", 4)) == {Update(t, ("job", str(t))) for t in (3, 5)}
             await db.advance()

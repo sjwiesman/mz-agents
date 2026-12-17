@@ -1,6 +1,7 @@
 """Pin a worker to the epoch of its assignment and stream replies into later epochs."""
 
 import asyncio
+from collections import defaultdict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -19,9 +20,9 @@ from .admission import decision, project, sampling
 from .bridge import Cut, cuts, publish, validate
 from .codec import Update
 from .providers import Check, Settlement, answers, costs, deliver, intents, local_history
-from .server import RESOLVER, ROOT, Server, pulse, server
+from .server import RESOLVER, ROOT, Server, Tail, pulse, server
 
-INPUTS = 31
+INPUTS = 29
 PARTS = (
     "inputs",
     "samples",
@@ -35,7 +36,7 @@ PARTS = (
     "assignment",
 )
 _TEMPLATE = RESOLVER + "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
-TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations", "next_timer")
+TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations")
 LOOKUPS = ("blocked", "duplicates", "rows", "reuse", "seals", "offers", "receipts", "limits")
 
 
@@ -50,7 +51,6 @@ def program(workers: int) -> str:
 class Assignment:
     slot: int
     epoch: int
-    millis: int
     owner: tuple[str, str]
     fn: str
     args: str
@@ -71,7 +71,7 @@ class Completion:
     def changes(self, ticket: int, epoch: int, app: App):
         job = self.job
         yield from pulse(8, (job.slot, job.epoch), (), epoch)
-        yield from pulse(30, ticket, job.owner, epoch)
+        yield from pulse(9, ticket, job.owner, epoch)
 
         if isinstance(root := self.proofs[-1], FinalProof):
             yield from decision(app, job, root, ticket, epoch)
@@ -134,9 +134,9 @@ class Active:
 async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment) -> Completion:
     workflow, key = job.owner
     pin = pb.Frame(
-        id=uuid4().hex, read_at=str(job.millis), invoke=pb.Invoke(owner=f"{workflow}:{key}", fn=job.fn, args=job.args)
+        id=uuid4().hex, read_at=str(job.epoch), invoke=pb.Invoke(owner=f"{workflow}:{key}", fn=job.fn, args=job.args)
     )
-    ledger = Ledger(app, pin.invoke, job.millis)
+    ledger = Ledger(app, pin.invoke, job.epoch)
     cached = {}
     await socket.send(pin.SerializeToString())
     while True:
@@ -203,7 +203,8 @@ class Drain:
         await done
 
 
-type Event = Cut | Slot | Completion | Check | Settlement | asyncio.Future
+type Reply = Slot | Completion | Check | Settlement | asyncio.Future
+type Event = Cut | Reply
 
 
 async def subscribe(url: str, events: asyncio.Queue[Event]):
@@ -211,6 +212,56 @@ async def subscribe(url: str, events: asyncio.Queue[Event]):
         stream = db.cursor().stream("SUBSCRIBE input_rows WITH (PROGRESS)")
         async for cut in cuts(stream):
             await events.put(cut)
+
+
+async def closed_batches(mirror: AsyncConnection, events: asyncio.Queue[Event]):
+    """Attach replies to the first new complete cut covering their source fences."""
+    closed = 0
+    waiting: list[tuple[int, Reply]] = []
+    while True:
+        event = await events.get()
+        if not isinstance(event, Cut):
+            fence = 0
+            if not isinstance(event, Slot):
+                # The subscription may still be behind a committed source
+                # edit. Wait for progress through the read following this reply.
+                cursor = await mirror.execute("SELECT mz_now()::text FROM installed")
+                [(stamp,)] = await cursor.fetchall()
+                fence = int(stamp)
+            waiting.append((fence, event))
+            continue
+        if event.time <= closed:
+            if event.rows or event.time < closed:
+                raise ProtocolError("input arrived at a closed timestamp")
+            continue
+        closed = event.time
+        ready = [r for fence, r in waiting if fence <= closed]
+        waiting = [(fence, r) for fence, r in waiting if fence > closed]
+        yield event, ready
+
+
+def output_batches(tails: dict[str, Tail], epoch: int, history: list[tuple]):
+    """A single seal can close several transitions, each with its own pins and mirror commit."""
+    by_time: dict[int, dict[str, list[Update]]] = defaultdict(lambda: defaultdict(list))
+    if history:
+        by_time[epoch] = defaultdict(list)
+    for name, tail in tails.items():
+        for row in tail.drain(epoch):
+            by_time[row.time][name].append(row)
+    for stamp in sorted(by_time):
+        yield stamp, by_time[stamp]
+
+
+async def publish_batch(mirror: AsyncConnection, epoch: int, delta: dict[str, list[Update]], history: list[tuple]):
+    if history:
+        async with mirror.transaction():
+            await publish(mirror, epoch, delta)
+            async with mirror.cursor() as cur:
+                await cur.executemany(
+                    "INSERT INTO delivery_log VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", history
+                )
+    else:
+        await publish(mirror, epoch, delta)
 
 
 async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Queue[Event]):
@@ -223,108 +274,63 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
     pending.extend(
         (28, Update(a.name, (a.inverse_of.name, "null"))) for a in app.actions.values() if a.local and a.inverse_of
     )
-    feedback = False
-    millis = clock = 0
-    due = None
+    if app.capacities:
+        pending.append((25, Update((), (uuid4().hex, "insufficient capacity"))))
     floor = 0
-    replies = []
     drains = []
-    barrier = 0
-    while True:
-        event = Cut(millis, []) if feedback else await events.get()
-        if isinstance(event, Cut):
-            millis = event.time
-            if (
-                not feedback
-                and not event.rows
-                and clock
-                and not (due and due <= millis)
-                and not (replies and barrier <= millis)
-            ):
-                continue
-            pending.extend(event.rows)
-            pending.extend(project(app, event.rows, db.epoch + 1))
-        elif isinstance(event, Slot):
-            slots[event.number] = event.jobs
-            pending.append((7, Update(event.number)))
-        else:
-            replies.append(event)
-            # A returned proof must see all source edits already committed
-            # when it arrived. This barrier never changes its read pin.
-            cursor = await mirror.execute("SELECT mz_now()::text FROM installed")
-            [(stamp,)] = await cursor.fetchall()
-            barrier = int(stamp)
-            if millis < barrier:
-                continue
-        if not millis:
-            continue
+    async for event, replies in closed_batches(mirror, events):
+        epoch = event.time
+        pending.extend(event.rows)
+        pending.extend(project(app, event.rows, epoch))
         checks = []
         history = []
-        if replies and millis >= barrier:
-            for ticket, completion in enumerate(replies, 1):
-                if isinstance(completion, Check):
-                    checks.append(completion)
-                elif isinstance(completion, asyncio.Future):
-                    drains.append(completion)
-                elif isinstance(completion, Settlement):
-                    active.finish(completion, db.epoch + 1)
-                    pending.extend(completion.changes(db.epoch + 1, millis))
-                    if completion.history:
-                        history.append((*completion.history, millis))
-                else:
-                    active.finish(completion, db.epoch + 1)
-                    pending.extend(completion.changes(ticket, db.epoch + 1, app))
-            replies.clear()
-        if millis != clock:
-            if clock:
-                pending.append((6, Update((), clock, -1)))
-            pending.append((6, Update((), millis)))
-            clock = millis
-        epoch = db.epoch + 1
-        pending.extend(pulse(9, (), epoch, epoch))
-        if app.capacities:
-            pending.extend(pulse(25, (), (uuid4().hex, "insufficient capacity"), epoch))
-        await db.advance(pending)
+        for ticket, completion in enumerate(replies, 1):
+            if isinstance(completion, Slot):
+                slots[completion.number] = completion.jobs
+                pending.append((7, Update(completion.number)))
+            elif isinstance(completion, Check):
+                checks.append(completion)
+            elif isinstance(completion, asyncio.Future):
+                drains.append(completion)
+            elif isinstance(completion, Settlement):
+                active.finish(completion, epoch)
+                pending.extend(completion.changes(epoch))
+                if completion.history:
+                    history.append((*completion.history, epoch))
+            else:
+                active.finish(completion, epoch)
+                pending.extend(completion.changes(ticket, epoch, app))
+        await db.advance(pending, epoch)
         pending.clear()
-        delta = {name: tail.drain(epoch) for name, tail in tails.items()}
-        for row in sorted(delta.pop("next_timer"), key=lambda r: r.diff):
-            assert isinstance(row.value, int)
-            due = row.value if row.diff > 0 else None
-        assignments = [r for r in delta.pop("assigned") if r.diff > 0]
-        for row in assignments:
-            assert isinstance(row.key, tuple) and isinstance(row.value, tuple)
-            slot, assigned_at = row.key
-            owner, target = row.value
-            assert isinstance(slot, int) and isinstance(target, tuple)
-            callee, args = target
-            assert isinstance(callee, str) and isinstance(args, str)
-            assert isinstance(owner, tuple) and len(owner) == 2
-            fn, row_key = owner
-            assert isinstance(fn, str) and isinstance(row_key, str)
-            if assigned_at != epoch or row.time != epoch or row.diff != 1 or slot not in slots:
-                raise ProtocolError("invalid assignment")
-            job = Assignment(slot, epoch, millis, (fn, row_key), callee, args)
-            active.start(job)
-            slots[slot].put_nowait(job)
+
+        pending_receipt = False
+        for stamp, delta in output_batches(tails, epoch, history):
+            assignments = [r for r in delta.pop("assigned", []) if r.diff > 0]
+            for row in assignments:
+                assert isinstance(row.key, tuple) and isinstance(row.value, tuple)
+                slot, assigned_at = row.key
+                owner, target = row.value
+                assert isinstance(slot, int) and isinstance(target, tuple)
+                callee, args = target
+                assert isinstance(callee, str) and isinstance(args, str)
+                assert isinstance(owner, tuple) and len(owner) == 2
+                fn, row_key = owner
+                assert isinstance(fn, str) and isinstance(row_key, str)
+                if assigned_at != stamp or row.diff != 1 or slot not in slots:
+                    raise ProtocolError("invalid assignment")
+                job = Assignment(slot, stamp, (fn, row_key), callee, args)
+                active.start(job)
+                slots[slot].put_nowait(job)
+            allocations = [r for r in delta.pop("allocations", []) if r.diff > 0]
+            pending_receipt = bool(allocations) and stamp == epoch
+            history_at = history if stamp == epoch else []
+            history_at.extend(local_history(row) for row in allocations)
+            await publish_batch(mirror, stamp, delta, history_at)
         for check in checks:
             rows = await db.peek("offers", epoch, check.resource)
             if not check.authorized.done():
                 check.authorized.set_result(bool(rows and rows[0].value == check.expected))
-        feedback = False
-        for row in delta.pop("allocations"):
-            if row.diff > 0:
-                feedback = True
-                history.append(local_history(row, epoch, millis))
-        if history:
-            async with mirror.transaction():
-                await publish(mirror, epoch, delta)
-                async with mirror.cursor() as cur:
-                    await cur.executemany(
-                        "INSERT INTO delivery_log VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", history
-                    )
-        else:
-            await publish(mirror, epoch, delta)
-        if not feedback and not active.jobs and slots:
+        if not pending_receipt and not active.jobs and slots:
             for drain in drains:
                 if not drain.done():
                     drain.set_result(None)

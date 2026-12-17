@@ -29,7 +29,6 @@ def test_parallel_assignment(workers):
             for epoch in range(1, 41):
                 # Every completion deliberately leaves its work outstanding.
                 # Include repeated and old completions for the same slot.
-                changes.extend(pulse(9, (), epoch, epoch))
                 for slot, (start, _) in list(held.items()):
                     if rng.random() < 0.7:
                         del held[slot]
@@ -63,7 +62,7 @@ def test_parallel_assignment(workers):
 
 def test_exact_completion():
     active = Active()
-    job = Assignment(1, 3, 200, ("quote", "a"), "price", "4")
+    job = Assignment(1, 3, ("quote", "a"), "price", "4")
     active.start(job)
     for invalid in (
         replace(job, slot=2),
@@ -86,7 +85,7 @@ def test_exact_completion():
     active.finish(reply, 4)
     with pytest.raises(ProtocolError):
         active.finish(reply, 4)
-    active.start(Assignment(1, 4, 200, ("", "r"), "", "r"))
+    active.start(Assignment(1, 4, ("", "r"), "", "r"))
     with pytest.raises(ProtocolError):
         active.finish(reply, 5)
     with pytest.raises(ProtocolError):
@@ -104,13 +103,13 @@ def test_late_connections(workers):
             assignments = await db.tail("assigned")
             rows = [(3, Update("orders", ("quote", "@quote"))), (7, Update(40))]
             rows.extend((1, Update(("orders", f"{i:02}"), str(i))) for i in range(41))
-            await db.advance([*rows, *pulse(9, (), 1, 1)])
+            await db.advance(rows)
             assert assignments.drain(1) == [Update((40, 1), (("quote", "00"), ("quote", "0")), 1, 1)]
-            await db.advance([*((7, Update(i)) for i in range(1, 40)), *pulse(9, (), 2, 2)])
+            await db.advance([(7, Update(i)) for i in range(1, 40)])
             assert {r for r in assignments.drain(2) if r.diff > 0} == {
                 Update((i, 2), (("quote", f"{i:02}"), ("quote", str(i))), 1, 2) for i in range(1, 40)
             }
-            await db.advance([*pulse(8, (40, 1), (), 3), *pulse(9, (), 3, 3)])
+            await db.advance(pulse(8, (40, 1), (), 3))
             assert [r for r in assignments.drain(3) if r.diff > 0] == [
                 Update((40, 3), (("quote", "40"), ("quote", "40")), 1, 3)
             ]

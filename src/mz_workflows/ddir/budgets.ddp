@@ -38,16 +38,12 @@ let fixed = billed | filter((_, ((lane, _, _), _, actual, _)) -> ((lane, 0) eq, 
 let actual = billed - (billed | filter((_, ((lane, _, _), _, used, _)) -> ((lane, 0) eq, (used, 0) lt) any));
 let metered = actual | map((id, (lane, _, used, end)) -> (id, (lane, used, end)));
 
--- The expiry is exclusive. When a charge leaves this window its state
--- disappears. On an idle source the earliest expiry wakes the pump.
+-- A charge is live on [settlement, expiry). Its scheduled retraction
+-- releases room even when there are no source or worker updates.
 var paid : ((int, int), ((int, List(int), List(int)), int, int));
-let retained_charges = paid + fixed + metered
-    | map((id, charge) -> ((), (id, charge)))
-    | join(clock)
-    | filter((_, ((_, (_, _, end)), now)) -> (end, now) gt)
-    | map((_, ((id, charge), _)) -> (id, charge));
+let charges = paid + fixed + metered;
+let retained_charges = charges - (charges | delay((_, (_, _, end)) -> end));
 set paid = retained_charges;
-let refunds = retained_charges | map((_, (_, _, end)) -> ((), end));
 let spent = (retained_charges | map((_, (lane, units, _)) -> (lane, units)))
     + (open_costs | map((_, (_, (lane, units, _, _))) -> (lane, units))) | sum;
 
@@ -77,4 +73,3 @@ let defer = (races - first_in_lane) | map((_, r) -> (r, ())) | distinct;
 let funded = affordable - (affordable | join(defer, (r, (v, _)) -> (r, v)));
 let services = funded | map((r, _) -> (((0, 0) range, r), ((0, 0) range, r)));
 let demand = evaluations + services;
-output "next_timer" = deadlines + promotions + expires + refunds + sample_deadlines | min;

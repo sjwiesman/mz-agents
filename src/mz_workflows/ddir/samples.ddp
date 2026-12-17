@@ -35,7 +35,7 @@ let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
 -- conservative rule needs neither cumulative sales nor an external lock.
 var unsettled : (List(int), (int, int, List(int), List(int), int));
 let newly_due = applied_stock | map((_, v) -> ((), v))
-    | join(tick, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
+    | join(reply_time, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
 let awaiting = unsettled + newly_due;
 let reports = input 27 : ((int, int), (List(int), int, int));
 let valid_reports = reports | join(busy)
@@ -59,10 +59,7 @@ let replaced_counts = (newly_due | map((k, _) -> (k, ())))
     + (clean | map((k, _) -> (k, ()))) | distinct;
 let earlier_counts = samples - (samples | join(replaced_counts, (k, (v, _)) -> (k, v)));
 let counts_now = earlier_counts + (clean | map((k, (_, n, end)) -> (k, (n, end))));
-let current_counts = counts_now | map((k, v) -> ((), (k, v))) | join(clock)
-    | filter((_, ((_, (_, end)), now)) -> (end, now) gt)
-    | map((_, ((k, v), _)) -> (k, v));
+let current_counts = counts_now - (counts_now | delay((_, (_, end)) -> end));
 set samples = current_counts;
-let sample_deadlines = current_counts | map((_, (_, end)) -> ((), end));
 let usable_counts = current_counts - (current_counts | join(in_flight, (k, (v, _)) -> (k, v)));
 let sampled = usable_counts | filter((_, (n, _)) -> (n, 0) ge) | map((k, (n, _)) -> (k, (n, 1)));

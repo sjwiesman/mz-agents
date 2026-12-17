@@ -90,9 +90,11 @@ class Server:
         arg = "" if key is None else " " + term(key)
         return await self.request(f"peek mw::{name}{arg} as-of {epoch} as corgi")
 
-    async def advance(self, rows: Iterable[tuple[int, Update]] = ()) -> int:
-        """Only the input pump seals epochs. Worker reads may overlap a batch."""
-        epoch = self.epoch + 1
+    async def advance(self, rows: Iterable[tuple[int, Update]] = (), through: int | None = None) -> int:
+        """Close all times through the supplied timestamp, including idle gaps."""
+        epoch = self.epoch + 1 if through is None else through
+        if epoch <= self.epoch:
+            raise ValueError("cannot reopen a closed timestamp")
         commands = ["open"]
         for channel, row in rows:
             commands.append(
