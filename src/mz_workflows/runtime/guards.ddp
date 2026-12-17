@@ -1,11 +1,10 @@
--- Which changes matter to a permanent answer?
+-- What can invalidate a booking before it becomes permanent?
 --
--- Place in the program
---   inputs       rows, blocked_sources and workflow output names
---   intake       reads and the assignment pin of each final proposal
---   admission    policy legs and the sources behind their capacities
---   resolver     consumes edits and checks
---   admission    also tests negatives against business keys
+-- A worker proposes a booking at a price it read earlier. A guard names
+-- something that must have stayed unchanged since that read. We track
+-- edits to the price row and changes in whether its source can answer
+-- queries. Each such change is a revision. The resolver in resolver.ddp
+-- compares the latest revision with the time the worker read, the pin.
 --
 -- At 7 A17 reads West at $4. At 8 the price rises to $5 and at 9 it falls
 -- back to $4. Comparing values at 7 and 10 misses both revisions. Give the
@@ -55,13 +54,18 @@ let edits = row_edits + readiness_edits | distinct;
 --   explicit_reads  ticket -> (source, key)
 --   implicit_reads  ticket -> (capacity source, partition key)
 --
+-- A ticket is the position of a reply in this batch. A booking may
+-- spend several kinds of capacity. Each part of the request that uses
+-- one partition, such as seats on flight 42, is a leg.
+--
 -- A worker may never ask for a price itself. Charging a leg against a limit
 -- still relies on that partition. Include it once even for several legs.
 let final_reads = wire_final_reads;
 let explicit_reads = final_reads(t, ((s, k), _)) * tracked(s, _) |- (t, (s, k));
 let implicit_reads = legs(t, ((prefix, key), _, _)) * capacities(prefix, s) |- (t, (s, key));
 
--- final_reads preserves the missing bit for the negative check below.
+-- A negative read records that a lookup found no row. final_reads keeps
+-- the missing bit so we can check that absence again below.
 -- dependencies ignores it. An insertion can invalidate absence just as
 -- a deletion can invalidate a value.
 let dependencies = explicit_reads + implicit_reads | distinct;
@@ -89,3 +93,10 @@ let checks = (pinned | map((key, v) -> (key inject RowRevision, v)))
 --   example    missing (quotes,A17) becomes the key (quote,A17)
 let by_name = names | map((fn, s) -> (s, fn));
 let negatives = final_reads(t, ((s, k), 1)) * by_name(s, fn) |- (t, (fn, k)) | distinct;
+
+-- Place in the program
+--   inputs       rows, blocked_sources and workflow output names
+--   intake       reads and the assignment pin of each final proposal
+--   admission    policy legs and the sources behind their capacities
+--   resolver     consumes edits and checks
+--   admission    also tests negatives against business keys

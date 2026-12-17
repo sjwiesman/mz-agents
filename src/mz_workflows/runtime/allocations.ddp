@@ -1,13 +1,11 @@
--- Can a local action reserve, replace or return these units atomically?
+-- Can we change a reservation in two places at once?
 --
--- Place in the program
---   providers     selects local_offers among the permitted requests
---   intake        supplies quantities for each declaration
---   admission     supplies preliminary balances after permanent decisions
---   receipts      reads the next local record and checks watched refusals
---   samples       tracks purchases that can change physical inventory
---   budgets       receives the remaining external offers
---   pump          follows balances, allocations and the history in delivery
+-- A local allocation sets aside units in the engine itself. Each pool
+-- of units with its own limit, such as West seats, is a partition or lane.
+-- A reservation is a resource. Its owner is the workflow and input key
+-- asking for it. A hold is an allocation that can later be released.
+-- The target describes the whole reservation the owner now wants. An offer
+-- is a proposed operation to get there.
 --
 -- A17 holds two West seats and wants three West plus one East. West has
 -- room for one more. East may be unknown, full or available. Only one of
@@ -22,14 +20,22 @@ struct Quote = { resource: Text, target: Json, lane: Partition, units: int, prov
 struct QuoteInput = { position: int, resource: Text, target: Json, lane: Partition, units: int, provider: Text };
 let quote_terms = wire_quotes;
 
+-- A ticket orders one worker reply within a batch. Each quantity comes
+-- from a particular call in that reply. The question identifies the
+-- function and arguments. The position locates the request in the call.
+--
 --   quote_terms   ticket -> (question, positioned quantity)
 --   quotes_in     ticket -> (question, aggregate quote)
 --
--- Two terms contributing one and two West seats become one leg for
--- three. Summing first preserves repeated equal quantities too.
+-- The total requested in one partition is a leg. Asking for one West
+-- seat and then two more gives a single leg for three. Summing first
+-- preserves repeated equal quantities too.
 let quotes_in = quote_terms | map((t, (q, (_, r, v, k, n, provider))) -> ((t, q, r, v, k, provider), n))
     | sum | map(((t, q, r, v, k, provider), n) -> (t, (q, (r, v, k, n, provider))));
 
+-- The top-level call is the root. A node holds one saved call result.
+-- A new run touches a node when it replaces facts for that call.
+--
 --   quotes_saved      node -> Quote
 --   proposed_quotes   winning replacements
 --   quotes_now        surviving quotes on nodes reachable from the root
@@ -60,6 +66,10 @@ let target = requests_local | join(demand_index, ((_, r, _), (_, leg)) -> (r, le
 --   allocated    resource -> legs of a live hold
 --   reversible   (owner, operation, forward action) -> committed legs
 --
+-- A saga can compensate for an earlier purchase if a later action
+-- fails. The purchase is the acquisition. Its registered undo action
+-- is the inverse.
+--
 -- An undo of a hold can look up R directly. A saga inverse has its own
 -- resource. Use the registered forward name and original operation to find
 -- the exact legs that acquisition earned.
@@ -83,7 +93,8 @@ let undo_legs = reversing | map((r, (key, _)) -> (key, r)) | join(reversible, (_
 --   increases     West -> (R,1), East -> (R,1)
 --
 -- A reduction contributes a negative difference. Returning everything needs
--- no new room. Promoting an unchanged target has zero net change.
+-- no new room. Making a hold permanent is called promotion. If
+-- its target stays the same, the net change is zero.
 let prior_units = (allocated | join(local_offers, (r, (leg, _)) -> (r, leg))) + undo_legs;
 let differences = (target | map((r, (k, n)) -> ((r, k), n)))
     + (prior_units | map((r, (k, n)) -> ((r, k), (0, n) sub))) | sum;
@@ -106,7 +117,7 @@ let contenders_local = local_offers(r, v) * !suspended(r, _) |- (r, v);
 --
 -- Pick the smallest resource on every affected lane, including decreases.
 -- R must win both West and East. Losing either leaves the entire request
--- for a later cut. Selected changes have disjoint partitions, so each can
+-- for a later timestamp. Selected changes have disjoint partitions, so each can
 -- test the same preliminary balance independently.
 let competing = differences | map(((r, k), _) -> (r, k))
     | join(contenders_local, (r, (k, _)) -> (k, r));
@@ -134,9 +145,10 @@ let over = increases | join(available_now)
 let local_losses = selected_local(r, offer) * ?over(r, _) |- (r, offer);
 let local_wins = selected_local - local_losses;
 
--- On success erase the old allocation. Only maintain installs a new
--- replaceable target. A commit still counts against units but the hold can
--- no longer be resized. Failure leaves the previous allocation unchanged.
+-- A maintain asks for a replaceable hold. A commit spends units
+-- permanently. On success erase the old allocation and install a new
+-- hold only for a maintain. Failure leaves the old allocation unchanged.
+-- We call the record of the outcome a receipt.
 --
 -- new_holds is the subset of winning offers whose quantities may be
 -- replaced later. An undo has no new hold to install.
@@ -164,7 +176,7 @@ set watched = (stable | join(failures, (r, (v, _)) -> (r, v))) + watch_new;
 --   adjustments   partition -> total signed change from winners
 --   units         closing permanent units plus those changes
 --
--- If East fits, both balances rise by one. The balances tail publishes
+-- If East fits, both balances rise by one. The balances output stream reports
 -- (amount, price, new units, fixed holds) for every supplied lane, including
 -- ones with no adjustment. A release can update units even without a price.
 let adjustments = differences | map(((r, k), n) -> (r, (k, n)))
@@ -325,3 +337,12 @@ let sampling = ask | map(((prefix, key), (name, args, ttl)) ->
 -- offers subtracts precisely the operations handled locally and adds the
 -- counts requiring a provider. No local winner needs a worker slot.
 let offers = options - local_offers + sampling;
+
+-- Place in the program
+--   providers     selects local_offers among the permitted requests
+--   intake        supplies quantities for each declaration
+--   admission     supplies preliminary balances after permanent decisions
+--   receipts      reads the next local record and checks watched refusals
+--   samples       tracks purchases that can change physical inventory
+--   budgets       receives the remaining external offers
+--   pump          follows balances, allocations and the history in delivery

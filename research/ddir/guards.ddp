@@ -1,9 +1,9 @@
--- Can a revision invalidate a whole ticket without running a workflow?
+-- Can we test for stale reads without running a workflow?
 --
--- Place in the experiment
---   probes.py joins this adapter to types.ddp and resolver.ddp.
---   The harness supplies edits and checks normally derived by guards.ddp.
---   The resolver exposes surviving owners to the surrounding test.
+-- A ticket identifies one reply in a batch. Its owner is the workflow
+-- and the key of its input row. A guard names a condition the reply
+-- depends on, such as a price or the readiness of the source supplying
+-- prices. A revision records when that condition changed.
 --
 -- Ticket 3 read prices at 7. At 9 West changes. A reply at 10 depends on
 -- both West and the readiness of prices. Either revision can defeat it.
@@ -36,3 +36,8 @@ let edits = input "edits" : (GuardInput, Epoch)
 -- even if West has already returned to its original value by time 10.
 let checks = input "checks" : (GuardInput, (Ticket, Epoch))
     | map(((s, k, ready), v) -> ((ready, s inject Readiness, (s, k) inject RowRevision) select, v));
+
+-- Place in the experiment
+--   probes.py joins this adapter to types.ddp and resolver.ddp.
+--   The harness supplies edits and checks normally derived by guards.ddp.
+--   The resolver exposes surviving owners to the surrounding test.

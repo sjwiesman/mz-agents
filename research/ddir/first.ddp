@@ -1,9 +1,9 @@
--- What if an offer lasts only one source timestamp?
+-- Can we book a price that lasts for only one timestamp?
 --
--- Place in the experiment
---   The upstream view decides eligibility and removes unready offers.
---   The harness sends signed offer changes and a source timestamp.
---   The captured output preserves the first unambiguous answer per ID.
+-- An instruction asks us to book when its conditions are met. An offer
+-- pairs the instruction ID with terms we could accept, such as a price.
+-- A cut is the state after all changes at one timestamp. We want the
+-- first cut where there is exactly one offer for the instruction.
 --
 -- An instruction X sees a price of $4 at 7. At 8 the offer disappears.
 -- A worker that first connects at 9 should still find X booked at $4.
@@ -45,3 +45,8 @@ let won = fresh | join(stamp, (_, ((id, v), t)) -> (id, (v, t)));
 let closing = prior + won;
 set prior = closing;
 output "captured" = closing;
+
+-- Place in the experiment
+--   The upstream view decides eligibility and removes unready offers.
+--   The harness sends signed offer changes and a source timestamp.
+--   The captured output preserves the first unambiguous answer per ID.

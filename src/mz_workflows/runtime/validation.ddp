@@ -1,17 +1,27 @@
--- Can all the finished facts belong to one execution?
+-- Can all the facts belong to one execution?
 --
--- Place in the program
---   intake       supplies attempts, call occurrences and their ordered sites
---   deployment   supplies saga and inverse registrations
---   invalid      reports rejected tickets on the pump tail
---   intake       uses accepted_stream to select evidence for the resolver
+-- An assignment gives a worker one job. Each fact in the reply has a
+-- sequence number, its ordinal, starting at 1. A finish reports how many
+-- facts to expect. The ticket orders this reply among all replies the
+-- runtime processes together at one timestamp.
 --
--- The relay verifies grants and application values one fact at a time.
+-- A handle names a call within this run. The outermost call, the root,
+-- uses the empty handle. A call it makes is a child. Each read or call
+-- occupies a numbered position, or site, in the caller. A terminal is the
+-- fact that ends a call and reports its result.
+--
+-- The relay is the part of the runtime that forwards worker facts.
+-- A grant gives the active call permission to request data. The relay
+-- checks grants and application values one fact at a time.
 -- Here we check relationships. Follow ticket 3 with root handle empty and
 -- child h1. Each failure below emits (3, ()). A hundred reasons still veto
 -- the ticket just once.
 
 -- 1. Does this finish identify one complete stream?
+--
+-- The owner pairs a workflow with the key of its input row, the driver.
+-- The assigned question names the function and arguments to run. A repair
+-- can assign just a helper called by the workflow.
 --
 --   attempts        ticket -> (expected count, owner, assigned question)
 --   finish_counts   assignment -> number of finishes
@@ -105,6 +115,10 @@ let inconsistent = terminals | map(((t, _), (_, e : EndSite)) -> ((t, e.question
 
 -- 3. Did a wait disclose a partial answer?
 --
+-- A wait groups requests so that the worker gets all their answers
+-- together. Each member asks for a read-only result (an observation)
+-- or the recorded outcome of an action (a receipt).
+--
 --   group (first 2, size 3)    site 2    site 3     site 4
 --   ready                       result    refusal    result
 --   pending                     hidden    pending    hidden
@@ -170,6 +184,10 @@ let future_use = consumed_sites | filter((_, u : UseSite) -> (u.position, u.decl
 
 -- 5. Why did the call stop?
 --
+-- A suspension ends a call without an answer. A timer asks to run again
+-- at a deadline. A gap means the worker reached its work limit. A step
+-- waits for the engine to freeze a child's answer permanently.
+--
 --   awaits          call -> () once per pending group
 --   child_stops     call -> () for an empty result
 --   blocked_sites   caller -> position of a blocked read or stopped child
@@ -216,7 +234,11 @@ let duplicate_wait = consumed_sites(k, (_, p, _, 0, _)) |- ((k, p), ()) | count
     | filter((_, n) -> (n, 1) gt) | map((((t, _), _), _) -> (t, ()));
 let unknown_read = read_again((t, h), (_, p)) * !pinned_reads((t, h), (p, _, _, _, _)) |- (t, ());
 
--- 6. Could this saga have earned its compensations?
+-- 6. Which earlier successes may this workflow undo?
+--
+-- A saga is a sequence of actions that can undo its earlier successes
+-- if a later action fails. A success it obtained itself is an acquisition.
+-- Undoing it is compensation, performed by a registered inverse action.
 --
 -- A saga alternates declarations and uses. pairs attaches a use at p+1 to
 -- a declaration at p. A nonempty terminal of size ten needs five such pairs.
@@ -295,6 +317,10 @@ let bad_saga = broken_saga + forged_reversal + past_failure + wrong_order + skip
     + past_reversal + early_exit;
 
 -- 7. Do nested ranges describe one continuous computation?
+--
+-- A loop advances its state with a function called a transition. A range
+-- is an interval of iterations. Its span describes the interval and the
+-- state on entry. Its boundary gives the next position and state on exit.
 --
 --   all_ranges    (ticket, handle) -> (span, boundary)
 --   range_parts   expanded parent -> (span, child count)
@@ -433,3 +459,9 @@ let invalid_stream = duplicate_finish + duplicate_ticket + bad_range + bad_saga 
     + wrong_step + duplicate_wait | distinct;
 output "invalid" = invalid_stream;
 let accepted_stream = attempts(t, (_, o, q)) * !invalid_stream(t, _) |- (t, (o, q));
+
+-- Place in the program
+--   intake       supplies attempts, call occurrences and their ordered sites
+--   deployment   supplies saga and inverse registrations
+--   invalid      reports rejected tickets on the pump tail
+--   intake       uses accepted_stream to select evidence for the resolver

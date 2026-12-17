@@ -1,16 +1,25 @@
--- Can this invocation see all the answers to its wait?
+-- Can the worker see every answer it asked for?
 --
--- Place in the program
---   waits.py loads this short-lived program for a multi-member fetch
---   receipts.ddp exports the arrangement imported here as receipts
---   stream.py forwards the result and stages positions for intake.ddp
+-- One invocation, or run of a workflow, can ask for several results at
+-- once. This is a wait group. Each request has a position in the group.
+-- A receipt is a recorded outcome, such as the result of buying a label.
+-- We can reveal answers only when the entire group is ready.
 --
--- One input is already indexed. The other becomes known only when the
--- workflow asks. Feed its positions at the assignment pin, close members
--- and read result at that same pin. Dropping this query releases its import.
+-- The main DDIR program maintains an index of receipts. DDIR calls such
+-- an index an arrangement. This short-lived query imports the index,
+-- meaning it can read that existing data at the time fixed when the job
+-- started. That time is the assignment pin.
+--
+-- Supply the requests as members at the pin. Close that input to say
+-- the group is complete and read result at the same pin. Dropping this
+-- query releases its import.
 -- The workflow can keep advancing throughout.
 
 -- 1. Which receipt may each position use?
+--
+-- The resource identifies what the operation acts on and the target
+-- says what was requested. An owner pairs a workflow name and input
+-- key. The grantee is the owner entitled to undo the operation, if any.
 --
 --   Question   (resource, target, operation kind, requesting owner)
 --   Answer     (operation ID, success bit, value, compensation grantee)
@@ -24,6 +33,9 @@ type Answer = (Text, int, Text, Owner);
 
 --   visible   receipt key -> answer at the retained snapshot
 --   members   position -> requested key
+--
+-- A commit is permanent, a hold can be withdrawn and an observation
+-- is a read-only request.
 --
 -- Suppose 0 asks for a shared commit, 1 a private hold and 2 an observation.
 -- Each position can match its own owner or the shared empty owner. Keeping
@@ -77,3 +89,8 @@ let missing = absent(k, i) * !errors(k, _) |- (k, i);
 output "result" = (ready | map((_, v) -> (0, v)))
     + (missing | map((_, i) -> (1, (i, ("", 0, "", ("", ""))))))
     + (errors | map((_, _) -> (2, (-1, ("", 0, "", ("", ""))))));
+
+-- Place in the program
+--   waits.py loads this short-lived program for a multi-member fetch
+--   receipts.ddp exports the arrangement imported here as receipts
+--   stream.py forwards the result and stages positions for intake.ddp

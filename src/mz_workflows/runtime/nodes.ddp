@@ -1,11 +1,15 @@
--- What evidence must survive the end of an invocation?
+-- What must we remember after a worker runs?
 --
--- Place in the program
---   intake and resolver   selected facts and the owners allowed to write
---   inputs and admission  driver presence and permanently bound owners
---   graph                 reads the saved nodes, reads and child edges
---   receipts, allocations and budgets replace evidence on touched nodes
---   witnesses             diagnostic index from a source back to its readers
+-- One run is an invocation. Its evidence consists of facts such as the
+-- rows it read and the answers it got from other calls. An owner pairs
+-- the workflow with the key of its input row. For that owner, each distinct
+-- question (function and arguments) has a node that holds the saved result.
+--
+-- The top-level workflow call is the root. When it calls a helper, the
+-- caller is the parent and the helper is its child. An edge records that
+-- use of the child. The position of the use within the caller is its site.
+-- Together the nodes and edges form a graph. Repair means running a part
+-- of that graph again when its evidence no longer holds.
 --
 -- A17 asks price(West) twice. Both calls return $4. Save one answer for that
 -- question, two edges at the caller and the read of West at the helper. On
@@ -13,9 +17,12 @@
 
 -- 1. What kind of answer can a child give?
 --
--- A span describes a run of a transition, including the state on entry.
+-- A loop applies a function called a transition to advance its state.
+-- A range groups consecutive iterations. A span describes that range,
+-- including the state on entry.
 -- A boundary carries the next offset, state and whether the loop stopped.
--- A gap or blocked read can leave the answer suspended. For a read itself,
+-- A gap means the worker reached its work limit. A gap or a read that
+-- cannot proceed can suspend a call, leaving it without a result. For reads,
 -- confirmed absence is a usable answer while a block prevents progress.
 struct Span = {
     base: Text, transition: Text, path: Text, name: Text, initial: Json,
@@ -30,7 +37,8 @@ enum ReadResult = Present Json | Missing | Blocked;
 
 -- NodeKey -> Node records one result. A node may have many Read and Edge
 -- rows. Each edge saves what the parent relied on at a particular position,
--- including whether that use is a step.
+-- including whether that use is a step. A step asks the engine to freeze
+-- the child's answer. The permanent record of that value is a seal.
 struct Node = { invocation: Invocation, result: NodeResult, deadline: Millis, gap: int };
 struct Read = { position: int, source: Text, key: Text, result: ReadResult };
 struct Edge = { position: int, child: Question, expected: NodeResult, seal: int };
@@ -53,6 +61,10 @@ let evidence = wire_evidence
         (t, (q, Read { position, source, key, result = (blocked, () inject Blocked, available) select })));
 
 --   cached_values   (ticket, handle) -> (question, result)
+--
+-- A handle identifies a call within this invocation. The final fact
+-- for a call is its terminal. A ticket groups all facts of one reply.
+-- Reusing an earlier result is a cache hit.
 --
 -- A cache hit has no new terminal. Decode its boundary when end is nonzero.
 -- The plain branch handles a value or suspension, the boundary b a range.
@@ -251,3 +263,10 @@ let all_versions = versions - (versions(n, v) * touched(n, _) |- (n, v)) + fresh
 let recorded = all_versions | join(reach::keep, (n, (v, _)) -> (n, v));
 set versions = recorded;
 output "witnesses" = current_reads | join(recorded, (n, (read : Read, e)) -> (read.source, (read.key, n, e)));
+
+-- Place in the program
+--   intake and resolver   selected facts and the owners allowed to write
+--   inputs and admission  driver presence and permanently bound owners
+--   graph                 reads the saved nodes, reads and child edges
+--   receipts, allocations and budgets replace evidence on touched nodes
+--   witnesses             diagnostic index from a source back to its readers

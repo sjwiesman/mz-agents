@@ -1,15 +1,18 @@
--- Which messages should the pump send to a worker?
+-- How does a worker get its instructions?
 --
--- Place in the program
---   assignment   assigned pairs each slot and read pin with one job
---   delivery     checking, granted and commands describe a later decision
---   engine.py    drains these five tails and routes them by AssignmentId
---   providers.py executes a command only on the send path
+-- The runtime loop, or pump, reads streams of DDIR output changes called
+-- tails. Each message identifies an assignment by its worker connection
+-- (the slot) and its start time. That time also fixes the snapshot the
+-- worker reads, so we call it the read pin.
 --
 -- One slot can carry several jobs over its lifetime. Follow slot 2 at 7,
 -- then at 12. Both parts of the key travel with every message.
 
 -- 1. What starts at assignment?
+--
+-- An evaluation runs workflow code. A service job checks whether we
+-- should send a proposed operation (the offer) to an external provider,
+-- such as a payment processor. The payment is the resource we track.
 --
 --   evaluate   (2, 7)  -> ((quote, A17), (quote, driver JSON))
 --   service    (2, 12) -> payment resource
@@ -20,6 +23,10 @@ output "evaluate" = assigned(id, (Evaluate(o), q)) |- (id, (o, q));
 output "service" = assigned(id, (Service(r), _)) |- (id, r);
 
 -- 2. What can leave after authorization?
+--
+-- Authorization checks the offer again after Materialize has reported
+-- all changes through a fresh time. A target is the requested value,
+-- a receipt records an earlier outcome and a usage bound limits spending.
 --
 -- Suppose the payment still matches at 14. Flatten its authorized offer and
 -- usage bound into the field order expected by the provider adapter. The
@@ -39,11 +46,21 @@ output "send" = commands | map((id, ((op, (_, (owner, (kind, name, key, target, 
     (id, Command { operation = op, owner, kind = kind enlist unweave .0 head,
         name, key, target, old, receipt, limit }));
 
+-- Making a temporary hold permanent is a promotion. We can carry over
+-- its receipt without sending another request.
+--
 --   skip       checked, but the offer changed or disappeared
 --   transfer   granted, but the receipt moves locally during promotion
 --
 -- For one valid check these two differences and send partition the outcomes.
 -- A stray ID has no checking row and produces no message. All three real
--- outcomes still require a fenced completion to free the worker.
+-- outcomes still wait for source progress through the completion time
+-- before freeing the worker.
 output "skip" = authorize(id, _) * checking(id, _) * !granted(id, _) |- (id, ());
 output "transfer" = granted(id, _) * !commands(id, _) |- (id, ());
+
+-- Place in the program
+--   assignment   assigned pairs each slot and read pin with one job
+--   delivery     checking, granted and commands describe a later decision
+--   engine.py    drains these five tails and routes them by AssignmentId
+--   providers.py executes a command only on the send path

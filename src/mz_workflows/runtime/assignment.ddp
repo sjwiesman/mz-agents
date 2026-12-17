@@ -1,10 +1,10 @@
--- Who gets the next free slot, and what snapshot will they read?
+-- Which job should the next available worker take?
 --
--- Place in the program
---   inputs      slots, held and reply_time describe the worker pool
---   graph, providers and budgets supply demand and requested_costs
---   intake and delivery retain the question or offer selected here
---   dispatch routes the two kinds of assignment to the pump
+-- A slot is a numbered worker connection. Demand is the set of jobs the
+-- engine wants to run. A job either evaluates a workflow for one input row
+-- or asks a provider, such as a carrier, to perform an operation. Pairing
+-- a job with a slot creates an assignment. Its start time fixes the data
+-- the worker sees, called its snapshot. We call that time the read pin.
 --
 -- Suppose slots 1 and 3 are occupied. A17 has waited since 6, B9 since 7.
 -- At 9 a worker connects on slot 2. At 10 West changes price. A17 finishes
@@ -36,8 +36,9 @@ let ready_jobs = demand - (demand(job, v) * running(job, _) |- (job, v));
 --   needed          Job -> ()
 --   arrivals        Job -> () for each newly eligible job
 --
--- One demand row per job is essential. The queue remembers no stale driver
--- bytes. A17 keeps its age if its box count changes while in line.
+-- The input row for an evaluation is its driver. The queue stores
+-- one row per job and leaves the driver's contents out. A17 keeps its
+-- place in line even if its box count changes.
 var queued : (Job, Epoch);
 let still_waiting = queued | join(ready_jobs, (job, (age, _)) -> (job, age));
 let needed = ready_jobs | map((job, _) -> (job, ()));
@@ -104,7 +105,12 @@ let workers = free | map((slot, _) -> ((), slot))
 let matched = jobs(i, job) * workers(i, slot) |- (job, slot);
 set queued = line - (line(job, age) * matched(job, _) |- (job, age));
 
--- 4. Pin the current question at selection.
+-- 4. What exactly will the worker run?
+--
+-- A question pairs the function with its current arguments. Read both
+-- when the job gets a slot. A provider job is called a service. It acts
+-- on a resource such as a shipment. Each separate spending limit for
+-- that service has a counter called a budget lane.
 --
 --   selected    Evaluate(A17) -> (2, 9)
 --   assigned    (2, 9) -> (Evaluate(A17), current question)
@@ -128,3 +134,9 @@ set busy = held + (assigned | map((id, (job, _)) -> (id, job)));
 let reservations = assigned(id, (Service(r), _)) * requested_costs(r, cost)
     |- (id, (r, cost));
 set outstanding = open_costs + reservations;
+
+-- Place in the program
+--   inputs      slots, held and reply_time describe the worker pool
+--   graph, providers and budgets supply demand and requested_costs
+--   intake and delivery retain the question or offer selected here
+--   dispatch routes the two kinds of assignment to the pump

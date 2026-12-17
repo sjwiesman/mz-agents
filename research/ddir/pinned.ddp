@@ -1,10 +1,9 @@
--- Can a request arrive later and still read an earlier source snapshot?
+-- Can a later request still read earlier data?
 --
--- Place in the experiment
---   test_pinned.py imports rows and blocked from the scalar workflow.
---   Their changes enter at [source time, 0]. The harness supplies ask at
---   [assignment pin, sequence] and retracts it at the next sequence.
---   answers is the probe's own tagged result.
+-- A snapshot is the state of a source at a chosen time, called the pin.
+-- This experiment uses two coordinates [pin, sequence]. The second counts
+-- requests independently of the first. Trimming discards old history, so
+-- we also need to know which snapshots the requests keep available.
 --
 -- West costs 4 at 10 and 5 at 12. A request at [12,6] sees 5. The next
 -- request at [10,7] sees 4. Increasing the request sequence need not move
@@ -44,3 +43,9 @@ let absent = allowed(id, k) * !rows(k, _) |- (id, ());
 -- scalar indexes directly and retains only the assignment's source pin.
 output "answers" = hits + (unavailable | map((id, _) -> (id, (1, ""))))
     + (absent | map((id, _) -> (id, (2, ""))));
+
+-- Place in the experiment
+--   test_pinned.py imports rows and blocked from the scalar workflow.
+--   Their changes enter at [source time, 0]. The harness supplies ask at
+--   [assignment pin, sequence] and retracts it at the next sequence.
+--   answers is the probe's own tagged result.

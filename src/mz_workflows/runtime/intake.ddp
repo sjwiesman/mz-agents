@@ -1,23 +1,32 @@
--- When does a stream of facts become one proposal?
+-- How do we know which facts belong to one run?
 --
--- Place in the program
---   assignment    assigns an owner and question to a specific slot and pin
---   stream.py     stages typed facts under that ID, then supplies a finish
---   validation    checks the completed stream and returns accepted_stream
---   resolver      receives tickets and their assigned owners
---   nodes, receipts, budgets, allocations and admission consume wire_* rows
+-- An invocation is one run of a function on a worker. Its assignment ID
+-- pairs the worker connection (slot) with its start time. That time
+-- fixes the snapshot it reads and is called the pin. The workflow name
+-- and input key identify the owner. A question pairs the function
+-- with its arguments. A repair reruns just the question that needs work.
+--
+-- The worker sends facts such as "I read West" and "I returned $12".
+-- Each call gets a local name, its handle. A site is a position within
+-- a call where something happened, such as a read or a call to a helper.
+-- A finish tells us how many facts to expect across all calls.
 --
 -- Follow an evaluation of quote(A17). Slot 2 starts at 7. Its helper reads
--- West. Two batches arrive before the finish at 10. Nothing from the first
--- batch alone may replace A17's answer. Keep three numbering systems apart.
+-- West. The facts arrive in two messages before the finish at 10.
+-- Neither message alone may replace A17's answer. Keep three numbering
+-- systems apart.
 --
---   assignment (2,7)    identifies the invocation across batches
+--   assignment (2,7)    identifies the invocation across messages
 --   ordinal i           numbers all projected facts from 1 across calls
 --   position p          numbers sites from 0 inside one call handle h
 --
--- Only at finish do we learn the ticket t used to arbitrate this reply.
+-- The ticket t orders this reply among those finishing together. Only
+-- at finish do we learn t.
 
 -- 1. Which assignment finished?
+--
+-- Evaluations run workflow code. Service jobs run operations for an
+-- external provider, such as buying a label from a carrier.
 --
 -- evaluating retains the exact question, including arguments for a repair.
 -- eval_starts adds only evaluations. A service returns on its own channel.
@@ -48,6 +57,14 @@ set evaluating = eval_starts + (evaluating(id, v) * !wire_done(id, _) |- (id, v)
 
 -- 2. What can one occurrence of a call say?
 --
+-- The outermost call is the root. It can call a helper, its child.
+-- Each saved call is a node. An edge records the parent's use of a child.
+--
+-- A loop can run a range of iterations at once. A span describes the
+-- range and its starting state. Its boundary gives the state and next
+-- position on exit. A gap means the worker ran out of work allowance.
+-- A step asks to freeze a child's answer permanently in a seal.
+--
 -- EndSite closes a handle with its question, answer and site count. A link
 -- names the child occurrence and the first position that cited it. A hit
 -- can supply an answer without executing that child. A repeated read points
@@ -60,9 +77,22 @@ struct SpanSite = { span: Span, boundary: BoundaryInput };
 struct LinkSite = { position: int, child: Text, first: int };
 struct HitSite = { handle: Text, answer: Reference };
 
+-- A declaration requests an action on a resource such as a reservation.
+-- The target is the requested value. A hold is a temporary reservation.
+-- The request and what the caller expects form an intent. We call an
+-- action that changes something an effect and a read-only request an
+-- observation. A receipt records an outcome. A wait groups requests
+-- whose answers the worker must receive together.
+-- An acquisition is an action this workflow successfully obtained itself.
+-- The forward action is the one a later reversal would undo.
+--
 -- A wait covers [first, first + size). An effect use cites an earlier
 -- declaration. Status 0 is pending, 1 an owned acquisition, 2 another
 -- success and 3 a refusal. A reversal names the forward declaration.
+--
+-- For a permanent decision a driver (the input row) may carry a page,
+-- a bounded list of separately keyed requests answered together in order.
+-- A single request may need review, where a vote selects a named outcome.
 -- Positions on page items and labels on review branches have a separate
 -- purpose. They associate application values with the decision that chose them.
 struct WaitGroup = { first: int, size: int };
@@ -109,6 +139,8 @@ let reading = input "read" : (AssignmentId, (int, Text, ReadInput))
 let declaring = input "intent" : (AssignmentId, (int, Text, WireIntent))
     | map((id, (i, h, v)) -> (id, (i, h, v inject IntentFact)));
 
+-- A partition is a pool with its own limit, such as seats on one flight.
+--
 --   reading      actual read or a record of a blocked lookup
 --   declaring    one complete request at the declaration position
 --   charges_in   budget prices for an external service
@@ -355,3 +387,10 @@ let wire_proposals = final_sites((t, h), (id, n, source, accept, shortage)) * se
 let wire_results = completed_stream((t, h), (_, ItemFact(v))) * selected_sites((t, h), _) |- (t, v);
 let wire_legs = completed_stream((t, h), (_, LegFact(v))) * selected_sites((t, h), _) |- (t, v);
 let wire_branches = completed_stream((t, h), (_, BranchFact(v))) * selected_sites((t, h), _) |- (t, v);
+
+-- Place in the program
+--   assignment    assigns an owner and question to a specific slot and pin
+--   stream.py     stages typed facts under that ID, then supplies a finish
+--   validation    checks the completed stream and returns accepted_stream
+--   resolver      receives tickets and their assigned owners
+--   nodes, receipts, budgets, allocations and admission consume wire_* rows

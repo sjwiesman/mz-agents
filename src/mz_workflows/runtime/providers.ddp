@@ -1,11 +1,11 @@
--- What should happen to a resource next?
+-- What should happen to a reservation next?
 --
--- Place in the program
---   graph and nodes   tell us which owners decided and which sites can act
---   receipts          indexes declarations, active state and refusals
---   intake            cites the acquisitions used by a saga
---   allocations       handles local_offers and routes the rest to budgets
---   delivery          compares an assigned offer with the current one
+-- A provider is an external service. Here it reserves seats. A booking is a
+-- resource. The workflow and input key asking for it identify the owner.
+-- A request to keep seats reserved is a hold. How many seats the owner
+-- wants is its target. The saved request and what the caller expects to
+-- learn from it form an intent. An offer describes an operation that could
+-- bring the resource to the requested state.
 --
 -- A17 holds two seats. Its next execution asks for three, waits for a
 -- payment, then drops the hold. Each of those facts matters at a different
@@ -13,6 +13,12 @@
 -- without authorizing removal of the seats it held before.
 
 -- 1. Has the owner made a decision?
+--
+-- A declaration is the workflow's request for an action. The top-level
+-- call is the root. Each saved call is a node. Reads and declarations
+-- occupy numbered positions called sites. A live root has a complete
+-- answer that still agrees with its inputs. A collision means the
+-- owner's declarations conflict for the same resource.
 --
 --   complete_owners   owner -> () for a live root
 --   asleep            node -> () while its deadline is in the future
@@ -53,6 +59,7 @@ let waiting_for = attached_uses((owner, q), Intent { resource, request, expectat
 
 -- Re-key by owner to exclude collisions across different calls. Return
 -- to the resource index and collapse requests supported by both paths.
+-- A read-only request to a provider is called an observation.
 -- An observation enters here only when the workflow actually needs it.
 --
 --   waiting_for         payment -> (A17, payment request)
@@ -68,6 +75,7 @@ let requested = complete_requests + (unambiguous | map((o, (r, req)) -> (r, (o, 
 
 -- 3. Is a new operation even possible?
 --
+-- A commit asks for a permanent action. A receipt records the outcome.
 -- A definitive refusal to commit occupies the resource for everyone, as
 -- does a successful permanent operation. An active hold needs a comparison
 -- with its owner and target below. unclaimed is the remainder for which
@@ -81,7 +89,12 @@ let final_refusals = failures | filter((_, r : Record) -> (r.request.kind, () in
 let occupied_resources = (active | map((r, _) -> (r, ()))) + final_refusals | distinct;
 let unclaimed = requested(r, v) * !occupied_resources(r, _) |- (r, v);
 
--- 4. Does a saga have the right to reverse this operation?
+-- 4. Who has the right to reverse an operation?
+--
+-- A saga groups actions so that if a later action fails, the caller
+-- can undo earlier successes. Each undo uses a registered inverse
+-- action. A receipt records what happened. Only an acquisition, a
+-- success that this saga obtained itself, gives it authority to undo.
 --
 --   Acquisition       (operation ID, original target, original receipt)
 --   saved_acquisitions node -> (inverse resource, inverse target, acquisition)
@@ -267,3 +280,10 @@ let local_offers = options | map((r, Offer {
             owner, request = Request { kind, name, key, target, update, delay },
             old, receipt, prior, since
         }));
+
+-- Place in the program
+--   graph and nodes   tell us which owners decided and which sites can act
+--   receipts          indexes declarations, active state and refusals
+--   intake            cites the acquisitions used by a saga
+--   allocations       handles local_offers and routes the rest to budgets
+--   delivery          compares an assigned offer with the current one

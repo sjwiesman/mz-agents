@@ -1,10 +1,9 @@
--- How can a test exercise the engine below the worker protocol?
+-- How can a test supply a worker's results directly?
 --
--- Place in the experiment
---   direct.py assembles the runtime fragments without intake, validation
---   or dispatch and inserts this adapter in their place. Tests inject the
---   relations that a validated stream would produce and inspect assignments,
---   complete delivery commands and seals directly.
+-- A worker normally reports facts about a run, such as the rows it read.
+-- The runtime checks the call's permission to make those reads (its grant)
+-- and stages facts in an inbox. A ticket groups the facts in one finished
+-- reply and orders it among replies at that timestamp.
 --
 -- For ticket 3, imagine quote(A17) reads West and calls price(West). The
 -- test supplies the same ticket on every fact. There is no socket, grant
@@ -12,6 +11,10 @@
 -- downstream of that boundary.
 
 -- 1. Which parts of an offer must the test see?
+--
+-- An offer describes an operation the engine could send to an external
+-- service. A receipt records the previous result. Tenure measures how
+-- long the existing hold has been in place.
 --
 -- WireRequest replaces the operation variant with its numeric tag. WireOffer
 -- retains the prior receipt and tenure as well as the current request, so a
@@ -77,3 +80,9 @@ output "delivery" = commands | map((id, ((op, (r, (owner, (kind, name, key, targ
     (id, (op, r, WireOffer { owner, request = (kind enlist unweave .0 head, name, key, target, update, delay),
         old, receipt, prior, since }, limit)));
 output "seals" = seals;
+
+-- Place in the experiment
+--   direct.py assembles the runtime fragments without intake, validation
+--   or dispatch and inserts this adapter in their place. Tests inject the
+--   relations that a validated stream would produce and inspect assignments,
+--   complete delivery commands and seals directly.

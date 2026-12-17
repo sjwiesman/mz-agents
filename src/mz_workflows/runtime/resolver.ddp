@@ -1,10 +1,14 @@
--- May a reply compete at this timestamp?
+-- Is a worker's proposal still based on current data?
 --
--- Place in the program
---   intake and validation   wire_replies pairs a ticket with its owner
---   guards                  edits and the checks required by each ticket
---   nodes and admission     consume surviving owners
---   research/ddir/guards    can supply just these relations in isolation
+-- The workflow name and the key of the row it runs for identify an owner.
+-- Starting a job on a worker connection (a slot) creates an assignment.
+-- The assignment fixes the time the worker reads, called its pin. A ticket
+-- orders the finished reply among all replies processed at the same time.
+--
+-- For a permanent booking, guards.ddp supplies a guard for each row or
+-- source whose changes would invalidate the proposal. A revision records
+-- when such a change happened. We check through the current cut, the state
+-- after all updates at this timestamp.
 --
 -- An assignment serializes evaluations for one owner. That protects A17 from
 -- a concurrent evaluation of A17. It does nothing to stop the price of West
@@ -41,9 +45,16 @@ set revisions = latest;
 --
 -- A pin at 7 loses to revision 9. A pin at 9 already saw that change, hence
 -- the strict comparison. Several failed checks still exclude a ticket once,
--- including every member of a page. A survivor must still win admission.
+-- even if one reply proposes several bookings together. Admission still
+-- has to decide whether the survivor can claim those booking keys.
 -- Ordinary calls lack these permanent checks. Their evidence can replace an
 -- older graph even when graph.ddp immediately marks the answer stale.
 let stale_replies = checks(k, (t, pin)) * latest(k, stamp) * @lt(pin, stamp)
     |- (t, ()) | distinct;
 let owners = replies(t, owner) * !stale_replies(t, _) |- (t, owner);
+
+-- Place in the program
+--   intake and validation   wire_replies pairs a ticket with its owner
+--   guards                  edits and the checks required by each ticket
+--   nodes and admission     consume surviving owners
+--   research/ddir/guards    can supply just these relations in isolation

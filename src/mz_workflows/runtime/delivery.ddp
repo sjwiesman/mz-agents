@@ -1,11 +1,16 @@
--- Can we still perform the operation we assigned?
+-- Can we still send this payment?
 --
--- Place in the program
---   assignment  selects a resource and reserves costs against a slot
---   providers   supplies its current offer, including earlier applied state
---   dispatch    routes a send, skip or transfer after the fresh check
---   receipts, budgets and samples consume the eventual settlement
---   history     publishes external and local operations for the mirror
+-- Suppose a workflow for order A17 asks a payment service (the provider)
+-- to charge $12. The workflow and order identify the owner. The payment
+-- is the resource and $12 is its target. A receipt records the outcome of
+-- a previous operation. An offer combines the proposed operation with its
+-- owner, target and prior state.
+--
+-- Assigning the offer reserves a worker connection, or slot. Before it
+-- can send the payment the runtime waits for Materialize to finish reporting
+-- changes through a fresh timestamp. This wait is the source fence. At that
+-- cut, with all the changes included, DDIR can grant permission to send.
+-- Recording the definitive outcome when the worker returns is settlement.
 --
 -- At 7 slot 2 gets a payment for A17. At 9 a fresh source fence covers the
 -- request to send. At 12 the slot returns. Keep those three times separate.
@@ -46,9 +51,10 @@ set authorized = open_orders + granted;
 
 -- 3. Which grants need a network call?
 --
--- A promotion makes an existing hold permanent. At completion copies keeps
--- the earlier operation as receipt evidence and uses the new operation for
--- history. The provider sees no second charge.
+-- A hold is a temporary reservation. A promotion makes it permanent.
+-- At completion the copies rule keeps the original operation on the
+-- receipt and records the promotion in history. The provider sees no
+-- second charge.
 --
 -- transfers_due finds every returning authorization. The Promote filter
 -- narrows that set to transfers. Ordinary sends require a separate reply.
@@ -102,6 +108,9 @@ let delivered = definitive | map((id, (op, r, a, v : ProviderReply)) ->
 
 --   completed_orders   resource -> (Record, old target, log ID, start)
 --
+-- A maintain asks to keep a hold in place. An observation is a read-only
+-- request whose answer may be reused for a limited time.
+--
 -- Here start is 7 and now is 12. The begin flag starts a first maintain at
 -- settlement. A replacement inherits the earlier start. A successful
 -- observation with delay 20 expires at 32. A refusal gets no such deadline.
@@ -152,3 +161,10 @@ output "history" = completed_orders + local_log | map((r, (record : Record, old,
     let (answer, status) = record.outcome match (Success (v -> (v, "result")), Refusal (v -> (v, "refusal"))) in
     (r, History { operation, owner = record.owner, kind, name = record.request.name, key = record.request.key,
         target = record.request.target, old, answer, status, start }));
+
+-- Place in the program
+--   assignment  selects a resource and reserves costs against a slot
+--   providers   supplies its current offer, including earlier applied state
+--   dispatch    routes a send, skip or transfer after the fresh check
+--   receipts, budgets and samples consume the eventual settlement
+--   history     publishes external and local operations for the mirror

@@ -1,9 +1,9 @@
--- What ordering should the bounded rank matcher reproduce?
+-- Which job should go to which worker?
 --
--- Place in the experiment
---   probes.recursive substitutes this scope for the ranked prefixes in
---   assignment.ddp. It keeps the same line, free slots and queue feedback.
---   The outer matched relation must still map a job to its slot.
+-- Each available worker connection is a free slot. The engine ranks jobs
+-- by arrival time, breaking ties by job identity. It pairs the first job
+-- with the lowest numbered free slot, the second with the next slot, and
+-- so on up to the worker limit. Here we check that order one pair at a time.
 --
 -- Jobs A, B and C entered at 6, 7 and 7. B sorts before C. Slots 2 and
 -- 5 are free. Repeatedly taking both minima gives a simple reference.
@@ -15,9 +15,8 @@
 --     2     B,C             5          B -> 5       A -> 2, B -> 5
 --     3     C               .            .          unchanged
 --
---   used   projects the slots already taken. Remove the complete (job, age)
---
--- row for each matched job so its original age is preserved on other rows.
+-- used lists the slots already taken. Remove each matched job along
+-- with its arrival time. The other jobs keep their place in line.
 pair: {
     let used = matched | map((_, slot) -> (slot, ()));
     let remaining = free - (free | join(used, (slot, _) -> (slot, ())));
@@ -40,3 +39,8 @@ pair: {
 -- C keeps its original arrival time. The production matcher reaches the
 -- same pairs by joining equal ranks without iterating once per worker.
 let matched = pair::matched;
+
+-- Place in the experiment
+--   probes.recursive substitutes this scope for the ranked prefixes in
+--   assignment.ddp. It keeps the same line, free slots and queue feedback.
+--   The outer matched relation must still map a job to its slot.

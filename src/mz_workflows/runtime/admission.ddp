@@ -1,21 +1,30 @@
 -- Who gets the last seat, and when can someone rely on the answer?
 --
--- Place in the program
---   deployment and sources   capacities, pages, limits, members and labels
---   intake and resolver      proposals, results, terms and surviving owners
---   samples                  physical supply and reconciled charges
---   guards                   uses the legs here and supplies negative reads
---   allocations              takes preliminary room and finishes the balances
---   nodes and graph          use bound drivers, eligible work and final values
---   pump                     follows policy_errors, releases and bindings
+-- A final workflow proposes a permanent answer for a request. Its business
+-- key pairs the workflow name with the request ID. Binding that key gives
+-- one decision the exclusive right to answer for it. Admission decides
+-- which keys to bind and how many seats to set aside.
+--
+-- The input row that starts a workflow is its driver. A driver may carry
+-- a page, a bounded list of requests in a fixed order. Each request is a
+-- member with its own business key. A page must win all its keys together.
+-- A single request can instead ask for review, where a later vote chooses
+-- among outcomes the workflow supplied.
 --
 -- Two buyers each saw the last seat on flight 42. The two proposals have
--- different business keys, both still fresh. We owe the second buyer a
--- shortage answer. If both tried to book the same key, the second proposal
--- would get no answer of its own. The first decision already owns that key.
+-- different business keys and their inputs are still current. The first
+-- gets the seat. The second gets the shortage answer, the alternative
+-- the workflow supplied in case there were too few seats. If both buyers
+-- tried to book the same key, the second proposal would get no answer of
+-- its own. The first decision already owns that key.
 -- Keep key ownership and the ability to pay separate throughout this file.
 
 -- 1. Which supply can a decision spend?
+--
+-- A capacity is a limited resource such as seats. Its name is the
+-- prefix shared by all flights. Each flight has its own limit and price.
+-- Together (seats, 42) identify a partition, also called a lane. A source
+-- is authoritative here when it is ready and has just one row for the key.
 --
 --   capacities      capacity prefix -> source
 --   pages           workflow -> maximum number of items
@@ -34,11 +43,11 @@ let supply = sampled + (limits_in | join(authoritative, ((_, key), ((prefix, amo
 
 -- 2. What does this driver own the right to propose?
 --
--- One owner identifies the driver. A BusinessKey identifies an answer that
--- can bind once. For page P with bookings A and B the driver is (book,P).
+-- An owner pairs the workflow name with its driver key. For a page P
+-- with bookings A and B the owner is (book,P).
 -- The keys are (book,A) and (book,B). labels indexes potential review votes
 -- by their source row. final_names separates permanent workflows from the
--- reactive drivers in graph.ddp.
+-- reactive workflows in graph.ddp, whose answers can keep changing.
 struct BusinessKey = { workflow: Text, key: Text };
 struct PageItem = { key: Text, position: int, size: int };
 let page_items = input "members" : (Owner, PageItem);
@@ -71,16 +80,20 @@ let complete_pages = page_keys | map((page, _) -> (page, ())) | count
 let members = single_members + (page_keys(((fn, k), size), id) * complete_pages(((fn, k), size), _)
     |- ((fn, k), (fn, id)));
 
--- 3. What belongs to one ticket?
+-- 3. How do we keep one reply together?
+--
+-- A cut includes every change at one timestamp. The runtime gives each
+-- reply in that batch a number, its ticket. All answers for page P share
+-- one ticket. The pin records the time of the data the worker read.
 --
 --   proposals_in    ticket -> Proposal with pin, size and review terms
 --   results         ticket -> (page position, encoded answer)
 --   Entry           one business key and its alternatives
 --   Leg             all units moving in and out of one partition
 --
--- A ticket lasts one cut. The admission ID in Proposal survives the cut and
--- is what a reviewer can cite later. Body preserves who asked and on what
--- terms even if the driver subsequently changes.
+-- Ticket 3 can be reused at another cut. A later review cites the
+-- admission ID, a lasting identifier for this proposal. Body preserves
+-- who asked and on what terms even if the driver subsequently changes.
 struct Review = { source: Text, accept: Text, request: Text };
 struct Proposal = { id: Text, pin: Epoch, size: int, review: Review, shortage: Text };
 struct Body = { owner: Owner, review: Review };
@@ -92,8 +105,9 @@ let results = wire_results;
 -- 4. Can the proposed transfer create capacity?
 --
 -- Group units by (ticket, partition). Two identical requirements both count.
--- Keep sides separate, including when they cancel. A transfer using three
--- and returning two must find three available before it can return two.
+-- Keep sides separate, including when they cancel. Taking units is a debit.
+-- Returning them is a credit. To take three and return two, a transfer
+-- must find three available before it can return two.
 --
 --   partition      debits_in   credits_in    resulting leg
 --   seats 42           3            .         (3,0)
@@ -111,7 +125,8 @@ let credit_only = credits_in(k, n) * !debits_in(k, _) |- (k, (0, n));
 let legs = debit_only + credit_only + (debits_in | join(credits_in))
     | map(((t, k), (consumed, credited)) -> (t, Leg { lane = k, consumed, credited }));
 
--- Backing is checked per capacity prefix, before pricing. The flight legs
+-- Credits need backing. The proposal must take at least as many units
+-- as it returns for each capacity, before pricing. The flight legs
 -- above leave one unit of seats consumed. Meals cannot back a seat credit.
 --
 -- Across many partitions the total can exceed a signed integer. Split each
@@ -139,9 +154,10 @@ let unbacked = upper_only + lower_only + (high | join(low))
         ((total, 0) lt, ((total, 0) eq, ((lo, 4294967296) rem, 0) lt) all) any)
     | map(((t, _), _) -> (t, ())) | distinct;
 
--- A negative total means an invalid policy. Surface it to the pump instead
--- of committing a shortage result or retrying forever. backed removes every
--- leg of that ticket. conflicts below also removes its key claims from play.
+-- A negative total means an invalid policy. Report it to the runtime loop
+-- (the pump). This prevents a permanent shortage answer or an endless
+-- retry. backed removes every leg of that ticket. conflicts below also
+-- removes its key claims from play.
 output "policy_errors" = unbacked | map((t, _) -> (t, "unbacked credit"));
 let backed = legs(t, leg) * !unbacked(t, _) |- (t, leg);
 
@@ -156,9 +172,10 @@ let branches = wire_branches;
 --   positions_by_ticket   (ticket,2) -> (owner, proposal, B)
 --   answers_by_position   (ticket,2) -> answer for B
 --
--- The pin check protects the driver's ordering. The relay checks ordered
--- application identities. This join recovers the actual business keys from
--- the source. A single result uses position 1.
+-- The pin check protects the driver's ordering. The relay is the part
+-- of the runtime that forwards worker facts. It checks the order of the
+-- application IDs. This join recovers the business keys from the source.
+-- A single result uses position 1.
 let ordered = (single_members | map((o, k) -> ((o, 1), (1, k))))
     + (page_items((fn, k), (id, pos, size)) * complete_pages(((fn, k), size), _)
         |- (((fn, k), size), (pos, (fn, id))));
@@ -377,8 +394,9 @@ let closing_units = opening + booked_units | sum;
 set holds_by_id = closing_holds;
 
 -- An acceptance chooses the stored success. Each release label has its
--- own stored alternative. The releases tail preserves alternatives for the
--- application. Only remaining and newly installed choices can vote next time.
+-- own stored alternative. The releases output stream (a tail) preserves
+-- alternatives for the application. Only remaining and newly installed
+-- choices can receive a vote next time.
 let pending_entries = paid_entries | filter((_, p : Entry) -> p.pending);
 
 -- pending_entries gives each acceptance its proposed value. Both kinds of
@@ -441,8 +459,9 @@ output "bindings" = bindings_now | map((key, d : Decision) ->
 
 --   terminal   business key -> value available to graph readers
 --
--- The application may inspect pending rows in the mirror. Workflow reads
--- see only answers that can no longer change.
+-- The application may inspect pending rows in the mirror, the copy of
+-- the engine's results in Materialize. Workflow reads see only answers
+-- that can no longer change.
 let terminal = bindings_now | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
     | map((k, Decision { value, .. }) -> (k, value));
 
@@ -502,3 +521,12 @@ set parked = asleep_final;
 let suppressed = bound_drivers + (asleep_final | map((_, o) -> (o, ()))) | distinct;
 let eligible = driving - malformed - (driving | join(suppressed, (o, (v, _)) -> (o, v)));
 let blocked_workflows = blocked_drivers - (blocked_drivers(fn, ()) * final_names(fn, _) |- (fn, ()));
+
+-- Place in the program
+--   deployment and sources   capacities, pages, limits, members and labels
+--   intake and resolver      proposals, results, terms and surviving owners
+--   samples                  physical supply and reconciled charges
+--   guards                   uses the legs here and supplies negative reads
+--   allocations              takes preliminary room and finishes the balances
+--   nodes and graph          use bound drivers, eligible work and final values
+--   pump                     follows policy_errors, releases and bindings

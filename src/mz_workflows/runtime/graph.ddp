@@ -1,14 +1,14 @@
--- When does a saved answer stop being safe, and where should repair begin?
+-- When does a saved answer stop being safe, and what should run again?
 --
--- Place in the program
---   nodes       saved graph, positions, edges and attached roots
---   inputs      source values, driver keys, duplicates and readiness
---   admission   terminal decisions and the owners eligible to run
---   receipts    receipt_issues by position and collisions by owner
---   providers   relies on validity before authorizing actions
---   assignment  takes evaluations into the job queue
---   workers     look up rows, blocked, reuse, range_reuse and steps
---   bridge      mirrors live and standing on separate tails
+-- Each workflow runs for an input row called the driver. The workflow
+-- name and driver key identify its owner. For that owner we save a graph
+-- of calls. Each node stores the answer to one question. The root is the
+-- workflow itself. An edge connects a parent call to a child whose answer
+-- it used. A site is a position within a call, such as its first read.
+--
+-- A read can also connect two workflows when one reads the other's output.
+-- We follow both kinds of connection to find the work that needs to run
+-- again. We call that work repair.
 --
 -- A17 prices three boxes at $4. Its root calls price(West). A shipping
 -- workflow reads the $12 quote as a row. West rises to $5 while both the
@@ -16,6 +16,10 @@
 -- two different kinds of edge and then back to the first repair.
 
 -- 1. What answer would the saved graph give before checking freshness?
+--
+-- An action request is a declaration. Two incompatible declarations
+-- for the same resource, such as different sizes for one reservation,
+-- collide. The workflow must resolve that conflict before publishing.
 --
 --   completed_nodes   node -> JSON for every ordinary return
 --   publishable       root node -> () if declarations do not collide
@@ -28,9 +32,11 @@ let publishable = anchors - (anchors | map(((o, q), _) -> (o, q))
     | join(collisions, (o, (q, _)) -> ((o, q), ())));
 let completed = completed_nodes | join(publishable, ((o, _), (v, _)) -> (o, v));
 
--- A reactive driver announces its output key even before it returns. A
--- permanent workflow publishes through terminal instead. Translate both
--- completed and terminal answers into the source names used by readers.
+-- A reactive workflow updates its answer when inputs change. Its driver
+-- announces an output key before the first result. A final workflow
+-- binds a permanent answer to its key and publishes through terminal.
+-- Translate both completed and terminal answers into the source names
+-- used by readers.
 --
 --   driver_names   quote -> A17
 --   reactive       quote -> A17 if quote is a reactive workflow
@@ -105,7 +111,8 @@ let mismatches = positions - same_value - same_absence;
 --   by_child     child -> ((parent, position), expected result)
 --   node_values  child -> completed value or transition boundary
 --
--- A suspended child cannot prove agreement. If the helper still stores $4,
+-- A child that stopped to wait for data is suspended. Without an answer
+-- it cannot prove agreement. If the helper still stores $4,
 -- the caller's comparison can pass even though West has changed. We need a
 -- separate test of the helper's own evidence.
 let by_child = current_links
@@ -192,8 +199,9 @@ let readable = all_rows((s, k), v) * !blocked_keys((s, k), _) * !blocked_views(s
 output "rows" = readable + (blocked_keys | map((k, _) -> (k, RowAnswer { blocked = 1, value = "" })));
 output "blocked" = blocked_views | distinct;
 
--- Ordinary calls reuse a JSON value. Ranges need the stop bit, next offset
--- and state instead. Both indexes exclude invalid nodes.
+-- A range represents consecutive loop iterations. To resume a loop we
+-- need the stop bit, next offset and state. Ordinary calls reuse a JSON
+-- value. Both indexes exclude invalid nodes.
 output "reuse" = reusable;
 
 -- boundaries exposes only valid Transition results. A completed leaf at
@@ -224,7 +232,11 @@ set previous = standing;
 output "live" = live;
 output "standing" = standing;
 
--- 7. Can a step take a permanent snapshot?
+-- 7. When can the caller freeze a child's answer?
+--
+-- A call made with ctx.step asks to keep the first safe answer even if
+-- the child's inputs change. The permanent record of that answer is a
+-- seal. The caller waits for the seal before it continues.
 --
 -- requests are the edges that asked for a seal. A safe caller can propose
 -- only a completed child value. An invalid caller cannot freeze an answer
@@ -331,3 +343,13 @@ let rerun = actions | join(anchors, ((o, _), _) -> (o, ()));
 let fresh = eligible - (eligible(o, v) * known(o, _) |- (o, v));
 let roots_due = fresh + (eligible | join(rerun, (o, (v, _)) -> (o, v)));
 let evaluations = helpers + (roots_due | map(((fn, k), v) -> ((fn, k), (fn, v))));
+
+-- Place in the program
+--   nodes       saved graph, positions, edges and attached roots
+--   inputs      source values, driver keys, duplicates and readiness
+--   admission   terminal decisions and the owners eligible to run
+--   receipts    receipt_issues by position and collisions by owner
+--   providers   relies on validity before authorizing actions
+--   assignment  takes evaluations into the job queue
+--   workers     look up rows, blocked, reuse, range_reuse and steps
+--   bridge      mirrors live and standing on separate tails

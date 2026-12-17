@@ -1,9 +1,9 @@
 -- Why can choosing a winner independently for each key reject a valid write?
 --
--- Place in the experiment
---   probes.py supplies the shared vocabulary from runtime/types.ddp.
---   Each access is a read or proposed write for one ticket.
---   The comparison oracle observes both current heads and retry tickets.
+-- A proposal lists keys it read and keys it wants to write together.
+-- A ticket numbers one proposal within an epoch, the batch of changes
+-- at one timestamp. Lower ticket numbers go first. A dot in the table
+-- means the proposal reads no keys.
 --
 -- At epoch 7 all three tickets start from an empty store.
 --
@@ -96,3 +96,8 @@ set heads = closing;
 -- this cut so the serial comparison can check both kinds of output.
 output "current" = closing;
 output "retry" = resolve::retry;
+
+-- Place in the experiment
+--   probes.py supplies the shared vocabulary from runtime/types.ddp.
+--   Each access is a read or proposed write for one ticket.
+--   The comparison oracle observes both current heads and retry tickets.

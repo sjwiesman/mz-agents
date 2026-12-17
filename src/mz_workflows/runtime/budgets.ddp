@@ -1,17 +1,21 @@
 -- Can we afford to start another external call?
 --
--- Place in the program
---   intake and nodes  prices attached to saved declarations
---   allocations       external offers including physical counts
---   assignment        reserves requested_costs and consumes demand
---   delivery          returns usage and the settlement timestamp
---   graph             supplies evaluation jobs that require no provider quota
+-- A budget limits spending over a period of time. A bucket identifies
+-- whose calls count together, for example all calls for one customer.
+-- We count charges over a rolling window. Each charge stays in the total
+-- for a fixed duration after the call finishes. While a call runs, we
+-- set aside its estimated cost. That estimate is its reservation.
 --
 -- Consider a model call in a bucket of 100 units per 20 milliseconds.
 -- It reserves 60 at 7, reports 35 at 12 and leaves the window at 32.
 -- Can another call reserving 50 start at 8? At 12? At 32?
 
 -- 1. Which counters apply?
+--
+-- A workflow declares an operation with a desired value, its target.
+-- An offer is the operation the engine proposes to send to an external
+-- service (the provider). The call that declared it has a saved record,
+-- or node. A replacement touches that node when it supplies new facts.
 --
 -- A lane separates business, provider and cleanup usage even for the same
 -- budget and bucket. A price names the declared target and units. Joining
@@ -49,6 +53,11 @@ set prices = current_prices;
 
 -- 2. Which offer was priced?
 --
+-- A declaration asks for an operation on a resource, such as a seat
+-- reservation. The owner is the workflow and input key asking for it.
+-- A hold keeps that reservation in place until it is withdrawn. Starting
+-- work on a worker connection (a slot) creates an assignment.
+--
 --   price_index   (resource, owner, kind, target) -> Cost
 --   service_keys  exact same key -> ()
 --   quoted        resource -> applicable costs
@@ -78,8 +87,9 @@ let requested_costs = quoted + clearing;
 --   outstanding   assignment -> (resource, cost)
 --   open_costs    the same reservations except those finishing now
 --
--- The return removes the estimate in the same cut that installs the actual
--- charge. A skip with no measured settlement simply releases its estimate.
+-- Settlement records the definitive result. At that timestamp (the cut),
+-- the actual charge replaces the estimate. A skip means authorization
+-- failed before sending. It simply releases the estimate.
 var outstanding : (AssignmentId, (Text, Cost));
 let open_costs = outstanding(id, v) * !done(id, _) |- (id, v);
 
@@ -120,7 +130,8 @@ let spent = (retained_charges | map((_, (lane, units, _)) -> (lane, units)))
 
 -- 4. Who pays for a future undo?
 --
--- When a maintain applies, save its provider quote under Cleanup. A
+-- A maintain asks to hold a resource until the workflow withdraws its
+-- request. When it applies, save the provider cost under Cleanup. A
 -- replacement refreshes it. An undo clears it. The separate lane means an
 -- exhausted ordinary provider budget need not prevent releasing a hold.
 let taken = outstanding | map((_, pair) -> pair);
@@ -182,3 +193,10 @@ let funded = affordable(r, v) * !defer(r, _) |- (r, v);
 -- actual command is recovered only after the authorization fence.
 let services = funded | map((r, _) -> (r inject Service, ("", r)));
 let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call))) + services;
+
+-- Place in the program
+--   intake and nodes  prices attached to saved declarations
+--   allocations       external offers including physical counts
+--   assignment        reserves requested_costs and consumes demand
+--   delivery          returns usage and the settlement timestamp
+--   graph             supplies evaluation jobs that require no provider quota

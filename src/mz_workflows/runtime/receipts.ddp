@@ -1,13 +1,14 @@
--- Which provider answers can a worker rely on?
+-- Which results can a worker rely on?
 --
--- Place in the program
---   intake      sends declarations once and cites them at later use sites
---   nodes       supplies touched nodes and reachability
---   delivery    provides external settlements
---   allocations feeds local records back one timestamp later
---   providers   compares outstanding requests to applied state and failures
---   workers     peek receipts directly or import it into waits.ddp
---   graph       receives changed evidence by site and collisions by owner
+-- A provider is a service such as a shipping company. A declaration tells
+-- us what the workflow wants the provider to do. The shipment we track is
+-- the resource. The requested shipping details are its target. One attempt
+-- to apply those details has an operation ID. A receipt records the result
+-- of an operation, including a definitive refusal.
+--
+-- The workflow and the key of its input row identify the owner. Within
+-- one call, each read, declaration or use of a result has a numbered
+-- position called a site. Consuming a receipt means using its answer.
 --
 -- A17 declares a shipment at position 1, reads West at 2 and consumes the
 -- shipment receipt at 3. B9 may later ask for the same shipment. Keep three
@@ -15,6 +16,10 @@
 -- may rely on that answer or reverse it?
 
 -- 1. What evidence would justify the next line of user code?
+--
+-- A read-only request is an observation. An action can change the world.
+-- A hold asks to maintain a state while it is wanted. A commit asks for
+-- a permanent action. Each can succeed or receive a refusal.
 --
 --   Declared   no answer used
 --   Waiting    evaluation stopped for lack of an answer
@@ -37,15 +42,22 @@ enum Operation = Observe | Maintain | Commit | Promote | Undo | Sample;
 struct Request = { kind: Operation, name: Text, key: Text, target: Text, update: int, delay: Millis };
 struct Intent = { position: int, resource: Text, request: Request, expectation: Expectation };
 
--- The relay supplies the trusted resource and target. Deployment supplies
--- capabilities keyed by (is observation, name). A missing observation has
--- tag 0, a value 1 and a refusal 2, including an empty refusal string.
+-- The runtime code forwarding worker facts is the relay. It supplies
+-- the trusted resource and target. Deployment supplies capabilities,
+-- the permitted operations keyed by (is observation, name). The time
+-- to live (ttl) limits reuse. A missing observation has tag 0, a value
+-- 1 and a refusal 2, including an empty refusal string.
 struct DeclarationInput = { kind: int, name: Text, key: Text, target: Text, delay: Millis };
 struct Capability = { update: int, ttl: Millis };
 let capabilities = input "capabilities" : ((int, Text), Capability);
 struct WireIntent = { position: int, resource: Text, request: DeclarationInput, awaited: int, expected: Text, observed: int };
 
 -- 2. Where did the caller first depend on this action?
+--
+-- A ticket orders a worker reply within its batch. A question pairs
+-- a function and its arguments. We save its facts together in a node.
+-- The outermost call is the root. In the example op X is the operation
+-- that created the shipment.
 --
 --   receipt_uses   (ticket, question, declaration 1) -> (site 3, op X)
 --                                                  -> (site 5, op X)
@@ -66,8 +78,10 @@ let consumed_inputs = declarations | join(earliest, (k, ((_, r, req, wait, _, _)
     (k, (pos, r, req, wait, op, 0)));
 
 -- Ordinary commits can adopt a compatible hold immediately. Give them zero
--- promotion delay. A saga keeps its original terms because reversal needs
--- the provenance of its own acquisition.
+-- promotion delay. A saga is a sequence of actions with registered ways
+-- to undo earlier successes if a later action fails. An acquisition is
+-- a success the saga itself obtained. Keep the original terms so we can
+-- tell which saga earned the right to reverse it.
 let sagas = input "sagas" : (Text, ());
 let incoming = untouched + consumed_inputs
     | map(((t, q, _), v) -> (t, (q, v)));
@@ -137,7 +151,8 @@ let by_resource = attached_uses | map((n, intent : Intent) ->
 --
 --   settled   resource -> Record
 --
--- An external reply participates at settlement. A local allocation at 7
+-- Settlement records a definitive outcome. An external reply enters
+-- the receipt index at settlement. A local allocation at 7
 -- changes balances immediately but its record joins here at 8. That one
 -- timestamp of feedback separates choosing an allocation from observing it.
 struct Record = {
@@ -300,3 +315,12 @@ let receipt_issues = mismatch + lost | distinct;
 let collisions = by_resource | filter((_, (_, _, req : Request, _)) -> (req.kind, () inject Observe) ne)
     | map((r, ((o, _), _, _, _)) -> ((o, r), ())) | count
     | filter((_, n) -> (n, 1) gt) | map(((o, _), _) -> (o, ())) | distinct;
+
+-- Place in the program
+--   intake      sends declarations once and cites them at later use sites
+--   nodes       supplies touched nodes and reachability
+--   delivery    provides external settlements
+--   allocations feeds local records back one timestamp later
+--   providers   compares outstanding requests to applied state and failures
+--   workers     peek receipts directly or import it into waits.ddp
+--   graph       receives changed evidence by site and collisions by owner

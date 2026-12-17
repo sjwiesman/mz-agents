@@ -1,17 +1,18 @@
--- Which slots and rows can the engine use?
+-- Which workers and data are ready?
 --
--- Place in the program
---   deployment and the pump   slots, workflow bindings, rows and readiness
---   intake                    wire_done names the assignment that returned
---   assignment                reads held and writes the next busy relation
---   samples and delivery      use busy and reply_time for settlement
---   guards, admission, graph  use the source indexes and driver status
+-- A slot is a numbered worker connection. An assignment pairs a job with
+-- that slot at a particular start time. The start time is the read pin,
+-- the timestamp of the data the worker sees. A source supplies rows. Its
+-- readiness tells us whether we can trust what we see, including absence.
 --
 -- Slot 2 starts order A17 at 7. The orders source starts loading at 8. At 10
 -- the worker finishes. The slot can be used again even if there is no safe
 -- answer to publish for A17.
 
 -- 1. What returned, and when?
+--
+-- A pulse is a row present for one timestamp. All the changes at that
+-- time give us one consistent state, the cut.
 --
 --   slots   slot number -> ()       connected for this session
 --   done    AssignmentId -> ()      one pulse per completion
@@ -27,13 +28,18 @@ let done = wire_done | distinct;
 --
 --   returned_slots   (2,7) -> ((), (10)) for the positive change
 --
+-- When a worker finishes an operation for an external service, recording
+-- the definitive outcome is called settlement.
+--
 -- The pin and change time occur in the same lifted row. Using 7 to stamp
 -- a settlement here would backdate it to assignment.
 let returned_slots = done | lift;
 let reply_time = returned_slots - (returned_slots | delay((_, (_, (t))) -> (t, 1) add))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
 
--- A provider job occupies a resource. An evaluation occupies an owner,
+-- The external service is a provider. Its job occupies a resource, such
+-- as one reservation. Running workflow code is an evaluation. It occupies
+-- an owner (the workflow name and the key of its input row),
 -- including when it repairs one helper. The variant order puts service
 -- first on an equal arrival time in assignment.ddp.
 enum Job = Service Text | Evaluate Owner;
@@ -102,3 +108,10 @@ let present = counts
     | join(drivers, (_, (k, fn)) -> ((fn, k), ()));
 let blocked_drivers = drivers
     | join(blocked_sources, (_, (fn, ())) -> (fn, ()));
+
+-- Place in the program
+--   deployment and the pump   slots, workflow bindings, rows and readiness
+--   intake                    wire_done names the assignment that returned
+--   assignment                reads held and writes the next busy relation
+--   samples and delivery      use busy and reply_time for settlement
+--   guards, admission, graph  use the source indexes and driver status

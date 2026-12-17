@@ -1,10 +1,9 @@
 -- When is it safe to believe a warehouse count?
 --
--- Place in the program
---   allocations  links purchases to local debits and asks for new counts
---   delivery     supplies definitive commits, count reports and their times
---   budgets      sends eligible count requests into the service queue
---   admission    uses sampled supply and reconciles covered debits
+-- The warehouse is the provider that fulfills our purchases. A sample is
+-- its count of stock in one partition, such as the West warehouse. We
+-- call that partition a lane in the rules below. A local debit sets units
+-- aside here while we wait for a count that reflects the purchase.
 --
 -- We sell two of ten. The warehouse may already show eight while the
 -- provider reply is still in transit. Subtracting our two from that eight
@@ -12,12 +11,20 @@
 
 -- 1. Follow a purchase until the matching provider operation returns.
 --
+-- Each purchase asks for a particular value (the target) for a named
+-- resource. Starting that operation on a worker connection, or slot,
+-- fixes the time it sees (its pin). Settlement is the time we record a
+-- definitive reply. A count can start before settlement and finish after.
+--
 --   provider_slots   (slot, start) -> resource
 --
--- Use opening busy. A slot returning in this very cut was still working
--- during the interval a count might have observed.
+-- busy records which jobs occupied slots at the start of the timestamp.
+-- Even a job finishing now could have affected a count in progress.
 let provider_slots = busy(id, Service(resource)) |- (id, resource);
 
+-- A commit asks the provider to make a permanent purchase. Here an
+-- acquisition links the local debit to that purchase until it returns.
+--
 --   acquisitions       (resource, target) -> SampleRequest
 --   returned           (resource, target) -> ()
 --   applied_stock      requests with a definitive commit reply
@@ -44,7 +51,7 @@ let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
 
 -- 2. Remember when the warehouse could have changed.
 --
---   unsettled   partition -> (units, settlement, sampler, arguments, TTL)
+--   unsettled   partition -> (units, settlement, sampler, args, lifetime in ms)
 --   newly_due   West -> (2, 12, count, West, 50)
 --   awaiting    old and new debits still awaiting a reliable count
 --
@@ -121,3 +128,9 @@ set samples = current_counts;
 -- A FailedCount cannot become an offer of zero supply.
 let usable_counts = current_counts(k, v) * !in_flight(k, _) |- (k, v);
 let sampled = usable_counts(k, (Counted(n), _)) |- (k, (n, 1));
+
+-- Place in the program
+--   allocations  links purchases to local debits and asks for new counts
+--   delivery     supplies definitive commits, count reports and their times
+--   budgets      sends eligible count requests into the service queue
+--   admission    uses sampled supply and reconciles covered debits

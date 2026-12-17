@@ -1,9 +1,8 @@
--- Has the same offer stayed good long enough?
+-- Has the same price stayed available long enough?
 --
--- Place in the experiment
---   The source supplies at most one eligible payload per instruction.
---   dwell.py varies the duration and compares scheduling with a clock join.
---   captured exposes the payload, start and time the requirement was met.
+-- An offer pairs a request ID with terms we can accept. Here the terms
+-- are just a price. One tick is a unit of source time. A run is the
+-- uninterrupted time for which a particular offer stays available.
 --
 -- Suppose offer 8 first costs 40 at time 5. At exactly 7 it changes to 35.
 -- The two-tick requirement applies to the terms a worker would actually
@@ -52,3 +51,8 @@ let captured = mature | map((id, (v, start)) -> (id, (v, start, (start, 2) add))
 let closing = filled + captured;
 set filled = closing;
 output "captured" = closing;
+
+-- Place in the experiment
+--   The source supplies at most one eligible payload per instruction.
+--   dwell.py varies the duration and compares scheduling with a clock join.
+--   captured exposes the payload, start and time the requirement was met.

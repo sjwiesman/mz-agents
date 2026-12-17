@@ -1,9 +1,9 @@
 -- Can a freight desk book a short-lived quote while every worker is busy?
 --
--- Place in the experiment
---   The harness supplies typed requests, lane quotes and source progress.
---   booked is the durable choice within this run. waiting shows open demand.
---   The dataflow chooses the price and quantity. Delivery is a separate task.
+-- A lane is a shipping route. Its quote gives the current price and
+-- number of pallet spaces. Each request sets a maximum price (its
+-- ceiling) and a priority (its rank). A cut is the state after all
+-- changes at one timestamp. We can choose bookings at that cut.
 --
 -- Lane 7 has five pallet slots. Three requests in rank order want four,
 -- three and one. A price of $8 meets all three ceilings at time 10 only.
@@ -98,3 +98,8 @@ let closing = prior + won;
 set prior = closing;
 output "booked" = closing;
 output "waiting" = eligible(id, order) * !won(id, _) |- (id, order);
+
+-- Place in the experiment
+--   The harness supplies typed requests, lane quotes and source progress.
+--   booked is the durable choice within this run. waiting shows open demand.
+--   The dataflow chooses the price and quantity. Delivery is a separate task.
