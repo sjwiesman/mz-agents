@@ -52,9 +52,9 @@ def test_credits_are_backed():
 
     fn = app.functions["transfer"]
     legs = changes(app, fn, Item(units=4, price=4).model_dump_json())
-    assert legs[stock.prefix + "A"].quote(20, 3, True) == (0, 20, 12, 3)
-    assert legs[stock.prefix + "B"].quote(20, 3, True) == (0, None, 0, 3)
-    assert legs[stock.prefix + "B"].quote(20, 3, False) == (-4, None, 0, 3)
+    assert legs[stock.prefix, "A"].quote(20, 3, True) == (0, 20, 12, 3)
+    assert legs[stock.prefix, "B"].quote(20, 3, True) == (0, None, 0, 3)
+    assert legs[stock.prefix, "B"].quote(20, 3, False) == (-4, None, 0, 3)
 
 
 def test_wire_alternatives():

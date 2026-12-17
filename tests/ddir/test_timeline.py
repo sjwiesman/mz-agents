@@ -94,28 +94,29 @@ def test_restock_at_receipt_time():
     async def run():
         async with server(program(1), INPUTS) as db:
             allocations = await db.tail("allocations")
-            key = ("stock", "item")
+            key = ("stock", "sku")
             await db.advance(
                 [
                     ("rows", Update(key, "empty")),
-                    ("limits", Update(key, ("sku", 0, 1))),
+                    ("limits", Update(key, ("", 0, 1))),
                     ("rows", Update(("orders", "a"), "cart")),
                     ("bindings", Update("orders", ("buy", "@buy"))),
                     ("slots", Update(1)),
                     ("local_names", Update("hold")),
+                    ("capabilities", Update((0, "hold"), (1, -1))),
                     ("nonce", Update((), ("run", "shortage"))),
                 ],
                 100,
             )
             q = ("buy", "")
-            request = (1, "hold", "item", "target", 0, -1)
+            request = (1, "hold", "item", "target", -1)
             await db.advance(
                 [
                     *pulse("done", (1, 100), (), 200),
                     *pulse("replies", 1, ("buy", "a"), 200),
                     *pulse("returns", 1, (q, ("", 0, 0)), 200),
                     *pulse("intents", 1, (q, (1, "r", request, 1, "")), 200),
-                    *pulse("quotes", 1, (q, ("r", "target", "sku", 1)), 200),
+                    *pulse("quotes", 1, (q, ("r", "target", ("s", "ku"), 1, "")), 200),
                 ],
                 200,
             )
@@ -123,8 +124,8 @@ def test_restock_at_receipt_time():
                 [
                     ("rows", Update(key, "empty", -1, 201)),
                     ("rows", Update(key, "restocked", 1, 201)),
-                    ("limits", Update(key, ("sku", 0, 1), -1, 201)),
-                    ("limits", Update(key, ("sku", 1, 1), 1, 201)),
+                    ("limits", Update(key, ("", 0, 1), -1, 201)),
+                    ("limits", Update(key, ("", 1, 1), 1, 201)),
                 ],
                 300,
             )

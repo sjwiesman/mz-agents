@@ -9,17 +9,32 @@
 -- gives its spending limit and the current price per unit. A sample can
 -- supply a physical count at unit price. For a source row we need proof
 -- that it is unique and ready, even if only one copy parsed as a limit.
+let capacities = input "capacities" : (Text, Text);
+let pages = input "pages" : (Text, int);
 let limits_in = input "limits" : (RowKey, (Text, int, int));
 let authoritative = ready | map((s, (k, _)) -> ((s, k), ()));
-let supply = sampled + (limits_in | join(authoritative, (_, ((lane, amount, price), _)) -> (lane, (amount, price))));
+let supply = sampled + (limits_in | join(authoritative, ((_, key), ((prefix, amount, price), _)) -> ((prefix, key) append, (amount, price))));
 
 -- An owner identifies the driver that requested work. A business key
 -- identifies what can be decided once. One page of bookings has one owner
 -- and several business keys. members lists them before any worker runs.
 struct BusinessKey = { workflow: Text, key: Text };
-let members = input "members" : (Owner, BusinessKey);
+struct PageItem = { key: Text, position: int, size: int };
+let page_items = input "members" : (Owner, PageItem);
 let labels = input "labels" : (RowKey, (Text, Json));
 let final_names = input "final_names" : (Text, ());
+
+-- A page cannot bind just its valid subset. Compare the number of
+-- distinct nonempty keys to the full length supplied by the adapter.
+let singles = final_names(fn, ()) * !pages(fn, _) |- (fn, ());
+let single_members = driving((fn, k), _) * singles(fn, _) |- ((fn, k), (fn, k));
+let candidates_page = page_items((fn, k), (id, pos, size)) * pages(fn, bound)
+    * @le(size, bound) |- (((fn, k), size), id);
+let page_keys = candidates_page | filter((_, id) -> (id len, 0) gt) | distinct;
+let complete_pages = page_keys | map((page, _) -> (page, ())) | count
+    | filter(((_, size), n) -> (size, n) eq);
+let members = single_members + (page_keys(((fn, k), size), id) * complete_pages(((fn, k), size), _)
+    |- ((fn, k), (fn, id)));
 
 -- A proposal carries the answer for one business key. Its id follows the
 -- admission through review, long after this epoch's Ticket has expired. A

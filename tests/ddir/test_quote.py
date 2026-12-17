@@ -174,7 +174,11 @@ def test_closed_source_cuts():
         yield 2000, True, None, None, None, None
 
     async def run():
-        stream = cuts(rows())
+        async def events():
+            async for stamp, progress, diff, source, key, payload in rows():
+                yield stamp, progress, diff, "rows", source, key, payload, None, None, None
+
+        stream = cuts(events())
         first = await anext(stream)
         assert first.time == 10
         assert first.rows == [("rows", Update(("limit", "x"), "4")), ("rows", Update(("limit", "x"), "8", -1))]

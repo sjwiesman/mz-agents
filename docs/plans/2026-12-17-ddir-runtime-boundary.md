@@ -47,8 +47,8 @@ This first change keeps the existing pulse timing and isolates representation fr
 
 ### 2. Register policy and project source facts
 
-- [ ] Install budget limits and windows, action capabilities, inverse relationships, observation TTLs, capacity sources, sampling links and final workflow metadata once. Join them to declarations in DDIR. Remove repeated lookups of `app.limits()`, lane prefix parsing and construction of stock argument JSON from the pump.
-- [ ] For fields inside opaque source rows, use fixed Materialize projections over the existing input adapter and registration rows. Supply raw limit and price candidates, review labels and page length plus indexed member keys alongside the original signed row in one subscription. Preserve the same timestamp, multiplicity and readiness. Prove the projections agree with today's extraction on malformed, missing, null, fractional and out-of-range values before switching. A bad row must neither crash the stream nor produce usable supply.
+- [x] Install budget limits and windows, action capabilities, inverse relationships, observation TTLs, capacity sources, sampling links and final workflow metadata once. Join them to declarations in DDIR. Remove repeated lookups of `app.limits()`, lane prefix parsing and construction of stock argument JSON from the pump.
+- [x] For fields inside opaque source rows, use fixed Materialize projections over the existing input adapter and registration rows. Supply raw limit and price candidates, review labels and page length plus indexed member keys alongside the original signed row in one subscription. Preserve the same timestamp, multiplicity and readiness. Prove the projections agree with today's extraction on malformed, missing, null, fractional and out-of-range values before switching. A bad row must neither crash the stream nor produce usable supply.
 
 ### 3. Derive admission and publish typed bindings
 

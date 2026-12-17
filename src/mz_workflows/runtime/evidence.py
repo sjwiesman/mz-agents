@@ -30,7 +30,7 @@ class Declaration(NamedTuple):
     awaited: bool = False
     promote_ms: int | None = None
     can_update: bool = True
-    allocation: dict[str, int] | None = None
+    allocation: dict[tuple[str, str], int] | None = None
 
 
 class Observation(NamedTuple):

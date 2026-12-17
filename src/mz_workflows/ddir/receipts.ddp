@@ -23,7 +23,10 @@ struct Intent = { position: int, resource: Text, request: Request, expectation: 
 -- absent answer has a different meaning from a declaration that never asked
 -- for one. Keep the tuple layouts in sync with providers.py.
 struct WireRequest = { kind: int, name: Text, key: Text, target: Text, update: int, delay: Millis };
-struct WireIntent = { position: int, resource: Text, request: WireRequest, awaited: int, expected: Text };
+struct DeclarationInput = { kind: int, name: Text, key: Text, target: Text, delay: Millis };
+struct Capability = { update: int, ttl: Millis };
+let capabilities = input "capabilities" : ((int, Text), Capability);
+struct WireIntent = { position: int, resource: Text, request: DeclarationInput, awaited: int, expected: Text };
 struct WireRecord = {
     owner: Owner, request: WireRequest, operation: Text,
     answer: Text, success: int, since: Millis, expires: Millis
@@ -32,7 +35,11 @@ struct WireRecord = {
 -- An empty expected value can mean that a caller continued without asking,
 -- or that it stopped to wait. The awaited flag disambiguates those cases.
 let intents = input "intents" : (Ticket, (Question, WireIntent))
-    | map((t, (q, (position, resource, (kind, name, key, target, update, delay), awaited, expected))) ->
+    | map((t, (q, (position, resource, (kind, name, key, target, delay), awaited, expected))) ->
+        (((kind, 0) eq, name), (t, q, position, resource, kind, key, target, delay, awaited, expected)))
+    | join(capabilities, ((observe, name), ((t, q, position, resource, kind, key, target, promotion, awaited, expected),
+        (update, ttl))) ->
+        let delay = (observe, ttl, promotion) select in
         let unanswered = (awaited, () inject Waiting, () inject Declared) select in
         (t, (q, Intent {
             position, resource,

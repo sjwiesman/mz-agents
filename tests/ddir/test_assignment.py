@@ -8,7 +8,7 @@ import pytest
 
 from mz_workflows.ddir.codec import Update
 from mz_workflows.ddir.engine import INPUTS, Active, Assignment, Completion, NodeInput, Question, program
-from mz_workflows.ddir.providers import MAINTAIN, Intent, Request, Settlement
+from mz_workflows.ddir.providers import MAINTAIN, DeclarationInput, Intent, Request, Settlement
 from mz_workflows.ddir.server import pulse, server
 from mz_workflows.protocol.session import ProtocolError
 
@@ -126,11 +126,12 @@ def test_service_wins_age_tie(workers):
             owner = ("quote", "Z")
             root = Question("quote", "")
             request = Request(MAINTAIN, "hold", "Z", "42", 0, -1)
-            intent = Intent(0, "stock", request, 1, "")
+            intent = Intent(0, "stock", DeclarationInput(MAINTAIN, "hold", "Z", "42", -1), 1, "")
             await db.advance(
                 [
                     ("bindings", Update("orders", ("quote", "@quote"))),
                     ("rows", Update(("orders", "Z"), "42")),
+                    ("capabilities", Update((0, "hold"), (0, -1))),
                     ("rows", Update(("orders", "A"), "7")),
                     ("slots", Update(1)),
                     *pulse("done", (1, 0), (), 1),

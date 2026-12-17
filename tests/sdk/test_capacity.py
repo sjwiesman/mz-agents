@@ -44,7 +44,7 @@ def test_limits_and_demands():
         app.demands(request, "1")
     with pytest.raises(ValueError, match="bigint"):
         app.demands(request, str(2**62))
-    assert app.demands(request, "2") == {stock.prefix + "a": 4}
+    assert app.demands(request, "2") == {(stock.prefix, "a"): 4}
     with pytest.raises(ValueError):
         request.undo(lambda _: None)
 
@@ -83,7 +83,7 @@ def test_local_grants_and_guard_coverage():
     req = pb.Declaration(action="hold", kind="maintain", payload=target)
     declaration = ledger.bind(take, req)
     assert declaration.can_update
-    assert declaration.allocation == {stock.prefix + "warehouse": 4}
+    assert declaration.allocation == {(stock.prefix, "warehouse"): 4}
     req.kind = "commit"
     with pytest.raises(ProtocolError, match="lifecycle"):
         ledger.bind(take, req)

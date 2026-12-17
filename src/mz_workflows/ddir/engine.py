@@ -13,11 +13,12 @@ from websockets.asyncio.server import ServerConnection, serve
 
 from mz_workflows import App
 from mz_workflows.protocol import runtime_pb2 as pb
+from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError, decode, reply
 from mz_workflows.runtime.evidence import FinalProof, Ledger, Proof
 from mz_workflows.runtime.prefix import connect
 
-from .admission import decision, project, sampling
+from .admission import decision, project
 from .bridge import Cut, cuts, publish, validate
 from .codec import Update
 from .providers import Check, Settlement, answers, costs, deliver, intents, local_history
@@ -30,7 +31,10 @@ INPUTS = (
     "bindings",
     "blocked_sources",
     "branches",
+    "budget_policy",
     "calls",
+    "capabilities",
+    "capacities",
     "checks",
     "costs",
     "done",
@@ -47,15 +51,16 @@ INPUTS = (
     "members",
     "negatives",
     "nonce",
+    "pages",
     "proposals",
     "quotes",
     "replies",
     "reports",
     "returns",
     "rows",
+    "sample_sources",
     "settlements",
     "slots",
-    "stock",
 )
 PARTS = (
     "inputs",
@@ -160,13 +165,14 @@ class Completion:
             for pos, source, key, value, blocked in node.reads:
                 yield from pulse("evidence", ticket, (q, ReadInput(pos, source, key, value or "", int(blocked))), epoch)
             for d in node.declarations:
-                for lane, n in (d.allocation or {}).items():
-                    yield from pulse("quotes", ticket, (q, (d.resource, d.payload, lane, n)), epoch)
-                    if sample := sampling(app, d, lane):
-                        yield from pulse("stock", ticket, (q, (d.resource, d.payload, lane, n, sample)), epoch)
-            for cost in costs(node, app):
+                if d.allocation:
+                    provider = app.actions[d.action].applied_by
+                    resource = digest("resource", [provider.name, d.key]) if provider else ""
+                    for lane, n in d.allocation.items():
+                        yield from pulse("quotes", ticket, (q, (d.resource, d.payload, lane, n, resource)), epoch)
+            for cost in costs(node):
                 yield from pulse("costs", ticket, (q, cost), epoch)
-            for intent in intents(node, app):
+            for intent in intents(node):
                 yield from pulse("intents", ticket, (q, intent), epoch)
             # Keep the value that justified the caller alongside the child it came from. A later
             # run of that child can change its dependencies without changing this answer.
@@ -286,7 +292,7 @@ type Event = Cut | Reply
 
 async def subscribe(url: str, events: asyncio.Queue[Event]):
     async with await connect(url) as db:
-        stream = db.cursor().stream("SUBSCRIBE input_rows WITH (PROGRESS)")
+        stream = db.cursor().stream("SUBSCRIBE source_events WITH (PROGRESS)")
         async for cut in cuts(stream):
             await events.put(cut)
 
@@ -355,6 +361,18 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
         for a in app.actions.values()
         if a.local and a.inverse_of
     )
+    pending.extend(("budget_policy", Update(name, (cap, window))) for name, cap, window in app.limits())
+    for a in app.actions.values():
+        pending.append(("capabilities", Update((0, a.name), (int(a.local or a.updater is not None), -1))))
+    for obs in app.observables.values():
+        pending.append(("capabilities", Update((1, obs.name), (0, obs.ttl_ms or -1))))
+    for prefix, capacity in app.capacities.items():
+        pending.append(("capacities", Update(prefix, capacity.over.name)))
+        if capacity.limit is None:
+            pending.append(("sample_sources", Update(prefix, capacity.over.name)))
+    for name, items, _, limit in app.finalizers():
+        if items is not None:
+            pending.append(("pages", Update(name, limit)))
     if app.capacities:
         pending.append(("nonce", Update((), (uuid4().hex, "insufficient capacity"))))
     floor = 0

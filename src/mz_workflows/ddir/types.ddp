@@ -33,6 +33,9 @@ struct Owner = { workflow: Text, key: Text };
 -- depend on that row. Workflow outputs can be sources too.
 struct RowKey = { source: Text, key: Text };
 
+-- A capacity and its business key identify one separately charged partition.
+struct Partition = { capacity: Text, key: Text };
+
 -- A question names a computation by function and encoded arguments. Empty
 -- bytes denote the root, whose arguments come from the current driver row.
 -- A helper called with no arguments still has an encoded argument list.

@@ -38,7 +38,15 @@ def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Conn
     # Application views feed one subscription. Install the manifest last so seeing the
     # deployment marker also means those views are available.
     conn.execute(adapter(app))
-    conn.execute("CREATE INDEX input_idx ON input_rows (source,k)")
+    for statement in (ROOT / "inputs.sql").read_text().split(";"):
+        if statement.strip():
+            conn.execute(cast(LiteralString, statement))
+    for fn, items, member, _ in app.finalizers():
+        if items is not None:
+            driver = app.functions[fn].driver
+            assert driver
+            conn.execute("INSERT INTO page_fields VALUES (%s,%s,%s,%s)", (fn, driver.name, items, member))
+    conn.execute("CREATE INDEX input_idx ON source_events (source,k)")
     conn.execute("INSERT INTO deployment VALUES (%s)", (app.manifest,))
 
 
@@ -53,7 +61,7 @@ async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
     pending = defaultdict(list)
     snapshot = None
     upper = 0
-    async for stamp, progress, diff, source, key, payload in stream:
+    async for stamp, progress, diff, channel, source, key, payload, label, n, p in stream:
         t = int(stamp)
         if t < upper:
             raise ValueError("subscription crossed its closed frontier")
@@ -67,7 +75,16 @@ async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
                 # turn unavailable data into apparent absence.
                 pending[t].append(("blocked_sources", Update(source, (), int(diff))))
             else:
-                pending[t].append(("rows", Update((source, key), payload, int(diff))))
+                match channel:
+                    case "rows":
+                        value = payload
+                    case "limits" | "members":
+                        value = (payload, n, p)
+                    case "labels":
+                        value = (label, payload)
+                    case _:
+                        raise ValueError("unknown input channel")
+                pending[t].append((channel, Update((source, key), value, int(diff))))
             continue
         if t == upper:
             continue

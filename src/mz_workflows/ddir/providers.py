@@ -1,6 +1,7 @@
 """Serve pinned provider reads and deliver one authorized external operation."""
 
 import asyncio
+import json
 from dataclasses import dataclass
 from typing import NamedTuple
 from uuid import uuid4
@@ -32,10 +33,18 @@ class Request(NamedTuple):
     delay: int
 
 
+class DeclarationInput(NamedTuple):
+    kind: int
+    name: str
+    key: str
+    target: str
+    delay: int
+
+
 class Intent(NamedTuple):
     position: int
     resource: str
-    request: Request
+    request: DeclarationInput
     awaited: int
     expected: str
 
@@ -55,35 +64,32 @@ class Price(NamedTuple):
     target: str
     lane: tuple[int, str, str]
     units: int
-    limit: int
-    window: int
 
 
 # A business charge and a provider maximum can apply to the same call. Keep the quotes separate
 # so measured usage can release only the unused provider allowance.
-def costs(node: Proof, app: App):
-    limits = {name: (cap, span) for name, cap, span in app.limits()}
+def costs(node: Proof):
     for d in node.declarations:
         kind = MAINTAIN if d.kind == "maintain" else COMMIT
         for lane, (budget, bucket, units) in d.quotes.items():
-            yield Price(d.resource, kind, d.payload, (int(lane == "provider"), budget, bucket), units, *limits[budget])
+            yield Price(d.resource, kind, d.payload, (int(lane == "provider"), budget, bucket), units)
     for obs in node.observations:
         for budget, bucket, units in obs.quotes.values():
-            yield Price(obs.fingerprint, OBSERVE, obs.args, (1, budget, bucket), units, *limits[budget])
+            yield Price(obs.fingerprint, OBSERVE, obs.args, (1, budget, bucket), units)
 
 
-def intents(node: Proof, app: App):
+def intents(node: Proof):
     receipts = dict(node.receipts)
     for d in node.declarations:
         delay = -1 if d.promote_ms is None else d.promote_ms
         kind = MAINTAIN if d.kind == "maintain" else COMMIT
-        req = Request(kind, d.action, d.key, d.payload, int(d.can_update), delay)
+        req = DeclarationInput(kind, d.action, d.key, d.payload, delay)
         # The workflow may ask about a receipt after declaring the action. A changed receipt
         # invalidates the position that depended on its answer.
         pos = node.receipt_slots.get(d.pos, d.pos)
         yield Intent(pos, d.resource, req, int(d.awaited), receipts.get(pos, ""))
     for obs in node.observations:
-        req = Request(OBSERVE, obs.name, "", obs.args, 0, app.observables[obs.name].ttl_ms or -1)
+        req = DeclarationInput(OBSERVE, obs.name, "", obs.args, -1)
         yield Intent(obs.pos, obs.fingerprint, req, int(obs.expected is None), obs.expected or "")
 
 
@@ -210,7 +216,12 @@ async def deliver(db: Server, socket: ServerConnection, app: App, events: asynci
             frame = pb.Frame(
                 id=operation,
                 observe=pb.Observe(
-                    query=pb.Query(name=req.name, args=req.target), fingerprint=resource, generation=job.epoch
+                    query=pb.Query(
+                        name=req.name,
+                        args=json.dumps([req.target], ensure_ascii=False) if req.kind == SAMPLE else req.target,
+                    ),
+                    fingerprint=resource,
+                    generation=job.epoch,
                 ),
             )
             schema = app.observables[req.name].result

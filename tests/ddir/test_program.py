@@ -10,7 +10,7 @@ from mz_workflows.ddir import providers
 from mz_workflows.ddir.admission import GuardInput, Leg, Proposal
 from mz_workflows.ddir.codec import Update
 from mz_workflows.ddir.engine import INPUTS, EdgeInput, NodeInput, Question, ReadInput, program
-from mz_workflows.ddir.providers import Intent, Offer, Price, Record, Request
+from mz_workflows.ddir.providers import DeclarationInput, Intent, Offer, Price, Record, Request
 from mz_workflows.ddir.server import RESOLVER, binary, pulse, server
 from research.ddir.probes import GENERAL
 
@@ -29,7 +29,21 @@ def test_inputs():
 
 @pytest.mark.parametrize(
     "record",
-    [Question, NodeInput, ReadInput, EdgeInput, GuardInput, Leg, Proposal, Intent, Offer, Price, Record, Request],
+    [
+        Question,
+        NodeInput,
+        ReadInput,
+        EdgeInput,
+        GuardInput,
+        Leg,
+        Proposal,
+        DeclarationInput,
+        Intent,
+        Offer,
+        Price,
+        Record,
+        Request,
+    ],
 )
 def test_field_order(record):
     prefix = "Wire" if record in (Request, Intent, Record, Offer) else ""

@@ -83,7 +83,7 @@ def test_overlapping_pages_are_indivisible(mz):
 def test_ordered_admission_and_fleeting_vote(workers):
     async def run():
         async with server(program(1), INPUTS, workers) as db:
-            rows = [("rows", Update(("cap", "x"), "value")), ("limits", Update(("cap", "x"), ("x", 10, 1)))]
+            rows = [("rows", Update(("cap", "x"), "value")), ("limits", Update(("cap", "x"), ("", 10, 1)))]
             await db.advance(rows)
             edits = list(pulse("done", (1, 1), (), 2))
             # First ticket cannot fund its own gross debit with its credit.
@@ -160,3 +160,35 @@ def test_local_saga_returns_only_its_own_units(mz):
             assert demo.rows("SELECT count(*) FROM operation_history") == [(3,)]
 
     asyncio.run(run())
+
+
+def test_source_projections(mz):
+    """Only integer JSON numbers in range can supply a capacity."""
+    from mz_workflows.ddir.bridge import install
+    from tests.reference.db import scratch
+    from tests.sdk.test_resolution import Item
+
+    app, _ = application(contract)
+    inventory = app.view("app.inventory", "id", Item)
+    app.capacity(over=inventory, limit="units", price="price")
+    with scratch(mz) as db:
+        db.execute("CREATE SCHEMA app")
+        db.execute("CREATE TABLE app.pages(symbol text, orders jsonb)")
+        db.execute("CREATE TABLE app.inventory(id text, units jsonb, price jsonb)")
+        db.execute("""INSERT INTO app.inventory VALUES
+            ('max','9223372036854775807','1'), ('over','9223372036854775808','1'),
+            ('zero','0','2'), ('negative','-1','1'), ('fraction','3.5','1'),
+            ('string','"1"','1'), ('boolean','true','1'), ('null','null','1'),
+            ('bad price','1','0'), ('absent','1',NULL), ('large','1','9223372036854775808')""")
+        db.execute("""INSERT INTO app.pages VALUES
+            ('a','[{"id":"x"}, {}, {"id":2}]'), ('b','{}'), ('c',NULL)""")
+        install(db, app)
+        assert db.execute("SELECT k,n,p FROM source_events WHERE channel='limits' ORDER BY k").fetchall() == [
+            ("max", 2**63 - 1, 1),
+            ("zero", 0, 2),
+        ]
+        assert db.execute("SELECT k,n,p,payload FROM source_events WHERE channel='members' ORDER BY n").fetchall() == [
+            ("a", 1, 3, "x"),
+            ("a", 2, 3, ""),
+            ("a", 3, 3, ""),
+        ]

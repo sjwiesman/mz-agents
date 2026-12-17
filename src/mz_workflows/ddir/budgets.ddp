@@ -7,8 +7,10 @@
 struct Lane = { kind: int, budget: Text, bucket: Text };
 struct Cost = { lane: Lane, units: int, limit: int, window: Millis };
 struct Price = {
-    resource: Text, kind: int, target: Json, lane: Lane, units: int, limit: int, window: Millis
+    resource: Text, kind: int, target: Json, lane: Lane, units: int
 };
+struct BudgetPolicy = { limit: int, window: Millis };
+let budget_policy = input "budget_policy" : (Text, BudgetPolicy);
 
 -- A price belongs to the declaration that justified it. Replacing a proof
 -- can change the price or remove the request entirely, even for a resource
@@ -23,8 +25,10 @@ set prices = current_prices;
 -- Match a price to the exact offer, including the declaring owner.
 -- Cleanup needs the original provider quote even after the owner leaves.
 let price_index = current_prices
-    | map(((o, _), (r, kind, v, lane, units, cap, span)) ->
-        ((r, o, ((), kind) branch Operation, v), (lane, units, cap, span))) | distinct;
+    | map(((o, _), (r, kind, v, lane : Lane, units)) ->
+        (lane.budget, ((r, o, ((), kind) branch Operation, v), lane, units)))
+    | join(budget_policy, (_, ((key, lane, units), (cap, span))) ->
+        (key, (lane, units, cap, span))) | distinct;
 let service_keys = offers | map((r, offer : Offer) ->
     ((r, offer.owner, offer.request.kind, offer.request.target), ()));
 let quoted = service_keys | join(price_index, ((r, _, _, _), (_, cost)) -> (r, cost));

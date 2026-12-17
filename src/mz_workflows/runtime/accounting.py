@@ -26,7 +26,7 @@ class Change:
         return self.consumed - self.credited, ceiling, 0, price
 
 
-def changes(app: App, fn: Function, raw: str) -> dict[str, Change]:
+def changes(app: App, fn: Function, raw: str) -> dict[tuple[str, str], Change]:
     """A transfer can only credit units debited within the same capacity."""
     assert fn.allocation
     legs = defaultdict(Change)
@@ -37,7 +37,7 @@ def changes(app: App, fn: Function, raw: str) -> dict[str, Change]:
         c = demand.capacity
         if app.capacities.get(c.prefix) is not c or not isinstance(c.over, View):
             raise ValueError("expected a registered view capacity")
-        legs[c.prefix + demand.key].add(demand)
+        legs[c.prefix, demand.key].add(demand)
         net[c.prefix] += -demand.units if demand.credit else demand.units
     if not legs or any(total < 0 for total in net.values()):
         raise ValueError("empty allocation or unbacked credit")

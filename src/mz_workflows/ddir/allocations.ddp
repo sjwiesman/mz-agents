@@ -4,7 +4,7 @@
 -- provider. A cart may need both stock and credit. Each quote names the
 -- units needed in one lane, such as stock at one warehouse. The cart must
 -- get every leg or leave all balances alone.
-struct Quote = { resource: Text, target: Json, lane: Text, units: int };
+struct Quote = { resource: Text, target: Json, lane: Partition, units: int, provider: Text };
 let quotes_in = input "quotes" : (Ticket, (Question, Quote));
 var quotes_saved : (NodeKey, Quote);
 let proposed_quotes = quotes_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
@@ -15,7 +15,7 @@ set quotes_saved = quotes_now;
 -- A quote is evidence for one exact target. If the cart changes from two
 -- boxes to three, its previous quote cannot authorize the new request.
 let demand_index = quotes_now | map(((o, _), q : Quote) ->
-    ((o, q.resource, q.target), (q.lane, q.units))) | distinct;
+    ((o, q.resource, q.target), ((q.lane.capacity, q.lane.key) append, q.units))) | distinct;
 let requests_local = local_offers | map((r, offer : Offer) -> ((offer.owner, r, offer.request.target), ()));
 let target = requests_local | join(demand_index, ((_, r, _), (_, leg)) -> (r, leg));
 
@@ -153,15 +153,14 @@ output "allocations" = results_local | map((r, (record : Record, old)) ->
 -- Which stock counts do we need? The signed policy quote links a local
 -- purchase to its physical action. Only an acquired target can release
 -- units later. Keep the link even if the workflow driver disappears.
-struct SampleRequest = { lane: Text, units: int, name: Text, args: Json, ttl: Millis };
-struct StockQuote = { resource: Text, target: Json, lane: Text, units: int, sample: (Text, Text, Json, Millis) };
-let stock_in = input "stock" : (Ticket, (Question, StockQuote));
-var stock_quotes : (NodeKey, StockQuote);
-let new_stock = stock_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
-let old_stock = stock_quotes - (stock_quotes(n, v) * touched(n, _) |- (n, v));
-let stock = old_stock + new_stock | join(reach::keep, (n, (v, _)) -> (n, v));
-set stock_quotes = stock;
-let stock_index = stock | map(((o, _), (r, v, k, n, info)) -> ((o, r, v), (k, n, info))) | distinct;
+struct SampleRequest = { lane: Text, units: int, name: Text, partition: Text, ttl: Millis };
+let sample_sources = input "sample_sources" : (Text, Text);
+let counters = sample_sources | map((prefix, name) -> ((1, name), prefix))
+    | join(capabilities, ((_, name), (prefix, (_, ttl))) -> (prefix, (name, ttl)));
+let stock_index = quotes_now | map(((o, _), q : Quote) ->
+    (q.lane.capacity, (o, q.resource, q.target, q.lane.key, q.units, q.provider)))
+    | join(counters, (prefix, ((o, r, v, key, n, provider), (name, ttl))) ->
+        ((o, r, v), ((prefix, key) append, n, (provider, name, key, ttl)))) | distinct;
 let buying = requests_local | join(stock_index, ((_, r, v), (_, (k, n, info))) -> (r, (v, k, n, info)));
 
 -- Only a successful purchase or promotion starts reconciliation. A

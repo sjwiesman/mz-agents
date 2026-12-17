@@ -337,7 +337,7 @@ class App:
 
         return register
 
-    def demands(self, action: Action, raw: str) -> dict[str, int] | None:
+    def demands(self, action: Action, raw: str) -> dict[tuple[str, str], int] | None:
         """Only a registered policy can charge capacity. SQL derives releases from prior receipts."""
         if not action.local:
             return None
@@ -345,7 +345,7 @@ class App:
             return {}
         assert action.allocation
         value = action.payload.validate_json(raw, strict=True)
-        units: dict[str, int] = {}
+        units: dict[tuple[str, str], int] = {}
         for need in action.allocation(value):
             if not isinstance(need, Demand) or self.capacities.get(need.capacity.prefix) is not need.capacity:
                 raise ValueError("expected consumption of a registered capacity")
@@ -353,7 +353,7 @@ class App:
                 raise ValueError("credits require final allocation")
             if isinstance(need.capacity.over, Observable) != (action.applied_by is not None):
                 raise ValueError("sampled capacities require applied_by and cannot mix with view limits")
-            k = need.capacity.prefix + need.key
+            k = need.capacity.prefix, need.key
             units[k] = integer(units.get(k, 0) + need.units, minimum=1)
         if not units:
             raise ValueError("empty allocation")
