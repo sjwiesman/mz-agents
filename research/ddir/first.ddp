@@ -1,22 +1,47 @@
--- Keep the first eligible row for each instruction, in source time.
+-- What if an offer lasts only one source timestamp?
 --
--- The indexed view supplies an ID and an opaque payload. An empty view
--- means there is no offer. Ignore ambiguous IDs even when both payloads
--- are identical. The view must remove offers when a source is unready.
+-- Place in the experiment
+--   The upstream view decides eligibility and removes unready offers.
+--   The harness sends signed offer changes and a source timestamp.
+--   The captured output preserves the first unambiguous answer per ID.
+--
+-- An instruction X sees a price of $4 at 7. At 8 the offer disappears.
+-- A worker that first connects at 9 should still find X booked at $4.
+-- Unlike stable.ddp, no minimum duration is required.
+
+-- 1. Which IDs have exactly one offer?
+--
+--   offers   opaque instruction ID -> opaque terms
+--   stamp    () -> time of this cut
+--   counts   ID -> total copies
+--
+-- Identical copies are still ambiguous. Consolidate all edits at one time
+-- before deciding. A retraction and addition at 7 can leave exactly one
+-- offer regardless of their order on the wire.
 type Bytes = List(int);
 let offers = input "offers" : (Bytes, Bytes);
 let stamp = input "stamp" : ((), int);             -- one pulse per changed source time
 let counts = offers | map((id, _) -> (id, ())) | count;
 
--- Each cut has a single opening state. Two changes at the same source
--- time are considered together, regardless of their order on the wire.
--- A later retraction cannot revoke a capture already made.
+-- 2. Has this instruction ever won?
+--
+--   time   offers for X   prior on entry   fresh    won
+--     6    $4, $4               .            .       .
+--     7    $4                   .           $4      ($4,7)
+--     8    none               ($4,7)         .       .
+--     9    $3                 ($4,7)         .       .
+--
+-- The unit key pairs each new match with the single stamp. Reusing X
+-- for a new instruction would suppress it too. Give each lifetime its own ID.
 var prior : (Bytes, (Bytes, int));
 let fresh = offers(id, v) * counts(id, 1) * !prior(id, _) |- ((), (id, v));
 let won = fresh | join(stamp, (_, ((id, v), t)) -> (id, (v, t)));
 
--- Publish this cut's winners immediately. Feedback suppresses repeated
--- matches starting at the next time, including on a quiet input.
+-- 3. Freeze the terms.
+--
+-- closing adds this cut's winners to the opening state. The output exposes
+-- them immediately. Feedback excludes them from fresh at the next timestamp.
+-- A price change can retract an offer without retracting the booking.
 let closing = prior + won;
 set prior = closing;
 output "captured" = closing;

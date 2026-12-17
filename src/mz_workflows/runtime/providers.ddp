@@ -1,49 +1,94 @@
--- Which operations should a worker perform?
+-- What should happen to a resource next?
 --
--- An action belongs to the entire live decision. A suspended workflow
--- can request only its explicit waits. A completed decision or a sleep
--- establishes the whole desired set, including cleanup of prior holds.
--- A blocked or ambiguous driver never means "undo everything".
+-- Place in the program
+--   graph and nodes   tell us which owners decided and which sites can act
+--   receipts          indexes declarations, active state and refusals
+--   intake            cites the acquisitions used by a saga
+--   allocations       handles local_offers and routes the rest to budgets
+--   delivery          compares an assigned offer with the current one
+--
+-- A17 holds two seats. Its next execution asks for three, waits for a
+-- payment, then drops the hold. Each of those facts matters at a different
+-- point. In particular, an unfinished execution may issue the payment
+-- without authorizing removal of the seats it held before.
+
+-- 1. Has the owner made a decision?
+--
+--   complete_owners   owner -> () for a live root
+--   asleep            node -> () while its deadline is in the future
+--   safe_sleep        sleeping nodes with valid evidence
+--   decided           returning or safely sleeping owners without collisions
+--
+-- A future sleep deliberately leaves work standing. At the deadline awake
+-- removes that reason to treat the owner as decided.
 let complete_owners = live | map((o, _) -> (o, ()));
 let sleeping = timers | map((n, _) -> (n, ()));
 let asleep = sleeping - awake;
 let safe_sleep = asleep - (asleep(n, ()) * invalid(n, _) |- (n, ()));
+
+-- complete_or_asleep projects both paths to the owner. Multiple sleeping
+-- nodes must authorize the owner just once. A collision removes it even
+-- when the live root and a timer both support it.
 let complete_or_asleep = complete_owners + (safe_sleep | map(((o, _), _) -> (o, ()))) | distinct;
 let decided = complete_or_asleep(o, ()) * !collisions(o, _) |- (o, ());
 
--- A declaration says what the owner wants to keep. A complete decision can
--- also authorize removing a previous hold by omitting it. Until then,
--- silence about a resource proves nothing.
+--   desired             (owner, resource) -> non-observation request
+--   complete_requests   resource -> (decided owner, request)
+--
+-- Keep desired even for owners that cannot act yet. It is also the
+-- presence test used later when considering removal.
 let desired = by_resource | filter((_, (_, _, req : Request, _)) -> (req.kind, () inject Observe) ne)
     | map((r, ((o, _), _, req, _)) -> ((o, r), req));
 let complete_requests = desired | map(((o, r), req) -> (o, (r, req)))
     | join(decided, (o, ((r, req), _)) -> (r, (o, req)));
 
--- A wait in a child is reachable only along the first broken path.
--- Examples include a missing model answer and an awaited payment.
--- When a consumed observation expires, the node first executes again to
--- discover whether the same question is still needed.
+-- 2. What can proceed while the caller waits?
+--
+-- walk visits only the path to the first issue. actionable drops invalid
+-- nodes on that path. Only an explicit Waiting intent there can start work
+-- before a decision. A declared but unawaited shipment has to wait.
 let actionable = walk::visit - (walk::visit(n, ()) * invalid(n, _) |- (n, ()));
 let waiting_for = attached_uses((owner, q), Intent { resource, request, expectation = Waiting(), .. })
     * actionable((owner, q), _) |- (resource, (owner, request));
+
+-- Re-key by owner to exclude collisions across different calls. Return
+-- to the resource index and collapse requests supported by both paths.
+-- An observation enters here only when the workflow actually needs it.
+--
+--   waiting_for         payment -> (A17, payment request)
+--   requests_by_owner   A17 -> (payment, payment request)
+--   unambiguous         the same pair if A17 has no duplicate resource
+--   requested           resource -> (owner, request) from either path
+--
+-- After a consumed observation expires, graph first reruns the affected
+-- call. Only a new wait can ask for another observation.
 let requests_by_owner = waiting_for | map((r, (o, req)) -> (o, (r, req)));
 let unambiguous = requests_by_owner(o, pair) * !collisions(o, _) |- (o, pair);
 let requested = complete_requests + (unambiguous | map((o, (r, req)) -> (r, (o, req)))) | distinct;
 
--- Which transitions are still possible for this resource?
+-- 3. Is a new operation even possible?
 --
--- A resource without a receipt can accept a new request. A successful
--- commit or promotion closes it permanently. A definitive commit refusal
--- also closes it for every owner, though only a reader asking for the exact
--- target can consume the refusal.
+-- A definitive refusal to commit occupies the resource for everyone, as
+-- does a successful permanent operation. An active hold needs a comparison
+-- with its owner and target below. unclaimed is the remainder for which
+-- we might start from scratch.
 let final_refusals = failures | filter((_, r : Record) -> (r.request.kind, () inject Commit) eq)
     | map((r, _) -> (r, ())) | distinct;
+
+-- final_refusals drops the target to suppress further attempts on this
+-- resource. occupied_resources adds any active receipt. A caller still
+-- needs the exact target to consume the refusal in receipts.ddp.
 let occupied_resources = (active | map((r, _) -> (r, ()))) + final_refusals | distinct;
 let unclaimed = requested(r, v) * !occupied_resources(r, _) |- (r, v);
 
--- Stream validation checks reverse order. Check each typed acquisition
--- against the permanent success owned by this command. Keep the exact
--- target bytes for provider dispatch and receipt identity.
+-- 4. Does a saga have the right to reverse this operation?
+--
+--   Acquisition       (operation ID, original target, original receipt)
+--   saved_acquisitions node -> (inverse resource, inverse target, acquisition)
+--
+-- Keep those facts under the same replacement and reachability rules as
+-- reads. An omitted inverse in a new proof cannot inherit authority from
+-- an older execution of that node.
 struct Acquisition = { operation: Text, target: Json, receipt: Json };
 let compensations = wire_compensations;
 var saved_acquisitions : (NodeKey, (Text, Json, Acquisition));
@@ -51,12 +96,37 @@ let new_acquisitions = compensations | join(owners, (_, ((q, r, v, a), o)) -> ((
 let prior_acquisitions = saved_acquisitions(n, v) * !touched(n, _) |- (n, v);
 let current_acquisitions = prior_acquisitions + new_acquisitions | join(reach::keep, (n, (v, _)) -> (n, v));
 set saved_acquisitions = current_acquisitions;
+
+--   earned_by   (owner, forward action, acquisition) -> ()
+--
+-- A permanent success must still witness the exact original operation.
+-- B9 may see the same shipment as A17 without earning the right to undo it.
+--
+--   compensations        ticket -> (question, inverse, target, acquisition)
+--   new_acquisitions     the same evidence under a winning node
+--   prior_acquisitions   evidence outside the current replacement
+--   current_acquisitions both sources restricted to reachable questions
 let earned_by = permanent(_, Record { owner, request = Request { name, target, .. }, operation,
     outcome = Success(receipt), .. }) |- ((owner, name, (operation, target, receipt)), ());
+
+-- Look up inverse action names in the deployment. Separate all inverse
+-- claims before adding back the authorized ones. Otherwise a failed check
+-- could fall through to the ordinary create path.
 let claims_by_action = unclaimed | map((r, (o, req : Request)) -> (req.name, (r, o, req)));
 let inverse_claims = claims_by_action | join(inverses, (_, ((r, o, req), (forward, _))) ->
     (r, (o, req, forward)));
+
+--   claims_by_action   cancel -> (resource, A17, request)
+--   inverse_claims     resource -> (A17, request, book)
+--   inverse_requests   resource -> (A17, request)
+--
+-- Suppose cancel names acquisition X. A successful book under operation Y
+-- cannot contribute to authorized_inverses even with the same target.
 let inverse_requests = inverse_claims | map((r, (o, req, _)) -> (r, (o, req)));
+
+-- The owner, forward name and acquisition must agree. Then compare the
+-- inverse target with the staged value and its business key with the
+-- original operation ID. One matching receipt authorizes just that request.
 let authorized_inverses = current_acquisitions((o, _), (r, v, a))
     * inverse_claims(r, (o, req, name)) * earned_by((o, name, a), _) |- (r, (o, req, v, a))
     | filter((_, (_, req : Request, v, a : Acquisition)) ->
@@ -64,10 +134,11 @@ let authorized_inverses = current_acquisitions((o, _), (r, v, a))
     | map((r, (o, req, _, _)) -> (r, (o, req))) | distinct;
 let initial = unclaimed - inverse_requests + authorized_inverses;
 
--- An offer describes one proposed transition. The provider needs the old
--- target and its receipt to replace or undo a hold. The prior operation ID
--- ties a promotion to that exact hold. Its start time determines when
--- promotion is allowed.
+-- 5. What state would a worker replace?
+--
+-- An Offer carries the previous target, receipt, operation and tenure
+-- alongside the new request. For create these fields start empty. The
+-- fresh check in delivery compares this entire record.
 struct Offer = {
     owner: Owner, request: Request, old: Text,
     receipt: Text, prior: Text, since: Millis
@@ -76,9 +147,12 @@ let create = initial | map((r, (owner, request)) -> (r, Offer {
     owner, request, old = (0, 0) range, receipt = (0, 0) range, prior = (0, 0) range, since = 0
 }));
 
--- Only the current owner can change a hold. A different target requires
--- explicit permission to update. A refused replacement must leave the old
--- hold available for later cleanup.
+-- holds active maintain records by resource
+-- own requests by the owner who actually holds the resource
+--
+-- For A17's change from two seats to three, replace_hold requires permission
+-- to update. Pass the old two-seat receipt and preserve the initial start.
+-- If the replacement fails, the old hold still exists.
 let holds = active | filter((_, r : Record) -> (r.request.kind, () inject Maintain) eq);
 let own = requested | join(holds)
     | filter((_, ((o, _), held : Record)) -> (o, held.owner) eq);
@@ -90,8 +164,10 @@ let replace_hold = own
         prior = held.operation, since = held.since
     }));
 
--- Promotion makes an existing hold permanent without delivering it again.
--- The target must still match when the delay elapses.
+-- A matching target can become permanent when delay is nonnegative. A hold
+-- started at 7 with delay 5 is eligible at 12. A change that removes the
+-- candidate before 12 also cancels the delayed addition. A zero delay lets
+-- an ordinary commit adopt the existing hold immediately.
 let transfers = own
     | filter((_, ((_, req : Request), held : Record)) ->
         ((req.target, held.request.target) eq, (req.delay, 0) ge) all)
@@ -101,11 +177,25 @@ let transfers = own
             old = target, receipt = held.outcome unwrap, prior = held.operation, since = held.since
         })))
     | delay((_, (due, _, _)) -> due);
+
+-- transfers carries the due time until the delay has fired. promote then
+-- recovers the resource index. Its offer still includes the earlier
+-- operation so delivery can check that this very hold survived.
 let promote = transfers | map((_, (_, r, v)) -> (r, v));
 
--- No current driver is conclusive only after its source becomes ready.
--- A hold can outlive the graph if the owner left during a provider call.
+-- 6. Who may remove the old hold?
+--
+--   departed    hold owners with no present driver
+--   clearable   those absences confirmed on a ready source
+--   cleanup     confirmed departures plus owners with a full decision
+--   owned       (owner, resource) -> previous state ready for comparison
+--
+-- A duplicate driver or loading source cannot prove withdrawal. A blocked
+-- execution cannot authorize arbitrary cleanup through omission.
 let hold_owners = holds | map((_, held : Record) -> (held.owner, ())) | distinct;
+
+-- hold_owners contains each owner once, however many holds need attention.
+-- absent_owners exposes the workflow name for a source-wide block check.
 let departed = hold_owners - (hold_owners(o, ()) * present(o, _) |- (o, ()));
 let absent_owners = departed | map(((fn, k), _) -> (fn, k));
 let clearable = absent_owners - (absent_owners(fn, k) * blocked_workflows(fn, _) |- (fn, k));
@@ -114,8 +204,15 @@ let owned = holds | map((r, held : Record) ->
     (held.owner, (r, held.request, held.operation, held.outcome unwrap, held.since)))
     | join(cleanup, (o, ((r, req, op, answer, since), _)) -> ((o, r), (req, op, answer, since)));
 
--- Changing the requested value is a replacement, never an implicit release.
--- Undo is available only when the resource itself is no longer wanted.
+-- A17's new decision no longer mentions the seats. removed now contains
+-- the old hold. Undo carries its original target and receipt with empty
+-- new target bytes. A change of target alone still counts as wanted.
+--
+--   still_wanted   (owner, resource) -> ()
+--   removed        same key -> previous request, operation, answer and start
+--
+-- A hold can outlive its graph when the owner leaves during a provider
+-- call. The applied receipt still contains everything needed to undo it.
 let still_wanted = desired | map((key, _) -> (key, ())) | distinct;
 let removed = owned(key, v) * !still_wanted(key, _) |- (key, v);
 let undo = removed | map(((owner, r), (Request { name, key, target, .. }, prior, receipt, since)) ->
@@ -124,29 +221,43 @@ let undo = removed | map(((owner, r), (Request { name, key, target, .. }, prior,
         old = target, receipt, prior, since
     }));
 
--- A refusal suppresses exactly the failed request while its evidence holds.
--- Multiple owners may still want an unclaimed resource. Choose one offer
--- per resource in a stable order before competing for budget or a worker.
+-- 7. Which single offer represents the resource?
+--
+-- Index create, update, promotion and undo the same way as definitive
+-- failures. A refusal rules out that owner, kind and target. In particular,
+-- a refused undo has the empty target. Time alone cannot make it eligible.
 let proposals_for_service = create + replace_hold + promote + undo;
 let denied = failures | map((r, record : Record) ->
     ((r, record.owner, record.request.kind, record.request.target), ())) | distinct;
+
+--   proposals_for_service   resource -> candidate Offer
+--   denied                  (resource, owner, kind, target) -> ()
+--   indexed                 same key -> remaining fields of the offer
+--   permitted               candidates without a matching refusal
 let indexed = proposals_for_service | map((r, offer : Offer) ->
     ((r, offer.owner, offer.request.kind, offer.request.target),
      (offer.request.name, offer.request.key, offer.request.update, offer.request.delay,
       offer.old, offer.receipt, offer.prior, offer.since)));
 let permitted = indexed(key, v) * !denied(key, _) |- (key, v);
 
--- The minimum is over the complete offer, starting with owner. The other
--- contenders remain declarations and can become eligible if this offer goes
--- away.
+--   options   resource -> minimum permitted Offer
+--
+-- Two owners can claim an unused resource. The ordered minimum chooses a
+-- single complete record. Choosing the owner and target independently
+-- could build a request nobody actually made.
 let options = permitted
     | map(((r, owner, kind, target), (name, key, update, delay, old, receipt, prior, since)) ->
         (r, Offer {
             owner, request = Request { kind, name, key, target, update, delay },
             old, receipt, prior, since
         })) | min;
--- Local capacity operations settle in the dataflow. Keep the external
--- offer index free of calls that must never be sent to a provider.
+
+-- Local action names come from deployment. Select by name then put the
+-- resource back in key position. allocations.ddp can now subtract precisely
+-- these offers from the provider path and settle them inside DDIR.
+--
+-- local_names contains the actions settled by allocations.ddp. An
+-- external request otherwise has the same shape all the way to this join.
 let local_names = input "local_names" : (Text, ());
 let local_offers = options | map((r, Offer {
         owner, request = Request { kind, name, key, target, update, delay }, old, receipt, prior, since

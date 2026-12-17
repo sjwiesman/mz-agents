@@ -1,51 +1,111 @@
--- A service assignment reserves its exact offer. New declarations
--- can withdraw authority before send. After send the original offer
--- governs settlement, even if its owner has gone away.
+-- Can we still perform the operation we assigned?
+--
+-- Place in the program
+--   assignment  selects a resource and reserves costs against a slot
+--   providers   supplies its current offer, including earlier applied state
+--   dispatch    routes a send, skip or transfer after the fresh check
+--   receipts, budgets and samples consume the eventual settlement
+--   history     publishes external and local operations for the mirror
+--
+-- At 7 slot 2 gets a payment for A17. At 9 a fresh source fence covers the
+-- request to send. At 12 the slot returns. Keep those three times separate.
+
+-- 1. Remember exactly what the slot was offered.
+--
+--   reserved    (2, 7) -> (payment, offer for $12)
+--   checking    same key and value while a check is outstanding
+--   authorize   (2, 7) -> new operation ID
+--
+-- A return or a check consumes the outstanding request. Only assignments
+-- from the current cut enter the next checking state as fresh reservations.
 struct Reservation = { resource: Text, offer: Offer };
 var checking : (AssignmentId, Reservation);
 let reserved = assigned(id, (Service(r), _)) * offers(r, offer) |- (id, (r, offer));
 let authorize = input "authorize" : (AssignmentId, Text);
+
+-- unchecked carries only earlier reservations still waiting for a check.
+-- An already checked offer never returns for a second authorization.
 let unchecked = checking(id, v) * !authorize(id, _) * !done(id, _) |- (id, v);
 set checking = unchecked + reserved;
 
--- The relay presents a fresh operation ID after its source fence.
--- Check offers before budget exclusion. A reserved resource is already
--- busy and cannot compete for a second assignment at this point.
+-- 2. Compare the entire offer at 9.
+--
+-- A change from $12 to $15 removes matching even though the resource key
+-- stays the same. A new owner or prior receipt also changes the match.
+--
+--   granted     (2, 7) -> (operation, original reservation)
+--   open_orders earlier authorizations whose workers have yet to return
+--
+-- After grant the provider may have acted. Retain the exact authorized
+-- terms until completion, even if demand changes a second time.
 let matching = checking(id, (r, expected)) * offers(r, expected) |- (id, (r, expected));
 let granted = authorize(id, op) * matching(id, v) |- (id, (op, v));
 var authorized : (AssignmentId, (Text, Reservation));
 let open_orders = authorized(id, v) * !done(id, _) |- (id, v);
 set authorized = open_orders + granted;
 
--- A skip or transfer returns the slot at the next fenced
--- acknowledgment. Only an authorized promotion can then create a receipt.
--- Transfer the original operation ID and retain a separate history ID.
+-- 3. Which grants need a network call?
+--
+-- A promotion makes an existing hold permanent. At completion copies keeps
+-- the earlier operation as receipt evidence and uses the new operation for
+-- history. The provider sees no second charge.
+--
+-- transfers_due finds every returning authorization. The Promote filter
+-- narrows that set to transfers. Ordinary sends require a separate reply.
 let transfers_due = authorized(id, (op, (r, offer))) * done(id, _) |- (id, (op, r, offer));
 let copies = transfers_due | filter((_, (_, _, a : Offer)) -> (a.request.kind, () inject Promote) eq)
     | map((id, (op, r, a : Offer)) -> (id, (op, r, a, a.receipt inject Success, a.prior)));
+
+--   sends      new grants other than promotion
+--   bounds     assignment -> reserved non-business units
+--   commands   assignment -> ((operation, reservation), usage limit)
+--
+-- An unmetered send has limit -1. One command per assignment depends on at
+-- most one applicable non-business bound. Business quota stays internal.
 let sends = granted | filter((_, (_, v : Reservation)) -> (v.offer.request.kind, () inject Promote) ne);
 let bounds = outstanding | filter((_, (_, c : Cost)) -> (c.lane.kind, () inject Business) ne)
     | map((id, (_, c : Cost)) -> (id, c.units));
+
+--   unbounded   assignment -> (authorized operation and terms, -1)
+--
+-- This branch lets an unpriced send survive a join that would otherwise
+-- require a matching budget row.
 let unbounded = sends(id, v) * !bounds(id, _) |- (id, (v, -1));
 let commands = unbounded + (sends | join(bounds));
 
-
--- Each definitive external reply is attached to the original assignment.
--- A missing measurement keeps the maximum charge. Zero is explicit.
+-- 4. Whose reply is this?
+--
+-- The worker supplies an outcome and usage. Only an authorization and a
+-- return for that same (slot, start) recover the trusted resource and offer.
+-- Samples have a separate count channel. Promotions use copies above.
 struct ProviderReply = { success: int, value: Text, usage: int };
 let replies_in = input "settlements" : (AssignmentId, ProviderReply);
+
+--   replies_in         assignment -> (success bit, bytes, usage)
+--   returned_answers   assignment -> (operation, resource, offer, reply)
+--   definitive         action or observation replies eligible for billing
 let returned_answers = replies_in(id, result) * authorized(id, (op, (r, offer))) * done(id, _)
     |- (id, (op, r, offer, result));
 let definitive = returned_answers | filter((_, (_, _, a : Offer, _)) ->
     ((a.request.kind, () inject Promote) ne, (a.request.kind, () inject Sample) ne) all);
+
+--   measured    (2, 7) -> (Measured units or Unreported, 12)
+--   delivered   (2, 7) -> (operation, resource, offer, outcome, operation)
+--
+-- A negative usage field means no report. A refusal is still definitive.
+-- It reaches both the receipt and billing paths.
 let measured = definitive | map((id, (_, _, _, v : ProviderReply)) ->
         ((), (id, ((v.usage, 0) lt, () inject Unreported, v.usage inject Measured) select)))
     | join(reply_time, (_, ((id, usage), t)) -> (id, (usage, t)));
 let delivered = definitive | map((id, (op, r, a, v : ProviderReply)) ->
     (id, (op, r, a, (v.success, v.value inject Success, v.value inject Refusal) select, op)));
 
--- Replacing a hold keeps its first start time. The observation lifetime
--- starts at settlement. A refusal remains a definitive answer.
+--   completed_orders   resource -> (Record, old target, log ID, start)
+--
+-- Here start is 7 and now is 12. The begin flag starts a first maintain at
+-- settlement. A replacement inherits the earlier start. A successful
+-- observation with delay 20 expires at 32. A refusal gets no such deadline.
+-- external drops the logging fields before updating the receipt index.
 let completed_orders = delivered + copies | map((id, v) -> ((), (id, v)))
     | join(reply_time, (_, (((_, start), (op, r, a : Offer, outcome, operation)), now)) ->
         let begin = ((a.request.kind, () inject Maintain) eq, (a.since, 0) eq) all in
@@ -56,7 +116,17 @@ let completed_orders = delivered + copies | map((id, v) -> ((), (id, v)))
             expires = (expires, (now, (expires, a.request.delay, 0) select) add, 0) select }, a.old, op, start)));
 let external = completed_orders | map((r, (record, _, _, _)) -> (r, record));
 
--- A count is a number or a failure. It has no delivery history.
+-- 5. Return counts to the warehouse rules.
+--
+--   returned_counts  assignment -> (resource, offer, amount)
+--   reports          assignment -> (resource, partition, amount, expiry)
+--
+-- A count taken by the worker assigned at 7 may overlap a purchase. Keep
+-- the original pin for samples.ddp to test that overlap. Its lifetime starts
+-- at 12 just like that of a successful observation.
+--
+-- counts_in gives only the assignment and amount. A worker cannot redirect
+-- the observation to a different partition by returning a different key.
 let counts_in = input "reports" : (AssignmentId, int);
 let returned_counts = counts_in(id, n) * authorized(id, (_, (r, offer))) * done(id, _)
     |- (id, (r, offer, n));
@@ -64,8 +134,12 @@ let reports = returned_counts | filter((_, (_, a : Offer, _)) -> (a.request.kind
     | map((id, (r, a : Offer, n)) -> ((), (id, r, (a.request.key, a.request.target), n, a.request.delay)))
     | join(reply_time, (_, ((id, r, k, n, ttl), t)) -> (id, (r, k, n, (t, ttl) add)));
 
--- Both paths publish the same operation history at the actual settlement
--- timestamp, even when one frontier closes multiple local transitions.
+-- 6. What will a reader of history see?
+--
+-- A local allocation has no provider slot. local_log fills in its selection
+-- time so the two paths can share a History row. Undo uses the public
+-- maintain kind with an empty target. The status distinguishes a refusal
+-- from an encoded result even when their text happens to agree.
 struct History = {
     operation: Text, owner: Owner, kind: Text, name: Text, key: Text,
     target: Text, old: Text, answer: Text, status: Text, start: Millis

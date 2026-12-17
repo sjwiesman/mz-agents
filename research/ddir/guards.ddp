@@ -1,6 +1,38 @@
+-- Can a revision invalidate a whole ticket without running a workflow?
+--
+-- Place in the experiment
+--   probes.py joins this adapter to types.ddp and resolver.ddp.
+--   The harness supplies edits and checks normally derived by guards.ddp.
+--   The resolver exposes surviving owners to the surrounding test.
+--
+-- Ticket 3 read prices at 7. At 9 West changes. A reply at 10 depends on
+-- both West and the readiness of prices. Either revision can defeat it.
+
+-- 1. Identify the proposer.
+--
+--   replies   3 -> (quote,A17)
+--
+-- The ticket number groups the checks below. The owner is the payload
+-- that survives only if every guard succeeds.
 let wire_replies = input "replies" : (Ticket, Owner);
+
+-- 2. Encode the same key on both sides.
+--
+--   (prices,West,0)   becomes RowRevision(prices,West)
+--   (prices,empty,1)  becomes Readiness(prices)
+--
+-- The source-wide branch deliberately drops the key. One edit can therefore
+-- invalidate readers of several different keys in the same source.
 struct GuardInput = { source: Text, key: Text, readiness: int };
 let edits = input "edits" : (GuardInput, Epoch)
     | map(((s, k, ready), e) -> ((ready, s inject Readiness, (s, k) inject RowRevision) select, e));
+
+-- 3. Attach the pin to each check.
+--
+--   edits    RowRevision(prices,West) -> 9
+--   checks   RowRevision(prices,West) -> (3,7)
+--
+-- The resolver retains the latest edit past the edit pulse. Ticket 3 loses
+-- even if West has already returned to its original value by time 10.
 let checks = input "checks" : (GuardInput, (Ticket, Epoch))
     | map(((s, k, ready), v) -> ((ready, s inject Readiness, (s, k) inject RowRevision) select, v));

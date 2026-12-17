@@ -1,52 +1,185 @@
--- The dataflow maintains facts as rows arrive and leave. A worker supplies
--- a proof, meaning an answer together with the reads, calls and requests
--- that justify it. The engine decides which proofs still hold.
+-- How does a change to one price turn into a new quote?
 --
--- Read a top-level var as state inherited from the previous epoch. Its set
--- defines what the next epoch inherits. Inside a named scope such as
--- admit, the rules instead settle together within this epoch.
+-- Start with order A17 for three boxes. At time 7 the workflow reads West at
+-- $4 and computes $12. At 8 West costs $5. The answer arrives at 10.
+-- We need to know three things. Which worker was entitled to answer? What
+-- did it see? Can anyone still use the answer? Different keys below let us
+-- ask all three without keeping a second copy of the graph in Python.
 --
--- Text holds UTF-8 bytes. Json is one encoded value. Even null takes four
--- bytes, so the Python boundary can use zero bytes to signal no value.
--- These aliases document the meaning of bytes that look alike to DDIR.
+-- Each file follows a small example of its own. A17 and West recur so the
+-- keys are easy to recognize. Times and amounts are local to each example.
+-- In tables, a dot means there is no matching row.
+--
+-- Reading order
+--
+-- engine.py joins the following files in PARTS order. Each line gives the
+-- question to bring to that file. The definitions share a root scope, so a
+-- rule can use a name from a later file. Follow the names in either direction.
+--
+--   types        Which identities survive a change of data?
+--   guards       Which edits would invalidate a permanent proposal?
+--   resolver     Have any of those edits occurred since the worker read?
+--   inputs       Which rows and worker slots are usable?
+--   samples      Can a warehouse count have overlapped a purchase?
+--   admission    Which permanent decisions and reviews can bind?
+--   nodes        Which calls, reads and values belong to this owner now?
+--   receipts     What did a call await, consume or simply declare?
+--   graph        What can we reuse, publish, seal or repair?
+--   providers    What action would bring a resource into agreement?
+--   allocations  Which local changes fit, and who can reverse them?
+--   budgets      Which external calls fit in their rolling windows?
+--   assignment   Who has waited longest for a free slot?
+--   delivery     Does an offer still hold when the worker can send it?
+--   intake       What facts did the assigned worker finish sending?
+--   validation   Do those facts describe a complete, consistent call?
+--   dispatch     Which messages leave on the worker tails?
+--
+-- One more file runs separately. waits.ddp borrows the receipt index to
+-- answer a group at an existing snapshot. Its input closes after the group.
+-- The workflow keeps running. The programs in research/ddir include smaller
+-- experiments and a way to exercise these rules below the worker protocol.
+--
+-- Follow one timestamp E
+--
+--   Materialize rows and readiness        staged facts and completions
+--                 |                                |
+--                 v                                v
+--         revisions and drivers          intake -> validation -> tickets
+--                 |                                |
+--                 +-----------> resolver <---------+
+--                                  |
+--                   +--------------+--------------+
+--                   v                             v
+--           permanent admission          saved calls and receipts
+--                   |                             |
+--                   v                             v
+--           capacity and reviews          graph validity and repair
+--                   |                             |
+--                   +------> offers, local decisions and costs
+--                                       |
+--                        free slots -> assignment -> worker tails
+--                                       |
+--                        retained state for later timestamps
+--
+-- These arrows show dependencies. A worker can still read snapshot 7 while
+-- the rest of the engine passes 10. The pump holds lookup history through
+-- the oldest active assignment. It publishes mirror changes together for
+-- each timestamp and routes worker messages by assignment ID.
+--
+-- Three routes through the program
+--
+-- For a live quote, start at driving in inputs, then follow evaluations
+-- in graph to demand in budgets and assigned in assignment. The evaluate
+-- tail starts the worker. Its finish enters intake and validation. Follow
+-- owners through nodes, then compare completed, standing and live in graph.
+--
+-- For a payment, start at an intent in receipts, follow requested and
+-- options in providers, then offers in allocations. A funded service gets
+-- a slot. At a later fence delivery checks the offer again. Follow the
+-- result back through external to the receipt that wakes the caller.
+--
+-- For a permanent booking, follow the driver's revision through guards
+-- and resolver into admission. Compare a missing price, a shortage and a
+-- pending review. Only one of these publishes an immediate result.
+--
+-- How to read an output
+--
+-- A tail reports changes over time. A lookup asks about one retained
+-- snapshot. The lists below correspond to TAILS and LOOKUPS in engine.py.
+--
+--   evaluate, service          start work on a slot
+--   send, skip, transfer       answer a delivery check
+--   live, standing             usable answer and last completed answer
+--   bindings, releases         permanent decisions and review alternatives
+--   balances, history          current capacity and operation records
+--   allocations                local settlements with feedback still due
+--   policy_errors, invalid     faults that prevent normal processing
+--
+--   rows, blocked              read a row or determine source readiness
+--   reuse, steps, range_reuse  ordinary values, seals and loop boundaries
+--   receipts                   visible provider answers and grants
+--
+-- A declared output can have other readers. For instance, witnesses in
+-- nodes.ddp lets a diagnostic query trace a source row to saved reads.
+--
+-- Reading a rule
+--
+--   prices(region, cost) * orders(region, id) |- (id, cost)
+--   orders(region, id) * !blocked(region, _) |- (id, ())
+--
+-- Given (West, 4) and (West, A17), the shared region in the first rule
+-- produces (A17, 4). The second keeps A17 only if West has no block.
+-- An underscore ignores a field. A question mark before an atom tests for
+-- presence. An ordinary join multiplies copies, so use a presence test or
+-- a distinct key when a second witness must have no further effect.
+--
+-- Rows form a multiset. Adding a row contributes +1. Retraction contributes
+-- -1. A replacement can have both signs at one time. A count measures total
+-- weight for a key. distinct keeps one copy of each whole row of nonzero
+-- weight. Subtracting matching rows is safe only if the match has exactly
+-- the multiplicity we mean to remove. Many checks here rely on that fact.
+--
+--   name    key -> value      row shapes in the walkthroughs
+--   ()                        unit, often a presence flag or a common key
+--   x | map(...) | join(y)    transform the preceding collection, then join
+--   (flag, a, b) select       choose a on true and b on false
+--   value inject Variant      tag a payload for later pattern matching
+--   lift                      pair the value with the time of its change
+--   delay                     move the change forward to the requested time
+--
+-- A pulse enters at E and retracts at E+1. A root var reads state carried
+-- from the previous timestamp. Its set supplies the next timestamp. Inside
+-- a named scope a var instead advances one round at a time until the rules
+-- settle at this same E. Compare busy in inputs.ddp with reach in nodes.ddp.
+-- See vendor/differential-dataflow/interactive/LANGUAGE.md for the grammar.
+
+-- 1. What crosses the boundary?
+--
+-- Text holds UTF-8 bytes. Json is one canonical application value. Even null
+-- takes four bytes. Zero bytes can therefore mean absent. The struct fields
+-- below also fix the order of the tuples sent by the runtime.
 type Text = List(int);
 type Json = Text;
 
--- The DDIR epoch is the Materialize timestamp in milliseconds. Progress
--- through a gap closes every intervening timestamp. A worker assigned
--- at 7 keeps reading snapshot 7 even if its reply arrives at 10.
+-- Epoch uses Materialize milliseconds. Closing through 10 can close 8, 9 and
+-- 10 together. A delay due at 9 still takes effect at 9.
 type Millis = int;
 type Epoch = Millis;
 
--- The pump numbers replies afresh at each cut. A ticket groups one
--- proposal's checks and writes. Source edits at the cut precede checks.
--- A permanent decision has a separate ID for later review.
+-- A ticket orders replies within one closing batch. Every row of one page
+-- uses that ticket. A later review needs a durable admission ID because a
+-- different batch may use the same ticket number.
+--
+--   identity       example      lifetime
+--   AssignmentId   (2,7)        until the return at 10
+--   Ticket         3            arbitration at 10 only
+--   Owner          (quote,A17)  across evaluations
+--   admission ID   X            through review and beyond
 type Ticket = int;
 
--- Field order is also tuple order in Python. A driver is the row that asks
--- a workflow to run. For a quote driven by order A17, (quote, A17) owns the
--- answer, its calls and its declarations. Editing the order keeps the same
--- owner.
+-- 2. Which identity should a rule use?
+--
+-- An owner names a workflow and its driver key. Editing the box count leaves
+-- (quote, A17) intact. This lets a new evaluation replace its earlier work.
 struct Owner = { workflow: Text, key: Text };
 
--- A read names a row in a source, such as (prices, West). Many owners can
--- depend on that row. Workflow outputs can be sources too.
+-- A read of (prices, West) can be shared by many owners. Changing West and
+-- blocking all of prices are independent ways to invalidate that read.
 struct RowKey = { source: Text, key: Text };
 enum Guard = RowRevision RowKey | Readiness Text;
 
--- A capacity and its business key identify one separately charged partition.
+-- A limit applies separately to each business key of a capacity. A pallet
+-- in warehouse West consumes room in (pallets, West).
 struct Partition = { capacity: Text, key: Text };
 
--- A question names a computation by function and encoded arguments. Empty
--- bytes denote the root, whose arguments come from the current driver row.
--- A helper called with no arguments still has an encoded argument list.
+-- The root uses empty argument bytes. Its driver provides the actual value.
+-- A helper with zero arguments still has an encoded argument list.
 struct Question = { fn: Text, args: Text };
 
--- A node is one owner's answer to a question. Two calls to price(West) can
--- share one proof within A17. Another order needs its own proof so that
--- either order can change or disappear independently.
+-- Within A17 two calls to price(West) can share a node. B9 can ask the same
+-- question and later lose its driver without removing A17's answer.
 struct NodeKey = { owner: Owner, question: Question };
 
--- A slot is one worker connection. Pairing it with the epoch when a job
--- began tells successive jobs on the same connection apart.
+-- Slot 2 at 7 and slot 2 at 10 name different assignments. A late reply to
+-- the first cannot release the second. The time doubles as the read pin.
 struct AssignmentId = { slot: int, epoch: Epoch };

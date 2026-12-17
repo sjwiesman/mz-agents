@@ -1,66 +1,114 @@
--- When can we trust a warehouse count?
+-- When is it safe to believe a warehouse count?
 --
--- Reserve two of ten. The purchase might already have reduced physical
--- stock to eight even though its reply has not arrived. A count taken
--- now could charge the same two units twice. Pair each acquisition with
--- its provider resource and exact target until the provider settles.
+-- Place in the program
+--   allocations  links purchases to local debits and asks for new counts
+--   delivery     supplies definitive commits, count reports and their times
+--   budgets      sends eligible count requests into the service queue
+--   admission    uses sampled supply and reconciles covered debits
 --
--- Only a definitive commit can retire an acquisition.
+-- We sell two of ten. The warehouse may already show eight while the
+-- provider reply is still in transit. Subtracting our two from that eight
+-- would promise only six. When can we rely on the new count?
+
+-- 1. Follow a purchase until the matching provider operation returns.
+--
+--   provider_slots   (slot, start) -> resource
+--
+-- Use opening busy. A slot returning in this very cut was still working
+-- during the interval a count might have observed.
 let provider_slots = busy(id, Service(resource)) |- (id, resource);
 
--- An acquisition links a local purchase to the external action that can
--- change physical stock. Keep the details needed for a fresh count until
--- that action returns. Even a refusal requires a clean count. The permanent
--- receipt prevents the purchase from being applied twice.
+--   acquisitions       (resource, target) -> SampleRequest
+--   returned           (resource, target) -> ()
+--   applied_stock      requests with a definitive commit reply
+--   unfinished_stock   requests still waiting for that exact pair
+--
+-- Even a refusal warrants a recount. A reply for the same resource with
+-- a different target cannot retire this purchase.
 var acquisitions : ((Text, Json), SampleRequest);
 let returned = external | filter((_, record : Record) -> (record.request.kind, () inject Commit) eq)
     | map((r, record : Record) -> ((r, record.request.target), ()));
 let applied_stock = acquisitions | join(returned, (key, (v, _)) -> (key, v));
 let unfinished_stock = acquisitions - applied_stock;
+
+-- busy_resources forgets the slot after identifying a service. A count
+-- returning alongside a commit still sees that commit in busy.
 let busy_resources = provider_slots | map((_, r) -> (r, ()));
 
--- While a purchase might be changing a partition, even an unexpired earlier
--- count is unsafe as the basis for another purchase.
+--   in_flight   partition -> ()
+--
+-- Any busy resource with a pending acquisition can be changing the physical
+-- count. Collapse witnesses so several purchases block the lane only once.
 let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
     | join(busy_resources, (_, (k, _)) -> (k, ())) | distinct;
 
--- Remember exactly which charges await a clean sample. A count starting
--- at S can retire settlements through S. If any purchase is still busy
--- or settled after S, discard the entire count and ask again. This
--- conservative rule needs neither cumulative sales nor an external lock.
+-- 2. Remember when the warehouse could have changed.
+--
+--   unsettled   partition -> (units, settlement, sampler, arguments, TTL)
+--   newly_due   West -> (2, 12, count, West, 50)
+--   awaiting    old and new debits still awaiting a reliable count
+--
+-- The time that matters is settlement, even if the purchase began long ago.
 var unsettled : (Partition, (int, int, Text, Text, int));
 let newly_due = applied_stock | map((_, v) -> ((), v))
     | join(reply_time, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
 let awaiting = unsettled + newly_due;
 
--- Use the epoch when the count was requested. The time it arrived says
--- nothing about whether the warehouse had seen a concurrent purchase.
+-- 3. Does the measurement cover every debit?
+--
+--   count start   purchase settled   still in flight   safe to use?
+--        10               12                no               no
+--        12               12                no               yes
+--        14               12                yes              no
+--
+-- valid_reports checks the assignment and resource together. A single later
+-- settlement puts the whole partition in overlap. At equality the purchase
+-- was visible at the count's pin. unsafe_sample also excludes a busy writer.
 let valid_reports = reports((slot, start), (r, k, amount, end)) * provider_slots((slot, start), r)
     |- (k, (start, amount, end));
 let overlap = valid_reports | join(awaiting)
     | filter((_, ((start, _, _), (_, settled_at, _, _, _))) -> (settled_at, start) gt)
     | map((k, _) -> (k, ()));
 let unsafe_sample = overlap + in_flight | distinct;
+
+--   clean   partition -> (CountResult, expiry)
+--
+-- Negative amounts signal a failed measurement. Keep that failure distinct
+-- from a reliable count of zero, which can settle outstanding debits.
 enum CountResult = FailedCount | Counted int;
 let clean = valid_reports(k, v) * !unsafe_sample(k, _) |- (k, v)
     | map((k, (_, amount, end)) ->
         (k, (((amount, 0) lt, () inject FailedCount, amount inject Counted) select, end)));
 
--- If a fresh count says eight, those eight already account for every
--- settled purchase it covers. Remove the matching local charges in the same
--- epoch or the next cart would see only six. A failed count cannot retire
--- any charges.
+-- 4. Reconcile once.
+--
+-- A reliable eight covers the two units. covered removes their pending row.
+-- reconcile contributes -2 to usage while supply becomes eight. Available
+-- room stays eight. A failed count covers no debit and releases nothing.
+--
+--   good             partition -> () on a successful count
+--   remaining_stock  uncovered rows that need another measurement
+--
+-- One count covers every earlier debit in the partition. If three purchases
+-- already changed the physical stock, retire all three adjustments together.
 let good = clean(k, (Counted(_), _)) |- (k, ());
 let covered = awaiting | join(good, (k, (v, _)) -> (k, v));
 let remaining_stock = awaiting - covered;
 set unsettled = remaining_stock;
 let reconcile = covered | map((k, (n, _, _, _, _)) -> (k, (0, n) sub));
 
--- Zero is a usable count for an empty warehouse. A negative reply means the
--- count failed. Remember that failure for its time to live (TTL) to avoid
--- continuously polling, but give admission no supply. A settlement
--- invalidates an old count immediately.
+-- 5. How long can another purchase rely on this count?
+--
+-- A new settlement invalidates a cached count. A clean report replaces it,
+-- including a clean failure. Subtract each count at its expiry. An early
+-- replacement also retracts the old scheduled subtraction.
 var samples : (Partition, (CountResult, Millis));
+
+--   samples           partition -> (last count or failure, expiry)
+--   replaced_counts   partitions with a settlement or clean measurement
+--   earlier_counts    untouched cache entries
+--   counts_now        those entries plus the new report
+--   current_counts    entries whose expiry has yet to pass
 let replaced_counts = (newly_due | map((k, _) -> (k, ())))
     + (clean | map((k, _) -> (k, ()))) | distinct;
 let earlier_counts = samples(k, v) * !replaced_counts(k, _) |- (k, v);
@@ -68,8 +116,8 @@ let counts_now = earlier_counts + clean;
 let current_counts = counts_now - (counts_now | delay((_, (_, end)) -> end));
 set samples = current_counts;
 
--- A count can remain in memory while delivery is in flight. Withhold it
--- from new buyers until it is safe to use again or a settlement replaces
--- it.
+-- usable_counts temporarily hides even an unexpired count during a purchase.
+-- Only Counted reaches sampled. Its second field gives the unit price of one.
+-- A FailedCount cannot become an offer of zero supply.
 let usable_counts = current_counts(k, v) * !in_flight(k, _) |- (k, v);
 let sampled = usable_counts(k, (Counted(n), _)) |- (k, (n, 1));

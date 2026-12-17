@@ -1,26 +1,91 @@
--- Lift before dropping payloads. A replacement at one timestamp has
--- opposite signs and would vanish if we projected to keys first.
+-- Which changes matter to a permanent answer?
+--
+-- Place in the program
+--   inputs       rows, blocked_sources and workflow output names
+--   intake       reads and the assignment pin of each final proposal
+--   admission    policy legs and the sources behind their capacities
+--   resolver     consumes edits and checks
+--   admission    also tests negatives against business keys
+--
+-- At 7 A17 reads West at $4. At 8 the price rises to $5 and at 9 it falls
+-- back to $4. Comparing values at 7 and 10 misses both revisions. Give the
+-- resolver the last time the key changed, even if the key is now absent.
+
+-- 1. Turn an edit into a one-millisecond event.
+--
+--   tracked       source -> ()
+--   watched_rows  (source, key) -> encoded value
+--   changes       (source, key) -> (encoded value, (time))
+--
+-- Deployment limits revision tracking to the sources that need it. At 8 the
+-- old value has weight -1 and the new one +1. Keep the payload through lift
+-- and distinct. Projecting to West first would add the two weights to zero.
 let tracked = input "tracked" : (Text, ());
 let watched_rows = rows((s, k), v) * tracked(s, _) |- ((s, k), v);
 let changes = watched_rows | lift;
+
+-- A copy delayed until 9 cancels each signed change from then on. At 8 each
+-- nonzero weight yields one witness. Both witnesses become the same guard.
+--
+--   time   signed changes        row_edits after projection
+--     8    -($4,8), +($5,8)       two witnesses for West at 8
+--     9    -($5,9), +($4,9)       two witnesses for West at 9
+--
+-- At 9 the delayed changes for 8 have removed the earlier witnesses.
 let row_edits = changes - (changes | delay((_, (_, (t))) -> (t, 1) add))
     | distinct | map((key, (_, (t))) -> (key inject RowRevision, t));
+
+-- The same construction covers entering and leaving a loading state. One
+-- source revision can invalidate a read of a key that never had a row.
 let readiness = blocked_sources(s, _) * tracked(s, _) |- (s, ());
 let loading = readiness | lift;
 let readiness_edits = loading - (loading | delay((_, (_, (t))) -> (t, 1) add))
     | distinct | map((s, (_, (t))) -> (s inject Readiness, t));
+
+--   edits   Guard -> epoch
+--
+-- There is one witness per guard at a time, even for a replacement.
+--
+-- readiness and readiness_edits share one key for the entire source.
+-- The final distinct also merges the two row witnesses in the example.
 let edits = row_edits + readiness_edits | distinct;
 
--- Each read depends on the row and on the source's ability to answer.
--- Prices implicitly read by a policy carry the same two dependencies.
+-- 2. What did this proposal depend on?
+--
+--   explicit_reads  ticket -> (source, key)
+--   implicit_reads  ticket -> (capacity source, partition key)
+--
+-- A worker may never ask for a price itself. Charging a leg against a limit
+-- still relies on that partition. Include it once even for several legs.
 let final_reads = wire_final_reads;
 let explicit_reads = final_reads(t, ((s, k), _)) * tracked(s, _) |- (t, (s, k));
 let implicit_reads = legs(t, ((prefix, key), _, _)) * capacities(prefix, s) |- (t, (s, key));
+
+-- final_reads preserves the missing bit for the negative check below.
+-- dependencies ignores it. An insertion can invalidate absence just as
+-- a deletion can invalidate a value.
 let dependencies = explicit_reads + implicit_reads | distinct;
+
+-- Reverse the index so one edit meets every interested ticket.
+--
+--   pinned   (prices, West) -> (ticket 3, pin 7)
+--   checks   RowRevision(prices, West) -> (3, 7)
+--            Readiness(prices)         -> (3, 7)
+--
+-- Several price reads can share the second check.
 let pinned = dependencies | join(proposals_in, (t, (key, p : Proposal)) -> (key, (t, p.pin)));
 let checks = (pinned | map((key, v) -> (key inject RowRevision, v)))
     + (pinned | map(((s, _), v) -> (s inject Readiness, v))) | distinct;
 
--- A permanent answer can only change an absence into a publication.
+-- 3. What if a read saw no permanent result?
+--
+-- The missing flag is 1. Translate the output source back to the workflow
+-- that can publish the key. An earlier winner in this very batch can fill
+-- the absence before ticket 3 gets its turn. Admission handles that ordering.
+--
+--   negatives   ticket -> (workflow, business key)
+--
+--   by_name    quotes -> quote
+--   example    missing (quotes,A17) becomes the key (quote,A17)
 let by_name = names | map((fn, s) -> (s, fn));
 let negatives = final_reads(t, ((s, k), 1)) * by_name(s, fn) |- (t, (fn, k)) | distinct;
