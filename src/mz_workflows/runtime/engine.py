@@ -36,6 +36,7 @@ INPUTS = (
     "end",
     "final_names",
     "finish",
+    "hidden",
     "hit",
     "intent",
     "inverses",

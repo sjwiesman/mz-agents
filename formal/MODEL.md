@@ -8,6 +8,8 @@ On this branch [DDIR](../src/mz_workflows/runtime/resolver.ddp) uses Materialize
 
 [Stream](spec/Stream.tla) models a helper and its root arriving in one or more batches for successive assignments on one slot. Staging alone cannot change the last decision. At finish the [intake](../src/mz_workflows/runtime/intake.ddp) combines earlier and current facts, recovers the assigned owner and pin, and [checks the graph](../src/mz_workflows/runtime/validation.ddp). Only complete, valid tickets reach the resolver. A late finish has no effect on a successor. Aborting a session discards its private dataflow. The TLC mutations exercise foreign finishes, partial decisions and retained staging. [Lean](lean/Model.lean) checks the sequence gate under a split batch, stale identity and incomplete evidence. Neither model assumes that arbitrary worker code implements the user's intended function.
 
+[Waits](spec/Waits.tla) separates the positions selected at the assignment pin from later changes. A complete group selects every answer, including refusals. A partial group selects only missing positions and discloses nothing. The complement consists of withheld positions. They carry no operation, observation, cost or grant and count only toward coverage. [Lean](lean/Model.lean) checks that selected and withheld members account for the original group size.
+
 A service assignment authorizes at a fresh fence. DDIR emits one send, skip or ownership transfer. Only send contacts a provider. Every disposition still occupies the slot until a later fenced settlement.
 
 ## Native source time

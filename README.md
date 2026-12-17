@@ -65,7 +65,7 @@ Query `mw.workflow_outputs` for live results and `mw.decision_status` for the la
 
 ## Read the dataflow
 
-Start with the [shared types](src/mz_workflows/runtime/types.ddp). An `Owner` identifies a workflow and its driver key. A `NodeKey` adds the question that the owner asked. A worker receives an `AssignmentId` that pairs its slot with the epoch when it took the job. The [runtime](src/mz_workflows/runtime/engine.py) loads the rules below as one program.
+Start with the [shared types](src/mz_workflows/runtime/types.ddp). An `Owner` identifies a workflow and its driver key. A `NodeKey` adds the question that the owner asked. A worker receives an `AssignmentId` that pairs its slot with the epoch when it took the job. The [runtime](src/mz_workflows/runtime/engine.py) keeps the rules below installed as one program. For a wait with multiple members, a [temporary query](docs/ddir-ephemeral-queries.md) joins those positions to the same receipt index at the assignment timestamp.
 
 1. [Check source revisions](src/mz_workflows/runtime/resolver.ddp) and [identify ready rows](src/mz_workflows/runtime/inputs.ddp).
 2. [Reconcile stock](src/mz_workflows/runtime/samples.ddp) and [bind permanent decisions](src/mz_workflows/runtime/admission.ddp).

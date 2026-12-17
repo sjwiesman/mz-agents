@@ -145,7 +145,11 @@ def test_mixed_wait_at_pin(missing):
             relay = Capture(app, job, epoch=10, db=db)
             await relay.run(batch_size=1)
             assert db.epoch == 10
-            assert len(relay.values("use")) == 2 and len(relay.values("observation")) == 1
+            assert len(relay.values("use")) == (len(set(missing) & {"a", "b"}) if missing else 2)
+            assert len(relay.values("observation")) == int(not missing or "obs" in missing)
+            assert len(relay.values("hidden")) == (3 - len(missing) if missing else 0)
+            if missing:
+                assert "secret" not in repr(relay.rows) and "declined" not in repr(relay.rows)
             assert relay.facts[-1].end.suspended == bool(missing)
             if missing:
                 assert relay.values_sent == pb.Values(answers=[pb.Answer(), pb.Answer()], observations=[pb.Answer()])
@@ -184,7 +188,7 @@ def test_mixed_wait_at_pin(missing):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("damage", ["duplicate", "truncated", "outside", "continued", "unknown"])
+@pytest.mark.parametrize("damage", ["duplicate", "truncated", "outside", "continued", "unknown", "leak", "hidden"])
 def test_invalid_group_never_publishes(damage):
     from tests.ddir.test_stream import rejected
 
@@ -202,8 +206,10 @@ def test_invalid_group_never_publishes(damage):
 
     async def run():
         job = pb.Invoke(fn="work", owner="work:1", args='{"boxes":1,"zone":"west"}')
-        relay = Relay(app, job)
-        await relay.run()
+        async with server(program(1), INPUTS) as db:
+            await db.advance()
+            relay = Relay(app, job, db=db)
+            await relay.run()
         for i, (name, row) in enumerate(relay.rows):
             if name == "use":
                 seq, h, (group, site) = row.value
@@ -215,6 +221,11 @@ def test_invalid_group_never_publishes(damage):
                     site = site._replace(position=7)
                 elif damage == "unknown":
                     site = site._replace(declaration=-1)
+                elif damage == "leak" and site.position == group.first:
+                    site = site._replace(operation="hidden", status=2)
+                elif damage == "hidden":
+                    relay.rows[i] = "hidden", replace(row, value=(seq, h, (group, site.position)))
+                    continue
                 relay.rows[i] = name, replace(row, value=(seq, h, (group, site)))
             if name == "end" and damage == "continued":
                 seq, h, (q, node, size, step) = row.value

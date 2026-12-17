@@ -1,25 +1,38 @@
 # Temporary scalar queries for wait groups
 
-A short-lived DDIR program can resolve an arbitrary wait group at an existing assignment pin. The installed workflow program stays live. The query requires no additional Materialize progress, second timestamp coordinate or DDIR changes. This is a research prototype. [Production](../src/mz_workflows/runtime/stream.py) still reads individual receipts.
+The [runtime](../src/mz_workflows/runtime/waits.py) resolves groups of two or more members in a short-lived DDIR program at the assignment pin. The workflow program stays live. No additional Materialize progress, second timestamp coordinate or DDIR changes are required.
 
-**Recommendation.** Keep a direct peek path for a single member. For groups of two or more, a temporary join lets DDIR own readiness and withhold partial answers. At two members it cost about 0.9 ms more than today's loop in this test. If latency takes priority, pipeline small groups and consider switching to a temporary join around 16 members. A conservative cutoff of 32 leaves more margin on tail latency. Pipelining keeps the partial disclosure check in Python. The right cutoff depends on retained history, payloads and the workload.
+A single member uses two concurrent keyed peeks, one per visibility scope. For larger groups the join keeps the entire disclosure decision in DDIR. At two members this cost about 0.9 ms more than the previous loop in the original benchmark. The larger groups benefit from importing the receipt arrangement once.
 
 ## How the query works
 
-1. Give each active slot one reusable program name. Load the same [fixed DDP](../research/ddir/ephemeral.ddp) with `receipts=mw::receipts`. The [server](../vendor/differential-dataflow/interactive/src/server/install.rs) imports the existing arrangement. Application data only appears in feed rows.
-2. Feed trusted receipt keys by position at the assignment pin. Close the temporary input with `seal … []`. The [query](../research/ddir/ephemeral.py) peeks the result at that pin, even when the main engine has already advanced.
+1. Give each active slot one reusable program name. Load the same [fixed DDP](../src/mz_workflows/runtime/waits.ddp) with `receipts=mw::receipts`. The [server](../vendor/differential-dataflow/interactive/src/server/install.rs) imports the existing arrangement. Application data only appears in feed rows.
+2. Feed trusted receipt keys by position at the assignment pin. Close the temporary input with `seal … []`. The [query](../src/mz_workflows/runtime/waits.py) peeks the result at that pin, even when the main engine has already advanced.
 3. Join both visibility scopes. Each position must match at most once. A conflicting match fails the request even if another position is missing. Return only missing positions for a partial group. For a complete group return operations, results or refusals and any compensation grantees.
 4. Drop the query before reusing the slot's name. Keep the source pin live through cleanup. A lost pin fails the read. The implementation checks that the same name is usable after an error or cancellation.
 
-The [edge-case tests](../research/ddir/test_ephemeral.py) exercise private and shared answers, repeated positions, an empty refusal, JSON null, simultaneous pins, concurrent source changes, a lost pin, conflicting receipts and cancellation at load, feed or peek. The [settlement test](../research/ddir/test_pinned.py) also checks the join against an actual hold before and after settlement.
+The [edge-case tests](../tests/ddir/test_waits.py) exercise private and shared answers, repeated positions, an empty refusal, JSON null, simultaneous pins, concurrent source changes, a lost pin, conflicting receipts and cancellation at load, feed, peek or drop. The [settlement test](../research/ddir/test_pinned.py) also checks the join against an actual hold before and after settlement.
 
-The workflow program continues to verify facts at finish. Production integration would need to account for sparse pending replies. Today's intake checks every group position. One option is an explicit withheld tag per terminal member of a pending group, with no operation, value or capability. Keep the existing finish, delivery and settlement fences.
+For a group with a successful commit, a refusal and a missing observation, the query returns only the observation position. The worker receives three empty answers. The relay stages two `hidden` positions and the requested observation. [Validation](../src/mz_workflows/runtime/validation.ddp) rejects missing or repeated positions, hidden positions without a wait and terminal answers alongside a wait. Finish, delivery and settlement use their existing fences.
 
-## Lookup latency
+## Runtime check
+
+Median lookup time in milliseconds for the bundled query over 10,000 receipts. These seven timed repetitions per method include teardown and the split feed at 4,096 members. Materialize integration tests ran concurrently. The runtime uses the previous loop for a single member and the join for every other row.
+
+| Members | Previous loop | Pipelined peeks | Temporary join |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.38 | 0.43 | 1.50 |
+| 2 | 0.79 | 0.63 | 1.72 |
+| 16 | 5.39 | 2.33 | 2.06 |
+| 64 | 22.27 | 8.78 | 3.67 |
+| 64 with one missing | 22.29 | 9.02 | 3.39 |
+| 4,096 | 1,500.47 | 594.60 | 111.30 |
+
+## Prototype lookup latency
 
 Median / p95 milliseconds, one million receipt rows, 31 timed repetitions per method. A member means one distinct question after SDK deduplication.
 
-| Members | Current loop | Pipelined peeks | Temporary join |
+| Members | Previous loop | Pipelined peeks | Temporary join |
 | ---: | ---: | ---: | ---: |
 | 1 | 0.38 / 0.45 | 0.43 / 0.49 | 1.50 / 1.64 |
 | 4 | 1.47 / 1.69 | 0.84 / 1.06 | 1.66 / 1.80 |
@@ -54,7 +67,7 @@ With a completely stationary producer the reusable name still grew from 40.0 to 
 
 ## Method and reproduction
 
-Local arm64 macOS, release DDIR, default single DDIR worker, repository revision `84b1f8ed`. The [driver](../research/ddir/ephemeral.py) injects synthetic rows into the receipt output of the workflow program. Each benchmark server starts fresh per cardinality. Keys and operation IDs are 64-character hex strings with short JSON payloads and shared commit visibility. Each timed comparison uses identical randomly sampled keys, shuffled method order and two warmups. The loop calls the production receipt helper, which looks up both scopes concurrently. The pipeline allows 32 members at a time. Timing includes Python serialization, local communication, result decoding and query teardown. Staging, Materialize, sockets to application workers and provider execution are outside the measurements.
+Local arm64 macOS, release DDIR, default single DDIR worker, repository revision `84b1f8ed`. The original measurements used the [prototype](https://github.com/sjwiesman/mz-agents/tree/a8ae4cb5/research/ddir). The [driver](../research/ddir/ephemeral.py) now calls the bundled runtime query. It injects synthetic rows into the receipt output of the workflow program. Each benchmark server starts fresh per cardinality. Keys and operation IDs are 64-character hex strings with short JSON payloads and shared commit visibility. Each timed comparison uses identical randomly sampled keys, shuffled method order and two warmups. The loop calls the production receipt helper, which looks up both scopes concurrently. The pipeline allows 32 members at a time. Timing includes Python serialization, local communication, result decoding and query teardown. Staging, Materialize, sockets to application workers and provider execution are outside the measurements.
 
 The [latency data](../research/ddir/ephemeral-latency.csv) contains the medians and nearest-rank p95s. The [memory data](../research/ddir/ephemeral-memory.csv) records server RSS at window boundaries and window-level latency and throughput. RSS includes the producer and allocator high-water effects. It excludes Python. The million-row seed alone left roughly 6.1 GiB resident. Some benchmark processes ran concurrently. Treat small differences as machine-specific.
 
@@ -63,7 +76,8 @@ Run from the project root with the release binary selected. Memory measurement u
 ```sh
 scripts/build_ddir.sh --release
 export MZ_WORKFLOWS_DDIR_SERVER="$PWD/vendor/differential-dataflow/target/release/ddir_server"
-uv run pytest -q research/ddir/test_ephemeral.py research/ddir/test_pinned.py
+uv run pytest -q tests/ddir/test_waits.py research/ddir/test_pinned.py
+uv run python -m research.ddir.ephemeral --rows 10000 --sizes 1 2 16 64 4096 --repeats 7
 uv run python -m research.ddir.ephemeral --rows 256 10000 100000 1000000 --sizes 1 4 8 16 32 64 256
 uv run python -m research.ddir.ephemeral --rows 10000 --sizes 2 3 4 5 6 8 12 16 24 32 --repeats 61
 uv run python -m research.ddir.ephemeral --rows 10000 --sizes 4096 --repeats 5

@@ -363,4 +363,18 @@ theorem terminal_group (pinned : List Bool) (ready : false ∉ pinned) :
     selectMembers pinned = pinned := by
   simp [selectMembers, ready]
 
+def withheld (pinned : List Bool) : List Bool :=
+  if false ∈ pinned then pinned.filter id else []
+
+theorem coverage (pinned : List Bool) :
+    (selectMembers pinned).length + (withheld pinned).length = pinned.length := by
+  by_cases missing : false ∈ pinned
+  · simp only [selectMembers, withheld, if_pos missing]
+    clear missing
+    induction pinned with
+    | nil => rfl
+    | cons b rest ih =>
+      cases b <;> simp at ih ⊢ <;> omega
+  · simp [selectMembers, withheld, missing]
+
 end MzAgents.Waits

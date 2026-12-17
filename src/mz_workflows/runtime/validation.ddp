@@ -38,7 +38,11 @@ let inconsistent = terminals | map(((t, _), (_, e : EndSite)) -> ((t, e.question
 
 -- The relay supplies the positions of reads and authenticated receipt
 -- uses. A pending group suspends once, even if several members are missing.
-let group_positions = (effect_members(key, (p, _, _, _, _)) |- (key, p))
+let answered_members = (effect_members | filter((_, u : UseSite) -> (u.status, 0) ne) | map((k, _) -> (k, ())))
+    + (observation_members(k, (_, _, _, 0, _, _)) |- (k, ()));
+let partial_disclosure = answered_members(((t, h), g), _) * pending_groups(((t, h), g), _) |- (t, ());
+let unexpected_hidden = hidden_members(((t, h), g), _) * !pending_groups(((t, h), g), _) |- (t, ());
+let group_positions = hidden_members + (effect_members(key, (p, _, _, _, _)) |- (key, p))
     + (observation_members(key, (p, _, _, _, _, _)) |- (key, p));
 let group_sizes = group_positions | map((key, _) -> (key, ())) | count;
 let wrong_size = group_sizes | filter(((_, g : WaitGroup), n) -> (n, g.size) ne)
@@ -58,13 +62,11 @@ let duplicated_resource = resource_counts | filter((_, n) -> (n, 1) gt)
     | map((((t, _), _), _) -> (t, ()));
 let effects_at = declared_sites | filter((_, d : WireIntent) -> (d.request.kind, 0) ne)
     | map((k, d : WireIntent) -> ((k, d.position), d));
-let all_uses = effect_members((k, _), u) |- (k, u);
 let uses_at = consumed_sites | map((k, u : UseSite) -> ((k, u.declaration), u));
-let unknown_use = all_uses((t, h), (_, p, _, _, _)) * !effects_at(((t, h), p), _) |- (t, ());
-let future_use = all_uses | filter((_, u : UseSite) -> (u.position, u.declaration) le)
+let unknown_use = consumed_sites((t, h), (_, p, _, _, _)) * !effects_at(((t, h), p), _) |- (t, ());
+let future_use = consumed_sites | filter((_, u : UseSite) -> (u.position, u.declaration) le)
     | map(((t, _), _) -> (t, ()));
-let awaits = (consumed_sites(k, (_, _, _, 0, _)) |- (k, ()))
-    + (declared_sites(k, (_, _, (0, _, _, _, _), 1, _, _)) |- (k, ())) | distinct;
+let awaits = pending_groups((k, _), _) |- (k, ());
 let child_stops = terminals | filter((_, (_, e : EndSite)) -> (e.node.result len, 0) eq)
     | map((k, _) -> (k, ()));
 let blocked_sites = (read_sites(k, (p, _, _, _, 1)) |- (k, p))
@@ -173,7 +175,7 @@ let bad_range = conflicting_boundaries + wrong_left + wrong_right + reused_name 
 let invalid_stream = duplicate_finish + duplicate_ticket + bad_range + bad_saga + unknown_read + repeated + short_stream + outside + orphan_fact + wrong_root
     + bad_repeat + missing_link + unattached + inconsistent + duplicated_resource
     + unknown_use + future_use + continued + short_stream_result + unexpected_result
-    + wrong_size + misplaced + repeated_member + past_wait
+    + wrong_size + misplaced + repeated_member + past_wait + partial_disclosure + unexpected_hidden
     + wrong_step + duplicate_wait | distinct;
 output "invalid" = invalid_stream;
 let accepted_stream = attempts(t, (_, o, q)) * !invalid_stream(t, _) |- (t, (o, q));

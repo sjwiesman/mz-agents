@@ -7,7 +7,7 @@ from collections import Counter
 
 import pytest
 
-from mz_workflows.runtime import engine, inputs
+from mz_workflows.runtime import engine, inputs, waits
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.inputs import (
     AssignmentId,
@@ -83,7 +83,9 @@ def test_field_order(record):
     assert tuple(re.findall(r"(\w+)\s*:", fields)) == tuple(record.__annotations__)
 
 
-@pytest.mark.parametrize("program", [GUARDS, engine.program(1), GENERAL], ids=["resolver", "workflow", "general"])
+@pytest.mark.parametrize(
+    "program", [GUARDS, engine.program(1), GENERAL, waits.QUERY], ids=["resolver", "workflow", "general", "waits"]
+)
 def test_round_trip(program, tmp_path):
     planner = binary().with_name("ddir-plan")
     if not planner.exists():

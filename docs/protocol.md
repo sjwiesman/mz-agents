@@ -61,7 +61,11 @@ The worker's `batch_size` controls transition work per invocation independently 
 
 ## Suspensions
 
-A blocked row, suspended child, missing wait group, future deadline, step or gap can suspend a call. A deadline must be later than the assignment pin. A group requested with `ctx.all` consumes its replies together. When any are absent the relay withholds all terminal answers and grants from the worker. It stages every pinned member with the first position and size of its group. At finish DDIR verifies coverage and records only missing members as waits. An intervening settlement can wake the workflow but cannot change that choice. A definitive refusal is a terminal answer.
+A blocked row, suspended child, missing wait group, future deadline, step or gap can suspend a call. A deadline must be later than the assignment pin. A group requested with `ctx.all` consumes its replies together. A definitive refusal is a terminal answer.
+
+A single member uses direct peeks for the shared and private receipt keys. For two or more members, a [temporary DDIR program](../src/mz_workflows/runtime/waits.ddp) joins the requested positions to the receipt index at the assignment pin. If any member is missing, DDIR returns only missing positions. The worker receives an empty answer for every member. Otherwise DDIR returns every answer and the relay checks any compensation grant against the active owner.
+
+The relay stages the group bounds and one fact per position. A withheld position carries no value, operation, grant or price. At finish DDIR checks coverage, rejects any mix of disclosed and pending members, and records only missing members as waits. An intervening settlement can wake the workflow but cannot change that choice.
 
 A saga can reverse its own successful forward commits after a refusal. The worker keeps declaration IDs for the earned prefix. DDIR checks the receipt at each position, reverse order and the stopping point after a failed inverse. The provider receives the original target and receipt from the trusted binding.
 

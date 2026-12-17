@@ -6,18 +6,17 @@ import hashlib
 import json
 from collections.abc import Iterable
 from itertools import batched
-from pathlib import Path
 from random import Random
 from time import perf_counter
 
-from mz_workflows.runtime.codec import Update, term
+from mz_workflows.runtime import waits
+from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.engine import INPUTS, program
-from mz_workflows.runtime.inputs import COMMIT
-from mz_workflows.runtime.providers import ANSWER, Answer, receipt
+from mz_workflows.runtime.inputs import COMMIT, AssignmentId
+from mz_workflows.runtime.providers import Answer, receipt
 from mz_workflows.runtime.server import Server, ServerError, server
 from scripts.compare_runtime import resident_kib, summary
 
-QUERY = Path(__file__).with_suffix(".ddp").read_text()
 # Inject index entries directly, avoiding unrelated workflow and settlement state.
 PRODUCER = (
     program(1).replace('output "receipts" =', "let actual_receipts =")
@@ -29,7 +28,6 @@ output "receipts" = actual_receipts + fixtures;
 OWNER = ("work", "a")
 SHARED = ("", "")
 TARGET = '"charge"'
-type Question = tuple[str, str, int, tuple[str, str]]
 type Results = dict[int, Answer | None]
 
 
@@ -45,48 +43,27 @@ def entry(r: str, version: int = 0, diff: int = 1):
     return "fixtures", Update((r, TARGET, COMMIT, SHARED), answer(r, version), diff)
 
 
-def decode(rows: list[Update], size: int) -> Results:
-    if not rows:
-        raise ServerError("missing result")
-    result: Results = {}
-    for row in rows:
-        if row.diff != 1 or not isinstance(row.value, tuple):
-            raise ServerError("unexpected multiplicity")
-        i, raw = row.value
-        if not isinstance(i, int) or i in result or not 0 <= i < size:
-            raise ServerError("ambiguous receipt")
-        a = ANSWER.validate_python(raw, strict=True)
-        result[i] = None if a.success == -1 else a
-    if any(result.values()) and (len(result) != size or None in result.values()):
-        raise ServerError("partial disclosure")
-    return result
-
-
 async def temporary(db: Server, pin: int, keys: list[str], phases: list[float], slot: int = 0) -> Results:
     return await query(db, pin, ((r, TARGET, COMMIT, OWNER) for r in keys), phases, slot)
 
 
-async def query(db: Server, pin: int, questions: Iterable[Question], phases: list[float], slot: int = 0) -> Results:
-    """One caller owns this slot until drop completes, including cancellation."""
-    name = f"group{slot}"
+async def query(
+    db: Server, pin: int, questions: Iterable[waits.ReceiptKey], phases: list[float], slot: int = 0
+) -> Results:
     start = perf_counter()
-    try:
-        await db.request(f"load {name} receipts=mw::receipts begin\n{QUERY}\n{name} end-load")
-    except asyncio.CancelledError:
-        # Server.request writes the command before it first suspends.
-        await db.request(f"drop {name}")
-        raise
-    try:
-        loaded = perf_counter()
-        feeds = [f"feed {name} members {i} val={term(question)} time={pin}" for i, question in enumerate(questions)]
-        await db.request("\n".join(["open", *feeds, f"seal {name} members []", "shut"]))
-        fed = perf_counter()
-        result = decode(await db.request(f"peek {name}::result as-of {pin} as corgi"), len(feeds))
-        read = perf_counter()
-    finally:
-        await db.request(f"drop {name}")
-    phases.extend([loaded - start, fed - loaded, read - fed, perf_counter() - read])
-    return result
+
+    async def timed(command: str):
+        nonlocal start
+        result = await db.request(command)
+        now = perf_counter()
+        if command.startswith("open") and len(phases) == 2:
+            phases[1] += now - start
+        else:
+            phases.append(now - start)
+        start = now
+        return result
+
+    return (await waits.query(timed, AssignmentId(slot, pin), questions)).members
 
 
 async def direct(db: Server, pin: int, keys: list[str], width: int) -> Results:

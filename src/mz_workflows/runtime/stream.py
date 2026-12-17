@@ -38,8 +38,9 @@ from .inputs import (
     WaitGroup,
     boundary_input,
 )
-from .providers import Answer, receipt
+from .providers import Answer
 from .server import Server, point
+from .waits import resolve
 
 ROW = TypeAdapter(RowAnswer)
 STEP = TypeAdapter(StepAnswer)
@@ -270,20 +271,20 @@ class Stream:
             effects.append(frame.declarations[identifier])
         queries = [self.policy.question(frame.fn, q) for q in request.observations]
 
-        async def lookup(resource, target, kind):
-            return await receipt(self.db, self.job.id.epoch, self.job.owner, resource, target, kind)
-
-        records = [await lookup(d.resource, d.request.target, d.request.kind) for d in effects]
-        observed = [await lookup(q.fingerprint, q.args, OBSERVE) for q in queries]
-        # Withhold partial results on the worker connection. DDIR gets
-        # every pinned member, including undisclosed terminal answers.
-        group = WaitGroup(frame.position, len(records) + len(observed))
-        frame.waiting = None in records or None in observed
+        members = [(d.resource, d.request.target, d.request.kind) for d in effects]
+        members.extend((q.fingerprint, q.args, OBSERVE) for q in queries)
+        result = await resolve(self.db, self.job.id, self.job.owner, members)
+        group = WaitGroup(frame.position, len(members))
+        frame.waiting = result.waiting
         values = pb.Values()
-        for identifier, d, record in zip(request.effects, effects, records, strict=True):
+        for i, (identifier, d) in enumerate(zip(request.effects, effects, strict=True)):
             answer = values.answers.add()
+            if i not in result.members:
+                await self.emit("hidden", (group, frame.site()))
+                continue
+            record = result.members[i]
             owned = record is not None and record.acquired_by == self.job.owner
-            if record and not frame.waiting:
+            if record:
                 self.answer(answer, record)
                 if owned:
                     answer.acquired = True
@@ -298,9 +299,13 @@ class Stream:
                 record.value if record and owned else "",
             )
             await self.emit("use", (group, site))
-        for q, record in zip(queries, observed, strict=True):
+        for i, q in enumerate(queries, start=len(effects)):
             answer = values.observations.add()
-            if record and not frame.waiting:
+            if i not in result.members:
+                await self.emit("hidden", (group, frame.site()))
+                continue
+            record = result.members[i]
+            if record:
                 self.answer(answer, record)
             req = DeclarationInput(OBSERVE, q.name, "", q.args, -1)
             intent = Intent(

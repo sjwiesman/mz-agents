@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from pydantic import TypeAdapter
 from websockets.asyncio.server import ServerConnection
@@ -36,7 +36,7 @@ COMMAND = TypeAdapter(Command)
 
 class Answer(NamedTuple):
     operation: str
-    success: int
+    success: Literal[0, 1]
     value: str
     acquired_by: tuple[str, str]
 

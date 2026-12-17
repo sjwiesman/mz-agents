@@ -1,5 +1,5 @@
--- One group per short-lived scalar dataflow. Its inputs close after one
--- batch at the retained assignment pin. Positions can repeat a question.
+-- All positions arrive at the same retained assignment pin. Only the
+-- members input closes. Multiple positions may ask the same question.
 type Text = List(int);
 type Owner = (Text, Text);
 type Question = (Text, Text, int, Owner);
@@ -18,6 +18,8 @@ let blocked = absent | map((_, _) -> ((), ())) | distinct;
 let candidates = matches | map((i, a) -> ((), (i, a)));
 let ready = candidates(k, v) * !blocked(k, _) * !errors(k, _) |- (k, v);
 let missing = absent(k, i) * !errors(k, _) |- (k, i);
-output "result" = ready
-    + (missing | map((_, i) -> ((), (i, ("", -1, "", ("", ""))))))
-    + (errors | map((_, _) -> ((), (-1, ("", -2, "", ("", ""))))));
+-- The key identifies a complete answer set (0), missing positions (1)
+-- or ambiguous evidence (2). A pending group exports no receipt data.
+output "result" = (ready | map((_, v) -> (0, v)))
+    + (missing | map((_, i) -> (1, (i, ("", 0, "", ("", ""))))))
+    + (errors | map((_, _) -> (2, (-1, ("", 0, "", ("", ""))))));

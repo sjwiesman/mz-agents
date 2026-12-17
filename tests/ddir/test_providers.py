@@ -86,6 +86,35 @@ def test_budget_window(mz):
     asyncio.run(run())
 
 
+def test_group_resumes_once_with_all_answers(mz):
+    async def run():
+        app = App("group")
+        source = app.view("app.orders", "id", Order)
+        calls = []
+
+        @app.action(key=str)
+        async def book(zone: str) -> str:
+            calls.append("book")
+            return zone
+
+        @app.observable()
+        async def price(boxes: int) -> int:
+            calls.append("price")
+            return boxes * 10
+
+        @app.workflow(over=source, commit=[book], observes=[price])
+        async def place(ctx: Ctx, order: Order) -> str:
+            quote = ctx.observe(price, order.boxes)
+            total, zone, repeated = await ctx.all(quote, ctx.commit(book, order.zone), quote)
+            return f"{zone}/{total}/{repeated}"
+
+        async with sandbox(app, setup) as demo:
+            await demo.expect({"place:A": "West/10/10"})
+            assert sorted(calls) == ["book", "price"]
+
+    asyncio.run(run())
+
+
 def test_observation_expiry(mz):
     async def run():
         app = App("expiry")

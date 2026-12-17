@@ -1,8 +1,8 @@
 # Resolve pinned questions in DDIR
 
-The [runtime](../../src/mz_workflows/runtime/engine.py) runs one fixed scalar DDIR program. A worker gets the facts it can see at its assignment pin from indexed outputs. [Intake](../../src/mz_workflows/runtime/intake.ddp) derives their consequences when the existing finish fence closes. Both stages use the same program. There is no request clock, program reload, or extra source fence for a lookup.
+The [runtime](../../src/mz_workflows/runtime/engine.py) keeps one scalar workflow program installed. Its indexed outputs answer pinned questions. A short-lived [wait query](../../src/mz_workflows/runtime/waits.ddp) imports the receipt index for multi-member groups. [Intake](../../src/mz_workflows/runtime/intake.ddp) derives dependencies when the existing finish fence closes. Reads require no request clock, workflow reload or extra source fence.
 
-This follows [worker protocol v2](2026-12-17-ddir-fact-stream.md). The worker messages and SDK are unchanged. The private DDP inputs now carry wait group bounds and observations separately. Deploy the runtime and bundled program together. User values remain JSON.
+This follows [worker protocol v2](2026-12-17-ddir-fact-stream.md). The worker messages and SDK are unchanged. The private DDP inputs now carry wait group bounds, observations and withheld positions. Deploy the runtime and bundled program together. User values remain JSON.
 
 ## Which clock has to advance?
 
@@ -12,7 +12,7 @@ A Materialize progress cycle means waiting for the subscription to close another
 | --- | --- | --- |
 | Assign a new job | A closed source cut, possibly already covered by the current advance | Scalar DDIR assignment |
 | Read a row, call a helper, check a seal, reuse a range | Zero additional cuts | An indexed DDIR answer |
-| Look up a receipt, resolve an entire wait group, determine acquisition rights | Zero additional cuts | Pinned receipt index and disclosure guard |
+| Look up a receipt, resolve an entire wait group, determine acquisition rights | Zero additional cuts | Pinned receipt index and temporary group join |
 | Stage facts | Zero waits for closure | Existing unsealed inputs |
 | Check historical links, terminals, waits, page membership and unwind order | Use the existing fenced finish | Scalar DDIR intake and validation |
 | Authorize an external operation | Keep the fresh pre-send fence | Scalar DDIR delivery |
@@ -37,13 +37,13 @@ The [graph](../../src/mz_workflows/runtime/graph.ddp) removes readable values un
 
 Only a sealed step lets its caller proceed immediately. An unsealed hit saves an execution but requires the same suspension and validation as an executed step. An ordinary call with the same arguments remains reactive.
 
-[Receipt visibility](../../src/mz_workflows/runtime/receipts.ddp) is shared with invalidation. A successful shared commit carries a compensation grantee only for the acquiring saga and a registered forward action. The relay compares that capability to the active owner before retaining the callback payload. It rejects duplicate copies and conflicting scopes. This costs two exact peeks per distinct group member, issued together for that member. It avoids materializing owner copies of shared receipts.
+[Receipt visibility](../../src/mz_workflows/runtime/receipts.ddp) is shared with invalidation. A successful shared commit carries a compensation grantee only for the acquiring saga and a registered forward action. The relay compares that capability to the active owner before retaining the callback payload. For a single member it issues two exact peeks together. A multi-member query joins both scopes in DDIR. Both paths reject duplicate copies and conflicting scopes. It avoids materializing owner copies of shared receipts.
 
 ## What becomes known during execution
 
 The worker supplies a particular group of handles. The relay verifies every grant and canonical argument before reading the group. It sends an empty answer for every member if any member is missing. Otherwise the worker would see partial values, refusals or compensation capabilities before it may consume the group. The SDK restores repeated handles in caller order.
 
-Each pinned effect use and observation carries the first position and size of the group in its call. DDIR validates group coverage, positions, declarations and suspension. It derives dependencies from these staged facts at finish. A pending group keeps the missing members alone. A complete group consumes all terminal answers, including refusals. Independent declarations and earlier groups remain intact. Hidden observation prices cannot authorize work on their own.
+The [relay](../../src/mz_workflows/runtime/waits.py) uses a fixed program name per slot. It feeds positions and authorized keys in batches, closes the local input, peeks at the pin and drops the temporary program. A pending result lists only missing positions. Every other position becomes a `hidden` fact, with no receipt or observation data. Each fact carries the first position and size of its group. DDIR validates group coverage, positions, declarations and suspension. It derives dependencies from these staged facts at finish. A pending group keeps the missing members alone. A complete group consumes all terminal answers, including refusals. Independent declarations and earlier groups remain intact. The relay emits no prices for hidden observations.
 
 The finish cut may contain later settlements or expirations. DDIR uses the current state for invalidation and scheduling only. It never substitutes a later answer for the one seen at the pin.
 
@@ -55,7 +55,7 @@ The finish cut may contain later settlements or expirations. DDIR uses the curre
 - A local replay of eight recorded source and ticket sequences matched public deltas, assignments and seals. The private grantee on the successful inverse was deliberately cleared. The operation and receipt stayed unchanged.
 - [Retention check](../../scripts/ddir_retention.py) held an old snapshot for 901 turns of a 2,000-turn run. The server rejected reads below the new floor after release. Resident memory was approximately 66 MiB at turns 1,000, 1,001, 1,500 and 2,000 in that run. This measures a fixed set of changing keys. It gives no bound on growing source data or a pin held forever.
 
-The [width-two experiments](../../research/ddir/test_pinned.py) remain research only. A scalar import holds the second coordinate at zero. The server's [trim rule](../../vendor/differential-dataflow/interactive/src/server/progress.rs) then prevents request history compaction. The direct scalar design avoids those imports and uses ordinary snapshot retention. Large groups still pay for individual keyed peeks and bounded staging of all members. The [temporary program benchmark](../ddir-ephemeral-queries.md) measures a scalar join against those peeks. The runtime continues to use the indexed path.
+The [width-two experiments](../../research/ddir/test_pinned.py) remain research only. A scalar import holds the second coordinate at zero. The server's [trim rule](../../vendor/differential-dataflow/interactive/src/server/progress.rs) then prevents request history compaction. The [scalar wait query](../ddir-ephemeral-queries.md) uses the existing assignment pin. Dropping the query releases its import. The workflow program continues trimming through the oldest active pin. The [lifecycle tests](../../tests/ddir/test_waits.py) exercise cancellation, trim and slot reuse.
 
 ## Remaining decisions in the pump
 
