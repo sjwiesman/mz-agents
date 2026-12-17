@@ -4,8 +4,8 @@
 -- one eligible payload or none. A changed payload resets the wait. Include
 -- all the terms that must stay fixed, and exclude irrelevant metadata.
 -- The source retracts the offer on withdrawal, ambiguity or loss of readiness.
-let offers = input 0 : (int, int);
-let now = input 1 : ((), int);              -- source time, present once per cut
+let offers = input "offers" : (int, int);
+let now = input "stamp" : ((), int);              -- source time, present once per cut
 type Run = (int, int);                      -- payload, start
 
 -- Track only an unfilled instruction's current run. At time 7, a new

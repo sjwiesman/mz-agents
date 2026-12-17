@@ -5,6 +5,7 @@ from collections import defaultdict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import NamedTuple
 from uuid import uuid4
 
 from psycopg import AsyncConnection
@@ -22,7 +23,40 @@ from .codec import Update
 from .providers import Check, Settlement, answers, costs, deliver, intents, local_history
 from .server import RESOLVER, ROOT, Server, Tail, pulse, server
 
-INPUTS = 29
+# The pump is the only writer to the dataflow. Each input must advance even on a turn with no
+# rows for that input. Otherwise a downstream decision could still be waiting for evidence from
+# this epoch.
+INPUTS = (
+    "bindings",
+    "blocked_sources",
+    "branches",
+    "calls",
+    "checks",
+    "costs",
+    "done",
+    "edits",
+    "evidence",
+    "final_names",
+    "intents",
+    "inverses",
+    "labels",
+    "legs",
+    "limits",
+    "local_names",
+    "measured",
+    "members",
+    "negatives",
+    "nonce",
+    "proposals",
+    "quotes",
+    "replies",
+    "reports",
+    "returns",
+    "rows",
+    "settlements",
+    "slots",
+    "stock",
+)
 PARTS = (
     "inputs",
     "samples",
@@ -36,6 +70,10 @@ PARTS = (
     "assignment",
 )
 _TEMPLATE = RESOLVER + "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
+
+# The pump follows changes to the tails. Workers ask point questions against the lookups,
+# sometimes long after the pump has moved on. That difference determines how much history each
+# output must retain.
 TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations")
 LOOKUPS = ("blocked", "duplicates", "rows", "reuse", "seals", "offers", "receipts", "limits")
 
@@ -56,7 +94,30 @@ class Assignment:
     args: str
 
 
-type Question = tuple[str, str]
+class Question(NamedTuple):
+    fn: str
+    args: str
+
+
+class NodeInput(NamedTuple):
+    result: str
+    deadline: int
+    gap: int
+
+
+class ReadInput(NamedTuple):
+    position: int
+    source: str
+    key: str
+    value: str
+    blocked: int
+
+
+class EdgeInput(NamedTuple):
+    position: int
+    child: Question
+    expected: str
+    seal: int
 
 
 @dataclass
@@ -65,14 +126,20 @@ class Completion:
     proofs: list[Proof]
     cached: dict[str, tuple[Question, str]]
 
+    # Changing the driver changes the root's evidence. Changing a helper argument asks a
+    # different question. nodes.ddp uses the empty argument marker to distinguish the two.
     def question(self, node: Proof) -> Question:
-        return (node.fn, "" if node.fn == self.job.owner[0] else node.args)
+        return Question(node.fn, "" if node.fn == self.job.owner[0] else node.args)
 
     def changes(self, ticket: int, epoch: int, app: App):
         job = self.job
-        yield from pulse(8, (job.slot, job.epoch), (), epoch)
-        yield from pulse(9, ticket, job.owner, epoch)
+        # A reply returns the slot even if a guarded source changed after
+        # assignment and the permanent proposal must be discarded.
+        yield from pulse("done", (job.slot, job.epoch), (), epoch)
+        yield from pulse("replies", ticket, job.owner, epoch)
 
+        # A final workflow proposes permanent business decisions. admission.ddp resolves them
+        # against current capacity and any previous claims on the same keys.
         if isinstance(root := self.proofs[-1], FinalProof):
             yield from decision(app, job, root, ticket, epoch)
             return
@@ -87,22 +154,26 @@ class Completion:
                 raise ProtocolError("inconsistent results for one question")
             unique[q] = node
         for q, node in unique.items():
-            yield from pulse(4, ticket, (q, (node.result or "", node.deadline or 0, int(node.gap))), epoch)
+            yield from pulse(
+                "returns", ticket, (q, NodeInput(node.result or "", node.deadline or 0, int(node.gap))), epoch
+            )
             for pos, source, key, value, blocked in node.reads:
-                yield from pulse(5, ticket, (q, (pos, source, key, value or "", int(blocked))), epoch)
+                yield from pulse("evidence", ticket, (q, ReadInput(pos, source, key, value or "", int(blocked))), epoch)
             for d in node.declarations:
                 for lane, n in (d.allocation or {}).items():
-                    yield from pulse(24, ticket, (q, (d.resource, d.payload, lane, n)), epoch)
+                    yield from pulse("quotes", ticket, (q, (d.resource, d.payload, lane, n)), epoch)
                     if sample := sampling(app, d, lane):
-                        yield from pulse(26, ticket, (q, (d.resource, d.payload, lane, n, sample)), epoch)
+                        yield from pulse("stock", ticket, (q, (d.resource, d.payload, lane, n, sample)), epoch)
             for cost in costs(node, app):
-                yield from pulse(13, ticket, (q, cost), epoch)
+                yield from pulse("costs", ticket, (q, cost), epoch)
             for intent in intents(node, app):
-                yield from pulse(11, ticket, (q, intent), epoch)
+                yield from pulse("intents", ticket, (q, intent), epoch)
+            # Keep the value that justified the caller alongside the child it came from. A later
+            # run of that child can change its dependencies without changing this answer.
             for pos, child in node.children.items():
                 target, result = answers[child]
                 seal = node.proposal is not None and pos == max(node.children)
-                yield from pulse(10, ticket, (q, (pos, target, result, int(seal))), epoch)
+                yield from pulse("calls", ticket, (q, EdgeInput(pos, target, result, int(seal))), epoch)
 
 
 class Active:
@@ -136,6 +207,8 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
     pin = pb.Frame(
         id=uuid4().hex, read_at=str(job.epoch), invoke=pb.Invoke(owner=f"{workflow}:{key}", fn=job.fn, args=job.args)
     )
+    # The ledger records exactly what this invocation was told. Only a result that accounts for
+    # those reads and calls can become evidence in the dataflow.
     ledger = Ledger(app, pin.invoke, job.epoch)
     cached = {}
     await socket.send(pin.SerializeToString())
@@ -145,10 +218,12 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
             raise ProtocolError(f"worker failed: {frame.failure}")
         if frame.HasField("result"):
             return Completion(job, ledger.verify(frame.result), cached)
+        # A seal is a permanent step result. A reusable answer is still a live dependency, so
+        # the ledger needs a handle that a parent can cite in its proof.
         if frame.HasField("lookup"):
             lookup = frame.lookup
             ledger.check_lookup(lookup)
-            question = (lookup.fn, lookup.args)
+            question = Question(lookup.fn, lookup.args)
             hits = await db.peek("seals" if lookup.step else "reuse", job.epoch, (job.owner, question))
             hit = None
             if hits:
@@ -169,6 +244,8 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
             continue
         ledger.check_fetch(fetch)
         key = (fetch.source, fetch.key)
+        # Absence is meaningful only at a ready source and an unambiguous key. All three checks
+        # use the same epoch so an arriving row cannot split the answer across snapshots.
         unavailable, duplicate, rows = await asyncio.gather(
             db.peek("blocked", job.epoch, fetch.source),
             db.peek("duplicates", job.epoch, key),
@@ -253,6 +330,7 @@ def output_batches(tails: dict[str, Tail], epoch: int, history: list[tuple]):
 
 
 async def publish_batch(mirror: AsyncConnection, epoch: int, delta: dict[str, list[Update]], history: list[tuple]):
+    # Publish a balance and the operations that changed it atomically.
     if history:
         async with mirror.transaction():
             await publish(mirror, epoch, delta)
@@ -268,14 +346,17 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
     tails = {name: await db.tail(name) for name in TAILS}
     slots = {}
     active = Active()
-    pending = [(3, Update(fn.driver.name, (fn.name, fn.source))) for fn in app.functions.values() if fn.driver]
-    pending.extend((22, Update(fn.name)) for fn in app.functions.values() if fn.final)
-    pending.extend((23, Update(a.name)) for a in app.actions.values() if a.local)
+    # The first snapshot installs naming and policy facts for the life of the deployment.
+    pending = [("bindings", Update(fn.driver.name, (fn.name, fn.source))) for fn in app.functions.values() if fn.driver]
+    pending.extend(("final_names", Update(fn.name)) for fn in app.functions.values() if fn.final)
+    pending.extend(("local_names", Update(a.name)) for a in app.actions.values() if a.local)
     pending.extend(
-        (28, Update(a.name, (a.inverse_of.name, "null"))) for a in app.actions.values() if a.local and a.inverse_of
+        ("inverses", Update(a.name, (a.inverse_of.name, "null")))
+        for a in app.actions.values()
+        if a.local and a.inverse_of
     )
     if app.capacities:
-        pending.append((25, Update((), (uuid4().hex, "insufficient capacity"))))
+        pending.append(("nonce", Update((), (uuid4().hex, "insufficient capacity"))))
     floor = 0
     drains = []
     async for event, replies in closed_batches(mirror, events):
@@ -287,7 +368,7 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
         for ticket, completion in enumerate(replies, 1):
             if isinstance(completion, Slot):
                 slots[completion.number] = completion.jobs
-                pending.append((7, Update(completion.number)))
+                pending.append(("slots", Update(completion.number)))
             elif isinstance(completion, Check):
                 checks.append(completion)
             elif isinstance(completion, asyncio.Future):
@@ -326,10 +407,13 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
             history_at = history if stamp == epoch else []
             history_at.extend(local_history(row) for row in allocations)
             await publish_batch(mirror, stamp, delta, history_at)
+        # A service slot was assigned on an older snapshot. Confirm the full offer again after
+        # the barrier, before the worker can make an external change.
         for check in checks:
             rows = await db.peek("offers", epoch, check.resource)
             if not check.authorized.done():
                 check.authorized.set_result(bool(rows and rows[0].value == check.expected))
+        # A drain covers this cut. Later timers and source edits can create new work.
         if not pending_receipt and not active.jobs and slots:
             for drain in drains:
                 if not drain.done():
@@ -365,6 +449,8 @@ async def listen(
     if drain is not None:
         drain.events = events
 
+    # A connection supplies one slot for this session. A named function evaluates a workflow or
+    # helper. An empty function name dispatches a provider offer.
     async def drive(socket: ServerConnection, slot: Slot):
         await events.put(slot)
         while True:
@@ -391,6 +477,8 @@ async def listen(
         finally:
             task.cancel()
 
+    # The installed projection, this runtime and each worker must agree on the manifest. The
+    # dataflow relies on the same source names and policies on all three sides.
     async with await connect(db_url) as mirror:
         if await (await mirror.execute("SELECT manifest FROM installed")).fetchall() != [(app.manifest,)]:
             raise ProtocolError("deployment mismatch")

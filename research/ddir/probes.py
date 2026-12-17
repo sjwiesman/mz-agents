@@ -5,12 +5,12 @@ from pathlib import Path
 from statistics import median
 
 from mz_workflows.ddir.engine import program
-from mz_workflows.ddir.server import RESOLVER
+from mz_workflows.ddir.server import RESOLVER, ROOT as DDIR_ROOT
 
 ROOT = Path(__file__).parent
 
 
-GENERAL = (ROOT / "general.ddp").read_text()
+GENERAL = (DDIR_ROOT / "types.ddp").read_text() + (ROOT / "general.ddp").read_text()
 
 
 def recursive(slots: int):
@@ -20,9 +20,8 @@ def recursive(slots: int):
     return before + (ROOT / "recursive.ddp").read_text() + "set queued =" + after
 
 
-# The isolated guard benchmark has three inputs. Keep their original
-# shapes and make the channel numbers contiguous for the server.
-GUARDS = RESOLVER.replace("input 6 ", "input 1 ").replace("input 9 ", "input 2 ")
+GUARDS = RESOLVER
+GUARD_INPUTS = ("checks", "edits", "replies")
 
 
 def summary(samples):

@@ -7,7 +7,7 @@ from time import perf_counter
 from mz_workflows.ddir.codec import Update
 from mz_workflows.ddir.server import pulse, server
 
-from .probes import GENERAL, GUARDS, summary
+from .probes import GENERAL, GUARD_INPUTS, GUARDS, summary
 
 
 def trace(size, turns, general, seed=187):
@@ -24,7 +24,7 @@ def trace(size, turns, general, seed=187):
         retry = set()
         for k in rng.sample(keys, 4):
             revisions[k] = e
-            batch.extend(pulse(0, (0, k, 1), (e - 1, e, ""), e) if general else pulse(0, k, e, e))
+            batch.extend(pulse("accesses", (0, k, 1), (e - 1, e, ""), e) if general else pulse("edits", k, e, e))
         if e > 1:
             for t, i in enumerate(rng.sample(range(4 * size), size), 1):
                 owner = ("job", str(i))
@@ -32,8 +32,12 @@ def trace(size, turns, general, seed=187):
                 last_reply[owner] = e
                 reads = rng.sample(keys, 0 if i % 2 else 4)
                 for k in reads:
-                    batch.extend(pulse(0, (t, k, 0), (pin, e, ""), e) if general else pulse(1, k, (t, pin), e))
-                batch.extend(pulse(0, (t, owner, 1), (pin, e, str(e)), e) if general else pulse(2, t, owner, e))
+                    batch.extend(
+                        pulse("accesses", (t, k, 0), (pin, e, ""), e) if general else pulse("checks", k, (t, pin), e)
+                    )
+                batch.extend(
+                    pulse("accesses", (t, owner, 1), (pin, e, str(e)), e) if general else pulse("replies", t, owner, e)
+                )
                 if any(revisions.get(k, 0) > pin for k in reads):
                     retry.add(Update(t))
                 else:
@@ -52,7 +56,7 @@ output "won" = resolve::accepted | filter((t, _) -> (t, 0) gt)
     else:
         program += '\noutput "won" = owners;\noutput "retry" = stale_replies;\n'
     times = []
-    async with server(program, 1 if general else 3, workers) as db:
+    async with server(program, ("accesses",) if general else GUARD_INPUTS, workers) as db:
         for e, rows, accepted, retry in trace(size, turns, general):
             start = perf_counter()
             await db.advance(rows)

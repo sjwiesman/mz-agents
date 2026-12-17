@@ -1,22 +1,41 @@
--- 2. What is a node?
---
--- Each call asks a question Q = (function, exact JSON arguments). A
--- loop range is a call too. Its arguments carry the seed, extent and
--- incoming state. The root alone uses empty bytes for its arguments
--- here. Its changing driver belongs in its first read, at position -1.
---
--- An address N = (owner, Q) scopes reuse to one workflow and row key.
--- The result is either encoded JSON or empty bytes for a suspension.
--- A node also carries its wake time and a gap bit for a paused range.
--- An edge records the answer the parent consumed. This lets us replace
--- a child without rewriting every parent if the answer stays equal.
-let returns = input 4 : (int, ((List(int), List(int)), (List(int), int, int)));
-let evidence = input 5 : (int, ((List(int), List(int)), (int, List(int), List(int), List(int), int)));
-let calls = input 10 : (int, ((List(int), List(int)), (int, (List(int), List(int)), List(int), int)));
+-- A node records one owner's answer to a question and the evidence for it.
+-- A proof can be useful even when the run suspended. It tells the engine
+-- what the worker was waiting for and which earlier reads could change its
+-- mind.
+enum NodeResult = Completed Json | Suspended;
+enum ReadResult = Present Json | Missing | Blocked;
 
--- A worker may produce many calls. One OCC write covers the whole batch.
--- Every join below uses the same winners. A lost ticket leaves no cached
--- children, dangling reads or pending step proposals.
+-- A deadline asks for another evaluation at a source time. A gap marks work
+-- left over when the worker exhausted its budget. Positions put reads and
+-- calls in one order so repair can find the earliest broken assumption.
+struct Node = { result: NodeResult, deadline: Millis, gap: int };
+struct Read = { position: int, source: Text, key: Text, result: ReadResult };
+struct Edge = { position: int, child: Question, expected: NodeResult, seal: int };
+
+-- Only the Python boundary uses empty bytes for absent JSON. Both null
+-- and the empty JSON string have nonempty encodings. A blocked read says
+-- nothing about the presence of a row and cannot certify absence.
+struct NodeInput = { result: Text, deadline: Millis, gap: int };
+struct ReadInput = { position: int, source: Text, key: Text, value: Text, blocked: int };
+struct EdgeInput = { position: int, child: Question, expected: Text, seal: int };
+let returns = input "returns" : (Ticket, (Question, NodeInput))
+    | map((t, (q, (v, deadline, gap))) ->
+        (t, (q, Node { result = (v len, v inject Completed, () inject Suspended) select, deadline, gap })));
+let evidence = input "evidence" : (Ticket, (Question, ReadInput))
+    | map((t, (q, (position, source, key, v, blocked))) ->
+        let available = (v len, v inject Present, () inject Missing) select in
+        (t, (q, Read { position, source, key, result = (blocked, () inject Blocked, available) select })));
+
+-- A call records what the caller actually saw, even if the child has since
+-- been evaluated again. A seal marks the one step whose result the worker
+-- asked to freeze.
+let calls = input "calls" : (Ticket, (Question, EdgeInput))
+    | map((t, (q, (position, child, v, seal))) ->
+        (t, (q, Edge { position, child, expected = (v len, v inject Completed, () inject Suspended) select, seal })));
+
+-- A single worker reply may contain the root and several helpers. They
+-- share one write to the owner in resolver.ddp. A losing ticket must leave
+-- no cached children, dangling reads or proposed steps.
 let answers = owners | join(returns, (_, (owner, (q, result))) -> ((owner, q), result));
 let observations = owners | join(evidence, (_, (owner, (q, row))) -> ((owner, q), row));
 let edges = owners | join(calls, (_, (owner, (q, edge))) -> ((owner, q), edge));
@@ -24,45 +43,59 @@ let touched = answers | map((n, _) -> (n, ()));
 
 -- Start with the previous graph. Replacing a node also replaces all of
 -- its reads and outgoing edges, including any that disappeared entirely.
-var nodes : (((List(int), List(int)), (List(int), List(int))), (List(int), int, int));
-var reads : (((List(int), List(int)), (List(int), List(int))), (int, List(int), List(int), List(int), int));
-var links : (((List(int), List(int)), (List(int), List(int))), (int, (List(int), List(int)), List(int), int));
-let candidates = nodes - (nodes | join(touched, (n, (v, _)) -> (n, v))) + answers;
-let next_reads = reads - (reads | join(touched, (n, (v, _)) -> (n, v))) + observations;
-let next_links = links - (links | join(touched, (n, (v, _)) -> (n, v))) + edges;
+var nodes : (NodeKey, Node);
+var reads : (NodeKey, Read);
+var links : (NodeKey, Edge);
 
--- 3. Keep only nodes that still belong to an owner.
+-- If the new run took a branch that skips West, a change to West must no
+-- longer wake the caller. Untouched helpers keep their evidence for reuse.
+let candidates = nodes - (nodes(n, v) * touched(n, _) |- (n, v)) + answers;
+let next_reads = reads - (reads(n, v) * touched(n, _) |- (n, v)) + observations;
+let next_links = links - (links(n, v) * touched(n, _) |- (n, v)) + edges;
+
+-- Which proofs still have an owner? Removing A17 retires its graph even if
+-- a late reply just arrived. A duplicate or loading driver holds its graph
+-- but cannot publish it. A permanent binding ends the need for a live
+-- graph.
 --
--- Removing A17 retires its graph even if a late reply just arrived.
--- A duplicate or loading driver holds its graph but cannot publish it.
-let roots = candidates | filter(((_, (_, args)), _) -> (args len, 0) eq)
-    | map(((o, q), _) -> (o, (o, q)));
+-- The root records the driver at position -1, before anything the workflow
+-- can read. Changing the box count invalidates that read while keeping the
+-- same root. Helpers and loop ranges retain their exact arguments.
+enum Invocation = Root | Call;
+let invocations = candidates | map((n : NodeKey, _) ->
+    (n, (n.question.args len, () inject Call, () inject Root) select));
+let roots = invocations((o, q), Root()) |- (o, (o, q));
 let known = roots | map((o, _) -> (o, ()));
-let absent = known - (known | join(present, (o, _) -> (o, ())));
+let absent = known - (known(o, ()) * present(o, _) |- (o, ()));
 let missing_drivers = absent | map(((fn, k), _) -> (fn, k));
-let withdrawn = missing_drivers - (missing_drivers | join(blocked_workflows, (fn, (k, _)) -> (fn, k)));
+let withdrawn = missing_drivers - (missing_drivers(fn, k) * blocked_workflows(fn, _) |- (fn, k));
 let gone = (withdrawn | map((fn, k) -> ((fn, k), ()))) + bound_drivers | distinct;
-let attached = roots - (roots | join(gone, (o, (n, _)) -> (o, n)));
+let attached = roots(o, n) * !gone(o, _) |- (o, n);
 let anchors = attached | map((_, n) -> (n, ()));
 
 -- Walk edges down from every root. A changed branch can disconnect a
 -- whole subtree. Shared callees stay until the last path disappears.
 reach: {
-    let children = keep | join(next_links, ((o, _), (_, (_, q, _, _))) -> ((o, q), ()));
+    let children = keep | join(next_links, ((o, _), (_, edge : Edge)) -> ((o, edge.child), ()));
     set keep = anchors + children | distinct;
 }
-let graph = candidates | join(reach::keep, (n, (v, _)) -> (n, v));
-let current_reads = next_reads | join(reach::keep, (n, (v, _)) -> (n, v));
-let current_links = next_links | join(reach::keep, (n, (v, _)) -> (n, v));
+
+-- Reachability decides what to retain. Validity is a separate question in
+-- graph.ddp. Discarding every stale node would also discard the path to the
+-- helper that needs repair.
+let graph = candidates(n, node) * reach::keep(n, _) |- (n, node);
+let current_reads = next_reads(n, read) * reach::keep(n, _) |- (n, read);
+let current_links = next_links(n, edge) * reach::keep(n, _) |- (n, edge);
 set nodes = graph;
 set reads = current_reads;
 set links = current_links;
 
--- The inspection demo compares the exact evaluations that supplied a
--- read. An equal result can have a new evaluation and different evidence.
-var versions : (((List(int), List(int)), (List(int), List(int))), int);
+-- A witness identifies the evaluation that supplied a read. A new
+-- evaluation can change the evidence while returning exactly the same
+-- value.
+var versions : (NodeKey, Epoch);
 let fresh_versions = touched | map((n, _) -> ((), n)) | join(reply_time, (_, (n, e)) -> (n, e));
-let all_versions = versions - (versions | join(touched, (n, (v, _)) -> (n, v))) + fresh_versions;
+let all_versions = versions - (versions(n, v) * touched(n, _) |- (n, v)) + fresh_versions;
 let recorded = all_versions | join(reach::keep, (n, (v, _)) -> (n, v));
 set versions = recorded;
-output "witnesses" = current_reads | join(recorded, (n, ((_, s, k, _, _), e)) -> (s, (k, n, e)));
+output "witnesses" = current_reads | join(recorded, (n, (read : Read, e)) -> (read.source, (read.key, n, e)));

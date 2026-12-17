@@ -10,7 +10,7 @@ from mz_workflows.ddir.codec import Update
 from mz_workflows.ddir.server import pulse, server
 
 from .guards import measure
-from .probes import GENERAL, GUARDS, ROOT
+from .probes import GENERAL, GUARD_INPUTS, GUARDS, ROOT
 
 
 @pytest.fixture(params=[1, 4])
@@ -27,17 +27,17 @@ def test_two_writers_need_general_occ():
     # Outside the pump's contract. Pin the counterexample to prevent
     # treating the specialization as a general transaction protocol.
     async def check():
-        for program, count, expected in (
-            (GENERAL, 1, [Update(2)]),
-            (GUARDS + '\noutput "retry" = stale_replies;\n', 3, []),
+        for program, inputs, expected in (
+            (GENERAL, ("accesses",), [Update(2)]),
+            (GUARDS + '\noutput "retry" = stale_replies;\n', GUARD_INPUTS, []),
         ):
-            async with server(program, count) as db:
+            async with server(program, inputs) as db:
                 rows = []
                 for t in (1, 2):
-                    if count == 1:
-                        rows.extend(pulse(0, (t, ("job", "x"), 1), (0, 1, str(t)), 1))
+                    if program == GENERAL:
+                        rows.extend(pulse("accesses", (t, ("job", "x"), 1), (0, 1, str(t)), 1))
                     else:
-                        rows.extend(pulse(2, t, ("job", "x"), 1))
+                        rows.extend(pulse("replies", t, ("job", "x"), 1))
                 await db.advance(rows)
                 assert await db.peek("retry", 1) == expected
 
@@ -96,11 +96,11 @@ def test_standing(workers):
         used = Counter()
         previous = ([], [], [])
         rng = Random(33)
-        async with server((ROOT / "standing.ddp").read_text(), 4, workers) as db:
+        async with server((ROOT / "standing.ddp").read_text(), ("requests", "quotes", "cut", "blocked"), workers) as db:
             for t, (orders, quotes, blocked) in enumerate(freight(), 1):
                 current = (orders, quotes, [((), ())] if blocked else [])
-                batch = [*pulse(2, (), t, t)]
-                for channel, old, new in zip((0, 1, 3), previous, current, strict=True):
+                batch = [*pulse("cut", (), t, t)]
+                for channel, old, new in zip(("requests", "quotes", "blocked"), previous, current, strict=True):
                     batch.extend(changes(channel, old, new))
                 previous = current
                 rng.shuffle(batch)
@@ -138,9 +138,9 @@ def test_stable(workers):
         last = {}
         start = {}
         captured = {}
-        async with server((ROOT / "stable.ddp").read_text(), 2, workers) as db:
+        async with server((ROOT / "stable.ddp").read_text(), ("offers", "stamp"), workers) as db:
             for t, offers in enumerate(snapshots, 1):
-                await db.advance([*changes(0, last.items(), offers.items()), *pulse(1, (), t, t)])
+                await db.advance([*changes("offers", last.items(), offers.items()), *pulse("stamp", (), t, t)])
                 for i, v in offers.items():
                     if last.get(i) != v:
                         start[i] = t
@@ -159,14 +159,14 @@ def test_silent_frontier(workers):
     # alone must close a scheduled result at its own time in that gap.
     async def check():
         program = (ROOT / "stable.ddp").read_text().replace("(start, 2) add", "(start, 900000) add")
-        async with asyncio.timeout(10), server(program, 2, workers) as db:
+        async with asyncio.timeout(10), server(program, ("offers", "stamp"), workers) as db:
             tail = await db.tail("captured")
-            await db.advance([(0, Update(1, 4)), (0, Update(2, 7)), *pulse(1, (), 1, 1)])
+            await db.advance([("offers", Update(1, 4)), ("offers", Update(2, 7)), *pulse("stamp", (), 1, 1)])
             assert not tail.drain(1)
             await db.request("""open
-feed mw 0 1 val=4 diff=-1 time=900001
-seal mw 0 1000001
-seal mw 1 1000001
+feed mw offers 1 val=4 diff=-1 time=900001
+seal mw offers 1000001
+seal mw stamp 1000001
 spin
 shut""")
             assert tail.drain(1000000) == [Update(2, (7, 1, 900001), 1, 900001)]
@@ -177,14 +177,26 @@ shut""")
 
 def test_first(workers):
     async def check():
-        async with server((ROOT / "first.ddp").read_text(), 2, workers) as db:
+        async with server((ROOT / "first.ddp").read_text(), ("offers", "stamp"), workers) as db:
             await db.advance(
-                [(0, Update("a", "4", 2)), (0, Update("b", "1")), (0, Update("b", "2")), *pulse(1, (), 1, 1)]
+                [
+                    ("offers", Update("a", "4", 2)),
+                    ("offers", Update("b", "1")),
+                    ("offers", Update("b", "2")),
+                    *pulse("stamp", (), 1, 1),
+                ]
             )
             assert not await db.peek("captured", 1)
-            await db.advance([(0, Update("a", "4", -1)), (0, Update("b", "2", -1)), *pulse(1, (), 2, 2)])
             await db.advance(
-                [(0, Update("a", "4", -1)), (0, Update("a", "3")), (0, Update("b", "1", -1)), *pulse(1, (), 3, 3)]
+                [("offers", Update("a", "4", -1)), ("offers", Update("b", "2", -1)), *pulse("stamp", (), 2, 2)]
+            )
+            await db.advance(
+                [
+                    ("offers", Update("a", "4", -1)),
+                    ("offers", Update("a", "3")),
+                    ("offers", Update("b", "1", -1)),
+                    *pulse("stamp", (), 3, 3),
+                ]
             )
             assert set(await db.peek("captured", 3)) == {Update("a", ("4", 2)), Update("b", ("1", 2))}
 

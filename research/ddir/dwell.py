@@ -19,11 +19,11 @@ assert CLOCK != DELAY
 
 
 async def measure(program, size, workers):
-    async with server(program, 2, workers) as db:
-        changes = [(0, Update(i, 4)) for i in range(size)]
+    async with server(program, ("offers", "stamp"), workers) as db:
+        changes = [("offers", Update(i, 4)) for i in range(size)]
         times = []
         for t in range(1, 38):
-            batch = [*changes, *pulse(1, (), t, t)]
+            batch = [*changes, *pulse("stamp", (), t, t)]
             start = perf_counter()
             await db.advance(batch)
             times.append((perf_counter() - start) * 1000)

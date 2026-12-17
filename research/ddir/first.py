@@ -6,8 +6,8 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 
 from mz_workflows.ddir.bridge import cuts
-from mz_workflows.ddir.codec import Update, term
-from mz_workflows.ddir.server import server
+from mz_workflows.ddir.codec import Update
+from mz_workflows.ddir.server import pulse, server
 from mz_workflows.runtime.prefix import connect
 from tests.conftest import DEFAULT_URL
 from tests.reference.db import scratch
@@ -28,7 +28,10 @@ async def run(url):
             UNION ALL
             SELECT 'eligible', 'A', price::text FROM latest WHERE price <= 5""")
         sql.execute("CREATE DEFAULT INDEX ON input_rows")
-        async with await connect(sql.info.dsn) as source, server((ROOT / "first.ddp").read_text(), 2) as db:
+        async with (
+            await connect(sql.info.dsn) as source,
+            server((ROOT / "first.ddp").read_text(), ("offers", "stamp")) as db,
+        ):
             stream = source.cursor().stream("SUBSCRIBE input_rows WITH (PROGRESS)")
             assert isinstance(stream, AsyncGenerator)
             async with aclosing(stream), aclosing(cuts(stream)) as batches:
@@ -43,24 +46,12 @@ async def run(url):
                     if not batch.rows:
                         continue
                     t = batch.time
-                    commands = ["open"]
+                    updates = [*pulse("stamp", (), t, t)]
                     for channel, row in batch.rows:
-                        assert channel == 1 and row.key == ("eligible", "A") and row.value == "4"
+                        assert channel == "rows" and row.key == ("eligible", "A") and row.value == "4"
                         seen.append((t, row.diff))
-                        commands.append(f"feed mw 0 {term('A')} val={term(row.value)} diff={row.diff} time={t}")
-                    # Use actual Materialize time for both event and frontier.
-                    # Leave t+1 open, even if the next source cut is adjacent.
-                    commands.extend(
-                        [
-                            f"feed mw 1 tuple() val={t} time={t}",
-                            f"feed mw 1 tuple() val={t} diff=-1 time={t + 1}",
-                            f"seal mw 0 {t + 1}",
-                            f"seal mw 1 {t + 1}",
-                            "spin",
-                            "shut",
-                        ]
-                    )
-                    await db.request("\n".join(commands))
+                        updates.append(("offers", Update("A", row.value, row.diff)))
+                    await db.advance(updates, through=t)
                     if len(seen) >= 2:
                         assert seen == [(seen[0][0], 1), (t, -1)] and seen[0][0] < t
                         receipt = await db.peek("captured", t)

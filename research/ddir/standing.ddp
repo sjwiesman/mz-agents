@@ -10,10 +10,10 @@
 -- The adapter would have to project source fields into these typed tuples.
 type Request = (int, int, int, int, int);
 type Booking = (int, int, int, int);
-let requests_in = input 0 : (int, Request); -- id -> lane, pallets, max price, rank, deadline
-let quotes_in = input 1 : (int, (int, int));    -- lane -> quote price, total pallet slots
-let cut = input 2 : ((), int);             -- one timestamp for receipt provenance
-let blocked = input 3 : ((), ()) | distinct; -- either source still loading
+let requests_in = input "requests" : (int, Request); -- id -> lane, pallets, max price, rank, deadline
+let quotes_in = input "quotes" : (int, (int, int));    -- lane -> quote price, total pallet slots
+let cut = input "cut" : ((), int);             -- one timestamp for receipt provenance
+let blocked = input "blocked" : ((), ()) | distinct; -- either source still loading
 
 -- Multiple rows for one key, even identical rows, make it unsafe to
 -- act. Preserve the instruction while the price is unknown. If either

@@ -63,13 +63,22 @@ Query `mw.workflow_outputs` for live results and `mw.decision_status` for the la
 
 ## Read the dataflow
 
-[The runtime](src/mz_workflows/ddir/engine.py) loads these files in order. Each file explains its inputs and why the next relation is needed.
+Start with the [shared types](src/mz_workflows/ddir/types.ddp). An `Owner` identifies a workflow and its driver key. A `NodeKey` adds the question that the owner asked. A worker receives an `AssignmentId` that pairs its slot with the epoch when it took the job. The [runtime](src/mz_workflows/ddir/engine.py) loads the rules below as one program.
 
 1. [Check source revisions](src/mz_workflows/ddir/resolver.ddp) and [identify ready rows](src/mz_workflows/ddir/inputs.ddp).
 2. [Reconcile stock](src/mz_workflows/ddir/samples.ddp) and [bind permanent decisions](src/mz_workflows/ddir/admission.ddp).
 3. [Attach nodes](src/mz_workflows/ddir/nodes.ddp), [compare receipts](src/mz_workflows/ddir/receipts.ddp) and [find the first stale read](src/mz_workflows/ddir/graph.ddp).
 4. [Find authorized operations](src/mz_workflows/ddir/providers.ddp), [apply local changes](src/mz_workflows/ddir/allocations.ddp) and [check rolling budgets](src/mz_workflows/ddir/budgets.ddp).
 5. [Assign free workers](src/mz_workflows/ddir/assignment.ddp). A later cut incorporates each reply once subscription progress covers the Materialize read taken after its arrival.
+
+To trace a read, follow the named `evidence` input from `Completion.changes` into `nodes.ddp`. The bridge sends a tuple in `ReadInput` field order. The dataflow turns it into `Present`, `Missing` or `Blocked`. In `graph.ddp`, `same_absence` matches only a saved `Missing` read whose key remains unoccupied. A JSON `null` is a present value.
+
+When changing these types, preserve field order at the Python boundary and check variant order wherever `min` chooses a winner. To check the [Python field order and planner round trips](tests/ddir/test_program.py), build the planner alongside the debug server and run the tests.
+
+```sh
+cargo build --locked --manifest-path vendor/differential-dataflow/Cargo.toml -p interactive --bin ddir-plan
+uv run pytest -q tests/ddir/test_program.py
+```
 
 ## SQL reference guide
 

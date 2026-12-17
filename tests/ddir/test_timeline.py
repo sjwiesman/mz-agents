@@ -18,7 +18,7 @@ def test_reply_fences():
         events = asyncio.Queue()
         slot = Slot(1, asyncio.Queue())
         first, second, third = [asyncio.get_running_loop().create_future() for _ in range(3)]
-        changed = Cut(105, [(1, Update(("price", "West"), "5"))])
+        changed = Cut(105, [("rows", Update(("price", "West"), "5"))])
         for event in (
             slot,
             Cut(100, []),
@@ -50,9 +50,9 @@ def test_deadlines_inside_a_frontier_jump(workers):
         async with server(program(3), INPUTS, workers) as db:
             assignments = await db.tail("assigned")
             start = 1_800_000_000_000
-            changes = [(3, Update("orders", ("quote", "@quote")))]
-            changes.extend((7, Update(i)) for i in range(3))
-            changes.extend((1, Update(("orders", k), k)) for k in "abc")
+            changes = [("bindings", Update("orders", ("quote", "@quote")))]
+            changes.extend(("slots", Update(i)) for i in range(3))
+            changes.extend(("rows", Update(("orders", k), k)) for k in "abc")
             await db.advance(changes, start)
             jobs = assignments.drain(start)
             assert len(jobs) == 3
@@ -63,16 +63,16 @@ def test_deadlines_inside_a_frontier_jump(workers):
                 owner, _ = job.value
                 assert isinstance(owner, tuple)
                 due = start + (500 if owner[1] == "a" else 900)
-                changes.extend(pulse(8, job.key, (), reply))
-                changes.extend(pulse(9, ticket, owner, reply))
-                changes.extend(pulse(4, ticket, (("quote", ""), ("", due, 0)), reply))
+                changes.extend(pulse("done", job.key, (), reply))
+                changes.extend(pulse("replies", ticket, owner, reply))
+                changes.extend(pulse("returns", ticket, (("quote", ""), ("", due, 0)), reply))
             await db.advance(changes, reply)
             assert not [r for r in assignments.drain(reply) if r.diff > 0]
 
             # Closing a million milliseconds in one seal must preserve both
             # assignment pins. A withdrawal exactly at expiry cancels c.
             end = start + 1_000_000
-            await db.advance([(1, Update(("orders", "c"), "c", -1, start + 900))], end)
+            await db.advance([("rows", Update(("orders", "c"), "c", -1, start + 900))], end)
             assigned = [r for r in assignments.drain(end) if r.diff > 0]
             assert sorted((r.time, r.value) for r in assigned) == [
                 (start + 500, (("quote", "a"), ("quote", "a"))),
@@ -97,13 +97,13 @@ def test_restock_at_receipt_time():
             key = ("stock", "item")
             await db.advance(
                 [
-                    (1, Update(key, "empty")),
-                    (15, Update(key, ("sku", 0, 1))),
-                    (1, Update(("orders", "a"), "cart")),
-                    (3, Update("orders", ("buy", "@buy"))),
-                    (7, Update(1)),
-                    (23, Update("hold")),
-                    (25, Update((), ("run", "shortage"))),
+                    ("rows", Update(key, "empty")),
+                    ("limits", Update(key, ("sku", 0, 1))),
+                    ("rows", Update(("orders", "a"), "cart")),
+                    ("bindings", Update("orders", ("buy", "@buy"))),
+                    ("slots", Update(1)),
+                    ("local_names", Update("hold")),
+                    ("nonce", Update((), ("run", "shortage"))),
                 ],
                 100,
             )
@@ -111,20 +111,20 @@ def test_restock_at_receipt_time():
             request = (1, "hold", "item", "target", 0, -1)
             await db.advance(
                 [
-                    *pulse(8, (1, 100), (), 200),
-                    *pulse(9, 1, ("buy", "a"), 200),
-                    *pulse(4, 1, (q, ("", 0, 0)), 200),
-                    *pulse(11, 1, (q, (1, "r", request, 1, "")), 200),
-                    *pulse(24, 1, (q, ("r", "target", "sku", 1)), 200),
+                    *pulse("done", (1, 100), (), 200),
+                    *pulse("replies", 1, ("buy", "a"), 200),
+                    *pulse("returns", 1, (q, ("", 0, 0)), 200),
+                    *pulse("intents", 1, (q, (1, "r", request, 1, "")), 200),
+                    *pulse("quotes", 1, (q, ("r", "target", "sku", 1)), 200),
                 ],
                 200,
             )
             await db.advance(
                 [
-                    (1, Update(key, "empty", -1, 201)),
-                    (1, Update(key, "restocked", 1, 201)),
-                    (15, Update(key, ("sku", 0, 1), -1, 201)),
-                    (15, Update(key, ("sku", 1, 1), 1, 201)),
+                    ("rows", Update(key, "empty", -1, 201)),
+                    ("rows", Update(key, "restocked", 1, 201)),
+                    ("limits", Update(key, ("sku", 0, 1), -1, 201)),
+                    ("limits", Update(key, ("sku", 1, 1), 1, 201)),
                 ],
                 300,
             )

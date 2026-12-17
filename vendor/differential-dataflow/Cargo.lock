@@ -107,7 +107,7 @@ dependencies = [
 [[package]]
 name = "corgi"
 version = "0.1.0"
-source = "git+https://github.com/frankmcsherry/WIP?rev=ad6e38cd260a19aa56baa1aa009cd4422c64502f#ad6e38cd260a19aa56baa1aa009cd4422c64502f"
+source = "git+https://github.com/frankmcsherry/WIP?rev=b63ff6eb30e5b89b2381c371493d771b73bfa3af#b63ff6eb30e5b89b2381c371493d771b73bfa3af"
 dependencies = [
  "bytemuck",
  "serde",

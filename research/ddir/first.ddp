@@ -4,8 +4,8 @@
 -- means there is no offer. Ignore ambiguous IDs even when both payloads
 -- are identical. The view must remove offers when a source is unready.
 type Bytes = List(int);
-let offers = input 0 : (Bytes, Bytes);
-let stamp = input 1 : ((), int);             -- one pulse per changed source time
+let offers = input "offers" : (Bytes, Bytes);
+let stamp = input "stamp" : ((), int);             -- one pulse per changed source time
 let counts = offers | map((id, _) -> (id, ())) | count;
 
 -- Each cut has a single opening state. Two changes at the same source

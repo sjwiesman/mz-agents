@@ -1,10 +1,10 @@
--- 4. Give workflow outputs the same read contract as application inputs.
+-- What would a read of another workflow see?
 --
--- First compare saved payloads. A later pass follows producer validity.
--- An existing driver with no complete result must block its readers.
--- A missing driver, on the other hand, supplies a real negative answer.
-let completed_nodes = graph | filter((_, (v, _, _)) -> (v len, 0) gt)
-    | map((n, (v, _, _)) -> (n, v));
+-- For a reactive quote, the order announces a key before a price is ready.
+-- A reader must wait for that price. Only after the order disappears can it
+-- conclude there is no quote. Here we collect candidate values. We check
+-- their producers below before letting a worker use them.
+let completed_nodes = graph(n, Node { result = Completed(value), .. }) |- (n, value);
 -- A repeated declaration in different children makes the decision
 -- ambiguous even when the two calls used identical payloads.
 let publishable = anchors - (anchors | map(((o, q), _) -> (o, q))
@@ -13,39 +13,46 @@ let completed = completed_nodes | join(publishable, ((o, _), (v, _)) -> (o, v));
 -- Permanent outputs have no live producer. An unbound key, including
 -- one awaiting a decision, remains an observable absence until it closes.
 let driver_names = present | map(((fn, k), _) -> (fn, k));
-let reactive = driver_names - (driver_names | join(final_names, (fn, (k, _)) -> (fn, k)));
+let reactive = driver_names - (driver_names(fn, k) * final_names(fn, _) |- (fn, k));
 let output_keys = reactive
     | join(names, (fn, (k, name)) -> ((name, k), (fn, k)));
 let outputs = completed + terminal | map(((fn, k), v) -> (fn, (k, v)))
     | join(names, (_, ((k, v), name)) -> ((name, k), v));
+
+-- A read of quotes[A17] depends on the root that supplied the quote.
+-- Remember that link even when the price still looks right. Its producer
+-- might be waiting for fresh evidence.
 let producers = output_keys | map((k, o) -> (o, k))
     | join(attached, (_, (k, n)) -> (k, n));
 let announced = output_keys | map((k, _) -> (k, ()));
-let unfinished = announced - (announced | join(outputs, (k, _) -> (k, ())));
+let unfinished = announced - (announced(k, ()) * outputs(k, _) |- (k, ()));
+
+-- Unavailability has two scopes. A loading source blocks every key. A
+-- duplicate or unfinished answer blocks just one key. Neither permits a
+-- worker to infer absence.
 let blocked_views = blocked_sources + (blocked_workflows | join(names, (_, (_, name)) -> (name, ())));
 let all_rows = unique_rows + outputs;
 let unusable = duplicates + unfinished;
 let occupied_keys = (counts | map((k, _) -> (k, ()))) + announced + (outputs | map((k, _) -> (k, ()))) | distinct;
 
--- 5. Validate local evidence at its original position.
+-- Does each saved read still agree with the world?
 --
--- Changing East cannot touch a quote that read only West. Keep positions
--- so an early change of destination can trigger a new run even when a
--- later West read is blocked. Empty bytes stand for no answer. JSON null
--- is four bytes, so a missing row and a present null stay distinct.
-let questions = current_reads | map((o, (p, s, k, v, b)) -> ((s, k), (o, p, v, b)));
-let unavailable = (questions | join(unusable, (_, ((o, p, _, _), _)) -> ((o, p), ())))
-    + (questions | map(((s, _), (o, p, _, _)) -> (s, (o, p)))
-        | join(blocked_views, (_, (op, _)) -> (op, ()))) | distinct;
-let same_value = questions
-    | join(all_rows, (_, ((o, p, v, b), actual)) -> ((o, p), (v, b, actual)))
-    | filter((_, (v, b, actual)) -> ((b, 0) eq, (v, actual) eq) all)
-    | map((op, _) -> (op, ()));
-let missing = questions - (questions | join(occupied_keys, (k, (q, _)) -> (k, q)));
-let same_absence = missing
-    | filter((_, (_, _, v, b)) -> ((b, 0) eq, (v len, 0) eq) all)
-    | map((_, (o, p, _, _)) -> ((o, p), ()));
-let positions = questions | map((_, (o, p, _, _)) -> ((o, p), ()));
+-- Changing East cannot affect a quote that read only West. Positions matter
+-- too. If the destination changed to East before the read of West, the
+-- worker can take a new path even while West is blocked.
+let questions = current_reads(node, Read { position, source, key, .. })
+    |- ((source, key), (node, position));
+let unavailable = (questions(row, slot) * unusable(row, _) |- (slot, ()))
+    + (questions((source, _), slot) * blocked_views(source, _) |- (slot, ())) | distinct;
+
+-- Missing is evidence that a key was absent. Blocked is a promise to try
+-- again when the key becomes readable. It matches neither a value nor an
+-- absence. A saved value can match the bytes and still be unavailable.
+let same_value = current_reads(node, Read { position, source, key, result = Present(value) })
+    * all_rows((source, key), value) |- ((node, position), ());
+let same_absence = current_reads(node, Read { position, source, key, result = Missing() })
+    * !occupied_keys((source, key), _) |- ((node, position), ());
+let positions = questions | map((_, slot) -> (slot, ()));
 let mismatches = positions - same_value - same_absence;
 
 -- Internal calls use the same comparison. A different complete child
@@ -53,25 +60,30 @@ let mismatches = positions - same_value - same_absence;
 -- means demand must follow the call down, never run past that call.
 let by_child = current_links
     | map(((o, q), (p, child, expected, _)) -> ((o, child), (((o, q), p), expected)));
-let equal_child = by_child | join(completed_nodes, (_, ((np, v), actual)) -> (np, (v, actual)))
-    | filter((_, (v, actual)) -> (v, actual) eq) | map((np, _) -> (np, ()));
+let equal_child = by_child(child, (slot, Completed(value))) * completed_nodes(child, value)
+    |- (slot, ());
 let call_slots = by_child | map((_, (np, _)) -> (np, ()));
 let different_child = call_slots - equal_child;
+
+-- A local issue belongs to one position in a proof. Callers depend on a
+-- helper inside their owner. Consumers depend on a row produced by another
+-- owner. Invalidation follows both relationships.
 let local = receipt_issues + mismatches + unavailable + different_child | distinct;
 let callers = by_child | map((child, (np, _)) -> (child, np));
-let consumers = questions | join(producers, (_, ((n, p, _, _), producer)) -> (producer, (n, p)));
+let consumers = questions(row, slot) * producers(row, producer) |- (producer, slot);
 
--- Delay each change to max(its timestamp, due). Replacing a timer at
--- or before its deadline cancels the wake, even across a frontier jump.
-let timers = graph | filter((_, (_, due, _)) -> (due, 0) gt)
-    | map((n, (_, due, _)) -> (n, due));
+-- Delay both changes of a timer to its deadline. Withdrawal before
+-- the deadline cancels the wakeup. A late timer wakes immediately.
+let timers = graph | filter((_, node : Node) -> (node.deadline, 0) gt)
+    | map((n, node : Node) -> (n, node.deadline));
 let awake = timers | delay((_, due) -> due) | map((n, _) -> (n, ()));
-let gaps = graph | filter((_, (_, _, gap)) -> (gap, 1) eq) | map((n, _) -> (n, ()));
+let gaps = graph | filter((_, node : Node) -> (node.gap, 1) eq) | map((n, _) -> (n, ()));
 
--- 6. A stale descendant invalidates the caller even before we know if
--- its answer will change. Propagate that fact up both kinds of edge.
--- When a new child proof yields the same answer, these contributions
--- retract. The unchanged parent becomes valid without a Python call.
+-- Which answers can we still trust?
+--
+-- A stale descendant invalidates its callers before we know whether its
+-- answer will change. If the new child proof yields the same answer, the
+-- invalidation retracts. The parent becomes valid without a Python call.
 let bad_local = local | map(((n, _), _) -> (n, ()));
 invalidate: {
     let via_child = bad | join(callers, (_, (_, np)) -> (np, ()));
@@ -80,11 +92,16 @@ invalidate: {
     set bad = bad_local + awake + gaps + indirect | distinct;
 }
 let invalid = invalidate::bad;
-let reusable = completed_nodes - (completed_nodes | join(invalid, (n, (v, _)) -> (n, v)));
+
+-- A worker can reuse a completed helper even while its root is stale. Only
+-- a valid root with unambiguous declarations can supply live output.
+let reusable = completed_nodes - (completed_nodes(n, v) * invalid(n, _) |- (n, v));
 let live = reusable | join(publishable, ((o, _), (v, _)) -> (o, v));
 let stale_outputs = producers | map((k, n) -> (n, k)) | join(invalid, (_, (k, _)) -> (k, ()));
 
--- Every dynamic lookup uses these arrangements at the assignment epoch.
+-- engine.invoke reads these indexes at the assignment epoch. The wire name
+-- duplicates also covers unfinished and stale outputs. A worker must check
+-- it and the source's blocked flag before trusting a row or its absence.
 output "rows" = all_rows;
 output "duplicates" = unusable + stale_outputs | distinct;
 output "blocked" = blocked_views;
@@ -92,43 +109,54 @@ output "reuse" = reusable;
 
 -- The last complete answer is diagnostic only. A confirmed withdrawal
 -- clears it. A suspension leaves it visible with valid = false.
-var previous : ((List(int), List(int)), List(int));
+var previous : (Owner, Json);
 let clear = (completed | map((o, _) -> (o, ()))) + gone;
-let standing = previous - (previous | join(clear, (o, (v, _)) -> (o, v))) + completed;
+let standing = previous - (previous(o, v) * clear(o, _) |- (o, v)) + completed;
 set previous = standing;
 output "live" = live;
 output "standing" = standing;
 
--- 7. Seal an explicitly requested step only when its whole root proof
--- agrees with the current world. The root suspends at this call, so no
--- later slot can contribute. A second ordinary use stays live. Unlike
--- cached calls, a sealed value survives withdrawal of its owner.
-var sealed : (((List(int), List(int)), (List(int), List(int))), List(int));
-let requests = current_links | filter((_, (_, _, _, seal)) -> (seal, 1) eq);
-let safe = requests - (requests | join(invalid, (n, (r, _)) -> (n, r)));
-let proposals = safe | map(((o, _), (_, q, v, _)) -> ((o, q), v));
-let additions = proposals - (proposals | join(sealed, (k, (v, _)) -> (k, v)));
+-- A seal freezes the result of an explicit step. Only a root whose evidence
+-- still holds can authorize one. It suspended at this call, so no later
+-- work influenced the choice. An ordinary call to the same helper stays
+-- reactive. A seal survives withdrawal of its owner.
+var sealed : (NodeKey, Json);
+let requests = current_links | filter((_, edge : Edge) -> (edge.seal, 1) eq);
+let safe = requests - (requests(n, r) * invalid(n, _) |- (n, r));
+let proposals = safe((o, _), Edge { child, expected = Completed(value), .. }) |- ((o, child), value);
+
+-- The first seal for a question wins. Resume the suspended run even if the
+-- seal already existed so the worker can read it and continue.
+let additions = proposals - (proposals(k, v) * sealed(k, _) |- (k, v));
 let seals = sealed + additions;
 set sealed = seals;
 output "seals" = seals;
 let resume = requests | map((n, _) -> (n, ()));
 
--- 8. Follow only the first broken position from each eligible root.
+-- Where should repair begin?
 --
--- A stale producer has its own driver, so its consumer waits. An internal
--- child has no driver, so its parent must request that child. A changed
--- answer from a valid child instead tells the parent to run its own code.
+-- Only the earliest broken position matters. Everything after it could
+-- disappear on the next run. A stale producer has its own driver, so the
+-- consumer waits. An internal helper has no driver, so demand follows the
+-- call down to it. A valid but different answer wakes the caller itself.
 let issues = local + invalidate::via_child + invalidate::via_output | distinct;
 let first = issues | map(((n, p), _) -> (n, p)) | min | map(np -> (np, ()));
 let blocked = unavailable + invalidate::via_output | distinct;
 let waits = first | join(blocked, ((n, _), _) -> (n, ()));
-let incomplete = graph | filter((_, (v, _, _)) -> (v len, 0) eq) | map((n, _) -> (n, ()));
+let incomplete = graph(n, Node { result = Suspended(), .. }) |- (n, ());
 let follow = invalid + incomplete | distinct;
 let descend = callers | join(follow, (child, (np, _)) -> (np, child))
     | join(first, ((n, _), (child, _)) -> (n, child));
+
+-- A node needs another turn if its evidence broke or it reached a step.
+-- Give the turn to the node itself only when it can make progress without
+-- waiting for a source or repairing a child.
 let wanted = invalid + resume | distinct;
-let stop_here = wanted - (wanted | join(waits, (n, _) -> (n, ())))
-    - (wanted | join(descend, (n, _) -> (n, ())));
+let stop_here = wanted - (wanted(n, ()) * waits(n, _) |- (n, ()))
+    - (wanted(n, ()) * descend(n, _) |- (n, ()));
+
+-- Start from owners that are still eligible. A retained proof alone cannot
+-- ask for work while its driver is ambiguous or unavailable.
 let starts = attached | join(eligible, (_, (n, _)) -> (n, ()));
 walk: {
     let next_node = visit | join(descend, (_, (_, child)) -> (child, ()));
@@ -138,9 +166,8 @@ walk: {
 -- A root always runs with the current driver. Helpers and ranges use the
 -- exact question already asked by their unchanged prefix.
 let actions = walk::visit | join(stop_here, (n, _) -> (n, ()));
-let helpers = actions | filter(((_, (_, args)), _) -> (args len, 0) gt)
-    | map(((o, q), _) -> (o, q));
+let helpers = actions((o, q), _) * invocations((o, q), Call()) |- (o, q);
 let rerun = actions | join(anchors, ((o, _), _) -> (o, ()));
-let fresh = eligible - (eligible | join(known, (o, (v, _)) -> (o, v)));
+let fresh = eligible - (eligible(o, v) * known(o, _) |- (o, v));
 let roots_due = fresh + (eligible | join(rerun, (o, (v, _)) -> (o, v)));
 let evaluations = helpers + (roots_due | map(((fn, k), v) -> ((fn, k), (fn, v))));

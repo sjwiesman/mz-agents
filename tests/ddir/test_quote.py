@@ -177,9 +177,9 @@ def test_closed_source_cuts():
         stream = cuts(rows())
         first = await anext(stream)
         assert first.time == 10
-        assert first.rows == [(1, Update(("limit", "x"), "4")), (1, Update(("limit", "x"), "8", -1))]
+        assert first.rows == [("rows", Update(("limit", "x"), "4")), ("rows", Update(("limit", "x"), "8", -1))]
         second = await anext(stream)
-        assert second.time == 11 and second.rows == [(1, Update(("input", "order"), "old", -1))]
+        assert second.time == 11 and second.rows == [("rows", Update(("input", "order"), "old", -1))]
         idle = await anext(stream)
         assert idle.time == 1999 and not idle.rows
 

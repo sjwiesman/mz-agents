@@ -4,22 +4,31 @@
 -- maximum. The lanes have separate names even when they share a budget.
 -- A quote identifies (lane, budget, partition), units, limit and window.
 -- Lane 0 pays for business work, 1 for a provider, 2 for cleanup.
-let costs = input 13 : (int, ((List(int), List(int)), (List(int), int, List(int),
-    (int, List(int), List(int)), int, int, int)));
-var prices : (((List(int), List(int)), (List(int), List(int))), (List(int), int, List(int),
-    (int, List(int), List(int)), int, int, int));
+struct Lane = { kind: int, budget: Text, bucket: Text };
+struct Cost = { lane: Lane, units: int, limit: int, window: Millis };
+struct Price = {
+    resource: Text, kind: int, target: Json, lane: Lane, units: int, limit: int, window: Millis
+};
+
+-- A price belongs to the declaration that justified it. Replacing a proof
+-- can change the price or remove the request entirely, even for a resource
+-- the worker has already seen.
+let costs = input "costs" : (Ticket, (Question, Price));
+var prices : (NodeKey, Price);
 let bids = owners | join(costs, (_, (o, (q, price))) -> ((o, q), price));
-let old_prices = prices - (prices | join(touched, (n, (v, _)) -> (n, v)));
+let old_prices = prices - (prices(n, v) * touched(n, _) |- (n, v));
 let current_prices = old_prices + bids | join(reach::keep, (n, (v, _)) -> (n, v));
 set prices = current_prices;
 
 -- Match a price to the exact offer, including the declaring owner.
 -- Cleanup needs the original provider quote even after the owner leaves.
 let price_index = current_prices
-    | map(((o, _), (r, kind, v, lane, units, cap, span)) -> ((r, o, kind, v), (lane, units, cap, span))) | distinct;
-let service_keys = offers | map((r, (o, (kind, _, _, v, _, _), _, _, _, _)) -> ((r, o, kind, v), ()));
+    | map(((o, _), (r, kind, v, lane, units, cap, span)) ->
+        ((r, o, ((), kind) branch Operation, v), (lane, units, cap, span))) | distinct;
+let service_keys = offers | map((r, offer : Offer) ->
+    ((r, offer.owner, offer.request.kind, offer.request.target), ()));
 let quoted = service_keys | join(price_index, ((r, _, _, _), (_, cost)) -> (r, cost));
-var cleanup_prices : (List(int), ((int, List(int), List(int)), int, int, int));
+var cleanup_prices : (Text, Cost);
 let clearing = undo | join(cleanup_prices, (r, (_, cost)) -> (r, cost));
 let requested_costs = quoted + clearing;
 output "limits" = requested_costs;
@@ -28,9 +37,13 @@ output "limits" = requested_costs;
 -- operation releases it without a charge. If a provider used less than
 -- quoted, only actual usage stays in the rolling window. A business quote
 -- always stays at face value. The worker cannot enlarge either amount.
-var outstanding : ((int, int), (List(int), ((int, List(int), List(int)), int, int, int)));
-let measured = input 14 : ((int, int), (int, int));
-let open_costs = outstanding - (outstanding | join(done, (id, (v, _)) -> (id, v)));
+var outstanding : (AssignmentId, (Text, Cost));
+let measured = input "measured" : (AssignmentId, (int, Millis));
+let open_costs = outstanding(id, v) * !done(id, _) |- (id, v);
+
+-- A completion with no measurement skipped delivery. A negative measurement
+-- means the provider gave no usage figure, so keep the full reservation as
+-- the charge. Zero is a real measurement.
 let billed = outstanding | join(measured, (id, ((_, ((lane, name, bucket), units, _, span)), (actual, paid))) ->
     (id, ((lane, name, bucket), units, actual, (paid, span) add)));
 let fixed = billed | filter((_, ((lane, _, _), _, actual, _)) -> ((lane, 0) eq, (actual, 0) lt) any)
@@ -38,38 +51,51 @@ let fixed = billed | filter((_, ((lane, _, _), _, actual, _)) -> ((lane, 0) eq, 
 let actual = billed - (billed | filter((_, ((lane, _, _), _, used, _)) -> ((lane, 0) eq, (used, 0) lt) any));
 let metered = actual | map((id, (lane, _, used, end)) -> (id, (lane, used, end)));
 
--- A charge is live on [settlement, expiry). Its scheduled retraction
--- releases room even when there are no source or worker updates.
-var paid : ((int, int), ((int, List(int), List(int)), int, int));
+-- The expiry is exclusive. When a charge leaves this window its state
+-- disappears. Progress releases room even on an idle source.
+var paid : (AssignmentId, (Lane, int, Millis));
 let charges = paid + fixed + metered;
 let retained_charges = charges - (charges | delay((_, (_, _, end)) -> end));
 set paid = retained_charges;
+
+-- A call in flight competes for the same room as a paid call. Counting both
+-- prevents a slow provider from letting another worker spend its
+-- reservation.
 let spent = (retained_charges | map((_, (lane, units, _)) -> (lane, units)))
     + (open_costs | map((_, (_, (lane, units, _, _))) -> (lane, units))) | sum;
 
--- Save a separate cleanup quote only for the currently applied hold.
+-- An owner may disappear before undo is needed. Keep the applied hold's
+-- provider quote for that case. A separate cleanup lane lets a release
+-- proceed even when ordinary work has used up its allowance.
 let taken = outstanding | map((_, pair) -> pair);
 let save = taken | join(applied)
-    | filter((_, (((lane, _, _), _, _, _), (_, (kind, _, _, _, _, _), _, _, _, _, _))) ->
-        ((lane, 1) eq, (kind, 1) eq) all)
+    | filter((_, (((lane, _, _), _, _, _), record : Record)) ->
+        ((lane, 1) eq, (record.request.kind, () inject Maintain) eq) all)
     | map((r, (((_, name, bucket), u, c, w), _)) -> (r, ((2, name, bucket), u, c, w)));
-set cleanup_prices = (cleanup_prices - (cleanup_prices | join(applied, (r, (v, _)) -> (r, v)))) + save;
+set cleanup_prices = (cleanup_prices - (cleanup_prices(r, v) * applied(r, _) |- (r, v))) + save;
 
 -- Compare against remaining room before adding a quote, so even a pair
 -- of large valid integers cannot overflow the capacity check. When two
 -- workers want the last token, admit at most one per lane in this epoch.
 -- Disjoint lanes still progress together. The next epoch sees all holds.
-let over_limit = requested_costs | filter((_, (_, u, c, _)) -> (u, c) gt) | map((r, _) -> (r, ()));
-let full = requested_costs | map((r, (lane, u, cap, _)) -> (lane, (r, u, cap)))
+let over_limit = requested_costs | filter((_, cost : Cost) -> (cost.units, cost.limit) gt) | map((r, _) -> (r, ()));
+let full = requested_costs | map((r, cost : Cost) -> (cost.lane, (r, cost.units, cost.limit)))
     | join(spent, (_, ((r, u, cap), used)) -> (r, (u, (cap, used) sub)))
     | filter((_, (u, room)) -> (u, room) gt) | map((r, _) -> (r, ()));
-let in_progress = busy - (busy | join(done, (id, (v, _)) -> (id, v)));
-let booked = in_progress | filter((_, (fn, _)) -> (fn len, 0) eq) | map((_, (_, r)) -> (r, ()));
+
+-- A resource already being served cannot take a second slot. Its current
+-- offer can still be read to check authorization immediately before
+-- delivery.
+let booked = held(_, Service(resource)) |- (resource, ());
 let denied_budget = over_limit + full + booked | distinct;
-let affordable = offers - (offers | join(denied_budget, (r, (v, _)) -> (r, v)));
+let affordable = offers(r, v) * !denied_budget(r, _) |- (r, v);
+
+-- A request that needs several lanes must win all of them. Using the same
+-- resource order in every lane lets the smallest contender make progress.
+-- Assignment reserves only the winners that actually get a worker.
 let races = requested_costs | join(affordable, (r, ((lane, _, _, _), _)) -> (lane, r));
 let first_in_lane = races | min;
 let defer = (races - first_in_lane) | map((_, r) -> (r, ())) | distinct;
-let funded = affordable - (affordable | join(defer, (r, (v, _)) -> (r, v)));
-let services = funded | map((r, _) -> (((0, 0) range, r), ((0, 0) range, r)));
-let demand = evaluations + services;
+let funded = affordable(r, v) * !defer(r, _) |- (r, v);
+let services = funded | map((r, _) -> (r inject Service, ("", r)));
+let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call))) + services;

@@ -19,7 +19,7 @@ def workers(request):
 def test_resolver(workers):
     async def check():
         rng = Random(713)
-        async with server(GENERAL, 1, workers) as db:
+        async with server(GENERAL, ("accesses",), workers) as db:
             heads = {}
             for epoch in range(1, 101):
                 changes = []
@@ -30,7 +30,12 @@ def test_resolver(workers):
                     checks = {k: rng.choice([0, epoch - 1, epoch - 1, epoch - 1, rng.randrange(epoch)]) for k in keys}
                     for k, seen in checks.items():
                         changes.extend(
-                            pulse(0, (ticket, ("key", str(k)), int(k in writes)), (seen, epoch, str(ticket)), epoch)
+                            pulse(
+                                "accesses",
+                                (ticket, ("key", str(k)), int(k in writes)),
+                                (seen, epoch, str(ticket)),
+                                epoch,
+                            )
                         )
                     if any(heads.get(k, (0, ""))[0] > seen for k, seen in checks.items()):
                         retry.add(Update(ticket))
@@ -49,25 +54,27 @@ def test_pins(workers):
         program = """
 -- Keep a rate by zone. An idle second input can still change the result
 -- until its frontier has passed the requested snapshot.
-let a = input 0 : (List(int), (int, List(int)));
-let b = input 1 : (List(int), (int, List(int)));
+let a = input "rates_a" : (List(int), (int, List(int)));
+let b = input "rates_b" : (List(int), (int, List(int)));
 output "rates" = a + b;
 """
-        async with server(program, 2, workers) as db:
+        async with server(program, ("rates_a", "rates_b"), workers) as db:
             tail = await db.tail("rates")
             old = ("北\n:🌾", (-(2**63), '{"price":4}'))
             new = (old[0], (2**63 - 1, '{"price":5}'))
             with pytest.raises(ServerError, match="not closed"):
                 await db.peek("rates", 1)
-            await db.advance([(0, Update(*old))])
+            await db.advance([("rates_a", Update(*old))])
             assert tail.drain(1) == [Update(*old, time=1)]
-            await db.advance([(0, Update(*old, diff=-1)), (0, Update(*new)), (1, Update("", (0, "")))])
+            await db.advance(
+                [("rates_a", Update(*old, diff=-1)), ("rates_a", Update(*new)), ("rates_b", Update("", (0, "")))]
+            )
             assert set(tail.drain(2)) == {Update(*old, -1, 2), Update(*new, 1, 2), Update("", (0, ""), 1, 2)}
             assert await db.peek("rates", 1, old[0]) == [Update(*old)]
             assert not await db.peek("rates", 1, "")
             assert await db.peek("rates", 2, "") == [Update("", (0, ""))]
             with pytest.raises(ServerError, match="cannot feed"):
-                await db.request("feed mw 1 list() val=tuple(1,list()) time=1")
+                await db.request("feed mw rates_b list() val=tuple(1,list()) time=1")
             await db.request("trim mw::rates 2")
             with pytest.raises(ServerError, match="read floor"):
                 await db.peek("rates", 1)
@@ -83,13 +90,13 @@ def test_bounds():
 
 def test_dependencies_and_compaction(workers):
     async def check():
-        async with server(GENERAL, 1, workers) as db:
+        async with server(GENERAL, ("accesses",), workers) as db:
             # Odd tickets win. Each even ticket loses its read, so its
             # proposed write cannot block the next ticket in this chain.
             changes = []
             for t in range(1, 33):
-                changes.extend(pulse(0, (t, ("cell", str(t - 1)), 0), (0, 1, ""), 1))
-                changes.extend(pulse(0, (t, ("cell", str(t)), 1), (0, 1, "same"), 1))
+                changes.extend(pulse("accesses", (t, ("cell", str(t - 1)), 0), (0, 1, ""), 1))
+                changes.extend(pulse("accesses", (t, ("cell", str(t)), 1), (0, 1, "same"), 1))
             await db.advance(changes)
             assert set(await db.peek("retry", 1)) == {Update(t) for t in range(2, 33, 2)}
             await db.advance()
@@ -99,7 +106,7 @@ def test_dependencies_and_compaction(workers):
             for e in range(3, 13):
                 batch = []
                 for ticket, seen in enumerate((0, e, e - 1), 1):
-                    batch.extend(pulse(0, (ticket, key, 1), (seen, e, "same"), e))
+                    batch.extend(pulse("accesses", (ticket, key, 1), (seen, e, "same"), e))
                 await db.advance(batch)
                 assert set(await db.peek("retry", e)) == {Update(1), Update(2)}
                 assert await db.peek("current", e, key) == [Update(key, (e, "same"))]
@@ -115,21 +122,19 @@ def test_dependencies_and_compaction(workers):
 
 def test_guarded_publication(workers):
     async def check():
-        # Use the installed channel numbers. No dependency on the
-        # isolated benchmark's renumbering or serial access format.
         probe = program(1) + '\noutput "winners" = owners;\noutput "versions" = latest;\n'
         async with server(probe, INPUTS, workers) as db:
             key = ("$input", "x")
             ready = ("$blocked", "prices")
-            await db.advance([*pulse(0, key, 1, 1)])
-            await db.advance([*pulse(0, key, 2, 2)])
-            await db.advance([*pulse(0, key, 3, 3)])
+            await db.advance([*pulse("edits", key, 1, 1)])
+            await db.advance([*pulse("edits", key, 2, 2)])
+            await db.advance([*pulse("edits", key, 3, 3)])
             await db.request("trim mw::versions 3")
             # One ABA, two failed checks in the same ticket, a read of
             # the newest version and an ordinary unguarded completion.
-            rows = [*pulse(0, ready, 4, 4)]
+            rows = [*pulse("edits", ready, 4, 4)]
             for t in range(1, 6):
-                rows.extend(pulse(9, t, ("job", str(t)), 4))
+                rows.extend(pulse("replies", t, ("job", str(t)), 4))
             for t, k, pin in [
                 (1, key, 1),
                 (2, key, 2),
@@ -138,7 +143,7 @@ def test_guarded_publication(workers):
                 (4, ready, 3),
                 (3, ("$input", "absent"), 3),
             ]:
-                rows.extend(pulse(6, k, (t, pin), 4))
+                rows.extend(pulse("checks", k, (t, pin), 4))
             await db.advance(reversed(rows))
             assert set(await db.peek("winners", 4)) == {Update(t, ("job", str(t))) for t in (3, 5)}
             await db.advance()

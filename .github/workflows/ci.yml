@@ -14,7 +14,8 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: '3.13'
-      - run: uv run --locked pytest -q tests/ddir/test_resolver.py tests/ddir/test_assignment.py tests/ddir/test_timeline.py research/ddir
+      - run: cargo build --locked --manifest-path vendor/differential-dataflow/Cargo.toml -p interactive --bin ddir-plan
+      - run: uv run --locked pytest -q tests/ddir/test_resolver.py tests/ddir/test_assignment.py tests/ddir/test_program.py tests/ddir/test_timeline.py research/ddir
 
   formal:
     runs-on: ubuntu-latest

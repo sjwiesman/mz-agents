@@ -17,6 +17,9 @@ FROM mirror
 ORDER BY kind, workflow, row_key, epoch DESC;
 CREATE INDEX mirror_heads_idx ON mirror_heads (kind, workflow, row_key);
 
+-- Only a currently justified reactive answer belongs in workflow_outputs.
+-- Readers that need the last known answer during repair use decision_status
+-- and check valid.
 CREATE MATERIALIZED VIEW workflow_outputs AS
 SELECT workflow || ':' || row_key AS owner, workflow, row_key, encoded, encoded::jsonb AS value
 FROM mirror_heads
@@ -46,12 +49,17 @@ CREATE TABLE delivery_log (
 );
 CREATE VIEW operation_history AS SELECT * FROM delivery_log WHERE kind <> 'observe';
 CREATE INDEX history_idx ON operation_history (operation);
+
+-- A refused update leaves the previous successful effect in place. A
+-- successful undo supersedes that effect with a null target.
 CREATE VIEW confirmed AS
 SELECT DISTINCT ON (resource) * FROM delivery_log
 WHERE status = 'result' AND kind <> 'observe'
 ORDER BY resource, epoch DESC;
 CREATE INDEX confirmed_idx ON confirmed (resource);
 
+-- A refusal is itself an observation answer. This view records the last
+-- response even after its reuse deadline has passed.
 CREATE VIEW answer_heads AS
 SELECT DISTINCT ON (resource) * FROM delivery_log
 WHERE kind = 'observe'
@@ -60,6 +68,9 @@ CREATE INDEX answers_idx ON answer_heads (resource);
 
 -- Bindings keep their original admission time even after a review.
 -- Application views may feed eligible outcomes back through input_rows.
+-- Here ticket identifies the admission across reviews. The epoch fields
+-- and mirror.epoch use the same Materialize millisecond timeline.
+-- A later resolution preserves the original admission timestamp.
 CREATE MATERIALIZED VIEW final_bindings AS
 SELECT workflow || ':' || row_key AS k, workflow, row_key,
        b->>'id' AS ticket, (b->>'start')::bigint AS epoch,
@@ -72,6 +83,9 @@ FROM (
 ) rows;
 CREATE INDEX binding_key ON final_bindings (workflow, row_key);
 
+-- An admission under review already owns its business key. Reviewers can
+-- see the proposal while ordinary readers of final_outputs still see no
+-- answer.
 CREATE VIEW pending_decisions AS
 SELECT ticket AS admission_id, workflow, row_key, epoch AS admitted_at,
        (body->>'request')::jsonb AS request, (body->>'encoded')::jsonb AS proposed
@@ -88,6 +102,9 @@ CREATE INDEX final_key ON final_outputs (workflow, row_key);
 CREATE TABLE registrations (prefix text, source text, field text, price_field text);
 CREATE VIEW capacities AS SELECT * FROM registrations;
 CREATE INDEX capacity_key ON capacities (prefix);
+
+-- Only live units reprice. A pending reservation keeps its original cost
+-- until the reviewer accepts or releases it.
 CREATE VIEW capacity_balances AS
 SELECT *, total * price + held AS used, supply - (total * price + held) AS available
 FROM (
