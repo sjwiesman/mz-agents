@@ -25,10 +25,11 @@ class Proposal(NamedTuple):
     shortage: str
 
 
-class Leg(NamedTuple):
+class LegInput(NamedTuple):
+    position: int
     lane: tuple[str, str]
-    consumed: int
-    credited: int
+    units: int
+    credit: int
 
 
 def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
@@ -43,8 +44,9 @@ def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
     for _, source, key, value, _ in proof.reads:
         yield from pulse("final_reads", ticket, ((source, key), int(value is None)), epoch)
     if fn.allocation:
-        for lane, leg in changes(app, fn, job.args).items():
-            yield from pulse("legs", ticket, Leg(lane, leg.consumed, leg.credited), epoch)
+        for i, leg in enumerate(changes(app, fn, job.args)):
+            lane = leg.capacity.prefix, leg.key
+            yield from pulse("legs", ticket, LegInput(i, lane, leg.units, int(leg.credit)), epoch)
     if pending:
         for label, result in pending.release.items():
             yield from pulse("branches", ticket, (label, result), epoch)

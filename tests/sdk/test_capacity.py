@@ -83,7 +83,7 @@ def test_local_grants_and_guard_coverage():
     req = pb.Declaration(action="hold", kind="maintain", payload=target)
     declaration = ledger.bind(take, req)
     assert declaration.can_update
-    assert declaration.allocation == {(stock.prefix, "warehouse"): 4}
+    assert declaration.allocation == (stock.consume("warehouse", 4),)
     req.kind = "commit"
     with pytest.raises(ProtocolError, match="lifecycle"):
         ledger.bind(take, req)

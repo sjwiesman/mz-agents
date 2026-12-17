@@ -5,7 +5,10 @@
 -- units needed in one lane, such as stock at one warehouse. The cart must
 -- get every leg or leave all balances alone.
 struct Quote = { resource: Text, target: Json, lane: Partition, units: int, provider: Text };
-let quotes_in = input "quotes" : (Ticket, (Question, Quote));
+struct QuoteInput = { position: int, resource: Text, target: Json, lane: Partition, units: int, provider: Text };
+let quote_terms = input "quotes" : (Ticket, (Question, QuoteInput));
+let quotes_in = quote_terms | map((t, (q, (_, r, v, k, n, provider))) -> ((t, q, r, v, k, provider), n))
+    | sum | map(((t, q, r, v, k, provider), n) -> (t, (q, (r, v, k, n, provider))));
 var quotes_saved : (NodeKey, Quote);
 let proposed_quotes = quotes_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
 let retained_quotes = quotes_saved - (quotes_saved(n, v) * touched(n, _) |- (n, v));

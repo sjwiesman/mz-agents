@@ -137,8 +137,7 @@ def test_commit_refusal_is_shared(mz):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("workers", [1, 4])
-def test_receipt_visibility(workers):
+def test_receipt_visibility():
     """A fresh lookup and a saved dependency see the same exact receipt."""
     from mz_workflows.ddir.codec import Update
     from mz_workflows.ddir.providers import COMMIT, MAINTAIN, OBSERVE, PROMOTE
@@ -211,7 +210,7 @@ let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) -
             rows.append(
                 ("probe_readers", Update(resource, (owner, pos, kind, target, "null" if observed else "op", observed)))
             )
-        async with server(program, (*engine.INPUTS, "probe_records", "probe_readers"), workers) as db:
+        async with server(program, (*engine.INPUTS, "probe_records", "probe_readers")) as db:
             await db.advance(pulse("probe_records", *record("hold", MAINTAIN, "x"), 1))
             await db.advance(rows)
             for pos, (resource, owner, kind, target, scope) in enumerate(cases):

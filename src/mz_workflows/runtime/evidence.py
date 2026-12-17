@@ -9,7 +9,7 @@ from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.spans import Ranges, check_answer, check_edges, check_question
 from mz_workflows.saga import verify_saga
-from mz_workflows.sdk.app import App, Function, encode
+from mz_workflows.sdk.app import App, Demand, Function, encode
 from mz_workflows.sdk.policy import Quotes, quotes
 from mz_workflows.sdk.spans import SPAN, Span
 
@@ -30,7 +30,7 @@ class Declaration(NamedTuple):
     awaited: bool = False
     promote_ms: int | None = None
     can_update: bool = True
-    allocation: dict[tuple[str, str], int] | None = None
+    allocation: tuple[Demand, ...] | None = None
 
 
 class Observation(NamedTuple):
@@ -138,7 +138,7 @@ class Ledger:
             costs,
             promote_ms=delay,
             can_update=action.local or action.updater is not None,
-            allocation=self.app.demands(action, declaration.payload),
+            allocation=self.app.requirements(action, declaration.payload),
         )
 
     def answer(self, declaration: pb.Declaration, row: tuple | None) -> pb.Answer:

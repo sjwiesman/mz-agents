@@ -338,15 +338,27 @@ class App:
         return register
 
     def demands(self, action: Action, raw: str) -> dict[tuple[str, str], int] | None:
-        """Only a registered policy can charge capacity. SQL derives releases from prior receipts."""
+        """Return the totals of a registered action policy for inspection."""
+        terms = self.requirements(action, raw)
+        if terms is None:
+            return None
+        totals = {}
+        for need in terms:
+            k = need.capacity.prefix, need.key
+            totals[k] = totals.get(k, 0) + need.units
+        return totals
+
+    def requirements(self, action: Action, raw: str) -> tuple[Demand, ...] | None:
+        """Validate callback output and bigint bounds before differential summation."""
         if not action.local:
             return None
         if action.inverse_of:
-            return {}
+            return ()
         assert action.allocation
         value = action.payload.validate_json(raw, strict=True)
         units: dict[tuple[str, str], int] = {}
-        for need in action.allocation(value):
+        terms = tuple(action.allocation(value))
+        for need in terms:
             if not isinstance(need, Demand) or self.capacities.get(need.capacity.prefix) is not need.capacity:
                 raise ValueError("expected consumption of a registered capacity")
             if need.credit:
@@ -357,7 +369,7 @@ class App:
             units[k] = integer(units.get(k, 0) + need.units, minimum=1)
         if not units:
             raise ValueError("empty allocation")
-        return units
+        return terms
 
     def observable(
         self,

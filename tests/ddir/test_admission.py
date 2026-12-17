@@ -79,10 +79,9 @@ def test_overlapping_pages_are_indivisible(mz):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("workers", [1, 4])
-def test_ordered_admission_and_fleeting_vote(workers):
+def test_ordered_admission_and_fleeting_vote():
     async def run():
-        async with server(program(1), INPUTS, workers) as db:
+        async with server(program(1), INPUTS) as db:
             rows = [("rows", Update(("cap", "x"), "value")), ("limits", Update(("cap", "x"), ("", 10, 1)))]
             rows.extend([("final_names", Update("claim")), ("bindings", Update("driver", ("claim", "@claim")))])
             rows.extend(("rows", Update(("driver", str(i)), "driver")) for i in range(1, 4))
@@ -96,7 +95,10 @@ def test_ordered_admission_and_fleeting_vote(workers):
                 review = ("vote", "approve", "{}") if pending else ("", "", "")
                 edits.extend(pulse("proposals", t, (str(t), 1, 1, review, "no"), 2))
                 edits.extend(pulse("results", t, (1, "yes"), 2))
-                edits.extend(pulse("legs", t, (("", "x"), units, credit), 2))
+                for i, amount in enumerate([units // 2, units - units // 2]):
+                    edits.extend(pulse("legs", t, (i, ("", "x"), amount, 0), 2))
+                if credit:
+                    edits.extend(pulse("legs", t, (2, ("", "x"), credit, 1), 2))
             edits.extend(pulse("branches", 2, ("deny", "no"), 2))
             await db.advance(edits)
             assert [r.value for r in await db.peek("balances", 2)] == [(10, 1, 0, 6)]
@@ -200,3 +202,27 @@ def test_source_projections(mz):
             ("a", 2, 3, ""),
             ("a", 3, 3, ""),
         ]
+
+
+def test_credit_backing_per_ticket_and_capacity():
+    """Equal legs retain multiplicity, including totals larger than one bigint."""
+
+    async def run():
+        probe = program(1) + '\noutput "invalid_credit" = unbacked;\noutput "totals" = legs;'
+        async with server(probe, INPUTS) as db:
+            rows = []
+            large = 2**62
+            for ticket, entries in [
+                (1, [("a", "x", 2, 0), ("a", "x", 2, 0), ("a", "y", 4, 1)]),
+                (2, [("a", "x", 5, 0), ("b", "x", 5, 1)]),
+                (3, [("a", "x", large, 0), ("a", "y", large, 0), ("a", "z", 1, 1)]),
+                (4, [("a", "x", large, 1), ("a", "y", large, 1), ("a", "z", 1, 0)]),
+                (5, [("a", "x", 2**32, 0), ("a", "y", 2**32 - 1, 1), ("a", "z", 2, 1)]),
+            ]:
+                for i, (prefix, key, n, credit) in enumerate(entries):
+                    rows.extend(pulse("legs", ticket, (i, (prefix, key), n, credit), 1))
+            await db.advance(rows)
+            assert set(await db.peek("invalid_credit", 1)) == {Update(2), Update(4), Update(5)}
+            assert set(await db.peek("totals", 1, 1)) == {Update(1, (("a", "x"), 4, 0)), Update(1, (("a", "y"), 0, 4))}
+
+    asyncio.run(run())

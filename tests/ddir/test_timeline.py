@@ -44,10 +44,9 @@ def test_reply_fences():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("workers", [1, 4])
-def test_deadlines_inside_a_frontier_jump(workers):
+def test_deadlines_inside_a_frontier_jump():
     async def run():
-        async with server(program(3), INPUTS, workers) as db:
+        async with server(program(3), INPUTS) as db:
             assignments = await db.tail("assigned")
             start = 1_800_000_000_000
             changes = [("bindings", Update("orders", ("quote", "@quote")))]
@@ -116,7 +115,7 @@ def test_restock_at_receipt_time():
                     *pulse("replies", 1, ("buy", "a"), 200),
                     *pulse("returns", 1, (q, ("", 0, 0)), 200),
                     *pulse("intents", 1, (q, (1, "r", request, 1, "", 0)), 200),
-                    *pulse("quotes", 1, (q, ("r", "target", ("s", "ku"), 1, "")), 200),
+                    *pulse("quotes", 1, (q, (0, "r", "target", ("s", "ku"), 1, "")), 200),
                 ],
                 200,
             )

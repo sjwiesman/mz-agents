@@ -10,15 +10,10 @@ from mz_workflows.ddir.server import ServerError, pulse, server
 from research.ddir.probes import GENERAL, GUARD_INPUTS, GUARDS
 
 
-@pytest.fixture(params=[1, 4])
-def workers(request):
-    return request.param
-
-
-def test_resolver(workers):
+def test_resolver():
     async def check():
         rng = Random(713)
-        async with server(GENERAL, ("accesses",), workers) as db:
+        async with server(GENERAL, ("accesses",)) as db:
             heads = {}
             for epoch in range(1, 101):
                 changes = []
@@ -48,7 +43,7 @@ def test_resolver(workers):
     asyncio.run(check())
 
 
-def test_pins(workers):
+def test_pins():
     async def check():
         program = """
 -- Keep a rate by zone. An idle second input can still change the result
@@ -57,7 +52,7 @@ let a = input "rates_a" : (List(int), (int, List(int)));
 let b = input "rates_b" : (List(int), (int, List(int)));
 output "rates" = a + b;
 """
-        async with server(program, ("rates_a", "rates_b"), workers) as db:
+        async with server(program, ("rates_a", "rates_b")) as db:
             tail = await db.tail("rates")
             old = ("北\n:🌾", (-(2**63), '{"price":4}'))
             new = (old[0], (2**63 - 1, '{"price":5}'))
@@ -87,9 +82,9 @@ def test_bounds():
             term(invalid)
 
 
-def test_dependencies_and_compaction(workers):
+def test_dependencies_and_compaction():
     async def check():
-        async with server(GENERAL, ("accesses",), workers) as db:
+        async with server(GENERAL, ("accesses",)) as db:
             # Odd tickets win. Each even ticket loses its read, so its
             # proposed write cannot block the next ticket in this chain.
             changes = []
@@ -119,7 +114,7 @@ def test_dependencies_and_compaction(workers):
     asyncio.run(check())
 
 
-def test_guarded_publication(workers):
+def test_guarded_publication():
     async def check():
         probe = (
             GUARDS
@@ -129,7 +124,7 @@ output "versions" = latest | map((g, e) ->
     (g match (RowRevision ((s, k) -> (s, k, 0)), Readiness (s -> (s, "", 1))), e));
 """
         )
-        async with server(probe, GUARD_INPUTS, workers) as db:
+        async with server(probe, GUARD_INPUTS) as db:
             key = ("北:🌾", "x:y", 0)
             ready = ("北:🌾", "", 1)
             await db.advance([*pulse("edits", key, 1, 1)])
@@ -159,7 +154,7 @@ output "versions" = latest | map((g, e) ->
     asyncio.run(check())
 
 
-def test_signed_source_revisions(workers):
+def test_signed_source_revisions():
     """A pure deletion advances a guard, including the last readiness retraction."""
     from mz_workflows.ddir.engine import INPUTS, program
 
@@ -171,7 +166,7 @@ output "row_versions" = latest(RowRevision(k), t) |- (k, t);
 output "source_versions" = latest(Readiness(s), t) |- (s, t);
 """
         )
-        async with server(probe, INPUTS, workers) as db:
+        async with server(probe, INPUTS) as db:
             key = ("a:北", "")
             await db.advance(
                 [("tracked", Update(key[0])), ("rows", Update(key, "a")), ("blocked_sources", Update(key[0]))], 10

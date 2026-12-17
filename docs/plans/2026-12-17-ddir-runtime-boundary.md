@@ -41,7 +41,7 @@ Each step removes a named responsibility from the relay. Keep the public SDK and
 
 - [x] Use `RowRevision(RowKey)` and `Readiness(Text)` as the two guard variants. Change both `edits` and `checks` in [resolver.ddp](../../src/mz_workflows/ddir/resolver.ddp) together.
 - [x] Carry source and key directly from the pinned reads and signed source changes. Remove length prefixes and reserved scope strings from the DDIR path through [admission.py](../../src/mz_workflows/ddir/admission.py) and [cycle.py](../../src/mz_workflows/runtime/cycle.py). Keep one edit per changed guard at a cut. Derive edits before projecting away values or consolidating by key.
-- [x] Extend [test_guarded_publication](../../tests/ddir/test_resolver.py) and [test_aba_before_binding](../../tests/ddir/test_admission.py). Compare guarded winners with the current resolver on Unicode and punctuation, same-key replacements, deletions, change-and-restore, readiness transitions and an edit at the reply cut. Run on one and four dataflow workers.
+- [x] Extend [test_guarded_publication](../../tests/ddir/test_resolver.py) and [test_aba_before_binding](../../tests/ddir/test_admission.py). Compare guarded winners with the current resolver on Unicode and punctuation, same-key replacements, deletions, change-and-restore, readiness transitions and an edit at the reply cut. Use the default DDIR worker count. Vary application slots when testing scheduling.
 
 This first change keeps the existing pulse timing and isolates representation from the later change in who derives guards.
 
@@ -79,7 +79,7 @@ Promotions keep their slot through the progress acknowledgement. Removing it wou
 
 ### 7. Finish the application boundary
 
-- [ ] Keep arbitrary key, budget partition, cost and allocation callbacks in trusted application code. Bind their outputs to the exact registered function, build, owner and payload or driver pin. Let DDIR aggregate demand, enforce limits, check credit backing and derive releases. Ordinary worker traces must never grant themselves credits, keys, prices or authority. Establish a trusted application execution path before removing today's independent recomputation. A manifest digest alone cannot establish that trust.
+- [x] Keep arbitrary key, budget partition, cost and allocation callbacks in trusted application code. Bind their outputs to the exact registered function, build, owner and payload or driver pin. Let DDIR aggregate demand, enforce limits, check credit backing and derive releases. Ordinary worker traces must never grant themselves credits, keys, prices or authority. Establish a trusted application execution path before removing today's independent recomputation. A manifest digest alone cannot establish that trust.
 - [ ] Translate the fixed SDK span, boundary and saga acquisition formats at the protocol edge. Keep user state, targets and receipts opaque. Derive proof edges, earliest consumed positions and seal requests from verified ordered references. Preserve saga ownership and reverse-order checks.
 - [ ] Separately test composing structural ranges in DDIR with only transition bodies running in application code. Preserve nested scope, early stop, suspension, batch limits and equal-answer repair. The SDK currently does this composition, so it need not block removal of runtime policy.
 

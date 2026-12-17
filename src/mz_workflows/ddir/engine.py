@@ -122,6 +122,15 @@ class ReadInput(NamedTuple):
     blocked: int
 
 
+class QuoteInput(NamedTuple):
+    position: int
+    resource: str
+    target: str
+    lane: tuple[str, str]
+    units: int
+    provider: str
+
+
 class EdgeInput(NamedTuple):
     position: int
     child: Question
@@ -172,8 +181,10 @@ class Completion:
                 if d.allocation:
                     provider = app.actions[d.action].applied_by
                     resource = digest("resource", [provider.name, d.key]) if provider else ""
-                    for lane, n in d.allocation.items():
-                        yield from pulse("quotes", ticket, (q, (d.resource, d.payload, lane, n, resource)), epoch)
+                    for i, term in enumerate(d.allocation):
+                        lane = term.capacity.prefix, term.key
+                        quote = QuoteInput(i, d.resource, d.payload, lane, term.units, resource)
+                        yield from pulse("quotes", ticket, (q, quote), epoch)
             for cost in costs(node):
                 yield from pulse("costs", ticket, (q, cost), epoch)
             for intent in intents(node):

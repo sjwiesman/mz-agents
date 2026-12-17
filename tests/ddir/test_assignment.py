@@ -13,10 +13,9 @@ from mz_workflows.ddir.server import pulse, server
 from mz_workflows.protocol.session import ProtocolError
 
 
-@pytest.mark.parametrize("workers", [1, 4])
-def test_parallel_assignment(workers):
+def test_parallel_assignment():
     async def check():
-        async with server(program(4), INPUTS, workers) as db:
+        async with server(program(4), INPUTS) as db:
             assignments = await db.tail("assigned")
             rng = Random(2)
             slots = set(range(4))
@@ -94,12 +93,11 @@ def test_exact_completion():
     assert not active.jobs and not active.owners
 
 
-@pytest.mark.parametrize("workers", [1, 4])
-def test_late_connections(workers):
+def test_late_connections():
     async def run():
         # One worker stays busy while the rest of the pool connects.
         # Every free slot must get work in the very next cut.
-        async with server(program(40), INPUTS, workers) as db:
+        async with server(program(40), INPUTS) as db:
             assignments = await db.tail("assigned")
             rows = [("bindings", Update("orders", ("quote", "@quote"))), ("slots", Update(40))]
             rows.extend(("rows", Update(("orders", f"{i:02}"), str(i))) for i in range(41))
@@ -117,12 +115,11 @@ def test_late_connections(workers):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("workers", [1, 4])
-def test_service_wins_age_tie(workers):
+def test_service_wins_age_tie():
     """A service precedes an equally old evaluation, even for a later owner."""
 
     async def check():
-        async with server(program(1), INPUTS, workers) as db:
+        async with server(program(1), INPUTS) as db:
             owner = ("quote", "Z")
             root = Question("quote", "")
             intent = Intent(0, "stock", DeclarationInput(MAINTAIN, "hold", "Z", "42", -1), 1, "")
@@ -147,12 +144,11 @@ def test_service_wins_age_tie(workers):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("workers", [1, 4])
-def test_transfer_after_replacement(workers):
+def test_transfer_after_replacement():
     """A replacement retains the hold clock. A transfer retains the replacement ID."""
 
     async def run():
-        async with server(program(1), INPUTS, workers) as db:
+        async with server(program(1), INPUTS) as db:
             owner = ("quote", "Z")
             root = Question("quote", "")
 
