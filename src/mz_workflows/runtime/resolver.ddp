@@ -1,14 +1,14 @@
 -- Can a worker publish what it decided at its assignment pin?
 --
--- One active worker owns each (workflow, row key). The pump accepts
--- one reply matching that exact slot, epoch and owner. A new assignment
+-- One active worker owns each (workflow, row key). Intake joins
+-- each completion to its assigned slot, epoch and owner. A new assignment
 -- for the same owner sees the closing state of its predecessor's cut.
 -- No other reply can write this owner while its worker is away.
 --
 -- Source edits are different. A price can change at 6 and return to
 -- its original value at 7. A permanent decision made at 5 and returned
 -- at 8 must still lose. Keep the latest revision even after a deletion.
-let replies = input "replies" : (Ticket, Owner);
+let replies = wire_replies;
 
 -- Replace just the edited entries. Include this cut's source changes
 -- before testing replies. Absence from the index means never edited.

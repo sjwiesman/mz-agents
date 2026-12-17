@@ -1,0 +1,12 @@
+output "evaluate" = assigned(id, (Evaluate(o), q)) |- (id, (o, q));
+output "service" = assigned(id, (Service(r), _)) |- (id, r);
+struct Command = {
+    operation: Text, owner: Owner, kind: int, name: Text, key: Text,
+    target: Text, old: Text, receipt: Text, limit: int
+};
+output "send" = commands | map((id, ((op, (_, (owner, (kind, name, key, target, _, _),
+        old, receipt, _, _))), limit)) ->
+    (id, Command { operation = op, owner, kind = kind enlist unweave .0 head,
+        name, key, target, old, receipt, limit }));
+output "skip" = authorize(id, _) * checking(id, _) * !granted(id, _) |- (id, ());
+output "transfer" = granted(id, _) * !commands(id, _) |- (id, ());

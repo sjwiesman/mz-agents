@@ -9,8 +9,9 @@ from examples.workflows.trading.app import Trade, app as trading
 from mz_workflows import App, Ctx, FinalPage, Until
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.evidence import Ledger
+from mz_workflows.runtime.evidence import final_values
 from mz_workflows.sdk.worker import evaluate
+from tests.protocol.relay import terminal
 
 
 class Item(BaseModel):
@@ -62,29 +63,28 @@ def test_wire_alternatives():
     async def exchange(_):
         raise AssertionError("unexpected lookup")
 
-    result = asyncio.run(evaluate(trading, job, exchange))
-    [trace] = result.nodes
+    trace = terminal(trading, job).final
     assert trace.pending.source == "app.trade_resolutions"
     assert trace.pending.accept == "approved"
     assert trace.pending.release["expired"] == trade.receipt("expired").model_dump_json()
     assert trace.otherwise == trade.receipt("insufficient").model_dump_json()
-    Ledger(trading, job).verify(result)
+    final_values(trading.functions[job.fn], trace, job.args)
     for invalid in ("app.limits", "app.next_requests", "unknown"):
         trace.pending.source = invalid
         with pytest.raises(ProtocolError, match="pending"):
-            Ledger(trading, job).verify(result)
+            final_values(trading.functions[job.fn], trace, job.args)
     trace.pending.source = "app.trade_resolutions"
     for invalid in ("", "  ", "rejected"):
         trace.pending.accept = invalid
         with pytest.raises(ProtocolError, match="pending"):
-            Ledger(trading, job).verify(result)
+            final_values(trading.functions[job.fn], trace, job.args)
     trace.pending.accept = "approved"
     trace.pending.release["expired"] = '"unknown"'
     with pytest.raises(ValueError):
-        Ledger(trading, job).verify(result)
+        final_values(trading.functions[job.fn], trace, job.args)
     trace.ClearField("otherwise")
     with pytest.raises(ProtocolError, match="fallback"):
-        Ledger(trading, job).verify(result)
+        final_values(trading.functions[job.fn], trace, job.args)
 
 
 def test_plain_condition():
@@ -106,13 +106,13 @@ def test_plain_condition():
         raise AssertionError("unexpected lookup")
 
     job = pb.Invoke(owner="review:item", fn="review", args=Item(units=1, price=1).model_dump_json())
-    result = asyncio.run(evaluate(app, job, exchange))
-    assert result.nodes[0].pending.source == "app.status"
-    assert result.nodes[0].pending.release["lost"] == "null"
-    Ledger(app, job).verify(result)
-    result.nodes[0].otherwise = "null"
+    trace = terminal(app, job).final
+    assert trace.pending.source == "app.status"
+    assert trace.pending.release["lost"] == "null"
+    final_values(app.functions[job.fn], trace, job.args)
+    trace.otherwise = "null"
     with pytest.raises(ProtocolError, match="fallback"):
-        Ledger(app, job).verify(result)
+        final_values(app.functions[job.fn], trace, job.args)
 
 
 def test_condition_requires_authorized_view_and_distinct_labels():

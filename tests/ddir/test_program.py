@@ -7,20 +7,17 @@ from collections import Counter
 
 import pytest
 
-from mz_workflows.ddir import inputs
-from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, program
-from mz_workflows.ddir.inputs import (
-    Assignment,
+from mz_workflows.runtime import engine, inputs
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.inputs import (
+    AssignmentId,
     BoundaryInput,
-    Completion,
+    Command,
     DeclarationInput,
-    EdgeInput,
     Intent,
     LegInput,
     NodeInput,
     Price,
-    Proposal,
     ProviderReply,
     Question,
     QuoteInput,
@@ -28,12 +25,11 @@ from mz_workflows.ddir.inputs import (
     Reference,
     Review,
 )
-from mz_workflows.ddir.providers import Answer, History, Offer, Request
-from mz_workflows.ddir.server import binary, pulse, server
-from mz_workflows.runtime.evidence import Declaration, Observation, Proof
-from mz_workflows.runtime.spans import Ranges
+from mz_workflows.runtime.providers import Answer, History
+from mz_workflows.runtime.server import binary, pulse, server
 from mz_workflows.saga import Acquisition
 from mz_workflows.sdk.spans import SPAN, Boundary, Span
+from research.ddir.direct import INPUTS, program
 from research.ddir.probes import GENERAL, GUARDS
 
 PROGRAM = program(1)
@@ -45,6 +41,7 @@ def test_operation_tags():
 
 
 def test_inputs():
+    assert sorted(re.findall(r'\binput "(\w+)"', engine.program(1))) == list(engine.INPUTS)
     # Every input must be sealed, including inputs with no rows this epoch.
     assert sorted(re.findall(r'\binput "(\w+)"', PROGRAM)) == list(INPUTS)
 
@@ -57,30 +54,28 @@ def test_inputs():
         Acquisition,
         NodeInput,
         ReadInput,
-        EdgeInput,
+        Command,
         Reference,
         BoundaryInput,
         LegInput,
         QuoteInput,
-        Proposal,
         Review,
         Answer,
         DeclarationInput,
         Intent,
-        Offer,
         Price,
         History,
         ProviderReply,
-        Request,
+        AssignmentId,
     ],
 )
 def test_field_order(record):
-    prefix = "Wire" if record in (Request, Intent, Offer) else ""
-    fields = PROGRAM.split(f"struct {prefix}{record.__name__} = {{", 1)[1].split("}", 1)[0]
+    prefix = "Wire" if record is Intent else ""
+    fields = engine.program(1).split(f"struct {prefix}{record.__name__} = {{", 1)[1].split("}", 1)[0]
     assert tuple(re.findall(r"(\w+)\s*:", fields)) == tuple(record.__annotations__)
 
 
-@pytest.mark.parametrize("program", [GUARDS, PROGRAM, GENERAL], ids=["resolver", "workflow", "general"])
+@pytest.mark.parametrize("program", [GUARDS, engine.program(1), GENERAL], ids=["resolver", "workflow", "general"])
 def test_round_trip(program, tmp_path):
     planner = binary().with_name("ddir-plan")
     if not planner.exists():
@@ -165,7 +160,6 @@ def test_composition_from_leaf_boundaries(stop):
     async def run():
         async with server(PROGRAM, INPUTS) as db:
             owner = ("quote", "a")
-            job = Assignment(1, 1, owner, "quote", "{}")
             await db.advance(
                 [
                     ("bindings", Update("orders", ("quote", "@quote"))),
@@ -177,21 +171,27 @@ def test_composition_from_leaf_boundaries(stop):
             left = parent.half()
             leaf = left.half()
             boundary = Boundary(stop, 5, "5")
-            first = Proof(SPAN, leaf.encode(), boundary.encode())
-            answer = boundary.encode() if stop else None
-            pair = Proof(SPAN, left.encode(), answer, children={0: first.eid})
-            nodes = [first]
+            from dataclasses import astuple
+
+            edits = [*pulse("done", (1, 1), (), 2), *pulse("replies", 1, owner, 2)]
+            for handle, s in (("p", parent), ("l", left), ("a", leaf)):
+                q = Question(SPAN, s.encode())
+                edits.extend(pulse("local_handles", (1, q), handle, 2))
+                b = inputs.boundary_input(boundary if s == leaf else None)
+                edits.extend(pulse("ranges", 1, (q, astuple(s), b, 0), 2))
+            for q, child in [
+                (Question("quote", ""), "p"),
+                (Question(SPAN, parent.encode()), "l"),
+                (Question(SPAN, left.encode()), "a"),
+            ]:
+                edits.extend(pulse("calls", 1, (q, (0, child)), 2))
             if not stop:
-                blocked = Proof(SPAN, left.half(boundary).encode(), None, gap=True)
-                nodes.append(blocked)
-                pair.children[1] = blocked.eid
-            whole = Proof(SPAN, parent.encode(), answer, children={0: pair.eid})
-            root = Proof("quote", "{}", "5" if stop else None, children={0: whole.eid})
-            ranges: Ranges = {first.eid: (leaf, boundary), pair.eid: (left, None), whole.eid: (parent, None)}
-            if not stop:
-                ranges[nodes[1].eid] = (left.half(boundary), None)
-            reply = Completion(job, [*nodes, pair, whole, root], {}, ranges)
-            edits = list(inputs.changes(reply, 1, 2))
+                right = left.half(boundary)
+                q = Question(SPAN, right.encode())
+                edits.extend(pulse("local_handles", (1, q), "b", 2))
+                edits.extend(pulse("ranges", 1, (q, astuple(right), inputs.boundary_input(None), 1), 2))
+                edits.extend(pulse("calls", 1, (Question(SPAN, left.encode()), (1, "b")), 2))
+            edits.extend(pulse("returns", 1, (Question("quote", ""), NodeInput("5" if stop else "", 0, 0)), 2))
             key = (owner, (SPAN, parent.encode()))
             # Structural results never enter DDIR, even through the caller's handle.
             assert not any(name == "references" for name, _ in edits)
@@ -241,7 +241,7 @@ output "frozen" = calls(t, (_, Edge { position, seal = 1, .. })) |- (t, position
                         1,
                     )
                 )
-                rows.extend(pulse("calls", 1, (q, EdgeInput(pos + 1, str(pos))), 1))
+                rows.extend(pulse("calls", 1, (q, (pos + 1, str(pos))), 1))
             await db.advance(rows)
             assert await db.peek("used", 1) == [Update(1, (4, "op"))]
             assert await db.peek("frozen", 1) == [Update(1, 9)]
@@ -250,8 +250,8 @@ output "frozen" = calls(t, (_, Edge { position, seal = 1, .. })) |- (t, position
 
 
 def test_provider_events_release_the_original_slot():
-    job = Assignment(2, 7, ("", "stock"), "", "stock")
-    done = list(pulse("done", (2, 7), (), 19))
+    job = AssignmentId(2, 7)
+    done = list(pulse("service_done", (2, 7), (), 19))
     assert list(inputs.changes(inputs.Settlement(job), 3, 19)) == done
     for channel, outcome in [("reports", 0), ("settlements", ProviderReply(0, "refused", 0))]:
         assert list(inputs.changes(inputs.Settlement(job, outcome), 3, 19)) == [
@@ -261,21 +261,35 @@ def test_provider_events_release_the_original_slot():
 
 
 def test_requests_share_one_ticket_and_preserve_json():
-    job = Assignment(2, 7, ("quote", "A"), "quote", "{}")
-    node = Proof("quote", "{}", "null")
-    quotes = {"business": ("cap", "A", 2), "provider": ("cap", "A", 3)}
-    node.declarations.append(Declaration(0, "r", "maintain", "hold", "k", "null", quotes, promote_ms=0))
-    node.observations.append(Observation(1, "o", "ask", '["西"]', (False, ""), {"provider": ("cap", "A", 1)}))
-    edits = list(inputs.changes(Completion(job, [node], {}), 3, 19))
-    q = Question("quote", "")
-    expected = [
-        ("done", (2, 7), ()),
-        ("replies", 3, job.owner),
-        ("returns", 3, (q, NodeInput("null", 0, 0))),
-        ("intents", 3, (q, Intent(0, "r", DeclarationInput(inputs.MAINTAIN, "hold", "k", "null", 0), 0, ""))),
-        ("costs", 3, (q, Price("r", inputs.MAINTAIN, "null", (0, "cap", "A"), 2))),
-        ("costs", 3, (q, Price("r", inputs.MAINTAIN, "null", (1, "cap", "A"), 3))),
-        ("intents", 3, (q, Intent(1, "o", DeclarationInput(inputs.OBSERVE, "ask", "", '["西"]', -1), 0, "", 2))),
-        ("costs", 3, (q, Price("o", inputs.OBSERVE, '["西"]', (1, "cap", "A"), 1))),
-    ]
-    assert Counter(edits) == Counter(row for name, key, value in expected for row in pulse(name, key, value, 19))
+    from mz_workflows import App, Budget, Ctx
+    from mz_workflows.protocol import runtime_pb2 as pb
+    from tests.ddir.test_quote import Order
+    from tests.protocol.relay import Relay
+
+    app = App("quotes")
+    driver = app.view("orders", "id", Order)
+    cap = Budget("cap", 10, 500, partition=lambda *_: "A", units=lambda *_: 2)
+
+    @app.action(key=lambda _: "k", budget=cap, calls=cap)
+    async def hold(value: str) -> str:
+        return "ok"
+
+    @app.observable(calls=cap)
+    async def ask(zone: str) -> str:
+        return zone
+
+    @app.workflow(over=driver, commit=[hold], observes=[ask])
+    async def quote(ctx: Ctx, row: Order) -> str:
+        ctx.commit(hold, "null")
+        return await ctx.observe(ask, row.zone)
+
+    relay = Relay(app, pb.Invoke(owner="quote:A", fn="quote", args='{"boxes":1,"zone":"西"}'))
+    asyncio.run(relay.run())
+    prices = [v for v in relay.values("price") if isinstance(v, Price)]
+    assert Counter((v.kind, v.target, v.lane) for v in prices) == Counter(
+        [
+            (inputs.COMMIT, '"null"', (0, "cap", "A")),
+            (inputs.COMMIT, '"null"', (1, "cap", "A")),
+            (inputs.OBSERVE, '["西"]', (1, "cap", "A")),
+        ]
+    )

@@ -10,7 +10,6 @@ from psycopg import AsyncConnection, sql
 from pydantic import TypeAdapter
 
 from .codec import Change, Update
-from .deployment import install as install
 from .inputs import Review, source_change
 
 

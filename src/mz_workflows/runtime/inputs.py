@@ -1,0 +1,206 @@
+"""Encode signed source rows and worker events in DDP declaration order."""
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import NamedTuple
+from uuid import uuid4
+
+from mz_workflows.sdk.spans import Boundary
+
+from .codec import Change, Update
+from .server import pulse
+
+# These tags cross the boundary as the Operation enum in receipts.ddp. Undo appears in
+# application history as a maintain operation with no target. Stock samples never enter that
+# history.
+OBSERVE, MAINTAIN, COMMIT, PROMOTE, UNDO, SAMPLE = range(6)
+
+
+class AssignmentId(NamedTuple):
+    slot: int
+    epoch: int
+
+
+@dataclass(frozen=True)
+class Evaluation:
+    id: AssignmentId
+    owner: tuple[str, str]
+    fn: str
+    args: str
+
+
+@dataclass(frozen=True)
+class Service:
+    id: AssignmentId
+
+
+class Command(NamedTuple):
+    operation: str
+    owner: tuple[str, str]
+    kind: int
+    name: str
+    key: str
+    target: str
+    old: str
+    receipt: str
+    limit: int
+
+
+@dataclass
+class Slot:
+    number: int
+    jobs: asyncio.Queue[Evaluation | Service] = field(default_factory=asyncio.Queue)
+    delivery: asyncio.Queue[Command | str] = field(default_factory=lambda: asyncio.Queue(1))
+    epoch: int | None = None
+    closed: bool = False
+
+
+@dataclass
+class Authorize:
+    id: AssignmentId
+
+
+@dataclass
+class Stage:
+    rows: list[Change]
+
+
+@dataclass
+class Completion:
+    id: AssignmentId
+    count: int
+
+
+class ProviderReply(NamedTuple):
+    success: int
+    value: str
+    usage: int
+
+
+@dataclass
+class Settlement:
+    """A provider reply, a stock count or no outcome for a skipped delivery."""
+
+    id: AssignmentId
+    outcome: ProviderReply | int | None = None
+
+
+class Question(NamedTuple):
+    fn: str
+    args: str
+
+
+type WorkerEvent = Slot | Authorize | Completion | Settlement
+
+
+def source_change(
+    diff: int, channel: str, source: str, key: str | None, payload: str, label: str | None, n: int | None, p: int | None
+) -> Change:
+    # A null key blocks the entire source, including keys absent from the snapshot.
+    if key is None:
+        return "blocked_sources", Update(source, (), diff)
+    match channel:
+        case "rows":
+            value = payload
+        case "limits" | "members" if n is not None and p is not None:
+            value = (payload, n, p)
+        case "labels" if label is not None:
+            value = (label, payload)
+        case _:
+            raise ValueError(f"invalid source event for {channel!r}")
+    return channel, Update((source, key), value, diff)
+
+
+def changes(event: WorkerEvent, ticket: int, epoch: int):
+    match event:
+        case Slot(number):
+            yield "slots", Update(number)
+        case Authorize(key):
+            yield from pulse("authorize", key, uuid4().hex, epoch)
+        case Completion(key, count):
+            yield from pulse("finish", key, (ticket, count), epoch)
+        case Settlement(key, outcome):
+            yield from pulse("service_done", key, (), epoch)
+            if isinstance(outcome, int):
+                yield from pulse("reports", key, outcome, epoch)
+            elif outcome is not None:
+                yield from pulse("settlements", key, outcome, epoch)
+
+
+class Review(NamedTuple):
+    source: str
+    accept: str
+    request: str
+
+
+class LegInput(NamedTuple):
+    position: int
+    lane: tuple[str, str]
+    units: int
+    credit: int
+
+
+class NodeInput(NamedTuple):
+    result: str
+    deadline: int
+    gap: int
+
+
+class ReadInput(NamedTuple):
+    position: int
+    source: str
+    key: str
+    value: str
+    blocked: int
+
+
+class QuoteInput(NamedTuple):
+    position: int
+    resource: str
+    target: str
+    lane: tuple[str, str]
+    units: int
+    provider: str
+
+
+class BoundaryInput(NamedTuple):
+    stopped: int
+    end: int
+    state: str
+
+
+class Reference(NamedTuple):
+    child: Question
+    result: str
+    boundary: BoundaryInput
+
+
+def boundary_input(b: Boundary | None) -> BoundaryInput:
+    if b is None:
+        return BoundaryInput(0, 0, "")
+    return BoundaryInput(int(b.stopped), b.end, b.state)
+
+
+class DeclarationInput(NamedTuple):
+    kind: int
+    name: str
+    key: str
+    target: str
+    delay: int
+
+
+class Intent(NamedTuple):
+    position: int
+    resource: str
+    request: DeclarationInput
+    awaited: int
+    expected: str
+    observed: int = 0
+
+
+class Price(NamedTuple):
+    resource: str
+    kind: int
+    target: str
+    lane: tuple[int, str, str]
+    units: int

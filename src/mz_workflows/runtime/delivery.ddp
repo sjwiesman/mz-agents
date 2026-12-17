@@ -17,7 +17,7 @@ var authorized : (AssignmentId, (Text, Reservation));
 let open_orders = authorized(id, v) * !done(id, _) |- (id, v);
 set authorized = open_orders + granted;
 
--- The absence of a send command returns the slot at the next fenced
+-- A skip or transfer returns the slot at the next fenced
 -- acknowledgment. Only an authorized promotion can then create a receipt.
 -- Transfer the original operation ID and retain a separate history ID.
 let transfers_due = authorized(id, (op, (r, offer))) * done(id, _) |- (id, (op, r, offer));
@@ -28,10 +28,7 @@ let bounds = outstanding | filter((_, (_, c : Cost)) -> (c.lane.kind, () inject 
     | map((id, (_, c : Cost)) -> (id, c.units));
 let unbounded = sends(id, v) * !bounds(id, _) |- (id, (v, -1));
 let commands = unbounded + (sends | join(bounds));
-output "delivery" = commands | map((id, ((op, (r, (owner, (kind, name, key, target, update, delay),
-        old, receipt, prior, since))), limit)) ->
-    (id, (op, r, WireOffer { owner, request = (kind enlist unweave .0 head, name, key, target, update, delay),
-        old, receipt, prior, since }, limit)));
+
 
 -- Each definitive external reply is attached to the original assignment.
 -- A missing measurement keeps the maximum charge. Zero is explicit.

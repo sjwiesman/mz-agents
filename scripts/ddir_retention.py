@@ -2,43 +2,43 @@
 
 import asyncio
 
-from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, LOOKUPS, TAILS, program
-from mz_workflows.ddir.server import ServerError, pulse, server
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.engine import INPUTS, LOOKUPS, TAILS, program
+from mz_workflows.runtime.server import ServerError, pulse, server
 from scripts.compare_runtime import resident_kib
 
 
 async def main():
     async with server(program(1), INPUTS) as db:
-        # Feed verified root shapes directly. No worker, mirror or business
-        # history contributes to the memory measurement.
+        # Each source change assigns a new root. Finish at the next cut
+        # with no mirror or provider history in the measurement.
         owner = ("quote", "a")
         question = ("quote", "")
         key = ("orders", "a")
-        rows = [("bindings", Update("orders", ("quote", "@quote")))]
-        for epoch in range(1, 2001):
-            value = str(epoch)
-            if epoch > 1:
-                rows.append(("rows", Update(key, str(epoch - 1), -1)))
+        rows = [("slots", Update(1)), ("bindings", Update("orders", ("quote", "@quote")))]
+        for turn in range(1, 2001):
+            epoch = turn * 2
+            value = str(turn)
+            if turn > 1:
+                rows.append(("rows", Update(key, str(turn - 1), -1)))
             rows.append(("rows", Update(key, value)))
-            rows.extend(pulse("replies", 1, owner, epoch))
-            rows.extend(pulse("returns", 1, (question, (value, 0, 0)), epoch))
-            rows.extend(pulse("evidence", 1, (question, (-1, *key, value, 0)), epoch))
-            rows.extend(pulse("done", (1, epoch - 1), (), epoch))
-            await db.advance(rows)
+            pin = await db.advance(rows)
+            assignment = (1, pin)
+            await db.stage([("end", Update(assignment, (1, "", (question, (value, 0, 0), 0, 0))))])
+            await db.advance(pulse("finish", assignment, (1, 1), epoch))
             rows = []
-            floor = 100 if 100 <= epoch <= 1000 else epoch
+            floor = 200 if 100 <= turn <= 1000 else epoch
             trims = [f"trim mw::{name} {epoch}" for name in (*TAILS, "witnesses")]
             trims.extend(f"trim mw::{name} {floor}" for name in LOOKUPS)
             await db.request("\n".join(["open", *trims, "shut"]))
-            if epoch in (100, 500, 1000, 1001, 1500, 2000):
+            if turn in (100, 500, 1000, 1001, 1500, 2000):
                 assert await db.peek("live", epoch) == [Update(owner, value)]
                 assert len(await db.peek("witnesses", epoch)) == 1
-                assert await db.peek("rows", floor, key) == [Update(key, (0, str(floor)))]
-                print(epoch, floor, resident_kib(), flush=True)
-            if epoch == 1001:
+                assert await db.peek("rows", floor, key) == [Update(key, (0, str(floor // 2)))]
+                print(turn, floor // 2, resident_kib(), flush=True)
+            if turn == 1001:
                 try:
-                    await db.peek("rows", 100, key)
+                    await db.peek("rows", 200, key)
                 except ServerError as exc:
                     assert "read floor" in str(exc)
                 else:

@@ -78,17 +78,17 @@ async def main():
 
             async def count(request):
                 response = await exchange(request)
-                stats["fetches"] += 1
-                stats["payload_bytes"] += request.ByteSize() + response.ByteSize()
+                stats["fetches"] += int(response is not None)
+                stats["payload_bytes"] += request.ByteSize() + (response.ByteSize() if response is not None else 0)
                 return response
 
             return await evaluate(app, invoke, count, *args)
 
         stack.enter_context(patch.object(worker, "evaluate", counted))
-        ddir = find_spec("mz_workflows.ddir") is not None
+        ddir = find_spec("mz_workflows.runtime.server") is not None
         if ddir:
-            from mz_workflows.ddir import engine
-            from mz_workflows.ddir.server import Server
+            from mz_workflows.runtime import engine
+            from mz_workflows.runtime.server import Server
 
             publish = engine.publish
             advance = Server.advance

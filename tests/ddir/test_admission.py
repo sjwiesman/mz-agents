@@ -7,10 +7,11 @@ import pytest
 from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
 from mz_workflows import App, Ctx
-from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, output_batches, program
-from mz_workflows.ddir.server import pulse, server
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.engine import output_batches
+from mz_workflows.runtime.server import pulse, server
 from mz_workflows.sdk import worker
+from research.ddir.direct import INPUTS, program
 from tests.ddir.test_quote import Order, Rate, running, wait
 from tests.sdk.test_finalize import application, contract
 
@@ -174,7 +175,7 @@ def test_local_saga_returns_only_its_own_units(mz):
 
 def test_source_projections(mz):
     """Only integer JSON numbers in range can supply a capacity."""
-    from mz_workflows.ddir.bridge import install
+    from mz_workflows.runtime.deployment import install
     from tests.reference.db import scratch
     from tests.sdk.test_resolution import Item
 
@@ -256,10 +257,11 @@ def test_page_eligibility(keys):
 
 def test_unbacked_policy_cannot_bind():
     """Even a priced, uncontested ticket cannot create units by crediting a different capacity."""
-    from mz_workflows.ddir.deployment import registration
-    from mz_workflows.ddir.inputs import Assignment, Completion, changes
     from mz_workflows.protocol import runtime_pb2 as pb
-    from mz_workflows.runtime.evidence import Ledger
+    from mz_workflows.runtime import engine
+    from mz_workflows.runtime.deployment import registration
+    from mz_workflows.runtime.inputs import changes
+    from tests.protocol.relay import Relay
     from tests.sdk.test_resolution import Item
 
     app = App("transfer")
@@ -278,7 +280,7 @@ def test_unbacked_policy_cannot_bind():
         return ctx.finalize("ok", otherwise="short")
 
     async def run():
-        async with server(program(1), INPUTS) as db:
+        async with server(engine.program(1), engine.INPUTS) as db:
             errors = await db.tail("policy_errors")
             raw = Item(units=4, price=5).model_dump_json()
             key = (view.name, "A")
@@ -291,12 +293,11 @@ def test_unbacked_policy_cannot_bind():
                     ("limits", Update(key, (other.prefix, 5, 1))),
                 ]
             )
-            job = Assignment(1, 1, ("transfer", "A"), "transfer", raw)
-            ledger = Ledger(app, pb.Invoke(fn=job.fn, owner="transfer:A", args=raw), job.epoch)
-            result = pb.Trace(fn=job.fn, args=raw, result='"ok"', otherwise='"short"', finalized=True)
-            proofs = ledger.verify(pb.RoundResult(nodes=[result]))
+            relay = Relay(app, pb.Invoke(fn="transfer", owner="transfer:A", args=raw), db=db)
+            complete = await relay.run()
             assert calls == [4]
-            await db.advance(changes(Completion(job, proofs, {}), 1, 2))
+            await db.stage(relay.rows)
+            await db.advance(changes(complete, 1, 2))
             assert calls == [4]
             assert not await db.peek("bindings", 2)
             assert set(await db.peek("balances", 2)) == set(await db.peek("balances", 1))

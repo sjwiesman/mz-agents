@@ -19,7 +19,7 @@ let budget_policy = input "budget_policy" : (Text, BudgetPolicy);
 -- A price belongs to the declaration that justified it. Replacing a proof
 -- can change the price or remove the request entirely, even for a resource
 -- the worker has already seen.
-let costs = input "costs" : (Ticket, (Question, Price));
+let costs = wire_costs;
 var prices : (NodeKey, Price);
 let bids = owners | join(costs, (_, (o, (q, price))) -> ((o, q), price));
 let old_prices = prices - (prices(n, v) * touched(n, _) |- (n, v));

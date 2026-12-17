@@ -9,10 +9,10 @@ from mz_workflows import App, Ctx
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import same
 from mz_workflows.protocol.session import ProtocolError, decode
-from mz_workflows.runtime.evidence import Ledger, node_key
 from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.worker import evaluate
 from tests.protocol import fixtures, vectors
+from tests.protocol.relay import Relay, terminal
 
 
 class Row(BaseModel):
@@ -28,9 +28,13 @@ def test_fixtures() -> None:
     ids = json.loads(vectors.vectors())
     assert len(set(ids.values())) == len(ids)
     assert not same(Decimal("1.0"), Decimal("1.00"))
-    assert node_key("a:b", "c", "[]") != node_key("a", "bc", "[]")
-    pin = pb.Frame(id="1", read_at="4")
-    for msg in (pb.Frame(id="2", read_at="4", values=pb.Values()), pb.Frame(id="1", read_at="5", values=pb.Values())):
+    pin = pb.Frame(id="1", assignment=pb.AssignmentId(slot=1, epoch=4))
+    for msg in (
+        pb.Frame(id="2", assignment=pin.assignment, values=pb.Values()),
+        pb.Frame(id="1", assignment=pb.AssignmentId(slot=1, epoch=5), values=pb.Values()),
+        pb.Frame(id="1", assignment=pb.AssignmentId(slot=2, epoch=4), values=pb.Values()),
+        pb.Frame(id="1", values=pb.Values()),
+    ):
         with pytest.raises(ProtocolError, match="snapshot"):
             decode(msg.SerializeToString(), "values", pin=pin)
 
@@ -48,22 +52,33 @@ def test_reject_forged_evidence() -> None:
         return await ctx.compute(helper, row.qty)
 
     job = pb.Invoke(owner="root:k", fn="root", args='{"qty":1}')
-    ledger = Ledger(app, job)
-    with pytest.raises(ProtocolError, match="unauthorized source"):
-        ledger.check_fetch(pb.Fetch(fn="root", source="a.v", key="k"))
-    with pytest.raises(ProtocolError, match="unreachable"):
-        ledger.check_fetch(pb.Fetch(fn="helper", source="a.v", key="k"))
-    lookup = pb.Lookup(caller="root", fn="helper", args="[1]")
-    token = ledger.found(ledger.check_lookup(lookup), ("h", "true")).handle
-    for slot in (pb.Slot(cached="h"), pb.Slot(read="invented"), pb.Slot(local=0)):
+
+    async def run():
+        for bad in [
+            pb.Fact(fetch=pb.Fetch(fn="root", source="a.v", key="k")),
+            pb.Fact(fetch=pb.Fetch(fn="helper", source="a.v", key="k")),
+            pb.Fact(repeat=pb.Reference(occurrence="forged")),
+            pb.Fact(reread=1),
+            pb.Fact(compensate=1),
+            pb.Fact(),
+        ]:
+            relay = Relay(app, job)
+            with pytest.raises(ProtocolError):
+                await relay.exchange(pb.Batch(first=1, facts=[bad]))
+            relay.db.peek.assert_not_called()
+        relay = Relay(app, job)
         with pytest.raises(ProtocolError):
-            ledger.verify(pb.RoundResult(nodes=[pb.Trace(fn="root", args=job.args, result="true", slots=[slot])]))
-    result = pb.RoundResult(nodes=[pb.Trace(fn="root", args=job.args, result="true", slots=[pb.Slot(cached=token)])])
-    assert ledger.verify(result)[0].children == {0: "h"}
-    with pytest.raises(ProtocolError):
-        Ledger(app, job).verify(result)
-    with pytest.raises(ProtocolError):
-        ledger.verify(pb.RoundResult(nodes=[pb.Trace(fn="root", args="{}", result="true")]))
+            await relay.exchange(pb.Batch(first=2, facts=[pb.Fact(end=pb.End(result="true"))]))
+        await relay.exchange(
+            pb.Batch(first=1, facts=[pb.Fact(lookup=pb.Lookup(caller="root", fn="helper", args="[1]"))])
+        )
+        with pytest.raises(ProtocolError):
+            await relay.stream.finish(pb.Finish(count=1))
+        await relay.exchange(pb.Batch(first=2, facts=[pb.Fact(end=pb.End(result="true"))]))
+        with pytest.raises(ProtocolError):
+            await relay.exchange(pb.Batch(first=3, facts=[pb.Fact(fetch=pb.Fetch(fn="helper", source="a.v", key="k"))]))
+
+    asyncio.run(run())
 
 
 def test_unknown_absent_and_present_null() -> None:
@@ -76,18 +91,15 @@ def test_unknown_absent_and_present_null() -> None:
         return ctx.rows(v)["present"].qty is None
 
     invoke = pb.Invoke(owner="root:1", fn="root", args='{"qty":1}')
-    ledger = Ledger(app, invoke)
-    fetched = []
+    from mz_workflows.runtime.codec import Update
 
-    async def exchange(request):
-        fetched.append(request.key)
-        payload = None if request.key == "missing" else '{"qty":null}'
-        return pb.Frame(values=ledger.supply(ledger.check_fetch(request), payload, False))
-
-    proofs = ledger.verify(asyncio.run(evaluate(app, invoke, exchange)))
-    assert fetched == ["missing", "present"]
-    assert proofs[0].result == "true"
-    assert proofs[0].reads[:2] == [(0, "a.v", "missing", None, False), (1, "a.v", "present", '{"qty":null}', False)]
+    relay = Relay(app, invoke)
+    relay.db.peek.side_effect = lambda name, epoch, key: (
+        [Update(key, (0, '{"qty":null}'))] if name == "rows" and key[1] == "present" else []
+    )
+    asyncio.run(relay.run())
+    assert relay.facts[-1].end.result == "true"
+    assert relay.values("read") == [(0, "a.v", "missing", "", 0), (1, "a.v", "present", '{"qty":null}', 0)]
 
 
 def test_nested_helpers_cannot_declare_writes() -> None:
@@ -133,31 +145,18 @@ def test_suspension_evidence():
     app.workflow(over=driver, maintain=[set_value])(second_root)
 
     invoke = pb.Invoke(fn="root", owner="root:x", args='{"qty":1}')
-    ledger = Ledger(app, invoke, 42)
-    d = pb.Declaration(kind="maintain", action="set_value", payload='"value"')
-    slot = pb.Slot(declare=d)
-    absent = ledger.answer(d, None).handle
-    other = ledger.answer(pb.Declaration(action=d.action, payload='"other"'), None).handle
-    ok = ledger.answer(d, ("op", '"done"', None, None)).handle
-
-    def verify(**kwargs):
-        return ledger.verify(pb.RoundResult(nodes=[pb.Trace(fn="root", args=invoke.args, **kwargs)]))[0]
-
-    assert verify(slots=[slot], waits=[absent]).declarations[0].awaited
-    assert verify(slots=[slot, pb.Slot(receipt=ok)], result='"done"').receipts == [(1, "op")]
-    assert verify(deadline_ms=43).deadline == 43
-    for token in ("forged", other, ok):
-        with pytest.raises(ProtocolError):
-            verify(slots=[slot], waits=[token])
-    for invalid in (
-        dict(slots=[slot, slot], result='"ok"'),
-        dict(slots=[slot], waits=[absent], deadline_ms=43),
-        dict(slots=[slot, pb.Slot(receipt=absent)], result='"ok"'),
-        dict(waits=[absent]),
-        dict(deadline_ms=42),
+    relay = Relay(app, invoke, epoch=42)
+    asyncio.run(relay.run())
+    assert relay.values("use") == [(1, 0, "", 0, "")]
+    assert relay.facts[-1].end.suspended
+    assert list(relay.facts[1].fetch.effects) == [1]
+    for bad in (
+        pb.Fact(fetch=pb.Fetch(fn="root", effects=[1])),
+        pb.Fact(end=pb.End(deadline_ms=42)),
+        pb.Fact(end=pb.End(step=True)),
     ):
         with pytest.raises(ProtocolError):
-            verify(**invalid)
+            asyncio.run(Relay(app, invoke, epoch=42).exchange(pb.Batch(first=1, facts=[bad])))
 
 
 async def second_root(ctx: Ctx, row: Row) -> str:
@@ -180,8 +179,8 @@ def test_absolute_timer():
         raise AssertionError
 
     job = pb.Invoke(fn="root", owner="root:i", args='{"qty":1}')
-    assert asyncio.run(evaluate(app, job, exchange, 41)).nodes[0].deadline_ms == 42
-    assert asyncio.run(evaluate(app, job, exchange, 42)).nodes[0].result == "true"
+    assert terminal(app, job, 41).deadline_ms == 42
+    assert terminal(app, job, 42).result == "true"
     when = when.replace(tzinfo=None)
     with pytest.raises(ValueError, match="timezone"):
         asyncio.run(evaluate(app, job, exchange, 41))
@@ -204,36 +203,32 @@ def test_private_observations_and_seal_handles():
         return await ctx.step(private, "a")
 
     job = pb.Invoke(fn="root", owner="root:i", args='{"qty":1}')
-    ledger = Ledger(app, job)
-    query = pb.Query(name="price", args='["a"]')
-    with pytest.raises(ProtocolError):
-        ledger.question("root", query)
-    lookup = pb.Lookup(caller="root", fn="private", args=query.args)
-    ledger.found(ledger.check_lookup(lookup), None)
-    with pytest.raises(ProtocolError, match="seal"):
-        ledger.check_lookup(pb.Lookup(caller="private", fn="private", args=query.args, step=True))
-    q = ledger.question("private", query)
-    other = ledger.question("private", pb.Query(name="price", args='["b"]'))
-    assert q.fingerprint != other.fingerprint
-    answer = ledger.observed("private", q, (True, "1"))
-    with pytest.raises(ProtocolError):
-        ledger.verify(
-            pb.RoundResult(
-                nodes=[pb.Trace(fn="root", args=job.args, result="1", slots=[pb.Slot(observation=answer.handle)])]
+
+    async def run():
+        relay = Relay(app, job)
+        with pytest.raises(ProtocolError):
+            await relay.exchange(
+                pb.Batch(
+                    first=1,
+                    facts=[pb.Fact(fetch=pb.Fetch(fn="root", observations=[pb.Query(name="price", args='["a"]')]))],
+                )
             )
+        relay = Relay(app, job)
+        await relay.exchange(
+            pb.Batch(first=1, facts=[pb.Fact(lookup=pb.Lookup(caller="root", fn="private", args='["a"]', step=True))])
         )
-    seal = ledger.found(ledger.check_lookup(pb.Lookup(caller="root", fn="private", args=query.args, step=True)), None)
-    child = ledger.found(ledger.check_lookup(pb.Lookup(caller="root", fn="private", args='["b"]')), ("other", "1"))
-    with pytest.raises(ProtocolError, match="proposal"):
-        ledger.verify(
-            pb.RoundResult(
-                nodes=[pb.Trace(fn="root", args=job.args, slots=[pb.Slot(cached=child.handle)], proposal=seal.handle)]
+        with pytest.raises(ProtocolError):
+            await relay.exchange(
+                pb.Batch(
+                    first=2, facts=[pb.Fact(lookup=pb.Lookup(caller="private", fn="private", args='["a"]', step=True))]
+                )
             )
-        )
-    with pytest.raises(ProtocolError, match="seal"):
-        ledger.verify(
-            pb.RoundResult(nodes=[pb.Trace(fn="root", args=job.args, slots=[pb.Slot(sealed=seal.handle)], result="1")])
-        )
+        relay = Relay(app, job)
+        await relay.run()
+        assert relay.facts[-1].end.suspended
+        assert [c.args[0] for c in relay.db.peek.await_args_list][:2] == ["seals", "reuse"]
+
+    asyncio.run(run())
 
 
 def test_policy_validation_and_timeout():
@@ -254,3 +249,42 @@ def test_policy_validation_and_timeout():
         return 0
 
     assert asyncio.run(call_provider(slow)).unknown
+
+
+def test_limits_and_backpressure():
+    from mz_workflows.protocol.session import MAX_BATCH, MAX_FACTS
+
+    app = App("bounded")
+    source = app.view("a.v", "id", Row)
+
+    @app.workflow(over=source, reads=[source])
+    async def read(ctx: Ctx, row: Row) -> bool:
+        return True
+
+    invoke = pb.Invoke(fn="read", owner="read:a", args='{"qty":1}')
+
+    async def run():
+        relay = Relay(app, invoke)
+        stream = relay.stream
+        fetch = pb.Fact(fetch=pb.Fetch(fn="read", source="a.v", key="a"))
+        with pytest.raises(ProtocolError, match="sequence"):
+            await stream.batch(pb.Batch(first=1, facts=[fetch] * (MAX_BATCH + 1)))
+        relay.db.peek.assert_not_called()
+        stream.events = asyncio.Queue(maxsize=1)
+        await stream.batch(pb.Batch(first=1, facts=[fetch]))
+        repeat = pb.Fact(reread=1)
+        await stream.batch(pb.Batch(first=2, facts=[repeat] * (MAX_BATCH - 1)))
+        assert stream.events.full()
+        pending = asyncio.create_task(stream.batch(pb.Batch(first=MAX_BATCH + 1, facts=[repeat] * MAX_BATCH)))
+        await asyncio.sleep(0)
+        assert not pending.done()
+        assert len(stream.events.get_nowait().rows) == MAX_BATCH
+        await pending
+        assert len(stream.events.get_nowait().rows) == MAX_BATCH
+        stream.count = MAX_FACTS
+        with pytest.raises(ProtocolError, match="too many"):
+            await stream.emit("read", ())
+        with pytest.raises(ProtocolError, match="data limit"):
+            await Relay(app, invoke).stream.emit("read", "x" * ((8 << 20) + 1))
+
+    asyncio.run(run())

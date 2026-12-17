@@ -1,0 +1,29 @@
+struct WireOffer = { owner: Owner, request: WireRequest, old: Text, receipt: Text, prior: Text, since: Millis };
+struct WireRequest = { kind: int, name: Text, key: Text, target: Text, update: int, delay: Millis };
+-- Test adapter for injecting resolved tickets directly into individual operators.
+let wire_replies = input "replies" : (Ticket, Owner);
+let wire_final_reads = input "final_reads" : (Ticket, (RowKey, int));
+let wire_proposals = input "proposals" : (Ticket, Proposal);
+let wire_results = input "results" : (Ticket, (int, Json));
+let wire_legs = input "legs" : (Ticket, LegInput);
+let wire_branches = input "branches" : (Ticket, (Text, Json));
+let wire_returns = input "returns" : (Ticket, (Question, NodeInput));
+let wire_evidence = input "evidence" : (Ticket, (Question, ReadInput));
+let wire_references = input "references" : ((Ticket, Text), Reference);
+let wire_local_handles = input "local_handles" : ((Ticket, Question), Text);
+let wire_calls = input "calls" : (Ticket, (Question, EdgeInput));
+let wire_step_requests = input "step_requests" : ((Ticket, Question), ());
+let wire_ranges = input "ranges" : (Ticket, (Question, Span, BoundaryInput, int))
+    | map((t, (q, s, b, gap)) -> (t, (q, s, b, gap, 0)));
+let wire_receipt_uses = input "receipt_uses" : ((Ticket, Question, int), (int, Text));
+let wire_intents = input "intents" : (Ticket, (Question, WireIntent));
+let wire_compensations = input "compensations" : (Ticket, (Question, Text, Json, Acquisition));
+let wire_quotes = input "quotes" : (Ticket, (Question, QuoteInput));
+let wire_costs = input "costs" : (Ticket, (Question, Price));
+let wire_done = input "done" : (AssignmentId, ()) ;
+output "assigned" = assigned | map((id, (job, call)) ->
+    (id, (job match (Service (r -> ("", r)), Evaluate (owner -> owner)), call)));
+output "delivery" = commands | map((id, ((op, (r, (owner, (kind, name, key, target, update, delay),
+        old, receipt, prior, since))), limit)) ->
+    (id, (op, r, WireOffer { owner, request = (kind enlist unweave .0 head, name, key, target, update, delay),
+        old, receipt, prior, since }, limit)));

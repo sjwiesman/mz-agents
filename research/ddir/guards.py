@@ -4,8 +4,8 @@ import asyncio
 from random import Random
 from time import perf_counter
 
-from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.server import pulse, server
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.server import pulse, server
 
 from .probes import GENERAL, GUARD_INPUTS, GUARDS, summary
 

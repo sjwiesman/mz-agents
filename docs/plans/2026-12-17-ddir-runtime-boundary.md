@@ -1,6 +1,6 @@
 # A transport-only Python runtime for DDIR
 
-Implemented on `ddir-runtime` from `c31db739`. This continues the [runtime plan](2026-12-15-ddir-runtime.md) with [native source time](../../formal/MODEL.md#native-source-time).
+Implemented on `ddir-runtime` from `c31db739`. The [fact stream](2026-12-17-ddir-fact-stream.md) supersedes the worker wire and delivery interface described here. This continues the [runtime plan](2026-12-15-ddir-runtime.md) with [native source time](../../formal/MODEL.md#native-source-time).
 
 **Materialize → DDIR → user code → DDIR → Materialize.** Python moves facts along those links. DDIR decides what to run, which evidence holds, what can be sent, what settled and what to publish. User code supplies computations, policy functions and external results. The same handwritten DDP program serves every application.
 
@@ -29,9 +29,9 @@ Use named DDP records and enums for every fixed engine shape. Keep application v
 | Delivery | Assigned offer, grant or skip, usage, outcome, receipt, operation identity, compensation acquisition and history | Action targets, receipts, observable arguments and results |
 | Loops | Span descriptor, scope, depth, range, stop or continue, exclusive end and gap | Initial and current state, inputs and returned state |
 
-Reuse [existing types](../../src/mz_workflows/ddir/types.ddp), including the read, node, job and operation variants in the individual programs. Replace packed keys, prefixed answers, magic integers and empty-value sentinels inside the rules. Distinguish an observed outcome from an effect operation ID. Distinguish missing usage from measured zero, failed samples from empty stock, and missing values from JSON `null` and `""`.
+Reuse [existing types](../../src/mz_workflows/runtime/types.ddp), including the read, node, job and operation variants in the individual programs. Replace packed keys, prefixed answers, magic integers and empty-value sentinels inside the rules. Distinguish an observed outcome from an effect operation ID. Distinguish missing usage from measured zero, failed samples from empty stock, and missing values from JSON `null` and `""`.
 
-Use explicit tags and fixed tuples where the [codec](../../src/mz_workflows/ddir/codec.py) requires them. Decode once on entry to DDP and encode once on exit. Represent repeated entries such as review branches and page members as keyed rows with positions where order matters. The current codec treats lists as UTF-8. Avoid depending on a general list codec. Preserve existing fingerprints, byte equality, operation IDs and ordering wherever a key participates in arbitration. A change in tuple sort order can change a winner.
+Use explicit tags and fixed tuples where the [codec](../../src/mz_workflows/runtime/codec.py) requires them. Decode once on entry to DDP and encode once on exit. Represent repeated entries such as review branches and page members as keyed rows with positions where order matters. The current codec treats lists as UTF-8. Avoid depending on a general list codec. Preserve existing fingerprints, byte equality, operation IDs and ordering wherever a key participates in arbitration. A change in tuple sort order can change a winner.
 
 ## Implementation sequence
 
@@ -39,8 +39,8 @@ Each step removes a named responsibility from the relay. Keep the public SDK and
 
 ### 1. Replace packed guard keys
 
-- [x] Use `RowRevision(RowKey)` and `Readiness(Text)` as the two guard variants. Change both `edits` and `checks` in [resolver.ddp](../../src/mz_workflows/ddir/resolver.ddp) together.
-- [x] Carry source and key directly from the pinned reads and signed source changes. Remove length prefixes and reserved scope strings from the DDIR path through [inputs.py](../../src/mz_workflows/ddir/inputs.py) and [evidence.py](../../src/mz_workflows/runtime/evidence.py). Keep one edit per changed guard at a cut. Derive edits before projecting away values or consolidating by key.
+- [x] Use `RowRevision(RowKey)` and `Readiness(Text)` as the two guard variants. Change both `edits` and `checks` in [resolver.ddp](../../src/mz_workflows/runtime/resolver.ddp) together.
+- [x] Carry source and key directly from the pinned reads and signed source changes. Remove length prefixes and reserved scope strings from the DDIR path through [inputs.py](../../src/mz_workflows/runtime/inputs.py) and [evidence.py](../../src/mz_workflows/runtime/evidence.py). Keep one edit per changed guard at a cut. Derive edits before projecting away values or consolidating by key.
 - [x] Extend [test_guarded_publication](../../tests/ddir/test_resolver.py) and [test_aba_before_binding](../../tests/ddir/test_admission.py). Compare guarded winners with the current resolver on Unicode and punctuation, same-key replacements, deletions, change-and-restore, readiness transitions and an edit at the reply cut. Use the default DDIR worker count. Vary application slots when testing scheduling.
 
 This first change keeps the existing pulse timing and isolates representation from the later change in who derives guards.
@@ -53,13 +53,13 @@ This first change keeps the existing pulse timing and isolates representation fr
 ### 3. Derive admission and publish typed bindings
 
 - [x] In DDIR, derive revisions from raw changes, including withdrawals, and derive checks from reads and capacity dependencies. Validate whole pages, pair results by position against the pinned membership and derive negative final reads. Keep all rows of a ticket together. Never eliminate an invalid page member by filtering it out.
-- [x] Replace `Proposal.body` and `Decision.body` with typed fields and choice rows. Preserve review metadata for public history after active choices expire. Publish explicit direct, pending and resolved states. A shortage bypasses review. Remove the serialization in `finalize`, the immediate parse in `decision` and the status inference in [bridge.publish](../../src/mz_workflows/ddir/bridge.py).
+- [x] Replace `Proposal.body` and `Decision.body` with typed fields and choice rows. Preserve review metadata for public history after active choices expire. Publish explicit direct, pending and resolved states. A shortage bypasses review. Remove the serialization in `finalize`, the immediate parse in `decision` and the status inference in [bridge.publish](../../src/mz_workflows/runtime/bridge.py).
 - [x] Publish typed balance and binding columns through append-only mirror relations. Preserve tombstones, maintenance and the existing JSON projections for SQL consumers. Test the trading desk's feedback through `final_bindings` and `pending_decisions`, including a one-cut vote while every worker is busy.
 
 ### 4. Share read and receipt rules
 
-- [x] Derive a keyed read result for present, duplicate, unfinished and stale keys in [graph.ddp](../../src/mz_workflows/ddir/graph.ddp). Retain a source-wide readiness lookup for keys with no row. Use the same facts to validate saved reads. An absent key on a loading source is blocked.
-- [x] Derive indexed receipt visibility in [receipts.ddp](../../src/mz_workflows/ddir/receipts.ddp) for owner-scoped holds and refusals, shared permanent results and shared commit refusals. Match the exact target and lifecycle. Use these relations for both pinned fetches and proof invalidation. Remove the candidate scan and ownership predicate in [providers.answers](../../src/mz_workflows/ddir/providers.py).
+- [x] Derive a keyed read result for present, duplicate, unfinished and stale keys in [graph.ddp](../../src/mz_workflows/runtime/graph.ddp). Retain a source-wide readiness lookup for keys with no row. Use the same facts to validate saved reads. An absent key on a loading source is blocked.
+- [x] Derive indexed receipt visibility in [receipts.ddp](../../src/mz_workflows/runtime/receipts.ddp) for owner-scoped holds and refusals, shared permanent results and shared commit refusals. Match the exact target and lifecycle. Use these relations for both pinned fetches and proof invalidation. Remove the candidate scan and ownership predicate in [providers.answers](../../src/mz_workflows/runtime/providers.py).
 - [x] Test every visibility case with both a fetch and a saved dependency. Include a failed replacement alongside its surviving hold, successful null, identical success and refusal text, equal refresh, expiry at equality and a different operation returning identical bytes.
 
 ### 5. Authorize and settle from the assigned offer
@@ -85,14 +85,14 @@ Promotions keep their slot through the progress acknowledgement. Removing it wou
 
 ## Implementation boundary
 
-[Deployment](../../src/mz_workflows/ddir/deployment.py) installs the SQL schema and prepares persistent DDIR inputs from the matching manifest. The [bridge](../../src/mz_workflows/ddir/bridge.py) attaches them once to the first closed snapshot, including an empty one. The [pump](../../src/mz_workflows/ddir/engine.py) takes closed cuts and worker events without access to the application registry.
+[Deployment](../../src/mz_workflows/runtime/deployment.py) installs the SQL schema and prepares persistent DDIR inputs from the matching manifest. The [bridge](../../src/mz_workflows/runtime/bridge.py) attaches them once to the first closed snapshot, including an empty one. The [pump](../../src/mz_workflows/runtime/engine.py) takes closed cuts and worker events without access to the application registry.
 
-[Input encoding](../../src/mz_workflows/ddir/inputs.py) preserves signed source changes and persistent worker slots. Authorizations, workflow proofs, final proposals and provider settlements last one epoch. Each completed assignment releases its original slot, including skipped deliveries. The [Materialize adapter](../../src/mz_workflows/ddir/inputs.sql) projects fields alongside signed rows. A fresh scratch schema is required because the subscription and mirror columns changed. Public views and worker protobuf stay compatible.
+[Input encoding](../../src/mz_workflows/runtime/inputs.py) preserves signed source changes and persistent worker slots. Authorizations, workflow proofs, final proposals and provider settlements last one epoch. Each completed assignment releases its original slot, including skipped deliveries. The [Materialize adapter](../../src/mz_workflows/runtime/inputs.sql) projects fields alongside signed rows. A fresh scratch schema is required because the subscription and mirror columns changed. Public views and worker protobuf stay compatible.
 
 - [Pinned evidence](../../src/mz_workflows/runtime/evidence.py) checks grants, exact handles, canonical encodings, range traces and saga reversal order. The trusted process invokes registered callbacks against the pinned driver or payload and rejects invalid quantities and overflow. It reuses action bindings only for the same function and exact declaration in one invocation. DDIR aggregates the terms and owns credit backing. An unbacked transfer emits a policy error before the pump can dispatch or publish that cut. Accepting arbitrary worker quotes would let a worker grant itself spending authority.
 - [Page validation](../../src/mz_workflows/runtime/evidence.py) checks result arity and compares the original driver identities with the typed SDK arguments to catch a decoder that changes their order. Only DDIR checks page eligibility, including the size limit and distinct nonempty keys.
-- [Composition](../../src/mz_workflows/ddir/nodes.ddp) follows the final verified child recursively. A [replay](../../tests/ddir/test_program.py) supplies only leaf results and links for a nested stop and a suspended right child. Canonical span bytes identify lookups. The SDK traverses changed ranges to discover children and the ledger verifies the trace. Scheduling individual transitions without that traversal remains separate work.
-- A [delivery command](../../src/mz_workflows/ddir/delivery.ddp) is a keyed pulse at the authorization cut. An empty lookup requires only a fenced completion. DDIR distinguishes a skip from a transfer, computes receipt and stock lifetimes and emits a common history for local and external operations.
+- [Composition](../../src/mz_workflows/runtime/nodes.ddp) follows the final verified child recursively. A [replay](../../tests/ddir/test_program.py) supplies only leaf results and links for a nested stop and a suspended right child. Canonical span bytes identify lookups. The SDK traverses changed ranges to discover children and the ledger verifies the trace. Scheduling individual transitions without that traversal remains separate work.
+- A [delivery command](../../src/mz_workflows/runtime/delivery.ddp) is a keyed pulse at the authorization cut. An empty lookup requires only a fenced completion. DDIR distinguishes a skip from a transfer, computes receipt and stock lifetimes and emits a common history for local and external operations.
 
 ### Replay against the starting revision
 

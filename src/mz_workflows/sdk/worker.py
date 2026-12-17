@@ -10,12 +10,12 @@ from greenlet import getcurrent, greenlet
 from websockets.asyncio.client import connect
 
 from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.session import ProtocolError, decode, reply
+from mz_workflows.protocol.session import MAX_BATCH, MAX_FACTS, VERSION, ProtocolError, decode, reply
 from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, Function, View, encode
 from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, integer
 from mz_workflows.sdk.spans import MAX_DEPTH, SPAN, Boundary, Continue, Span, Stop, scope
 
-Exchange = Callable[[pb.Fetch | pb.Lookup], Awaitable[pb.Frame]]
+Exchange = Callable[[pb.Batch], Awaitable[pb.Frame | None]]
 
 
 class _Blocked(BaseException):
@@ -53,9 +53,10 @@ class Rows:
         values = self.ctx.reads.get((name, key))
         if values is None:
             query = pb.Fetch(fn=self.ctx.fn.name, source=name, key=key)
-            values = self.ctx.exchange(query).values
-            self.ctx.reads[name, key] = values
-        self.ctx.trace.slots.add(read=values.handle)
+            values = self.ctx.batch.ask(pb.Fact(fetch=query)).values
+            self.ctx.remember(self.ctx.reads, (name, key), values)
+        else:
+            self.ctx.batch.emit(pb.Fact(reread=values.read_id))
         if values.blocked:
             raise _Blocked()
         if not values.HasField("payload"):
@@ -79,13 +80,12 @@ class EffectHandle[R]:
         self,
         ctx: "Ctx",
         action: Action[Any, R] | Observable[R],
-        payload: str,
-        declaration: pb.Declaration | None = None,
+        request: pb.Query | pb.Fact,
     ):
-        self.request = declaration or pb.Query(name=action.name, args=payload)
-        self.key = (declaration is None, self.request.SerializeToString(deterministic=True))
-        self.ctx, self.trace = ctx, ctx.trace
-        self.action = action
+        self.query = request if isinstance(request, pb.Query) else None
+        self.id = ctx.batch.emit(request) if isinstance(request, pb.Fact) else 0
+        self.ctx, self.action = ctx, action
+        self.answer: pb.Answer | None = None
 
     def __await__(self):
         return self._one().__await__()
@@ -94,29 +94,52 @@ class EffectHandle[R]:
         return (await self.ctx.all(self))[0]
 
 
-@dataclass
 class Batch:
-    remaining: int
-    cold: set[str]
+    """The sequence number of a declaration is its ID for the rest of the invocation."""
+
+    def __init__(self, remaining: int, send: Callable[[pb.Batch], pb.Frame | None]):
+        self.remaining, self.send = remaining, send
+        self.count = 0
+        self.pending = pb.Batch(first=1)
+
+    def emit(self, fact: pb.Fact) -> int:
+        if self.count >= MAX_FACTS:
+            raise ProtocolError("invocation fact limit exceeded")
+        if len(self.pending.facts) >= MAX_BATCH or self.pending.ByteSize() + fact.ByteSize() > 65536:
+            self.flush()
+        self.count += 1
+        self.pending.facts.append(fact)
+        return self.count
+
+    def flush(self) -> pb.Frame | None:
+        if not self.pending.facts:
+            return None
+        batch, self.pending = self.pending, pb.Batch(first=self.count + 1)
+        return self.send(batch)
+
+    def ask(self, fact: pb.Fact) -> pb.Frame:
+        self.emit(fact)
+        answer = self.flush()
+        if answer is None:
+            raise ProtocolError("missing lookup response")
+        return answer
 
 
 class Ctx:
-    def __init__(
-        self,
-        fn: Function,
-        result: pb.RoundResult,
-        exchange: Callable[[pb.Fetch | pb.Lookup], pb.Frame],
-        read_at: int,
-        batch: Batch,
-    ):
+    def __init__(self, fn: Function, raw: str, read_at: int, batch: Batch, span: Span | None = None):
+        self.fn, self.raw, self.span = fn, raw, span
         self.batch = batch
         self.names: set[str] = set()
         self._read_at = read_at
-        self.answers: dict[tuple[bool, bytes], pb.Answer] = {}
-        self.fn, self.result, self.exchange = fn, result, exchange
         self.reads: dict[tuple[str, str], pb.Values] = {}
-        self.computed: dict[tuple[str, str], tuple[pb.Slot, str | None]] = {}
-        self.trace = pb.Trace()
+        self.computed: dict[tuple[str, str], tuple[pb.Reference, str]] = {}
+        self.end = pb.End(suspended=True)
+
+    @staticmethod
+    def remember(cache: dict, key, value):
+        if len(cache) >= 128:
+            del cache[next(iter(cache))]
+        cache[key] = value
 
     @property
     def read_at(self) -> int:
@@ -151,7 +174,7 @@ class Ctx:
         delta = when.astimezone(UTC) - datetime(1970, 1, 1, tzinfo=UTC)
         deadline = -((-delta) // timedelta(milliseconds=1))
         if self.read_at < deadline:
-            self.trace.deadline_ms = deadline
+            self.end.deadline_ms = deadline
             raise _Blocked()
 
     def maintain[T, R](
@@ -172,63 +195,43 @@ class Ctx:
             raise ProtocolError(f"unauthorized {kind}")
         raw = encode(action.payload, value)
         declaration = pb.Declaration(action=action.name, payload=raw, kind=kind, promote_after_ms=delay)
-        self.trace.slots.add(declare=declaration)
-        return EffectHandle(self, action, raw, declaration)
+        return EffectHandle(self, action, pb.Fact(declare=declaration))
 
     def observe[R](self, fn: Observable[R], *args: Any) -> EffectHandle[R]:
         if fn not in self.fn.observes:
             raise ProtocolError("unauthorized observation")
-        return EffectHandle(self, fn, encode(fn.args, args))
+        return EffectHandle(self, fn, pb.Query(name=fn.name, args=encode(fn.args, args)))
 
     async def step(self, fn: Function, *args: Any) -> Any:
         if not self.fn.driver or fn not in self.fn.calls:
             raise ProtocolError("step requires an authorized workflow call")
-        lookup = pb.Lookup(caller=self.fn.name, fn=fn.name, args=encode(fn.args, args), step=True)
-        hit = self.exchange(lookup).found
-        if hit.HasField("result"):
-            self.trace.slots.add(sealed=hit.handle)
-            return fn.result.validate_json(hit.result, strict=True)
-        # A blocked helper stops here. Only a complete child can be proposed.
-        await self.compute(fn, *args)
-        self.trace.proposal = hit.handle
-        raise _Blocked()
+        return await self._call(fn, args, step=True)
 
     async def all(self, *handles: EffectHandle) -> tuple:
-        # Discover the whole wait set at this pin before recording a suspension.
-        keys = []
-        for handle in handles:
-            if handle.ctx is not self or handle.trace is not self.trace:
+        effects = {}
+        queries = {}
+        for h in handles:
+            if h.ctx is not self:
                 raise ProtocolError("handle belongs to a different execution")
-            keys.append(handle.key)
-        missing = {h.key: h.request for h in handles if h.key not in self.answers}
-        if missing:
-            effects = {k: v for k, v in missing.items() if isinstance(v, pb.Declaration)}
-            observations = {k: v for k, v in missing.items() if isinstance(v, pb.Query)}
-            request = pb.Fetch(
-                fn=self.fn.name,
-                effects=effects.values(),
-                observations=observations.values(),
-            )
-            batch = self.exchange(request).values
-            self.answers.update(zip(effects, batch.answers, strict=True))
-            self.answers.update(zip(observations, batch.observations, strict=True))
-        for key in dict.fromkeys(keys):
-            answer = self.answers[key]
-            if not answer.WhichOneof("terminal"):
-                (self.trace.missing if key[0] else self.trace.waits).append(answer.handle)
-        if self.trace.missing or self.trace.waits:
-            raise _Blocked()
-        for key in dict.fromkeys(keys):
-            token = self.answers[key].handle
-            if key[0]:
-                self.trace.slots.add(observation=token)
+            if isinstance(h.query, pb.Query):
+                queries[h.query.name, h.query.args] = h.query
             else:
-                self.trace.slots.add(receipt=token)
+                effects[h.id] = h
+        if not handles:
+            return ()
+        fetch = pb.Fetch(fn=self.fn.name, effects=effects, observations=queries.values())
+        values = self.batch.ask(pb.Fact(fetch=fetch)).values
+        answers = dict(zip(effects, values.answers, strict=True))
+        observations = dict(zip(queries, values.observations, strict=True))
+        if any(not a.WhichOneof("terminal") for a in (*answers.values(), *observations.values())):
+            raise _Blocked()
         results = []
-        for h, key in zip(handles, keys, strict=True):
-            answer = self.answers[key]
+        for h in handles:
+            query = h.query
+            answer = observations[query.name, query.args] if isinstance(query, pb.Query) else answers[h.id]
+            h.answer = answer
             if answer.HasField("refusal"):
-                raise (ObservationFailed if key[0] else EffectFailed)(answer.refusal)
+                raise (ObservationFailed if not h.id else EffectFailed)(answer.refusal)
             results.append(h.action.result.validate_json(answer.result, strict=True))
         return tuple(results)
 
@@ -246,132 +249,126 @@ class Ctx:
         if not isinstance(name, str) or not name or name in self.names:
             raise ValueError("expected a unique nonempty loop name")
         self.names.add(name)
-        path, depth = scope(self.trace.fn, self.trace.args, self.fn.driver is not None)
+        path, depth = scope(SPAN if self.span else self.fn.name, self.raw, self.fn.driver is not None)
         if depth > MAX_DEPTH:
             raise ValueError("loop nesting limit exceeded")
         initial = encode(spec.state, init)
         span = Span(self.fn.name, callback, path, name, initial, encode(spec.inputs, inputs), depth, 0, 1, initial)
         while True:
-            slot, boundary = await self._span(span)
-            self.trace.slots.append(slot)
+            boundary = await self._span(span)
             if boundary is None:
                 raise _Blocked()
             if boundary.stopped:
                 return spec.state.validate_json(boundary.state, strict=True)
             span = span.following(boundary)
 
-    async def _span(self, span: Span) -> tuple[pb.Slot, Boundary | None]:
+    async def _span(self, span: Span) -> Boundary | None:
         raw = span.encode()
-        if span.seed not in self.batch.cold:
-            found = self.exchange(pb.Lookup(caller=self.fn.name, fn=SPAN, args=raw)).found
-            if found.cold:
-                self.batch.cold.add(span.seed)
-            if found.HasField("result"):
-                return pb.Slot(cached=found.handle), Boundary.decode(found.result)
+        found = self.batch.ask(pb.Fact(lookup=pb.Lookup(caller=self.fn.name, fn=SPAN, args=raw))).found
+        if found.HasField("result"):
+            return Boundary.decode(found.result)
+        return await Ctx(self.fn, raw, self._read_at, self.batch, span).range()
+
+    async def range(self) -> Boundary | None:
+        span = self.span
+        assert span
         answer = None
-        if self.batch.remaining == 0:
-            self.result.nodes.add(fn=SPAN, args=raw, gap=True)
+        if self.batch.remaining == 0 and (span.width > 1 or self.batch.count):
+            self.end.gap = True
         elif span.width == 1:
-            child = Ctx(self.fn, self.result, self.exchange, self.read_at, self.batch)
-            value = await child.evaluate(raw, span)
-            if value is not None:
-                answer = Boundary.decode(value)
+            self.batch.remaining = max(0, self.batch.remaining - 1)
+            spec = self.fn.loops[span.transition]
+            state = spec.state.validate_json(span.state, strict=True)
+            inputs = spec.inputs.validate_json(span.inputs, strict=True)
+            try:
+                control = await spec.body(self, span.lo, state, inputs)
+            except _Blocked:
+                pass
+            else:
+                if type(control) not in (Continue, Stop):
+                    raise ValueError("a transition must return Continue or Stop")
+                answer = Boundary(isinstance(control, Stop), span.lo + 1, encode(spec.state, control.state))
+                self.end.transition.CopyFrom(pb.Transition(stopped=answer.stopped, end=answer.end, state=answer.state))
         else:
-            # Only a continuation permits discovering the right question.
-            trace = pb.Trace(fn=SPAN, args=raw)
-            left, answer = await self._span(span.half())
-            trace.slots.append(left)
+            answer = await self._span(span.half())
             if answer and not answer.stopped:
-                right, answer = await self._span(span.half(answer))
-                trace.slots.append(right)
-            if answer:
-                trace.result = answer.encode()
-            self.result.nodes.append(trace)
-        return pb.Slot(local=len(self.result.nodes) - 1), answer
+                answer = await self._span(span.half(answer))
+            self.end.composed = answer is not None
+        self.batch.emit(pb.Fact(end=self.end))
+        return answer
 
     async def compute(self, fn: Function, *args: Any) -> Any:
+        return await self._call(fn, args, step=False)
+
+    async def _call(self, fn: Function, args: tuple, *, step: bool) -> Any:
         if fn not in self.fn.calls:
             raise ProtocolError("undeclared compute")
         raw = encode(fn.args, args)
         key = (fn.name, raw)
-        if key not in self.computed:
-            response = self.exchange(pb.Lookup(caller=self.fn.name, fn=fn.name, args=raw))
-            found = response.found
+        if not step and key in self.computed:
+            reference, value = self.computed[key]
+            self.batch.emit(pb.Fact(repeat=reference))
+        else:
+            request = pb.Lookup(caller=self.fn.name, fn=fn.name, args=raw, step=step)
+            found = self.batch.ask(pb.Fact(lookup=request)).found
             if found.HasField("result"):
-                slot = pb.Slot(cached=found.handle)
                 value = found.result
             else:
-                child = Ctx(fn, self.result, self.exchange, self.read_at, self.batch)
-                value = await child.evaluate(raw)
-                slot = pb.Slot(local=len(self.result.nodes) - 1)
-            self.computed[key] = (slot, value)
-        slot, value = self.computed[key]
-        self.trace.slots.append(slot)
-        if value is None:
-            raise _Blocked()
+                value = await Ctx(fn, raw, self._read_at, self.batch).execute()
+                if value is None:
+                    raise _Blocked()
+            if step and not found.sealed:
+                self.end.step = True
+                raise _Blocked()
+            if not step:
+                self.remember(self.computed, key, (found.reference, value))
         return fn.result.validate_json(value, strict=True)
 
-    async def evaluate(self, raw: str, span: Span | None = None) -> str | None:
-        if span:
-            if span.width != 1:
-                raise ProtocolError("only leaves are executable")
-            self.batch.remaining = max(0, self.batch.remaining - 1)
-        self.trace = pb.Trace(fn=SPAN if span else self.fn.name, args=raw)
+    async def execute(self) -> str | None:
+        raw = None
         try:
-            if span:
-                spec = self.fn.loops[span.transition]
-                state = spec.state.validate_json(span.state, strict=True)
-                inputs = spec.inputs.validate_json(span.inputs, strict=True)
-                control = await spec.body(self, span.lo, state, inputs)
-                if type(control) not in (Continue, Stop):
-                    raise ValueError("a transition must return Continue or Stop")
-                self.trace.result = Boundary(
-                    isinstance(control, Stop), span.lo + 1, encode(spec.state, control.state)
-                ).encode()
-            else:
-                value = await self.fn.body(self, *self.fn.arguments(raw))
-                if self.fn.final:
-                    if not isinstance(value, _Final):
-                        raise ProtocolError("expected return ctx.finalize(value)")
-                    self.trace.finalized = True
-                    if value.otherwise is not _UNSET:
-                        self.trace.otherwise = encode(self.fn.result, value.otherwise)
-                    if (pending := value.pending) is not None:
-                        self.trace.pending.CopyFrom(
-                            pb.Until(
-                                source=pending.view.name,
-                                accept=pending.accept,
-                                release={k: encode(self.fn.result, v) for k, v in pending.release.items()},
-                            )
+            value = await self.fn.body(self, *self.fn.arguments(self.raw))
+            if self.fn.final:
+                if not isinstance(value, _Final):
+                    raise ProtocolError("expected return ctx.finalize(value)")
+                raw = encode(self.fn.result, value.value)
+                terminal = pb.Final(result=raw)
+                if value.otherwise is not _UNSET:
+                    terminal.otherwise = encode(self.fn.result, value.otherwise)
+                if pending := value.pending:
+                    terminal.pending.CopyFrom(
+                        pb.Until(
+                            source=pending.view.name,
+                            accept=pending.accept,
+                            release={k: encode(self.fn.result, v) for k, v in pending.release.items()},
                         )
-                    value = value.value
-                self.trace.result = encode(self.fn.result, value)
+                    )
+                self.end.final.CopyFrom(terminal)
+            else:
+                raw = self.end.result = encode(self.fn.result, value)
         except _Blocked:
             pass
-        self.result.nodes.append(self.trace)
-        return self.trace.result if self.trace.HasField("result") else None
+        self.batch.emit(pb.Fact(end=self.end))
+        return raw
 
 
 async def evaluate(
     app: App, invoke: pb.Invoke, exchange: Exchange, read_at: int = 0, batch_size: int = 128
-) -> pb.RoundResult:
-    result = pb.RoundResult()
+) -> pb.Finish:
     span = Span.decode(invoke.args) if invoke.fn == SPAN else None
     fn = app.functions[span.base if span else invoke.fn]
-    # Synchronous rows[...] can discover missing inputs anywhere inside a
-    # transition. Park this invocation's Python stack while the connection
-    # obtains each answer. No callback has to replay its prefix for a fetch.
-    ctx = Ctx(fn, result, getcurrent().switch, read_at, Batch(batch_size, set()))
-    body = ctx._span(span) if span and span.width > 1 else ctx.evaluate(invoke.args, span)
+    batch = Batch(batch_size, getcurrent().switch)
+    ctx = Ctx(fn, invoke.args, read_at, batch, span)
+    body = ctx.range() if span else ctx.execute()
 
     def execute():
         try:
             body.send(None)
         except StopIteration:
+            batch.flush()
             return
-        else:
-            body.close()
-            raise ProtocolError("workflow code can suspend only through the SDK")
+        body.close()
+        raise ProtocolError("workflow code can suspend only through the SDK")
 
     task = greenlet(execute)
     try:
@@ -381,7 +378,7 @@ async def evaluate(
     finally:
         if not task.dead:
             task.throw()
-    return result
+    return pb.Finish(count=batch.count)
 
 
 async def perform(app: App, frame: pb.Frame) -> pb.Outcome:
@@ -419,9 +416,11 @@ async def serve(app: App, url: str, *, batch_size: int = 128) -> None:
     if not 0 <= batch_size <= 1024:
         raise ValueError("batch_size must be between 0 and 1024")
     async with connect(url, max_size=8 << 20) as socket:
-        await socket.send(pb.Frame(hello=pb.Hello(manifest=app.manifest)).SerializeToString())
+        await socket.send(pb.Frame(hello=pb.Hello(manifest=app.manifest, version=VERSION)).SerializeToString())
         async for raw in socket:
             pin = decode(raw, "invoke", "act", "observe")
+            if pin.assignment.slot <= 0 or pin.assignment.epoch <= 0:
+                raise ProtocolError("invalid assignment")
             if pin.HasField("observe"):
                 query = pin.observe.query
                 provider = app.observables[query.name]
@@ -432,16 +431,18 @@ async def serve(app: App, url: str, *, batch_size: int = 128) -> None:
                 await socket.send(reply(pin, outcome=await perform(app, pin)))
                 continue
 
-            async def exchange(request: pb.Fetch | pb.Lookup, pin=pin) -> pb.Frame:
-                if isinstance(request, pb.Fetch):
-                    await socket.send(reply(pin, fetch=request))
-                    return decode(await socket.recv(), "values", pin=pin)
-                await socket.send(reply(pin, lookup=request))
-                return decode(await socket.recv(), "found", pin=pin)
+            async def exchange(request: pb.Batch, pin=pin) -> pb.Frame | None:
+                await socket.send(reply(pin, batch=request))
+                match request.facts[-1].WhichOneof("site"):
+                    case "fetch":
+                        return decode(await socket.recv(), "values", pin=pin)
+                    case "lookup":
+                        return decode(await socket.recv(), "found", pin=pin)
+                return None
 
             try:
-                result = await evaluate(app, pin.invoke, exchange, int(pin.read_at), batch_size)
+                result = await evaluate(app, pin.invoke, exchange, pin.assignment.epoch, batch_size)
             except Exception as exc:  # noqa: BLE001
                 await socket.send(reply(pin, failure=type(exc).__name__))
             else:
-                await socket.send(reply(pin, result=result))
+                await socket.send(reply(pin, finish=result))

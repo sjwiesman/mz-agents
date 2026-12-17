@@ -1,16 +1,15 @@
 """Range questions, local answers and inherited capabilities at a single pin."""
 
 import asyncio
-from dataclasses import replace
 
 import pytest
 
 from mz_workflows import App, Continue, Ctx, Stop
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.evidence import Ledger
-from mz_workflows.sdk.spans import SPAN, Boundary, Span
+from mz_workflows.sdk.spans import Span
 from mz_workflows.sdk.worker import evaluate
+from tests.protocol.relay import Relay
 from tests.protocol.test_contract import Row
 
 app = App("ranges")
@@ -33,65 +32,26 @@ async def root(ctx: Ctx, row: Row) -> int:
 def collect(batch_size=128):
     calls.clear()
     job = pb.Invoke(fn="root", owner="root:k", args='{"qty":5}')
-    ledger = Ledger(app, job)
-
-    async def exchange(request):
-        if isinstance(request, pb.Fetch):
-            return pb.Frame(values=ledger.supply(ledger.check_fetch(request), None, False))
-        return pb.Frame(found=ledger.found(ledger.check_lookup(request), None, cold=True))
-
-    result = asyncio.run(evaluate(app, job, exchange, batch_size=batch_size))
-    ledger.verify(result)
-    return ledger, result
+    relay = Relay(app, job)
+    asyncio.run(relay.run(batch_size))
+    return relay
 
 
 def test_compose():
-    ledger, result = collect()
+    relay = collect()
     assert calls == list(range(5))
-    last = result.nodes[-2]
-    assert Span.decode(last.args).width == 4
-    assert Boundary.decode(last.result) == Boundary(True, 5, "5")
-    assert len(last.slots) == 1
-    with pytest.raises(ProtocolError, match="unknown read"):
-        Ledger(app, ledger.invoke).verify(result)
-    last.slots.add(local=0)
-    with pytest.raises(ProtocolError, match="past stop"):
-        ledger.verify(result)
-
-
-@pytest.mark.parametrize("corruption", ["state", "stop", "end", "scope", "child", "gap"])
-def test_reject_disconnected_ranges(corruption):
-    ledger, result = collect()
-    parent = next(
-        t for t in result.nodes if t.fn == SPAN and Span.decode(t.args).lo == 2 and Span.decode(t.args).width == 2
-    )
-    right = result.nodes[parent.slots[1].local]
-    match corruption:
-        case "state":
-            right.args = replace(Span.decode(right.args), state="80").encode()
-        case "stop":
-            parent.result = Boundary(True, 4, "4").encode()
-        case "end":
-            parent.result = Boundary(False, 3, "4").encode()
-        case "scope":
-            parent.args = replace(Span.decode(parent.args), name="other").encode()
-        case "child":
-            parent.slots[1].local = 0
-        case "gap":
-            right.gap = True
-    with pytest.raises(ProtocolError):
-        ledger.verify(result)
+    assert relay.facts[-1].end.result == "5"
+    assert relay.facts[-2].end.composed
+    assert len([f for f in relay.facts if f.end.HasField("transition")]) == 5
+    assert not relay.stream.stack
 
 
 def test_partial_batch():
-    ledger, result = collect(3)
+    relay = collect(3)
     assert calls == [0, 1, 2]
-    gap = next(t for t in result.nodes if t.gap)
-    assert Span.decode(gap.args).lo == 3
-    assert not result.nodes[-1].HasField("result")
-    gap.result = Boundary(True, 4, "4").encode()
-    with pytest.raises(ProtocolError):
-        ledger.verify(result)
+    gap = next(i for i, f in enumerate(relay.facts) if f.end.gap)
+    assert Span.decode(relay.facts[gap - 1].lookup.args).lo == 3
+    assert relay.facts[-1].end.suspended
 
 
 restricted = App("readonly")
@@ -160,7 +120,7 @@ def test_pin_loss_unwinds_a_parked_call():
     finished = []
 
     async def exchange(request):
-        assert isinstance(request, pb.Fetch)
+        assert request.facts[-1].HasField("fetch")
         raise ProtocolError("snapshot lost")
 
     local = App("unwind")

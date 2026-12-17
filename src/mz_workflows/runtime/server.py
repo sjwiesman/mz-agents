@@ -97,11 +97,7 @@ class Server:
         arg = "" if key is None else " " + term(key)
         return await self.request(f"peek mw::{name}{arg} as-of {epoch} as corgi")
 
-    async def advance(self, rows: Iterable[Change] = (), through: int | None = None) -> int:
-        """Close all times through the supplied timestamp, including idle gaps."""
-        epoch = self.epoch + 1 if through is None else through
-        if epoch <= self.epoch:
-            raise ValueError("cannot reopen a closed timestamp")
+    def feed(self, rows: Iterable[Change], epoch: int) -> list[str]:
         commands = ["open"]
         for channel, row in rows:
             if channel not in self.inputs:
@@ -110,6 +106,20 @@ class Server:
                 f"feed mw {channel} {term(row.key)} val={term(row.value)} "
                 f"diff={term(row.diff)} time={row.time or epoch}"
             )
+        return commands
+
+    async def stage(self, rows: Iterable[Change]):
+        """The pump can stream facts without advancing the source frontier."""
+        time = self.epoch + 1
+        edits = (change for name, row in rows for change in pulse(name, row.key, row.value, time))
+        await self.request("\n".join([*self.feed(edits, time), "shut"]))
+
+    async def advance(self, rows: Iterable[Change] = (), through: int | None = None) -> int:
+        """Close all times through the supplied timestamp, including idle gaps."""
+        epoch = self.epoch + 1 if through is None else through
+        if epoch <= self.epoch:
+            raise ValueError("cannot reopen a closed timestamp")
+        commands = self.feed(rows, epoch)
         # Closing every input promises that no more changes through this epoch can arrive. A
         # channel with no updates must make the same promise.
         commands.extend(f"seal mw {i} {epoch + 1}" for i in self.inputs)

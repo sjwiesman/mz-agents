@@ -5,11 +5,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from mz_workflows.ddir.bridge import Cut
-from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, closed_batches, output_batches, program
-from mz_workflows.ddir.inputs import Slot
-from mz_workflows.ddir.server import Tail, pulse, server
+from mz_workflows.runtime.bridge import Cut
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.engine import closed_batches, output_batches
+from mz_workflows.runtime.inputs import Slot
+from mz_workflows.runtime.server import Tail, pulse, server
+from research.ddir.direct import INPUTS, program
 
 
 def test_reply_fences():
@@ -34,7 +35,7 @@ def test_reply_fences():
             Cut(121, []),
         ):
             events.put_nowait(event)
-        batches = closed_batches(mirror, events)
+        batches = closed_batches(mirror, events, AsyncMock())
         assert await anext(batches) == (Cut(100, []), [slot])
         assert await anext(batches) == (Cut(104, []), [])
         assert await anext(batches) == (changed, [first])

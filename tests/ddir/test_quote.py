@@ -9,10 +9,10 @@ from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
 from mz_workflows import App, Ctx
-from mz_workflows.ddir.bridge import Cut, cuts, install
-from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.deployment import registration
-from mz_workflows.ddir.engine import listen
+from mz_workflows.runtime.bridge import Cut, cuts
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.deployment import install, registration
+from mz_workflows.runtime.engine import listen
 from mz_workflows.sdk import worker
 from tests.reference.db import scratch
 
@@ -212,5 +212,46 @@ def test_empty_snapshot_registration():
         assert await anext(stream) == Cut(79, list(initial))
         assert await anext(stream) == Cut(81, [])
         await stream.aclose()
+
+    asyncio.run(run())
+
+
+def test_disconnect_discards_staged_facts(mz):
+    import pytest
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import ConnectionClosed
+
+    from mz_workflows.protocol import runtime_pb2 as pb
+    from mz_workflows.protocol.session import MAX_BATCH, VERSION, decode, reply
+
+    async def run():
+        app = quotes([])
+        with scratch(mz) as db:
+            setup(db)
+            install(db, app)
+            url = make_conninfo(mz, dbname=db.info.dbname)
+            disconnected = False
+            try:
+                async with listen(app, url) as addr:
+                    async with connect(addr) as old:
+                        await old.send(pb.Frame(hello=pb.Hello(manifest=app.manifest)).SerializeToString())
+                        with pytest.raises(ConnectionClosed) as error:
+                            await old.recv()
+                        assert error.value.rcvd and error.value.rcvd.code == 1008
+                    async with connect(addr) as socket:
+                        hello = pb.Hello(version=VERSION, manifest=app.manifest)
+                        await socket.send(pb.Frame(hello=hello).SerializeToString())
+                        pin = decode(await socket.recv(), "invoke")
+                        read = pb.Fact(fetch=pb.Fetch(fn="quote", source="app.rates", key="West"))
+                        await socket.send(reply(pin, batch=pb.Batch(first=1, facts=[read])))
+                        ref = decode(await socket.recv(), "values", pin=pin).values.read_id
+                        batch = pb.Batch(first=2, facts=[pb.Fact(reread=ref)] * (MAX_BATCH - 1) + [read])
+                        await socket.send(reply(pin, batch=batch))
+                        decode(await socket.recv(), "values", pin=pin)
+                    await asyncio.sleep(5)
+            except* ConnectionClosed:
+                disconnected = True
+            assert disconnected
+            assert db.execute(OUTPUT).fetchall() == []
 
     asyncio.run(run())

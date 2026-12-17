@@ -29,42 +29,42 @@ struct NodeInput = { result: Text, deadline: Millis, gap: int };
 struct ReadInput = { position: int, source: Text, key: Text, value: Text, blocked: int };
 struct Reference = { child: Question, result: Text, boundary: BoundaryInput };
 struct EdgeInput = { position: int, handle: Text };
-let ordinary = input "returns" : (Ticket, (Question, NodeInput))
+let ordinary = wire_returns
     | map((t, (q : Question, (v, deadline, gap))) ->
         (t, (q, Node { invocation = (q.args len, () inject Call, () inject Root) select, result = (v len, v inject Completed, () inject Suspended) select, deadline, gap })));
-let evidence = input "evidence" : (Ticket, (Question, ReadInput))
+let evidence = wire_evidence
     | map((t, (q, (position, source, key, v, blocked))) ->
         let available = (v len, v inject Present, () inject Missing) select in
         (t, (q, Read { position, source, key, result = (blocked, () inject Blocked, available) select })));
 
--- Local traces and cached answers have invocation-scoped handles.
--- Only references validated against the pinned ledger can enter this join.
-let references_in = input "references" : ((Ticket, Text), Reference);
+-- Local calls and cached answers have assignment-scoped handles.
+-- The intake checks that each use belongs to its original caller.
+let references_in = wire_references;
 let cached_values = references_in | map((k, (child, v, (stopped, end, state))) ->
     let b = Boundary { progress = (stopped, () inject Stop, () inject Continue) select, end, state } in
     let plain = (v len, v inject Completed, () inject Suspended) select in
     (k, (child, (end, b inject Transition, plain) select)));
-let local_handles = input "local_handles" : ((Ticket, Question), Text);
-let positions_in = input "calls" : (Ticket, (Question, EdgeInput))
+let local_handles = wire_local_handles;
+let positions_in = wire_calls
     | map((t, (q, (position, handle))) -> ((t, q), (position, handle)));
 let last_site = positions_in | map((k, (p, _)) -> (k, (0, p) sub)) | min
     | map((k, neg) -> (k, (0, neg) sub));
-let step_requests = input "step_requests" : ((Ticket, Question), ());
+let step_requests = wire_step_requests;
 let freeze = last_site(k, p) * step_requests(k, _) |- ((k, p), ());
 -- A verified binary range has just the left child on stop or
 -- suspension. Otherwise it ends with the right child. Only a unit
 -- transition supplies its own result. A gap has no child or answer.
-let ranges = input "ranges" : (Ticket, (Question, Span, BoundaryInput, int))
-    | map((t, (q, span, b, gap)) -> ((t, q), (span, b, gap)));
-let leaves = ranges | filter((_, (s : Span, _, gap)) -> ((s.width, 1) eq, gap) any)
-    | map((k, (s, (stopped, end, state), gap)) ->
+let ranges = wire_ranges
+    | map((t, (q, span, b, gap, deadline)) -> ((t, q), (span, b, gap, deadline)));
+let leaves = ranges | filter((_, (s : Span, _, gap, _)) -> ((s.width, 1) eq, gap) any)
+    | map((k, (s, (stopped, end, state), gap, deadline)) ->
         let b = Boundary { progress = (stopped, () inject Stop, () inject Continue) select, end, state } in
-        (k, (s, (end, b inject Transition, () inject Suspended) select, gap)));
-let structural = ranges | filter((_, (s : Span, _, gap)) -> ((s.width, 1) gt, (gap, 0) eq) all);
+        (k, (s, (end, b inject Transition, () inject Suspended) select, gap, deadline)));
+let structural = ranges | filter((_, (s : Span, _, gap, _)) -> ((s.width, 1) gt, (gap, 0) eq) all);
 let last_child = structural(k, _) * last_site(k, p) * positions_in(k, (p, h)) |- (k, h)
     | map(((t, q), h) -> ((t, h), (t, q)));
 let direct_answers = (ordinary | map((t, (q, v : Node)) -> ((t, q), v.result)))
-    + (leaves | map((k, (_, result, _)) -> (k, result)));
+    + (leaves | map((k, (_, result, _, _)) -> (k, result)));
 
 -- Every structural reference descends to a smaller width. Follow
 -- these verified edges to a transition, gap or pinned cached answer.
@@ -75,9 +75,9 @@ compose: {
     let derived = last_child | join(cited, (_, (k, (_, answer))) -> (k, answer));
     set values = direct_answers + derived | distinct;
 }
-let composed = structural | join(compose::derived, (k, ((s, _, _), v)) -> (k, (s, v, 0)));
-let intervals = leaves + composed | map(((t, q), (s, result, gap)) ->
-    (t, (q, Node { invocation = s inject Range, result, deadline = 0, gap })));
+let composed = structural | join(compose::derived, (k, ((s, _, _, _), v)) -> (k, (s, v, 0, 0)));
+let intervals = leaves + composed | map(((t, q), (s, result, gap, deadline)) ->
+    (t, (q, Node { invocation = s inject Range, result, deadline, gap })));
 let returns = ordinary + intervals;
 let sites = positions_in | map(((t, q), (p, h)) -> ((t, h), ((t, q), p)))
     | join(compose::cited, (_, (k, v)) -> (k, v));

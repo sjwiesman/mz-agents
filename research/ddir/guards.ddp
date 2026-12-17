@@ -1,3 +1,4 @@
+let wire_replies = input "replies" : (Ticket, Owner);
 struct GuardInput = { source: Text, key: Text, readiness: int };
 let edits = input "edits" : (GuardInput, Epoch)
     | map(((s, k, ready), e) -> ((ready, s inject Readiness, (s, k) inject RowRevision) select, e));

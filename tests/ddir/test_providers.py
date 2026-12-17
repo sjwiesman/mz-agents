@@ -6,7 +6,8 @@ import pytest
 
 from examples.sandbox import sandbox
 from mz_workflows import App, Budget, Ctx
-from mz_workflows.ddir import engine
+from mz_workflows.runtime import engine
+from research.ddir import direct
 from tests.ddir.test_quote import Order
 
 
@@ -139,14 +140,14 @@ def test_commit_refusal_is_shared(mz):
 
 def test_receipt_visibility():
     """A fresh lookup and a saved dependency see the same exact receipt."""
-    from mz_workflows.ddir.codec import Update
-    from mz_workflows.ddir.inputs import COMMIT, MAINTAIN, OBSERVE, PROMOTE
-    from mz_workflows.ddir.server import pulse, server
+    from mz_workflows.runtime.codec import Update
+    from mz_workflows.runtime.inputs import COMMIT, MAINTAIN, OBSERVE, PROMOTE
+    from mz_workflows.runtime.server import pulse, server
 
     # Inject independent records and readers at the two sides of the
     # visibility join so a worker never has to race a real provider.
     program = (
-        engine.program(1)
+        direct.program(1)
         .replace(
             "let settled = external + local_records;",
             """
@@ -210,7 +211,7 @@ let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) -
             rows.append(
                 ("probe_readers", Update(resource, (owner, pos, kind, target, "null" if observed else "op", observed)))
             )
-        async with server(program, (*engine.INPUTS, "probe_records", "probe_readers")) as db:
+        async with server(program, (*direct.INPUTS, "probe_records", "probe_readers")) as db:
             await db.advance(pulse("probe_records", *record("hold", MAINTAIN, "x"), 1))
             await db.advance(rows)
             for pos, (resource, owner, kind, target, scope) in enumerate(cases):
@@ -238,11 +239,11 @@ let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) -
 
 def test_count_overlapping_purchase():
     """A late sample cannot clear a purchase settled after sampling began."""
-    from mz_workflows.ddir.codec import Update
-    from mz_workflows.ddir.server import pulse, server
+    from mz_workflows.runtime.codec import Update
+    from mz_workflows.runtime.server import pulse, server
 
     program = (
-        engine.program(1)
+        direct.program(1)
         .replace(
             "let awaiting = unsettled + newly_due;",
             'let due = input "due" : (Partition, (int,int,Text,Text,int)); let awaiting = unsettled + newly_due + due;',
@@ -259,7 +260,7 @@ output "supply" = sampled;
     )
 
     async def run():
-        async with server(program, (*engine.INPUTS, "due", "counts")) as db:
+        async with server(program, (*direct.INPUTS, "due", "counts")) as db:
             await db.advance(pulse("due", ("cap", "stock"), (2, 5, "count", "x", 10), 5), 5)
             for t, start, n in [(6, 4, 8), (7, 5, -1), (8, 5, 0)]:
                 await db.advance(pulse("counts", ("cap", "stock"), (start, n, t + 10), t), t)
@@ -275,11 +276,9 @@ output "supply" = sampled;
 def test_invalid_reply_cannot_settle(operation, usage, error):
     from unittest.mock import AsyncMock
 
-    from mz_workflows.ddir.codec import Update
-    from mz_workflows.ddir.inputs import OBSERVE, Assignment
-    from mz_workflows.ddir.providers import Offer, Request
     from mz_workflows.protocol import runtime_pb2 as pb
     from mz_workflows.protocol.session import ProtocolError
+    from mz_workflows.runtime.inputs import OBSERVE, AssignmentId, Authorize, Command, Service, Slot
 
     async def run():
         app = App("meter")
@@ -290,14 +289,14 @@ def test_invalid_reply_cannot_settle(operation, usage, error):
 
         socket = AsyncMock()
         socket.recv.return_value = pb.Frame(
-            id=operation, outcome=pb.Outcome(result='"West"', usage=usage)
+            id=operation, assignment=pb.AssignmentId(slot=1, epoch=3), outcome=pb.Outcome(result='"West"', usage=usage)
         ).SerializeToString()
         events = asyncio.Queue()
-        job = Assignment(1, 3, ("", "r"), "", "r")
-        call = asyncio.create_task(engine.deliver(socket, app, events, job))
-        check = await events.get()
-        offer = Offer(("quote", "A"), Request(OBSERVE, "ask", "", '["West"]', 0, -1), "", "", "", 0)
-        check.authorized.set_result([Update((1, 3), ("op", "r", offer, 5))])
+        job = Service(AssignmentId(1, 3))
+        slot = Slot(1)
+        call = asyncio.create_task(engine.deliver(socket, app, events, job, slot))
+        assert await events.get() == Authorize(job.id)
+        slot.delivery.put_nowait(Command("op", ("quote", "A"), OBSERVE, "ask", "", '["West"]', "", "", 5))
         with pytest.raises(ProtocolError, match=error):
             await call
         assert events.empty()

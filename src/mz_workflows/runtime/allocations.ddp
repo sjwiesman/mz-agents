@@ -6,7 +6,7 @@
 -- get every leg or leave all balances alone.
 struct Quote = { resource: Text, target: Json, lane: Partition, units: int, provider: Text };
 struct QuoteInput = { position: int, resource: Text, target: Json, lane: Partition, units: int, provider: Text };
-let quote_terms = input "quotes" : (Ticket, (Question, QuoteInput));
+let quote_terms = wire_quotes;
 let quotes_in = quote_terms | map((t, (q, (_, r, v, k, n, provider))) -> ((t, q, r, v, k, provider), n))
     | sum | map(((t, q, r, v, k, provider), n) -> (t, (q, (r, v, k, n, provider))));
 var quotes_saved : (NodeKey, Quote);
@@ -25,7 +25,7 @@ let target = requests_local | join(demand_index, ((_, r, _), (_, leg)) -> (r, le
 -- Store the units of the applied hold separately from its desired value.
 -- A refusal must leave the original allocation untouched. A saga
 -- reversal returns only the legs acquired by this exact operation.
--- The ledger verifies the receipt and the reverse order. The join
+-- The stream joins each inverse to its earned receipt. The join
 -- checks the owner, operation ID and forward action at settlement.
 var allocated : (Text, (Partition, int));
 let inverses = input "inverses" : (Text, (Text, Text));
@@ -190,4 +190,3 @@ let sampling = ask | map(((prefix, key), (name, args, ttl)) ->
 -- External delivery starts here. A local verdict is already settled. Stock
 -- observations still need a worker, alongside ordinary provider requests.
 let offers = options - local_offers + sampling;
-struct WireOffer = { owner: Owner, request: WireRequest, old: Text, receipt: Text, prior: Text, since: Millis };

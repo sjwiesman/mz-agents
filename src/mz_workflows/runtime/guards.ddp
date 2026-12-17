@@ -13,7 +13,7 @@ let edits = row_edits + readiness_edits | distinct;
 
 -- Each read depends on the row and on the source's ability to answer.
 -- Prices implicitly read by a policy carry the same two dependencies.
-let final_reads = input "final_reads" : (Ticket, (RowKey, int));
+let final_reads = wire_final_reads;
 let explicit_reads = final_reads(t, ((s, k), _)) * tracked(s, _) |- (t, (s, k));
 let implicit_reads = legs(t, ((prefix, key), _, _)) * capacities(prefix, s) |- (t, (s, key));
 let dependencies = explicit_reads + implicit_reads | distinct;

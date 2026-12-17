@@ -2,7 +2,7 @@
 -- or a provider request. A completion returns the slot even if the resolver
 -- rejects the worker's answer.
 let slots = input "slots" : (int, ());
-let done = input "done" : (AssignmentId, ()) | distinct;
+let done = wire_done | distinct;
 -- An exact assignment returns once. Lift gives each signed change its
 -- own timestamp. Subtract the same update at t + 1 before projecting,
 -- so a later retraction cannot leave a permanent timestamp behind.

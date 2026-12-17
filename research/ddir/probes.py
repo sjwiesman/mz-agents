@@ -4,8 +4,8 @@ import math
 from pathlib import Path
 from statistics import median
 
-from mz_workflows.ddir.engine import program
-from mz_workflows.ddir.server import ROOT as DDIR_ROOT
+from mz_workflows.runtime.server import ROOT as DDIR_ROOT
+from research.ddir.direct import program
 
 ROOT = Path(__file__).parent
 

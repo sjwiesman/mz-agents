@@ -1,12 +1,18 @@
 # Materialized workflow model
 
-On this branch [DDIR](../src/mz_workflows/ddir/resolver.ddp) uses Materialize milliseconds as its scalar root timestamps. A closed timestamp is called an epoch. A subscription frontier F permits sealing all DDIR inputs to F, which closes exactly the times t < F. An idle advance can close many times in one step. No worker starts until the initial snapshot is complete.
+On this branch [DDIR](../src/mz_workflows/runtime/resolver.ddp) uses Materialize milliseconds as its scalar root timestamps. A closed timestamp is called an epoch. A subscription frontier F permits sealing all DDIR inputs to F, which closes exactly the times t < F. An idle advance can close many times in one step. No worker starts until the initial snapshot is complete.
 
-[Assignments](../src/mz_workflows/ddir/assignment.ddp) pin the closing state at their own time t. The SDK sees the same t as `ctx.read_at`. Each lookup stays at t while later writes continue. The runtime drains all outputs in timestamp order, registers every assignment, then trims lookup history through the oldest active pin. Mirror publication is atomic per timestamp and asynchronous with respect to application inputs.
+[Assignments](../src/mz_workflows/runtime/assignment.ddp) pin the closing state at their own time t. The SDK sees the same t as `ctx.read_at`. Each lookup stays at t while later writes continue. The runtime drains all outputs in timestamp order, registers every assignment, then trims lookup history through the oldest active pin. Mirror publication is atomic per timestamp and asynchronous with respect to application inputs.
+
+## Worker facts
+
+[Stream](spec/Stream.tla) models a helper and its root arriving in one or more batches for successive assignments on one slot. Staging alone cannot change the last decision. At finish the [intake](../src/mz_workflows/runtime/intake.ddp) combines earlier and current facts, recovers the assigned owner and pin, and [checks the graph](../src/mz_workflows/runtime/validation.ddp). Only complete, valid tickets reach the resolver. A late finish has no effect on a successor. Aborting a session discards its private dataflow. The TLC mutations exercise foreign finishes, partial decisions and retained staging. [Lean](lean/Model.lean) checks the sequence gate under a split batch, stale identity and incomplete evidence. Neither model assumes that arbitrary worker code implements the user's intended function.
+
+A service assignment authorizes at a fresh fence. DDIR emits one send, skip or ownership transfer. Only send contacts a provider. Every disposition still occupies the slot until a later fenced settlement.
 
 ## Native source time
 
-[Runtime](../src/mz_workflows/ddir/engine.py) · [TLC](spec/Timeline.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_timeline.py)
+[Runtime](../src/mz_workflows/runtime/engine.py) · [TLC](spec/Timeline.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_timeline.py)
 
 - The bridge relays each complete set of signed source edits at its own time. It also relays the last closed millisecond of a progress message. Duplicate closure cannot reopen a timestamp. A worker slot joins at the next new cut.
 - After a reply, delivery check or drain request arrives, read a strict-serializable Materialize timestamp B. With U the first open time, use the first subsequent cut t ≥ max(U, B). Edits at t participate before guarded replies. A later request does not move an earlier request's bound. For example, with U = 101 and B = 105, a stream closed only through 104 still lacks information needed to validate a proposal. If the next cut closes through 120, the reply settles at 120. Its original read pin stays fixed.
@@ -127,7 +133,7 @@ The resolver theorem uses separate outcomes for skip, deny and accept. A denied 
 
 ### Final allocation and conditional publication
 
-[Allocation terms](../src/mz_workflows/sdk/app.py) · [Credit backing](../src/mz_workflows/ddir/admission.ddp) · [TLC accounting](spec/Capacity.tla) · [TLC resolution](spec/Resolution.tla) · [Lean](lean/Model.lean) · [Engine tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_resolution.py)
+[Allocation terms](../src/mz_workflows/sdk/app.py) · [Credit backing](../src/mz_workflows/runtime/admission.ddp) · [TLC accounting](spec/Capacity.tla) · [TLC resolution](spec/Resolution.tla) · [Lean](lean/Model.lean) · [Engine tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_resolution.py)
 
 The policy operates on the authoritative driver of a single final workflow. It groups consumed units N and credited units C by partition. A capacity may credit no more units than it consumes in total. Each partition applies its own price. The registered policy authorizes the transfer. Gross prerequisites exclude the proposal's own credits. Missing supply or an invalid configured price cannot justify a rejection.
 

@@ -41,11 +41,11 @@ let final_refusals = failures | filter((_, r : Record) -> (r.request.kind, () in
 let occupied_resources = (active | map((r, _) -> (r, ()))) + final_refusals | distinct;
 let unclaimed = requested(r, v) * !occupied_resources(r, _) |- (r, v);
 
--- The ledger verifies reverse order. Check each typed acquisition
+-- Stream validation checks reverse order. Check each typed acquisition
 -- against the permanent success owned by this command. Keep the exact
 -- target bytes for provider dispatch and receipt identity.
 struct Acquisition = { operation: Text, target: Json, receipt: Json };
-let compensations = input "compensations" : (Ticket, (Question, Text, Json, Acquisition));
+let compensations = wire_compensations;
 var saved_acquisitions : (NodeKey, (Text, Json, Acquisition));
 let new_acquisitions = compensations | join(owners, (_, ((q, r, v, a), o)) -> ((o, q), (r, v, a)));
 let prior_acquisitions = saved_acquisitions(n, v) * !touched(n, _) |- (n, v);

@@ -44,12 +44,12 @@ struct Proposal = { id: Text, pin: Epoch, size: int, review: Review, shortage: T
 struct Body = { owner: Owner, review: Review };
 struct Entry = { key: BusinessKey, id: Text, body: Body, success: Json, shortage: Text, pending: int };
 struct Leg = { lane: Partition, consumed: int, credited: int };
-let proposals_in = input "proposals" : (Ticket, Proposal);
-let results = input "results" : (Ticket, (int, Json));
+let proposals_in = wire_proposals;
+let results = wire_results;
 -- Keep repeated requirements, even if they have identical amounts. Gross
 -- debit and credit are independent. A zero balance still needs a price.
 struct LegInput = { position: int, lane: Partition, units: int, credit: int };
-let terms = input "legs" : (Ticket, LegInput);
+let terms = wire_legs;
 let debits_in = terms(t, (_, k, n, 0)) |- ((t, k), n) | sum;
 let credits_in = terms(t, (_, k, n, 1)) |- ((t, k), n) | sum;
 let debit_only = debits_in(k, n) * !credits_in(k, _) |- (k, (n, 0));
@@ -75,7 +75,7 @@ let unbacked = upper_only + lower_only + (high | join(low))
 -- shortage or a retry would hide a broken policy from its author.
 output "policy_errors" = unbacked | map((t, _) -> (t, "unbacked credit"));
 let backed = legs(t, leg) * !unbacked(t, _) |- (t, leg);
-let branches = input "branches" : (Ticket, (Text, Json));
+let branches = wire_branches;
 let ordered = (single_members | map((o, k) -> ((o, 1), (1, k))))
     + (page_items((fn, k), (id, pos, size)) * complete_pages(((fn, k), size), _)
         |- (((fn, k), size), (pos, (fn, id))));

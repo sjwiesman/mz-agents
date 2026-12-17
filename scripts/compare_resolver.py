@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from psycopg import sql
 
-from mz_workflows.ddir.server import Update, pulse, server
+from mz_workflows.runtime.server import Update, pulse, server
 from research.ddir.probes import GENERAL
 from tests.conftest import MZ_URL
 from tests.reference.db import scratch

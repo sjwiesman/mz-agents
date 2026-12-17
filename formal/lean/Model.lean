@@ -324,3 +324,27 @@ theorem receipt_with_source (allocation edit upper : Nat)
   omega
 
 end MzAgents.Timeline
+
+namespace MzAgents.Stream
+
+/-- The slot and epoch select the active assignment. Only a complete
+    sequence including the last batch may replace the current decision. -/
+def finish (active reply : Nat × Nat) (expected staged batch previous : List Nat) :=
+  if active = reply ∧ staged ++ batch = expected then staged ++ batch else previous
+
+theorem stale (active reply : Nat × Nat) (expected staged batch previous : List Nat)
+    (different : active ≠ reply) :
+    finish active reply expected staged batch previous = previous := by
+  simp [finish, different]
+
+theorem incomplete (active reply : Nat × Nat) (expected staged batch previous : List Nat)
+    (bad : staged ++ batch ≠ expected) :
+    finish active reply expected staged batch previous = previous := by
+  simp [finish, bad]
+
+theorem split (active : Nat × Nat) (first mid last previous : List Nat) :
+    finish active active (first ++ mid ++ last) first (mid ++ last) previous =
+    finish active active (first ++ mid ++ last) (first ++ mid) last previous := by
+  simp [finish, List.append_assoc]
+
+end MzAgents.Stream

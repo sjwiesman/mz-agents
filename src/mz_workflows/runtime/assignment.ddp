@@ -69,11 +69,6 @@ let selected = matched | map((job, slot) -> ((), (job, slot)))
 let assigned = selected | join(ready_jobs, (job, (id, v)) -> (id, (job, v)));
 set busy = held + (assigned | map((id, (job, _)) -> (id, job)));
 
--- Only the wire uses an empty workflow name for service. The relay
--- checks the resource against the command for this assignment.
-output "assigned" = assigned | map((id, (job, call)) ->
-    (id, (job match (Service (r -> ("", r)), Evaluate (owner -> owner)), call)));
-
 -- Only actual assignments reserve their quotes. A contender that could
 -- afford a call but found no worker has spent nothing.
 let reservations = assigned(id, (Service(r), _)) * requested_costs(r, cost)

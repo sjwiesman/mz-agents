@@ -1,0 +1,163 @@
+-- A finish closes one prefix of the connection. Check multiplicity
+-- before deduplicating. No partial stream can reach a graph operator.
+let attempts = closing | map((_, (t, n, o, q)) -> (t, (n, o, q)));
+let finish_counts = closing | map((id, _) -> (id, ())) | count;
+let ticket_counts = attempts | map((t, _) -> (t, ())) | count;
+let duplicate_finish = closing(id, (t, _, _, _)) * !finish_counts(id, 1) |- (t, ());
+let duplicate_ticket = attempts(t, _) * !ticket_counts(t, 1) |- (t, ());
+let ordinals = completed_stream | map(((t, _), (i, _)) -> ((t, i), ()));
+let repeated = ordinals | count | filter((_, n) -> (n, 1) ne)
+    | map(((t, _), _) -> (t, ()));
+let stream_sizes = ordinals | map(((t, _), _) -> (t, ())) | count;
+let short_stream = attempts(t, (n, _, _)) * !stream_sizes(t, n) |- (t, ());
+let outside = completed_stream((t, _), (i, _)) * attempts(t, (n, _, _)) |- (t, (i, n))
+    | filter((_, (i, n)) -> ((i, 1) lt, (i, n) gt) any) | map((t, _) -> (t, ()));
+let terminal_counts = terminals | map((k, _) -> (k, ())) | count;
+let orphan_fact = completed_stream((t, h), _) * !terminal_counts((t, h), 1) |- (t, ());
+let stream_roots = terminals | filter(((_, h), _) -> (h len, 0) eq)
+    | map(((t, _), (_, e : EndSite)) -> (t, e.question));
+let expected_stream_roots = attempts | map((t, (_, (driver, _), (fn, args))) ->
+    (t, (fn, ((driver, fn) eq, (0, 0) range, args) select)));
+let wrong_root = expected_stream_roots(t, q) * !stream_roots(t, q) |- (t, ());
+
+-- An occurrence may only cite a completed child of its own call site.
+-- Strictly decreasing completion order makes a local cycle impossible.
+let citations = linked_sites | map(((t, h), (p, c, first)) -> ((t, c), (h, p, first)));
+let first_calls = citations(k, (h, p, p)) |- (k, (h, p));
+let bad_repeat = citations((t, c), (h, _, p)) * !first_calls((t, c), (h, p)) |- (t, ());
+let cached_hits = hit_sites((t, h), (c, _)) |- ((t, c), h);
+let valid_children = citations((t, c), (h, p, _)) * terminals((t, c), (i, _))
+    * terminals((t, h), (j, _)) * @lt(i, j) |- ((t, c), (h, p));
+let missing_link = citations((t, c), (h, p, _)) * !valid_children((t, c), (h, p))
+    * !cached_hits((t, c), h) |- (t, ());
+let unattached = terminals((t, h), _) * !first_calls((t, h), _) |- (t, h)
+    | filter((_, h) -> (h len, 0) ne) | map((t, _) -> (t, ()));
+let inconsistent = terminals | map(((t, _), (_, e : EndSite)) -> ((t, e.question), e.node.result))
+    | distinct | map((k, _) -> (k, ())) | count | filter((_, n) -> (n, 1) gt)
+    | map(((t, _), _) -> (t, ()));
+
+-- The relay supplies the positions of reads and authenticated receipt
+-- uses. A pending group suspends once, even if several members are missing.
+let resource_counts = declared_sites | filter((_, d : WireIntent) -> (d.request.kind, 0) ne)
+    | map((k, d : WireIntent) -> ((k, d.resource), ())) | count;
+let duplicated_resource = resource_counts | filter((_, n) -> (n, 1) gt)
+    | map((((t, _), _), _) -> (t, ()));
+let effects_at = declared_sites | filter((_, d : WireIntent) -> (d.request.kind, 0) ne)
+    | map((k, d : WireIntent) -> ((k, d.position), d));
+let uses_at = consumed_sites | map((k, u : UseSite) -> ((k, u.declaration), u));
+let unknown_use = uses_at(((t, h), p), _) * !effects_at(((t, h), p), _) |- (t, ());
+let future_use = consumed_sites | filter((_, u : UseSite) -> (u.position, u.declaration) le)
+    | map(((t, _), _) -> (t, ()));
+let awaits = (consumed_sites(k, (_, _, _, 0, _)) |- (k, ()))
+    + (declared_sites(k, (_, _, (0, _, _, _, _), 1, _, _)) |- (k, ())) | distinct;
+let child_stops = terminals | filter((_, (_, e : EndSite)) -> (e.node.result len, 0) eq)
+    | map((k, _) -> (k, ()));
+let blocked_sites = (read_sites(k, (p, _, _, _, 1)) |- (k, p))
+    + (citations((t, c), (h, p, _)) * child_stops((t, c), ()) |- ((t, h), p));
+let continued = blocked_sites | join(terminals, (k, (p, (_, e : EndSite))) -> (k, (p, e.size)))
+    | filter((_, (p, n)) -> ((p, 1) add, n) ne) | map(((t, _), _) -> (t, ()));
+let suspensions = awaits + (blocked_sites | map((k, _) -> (k, ())))
+    + (terminals | filter((_, (_, e : EndSite)) -> (e.node.deadline, 0) gt) | map((k, _) -> (k, ())))
+    + (terminals(k, (_, (_, (_, _, 1), _, _))) |- (k, ()))
+    + (terminals(k, (_, (_, _, _, 1))) |- (k, ()));
+let suspend_counts = suspensions | count;
+let short_stream_result = child_stops((t, h), _) * !suspend_counts((t, h), 1) |- (t, ());
+let unexpected_result = suspensions((t, h), _) * !child_stops((t, h), _) |- (t, ());
+let last_calls = linked_sites | join(terminals, (k, (l : LinkSite, (_, e : EndSite))) -> (k, (l.position, e.size)))
+    | filter((_, (p, n)) -> ((p, 1) add, n) eq) | map((k, _) -> (k, ()));
+let wrong_step = terminals((t, h), (_, (_, _, _, 1))) * !last_calls((t, h), _) |- (t, ());
+let duplicate_wait = consumed_sites(k, (_, p, _, 0, _)) |- ((k, p), ()) | count
+    | filter((_, n) -> (n, 1) gt) | map((((t, _), _), _) -> (t, ()));
+
+let unknown_read = read_again((t, h), (_, p)) * !pinned_reads((t, h), (p, _, _, _, _)) |- (t, ());
+-- A saga has exactly one receipt use immediately after each declaration.
+-- Only a successful commit acquired by this owner can enter its unwind.
+let saga_sites = terminals((t, h), (_, ((fn, _), _, n, _))) * sagas(fn, _) |- ((t, h), n);
+let saga_ops = effects_at((k, p), d) * saga_sites(k, _) |- ((k, p), d);
+let pairs = saga_ops | join(uses_at, ((k, p), (d, u : UseSite)) -> (k, (p, d, u)))
+    | filter((_, (p, _, u : UseSite)) -> ((p, 1) add, u.position) eq);
+let pair_counts = pairs | map((k, _) -> (k, ())) | count;
+let bad_pairs = saga_sites | filter((_, n) -> (n, 0) gt)
+    | map((k, n) -> ((k, n), ()));
+let paired = pair_counts | map((k, n) -> ((k, (n, n) add), ()));
+let broken_saga = bad_pairs(((t, h), n), _) * !paired(((t, h), n), _) |- (t, ());
+let inverse_sites_by_pos = reversals(k, (p, a)) |- ((k, p), a);
+let unwinding = pairs(k, (p, (_, _, (_, name, _, _, _), _, _, _), u))
+    * inverse_sites_by_pos((k, p), a) * inverses(name, (forward, _)) |- (k, (p, forward, a, u));
+let forward_sites = pairs(k, (p, d, u)) * !inverse_sites_by_pos((k, p), _) |- (k, (p, d, u));
+let failures_at = forward_sites(k, (p, _, (_, _, _, 3, _))) |- (k, p);
+let saga_earned = forward_sites(k, (p, (_, _, (_, name, _, target, _), _, _, _), (_, _, op, 1, receipt)))
+    |- ((k, name), (p, (op, target, receipt)));
+let earned_reversals = unwinding(k, (p, name, earlier, _)) * saga_earned((k, name), (earlier, _))
+    * failures_at(k, fail) * @lt(earlier, fail) * @lt(fail, p) |- (k, (p, earlier));
+let forged_reversal = unwinding((t, h), (p, _, _, _)) * !earned_reversals((t, h), (p, _)) |- (t, ());
+let past_failure = failures_at((t, h), p) * forward_sites((t, h), (i, _, _)) * @lt(p, i) |- (t, ());
+let wrong_order = earned_reversals((t, h), (p, i)) * earned_reversals((t, h), (q, j))
+    * @lt(p, q) * @le(i, j) |- (t, ());
+let owned_at = saga_earned((k, _), (p, _)) |- (k, p);
+let omitted = owned_at(k, p) * failures_at(k, _) * !earned_reversals(k, (_, p)) |- (k, p);
+let skipped_inverse = omitted((t, h), p) * earned_reversals((t, h), (_, q)) * @lt(q, p) |- (t, ());
+let failed_unwind = unwinding(k, (p, _, _, (_, _, _, 3, _))) |- (k, p);
+let past_reversal = failed_unwind((t, h), p) * unwinding((t, h), (q, _, _, _)) * @lt(p, q) |- (t, ());
+let early_exit = omitted((t, h), _) * !failed_unwind((t, h), _) * !awaits((t, h), _) |- (t, ());
+let bad_saga = broken_saga + forged_reversal + past_failure + wrong_order + skipped_inverse
+    + past_reversal + early_exit;
+
+-- A composing range can only descend through a left half followed by
+-- the right half seeded with its result. A gap carries no boundary.
+let hit_ranges = completed_stream((t, _), (_, CachedFact((c, s, b)))) |- ((t, c), (s, b));
+let all_ranges = range_sites + hit_ranges;
+let range_parts = range_sites | filter((_, (s : Span, _)) -> (s.width, 1) gt)
+    | join(terminals, (k, ((s, _), (_, e : EndSite))) -> (k, (s, e.size, e.node.gap)))
+    | filter((_, (_, _, gap)) -> (gap, 0) eq) | map((k, (s, n, _)) -> (k, (s, n)));
+let range_links = citations((t, c), (h, p, _)) * all_ranges((t, c), (s, _)) |- (((t, h), p), (c, s));
+let last_halves = range_parts(k, (_, n)) |- (k, n)
+    | map((k, n) -> ((k, (n, 1) sub), ()))
+    | join(range_links, (((t, h), _), (_, (c, _))) -> ((t, c), (t, h)));
+let base_boundaries = all_ranges(k, (_, b)) * !range_parts(k, _) |- (k, b);
+span_tree: {
+    let next = values | join(last_halves, (_, (b, parent)) -> (parent, b));
+    set values = base_boundaries + next | distinct;
+}
+let child_bounds = range_links(((t, h), p), (c, s)) * span_tree::values((t, c), b)
+    |- (((t, h), p), (s, b));
+let half_pairs = range_parts(k, (s, n)) * child_bounds((k, 0), (left, b)) |- (k, (s, n, left, b));
+let valid_left = half_pairs | filter((_, (s : Span, n, l : Span, b : BoundaryInput)) ->
+    ((s.base, l.base) eq, (s.transition, l.transition) eq, (s.path, l.path) eq,
+     (s.name, l.name) eq, (s.initial, l.initial) eq, (s.inputs, l.inputs) eq, (s.depth, l.depth) eq,
+     (s.lo, l.lo) eq, (s.width, (l.width, l.width) add) eq, (s.state, l.state) eq,
+     (n, (((b.end, 0) eq, b.stopped) any, 1, 2) select) eq) all);
+let right_pairs = valid_left(k, (s, 2, _, b)) * child_bounds((k, 1), (r, _)) |- (k, (s, b, r));
+let valid_right = right_pairs | filter((_, (s : Span, b : BoundaryInput, r : Span)) ->
+    ((s.base, r.base) eq, (s.transition, r.transition) eq, (s.path, r.path) eq,
+     (s.name, r.name) eq, (s.initial, r.initial) eq, (s.inputs, r.inputs) eq, (s.depth, r.depth) eq,
+     ((s.lo, r.width) add, r.lo) eq, (s.width, (r.width, r.width) add) eq, (b.state, r.state) eq) all);
+let wrong_left = range_parts((t, h), _) * !valid_left((t, h), _) |- (t, ());
+let wrong_right = range_parts((t, h), (_, 2)) * !valid_right((t, h), _) |- (t, ());
+let loops_in = child_bounds((k, p), pair) * !range_parts(k, _) |- (k, (p, pair));
+let first_ranges = loops_in | filter((_, (_, (s : Span, _))) -> (s.lo, 0) eq);
+let starts_by_name = first_ranges | map((k, (_, (s : Span, _))) -> ((k, s.name), ())) | count;
+let reused_name = starts_by_name | filter((_, n) -> (n, 1) gt)
+    | map((((t, _), _), _) -> (t, ()));
+let wrong_seed = first_ranges | filter((_, (_, (s : Span, _))) ->
+    ((s.width, 1) ne, (s.state, s.initial) ne) any) | map(((t, _), _) -> (t, ()));
+let followers = loops_in | filter((_, (_, (_, b : BoundaryInput))) ->
+    ((b.end, 0) gt, (b.stopped, 0) eq) all)
+    | map((k, (p, (s : Span, b : BoundaryInput))) ->
+        ((k, (p, 1) add), (s.base, s.transition, s.path, s.name, s.initial, s.inputs, s.depth, b.end, b.end, b.state)));
+let following_ranges = loops_in | filter((_, (_, (s : Span, _))) -> (s.lo, 0) gt)
+    | map((k, (p, (s, _))) -> ((k, p), s));
+let disconnected = (followers(((t, h), p), s) * !following_ranges(((t, h), p), s) |- (t, ()))
+    + (following_ranges(((t, h), p), s) * !followers(((t, h), p), s) |- (t, ()));
+let distinct_boundaries = all_ranges | join(span_tree::values,
+    ((t, _), ((s, _), b)) -> ((t, s), b)) | distinct;
+let conflicting_boundaries = distinct_boundaries | map((k, _) -> (k, ())) | count
+    | filter((_, n) -> (n, 1) gt) | map(((t, _), _) -> (t, ()));
+let bad_range = conflicting_boundaries + wrong_left + wrong_right + reused_name + wrong_seed + disconnected;
+
+let invalid_stream = duplicate_finish + duplicate_ticket + bad_range + bad_saga + unknown_read + repeated + short_stream + outside + orphan_fact + wrong_root
+    + bad_repeat + missing_link + unattached + inconsistent + duplicated_resource
+    + unknown_use + future_use + continued + short_stream_result + unexpected_result
+    + wrong_step + duplicate_wait | distinct;
+output "invalid" = invalid_stream;
+let accepted_stream = attempts(t, (_, o, q)) * !invalid_stream(t, _) |- (t, (o, q));

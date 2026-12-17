@@ -5,10 +5,10 @@ import os
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 
-from mz_workflows.ddir.bridge import cuts
-from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.server import pulse, server
+from mz_workflows.runtime.bridge import cuts
+from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.prefix import connect
+from mz_workflows.runtime.server import pulse, server
 from tests.conftest import DEFAULT_URL
 from tests.reference.db import scratch
 

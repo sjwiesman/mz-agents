@@ -1,29 +1,28 @@
 """Compare DDIR matching to an oldest-waiting-first queue."""
 
 import asyncio
-from dataclasses import replace
 from random import Random
 
 import pytest
 
-from mz_workflows.ddir import inputs
-from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, Active, program
-from mz_workflows.ddir.inputs import (
+from mz_workflows.protocol.session import ProtocolError
+from mz_workflows.runtime import inputs
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.engine import dispatch
+from mz_workflows.runtime.inputs import (
     COMMIT,
     MAINTAIN,
-    Assignment,
-    Completion,
+    AssignmentId,
     DeclarationInput,
     Intent,
     NodeInput,
     ProviderReply,
     Question,
-    Settlement,
+    Slot,
 )
-from mz_workflows.ddir.providers import History
-from mz_workflows.ddir.server import pulse, server
-from mz_workflows.protocol.session import ProtocolError
+from mz_workflows.runtime.providers import History
+from mz_workflows.runtime.server import pulse, server
+from research.ddir.direct import INPUTS, program
 
 
 def test_parallel_assignment():
@@ -73,38 +72,24 @@ def test_parallel_assignment():
 
 
 def test_exact_completion():
-    active = Active()
-    job = Assignment(1, 3, ("quote", "a"), "price", "4")
-    active.start(job)
-    for invalid in (
-        replace(job, slot=2),
-        replace(job, owner=("quote", "b")),
-        replace(job, epoch=0, slot=2, owner=("q", "x")),
-    ):
-        with pytest.raises(ProtocolError):
-            active.start(invalid)
-    reply = Completion(job, [], {})
-    for wrong in (replace(job, epoch=2), replace(job, owner=("quote", "b")), replace(job, slot=2)):
-        with pytest.raises(ProtocolError):
-            active.finish(Completion(wrong, [], {}), 4)
+    slot = Slot(1)
+    slots = {1: slot}
+    assigned = {"evaluate": [Update((1, 3), (("quote", "a"), ("price", "4")))]}
+    dispatch(slots, 3, assigned.copy())
+    assert slot.epoch == 3 and slot.jobs.get_nowait().id == AssignmentId(1, 3)
     with pytest.raises(ProtocolError):
-        active.finish(reply, 3)
+        dispatch(slots, 3, assigned.copy())
     with pytest.raises(ProtocolError):
-        active.finish(Settlement(job), 4)
-
-    # Reassignment in the completion cut is legal. A repeated reply
-    # cannot publish a second proof or free the slot of its successor.
-    active.finish(reply, 4)
+        dispatch(slots, 4, {"skip": [Update((1, 2))]})
+    slot.epoch = None
+    dispatch(slots, 4, {"service": [Update((1, 4), "r")]})
+    assert slot.jobs.get_nowait() == inputs.Service(AssignmentId(1, 4))
+    for disposition in ("skip", "transfer"):
+        dispatch(slots, 5, {disposition: [Update((1, 4))]})
+        assert slot.delivery.get_nowait() == disposition
+    slot.closed = True
     with pytest.raises(ProtocolError):
-        active.finish(reply, 4)
-    service = Assignment(1, 4, ("", "r"), "", "r")
-    active.start(service)
-    with pytest.raises(ProtocolError):
-        active.finish(reply, 5)
-    with pytest.raises(ProtocolError):
-        active.finish(Settlement(replace(service, args="other")), 5)
-    active.finish(Settlement(service), 5)
-    assert not active.jobs and not active.owners
+        dispatch(slots, 5, {"transfer": [Update((1, 4))]})
 
 
 def test_late_connections():
@@ -159,8 +144,7 @@ def test_service_wins_age_tie():
 
 
 def settle(resource: str, start: int, outcome: ProviderReply, epoch: int):
-    job = Assignment(1, start, ("", resource), "", resource)
-    return inputs.changes(Settlement(job, outcome), 1, epoch)
+    return [*pulse("done", (1, start), (), epoch), *pulse("settlements", (1, start), outcome, epoch)]
 
 
 def test_transfer_after_replacement():
