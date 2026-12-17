@@ -144,11 +144,7 @@ set reversible = reversible - (reversible(k, leg) * spent_rights(k, _) |- (k, le
 -- The bridge needs it now, along with the old target, for operation
 -- history.
 set local_records = results_local | map((r, (record, _)) -> (r, record));
-output "allocations" = results_local | map((r, (record : Record, old)) ->
-    let (kind, name, key, target, update, delay) = record.request in
-    let (answer, success) = record.outcome match (Success (v -> (v, 1)), Refusal (v -> (v, 0))) in
-    (r, ((record.owner, (kind enlist unweave .0 head, name, key, target, update, delay),
-          record.operation, answer, success, record.since, record.expires), old)));
+output "allocations" = results_local | map((r, (v : Record, _)) -> (r, v.operation));
 
 -- Which stock counts do we need? The signed policy quote links a local
 -- purchase to its physical action. Only an acquired target can release
@@ -188,7 +184,3 @@ let sampling = ask | map((k, (name, args, ttl)) -> (k, Offer {
 -- observations still need a worker, alongside ordinary provider requests.
 let offers = options - local_offers + sampling;
 struct WireOffer = { owner: Owner, request: WireRequest, old: Text, receipt: Text, prior: Text, since: Millis };
-output "offers" = offers | map((r, (owner, (kind, name, key, target, update, delay), old, receipt, prior, since)) ->
-    (r, WireOffer {
-        owner, request = (kind enlist unweave .0 head, name, key, target, update, delay), old, receipt, prior, since
-    }));

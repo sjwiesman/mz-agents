@@ -64,16 +64,18 @@ This first change keeps the existing pulse timing and isolates representation fr
 
 ### 5. Authorize and settle from the assigned offer
 
-- [ ] Retain the complete offer and its reserved costs under `AssignmentId` until completion. The relay requests a delivery check by ID at the first fresh closed cut covering its fence. DDIR compares the assigned offer with current authority and emits one send or skip. Compare against the offer before excluding busy resources. The assignment itself would otherwise disqualify every send. Preserve the assigned spending bound. Remove Python's offer comparison and limit scan.
-- [ ] Relay only the external operation ID, assignment ID, result or refusal, and optional usage. Use a typed count or failure for samples. DDIR derives the record, holding start, expiry, charge, reconciliation and delivery history from the assignment and settlement timestamp. Reject invalid usage and stale or duplicate replies before they can free a slot or change state.
-- [ ] Unify local and external history as typed output changes. A skip releases the reservation without a charge or history. A send settles against the original assignment even after withdrawal. Test withdrawal on both sides of authorization, delayed duplicates, unknown versus zero usage, promotion after replacement and overlapping purchases and samples.
+- [x] Retain the complete offer and its reserved costs under `AssignmentId` until completion. The relay requests a delivery check by ID at the first fresh closed cut covering its fence. DDIR compares the assigned offer with current authority and emits one send or skip. Compare against the offer before excluding busy resources. The assignment itself would otherwise disqualify every send. Preserve the assigned spending bound. Remove Python's offer comparison and limit scan.
+- [x] Relay only the external operation ID, assignment ID, result or refusal, and optional usage. Use a typed count or failure for samples. DDIR derives the record, holding start, expiry, charge, reconciliation and delivery history from the assignment and settlement timestamp. Reject invalid usage and stale or duplicate replies before they can free a slot or change state.
+- [x] Unify local and external history as typed output changes. A skip releases the reservation without a charge or history. A send settles against the original assignment even after withdrawal. Test withdrawal on both sides of authorization, delayed duplicates, unknown versus zero usage, promotion after replacement and overlapping purchases and samples.
 
 For example, a hold assigned at 100 can lose authority at 104. A delivery check fenced at 105 and closed at 120 must skip it. If the check instead authorized the send before withdrawal, the reply at 120 must still settle, and DDIR may need to issue an undo. The relay handles the same message types in both cases.
 
 ### 6. Complete promotions inside DDIR
 
-- [ ] For an external hold, preserve the second authorization point. After a fresh fence, DDIR can copy the exact receipt and original operation ID without a provider call or a Python settlement. Preserve the distinct history of the transfer. Local allocation promotions already settle in DDIR.
-- [ ] First preserve current slot ordering and the later settlement cut using relay progress acknowledgments. Then evaluate freeing promotions from worker slots as a separate scheduling change. Specify resource exclusion, fairness and cancellation before changing who competes for a slot. The [freeze experiments](2026-12-14-freezes.md) show why making the copy irrevocable at assignment changes behavior.
+- [x] For an external hold, preserve the second authorization point. After a fresh fence, DDIR can copy the exact receipt and original operation ID without a provider call or a Python settlement. Preserve the distinct history of the transfer. Local allocation promotions already settle in DDIR.
+- [x] First preserve current slot ordering and the later settlement cut using relay progress acknowledgments. Then evaluate freeing promotions from worker slots as a separate scheduling change. Specify resource exclusion, fairness and cancellation before changing who competes for a slot. The [freeze experiments](2026-12-14-freezes.md) show why making the copy irrevocable at assignment changes behavior.
+
+Promotions keep their slot through the progress acknowledgement. Removing it would let a queued transfer overtake an older evaluation, and would require independent resource exclusion until the acknowledgement. Preserve the existing queue and cancellation cut unless a scheduling change is modeled separately.
 
 ### 7. Finish the application boundary
 

@@ -151,6 +151,11 @@ def test_receipt_visibility(workers):
         .replace(
             "let settled = external + local_records;",
             """
+struct WireRecord = {
+    owner: Owner, request: WireRequest, operation: Text,
+    answer: Text, success: int, since: Millis, expires: Millis
+};
+
 let probes = input "probe_records" : (Text, WireRecord);
 let settled = external + local_records + (probes
     | map((r, (owner, (kind, name, key, target, update, delay), op, answer, ok, since, expires)) ->
@@ -228,5 +233,38 @@ let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) -
             assert await db.peek("valid", 5, 10)
             await db.advance([], 6)
             assert not await db.peek("valid", 6, 10)
+
+    asyncio.run(run())
+
+
+def test_count_overlapping_purchase():
+    """A late sample cannot clear a purchase settled after sampling began."""
+    from mz_workflows.ddir.codec import Update
+    from mz_workflows.ddir.server import pulse, server
+
+    program = (
+        engine.program(1)
+        .replace(
+            "let awaiting = unsettled + newly_due;",
+            'let due = input "due" : (Text, (int,int,Text,Text,int)); let awaiting = unsettled + newly_due + due;',
+        )
+        .replace(
+            "let valid_reports = reports(",
+            'let count_probe = input "counts" : (Text,(int,int,int)); let valid_reports = count_probe + (reports(',
+        )
+        .replace("|- (k, (start, amount, end));", "|- (k, (start, amount, end)));")
+        + """
+output "corrections" = reconcile;
+output "supply" = sampled;
+"""
+    )
+
+    async def run():
+        async with server(program, (*engine.INPUTS, "due", "counts")) as db:
+            await db.advance(pulse("due", "stock", (2, 5, "count", "x", 10), 5), 5)
+            for t, start, n in [(6, 4, 8), (7, 5, -1), (8, 5, 0)]:
+                await db.advance(pulse("counts", "stock", (start, n, t + 10), t), t)
+                assert await db.peek("corrections", t) == ([Update("stock", -2)] if t == 8 else [])
+                assert await db.peek("supply", t) == ([Update("stock", (0, 1))] if t == 8 else [])
 
     asyncio.run(run())

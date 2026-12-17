@@ -10,7 +10,7 @@ from mz_workflows.ddir import providers
 from mz_workflows.ddir.admission import Leg, Proposal, Review
 from mz_workflows.ddir.codec import Update
 from mz_workflows.ddir.engine import INPUTS, EdgeInput, NodeInput, Question, ReadInput, program
-from mz_workflows.ddir.providers import Answer, DeclarationInput, Intent, Offer, Price, Record, Request
+from mz_workflows.ddir.providers import Answer, DeclarationInput, History, Intent, Offer, Price, ProviderReply, Request
 from mz_workflows.ddir.server import binary, pulse, server
 from research.ddir.probes import GENERAL, GUARDS
 
@@ -42,12 +42,13 @@ def test_inputs():
         Intent,
         Offer,
         Price,
-        Record,
+        History,
+        ProviderReply,
         Request,
     ],
 )
 def test_field_order(record):
-    prefix = "Wire" if record in (Request, Intent, Record, Offer) else ""
+    prefix = "Wire" if record in (Request, Intent, Offer) else ""
     fields = PROGRAM.split(f"struct {prefix}{record.__name__} = {{", 1)[1].split("}", 1)[0]
     assert tuple(re.findall(r"(\w+)\s*:", fields)) == record._fields
 

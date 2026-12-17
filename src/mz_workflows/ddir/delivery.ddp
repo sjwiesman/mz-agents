@@ -1,0 +1,82 @@
+-- A service assignment reserves its exact offer. New declarations
+-- can withdraw authority before send. After send the original offer
+-- governs settlement, even if its owner has gone away.
+struct Reservation = { resource: Text, offer: Offer };
+var checking : (AssignmentId, Reservation);
+let reserved = assigned(id, (Service(r), _)) * offers(r, offer) |- (id, (r, offer));
+let authorize = input "authorize" : (AssignmentId, Text);
+let unchecked = checking(id, v) * !authorize(id, _) * !done(id, _) |- (id, v);
+set checking = unchecked + reserved;
+
+-- The relay presents a fresh operation ID after its source fence.
+-- Check offers before budget exclusion. A reserved resource is already
+-- busy and cannot compete for a second assignment at this point.
+let matching = checking(id, (r, expected)) * offers(r, expected) |- (id, (r, expected));
+let granted = authorize(id, op) * matching(id, v) |- (id, (op, v));
+var authorized : (AssignmentId, (Text, Reservation));
+let open_orders = authorized(id, v) * !done(id, _) |- (id, v);
+set authorized = open_orders + granted;
+
+-- The absence of a send command returns the slot at the next fenced
+-- acknowledgment. Only an authorized promotion can then create a receipt.
+-- Transfer the original operation ID and retain a separate history ID.
+let transfers_due = authorized(id, (op, (r, offer))) * done(id, _) |- (id, (op, r, offer));
+let copies = transfers_due | filter((_, (_, _, a : Offer)) -> (a.request.kind, () inject Promote) eq)
+    | map((id, (op, r, a : Offer)) -> (id, (op, r, a, a.receipt inject Success, a.prior)));
+let sends = granted | filter((_, (_, v : Reservation)) -> (v.offer.request.kind, () inject Promote) ne);
+let bounds = outstanding | filter((_, (_, c : Cost)) -> (c.lane.kind, 0) ne)
+    | map((id, (_, c : Cost)) -> (id, c.units));
+let unbounded = sends(id, v) * !bounds(id, _) |- (id, (v, -1));
+let commands = unbounded + (sends | join(bounds));
+output "delivery" = commands | map((id, ((op, (r, (owner, (kind, name, key, target, update, delay),
+        old, receipt, prior, since))), limit)) ->
+    (id, (op, r, WireOffer { owner, request = (kind enlist unweave .0 head, name, key, target, update, delay),
+        old, receipt, prior, since }, limit)));
+
+-- Each definitive external reply is attached to the original assignment.
+-- A missing measurement keeps the maximum charge. Zero is explicit.
+struct ProviderReply = { success: int, value: Text, usage: int };
+let replies_in = input "settlements" : (AssignmentId, ProviderReply);
+let returned_answers = replies_in(id, result) * authorized(id, (op, (r, offer))) * done(id, _)
+    |- (id, (op, r, offer, result));
+let definitive = returned_answers | filter((_, (_, _, a : Offer, _)) ->
+    ((a.request.kind, () inject Promote) ne, (a.request.kind, () inject Sample) ne) all);
+let measured = definitive | map((id, (_, _, _, v : ProviderReply)) -> ((), (id, v.usage)))
+    | join(reply_time, (_, ((id, usage), t)) -> (id, (usage, t)));
+let delivered = definitive | map((id, (op, r, a, v : ProviderReply)) ->
+    (id, (op, r, a, (v.success, v.value inject Success, v.value inject Refusal) select, op)));
+
+-- Replacing a hold keeps its first start time. The observation lifetime
+-- starts at settlement. A refusal remains a definitive answer.
+let completed_orders = delivered + copies | map((id, v) -> ((), (id, v)))
+    | join(reply_time, (_, (((_, start), (op, r, a : Offer, outcome, operation)), now)) ->
+        let begin = ((a.request.kind, () inject Maintain) eq, (a.since, 0) eq) all in
+        let expires = ((a.request.kind, () inject Observe) eq, (a.request.delay, 0) gt,
+            outcome match (Success (_ -> 1), Refusal (_ -> 0))) all in
+        (r, (Record { owner = a.owner, request = a.request, operation, outcome,
+            since = (begin, now, a.since) select,
+            expires = (expires, (now, (expires, a.request.delay, 0) select) add, 0) select }, a.old, op, start)));
+let external = completed_orders | map((r, (record, _, _, _)) -> (r, record));
+
+-- A count is a number or a failure. It has no delivery history.
+let counts_in = input "reports" : (AssignmentId, int);
+let returned_counts = counts_in(id, n) * authorized(id, (_, (r, offer))) * done(id, _)
+    |- (id, (r, offer, n));
+let reports = returned_counts | filter((_, (_, a : Offer, _)) -> (a.request.kind, () inject Sample) eq)
+    | map((id, (r, a : Offer, n)) -> ((), (id, r, n, a.request.delay)))
+    | join(reply_time, (_, ((id, r, n, ttl), t)) -> (id, (r, n, (t, ttl) add)));
+
+-- Both paths publish the same operation history at the actual settlement
+-- timestamp, even when one frontier closes multiple local transitions.
+struct History = {
+    operation: Text, owner: Owner, kind: Text, name: Text, key: Text,
+    target: Text, old: Text, answer: Text, success: int, start: Millis
+};
+let local_log = results_local | map((r, (record : Record, old)) -> ((), (r, record, old, record.operation)))
+    | join(selection_time, (_, ((r, record, old, op), t)) -> (r, (record, old, op, t)));
+output "history" = completed_orders + local_log | map((r, (record : Record, old, operation, start)) ->
+    let kind = record.request.kind match (Observe (_ -> "observe"), Maintain (_ -> "maintain"),
+        Commit (_ -> "commit"), Promote (_ -> "promote"), Undo (_ -> "maintain"), Sample (_ -> "sample")) in
+    let (answer, success) = record.outcome match (Success (v -> (v, 1)), Refusal (v -> (v, 0))) in
+    (r, History { operation, owner = record.owner, kind, name = record.request.name, key = record.request.key,
+        target = record.request.target, old, answer, success, start }));

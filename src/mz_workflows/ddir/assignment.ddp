@@ -69,8 +69,8 @@ let selected = matched | map((job, slot) -> ((), (job, slot)))
 let assigned = selected | join(ready_jobs, (job, (id, v)) -> (id, (job, v)));
 set busy = held + (assigned | map((id, (job, _)) -> (id, job)));
 
--- Only the wire uses an empty workflow name for service. The resource lets
--- providers.py look up the exact offer at the epoch of assignment.
+-- Only the wire uses an empty workflow name for service. The relay
+-- checks the resource against the command for this assignment.
 output "assigned" = assigned | map((id, (job, call)) ->
     (id, (job match (Service (r -> ("", r)), Evaluate (owner -> owner)), call)));
 

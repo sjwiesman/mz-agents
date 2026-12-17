@@ -21,13 +21,14 @@ from mz_workflows.runtime.prefix import connect
 from .admission import decision
 from .bridge import Cut, cuts, publish, validate
 from .codec import Update
-from .providers import Check, Settlement, answers, costs, deliver, intents, local_history
+from .providers import Check, Settlement, answers, costs, deliver, history_row, intents
 from .server import ROOT, Server, Tail, pulse, server
 
 # The pump is the only writer to the dataflow. Each input must advance even on a turn with no
 # rows for that input. Otherwise a downstream decision could still be waiting for evidence from
 # this epoch.
 INPUTS = (
+    "authorize",
     "bindings",
     "blocked_sources",
     "branches",
@@ -46,7 +47,6 @@ INPUTS = (
     "legs",
     "limits",
     "local_names",
-    "measured",
     "members",
     "nonce",
     "pages",
@@ -76,14 +76,15 @@ PARTS = (
     "allocations",
     "budgets",
     "assignment",
+    "delivery",
 )
 _TEMPLATE = "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
 
 # The pump follows changes to the tails. Workers ask point questions against the lookups,
 # sometimes long after the pump has moved on. That difference determines how much history each
 # output must retain.
-TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations", "releases")
-LOOKUPS = ("blocked", "rows", "reuse", "seals", "offers", "receipts", "limits")
+TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations", "releases", "history")
+LOOKUPS = ("blocked", "rows", "reuse", "seals", "delivery", "receipts")
 
 
 def program(workers: int) -> str:
@@ -328,11 +329,9 @@ async def closed_batches(mirror: AsyncConnection, events: asyncio.Queue[Event]):
         yield event, ready
 
 
-def output_batches(tails: dict[str, Tail], epoch: int, history: list[tuple]):
+def output_batches(tails: dict[str, Tail], epoch: int):
     """A single seal can close several transitions, each with its own pins and mirror commit."""
     by_time: dict[int, dict[str, list[Update]]] = defaultdict(lambda: defaultdict(list))
-    if history:
-        by_time[epoch] = defaultdict(list)
     for name, tail in tails.items():
         for row in tail.drain(epoch):
             by_time[row.time][name].append(row)
@@ -387,20 +386,18 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
         epoch = event.time
         pending.extend(event.rows)
         checks = []
-        history = []
         for ticket, completion in enumerate(replies, 1):
             if isinstance(completion, Slot):
                 slots[completion.number] = completion.jobs
                 pending.append(("slots", Update(completion.number)))
             elif isinstance(completion, Check):
                 checks.append(completion)
+                pending.extend(pulse("authorize", completion.key, uuid4().hex, epoch))
             elif isinstance(completion, asyncio.Future):
                 drains.append(completion)
             elif isinstance(completion, Settlement):
                 active.finish(completion, epoch)
                 pending.extend(completion.changes(epoch))
-                if completion.history:
-                    history.append((*completion.history, epoch))
             else:
                 active.finish(completion, epoch)
                 pending.extend(completion.changes(ticket, epoch, app))
@@ -408,7 +405,7 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
         pending.clear()
 
         pending_receipt = False
-        for stamp, delta in output_batches(tails, epoch, history):
+        for stamp, delta in output_batches(tails, epoch):
             assignments = [r for r in delta.pop("assigned", []) if r.diff > 0]
             for row in assignments:
                 assert isinstance(row.key, tuple) and isinstance(row.value, tuple)
@@ -427,15 +424,13 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
                 slots[slot].put_nowait(job)
             allocations = [r for r in delta.pop("allocations", []) if r.diff > 0]
             pending_receipt = bool(allocations) and stamp == epoch
-            history_at = history if stamp == epoch else []
-            history_at.extend(local_history(row) for row in allocations)
-            await publish_batch(mirror, stamp, delta, history_at)
-        # A service slot was assigned on an older snapshot. Confirm the full offer again after
-        # the barrier, before the worker can make an external change.
+            history = [history_row(row) for row in delta.pop("history", []) if row.diff > 0]
+            if history or delta:
+                await publish_batch(mirror, stamp, delta, history)
         for check in checks:
-            rows = await db.peek("offers", epoch, check.resource)
+            rows = await db.peek("delivery", epoch, check.key)
             if not check.authorized.done():
-                check.authorized.set_result(bool(rows and rows[0].value == check.expected))
+                check.authorized.set_result(rows)
         # A drain covers this cut. Later timers and source edits can create new work.
         if not pending_receipt and not active.jobs and slots:
             for drain in drains:
@@ -479,9 +474,7 @@ async def listen(
         while True:
             job = await slot.jobs.get()
             async with asyncio.timeout(timeout):
-                completion = (
-                    await invoke(db, socket, app, job) if job.fn else await deliver(db, socket, app, events, job)
-                )
+                completion = await invoke(db, socket, app, job) if job.fn else await deliver(socket, app, events, job)
             await events.put(completion)
 
     async def handler(socket: ServerConnection):

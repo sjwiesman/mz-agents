@@ -35,14 +35,12 @@ let quoted = service_keys | join(price_index, ((r, _, _, _), (_, cost)) -> (r, c
 var cleanup_prices : (Text, Cost);
 let clearing = undo | join(cleanup_prices, (r, (_, cost)) -> (r, cost));
 let requested_costs = quoted + clearing;
-output "limits" = requested_costs;
 
 -- A reservation keeps the whole quote until the worker returns. A skipped
 -- operation releases it without a charge. If a provider used less than
 -- quoted, only actual usage stays in the rolling window. A business quote
 -- always stays at face value. The worker cannot enlarge either amount.
 var outstanding : (AssignmentId, (Text, Cost));
-let measured = input "measured" : (AssignmentId, (int, Millis));
 let open_costs = outstanding(id, v) * !done(id, _) |- (id, v);
 
 -- A completion with no measurement skipped delivery. A negative measurement

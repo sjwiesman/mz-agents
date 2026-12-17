@@ -5,22 +5,8 @@
 -- now could charge the same two units twice. Pair each acquisition with
 -- its provider resource and exact target until the provider settles.
 --
--- A definitive provider outcome belongs to its original assignment.
--- The slot, assignment epoch and resource must all match. A withdrawal
--- during delivery leaves the reservation in force. A skipped delivery
--- has no settlement and cannot retire a charge.
-let settlements = input "settlements" : (AssignmentId, (Text, WireRecord))
-    | map((id, (r, (owner, (kind, name, key, target, update, delay), operation, answer, success, since, expires))) ->
-        (id, (r, Record {
-            owner, request = Request { kind = ((), kind) branch Operation, name, key, target, update, delay },
-            operation, outcome = (success, answer inject Success, answer inject Refusal) select, since, expires
-        })));
-
--- Use the opening set of busy workers. A reply also frees its slot in this
--- epoch and the slot may be reassigned immediately.
+-- Only a definitive commit can retire an acquisition.
 let provider_slots = busy(id, Service(resource)) |- (id, resource);
-let external = settlements(id, (resource, answer)) * provider_slots(id, resource)
-    |- (resource, answer);
 
 -- An acquisition links a local purchase to the external action that can
 -- change physical stock. Keep the details needed for a fresh count until
@@ -49,7 +35,6 @@ let awaiting = unsettled + newly_due;
 
 -- Use the epoch when the count was requested. The time it arrived says
 -- nothing about whether the warehouse had seen a concurrent purchase.
-let reports = input "reports" : (AssignmentId, (Text, int, Millis));
 let valid_reports = reports((slot, start), (k, amount, end)) * provider_slots((slot, start), k)
     |- (k, (start, amount, end));
 let overlap = valid_reports | join(awaiting)

@@ -146,8 +146,7 @@ def test_publication_order():
     last = Update(("quote", "a"), "4", -1, 180)
     diagnostic = Update(("quote", "a"), "4", 1, 150)
     tails = {"live": Tail(201, [last, first]), "standing": Tail(201, [diagnostic])}
-    assert list(output_batches(tails, 200, [("delivery",)])) == [
+    assert list(output_batches(tails, 200)) == [
         (150, {"live": [first], "standing": [diagnostic]}),
         (180, {"live": [last]}),
-        (200, {}),
     ]

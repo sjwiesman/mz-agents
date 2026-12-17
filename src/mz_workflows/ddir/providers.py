@@ -4,7 +4,6 @@ import asyncio
 import json
 from dataclasses import dataclass
 from typing import NamedTuple
-from uuid import uuid4
 
 from pydantic import TypeAdapter
 from websockets.asyncio.server import ServerConnection
@@ -15,13 +14,13 @@ from mz_workflows.protocol.session import ProtocolError, decode
 from mz_workflows.runtime.evidence import Ledger, Proof
 from mz_workflows.sdk.app import encode
 
+from .codec import Update
 from .server import Server, pulse
 
 # These tags cross the boundary as the Operation enum in receipts.ddp. Undo appears in
 # application history as a maintain operation with no target. Stock samples never enter that
 # history.
 OBSERVE, MAINTAIN, COMMIT, PROMOTE, UNDO, SAMPLE = range(6)
-KINDS = ("observe", "maintain", "commit", "promote", "maintain")
 
 
 class Request(NamedTuple):
@@ -98,18 +97,21 @@ def intents(node: Proof):
             yield Intent(obs.pos, obs.fingerprint, req, 0, value, 1 if success else 2)
 
 
-class Record(NamedTuple):
-    owner: tuple[str, str]
-    request: Request
+class History(NamedTuple):
     operation: str
+    owner: tuple[str, str]
+    kind: str
+    name: str
+    key: str
+    target: str
+    old: str
     answer: str
     success: int
-    since: int
-    expires: int
+    start: int
 
 
-RECORD = TypeAdapter(Record)
-OFFER = TypeAdapter(Offer)
+HISTORY = TypeAdapter(History)
+COMMAND = TypeAdapter(tuple[str, str, Offer, int])
 
 
 class Answer(NamedTuple):
@@ -162,9 +164,14 @@ async def answers(db: Server, epoch: int, ledger: Ledger, fetch: pb.Fetch) -> pb
 
 @dataclass
 class Check:
-    resource: str
-    expected: tuple
-    authorized: asyncio.Future[bool]
+    key: tuple[int, int]
+    authorized: asyncio.Future[list[Update]]
+
+
+class ProviderReply(NamedTuple):
+    success: int
+    value: str
+    usage: int
 
 
 @dataclass
@@ -172,142 +179,93 @@ class Settlement:
     slot: int
     assignment: int
     resource: str
-    record: Record | None = None
-    history: tuple | None = None
-    usage: int = -1
-    sample: tuple[int, int] | None = None
+    reply: ProviderReply | None = None
+    sample: int | None = None
 
     def changes(self, epoch: int):
-        # Every outcome returns the slot. Only a definitive reply can establish a receipt or
-        # charge usage. A stock report has its own lifetime in samples.ddp.
         key = self.slot, self.assignment
         yield from pulse("done", key, (), epoch)
-        if self.sample:
-            amount, ttl = self.sample
-            yield from pulse("reports", key, (self.resource, amount, epoch + ttl), epoch)
-        if self.record:
-            record = self.record
-            req = Request(*record.request)
-            # Replacing a hold preserves its original promotion clock. A fresh observation gets
-            # its full lifetime starting at settlement.
-            if req.kind == MAINTAIN and not record.since:
-                record = record._replace(since=epoch)
-            if req.kind == OBSERVE and req.delay > 0 and record.success:
-                record = record._replace(expires=epoch + req.delay)
-            yield from pulse("settlements", key, (self.resource, record), epoch)
-            yield from pulse("measured", key, (self.usage, epoch), epoch)
+        if self.sample is not None:
+            yield from pulse("reports", key, self.sample, epoch)
+        elif self.reply is not None:
+            yield from pulse("settlements", key, self.reply, epoch)
 
 
-async def deliver(db: Server, socket: ServerConnection, app: App, events: asyncio.Queue, job) -> Settlement:
-    resource = job.args
-    [offer] = await db.peek("offers", job.epoch, resource)
-    assert isinstance(offer.value, tuple)
-    owner, req, old, receipt, prior, since = OFFER.validate_python(offer.value)
-    limit = None
-    for cost in await db.peek("limits", job.epoch, resource):
-        assert isinstance(cost.value, tuple)
-        lane, units, _, _ = cost.value
-        assert isinstance(lane, tuple) and isinstance(units, int)
-        if lane[0] != 0:
-            limit = units
-    usage = -1
-    # The assignment pins the payload and its spending limit. A newer decision may have
-    # withdrawn permission to send it. Ask the pump to compare the exact offer after catching up
-    # with source changes.
-    check = Check(resource, offer.value, asyncio.get_running_loop().create_future())
+async def deliver(socket: ServerConnection, app: App, events: asyncio.Queue, job) -> Settlement:
+    check = Check((job.slot, job.epoch), asyncio.get_running_loop().create_future())
     await events.put(check)
-    if not await check.authorized:
-        return Settlement(job.slot, job.epoch, resource)
-
-    operation = uuid4().hex
+    commands = await check.authorized
+    if not commands:
+        return Settlement(job.slot, job.epoch, job.args)
+    [command] = commands
+    operation, resource, offer, limit = COMMAND.validate_python(command.value)
+    if resource != job.args or command.diff != 1:
+        raise ProtocolError("delivery does not match assignment")
+    owner, req, old, receipt, _, _ = offer
     who = ":".join(owner)
-    if req.kind == PROMOTE:
-        # Transfer an exact existing receipt without calling the provider.
-        result, ok = receipt, True
+    usage = -1
+    if req.kind in (OBSERVE, SAMPLE):
+        frame = pb.Frame(
+            id=operation,
+            observe=pb.Observe(
+                query=pb.Query(
+                    name=req.name,
+                    args=json.dumps([req.target], ensure_ascii=False) if req.kind == SAMPLE else req.target,
+                ),
+                fingerprint=resource,
+                generation=job.epoch,
+            ),
+        )
+        schema = app.observables[req.name].result
     else:
-        if req.kind in (OBSERVE, SAMPLE):
-            frame = pb.Frame(
-                id=operation,
-                observe=pb.Observe(
-                    query=pb.Query(
-                        name=req.name,
-                        args=json.dumps([req.target], ensure_ascii=False) if req.kind == SAMPLE else req.target,
-                    ),
-                    fingerprint=resource,
-                    generation=job.epoch,
-                ),
-            )
-            schema = app.observables[req.name].result
-        else:
-            frame = pb.Frame(
-                id=operation,
-                act=pb.Act(
-                    owner=who,
-                    action=req.name,
-                    key=req.key,
-                    operation=operation,
-                    target=req.target or None,
-                    previous=old or None,
-                    receipt=receipt or None,
-                ),
-            )
-            schema = app.actions[req.name].outcome(req.kind == UNDO)
-        await socket.send(frame.SerializeToString())
-        outcome = decode(await socket.recv(), "outcome", pin=frame).outcome
-        # No usage figure leaves the maximum charge in place. An explicit zero releases all of
-        # the provider reservation.
-        if outcome.HasField("usage"):
-            usage = outcome.usage
-            if usage < 0 or (limit is not None and usage > limit):
-                raise ProtocolError("provider exceeded its declared reservation")
-        ok = outcome.HasField("result")
-        if ok:
-            result = encode(schema, schema.validate_json(outcome.result, strict=True))
-        elif outcome.HasField("refusal"):
-            result = outcome.refusal
-        else:
-            raise ProtocolError("provider needs a definitive reply")
-    # A failed count gives no evidence about stock. The negative marker delays another attempt
-    # without reporting an empty warehouse.
+        frame = pb.Frame(
+            id=operation,
+            act=pb.Act(
+                owner=who,
+                action=req.name,
+                key=req.key,
+                operation=operation,
+                target=req.target or None,
+                previous=old or None,
+                receipt=receipt or None,
+            ),
+        )
+        schema = app.actions[req.name].outcome(req.kind == UNDO)
+    await socket.send(frame.SerializeToString())
+    outcome = decode(await socket.recv(), "outcome", pin=frame).outcome
+    # No usage figure leaves the maximum charge in place. An explicit zero releases all of
+    # the provider reservation.
+    if outcome.HasField("usage"):
+        usage = outcome.usage
+        if usage < 0 or (limit >= 0 and usage > limit):
+            raise ProtocolError("provider exceeded its declared reservation")
+    ok = outcome.HasField("result")
+    if ok:
+        result = encode(schema, schema.validate_json(outcome.result, strict=True))
+    elif outcome.HasField("refusal"):
+        result = outcome.refusal
+    else:
+        raise ProtocolError("provider needs a definitive reply")
     if req.kind == SAMPLE:
-        amount = int(result) if ok else -1
-        return Settlement(job.slot, job.epoch, resource, sample=(amount, req.delay))
-    history = (
-        operation,
-        who,
-        resource,
-        KINDS[req.kind],
-        req.name,
-        req.key,
-        req.target or None,
-        old or None,
-        result if ok else None,
-        None if ok else result,
-        "result" if ok else "refusal",
-        job.epoch,
-        job.epoch,
-    )
-    record = Record(owner, req, prior if req.kind == PROMOTE else operation, result, int(ok), since, 0)
-    return Settlement(job.slot, job.epoch, resource, record, history, usage)
+        return Settlement(job.slot, job.epoch, resource, sample=int(result) if ok else -1)
+    return Settlement(job.slot, job.epoch, resource, ProviderReply(int(ok), result, usage))
 
 
-def local_history(row):
-    epoch = row.time
-    record, old = row.value
-    owner, req, operation, result, ok, _, _ = RECORD.validate_python(record)
+def history_row(row: Update):
+    h = HISTORY.validate_python(row.value)
     return (
-        operation,
-        ":".join(owner),
+        h.operation,
+        ":".join(h.owner),
         row.key,
-        KINDS[req.kind],
-        req.name,
-        req.key,
-        req.target or None,
-        old or None,
-        result if ok else None,
-        None if ok else result,
-        "result" if ok else "refusal",
-        epoch,
-        epoch,
-        epoch,
+        h.kind,
+        h.name,
+        h.key,
+        h.target or None,
+        h.old or None,
+        h.answer if h.success else None,
+        None if h.success else h.answer,
+        "result" if h.success else "refusal",
+        h.start,
+        h.start,
+        row.time,
     )

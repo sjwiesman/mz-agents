@@ -28,11 +28,6 @@ struct DeclarationInput = { kind: int, name: Text, key: Text, target: Text, dela
 struct Capability = { update: int, ttl: Millis };
 let capabilities = input "capabilities" : ((int, Text), Capability);
 struct WireIntent = { position: int, resource: Text, request: DeclarationInput, awaited: int, expected: Text, observed: int };
-struct WireRecord = {
-    owner: Owner, request: WireRequest, operation: Text,
-    answer: Text, success: int, since: Millis, expires: Millis
-};
-
 -- An empty expected value can mean that a caller continued without asking,
 -- or that it stopped to wait. The awaited flag disambiguates those cases.
 let intents = input "intents" : (Ticket, (Question, WireIntent))
