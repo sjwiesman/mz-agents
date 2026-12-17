@@ -348,27 +348,27 @@ class App:
             totals[k] = totals.get(k, 0) + need.units
         return totals
 
-    def requirements(self, action: Action, raw: str) -> tuple[Demand, ...] | None:
-        """Validate callback output and bigint bounds before differential summation."""
-        if not action.local:
-            return None
-        if action.inverse_of:
-            return ()
-        assert action.allocation
-        value = action.payload.validate_json(raw, strict=True)
-        units: dict[tuple[str, str], int] = {}
-        terms = tuple(action.allocation(value))
+    def requirements(self, policy: Action | Function, raw: str) -> tuple[Demand, ...] | None:
+        """Validate registered callback terms and bigint bounds before DDIR sums them."""
+        if not policy.allocation:
+            return () if isinstance(policy, Action) and policy.local else None
+        sampled = isinstance(policy, Action) and policy.applied_by is not None
+        if isinstance(policy, Action):
+            terms = tuple(policy.allocation(policy.payload.validate_json(raw, strict=True)))
+        else:
+            terms = tuple(policy.allocation(*policy.arguments(raw)))
+        if not terms:
+            raise ValueError("empty allocation")
+        units: dict[tuple[str, str, bool], int] = {}
         for need in terms:
             if not isinstance(need, Demand) or self.capacities.get(need.capacity.prefix) is not need.capacity:
-                raise ValueError("expected consumption of a registered capacity")
-            if need.credit:
+                raise ValueError("expected a registered capacity demand")
+            if need.credit and isinstance(policy, Action):
                 raise ValueError("credits require final allocation")
-            if isinstance(need.capacity.over, Observable) != (action.applied_by is not None):
+            if isinstance(need.capacity.over, Observable) != sampled:
                 raise ValueError("sampled capacities require applied_by and cannot mix with view limits")
-            k = need.capacity.prefix, need.key
+            k = need.capacity.prefix, need.key, need.credit
             units[k] = integer(units.get(k, 0) + need.units, minimum=1)
-        if not units:
-            raise ValueError("empty allocation")
         return terms
 
     def observable(

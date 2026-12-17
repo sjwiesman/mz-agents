@@ -127,7 +127,7 @@ The resolver theorem uses separate outcomes for skip, deny and accept. A denied 
 
 ### Final allocation and conditional publication
 
-[Quote builder](../src/mz_workflows/runtime/accounting.py) · [TLC accounting](spec/Capacity.tla) · [TLC resolution](spec/Resolution.tla) · [Lean](lean/Model.lean) · [Engine tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_resolution.py)
+[Allocation terms](../src/mz_workflows/sdk/app.py) · [Credit backing](../src/mz_workflows/ddir/admission.ddp) · [TLC accounting](spec/Capacity.tla) · [TLC resolution](spec/Resolution.tla) · [Lean](lean/Model.lean) · [Engine tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_resolution.py)
 
 The policy operates on the authoritative driver of a single final workflow. It groups consumed units N and credited units C by partition. A capacity may credit no more units than it consumes in total. Each partition applies its own price. The registered policy authorizes the transfer. Gross prerequisites exclude the proposal's own credits. Missing supply or an invalid configured price cannot justify a rejection.
 

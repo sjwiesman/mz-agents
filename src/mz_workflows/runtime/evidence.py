@@ -1,5 +1,6 @@
 """Verify evidence against invocation-local capabilities before appending a batch."""
 
+import json
 from dataclasses import dataclass, field
 from typing import NamedTuple
 from uuid import uuid4
@@ -7,9 +8,9 @@ from uuid import uuid4
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.spans import Ranges, check_answer, check_edges, check_question
+from mz_workflows.runtime.spans import Ranges, check_edges, check_question
 from mz_workflows.saga import Acquisition, verify_saga
-from mz_workflows.sdk.app import App, Demand, Function, encode
+from mz_workflows.sdk.app import App, Demand, FinalPage, Function, encode
 from mz_workflows.sdk.policy import Quotes, quotes
 from mz_workflows.sdk.spans import SPAN, Span
 
@@ -17,6 +18,20 @@ from mz_workflows.sdk.spans import SPAN, Span
 def node_key(owner: str, fn: str, args: str) -> str:
     # Scope the exact JSON arguments to an immutable deployment and one owner.
     return f"{len(owner)}:{owner}{fn}:{args}"
+
+
+class ReadRequest(NamedTuple):
+    fn: str
+    source: str
+    key: str
+
+
+class LookupRequest(NamedTuple):
+    caller: str
+    fn: str
+    args: str
+    step: bool
+    span: Span | None = None
 
 
 class Declaration(NamedTuple):
@@ -29,7 +44,6 @@ class Declaration(NamedTuple):
     quotes: Quotes
     awaited: bool = False
     promote_ms: int | None = None
-    can_update: bool = True
     allocation: tuple[Demand, ...] | None = None
     provider_resource: str = ""
 
@@ -72,11 +86,20 @@ class Proof:
 
 @dataclass
 class FinalProof(Proof):
+    values: list[str] = field(default_factory=list)
+    terms: tuple[Demand, ...] = ()
     otherwise: str | None = None
     pending: pb.Until | None = None
 
 
-def final_proof(fn: Function, trace: pb.Trace) -> FinalProof:
+def canonical_result(fn: Function, raw: str):
+    value = fn.result.validate_json(raw, strict=True)
+    if encode(fn.result, value) != raw:
+        raise ProtocolError("noncanonical result")
+    return value
+
+
+def final_proof(fn: Function, trace: pb.Trace, driver_args: str) -> FinalProof:
     """All possible terminal alternatives must use the declared result schema."""
     fallback = trace.otherwise if trace.HasField("otherwise") else None
     if (fallback is not None) != (fn.allocation is not None):
@@ -88,9 +111,21 @@ def final_proof(fn: Function, trace: pb.Trace) -> FinalProof:
             raise ProtocolError("invalid pending contract")
         alternatives.extend(pending.release.values())
     for raw in alternatives:
-        if encode(fn.result, fn.result.validate_json(raw, strict=True)) != raw:
-            raise ProtocolError("noncanonical final alternative")
-    return FinalProof(trace.fn, trace.args, trace.result, otherwise=fallback, pending=pending)
+        canonical_result(fn, raw)
+    typed = canonical_result(fn, trace.result)
+    values = [trace.result]
+    if isinstance(page := fn.final, FinalPage):
+        # DDIR only assigns complete pages with distinct keys. A custom
+        # SDK decoder must preserve the order of those pinned identities.
+        assert fn.element
+        keys = [item[page.key] for item in json.loads(driver_args)[page.items]]
+        (driver,) = fn.arguments(driver_args)
+        if keys != [getattr(item, page.key) for item in getattr(driver, page.items)]:
+            raise ProtocolError("driver changed final identities")
+        if len(typed) != len(keys):
+            raise ProtocolError("expected one final value per input")
+        values = [encode(fn.element, result) for result in typed]
+    return FinalProof(trace.fn, trace.args, trace.result, values=values, otherwise=fallback, pending=pending)
 
 
 class Ledger:
@@ -104,7 +139,9 @@ class Ledger:
         self.questions: dict[str, tuple[str, Observation]] = {}
         self.steps: dict[str, tuple[str, bool]] = {}
         self.child_keys: dict[str, str] = {}
-        self.reads: dict[str, tuple[pb.Fetch, pb.Values]] = {}
+        self.reads: dict[str, tuple[ReadRequest, pb.Values]] = {}
+        self.bindings: dict[tuple[Function, bytes], Declaration] = {}
+        self.spans: dict[str, Span] = {}
         self.cached: dict[str, tuple[str, str]] = {}
         self.misses: set[tuple[str, str, str]] = set()
 
@@ -114,6 +151,11 @@ class Ledger:
         return self.app.functions[name]
 
     def bind(self, fn: Function, declaration: pb.Declaration, pos: int = 0) -> Declaration:
+        # Keep the binding private to this owner and pin. The exact bytes
+        # include lifecycle, payload and the optional promotion delay.
+        identity = fn, declaration.SerializeToString(deterministic=True)
+        if identity in self.bindings:
+            return self.bindings[identity]._replace(pos=pos)
         action = self.app.actions.get(declaration.action)
         if not fn.driver or not action:
             raise ProtocolError("unauthorized action")
@@ -126,7 +168,7 @@ class Ledger:
             raise ProtocolError("unauthorized promotion")
         delay = declaration.promote_after_ms if declaration.HasField("promote_after_ms") else None
         resource, key, costs = action.bind(self.invoke.owner, declaration.payload)
-        return Declaration(
+        self.bindings[identity] = Declaration(
             pos,
             resource,
             kind,
@@ -135,10 +177,10 @@ class Ledger:
             declaration.payload,
             costs,
             promote_ms=delay,
-            can_update=action.local or action.updater is not None,
             allocation=self.app.requirements(action, declaration.payload),
             provider_resource=digest("resource", [action.applied_by.name, key]) if action.applied_by else "",
         )
+        return self.bindings[identity]
 
     def answer(self, declaration: pb.Declaration, row: tuple | None) -> pb.Answer:
         answer = pb.Answer(handle=uuid4().hex)
@@ -192,23 +234,32 @@ class Ledger:
             raise ProtocolError("mismatched observation")
         proof.observations.append(q._replace(pos=pos))
 
-    def check_fetch(self, fetch: pb.Fetch) -> None:
+    def check_fetch(self, fetch: pb.Fetch) -> ReadRequest:
         if fetch.source not in self.function(fetch.fn).inputs():
             raise ProtocolError("unauthorized source")
+        return ReadRequest(fetch.fn, fetch.source, fetch.key)
 
-    def supply(self, fetch: pb.Fetch, payload: str | None, blocked: bool) -> pb.Values:
-        self.check_fetch(fetch)
+    def supply(self, fetch: ReadRequest, payload: str | None, blocked: bool) -> pb.Values:
         values = pb.Values(handle=uuid4().hex, blocked=blocked)
         if payload is not None and not blocked:
             values.payload = payload
         self.reads[values.handle] = (fetch, values)
         return values
 
-    def check_lookup(self, lookup: pb.Lookup) -> str:
+    def span(self, raw: str) -> Span:
+        if raw not in self.spans:
+            span = Span.decode(raw)
+            check_question(self.function(span.base), span)
+            self.spans[raw] = span
+        return self.spans[raw]
+
+    def check_lookup(self, lookup: pb.Lookup) -> LookupRequest:
         caller = self.function(lookup.caller)
         if lookup.fn == SPAN and not lookup.step:
-            check_question(caller, Span.decode(lookup.args))
-            return node_key(self.invoke.owner, SPAN, lookup.args)
+            span = self.span(lookup.args)
+            if span.base != caller.name:
+                raise ProtocolError("unauthorized transition")
+            return LookupRequest(caller.name, SPAN, lookup.args, False, span)
         fn = self.app.functions.get(lookup.fn)
         if lookup.step and not caller.driver:
             raise ProtocolError("seals require workflow authority")
@@ -217,28 +268,26 @@ class Ledger:
         args = fn.arguments(lookup.args)
         if encode(fn.args, args) != lookup.args:
             raise ProtocolError("noncanonical arguments")
-        return node_key(self.invoke.owner, lookup.fn, lookup.args)
+        return LookupRequest(caller.name, fn.name, lookup.args, lookup.step)
 
-    def found(self, lookup: pb.Lookup, hit: tuple | None, *, cold: bool = False) -> pb.Found:
-        key = self.check_lookup(lookup)
+    def found(self, lookup: LookupRequest, hit: tuple | None, *, cold: bool = False) -> pb.Found:
+        key = node_key(self.invoke.owner, lookup.fn, lookup.args)
         if lookup.step:
             handle = uuid4().hex
             self.steps[handle] = (key, hit is not None)
             return pb.Found(handle=handle, result=hit[0] if hit else None)
-        if lookup.fn == SPAN:
-            span = Span.decode(lookup.args)
-            if cold:
-                self.cold.add(span.seed)
-            if hit:
-                self.ranges[hit[0]] = (span, check_answer(self.function(span.base), span, hit[1]))
-            else:
-                self.misses.add((lookup.caller, SPAN, lookup.args))
-                return pb.Found(cold=cold)
         if hit is None:
-            self.allowed.add(lookup.fn)
+            if not lookup.span:
+                self.allowed.add(lookup.fn)
+            elif cold:
+                self.cold.add(lookup.span.seed)
             self.misses.add((lookup.caller, lookup.fn, lookup.args))
-            return pb.Found()
+            return pb.Found(cold=cold and lookup.span is not None)
         eid, result = hit
+        if lookup.span:
+            # DDIR can only return a previously verified boundary at this pin.
+            self.ranges[eid] = (lookup.span, result)
+            result = result.encode()
         handle = uuid4().hex
         self.cached[handle] = (lookup.caller, eid)
         self.child_keys[eid] = key
@@ -250,10 +299,8 @@ class Ledger:
         proofs: list[Proof] = []
         referenced: set[int] = set()
         for trace in result.nodes:
-            span = Span.decode(trace.args) if trace.fn == SPAN else None
+            span = self.span(trace.args) if trace.fn == SPAN else None
             fn = self.function(span.base if span else trace.fn)
-            if span:
-                check_question(fn, span)
             value = trace.result if trace.HasField("result") else None
             if trace.finalized != (bool(fn.final) and value is not None):
                 raise ProtocolError("incorrect final return marker")
@@ -271,7 +318,7 @@ class Ledger:
                 raise ProtocolError("expected a pure final root covering every fetch")
             if not trace.finalized and (trace.HasField("otherwise") or trace.HasField("pending")):
                 raise ProtocolError("final alternatives require a completed decision")
-            proof = final_proof(fn, trace) if trace.finalized else Proof(trace.fn, trace.args, value)
+            proof = final_proof(fn, trace, self.invoke.args) if trace.finalized else Proof(trace.fn, trace.args, value)
             declared: dict[bytes, int] = {}
             resources = set()
             blocked = False
@@ -324,7 +371,7 @@ class Ledger:
                         raise ProtocolError("empty slot")
             if fn.compensating:
                 proof.acquisitions = verify_saga(self.app, trace, self.answers)
-            check_edges(trace, fn, proof.children, self.ranges)
+            boundary = check_edges(trace, fn, proof.children, self.ranges, span)
             if trace.gap:
                 blocked = proof.gap = True
             if trace.HasField("deadline_ms"):
@@ -358,19 +405,19 @@ class Ledger:
             if blocked != (value is None):
                 raise ProtocolError("invalid blocked result")
             if span:
-                self.ranges[proof.eid] = (span, check_answer(fn, span, value) if value is not None else None)
-            elif value is not None:
-                typed = fn.result.validate_json(value, strict=True)
-                if encode(fn.result, typed) != value:
-                    raise ProtocolError("noncanonical result")
+                self.ranges[proof.eid] = (span, boundary)
+            elif value is not None and not trace.finalized:
+                canonical_result(fn, value)
             self.child_keys[proof.eid] = node_key(self.invoke.owner, proof.fn, proof.args)
             proofs.append(proof)
         root = proofs[-1]
         if (root.fn, root.args) != (self.invoke.fn, self.invoke.args) or len(referenced) != len(proofs) - 1:
             raise ProtocolError("unbound result")
-        if root.gap and (root.fn != SPAN or Span.decode(root.args).width == 1):
+        if root.gap and (root.fn != SPAN or self.span(root.args).width == 1):
             raise ProtocolError("empty invocation")
         driver = self.function(root.fn).driver if root.fn != SPAN else None
         if driver:
             root.reads.append((-1, driver.name, self.invoke.owner.split(":", 1)[1], root.args, False))
+        if isinstance(root, FinalProof):
+            root.terms = self.app.requirements(self.function(root.fn), root.args) or ()
         return proofs

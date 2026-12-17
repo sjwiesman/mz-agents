@@ -37,8 +37,8 @@ def collect(batch_size=128):
 
     async def exchange(request):
         if isinstance(request, pb.Fetch):
-            return pb.Frame(values=ledger.supply(request, None, False))
-        return pb.Frame(found=ledger.found(request, None, cold=True))
+            return pb.Frame(values=ledger.supply(ledger.check_fetch(request), None, False))
+        return pb.Frame(found=ledger.found(ledger.check_lookup(request), None, cold=True))
 
     result = asyncio.run(evaluate(app, job, exchange, batch_size=batch_size))
     ledger.verify(result)

@@ -54,8 +54,11 @@ def test_local_grants_and_guard_coverage():
     source = app.view("app.inventory", "id", Limit)
     stock = app.capacity(over=source, limit="units")
 
+    quoted = []
+
     @app.allocation(key=lambda item: item.label)
     def hold(item: Limit):
+        quoted.append(item.units)
         yield stock.consume("warehouse", item.units)
 
     @app.workflow(over=source, maintain=[hold])
@@ -82,8 +85,16 @@ def test_local_grants_and_guard_coverage():
     target = encode(hold.payload, Limit(label="A", units=4))
     req = pb.Declaration(action="hold", kind="maintain", payload=target)
     declaration = ledger.bind(take, req)
-    assert declaration.can_update
     assert declaration.allocation == (stock.consume("warehouse", 4),)
+    # A fetched declaration and its later trace share one validated quote.
+    same = pb.Declaration.FromString(req.SerializeToString())
+    assert ledger.bind(take, same, 5) == declaration._replace(pos=5)
+    assert quoted == [4]
+    other = Ledger(app, ledger.invoke, read_at=10)
+    other.bind(take, same)
+    same.payload = encode(hold.payload, Limit(label="A", units=3))
+    assert ledger.bind(take, same).allocation == (stock.consume("warehouse", 3),)
+    assert quoted == [4, 4, 3]
     req.kind = "commit"
     with pytest.raises(ProtocolError, match="lifecycle"):
         ledger.bind(take, req)

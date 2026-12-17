@@ -50,7 +50,7 @@ def play(replies, limits=None):
 
     async def exchange(req):
         if isinstance(req, pb.Lookup):
-            return pb.Frame(found=ledger.found(req, None, cold=True))
+            return pb.Frame(found=ledger.found(ledger.check_lookup(req), None, cold=True))
         q = ledger.question(req.fn, req.observations[0])
         answer = await model.body(*model.args.validate_json(q.args))
         value = ledger.observed(req.fn, q, (True, answer.model_dump_json()))

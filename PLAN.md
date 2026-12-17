@@ -44,7 +44,7 @@ The [pump](src/mz_workflows/ddir/engine.py) closes DDIR through Materialize subs
 
 ## Python runtime boundary
 
-The [implementation plan and replay](docs/plans/2026-12-17-ddir-runtime-boundary.md) cover typed source guards, registrations, admission, proof edges, receipt visibility, spending, settlement and promotion. Handwritten DDP owns the fixed engine records. Application values stay JSON. The runtime still validates the wire and runs trusted application callbacks. The SDK discovers new loop children. Provision a fresh scratch schema for the typed mirror and input projections.
+The [implementation plan and replay](docs/plans/2026-12-17-ddir-runtime-boundary.md) cover typed source guards, registrations, admission, proof edges, receipt visibility, spending, settlement and promotion. Handwritten DDP owns the fixed engine records. Application values stay JSON. The runtime validates wire requests once before lookup and binds trusted application callbacks to each invocation. DDIR checks page eligibility and credit backing. The pump forwards verified terms without calling application policy. The SDK discovers new loop children. Provision a fresh scratch schema for the typed mirror and input projections.
 
 ## DDIR research
 

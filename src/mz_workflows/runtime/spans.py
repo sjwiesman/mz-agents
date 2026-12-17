@@ -28,12 +28,13 @@ def check_answer(fn: Function, span: Span, raw: str) -> Boundary:
 type Ranges = dict[str, tuple[Span, Boundary | None]]
 
 
-def check_edges(trace: pb.Trace, fn: Function, children: dict[int, str], ranges: Ranges) -> None:
-    parent = Span.decode(trace.args) if trace.fn == SPAN else None
+def check_edges(
+    trace: pb.Trace, fn: Function, children: dict[int, str], ranges: Ranges, parent: Span | None
+) -> Boundary | None:
     if trace.gap:
         if not parent or trace != pb.Trace(fn=SPAN, args=trace.args, gap=True):
             raise ProtocolError("invalid gap")
-        return
+        return None
     if parent and parent.width > 1:
         # Structural answers have exactly the children implied by the
         # left boundary. They carry no code, witnesses or declarations.
@@ -52,11 +53,11 @@ def check_edges(trace: pb.Trace, fn: Function, children: dict[int, str], ranges:
         expected = pb.Trace(fn=SPAN, args=trace.args, slots=trace.slots, result=answer.encode() if answer else None)
         if trace != expected:
             raise ProtocolError("invalid composed result")
-        return
+        return answer
 
     # An executable caller can own several named forests. Runs of ranges
     # must start at zero and abut exactly, including the incoming state.
-    path, depth = scope(trace.fn, trace.args, fn.driver is not None)
+    path, depth = parent.scope() if parent else scope(trace.fn, trace.args, fn.driver is not None)
     next_span = None
     names = set()
     for pos in range(len(trace.slots)):
@@ -84,3 +85,4 @@ def check_edges(trace: pb.Trace, fn: Function, children: dict[int, str], ranges:
         next_span = span.following(result) if result and not result.stopped else None
     if next_span:
         raise ProtocolError("missing loop continuation")
+    return check_answer(fn, parent, trace.result) if parent and trace.HasField("result") else None

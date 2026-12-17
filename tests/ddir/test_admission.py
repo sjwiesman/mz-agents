@@ -8,7 +8,7 @@ from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
 from mz_workflows import App, Ctx
 from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, program
+from mz_workflows.ddir.engine import INPUTS, output_batches, program
 from mz_workflows.ddir.server import pulse, server
 from mz_workflows.sdk import worker
 from tests.ddir.test_quote import Order, Rate, running, wait
@@ -208,8 +208,9 @@ def test_credit_backing_per_ticket_and_capacity():
     """Equal legs retain multiplicity, including totals larger than one bigint."""
 
     async def run():
-        probe = program(1) + '\noutput "invalid_credit" = unbacked;\noutput "totals" = legs;'
+        probe = program(1) + '\n\noutput "totals" = legs;'
         async with server(probe, INPUTS) as db:
+            errors = await db.tail("policy_errors")
             rows = []
             large = 2**62
             for ticket, entries in [
@@ -222,7 +223,84 @@ def test_credit_backing_per_ticket_and_capacity():
                 for i, (prefix, key, n, credit) in enumerate(entries):
                     rows.extend(pulse("legs", ticket, (i, (prefix, key), n, credit), 1))
             await db.advance(rows)
-            assert set(await db.peek("invalid_credit", 1)) == {Update(2), Update(4), Update(5)}
+            assert set(await db.peek("policy_errors", 1)) == {Update(i, "unbacked credit") for i in (2, 4, 5)}
+            with pytest.raises(ValueError, match="unbacked credit"):
+                list(output_batches({"policy_errors": errors}, 1))
             assert set(await db.peek("totals", 1, 1)) == {Update(1, (("a", "x"), 4, 0)), Update(1, (("a", "y"), 0, 4))}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("keys", [[], ["x", "y", "z"], ["x", "x"], [""], ["x", ""], ["x", "y"]])
+def test_page_eligibility(keys):
+    """The driver can reach a worker only if DDIR has every distinct key."""
+
+    async def run():
+        async with server(program(1), INPUTS) as db:
+            owner = ("review", "A")
+            await db.advance(
+                [
+                    ("bindings", Update("pages", ("review", "@review"))),
+                    ("final_names", Update("review")),
+                    ("pages", Update("review", 2)),
+                    ("rows", Update(("pages", "A"), "payload")),
+                    ("slots", Update(1)),
+                    *(("members", Update(owner, (key, i, len(keys)))) for i, key in enumerate(keys, 1)),
+                ]
+            )
+            expected = [Update((1, 1), (owner, ("review", "payload")))] if keys == ["x", "y"] else []
+            assert await db.peek("assigned", 1) == expected
+
+    asyncio.run(run())
+
+
+def test_unbacked_policy_cannot_bind():
+    """Even a priced, uncontested ticket cannot create units by crediting a different capacity."""
+    from mz_workflows.ddir.engine import Assignment, Completion
+    from mz_workflows.protocol import runtime_pb2 as pb
+    from mz_workflows.runtime.evidence import Ledger
+    from tests.sdk.test_resolution import Item
+
+    app = App("transfer")
+    view = app.view("app.items", "id", Item)
+    source = app.capacity(over=view, limit="units")
+    other = app.capacity(over=view, limit="price")
+    calls = []
+
+    def allocation(row: Item):
+        calls.append(row.units)
+        yield source.consume("A", row.units)
+        yield other.credit("A", row.units)
+
+    @app.workflow(over=view, final=True, allocation=allocation)
+    async def transfer(ctx: Ctx, row: Item) -> str:
+        return ctx.finalize("ok", otherwise="short")
+
+    async def run():
+        async with server(program(1), INPUTS) as db:
+            errors = await db.tail("policy_errors")
+            raw = Item(units=4, price=5).model_dump_json()
+            key = (view.name, "A")
+            await db.advance(
+                [
+                    ("bindings", Update(view.name, ("transfer", "@transfer"))),
+                    ("final_names", Update("transfer")),
+                    ("rows", Update(key, raw)),
+                    ("slots", Update(1)),
+                    ("limits", Update(key, (source.prefix, 4, 1))),
+                    ("limits", Update(key, (other.prefix, 5, 1))),
+                ]
+            )
+            job = Assignment(1, 1, ("transfer", "A"), "transfer", raw)
+            ledger = Ledger(app, pb.Invoke(fn=job.fn, owner="transfer:A", args=raw), job.epoch)
+            result = pb.Trace(fn=job.fn, args=raw, result='"ok"', otherwise='"short"', finalized=True)
+            proofs = ledger.verify(pb.RoundResult(nodes=[result]))
+            assert calls == [4]
+            await db.advance(Completion(job, proofs, {}).changes(1, 2))
+            assert calls == [4]
+            assert not await db.peek("bindings", 2)
+            assert set(await db.peek("balances", 2)) == set(await db.peek("balances", 1))
+            with pytest.raises(ValueError, match="unbacked credit"):
+                list(output_batches({"policy_errors": errors}, 2))
 
     asyncio.run(run())

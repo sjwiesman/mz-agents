@@ -4,7 +4,7 @@ import asyncio
 from collections import defaultdict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, field
 from typing import NamedTuple
 from uuid import uuid4
 
@@ -16,7 +16,8 @@ from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError, decode, reply
 from mz_workflows.runtime.evidence import FinalProof, Ledger, Proof
 from mz_workflows.runtime.prefix import connect
-from mz_workflows.sdk.spans import SPAN, Boundary, Span
+from mz_workflows.runtime.spans import Ranges
+from mz_workflows.sdk.spans import SPAN, Boundary
 
 from .admission import decision
 from .bridge import Cut, cuts, publish, validate
@@ -90,7 +91,7 @@ _TEMPLATE = "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
 # The pump follows changes to the tails. Workers ask point questions against the lookups,
 # sometimes long after the pump has moved on. That difference determines how much history each
 # output must retain.
-TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations", "releases", "history")
+TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations", "releases", "history", "policy_errors")
 LOOKUPS = ("blocked", "rows", "reuse", "seals", "delivery", "receipts", "range_reuse")
 
 
@@ -155,10 +156,9 @@ class EdgeInput(NamedTuple):
     handle: str
 
 
-def boundary_input(raw: str) -> BoundaryInput:
-    if not raw:
+def boundary_input(b: Boundary | None) -> BoundaryInput:
+    if b is None:
         return BoundaryInput(0, 0, "")
-    b = Boundary.decode(raw)
     return BoundaryInput(int(b.stopped), b.end, b.state)
 
 
@@ -166,14 +166,15 @@ def boundary_input(raw: str) -> BoundaryInput:
 class Completion:
     job: Assignment
     proofs: list[Proof]
-    cached: dict[str, tuple[Question, str]]
+    cached: dict[str, tuple[Question, str | Boundary]]
+    ranges: Ranges = field(default_factory=dict)
 
     # Changing the driver changes the root's evidence. Changing a helper argument asks a
     # different question. nodes.ddp uses the empty argument marker to distinguish the two.
     def question(self, node: Proof) -> Question:
         return Question(node.fn, "" if node.fn == self.job.owner[0] else node.args)
 
-    def changes(self, ticket: int, epoch: int, app: App):
+    def changes(self, ticket: int, epoch: int):
         job = self.job
         # A reply returns the slot even if a guarded source changed after
         # assignment and the permanent proposal must be discarded.
@@ -183,7 +184,7 @@ class Completion:
         # A final workflow proposes permanent business decisions. admission.ddp resolves them
         # against current capacity and any previous claims on the same keys.
         if isinstance(root := self.proofs[-1], FinalProof):
-            yield from decision(app, job, root, ticket, epoch)
+            yield from decision(job, root, ticket, epoch)
             return
 
         # The ledger validates exact handles. Project them to stable questions
@@ -191,7 +192,12 @@ class Completion:
         cited = {handle for n in self.proofs for handle in n.children.values()}
         for handle, (child, raw) in self.cached.items():
             if handle in cited:
-                yield from self.reference(ticket, epoch, handle, child, raw)
+                ref = (
+                    Reference(child, raw, boundary_input(None))
+                    if isinstance(raw, str)
+                    else Reference(child, "", boundary_input(raw))
+                )
+                yield from pulse("references", (ticket, handle), ref, epoch)
         for node in self.proofs:
             if node.eid in cited:
                 yield from pulse("local_handles", (ticket, self.question(node)), node.eid, epoch)
@@ -203,8 +209,8 @@ class Completion:
             unique[q] = node
         for q, node in unique.items():
             if q.fn == SPAN:
-                span = Span.decode(q.args)
-                boundary = boundary_input((node.result or "") if span.width == 1 else "")
+                span, answer = self.ranges[node.eid]
+                boundary = boundary_input(answer if span.width == 1 else None)
                 yield from pulse("ranges", ticket, (q, astuple(span), boundary, int(node.gap)), epoch)
             else:
                 yield from pulse(
@@ -232,12 +238,6 @@ class Completion:
                 yield from pulse("step_requests", (ticket, q), (), epoch)
             for pos, child in node.children.items():
                 yield from pulse("calls", ticket, (q, EdgeInput(pos, child)), epoch)
-
-    @staticmethod
-    def reference(ticket: int, epoch: int, handle: str, q: Question, raw: str):
-        span = q.fn == SPAN
-        ref = Reference(q, "" if span else raw, boundary_input(raw if span else ""))
-        yield from pulse("references", (ticket, handle), ref, epoch)
 
 
 class Active:
@@ -281,12 +281,11 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
         if frame.HasField("failure"):
             raise ProtocolError(f"worker failed: {frame.failure}")
         if frame.HasField("result"):
-            return Completion(job, ledger.verify(frame.result), cached)
+            return Completion(job, ledger.verify(frame.result), cached, ledger.ranges)
         # A seal is a permanent step result. A reusable answer is still a live dependency, so
         # the ledger needs a handle that a parent can cite in its proof.
         if frame.HasField("lookup"):
-            lookup = frame.lookup
-            ledger.check_lookup(lookup)
+            lookup = ledger.check_lookup(frame.lookup)
             question = Question(lookup.fn, lookup.args)
             index = "seals" if lookup.step else ("range_reuse" if lookup.fn == SPAN else "reuse")
             hits = await db.peek(index, job.epoch, (job.owner, question))
@@ -294,12 +293,12 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
             if hits:
                 [row] = hits
                 value = row.value
-                if index == "range_reuse":
+                if lookup.span:
                     assert isinstance(value, tuple)
                     stopped, end, state = value
-                    assert isinstance(end, int) and isinstance(state, str)
-                    value = Boundary(bool(stopped), end, state).encode()
-                if not isinstance(value, str):
+                    assert isinstance(end, int) and isinstance(state, str) and stopped in (0, 1)
+                    value = Boundary(bool(stopped), end, state)
+                elif not isinstance(value, str):
                     raise ProtocolError("invalid child result")
                 if lookup.step:
                     hit = (value,)
@@ -313,11 +312,11 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
         if fetch.effects or fetch.observations:
             await socket.send(reply(pin, values=await answers(db, job.epoch, ledger, fetch)))
             continue
-        ledger.check_fetch(fetch)
-        key = (fetch.source, fetch.key)
+        read = ledger.check_fetch(fetch)
+        key = (read.source, read.key)
         # Source readiness also governs keys absent from the row index.
         unavailable, rows = await asyncio.gather(
-            db.peek("blocked", job.epoch, fetch.source),
+            db.peek("blocked", job.epoch, read.source),
             db.peek("rows", job.epoch, key),
         )
         blocked, value = 0, None
@@ -327,7 +326,7 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
             blocked, value = row.value
             if not isinstance(value, str):
                 raise ProtocolError("invalid input payload")
-        values = ledger.supply(fetch, value, bool(unavailable or blocked))
+        values = ledger.supply(read, value, bool(unavailable or blocked))
         await socket.send(reply(pin, values=values))
 
 
@@ -397,7 +396,11 @@ def output_batches(tails: dict[str, Tail], epoch: int):
         for row in tail.drain(epoch):
             by_time[row.time][name].append(row)
     for stamp in sorted(by_time):
-        yield stamp, by_time[stamp]
+        delta = by_time[stamp]
+        for error in delta.pop("policy_errors", []):
+            if error.diff > 0:
+                raise ValueError(f"ticket {error.key} at {stamp}: {error.value}")
+        yield stamp, delta
 
 
 async def publish_batch(mirror: AsyncConnection, epoch: int, delta: dict[str, list[Update]], history: list[tuple]):
@@ -460,7 +463,7 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
                 pending.extend(completion.changes(epoch))
             else:
                 active.finish(completion, epoch)
-                pending.extend(completion.changes(ticket, epoch, app))
+                pending.extend(completion.changes(ticket, epoch))
         await db.advance(pending, epoch)
         pending.clear()
 

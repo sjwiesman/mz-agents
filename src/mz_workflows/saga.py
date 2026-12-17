@@ -63,7 +63,7 @@ def verify_saga(
             if not unwinding or not stack:
                 raise ProtocolError("unearned compensation")
             forward, acquired = stack.pop()
-            if forward != action.inverse_of or acquired != action.payload.validate_json(request.payload, strict=True):
+            if forward != action.inverse_of or acquired.model_dump_json() != request.payload:
                 raise ProtocolError("unearned compensation")
             verified[i] = acquired
         elif unwinding:

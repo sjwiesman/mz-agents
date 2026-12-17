@@ -54,7 +54,7 @@ def test_reject_forged_evidence() -> None:
     with pytest.raises(ProtocolError, match="unreachable"):
         ledger.check_fetch(pb.Fetch(fn="helper", source="a.v", key="k"))
     lookup = pb.Lookup(caller="root", fn="helper", args="[1]")
-    token = ledger.found(lookup, ("h", "true")).handle
+    token = ledger.found(ledger.check_lookup(lookup), ("h", "true")).handle
     for slot in (pb.Slot(cached="h"), pb.Slot(read="invented"), pb.Slot(local=0)):
         with pytest.raises(ProtocolError):
             ledger.verify(pb.RoundResult(nodes=[pb.Trace(fn="root", args=job.args, result="true", slots=[slot])]))
@@ -82,7 +82,7 @@ def test_unknown_absent_and_present_null() -> None:
     async def exchange(request):
         fetched.append(request.key)
         payload = None if request.key == "missing" else '{"qty":null}'
-        return pb.Frame(values=ledger.supply(request, payload, False))
+        return pb.Frame(values=ledger.supply(ledger.check_fetch(request), payload, False))
 
     proofs = ledger.verify(asyncio.run(evaluate(app, invoke, exchange)))
     assert fetched == ["missing", "present"]
@@ -209,7 +209,7 @@ def test_private_observations_and_seal_handles():
     with pytest.raises(ProtocolError):
         ledger.question("root", query)
     lookup = pb.Lookup(caller="root", fn="private", args=query.args)
-    ledger.found(lookup, None)
+    ledger.found(ledger.check_lookup(lookup), None)
     with pytest.raises(ProtocolError, match="seal"):
         ledger.check_lookup(pb.Lookup(caller="private", fn="private", args=query.args, step=True))
     q = ledger.question("private", query)
@@ -222,8 +222,8 @@ def test_private_observations_and_seal_handles():
                 nodes=[pb.Trace(fn="root", args=job.args, result="1", slots=[pb.Slot(observation=answer.handle)])]
             )
         )
-    seal = ledger.found(pb.Lookup(caller="root", fn="private", args=query.args, step=True), None)
-    child = ledger.found(pb.Lookup(caller="root", fn="private", args='["b"]'), ("other", "1"))
+    seal = ledger.found(ledger.check_lookup(pb.Lookup(caller="root", fn="private", args=query.args, step=True)), None)
+    child = ledger.found(ledger.check_lookup(pb.Lookup(caller="root", fn="private", args='["b"]')), ("other", "1"))
     with pytest.raises(ProtocolError, match="proposal"):
         ledger.verify(
             pb.RoundResult(

@@ -9,7 +9,6 @@ from examples.workflows.trading.app import Trade, app as trading
 from mz_workflows import App, Ctx, FinalPage, Until
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.accounting import changes
 from mz_workflows.runtime.evidence import Ledger
 from mz_workflows.sdk.worker import evaluate
 
@@ -19,7 +18,7 @@ class Item(BaseModel):
     price: int
 
 
-def test_credits_are_backed():
+def test_registered_credit_terms():
     app = App("inventory")
     source = app.view("app.stock", "sku", Item)
     stock = app.capacity(over=source, limit="units", price="price")
@@ -47,11 +46,11 @@ def test_credits_are_backed():
     for policy in (transfer, mix):
         send.__name__ = policy.__name__
         fn = app.workflow(over=source, final=True, allocation=policy)(send)
-        with pytest.raises(ValueError, match="unbacked"):
-            changes(app, fn, Item(units=4, price=5).model_dump_json())
+        terms = app.requirements(fn, Item(units=4, price=5).model_dump_json())
+        assert terms == (stock.consume("A", 4), stock.credit("B", 5) if policy is transfer else cash.credit("B", 4))
 
     fn = app.functions["transfer"]
-    legs = changes(app, fn, Item(units=4, price=4).model_dump_json())
+    legs = app.requirements(fn, Item(units=4, price=4).model_dump_json())
     assert legs == (stock.consume("A", 4), stock.credit("B", 4))
 
 

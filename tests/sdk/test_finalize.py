@@ -4,13 +4,12 @@ import asyncio
 import json
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from mz_workflows import App, Ctx, FinalPage
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.cycle import finalize
-from mz_workflows.runtime.evidence import Ledger, Proof
+from mz_workflows.runtime.evidence import FinalProof, Ledger
 from mz_workflows.sdk.worker import evaluate
 
 
@@ -86,7 +85,7 @@ def test_marker_and_evidence():
     with pytest.raises(ProtocolError, match="pure final"):
         ledger.verify(result)
     trace.ClearField("deadline_ms")
-    read = ledger.supply(pb.Fetch(fn="review", source="app.pages", key="x"), None, False)
+    read = ledger.supply(ledger.check_fetch(pb.Fetch(fn="review", source="app.pages", key="x")), None, False)
     with pytest.raises(ProtocolError, match="every fetch"):
         ledger.verify(result)
     trace.slots.add(read=read.handle)
@@ -100,22 +99,13 @@ def test_marker_and_evidence():
         asyncio.run(evaluate(app, pb.Invoke(fn="bare", args=job.args), exchange))
 
 
-@pytest.mark.parametrize(
-    ("keys", "values"),
-    [
-        ([], []),
-        (["x", "y", "z"], ["a", "b", "c"]),
-        (["x", "x"], ["a", "b"]),
-        ([""], ["a"]),
-        (["x"], []),
-        (["x"], ["a", "b"]),
-    ],
-)
-def test_exact_group(keys, values):
-    _, fn = application(contract)
-    args = json.dumps({"orders": [{"id": k} for k in keys]})
-    with pytest.raises(ProtocolError):
-        finalize(fn, args, Proof(fn.name, args, json.dumps(values)))
+@pytest.mark.parametrize("values", [[], ["a", "b"]])
+def test_result_arity(values):
+    app, fn = application(contract)
+    job = pb.Invoke(fn=fn.name, owner="review:X", args='{"orders":[{"id":"x"}]}')
+    trace = pb.Trace(fn=fn.name, args=job.args, finalized=True, result=json.dumps(values, separators=(",", ":")))
+    with pytest.raises(ProtocolError, match="one final value"):
+        Ledger(app, job).verify(pb.RoundResult(nodes=[trace]))
 
 
 def test_null_is_a_completed_value():
@@ -133,4 +123,35 @@ def test_null_is_a_completed_value():
     result = asyncio.run(evaluate(app, job, exchange))
     [proof] = Ledger(app, job).verify(result)
     assert result.nodes[0].finalized and proof.result == "null"
-    assert finalize(close, job.args, proof) == ["null"]
+    assert isinstance(proof, FinalProof) and proof.values == ["null"]
+
+
+def test_driver_decoder_cannot_reorder_page():
+    class Reordered(Page):
+        @field_validator("orders")
+        @classmethod
+        def reverse(cls, orders):
+            return list(reversed(orders))
+
+    app = App("order")
+    view = app.view("app.pages", "id", Reordered)
+
+    @app.workflow(over=view, final=contract)
+    async def review(ctx: Ctx, page: Reordered) -> list[str]:
+        return ctx.finalize([item.id for item in page.orders])
+
+    job = pb.Invoke(fn="review", owner="review:x", args='{"orders":[{"id":"x"},{"id":"y"}]}')
+    trace = pb.Trace(fn=job.fn, args=job.args, finalized=True, result='["y","x"]')
+    with pytest.raises(ProtocolError, match="driver changed final identities"):
+        Ledger(app, job).verify(pb.RoundResult(nodes=[trace]))
+
+
+def test_blocked_final_cannot_supply_a_result():
+    app, _ = application(True)
+    job = pb.Invoke(fn="review", owner="review:x", args='{"orders":[]}')
+    ledger = Ledger(app, job)
+    request = ledger.check_fetch(pb.Fetch(fn="review", source="app.pages", key="x"))
+    read = ledger.supply(request, None, True)
+    trace = pb.Trace(fn=job.fn, args=job.args, slots=[pb.Slot(read=read.handle)], finalized=True, result="[]")
+    with pytest.raises(ProtocolError, match="invalid blocked result"):
+        ledger.verify(pb.RoundResult(nodes=[trace]))

@@ -133,6 +133,9 @@ class Span:
             raise ProtocolError("invalid span descriptor")
         return s
 
+    def scope(self) -> tuple[str, int]:
+        return digest("nested", [self.seed, self.lo]), self.depth + 1
+
     def half(self, left: Boundary | None = None) -> Span:
         if self.width <= 1 or (left and left.stopped):
             raise ProtocolError("invalid span descent")
@@ -149,6 +152,5 @@ class Span:
 
 def scope(fn: str, args: str, driver: bool) -> tuple[str, int]:
     if fn == SPAN:
-        parent = Span.decode(args)
-        return digest("nested", [parent.seed, parent.lo]), parent.depth + 1
+        return Span.decode(args).scope()
     return digest("call", [fn, None if driver else args]), 1

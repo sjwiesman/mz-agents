@@ -71,6 +71,10 @@ let unbacked = upper_only + lower_only + (high | join(low))
         let total = (hi, carry) add in
         ((total, 0) lt, ((total, 0) eq, ((lo, 4294967296) rem, 0) lt) all) any)
     | map(((t, _), _) -> (t, ())) | distinct;
+-- Invalid callback output must fail the run. Treating it as a
+-- shortage or a retry would hide a broken policy from its author.
+output "policy_errors" = unbacked | map((t, _) -> (t, "unbacked credit"));
+let backed = legs(t, leg) * !unbacked(t, _) |- (t, leg);
 let branches = input "branches" : (Ticket, (Text, Json));
 let ordered = (single_members | map((o, k) -> ((o, 1), (1, k))))
     + (page_items((fn, k), (id, pos, size)) * complete_pages(((fn, k), size), _)
@@ -128,7 +132,7 @@ let room = free_zero + (supply | join(used, (k, ((cap, p), u)) -> (k, ((cap, u) 
 -- apply only after success, so a transfer cannot fund its own debit.
 -- Earlier tickets can change the available amount in this same epoch.
 struct PricedLeg = { lane: Partition, gross: int, net: int, pending: int, price: int, room: int };
-let needs = legs | join(proposals_in, (t, (leg : Leg, p : Proposal)) ->
+let needs = backed | join(proposals_in, (t, (leg : Leg, p : Proposal)) ->
     (leg.lane,
      (t, leg.consumed, leg.credited, (p.review.source len, 0) gt)));
 

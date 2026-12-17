@@ -6,7 +6,6 @@ import subprocess
 
 import pytest
 
-from mz_workflows import App
 from mz_workflows.ddir import providers
 from mz_workflows.ddir.admission import LegInput, Proposal, Review
 from mz_workflows.ddir.codec import Update
@@ -26,6 +25,7 @@ from mz_workflows.ddir.engine import (
 from mz_workflows.ddir.providers import Answer, DeclarationInput, History, Intent, Offer, Price, ProviderReply, Request
 from mz_workflows.ddir.server import binary, pulse, server
 from mz_workflows.runtime.evidence import Proof
+from mz_workflows.runtime.spans import Ranges
 from mz_workflows.saga import Acquisition
 from mz_workflows.sdk.spans import SPAN, Boundary, Span
 from research.ddir.probes import GENERAL, GUARDS
@@ -181,8 +181,11 @@ def test_composition_from_leaf_boundaries(stop):
                 pair.children[1] = blocked.eid
             whole = Proof(SPAN, parent.encode(), answer, children={0: pair.eid})
             root = Proof("quote", "{}", "5" if stop else None, children={0: whole.eid})
-            reply = Completion(job, [*nodes, pair, whole, root], {})
-            edits = list(reply.changes(1, 2, App("forest")))
+            ranges: Ranges = {first.eid: (leaf, boundary), pair.eid: (left, None), whole.eid: (parent, None)}
+            if not stop:
+                ranges[nodes[1].eid] = (left.half(boundary), None)
+            reply = Completion(job, [*nodes, pair, whole, root], {}, ranges)
+            edits = list(reply.changes(1, 2))
             key = (owner, (SPAN, parent.encode()))
             # Structural results never enter DDIR, even through the caller's handle.
             assert not any(name == "references" for name, _ in edits)
