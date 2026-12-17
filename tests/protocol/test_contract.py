@@ -147,7 +147,7 @@ def test_suspension_evidence():
     invoke = pb.Invoke(fn="root", owner="root:x", args='{"qty":1}')
     relay = Relay(app, invoke, epoch=42)
     asyncio.run(relay.run())
-    assert relay.values("use") == [(1, 0, "", 0, "")]
+    assert relay.values("use") == [((1, 1), (1, 0, "", 0, ""))]
     assert relay.facts[-1].end.suspended
     assert list(relay.facts[1].fetch.effects) == [1]
     for bad in (
@@ -226,7 +226,7 @@ def test_private_observations_and_seal_handles():
         relay = Relay(app, job)
         await relay.run()
         assert relay.facts[-1].end.suspended
-        assert [c.args[0] for c in relay.db.peek.await_args_list][:2] == ["seals", "reuse"]
+        assert [c.args[0] for c in relay.db.peek.await_args_list][:1] == ["steps"]
 
     asyncio.run(run())
 

@@ -27,3 +27,4 @@ output "delivery" = commands | map((id, ((op, (r, (owner, (kind, name, key, targ
         old, receipt, prior, since))), limit)) ->
     (id, (op, r, WireOffer { owner, request = (kind enlist unweave .0 head, name, key, target, update, delay),
         old, receipt, prior, since }, limit)));
+output "seals" = seals;

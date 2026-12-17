@@ -130,6 +130,16 @@ class Server:
         return epoch
 
 
+async def point(db: Server, name: str, epoch: int, key: Term) -> Term | None:
+    """An indexed answer is absent or has exactly one copy at the retained pin."""
+    rows = await db.peek(name, epoch, key)
+    if not rows:
+        return None
+    if len(rows) != 1 or rows[0].key != key or rows[0].diff != 1:
+        raise ServerError(f"ambiguous {name} lookup")
+    return rows[0].value
+
+
 def pulse(channel: str, key: Term, value: Term, epoch: int) -> Iterator[Change]:
     """One input row visible only at this epoch."""
     # A completion or ticket is an event. Without the matching retraction it would compete again

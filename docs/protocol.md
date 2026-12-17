@@ -31,6 +31,8 @@ For example, a root asks for a price, the child reads West and returns 4, and th
 
 The [relay](../src/mz_workflows/runtime/stream.py) checks access before serving data or calling application policy. It validates canonical values against the registered schemas. Resource identity, charges, allocations and operation provenance come from trusted code and pinned data. Application values remain JSON. The engine uses the same fixed records for every deployment.
 
+A pinned lookup never waits for the next source cut. A value in `rows` answers directly. On a miss the relay checks the source-wide block at the same pin before reporting absence. An ordinary call uses `reuse`. A step uses `steps`, where a seal takes precedence over a live answer. A range uses `range_reuse`. Only a sealed step lets the calling workflow continue immediately.
+
 The worker flushes before a dependent request, at 64 facts, around 64 KiB or at completion. The runtime streams bounded chunks into the pump and applies backpressure. A frame is limited to 8 MiB. The relay permits up to 512 active grants, 262,144 worker facts, 262,144 projected facts and 64 MiB of projected payload per assignment. A single projected fact can contain up to 8 MiB. Oversized attempts fail. The SDK retains the live stack and at most 128 memoized reads and 128 helper answers per frame. Declaration bindings survive only until their declaring frame closes.
 
 ## Finish and publication
@@ -59,7 +61,7 @@ The worker's `batch_size` controls transition work per invocation independently 
 
 ## Suspensions
 
-A blocked row, suspended child, missing wait group, future deadline, step or gap can suspend a call. A deadline must be later than the assignment pin. A group requested with `ctx.all` consumes its replies together. When some are absent only the missing members become waits. A definitive refusal is a terminal answer.
+A blocked row, suspended child, missing wait group, future deadline, step or gap can suspend a call. A deadline must be later than the assignment pin. A group requested with `ctx.all` consumes its replies together. When any are absent the relay withholds all terminal answers and grants from the worker. It stages every pinned member with the first position and size of its group. At finish DDIR verifies coverage and records only missing members as waits. An intervening settlement can wake the workflow but cannot change that choice. A definitive refusal is a terminal answer.
 
 A saga can reverse its own successful forward commits after a refusal. The worker keeps declaration IDs for the earned prefix. DDIR checks the receipt at each position, reverse order and the stopping point after a failed inverse. The provider receives the original target and receipt from the trusted binding.
 

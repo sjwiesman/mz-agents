@@ -24,9 +24,13 @@ from mz_workflows.runtime.inputs import (
     ReadInput,
     Reference,
     Review,
+    RowAnswer,
+    StepAnswer,
+    UseSite,
+    WaitGroup,
 )
 from mz_workflows.runtime.providers import Answer, History
-from mz_workflows.runtime.server import binary, pulse, server
+from mz_workflows.runtime.server import binary, point, pulse, server
 from mz_workflows.saga import Acquisition
 from mz_workflows.sdk.spans import SPAN, Boundary, Span
 from research.ddir.direct import INPUTS, program
@@ -56,6 +60,10 @@ def test_inputs():
         ReadInput,
         Command,
         Reference,
+        RowAnswer,
+        StepAnswer,
+        UseSite,
+        WaitGroup,
         BoundaryInput,
         LegInput,
         QuoteInput,
@@ -109,11 +117,13 @@ def test_duplicate_and_blocked_driver():
                     ("blocked_sources", Update("orders", (), 2)),
                 ]
             )
-            assert await db.peek("rows", 2, key) == [Update(key, (0, "null"))]
+            assert await point(db, "rows", 2, key) is None
+            assert await point(db, "blocked", 2, key[0]) == ()
             assert not await db.peek("assigned", 2)
             await db.advance([("blocked_sources", Update("orders", (), -1))])
             assert not await db.peek("assigned", 3)
             await db.advance([("blocked_sources", Update("orders", (), -1))])
+            assert await point(db, "rows", 4, key) == (0, "null")
             assert await db.peek("assigned", 4) == [Update((1, 4), (("quote", "A"), ("quote", "null")))]
 
     asyncio.run(check())

@@ -14,7 +14,7 @@ from mz_workflows.sdk.app import encode
 
 from .codec import Update
 from .inputs import OBSERVE, SAMPLE, UNDO, Authorize, Command, ProviderReply, Service, Settlement, Slot
-from .server import Server
+from .server import Server, point
 
 
 class History(NamedTuple):
@@ -48,12 +48,12 @@ async def receipt(
     db: Server, epoch: int, owner: tuple[str, str], resource: str, target: str, kind: int
 ) -> Answer | None:
     shared, private = await asyncio.gather(
-        *(db.peek("receipts", epoch, (resource, target, kind, scope)) for scope in (("", ""), owner))
+        *(point(db, "receipts", epoch, (resource, target, kind, scope)) for scope in (("", ""), owner))
     )
-    if not (shared or private):
-        return None
-    [row] = shared + private
-    return ANSWER.validate_python(row.value)
+    if shared is not None and private is not None:
+        raise ProtocolError("ambiguous receipt scope")
+    value = private if shared is None else shared
+    return None if value is None else ANSWER.validate_python(value, strict=True)
 
 
 async def deliver(socket: ServerConnection, app: App, events: asyncio.Queue, job: Service, slot: Slot) -> Settlement:

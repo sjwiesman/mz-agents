@@ -84,13 +84,13 @@ def test_lifecycle_bound_receipt():
     job = pb.Invoke(fn="root", owner="root:a", args='{"name":"a"}')
     relay = Relay(app, job)
     relay.db.peek.side_effect = lambda _, epoch, key: (
-        [Update(key, ("op", 1, "1", ("root", "a")))] if key[-1] == ("root", "a") else []
+        [Update(key, ("op", 1, "1", ("", "")))] if key[-1] == ("root", "a") else []
     )
     asyncio.run(relay.run())
     declaration, fetch, end = relay.facts
     assert declaration.declare.promote_after_ms == 1
     assert list(fetch.fetch.effects) == [1] and end.end.result == "1"
-    assert relay.values("use") == [(1, 0, "op", 2, "")]
+    assert relay.values("use") == [((1, 1), (1, 0, "op", 2, ""))]
     assert len(relay.values("intent")) == 1
     with pytest.raises(ProtocolError, match="unknown declaration"):
         asyncio.run(Relay(app, job).exchange(pb.Batch(first=1, facts=[fetch])))
@@ -117,7 +117,7 @@ def test_saga_provenance_and_refusal():
 
     job = pb.Invoke(fn="onboard", owner="onboard:a", args='{"name":"abc"}')
     relay = Relay(app, job)
-    responses = iter([("a", 1, "3", ("onboard", "a")), ("b", 0, "unavailable", ("onboard", "a")), None])
+    responses = iter([("a", 1, "3", ("onboard", "a")), ("b", 0, "unavailable", ("", "")), None])
 
     def lookup(name, epoch, key):
         if key[-1] == ("", ""):

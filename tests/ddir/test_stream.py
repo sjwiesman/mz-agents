@@ -180,7 +180,7 @@ def test_blocked_final_cannot_supply_a_result():
 
     async def run():
         relay = Relay(app, job)
-        relay.db.peek.return_value = [Update("key", (1, ""))]
+        relay.db.peek.return_value = [Update(("app.pages", "x"), (1, ""))]
         await relay.stream.batch(
             pb.Batch(first=1, facts=[pb.Fact(fetch=pb.Fetch(fn=job.fn, source="app.pages", key="x"))])
         )
@@ -268,7 +268,7 @@ def test_reject_skipping_an_earned_inverse():
 
     def lookup(_, epoch, key):
         if key[-1] == relay.job.owner and (answer := next(answers)):
-            return [Update(key, (*answer, relay.job.owner))]
+            return [Update(key, (*answer, relay.job.owner if answer[1] else ("", "")))]
         return []
 
     relay.db.peek.side_effect = lookup

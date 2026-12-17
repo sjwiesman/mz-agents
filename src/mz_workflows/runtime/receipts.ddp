@@ -131,10 +131,20 @@ let visible = (scoped | map((r, v : Record) ->
         ((r, v.request.target, () inject Commit, () inject Shared), v)))
     + (permanent | map((r, v : Record) ->
         ((r, v.request.target, () inject Maintain, () inject Shared), v)));
-output "receipts" = visible | map(((r, target, kind, audience), v : Record) ->
+-- Only a saga that acquired its own forward commit can compensate it.
+-- Carry the sole grantee on a shared answer without expanding it by reader.
+let grantable = visible((r, target, Commit(), Shared()), v) |- (r, (target, v))
+    | map((r, (target, v : Record)) -> (v.owner.workflow, (r, target, v)))
+    | join(sagas, (_, ((r, target, v : Record), _)) -> (v.request.name, (r, target, v)))
+    | join(forward_names, (_, ((r, target, v : Record), _)) ->
+        ((r, target, () inject Commit, () inject Shared), v));
+let ordinary_answers = visible - grantable;
+let receipt_answers = (ordinary_answers | map((k, v) -> (k, (v, ("", "")))))
+    + (grantable | map((k, v : Record) -> (k, (v, v.owner))));
+output "receipts" = receipt_answers | map(((r, target, kind, audience), (v : Record, grantee)) ->
     let scope = audience match (Shared (_ -> ("", "")), Private (owner -> owner)) in
     let (value, success) = v.outcome match (Success (a -> (a, 1)), Refusal (a -> (a, 0))) in
-    let acquired_by = (((audience, () inject Shared) eq, success) all, v.owner, ("", "")) select in
+    let acquired_by = (success, grantee, ("", "")) select in
     ((r, target, kind enlist unweave .0 head, scope), Answer { operation = v.operation, success, value, acquired_by }));
 
 -- Both the pinned fetch and invalidation use visible. Effect evidence

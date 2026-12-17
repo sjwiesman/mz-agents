@@ -105,9 +105,12 @@ let stale_outputs = producers | map((k, n) -> (n, k)) | join(invalid, (_, (k, _)
 -- A stale producer still has a candidate value for graph comparison,
 -- but the pinned fetch cannot use it until invalidation retracts.
 let blocked_keys = unusable + stale_outputs | distinct;
-let readable = all_rows(k, v) * !blocked_keys(k, _) |- (k, (0, v));
-output "rows" = readable + (blocked_keys | map((k, _) -> (k, (1, ""))));
-output "blocked" = blocked_views;
+-- A miss falls back to the source default. No key under a loading
+-- source can return a value, including an already populated key.
+struct RowAnswer = { blocked: int, value: Text };
+let readable = all_rows((s, k), v) * !blocked_keys((s, k), _) * !blocked_views(s, _) |- ((s, k), (0, v));
+output "rows" = readable + (blocked_keys | map((k, _) -> (k, RowAnswer { blocked = 1, value = "" })));
+output "blocked" = blocked_views | distinct;
 output "reuse" = reusable;
 let boundaries = node_values(n, Transition(b)) * !invalid(n, _) |- (n, b);
 output "range_reuse" = boundaries | map((n, (progress, end, state)) ->
@@ -136,7 +139,12 @@ let proposals = safe((o, _), Edge { child, expected = Completed(value), .. }) |-
 let additions = proposals - (proposals(k, v) * sealed(k, _) |- (k, v));
 let seals = sealed + additions;
 set sealed = seals;
-output "seals" = seals;
+-- A step can reuse a live result but only a seal lets the caller continue.
+-- A plain call to the same question always follows the live result.
+struct StepAnswer = { sealed: int, value: Text };
+let unsealed = reusable(n, v) * !seals(n, _) |- (n, v);
+output "steps" = (seals | map((n, v) -> (n, StepAnswer { sealed = 1, value = v })))
+    + (unsealed | map((n, v) -> (n, StepAnswer { sealed = 0, value = v })));
 let resume = requests | map((n, _) -> (n, ()));
 
 -- Where should repair begin?

@@ -2,7 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from uuid import uuid4
 
 from mz_workflows.sdk.spans import Boundary
@@ -144,6 +144,29 @@ class NodeInput(NamedTuple):
     result: str
     deadline: int
     gap: int
+
+
+class StepAnswer(NamedTuple):
+    sealed: Literal[0, 1]
+    value: str
+
+
+class RowAnswer(NamedTuple):
+    blocked: Literal[0, 1]
+    value: str
+
+
+class WaitGroup(NamedTuple):
+    first: int
+    size: int
+
+
+class UseSite(NamedTuple):
+    position: int
+    declaration: int
+    operation: str
+    status: int
+    receipt: str
 
 
 class ReadInput(NamedTuple):

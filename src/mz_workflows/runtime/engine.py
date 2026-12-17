@@ -47,6 +47,7 @@ INPUTS = (
     "local_names",
     "members",
     "nonce",
+    "observation",
     "pages",
     "price",
     "proposal",
@@ -105,7 +106,7 @@ TAILS = (
     "policy_errors",
     "invalid",
 )
-LOOKUPS = ("blocked", "rows", "reuse", "seals", "receipts", "range_reuse")
+LOOKUPS = ("blocked", "rows", "reuse", "steps", "receipts", "range_reuse")
 ASSIGNMENT = TypeAdapter(AssignmentId)
 EVALUATION = TypeAdapter(tuple[tuple[str, str], tuple[str, str]])
 

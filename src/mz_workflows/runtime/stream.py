@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import astuple, dataclass, field
 from uuid import uuid4
 
+from pydantic import TypeAdapter
 from websockets.asyncio.server import ServerConnection
 
 from mz_workflows.protocol import runtime_pb2 as pb
@@ -18,6 +19,7 @@ from mz_workflows.sdk.spans import SPAN, Boundary, Span, scope
 from .codec import Change, Term, Update
 from .inputs import (
     OBSERVE,
+    BoundaryInput,
     Completion,
     DeclarationInput,
     Evaluation,
@@ -29,11 +31,19 @@ from .inputs import (
     QuoteInput,
     ReadInput,
     Reference,
+    RowAnswer,
     Stage,
+    StepAnswer,
+    UseSite,
+    WaitGroup,
     boundary_input,
 )
 from .providers import Answer, receipt
-from .server import Server
+from .server import Server, point
+
+ROW = TypeAdapter(RowAnswer)
+STEP = TypeAdapter(StepAnswer)
+BOUNDARY = TypeAdapter(BoundaryInput)
 
 
 def payload_size(value: Term) -> int:
@@ -172,33 +182,32 @@ class Stream:
                 raise ProtocolError("noncanonical arguments")
         question = Question(request.fn, raw)
         key = (self.job.owner, question)
+        index = "steps" if request.step else "range_reuse" if span else "reuse"
+        hit = await point(self.db, index, self.job.id.epoch, key)
         if request.step:
-            seals = await self.db.peek("seals", self.job.id.epoch, key)
-            if seals:
-                [row] = seals
-                assert isinstance(row.value, str)
-                parent.site()
-                return pb.Found(result=row.value, sealed=True)
+            if hit is not None:
+                step = STEP.validate_python(hit, strict=True)
+                if step.sealed:
+                    parent.site()
+                    return pb.Found(result=step.value, sealed=True)
+                hit = step.value
             parent.step = True
-        hits = await self.db.peek("range_reuse" if span else "reuse", self.job.id.epoch, key)
         child = str(self.sequence)
         pos = parent.site()
         await self.emit("link", (pos, child, pos))
         found = pb.Found(reference=pb.Reference(position=pos, occurrence=child))
-        if hits:
-            [row] = hits
+        if hit is not None:
             if span:
-                assert isinstance(row.value, tuple)
-                stopped, end, state = row.value
-                assert stopped in (0, 1) and isinstance(end, int) and isinstance(state, str)
-                boundary = Boundary(bool(stopped), end, state)
-                found.result = boundary.encode()
-                await self.emit("cached_span", (child, astuple(span), boundary_input(boundary)))
-                ref = Reference(question, "", boundary_input(boundary))
+                boundary = BOUNDARY.validate_python(hit, strict=True)
+                if boundary.stopped not in (0, 1):
+                    raise ProtocolError("invalid cached boundary")
+                found.result = Boundary(bool(boundary.stopped), boundary.end, boundary.state).encode()
+                await self.emit("cached_span", (child, astuple(span), boundary))
+                ref = Reference(question, "", boundary)
             else:
-                assert isinstance(row.value, str)
-                found.result = row.value
-                ref = Reference(question, row.value, boundary_input(None))
+                assert isinstance(hit, str)
+                found.result = hit
+                ref = Reference(question, hit, boundary_input(None))
             await self.emit("hit", (child, ref))
         else:
             if len(self.stack) >= 512:
@@ -216,25 +225,17 @@ class Stream:
         if request.source not in frame.fn.inputs():
             raise ProtocolError("unauthorized source")
         epoch = self.job.id.epoch
-        unavailable, rows = await asyncio.gather(
-            self.db.peek("blocked", epoch, request.source),
-            self.db.peek("rows", epoch, (request.source, request.key)),
-        )
-        value, blocked = None, False
-        if rows:
-            [row] = rows
-            assert isinstance(row.value, tuple)
-            blocked, value = row.value
-            assert isinstance(value, str)
-        blocked = bool(unavailable or blocked)
+        hit = await point(self.db, "rows", epoch, (request.source, request.key))
+        if hit is None:
+            default = await point(self.db, "blocked", epoch, request.source)
+            row = RowAnswer(0 if default is None else 1, "")
+        else:
+            row = ROW.validate_python(hit, strict=True)
         pos = frame.site()
-        await self.emit(
-            "read", ReadInput(pos, request.source, request.key, "" if blocked else value or "", int(blocked))
-        )
-        return pb.Values(read_id=pos + 1, payload=None if blocked else value, blocked=blocked)
+        await self.emit("read", ReadInput(pos, request.source, request.key, row.value, row.blocked))
+        return pb.Values(read_id=pos + 1, payload=row.value or None, blocked=bool(row.blocked))
 
-    async def request(self, intent: Intent, quotes: Quotes):
-        await self.emit("intent", intent)
+    async def prices(self, intent: Intent, quotes: Quotes):
         for lane, (budget, bucket, units) in quotes.items():
             req = intent.request
             await self.emit(
@@ -244,7 +245,8 @@ class Stream:
     async def declare(self, frame: Grant, declaration: pb.Declaration):
         binding = self.policy.bind(frame.fn, declaration, frame.site())
         intent = frame.declarations[self.sequence] = binding.intent
-        await self.request(intent, binding.quotes)
+        await self.emit("intent", intent)
+        await self.prices(intent, binding.quotes)
         for i, term in enumerate(binding.allocation or ()):
             await self.emit(
                 "quote",
@@ -273,46 +275,44 @@ class Stream:
 
         records = [await lookup(d.resource, d.request.target, d.request.kind) for d in effects]
         observed = [await lookup(q.fingerprint, q.args, OBSERVE) for q in queries]
-        frame.waiting = waiting = None in records or None in observed
+        # Withhold partial results on the worker connection. DDIR gets
+        # every pinned member, including undisclosed terminal answers.
+        group = WaitGroup(frame.position, len(records) + len(observed))
+        frame.waiting = None in records or None in observed
         values = pb.Values()
         for identifier, d, record in zip(request.effects, effects, records, strict=True):
             answer = values.answers.add()
-            if record is None:
-                await self.emit("use", (frame.site(), d.position, "", 0, ""))
-            elif not waiting:
+            owned = record is not None and record.acquired_by == self.job.owner
+            if record and not frame.waiting:
                 self.answer(answer, record)
-                owned = (
-                    frame.fn.compensating
-                    and record.success
-                    and record.acquired_by == self.job.owner
-                    and not self.policy.app.actions[d.request.name].inverse_of
-                )
                 if owned:
                     answer.acquired = True
                     frame.acquired[identifier] = Acquisition(
                         operation=record.operation, target=d.request.target, receipt=record.value
                     )
-                status = 1 if owned else 2 if record.success else 3
-                await self.emit(
-                    "use", (frame.site(), d.position, record.operation, status, record.value if owned else "")
-                )
+            site = UseSite(
+                frame.site(),
+                d.position,
+                record.operation if record else "",
+                0 if not record else 1 if owned else 2 if record.success else 3,
+                record.value if record and owned else "",
+            )
+            await self.emit("use", (group, site))
         for q, record in zip(queries, observed, strict=True):
             answer = values.observations.add()
-            if record is None or not waiting:
-                req = DeclarationInput(OBSERVE, q.name, "", q.args, -1)
-                if record:
-                    self.answer(answer, record)
-                await self.request(
-                    Intent(
-                        frame.site(),
-                        q.fingerprint,
-                        req,
-                        int(not record),
-                        record.value if record else "",
-                        (1 if record.success else 2) if record else 0,
-                    ),
-                    q.quotes,
-                )
+            if record and not frame.waiting:
+                self.answer(answer, record)
+            req = DeclarationInput(OBSERVE, q.name, "", q.args, -1)
+            intent = Intent(
+                frame.site(),
+                q.fingerprint,
+                req,
+                int(not record),
+                record.value if record else "",
+                0 if not record else 1 if record.success else 2,
+            )
+            await self.emit("observation", (group, intent))
+            await self.prices(intent, q.quotes)
         return values
 
     @staticmethod

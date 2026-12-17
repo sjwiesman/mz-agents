@@ -18,6 +18,7 @@ struct RepeatedRead = { position: int, prior: int };
 struct SpanSite = { span: Span, boundary: BoundaryInput };
 struct LinkSite = { position: int, child: Text, first: int };
 struct HitSite = { handle: Text, answer: Reference };
+struct WaitGroup = { first: int, size: int };
 struct UseSite = { position: int, declaration: int, operation: Text, status: int, receipt: Text };
 struct Reversal = { position: int, forward: int };
 struct ItemValue = { position: int, value: Json };
@@ -25,7 +26,7 @@ struct BranchValue = { label: Text, value: Json };
 
 enum Fact = EndFact EndSite | SpanFact SpanSite | LinkFact LinkSite | HitFact HitSite
     | ReadFact ReadInput | IntentFact WireIntent | PriceFact Price | QuoteFact QuoteInput
-    | UseFact UseSite | ReverseFact Reversal | FinalFact DecisionSite | CachedFact CachedSpan | RepeatedFact RepeatedRead | ItemFact ItemValue
+    | UseFact (WaitGroup, UseSite) | ObservationFact (WaitGroup, WireIntent) | ReverseFact Reversal | FinalFact DecisionSite | CachedFact CachedSpan | RepeatedFact RepeatedRead | ItemFact ItemValue
     | LegFact LegInput | BranchFact BranchValue;
 
 let endings = input "end" : (AssignmentId, (int, Text, EndSite))
@@ -48,7 +49,9 @@ let charges_in = input "price" : (AssignmentId, (int, Text, Price))
     | map((id, (i, h, v)) -> (id, (i, h, v inject PriceFact)));
 let amounts_in = input "quote" : (AssignmentId, (int, Text, QuoteInput))
     | map((id, (i, h, v)) -> (id, (i, h, v inject QuoteFact)));
-let using_receipt = input "use" : (AssignmentId, (int, Text, UseSite))
+let observing = input "observation" : (AssignmentId, (int, Text, (WaitGroup, WireIntent)))
+    | map((id, (i, h, v)) -> (id, (i, h, v inject ObservationFact)));
+let using_receipt = input "use" : (AssignmentId, (int, Text, (WaitGroup, UseSite)))
     | map((id, (i, h, v)) -> (id, (i, h, v inject UseFact)));
 let inverse_sites = input "reverse" : (AssignmentId, (int, Text, Reversal))
     | map((id, (i, h, v)) -> (id, (i, h, v inject ReverseFact)));
@@ -65,13 +68,23 @@ let choices_in = input "branch" : (AssignmentId, (int, Text, BranchValue))
 -- running evaluations. Forget all rows on finish, even on rejection.
 var inbox : (AssignmentId, (int, Text, Fact));
 let arrived = repeated_reads + cached_spans + endings + intervals_in + linking + hits_in + reading + declaring
-    + charges_in + amounts_in + using_receipt + inverse_sites + deciding + items_in + legs_in + choices_in;
+    + charges_in + amounts_in + observing + using_receipt + inverse_sites + deciding + items_in + legs_in + choices_in;
 let staged = inbox + (arrived(id, v) * evaluating(id, _) |- (id, v));
 set inbox = staged(id, v) * !wire_done(id, _) |- (id, v);
 let completed_stream = staged | join(closing, (_, ((i, h, v), (t, _, _, _))) -> ((t, h), (i, v)));
 let terminals = completed_stream(k, (i, EndFact(e))) |- (k, (i, e));
-let declared_sites = completed_stream(k, (_, IntentFact(d))) |- (k, d);
-let consumed_sites = completed_stream(k, (_, UseFact(u))) |- (k, u);
+-- Resolve exactly the evidence at the assignment pin. Joining against
+-- current receipts here could let a later settlement change the group.
+let effect_members = completed_stream(k, (_, UseFact((g, u)))) |- ((k, g), u);
+let observation_members = completed_stream(k, (_, ObservationFact((g, d)))) |- ((k, g), d);
+let pending_effects = effect_members(key, (_, _, _, 0, _)) |- (key, ());
+let pending_observations = observation_members(key, (_, _, _, 1, _, _)) |- (key, ());
+let pending_groups = pending_effects + pending_observations | distinct;
+let consumed_sites = (effect_members((k, g), u) * !pending_groups((k, g), _) |- (k, u))
+    + (effect_members((k, _), (p, d, op, 0, v)) |- (k, (p, d, op, 0, v)));
+let declared_sites = (completed_stream(k, (_, IntentFact(d))) |- (k, d))
+    + (observation_members((k, g), d) * !pending_groups((k, g), _) |- (k, d))
+    + (observation_members((k, _), (p, r, req, 1, v, tag)) |- (k, (p, r, req, 1, v, tag)));
 let linked_sites = completed_stream(k, (_, LinkFact(l))) |- (k, l);
 let hit_sites = completed_stream(k, (_, HitFact(v))) |- (k, v);
 let range_sites = completed_stream(k, (_, SpanFact(v))) |- (k, v);
@@ -116,7 +129,9 @@ let wire_intents = (raw_intents(((t, h), p), (q, r, req, a, v, obs))
 let wire_receipt_uses = consumed_sites((t, h), (p, d, op, status, _)) * live_sites((t, h), q)
     |- ((t, q, d), (p, op, status)) | filter((_, (_, _, s)) -> (s, 0) ne)
     | map((k, (p, op, _)) -> (k, (p, op)));
-let wire_costs = completed_stream((t, h), (_, PriceFact(v))) * live_sites((t, h), q) |- (t, (q, v));
+let priced_sites = declared_sites(k, (_, r, _, _, _, _)) |- ((k, r), ()) | distinct;
+let wire_costs = completed_stream((t, h), (_, PriceFact((r, kind, target, lane, units))))
+    * priced_sites(((t, h), r), _) * live_sites((t, h), q) |- (t, (q, (r, kind, target, lane, units)));
 let wire_quotes = completed_stream((t, h), (_, QuoteFact(v))) * live_sites((t, h), q) |- (t, (q, v));
 let acquisitions_at = saga_earned((k, _), (f, a)) |- ((k, f), a);
 let wire_compensations = reversals((t, h), (p, f)) * acquisitions_at(((t, h), f), a)

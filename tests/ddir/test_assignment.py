@@ -196,7 +196,7 @@ def test_transfer_after_replacement():
                 Update("stock", History("copy", owner, "promote", "hold", "Z", "99", "99", "null", "result", 13))
             ]
             key = ("stock", "99", COMMIT, ("", ""))
-            expected = [Update(key, ("second", 1, "null", owner))]
+            expected = [Update(key, ("second", 1, "null", ("", "")))]
             assert await db.peek("receipts", 15, key) == expected
             await db.advance(settle("stock", 5, ProviderReply(0, "late", 0), 17), 17)
             assert not await db.peek("history", 17)

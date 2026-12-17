@@ -348,3 +348,19 @@ theorem split (active : Nat × Nat) (first mid last previous : List Nat) :
   simp [finish, List.append_assoc]
 
 end MzAgents.Stream
+
+namespace MzAgents.Waits
+
+/-- A missing operation blocks the whole group, including any refusals. -/
+def selectMembers (pinned : List Bool) : List Bool :=
+  if false ∈ pinned then pinned.filter (fun ready => !ready) else pinned
+
+theorem partial_group (pinned : List Bool) (missing : false ∈ pinned) :
+    false ∈ selectMembers pinned ∧ true ∉ selectMembers pinned := by
+  simp [selectMembers, missing]
+
+theorem terminal_group (pinned : List Bool) (ready : false ∉ pinned) :
+    selectMembers pinned = pinned := by
+  simp [selectMembers, ready]
+
+end MzAgents.Waits
