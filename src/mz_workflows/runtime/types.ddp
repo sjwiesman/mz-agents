@@ -1,10 +1,76 @@
--- How does a change to one price turn into a new quote?
+-- What is a Materialize workflow?
 --
--- Start with order A17 for three boxes. At time 7 the workflow reads West at
--- $4 and computes $12. At 8 West costs $5. The answer arrives at 10.
--- We need to know three things. Which worker was entitled to answer? What
--- did it see? Can anyone still use the answer? Different keys below let us
--- ask all three without keeping a second copy of the graph in Python.
+-- A materialized workflow keeps an answer up to date for each row in a
+-- Materialize view. You write an async Python function that computes the
+-- answer for one row. The system runs it, remembers which data it read
+-- and runs it again when those inputs change. Applications can query the
+-- results in Materialize.
+--
+-- Imagine a store that needs a shipping quote for every open order.
+-- A quote is an estimate of what it would cost to ship the order today.
+-- The store has two views in Materialize. One lists open orders. The
+-- other gives the price to ship one box to each delivery zone.
+--
+--   orders                          rates
+--   id     boxes    zone            zone    price per box
+--   A17        3    West            West       $4
+--   B9         1    East            East       $8
+--
+-- The workflow looks up the rate for the order's zone and multiplies
+-- it by the number of boxes. In this example a missing rate means $0.
+--
+--   @app.workflow(over=orders, reads=[rates])
+--   async def quote(ctx: Ctx, order: Order) -> int:
+--       rate = ctx.rows(rates).get(order.zone)
+--       return order.boxes * rate.price if rate else 0
+--
+-- The decorator tells the engine to run quote for each row in orders.
+-- We call that row the driver. The function may read any row in rates.
+-- For A17 it reads just West. For B9 it reads just East.
+--
+--   Change                          A17 quote    B9 quote
+--   Both orders arrive                  $12          $8
+--   West rises to $5 per box            $15          $8
+--   A17 ships to East instead           $24          $8
+--   West rises again                    $24          $8
+--
+-- These are the results after the system catches up with each change.
+-- When A17 switches to East, two things change. Its quote becomes $24
+-- and it now depends on the East rate. The next change to West affects
+-- neither order, so the engine can leave both quotes alone. You can
+-- query the current quotes in mw.workflow_outputs.
+--
+-- A workflow can also ask for something to happen. A store might use
+-- ctx.maintain to reserve space on a truck while an order is open, then
+-- ctx.commit to buy a shipping label once. If the order disappears, the
+-- engine can release the reservation. That withdrawal does not undo the
+-- purchase. The function declares these actions so the engine can decide
+-- which ones still need to run when it evaluates the order again.
+--
+-- What does the engine do while a worker runs?
+--
+-- Materialize supplies changes to orders and rates. A worker runs the
+-- Python function. The runtime passes the worker's reads, declarations
+-- and result to DDIR, the dataflow program in these files. DDIR tracks
+-- the relationships between those facts and decides which results are
+-- current, which actions may run and which work to assign next.
+--
+-- Suppose the price changes while the very first quote is in progress.
+--
+--   Time 7    A worker takes A17. Its snapshot has three boxes at $4.
+--   Time 8    The West rate rises to $5.
+--   Time 10   The worker returns $12, along with its read of West at $4.
+--
+-- Every read in that run sees the same snapshot, even a read made after
+-- time 8. We call time 7 the worker's pin. The $12 calculation is correct
+-- for that pin. DDIR can see that its inputs are already stale, withhold
+-- the quote and assign work to get the current $15 answer.
+--
+-- To follow this example, start with driving in inputs.ddp. Look for
+-- assigned in assignment.ddp, then follow the worker's reads through
+-- intake.ddp and nodes.ddp to live in graph.ddp. The runnable example is
+-- in tests/ddir/test_quote.py. Its test_delayed_fetch holds a worker
+-- at the old price while the new price arrives.
 --
 -- Each file follows a small example of its own. A17 and West recur so the
 -- keys are easy to recognize. Times and amounts are local to each example.
