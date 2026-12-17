@@ -11,7 +11,7 @@ enum Expectation = Declared | Waiting | Consumed Evidence;
 -- Observe reads an external value. Maintain holds a reversible effect.
 -- Commit makes an effect permanent. Promote adopts an existing hold
 -- permanently. Undo releases it. Sample refreshes a stock count. Keep this
--- order in sync with the integer tags in providers.py.
+-- order in sync with the integer tags in inputs.py.
 enum Operation = Observe | Maintain | Commit | Promote | Undo | Sample;
 
 -- The resource identifies what can have only one applied state. The target
@@ -22,7 +22,7 @@ struct Intent = { position: int, resource: Text, request: Request, expectation: 
 
 -- The wire carries integer tags and optional bytes. Decode them here so an
 -- absent answer has a different meaning from a declaration that never asked
--- for one. Keep the tuple layouts in sync with providers.py.
+-- for one. Keep the tuple layouts in sync with inputs.py and providers.py.
 struct WireRequest = { kind: int, name: Text, key: Text, target: Text, update: int, delay: Millis };
 struct DeclarationInput = { kind: int, name: Text, key: Text, target: Text, delay: Millis };
 struct Capability = { update: int, ttl: Millis };

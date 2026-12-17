@@ -1,64 +1,26 @@
 """Closed application inputs in, append-only public answers out."""
 
 from collections import defaultdict
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
 from itertools import batched
-from typing import LiteralString, NamedTuple, cast
+from typing import NamedTuple
 
-import psycopg
 from psycopg import AsyncConnection, sql
 from pydantic import TypeAdapter
 
-from mz_workflows.runtime.install import adapter
-from mz_workflows.sdk.app import App
-
-from .admission import Review
-from .codec import Update
-from .server import ROOT
-
-
-def validate(app: App):
-    if not any(fn.driver for fn in app.functions.values()):
-        raise ValueError("expected a workflow")
-
-
-def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Connection], None] | None = None):
-    validate(app)
-    if not conn.autocommit:
-        raise ValueError("installation requires autocommit")
-    conn.execute("CREATE SCHEMA mw")
-    conn.execute("SET search_path=mw")
-    for statement in (ROOT / "bridge.sql").read_text().split(";"):
-        if statement.strip():
-            conn.execute(cast(LiteralString, statement))
-    for c in app.capacities.values():
-        conn.execute("INSERT INTO registrations VALUES (%s,%s,%s,%s)", (c.prefix, c.over.name, c.limit, c.price))
-    if setup:
-        setup(conn)
-        conn.execute("SET search_path=mw")
-    # Application views feed one subscription. Install the manifest last so seeing the
-    # deployment marker also means those views are available.
-    conn.execute(adapter(app))
-    for statement in (ROOT / "inputs.sql").read_text().split(";"):
-        if statement.strip():
-            conn.execute(cast(LiteralString, statement))
-    for fn, items, member, _ in app.finalizers():
-        if items is not None:
-            driver = app.functions[fn].driver
-            assert driver
-            conn.execute("INSERT INTO page_fields VALUES (%s,%s,%s,%s)", (fn, driver.name, items, member))
-    conn.execute("CREATE INDEX input_idx ON source_events (source,k)")
-    conn.execute("INSERT INTO deployment VALUES (%s)", (app.manifest,))
+from .codec import Change, Update
+from .deployment import install as install
+from .inputs import Review, source_change
 
 
 @dataclass
 class Cut:
     time: int
-    rows: list[tuple[str, Update]]
+    rows: list[Change]
 
 
-async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
+async def cuts(stream: AsyncIterator[tuple], initial: tuple[Change, ...] = ()) -> AsyncGenerator[Cut]:
     """A frontier F closes every native timestamp strictly less than F."""
     pending = defaultdict(list)
     snapshot = None
@@ -72,21 +34,8 @@ async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
             # closed, an empty stream cannot certify that every key is absent.
             if source == "":
                 snapshot = t
-            elif key is None:
-                # A null key signals a source-wide readiness failure. Ignoring it would
-                # turn unavailable data into apparent absence.
-                pending[t].append(("blocked_sources", Update(source, (), int(diff))))
             else:
-                match channel:
-                    case "rows":
-                        value = payload
-                    case "limits" | "members":
-                        value = (payload, n, p)
-                    case "labels":
-                        value = (label, payload)
-                    case _:
-                        raise ValueError("unknown input channel")
-                pending[t].append((channel, Update((source, key), value, int(diff))))
+                pending[t].append(source_change(int(diff), channel, source, key, payload, label, n, p))
             continue
         if t == upper:
             continue
@@ -99,7 +48,12 @@ async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
         # Keep distinct timestamps in order. Collapsing them could hide a temporary withdrawal
         # or the first review that resolved a pending decision.
         for closed in sorted(k for k in pending if k < t):
-            yield Cut(closed, pending.pop(closed))
+            rows = pending.pop(closed)
+            # Attach persistent inputs once, without inventing a timestamp for an empty snapshot.
+            if initial:
+                rows[:0] = initial
+                initial = ()
+            yield Cut(closed, rows)
     raise ConnectionError("input subscription ended")
 
 

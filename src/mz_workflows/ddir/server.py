@@ -3,13 +3,13 @@
 import asyncio
 import os
 from collections import Counter
-from collections.abc import AsyncGenerator, Iterable
+from collections.abc import AsyncGenerator, Iterable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
 
-from .codec import Term, Update, term, updates
+from .codec import Change, Term, Update, term, updates
 
 ROOT = Path(__file__).parent
 
@@ -97,7 +97,7 @@ class Server:
         arg = "" if key is None else " " + term(key)
         return await self.request(f"peek mw::{name}{arg} as-of {epoch} as corgi")
 
-    async def advance(self, rows: Iterable[tuple[str, Update]] = (), through: int | None = None) -> int:
+    async def advance(self, rows: Iterable[Change] = (), through: int | None = None) -> int:
         """Close all times through the supplied timestamp, including idle gaps."""
         epoch = self.epoch + 1 if through is None else through
         if epoch <= self.epoch:
@@ -120,7 +120,7 @@ class Server:
         return epoch
 
 
-def pulse(channel: str, key: Term, value: Term, epoch: int):
+def pulse(channel: str, key: Term, value: Term, epoch: int) -> Iterator[Change]:
     """One input row visible only at this epoch."""
     # A completion or ticket is an event. Without the matching retraction it would compete again
     # on every subsequent turn.

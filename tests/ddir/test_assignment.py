@@ -6,9 +6,22 @@ from random import Random
 
 import pytest
 
+from mz_workflows.ddir import inputs
 from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, Active, Assignment, Completion, NodeInput, Question, program
-from mz_workflows.ddir.providers import COMMIT, MAINTAIN, DeclarationInput, History, Intent, ProviderReply, Settlement
+from mz_workflows.ddir.engine import INPUTS, Active, program
+from mz_workflows.ddir.inputs import (
+    COMMIT,
+    MAINTAIN,
+    Assignment,
+    Completion,
+    DeclarationInput,
+    Intent,
+    NodeInput,
+    ProviderReply,
+    Question,
+    Settlement,
+)
+from mz_workflows.ddir.providers import History
 from mz_workflows.ddir.server import pulse, server
 from mz_workflows.protocol.session import ProtocolError
 
@@ -77,19 +90,20 @@ def test_exact_completion():
     with pytest.raises(ProtocolError):
         active.finish(reply, 3)
     with pytest.raises(ProtocolError):
-        active.finish(Settlement(1, 3, "4"), 4)
+        active.finish(Settlement(job), 4)
 
     # Reassignment in the completion cut is legal. A repeated reply
     # cannot publish a second proof or free the slot of its successor.
     active.finish(reply, 4)
     with pytest.raises(ProtocolError):
         active.finish(reply, 4)
-    active.start(Assignment(1, 4, ("", "r"), "", "r"))
+    service = Assignment(1, 4, ("", "r"), "", "r")
+    active.start(service)
     with pytest.raises(ProtocolError):
         active.finish(reply, 5)
     with pytest.raises(ProtocolError):
-        active.finish(Settlement(1, 4, "other"), 5)
-    active.finish(Settlement(1, 4, "r"), 5)
+        active.finish(Settlement(replace(service, args="other")), 5)
+    active.finish(Settlement(service), 5)
     assert not active.jobs and not active.owners
 
 
@@ -144,6 +158,11 @@ def test_service_wins_age_tie():
     asyncio.run(check())
 
 
+def settle(resource: str, start: int, outcome: ProviderReply, epoch: int):
+    job = Assignment(1, start, ("", resource), "", resource)
+    return inputs.changes(Settlement(job, outcome), 1, epoch)
+
+
 def test_transfer_after_replacement():
     """A replacement retains the hold clock. A transfer retains the replacement ID."""
 
@@ -180,8 +199,7 @@ def test_transfer_after_replacement():
                 await db.advance(pulse("authorize", key, op, start + 1), start + 1)
                 [cmd] = await db.peek("delivery", start + 1, key)
                 assert isinstance(cmd.value, tuple) and cmd.value[:2] == (op, "stock")
-                result = Settlement(1, start, "stock", ProviderReply(1, "null", -1))
-                await db.advance(result.changes(start + 2), start + 2)
+                await db.advance(settle("stock", start, ProviderReply(1, "null", -1), start + 2), start + 2)
                 [row] = await db.peek("history", start + 2)
                 assert isinstance(row.value, tuple) and row.value[0] == op
             await db.advance([], 13)
@@ -196,7 +214,7 @@ def test_transfer_after_replacement():
             key = ("stock", "99", COMMIT, ("", ""))
             expected = [Update(key, ("second", 1, "null", owner))]
             assert await db.peek("receipts", 15, key) == expected
-            await db.advance(Settlement(1, 5, "stock", ProviderReply(0, "late", 0)).changes(17), 17)
+            await db.advance(settle("stock", 5, ProviderReply(0, "late", 0), 17), 17)
             assert not await db.peek("history", 17)
             assert await db.peek("receipts", 17, key) == expected
 
@@ -232,7 +250,7 @@ def test_reserved_usage(usage, charged):
             await db.advance(pulse("authorize", (1, 1), "send", 2))
             [cmd] = await db.peek("delivery", 2)
             assert isinstance(cmd.value, tuple) and cmd.value[-1] == 5
-            await db.advance(Settlement(1, 1, "stock", ProviderReply(1, "null", usage)).changes(7), 27)
+            await db.advance(settle("stock", 1, ProviderReply(1, "null", usage), 7), 27)
             for lane, amount in [(0, 5), (1, charged)]:
                 key = (lane, "calls", "")
                 assert await db.peek("spent", 6, key) == [Update(key, 5)]
@@ -267,7 +285,7 @@ def test_exact_saga_acquisition():
             )
             await db.advance(pulse("authorize", (1, 1), "booked", 2))
             assert await db.peek("delivery", 2)
-            await db.advance(Settlement(1, 1, "seat", ProviderReply(1, "null", -1)).changes(3))
+            await db.advance(settle("seat", 1, ProviderReply(1, "null", -1), 3))
             inverse = DeclarationInput(COMMIT, "cancel", "booked", "{}", -1)
             for t, acquired in enumerate(
                 [("wrong", "42", "null"), ("booked", "43", "null"), ("booked", "42", "0"), ("booked", "42", "null")], 4

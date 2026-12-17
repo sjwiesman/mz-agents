@@ -256,7 +256,8 @@ def test_page_eligibility(keys):
 
 def test_unbacked_policy_cannot_bind():
     """Even a priced, uncontested ticket cannot create units by crediting a different capacity."""
-    from mz_workflows.ddir.engine import Assignment, Completion
+    from mz_workflows.ddir.deployment import registration
+    from mz_workflows.ddir.inputs import Assignment, Completion, changes
     from mz_workflows.protocol import runtime_pb2 as pb
     from mz_workflows.runtime.evidence import Ledger
     from tests.sdk.test_resolution import Item
@@ -283,8 +284,7 @@ def test_unbacked_policy_cannot_bind():
             key = (view.name, "A")
             await db.advance(
                 [
-                    ("bindings", Update(view.name, ("transfer", "@transfer"))),
-                    ("final_names", Update("transfer")),
+                    *registration(app),
                     ("rows", Update(key, raw)),
                     ("slots", Update(1)),
                     ("limits", Update(key, (source.prefix, 4, 1))),
@@ -296,7 +296,7 @@ def test_unbacked_policy_cannot_bind():
             result = pb.Trace(fn=job.fn, args=raw, result='"ok"', otherwise='"short"', finalized=True)
             proofs = ledger.verify(pb.RoundResult(nodes=[result]))
             assert calls == [4]
-            await db.advance(Completion(job, proofs, {}).changes(1, 2))
+            await db.advance(changes(Completion(job, proofs, {}), 1, 2))
             assert calls == [4]
             assert not await db.peek("bindings", 2)
             assert set(await db.peek("balances", 2)) == set(await db.peek("balances", 1))

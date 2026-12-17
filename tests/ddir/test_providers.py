@@ -140,7 +140,7 @@ def test_commit_refusal_is_shared(mz):
 def test_receipt_visibility():
     """A fresh lookup and a saved dependency see the same exact receipt."""
     from mz_workflows.ddir.codec import Update
-    from mz_workflows.ddir.providers import COMMIT, MAINTAIN, OBSERVE, PROMOTE
+    from mz_workflows.ddir.inputs import COMMIT, MAINTAIN, OBSERVE, PROMOTE
     from mz_workflows.ddir.server import pulse, server
 
     # Inject independent records and readers at the two sides of the
@@ -276,7 +276,8 @@ def test_invalid_reply_cannot_settle(operation, usage, error):
     from unittest.mock import AsyncMock
 
     from mz_workflows.ddir.codec import Update
-    from mz_workflows.ddir.providers import OBSERVE, Offer, Request
+    from mz_workflows.ddir.inputs import OBSERVE, Assignment
+    from mz_workflows.ddir.providers import Offer, Request
     from mz_workflows.protocol import runtime_pb2 as pb
     from mz_workflows.protocol.session import ProtocolError
 
@@ -292,7 +293,7 @@ def test_invalid_reply_cannot_settle(operation, usage, error):
             id=operation, outcome=pb.Outcome(result='"West"', usage=usage)
         ).SerializeToString()
         events = asyncio.Queue()
-        job = engine.Assignment(1, 3, ("", "r"), "", "r")
+        job = Assignment(1, 3, ("", "r"), "", "r")
         call = asyncio.create_task(engine.deliver(socket, app, events, job))
         check = await events.get()
         offer = Offer(("quote", "A"), Request(OBSERVE, "ask", "", '["West"]', 0, -1), "", "", "", 0)

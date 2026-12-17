@@ -4,8 +4,6 @@ import asyncio
 from collections import defaultdict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from dataclasses import astuple, dataclass, field
-from typing import NamedTuple
 from uuid import uuid4
 
 from psycopg import AsyncConnection
@@ -14,16 +12,16 @@ from websockets.asyncio.server import ServerConnection, serve
 from mz_workflows import App
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError, decode, reply
-from mz_workflows.runtime.evidence import FinalProof, Ledger, Proof
+from mz_workflows.runtime.evidence import Ledger
 from mz_workflows.runtime.prefix import connect
-from mz_workflows.runtime.spans import Ranges
 from mz_workflows.sdk.spans import SPAN, Boundary
 
-from .admission import decision
-from .bridge import Cut, cuts, publish, validate
-from .codec import Update
-from .providers import Check, Settlement, answers, costs, deliver, history_row, intents
-from .server import ROOT, Server, Tail, pulse, server
+from .bridge import Cut, cuts, publish
+from .codec import Change, Update
+from .deployment import registration, validate
+from .inputs import Assignment, Check, Completion, Question, Settlement, Slot, WorkerEvent, changes
+from .providers import answers, deliver, history_row
+from .server import ROOT, Server, Tail, server
 
 # The pump is the only writer to the dataflow. Each input must advance even on a turn with no
 # rows for that input. Otherwise a downstream decision could still be waiting for evidence from
@@ -102,144 +100,6 @@ def program(workers: int) -> str:
     return _TEMPLATE.replace("limit WORKERS,", f"limit {workers},")
 
 
-@dataclass(frozen=True)
-class Assignment:
-    slot: int
-    epoch: int
-    owner: tuple[str, str]
-    fn: str
-    args: str
-
-
-class Question(NamedTuple):
-    fn: str
-    args: str
-
-
-class NodeInput(NamedTuple):
-    result: str
-    deadline: int
-    gap: int
-
-
-class ReadInput(NamedTuple):
-    position: int
-    source: str
-    key: str
-    value: str
-    blocked: int
-
-
-class QuoteInput(NamedTuple):
-    position: int
-    resource: str
-    target: str
-    lane: tuple[str, str]
-    units: int
-    provider: str
-
-
-class BoundaryInput(NamedTuple):
-    stopped: int
-    end: int
-    state: str
-
-
-class Reference(NamedTuple):
-    child: Question
-    result: str
-    boundary: BoundaryInput
-
-
-class EdgeInput(NamedTuple):
-    position: int
-    handle: str
-
-
-def boundary_input(b: Boundary | None) -> BoundaryInput:
-    if b is None:
-        return BoundaryInput(0, 0, "")
-    return BoundaryInput(int(b.stopped), b.end, b.state)
-
-
-@dataclass
-class Completion:
-    job: Assignment
-    proofs: list[Proof]
-    cached: dict[str, tuple[Question, str | Boundary]]
-    ranges: Ranges = field(default_factory=dict)
-
-    # Changing the driver changes the root's evidence. Changing a helper argument asks a
-    # different question. nodes.ddp uses the empty argument marker to distinguish the two.
-    def question(self, node: Proof) -> Question:
-        return Question(node.fn, "" if node.fn == self.job.owner[0] else node.args)
-
-    def changes(self, ticket: int, epoch: int):
-        job = self.job
-        # A reply returns the slot even if a guarded source changed after
-        # assignment and the permanent proposal must be discarded.
-        yield from pulse("done", (job.slot, job.epoch), (), epoch)
-        yield from pulse("replies", ticket, job.owner, epoch)
-
-        # A final workflow proposes permanent business decisions. admission.ddp resolves them
-        # against current capacity and any previous claims on the same keys.
-        if isinstance(root := self.proofs[-1], FinalProof):
-            yield from decision(job, root, ticket, epoch)
-            return
-
-        # The ledger validates exact handles. Project them to stable questions
-        # only after verification. Repeated calls can share the same answer.
-        cited = {handle for n in self.proofs for handle in n.children.values()}
-        for handle, (child, raw) in self.cached.items():
-            if handle in cited:
-                ref = (
-                    Reference(child, raw, boundary_input(None))
-                    if isinstance(raw, str)
-                    else Reference(child, "", boundary_input(raw))
-                )
-                yield from pulse("references", (ticket, handle), ref, epoch)
-        for node in self.proofs:
-            if node.eid in cited:
-                yield from pulse("local_handles", (ticket, self.question(node)), node.eid, epoch)
-        unique = {}
-        for node in self.proofs:
-            q = self.question(node)
-            if q in unique and unique[q].result != node.result:
-                raise ProtocolError("inconsistent results for one question")
-            unique[q] = node
-        for q, node in unique.items():
-            if q.fn == SPAN:
-                span, answer = self.ranges[node.eid]
-                boundary = boundary_input(answer if span.width == 1 else None)
-                yield from pulse("ranges", ticket, (q, astuple(span), boundary, int(node.gap)), epoch)
-            else:
-                yield from pulse(
-                    "returns", ticket, (q, NodeInput(node.result or "", node.deadline or 0, int(node.gap))), epoch
-                )
-            for position, op in node.receipts:
-                key = ticket, q, node.receipt_declarations[position]
-                yield from pulse("receipt_uses", key, (position, op), epoch)
-            for pos, source, key, value, blocked in node.reads:
-                yield from pulse("evidence", ticket, (q, ReadInput(pos, source, key, value or "", int(blocked))), epoch)
-            for d in node.declarations:
-                if acquired := node.acquisitions.get(d.pos):
-                    evidence = (acquired.operation, acquired.target, acquired.receipt)
-                    yield from pulse("compensations", ticket, (q, d.resource, d.payload, evidence), epoch)
-                if d.allocation:
-                    for i, term in enumerate(d.allocation):
-                        lane = term.capacity.prefix, term.key
-                        quote = QuoteInput(i, d.resource, d.payload, lane, term.units, d.provider_resource)
-                        yield from pulse("quotes", ticket, (q, quote), epoch)
-            for cost in costs(node):
-                yield from pulse("costs", ticket, (q, cost), epoch)
-            for intent in intents(node):
-                yield from pulse("intents", ticket, (q, intent), epoch)
-            if node.proposal is not None:
-                yield from pulse("step_requests", (ticket, q), (), epoch)
-            for pos, child in node.children.items():
-                yield from pulse("calls", ticket, (q, EdgeInput(pos, child)), epoch)
-
-
 class Active:
     """Only exact assignments may supply a ticket or settle a reservation."""
 
@@ -254,13 +114,8 @@ class Active:
         self.owners.add(job.owner)
 
     def finish(self, reply: Completion | Settlement, epoch: int):
-        if isinstance(reply, Completion):
-            job = self.jobs.get(reply.job.slot)
-            matches = job == reply.job and bool(reply.job.fn)
-        else:
-            job = self.jobs.get(reply.slot)
-            matches = job is not None and not job.fn and job.epoch == reply.assignment and job.args == reply.resource
-        if not matches or job is None or job.epoch >= epoch:
+        job = reply.job
+        if self.jobs.get(job.slot) != job or bool(job.fn) != isinstance(reply, Completion) or job.epoch >= epoch:
             raise ProtocolError("reply does not match an active assignment")
         del self.jobs[job.slot]
         self.owners.remove(job.owner)
@@ -330,12 +185,6 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
         await socket.send(reply(pin, values=values))
 
 
-@dataclass
-class Slot:
-    number: int
-    jobs: asyncio.Queue[Assignment]
-
-
 class Drain:
     """Wait for input progress and quiescence in an embedded runtime."""
 
@@ -352,14 +201,14 @@ class Drain:
         await done
 
 
-type Reply = Slot | Completion | Check | Settlement | asyncio.Future
+type Reply = WorkerEvent | asyncio.Future
 type Event = Cut | Reply
 
 
-async def subscribe(url: str, events: asyncio.Queue[Event]):
+async def subscribe(url: str, events: asyncio.Queue[Event], initial: tuple[Change, ...]):
     async with await connect(url) as db:
         stream = db.cursor().stream("SUBSCRIBE source_events WITH (PROGRESS)")
-        async for cut in cuts(stream):
+        async for cut in cuts(stream, initial):
             await events.put(cut)
 
 
@@ -414,58 +263,28 @@ async def publish_batch(mirror: AsyncConnection, epoch: int, delta: dict[str, li
                 )
 
 
-async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Queue[Event]):
+async def pump(db: Server, mirror: AsyncConnection, events: asyncio.Queue[Event]):
     tails = {name: await db.tail(name) for name in TAILS}
     slots = {}
     active = Active()
-    # The first snapshot installs naming and policy facts for the life of the deployment.
-    pending = [("bindings", Update(fn.driver.name, (fn.name, fn.source))) for fn in app.functions.values() if fn.driver]
-    pending.extend(("final_names", Update(fn.name)) for fn in app.functions.values() if fn.final)
-    pending.extend(("sagas", Update(fn.name)) for fn in app.functions.values() if fn.compensating)
-    pending.extend(("local_names", Update(a.name)) for a in app.actions.values() if a.local)
-    pending.extend(
-        ("inverses", Update(a.name, (a.inverse_of.name, "null"))) for a in app.actions.values() if a.inverse_of
-    )
-    pending.extend(
-        ("tracked", Update(name)) for name in app.guarded_sources() | {c.over.name for c in app.capacities.values()}
-    )
-    pending.extend(("budget_policy", Update(name, (cap, window))) for name, cap, window in app.limits())
-    for a in app.actions.values():
-        pending.append(("capabilities", Update((0, a.name), (int(a.local or a.updater is not None), -1))))
-    for obs in app.observables.values():
-        pending.append(("capabilities", Update((1, obs.name), (0, obs.ttl_ms or -1))))
-    for prefix, capacity in app.capacities.items():
-        pending.append(("capacities", Update(prefix, capacity.over.name)))
-        if capacity.limit is None:
-            pending.append(("sample_sources", Update(prefix, capacity.over.name)))
-    for name, items, _, limit in app.finalizers():
-        if items is not None:
-            pending.append(("pages", Update(name, limit)))
-    if app.capacities:
-        pending.append(("nonce", Update((), (uuid4().hex, "insufficient capacity"))))
     floor = 0
     drains = []
-    async for event, replies in closed_batches(mirror, events):
-        epoch = event.time
-        pending.extend(event.rows)
+    async for cut, replies in closed_batches(mirror, events):
+        epoch = cut.time
+        pending = cut.rows.copy()
         checks = []
-        for ticket, completion in enumerate(replies, 1):
-            if isinstance(completion, Slot):
-                slots[completion.number] = completion.jobs
-                pending.append(("slots", Update(completion.number)))
-            elif isinstance(completion, Check):
-                checks.append(completion)
-                pending.extend(pulse("authorize", completion.key, uuid4().hex, epoch))
-            elif isinstance(completion, asyncio.Future):
-                drains.append(completion)
-            elif isinstance(completion, Settlement):
-                active.finish(completion, epoch)
-                pending.extend(completion.changes(epoch))
+        for ticket, event in enumerate(replies, 1):
+            if isinstance(event, asyncio.Future):
+                drains.append(event)
+                continue
+            if isinstance(event, Slot):
+                slots[event.number] = event.jobs
+            elif isinstance(event, Check):
+                checks.append(event)
             else:
-                active.finish(completion, epoch)
-                pending.extend(completion.changes(ticket, epoch))
+                active.finish(event, epoch)
+            pending.extend(changes(event, ticket, epoch))
         await db.advance(pending, epoch)
-        pending.clear()
 
         pending_receipt = False
         for stamp, delta in output_batches(tails, epoch):
@@ -561,11 +380,12 @@ async def listen(
     async with await connect(db_url) as mirror:
         if await (await mirror.execute("SELECT manifest FROM installed")).fetchall() != [(app.manifest,)]:
             raise ProtocolError("deployment mismatch")
+        initial = tuple(registration(app))
         async with server(program(workers), INPUTS, dataflow_workers) as db, asyncio.TaskGroup() as tasks:
             if drain is not None:
                 drain.server = db
-            sub = tasks.create_task(subscribe(db_url, events))
-            engine = tasks.create_task(pump(app, db, mirror, events))
+            sub = tasks.create_task(subscribe(db_url, events, initial))
+            engine = tasks.create_task(pump(db, mirror, events))
             try:
                 async with serve(handler, host, port, max_size=8 << 20) as ws:
                     yield f"ws://{host}:{ws.sockets[0].getsockname()[1]}/connect"

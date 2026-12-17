@@ -104,7 +104,7 @@ The [recursive reference](../research/ddir/recursive.ddp) picks the oldest waiti
 The [formal proof](../formal/MODEL.md#ddir-assignment-and-guarded-publication) identifies when a check of source revisions gives the same verdicts as the [general resolver](../research/ddir/general.ddp).
 
 1. Each workflow response writes one owner. The [pump](../src/mz_workflows/ddir/engine.py) checks that every active slot and owner is unique and that each response matches its active assignment. A later assignment can start in the completion cut and sees that cut's changes.
-2. Only [source edits](../src/mz_workflows/ddir/admission.py) advance guarded keys, including withdrawals and readiness changes. Permanent proposals can read those keys. The inputs for revisions, reads and completed owners are separate.
+2. Only [source edits](../src/mz_workflows/ddir/guards.ddp) advance guarded keys, including withdrawals and readiness changes. Permanent proposals can read those keys. The inputs for revisions, reads and completed owners are separate.
 3. Competing final identities, absent output reads, pages and resource claims are resolved separately by admission. Ordinary results still pass through [graph validity](../src/mz_workflows/ddir/graph.ddp). A newly installed graph can already be stale.
 
 [Source guards](../src/mz_workflows/ddir/resolver.ddp) keep just the most recent source change per guarded key. Reject a whole proposal if any of its keys changed after its pin, **including in this cut**. A change from A to B to A still invalidates it. The engine needs no recursive owner conflict loop, persistent owner version index or private current and retry outputs. Guarded source revisions, including absences, can still grow with the number of distinct keys.

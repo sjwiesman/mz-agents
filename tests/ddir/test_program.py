@@ -3,28 +3,34 @@
 import asyncio
 import re
 import subprocess
+from collections import Counter
 
 import pytest
 
-from mz_workflows.ddir import providers
-from mz_workflows.ddir.admission import LegInput, Proposal, Review
+from mz_workflows.ddir import inputs
 from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import (
-    INPUTS,
+from mz_workflows.ddir.engine import INPUTS, program
+from mz_workflows.ddir.inputs import (
     Assignment,
     BoundaryInput,
     Completion,
+    DeclarationInput,
     EdgeInput,
+    Intent,
+    LegInput,
     NodeInput,
+    Price,
+    Proposal,
+    ProviderReply,
     Question,
     QuoteInput,
     ReadInput,
     Reference,
-    program,
+    Review,
 )
-from mz_workflows.ddir.providers import Answer, DeclarationInput, History, Intent, Offer, Price, ProviderReply, Request
+from mz_workflows.ddir.providers import Answer, History, Offer, Request
 from mz_workflows.ddir.server import binary, pulse, server
-from mz_workflows.runtime.evidence import Proof
+from mz_workflows.runtime.evidence import Declaration, Observation, Proof
 from mz_workflows.runtime.spans import Ranges
 from mz_workflows.saga import Acquisition
 from mz_workflows.sdk.spans import SPAN, Boundary, Span
@@ -35,7 +41,7 @@ PROGRAM = program(1)
 
 def test_operation_tags():
     variants = PROGRAM.split("enum Operation =", 1)[1].split(";", 1)[0].split("|")
-    assert [getattr(providers, name.strip().upper()) for name in variants] == list(range(6))
+    assert [getattr(inputs, name.strip().upper()) for name in variants] == list(range(6))
 
 
 def test_inputs():
@@ -185,7 +191,7 @@ def test_composition_from_leaf_boundaries(stop):
             if not stop:
                 ranges[nodes[1].eid] = (left.half(boundary), None)
             reply = Completion(job, [*nodes, pair, whole, root], {}, ranges)
-            edits = list(reply.changes(1, 2))
+            edits = list(inputs.changes(reply, 1, 2))
             key = (owner, (SPAN, parent.encode()))
             # Structural results never enter DDIR, even through the caller's handle.
             assert not any(name == "references" for name, _ in edits)
@@ -219,7 +225,7 @@ output "frozen" = calls(t, (_, Edge { position, seal = 1, .. })) |- (t, position
     async def run():
         async with server(probe, INPUTS) as db:
             q = Question("quote", "")
-            req = DeclarationInput(providers.MAINTAIN, "hold", "x", "null", -1)
+            req = DeclarationInput(inputs.MAINTAIN, "hold", "x", "null", -1)
             rows = [
                 ("capabilities", Update((0, "hold"), (0, -1))),
                 *pulse("intents", 1, (q, Intent(2, "r", req, 0, "")), 1),
@@ -241,3 +247,35 @@ output "frozen" = calls(t, (_, Edge { position, seal = 1, .. })) |- (t, position
             assert await db.peek("frozen", 1) == [Update(1, 9)]
 
     asyncio.run(run())
+
+
+def test_provider_events_release_the_original_slot():
+    job = Assignment(2, 7, ("", "stock"), "", "stock")
+    done = list(pulse("done", (2, 7), (), 19))
+    assert list(inputs.changes(inputs.Settlement(job), 3, 19)) == done
+    for channel, outcome in [("reports", 0), ("settlements", ProviderReply(0, "refused", 0))]:
+        assert list(inputs.changes(inputs.Settlement(job, outcome), 3, 19)) == [
+            *done,
+            *pulse(channel, (2, 7), outcome, 19),
+        ]
+
+
+def test_requests_share_one_ticket_and_preserve_json():
+    job = Assignment(2, 7, ("quote", "A"), "quote", "{}")
+    node = Proof("quote", "{}", "null")
+    quotes = {"business": ("cap", "A", 2), "provider": ("cap", "A", 3)}
+    node.declarations.append(Declaration(0, "r", "maintain", "hold", "k", "null", quotes, promote_ms=0))
+    node.observations.append(Observation(1, "o", "ask", '["西"]', (False, ""), {"provider": ("cap", "A", 1)}))
+    edits = list(inputs.changes(Completion(job, [node], {}), 3, 19))
+    q = Question("quote", "")
+    expected = [
+        ("done", (2, 7), ()),
+        ("replies", 3, job.owner),
+        ("returns", 3, (q, NodeInput("null", 0, 0))),
+        ("intents", 3, (q, Intent(0, "r", DeclarationInput(inputs.MAINTAIN, "hold", "k", "null", 0), 0, ""))),
+        ("costs", 3, (q, Price("r", inputs.MAINTAIN, "null", (0, "cap", "A"), 2))),
+        ("costs", 3, (q, Price("r", inputs.MAINTAIN, "null", (1, "cap", "A"), 3))),
+        ("intents", 3, (q, Intent(1, "o", DeclarationInput(inputs.OBSERVE, "ask", "", '["西"]', -1), 0, "", 2))),
+        ("costs", 3, (q, Price("o", inputs.OBSERVE, '["西"]', (1, "cap", "A"), 1))),
+    ]
+    assert Counter(edits) == Counter(row for name, key, value in expected for row in pulse(name, key, value, 19))

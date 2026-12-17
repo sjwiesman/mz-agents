@@ -7,7 +7,8 @@ import pytest
 
 from mz_workflows.ddir.bridge import Cut
 from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, Slot, closed_batches, output_batches, program
+from mz_workflows.ddir.engine import INPUTS, closed_batches, output_batches, program
+from mz_workflows.ddir.inputs import Slot
 from mz_workflows.ddir.server import Tail, pulse, server
 
 

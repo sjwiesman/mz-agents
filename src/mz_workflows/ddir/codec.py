@@ -32,6 +32,9 @@ class Update:
     time: int = 0
 
 
+type Change = tuple[str, Update]
+
+
 class Image:
     """Read a server column using the breadth-first CORGIAR1 descriptors."""
 

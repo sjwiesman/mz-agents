@@ -40,7 +40,7 @@ Each step removes a named responsibility from the relay. Keep the public SDK and
 ### 1. Replace packed guard keys
 
 - [x] Use `RowRevision(RowKey)` and `Readiness(Text)` as the two guard variants. Change both `edits` and `checks` in [resolver.ddp](../../src/mz_workflows/ddir/resolver.ddp) together.
-- [x] Carry source and key directly from the pinned reads and signed source changes. Remove length prefixes and reserved scope strings from the DDIR path through [admission.py](../../src/mz_workflows/ddir/admission.py) and [evidence.py](../../src/mz_workflows/runtime/evidence.py). Keep one edit per changed guard at a cut. Derive edits before projecting away values or consolidating by key.
+- [x] Carry source and key directly from the pinned reads and signed source changes. Remove length prefixes and reserved scope strings from the DDIR path through [inputs.py](../../src/mz_workflows/ddir/inputs.py) and [evidence.py](../../src/mz_workflows/runtime/evidence.py). Keep one edit per changed guard at a cut. Derive edits before projecting away values or consolidating by key.
 - [x] Extend [test_guarded_publication](../../tests/ddir/test_resolver.py) and [test_aba_before_binding](../../tests/ddir/test_admission.py). Compare guarded winners with the current resolver on Unicode and punctuation, same-key replacements, deletions, change-and-restore, readiness transitions and an edit at the reply cut. Use the default DDIR worker count. Vary application slots when testing scheduling.
 
 This first change keeps the existing pulse timing and isolates representation from the later change in who derives guards.
@@ -85,7 +85,9 @@ Promotions keep their slot through the progress acknowledgement. Removing it wou
 
 ## Implementation boundary
 
-The [pump](../../src/mz_workflows/ddir/engine.py) installs registration facts once. The [Materialize adapter](../../src/mz_workflows/ddir/inputs.sql) projects fields alongside signed rows. A fresh scratch schema is required because the subscription and mirror columns changed. Public views and worker protobuf stay compatible.
+[Deployment](../../src/mz_workflows/ddir/deployment.py) installs the SQL schema and prepares persistent DDIR inputs from the matching manifest. The [bridge](../../src/mz_workflows/ddir/bridge.py) attaches them once to the first closed snapshot, including an empty one. The [pump](../../src/mz_workflows/ddir/engine.py) takes closed cuts and worker events without access to the application registry.
+
+[Input encoding](../../src/mz_workflows/ddir/inputs.py) preserves signed source changes and persistent worker slots. Authorizations, workflow proofs, final proposals and provider settlements last one epoch. Each completed assignment releases its original slot, including skipped deliveries. The [Materialize adapter](../../src/mz_workflows/ddir/inputs.sql) projects fields alongside signed rows. A fresh scratch schema is required because the subscription and mirror columns changed. Public views and worker protobuf stay compatible.
 
 - [Pinned evidence](../../src/mz_workflows/runtime/evidence.py) checks grants, exact handles, canonical encodings, range traces and saga reversal order. The trusted process invokes registered callbacks against the pinned driver or payload and rejects invalid quantities and overflow. It reuses action bindings only for the same function and exact declaration in one invocation. DDIR aggregates the terms and owns credit backing. An unbacked transfer emits a policy error before the pump can dispatch or publish that cut. Accepting arbitrary worker quotes would let a worker grant itself spending authority.
 - [Page validation](../../src/mz_workflows/runtime/evidence.py) checks result arity and compares the original driver identities with the typed SDK arguments to catch a decoder that changes their order. Only DDIR checks page eligibility, including the size limit and distinct nonempty keys.
