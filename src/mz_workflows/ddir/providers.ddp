@@ -39,7 +39,30 @@ let requested = complete_requests + (unambiguous | map((o, (r, req)) -> (r, (o, 
 let final_refusals = failures | filter((_, r : Record) -> (r.request.kind, () inject Commit) eq)
     | map((r, _) -> (r, ())) | distinct;
 let occupied_resources = (active | map((r, _) -> (r, ()))) + final_refusals | distinct;
-let initial = requested(r, v) * !occupied_resources(r, _) |- (r, v);
+let unclaimed = requested(r, v) * !occupied_resources(r, _) |- (r, v);
+
+-- The ledger verifies reverse order. Check each typed acquisition
+-- against the permanent success owned by this command. Keep the exact
+-- target bytes for provider dispatch and receipt identity.
+struct Acquisition = { operation: Text, target: Json, receipt: Json };
+let compensations = input "compensations" : (Ticket, (Question, Text, Json, Acquisition));
+var saved_acquisitions : (NodeKey, (Text, Json, Acquisition));
+let new_acquisitions = compensations | join(owners, (_, ((q, r, v, a), o)) -> ((o, q), (r, v, a)));
+let prior_acquisitions = saved_acquisitions(n, v) * !touched(n, _) |- (n, v);
+let current_acquisitions = prior_acquisitions + new_acquisitions | join(reach::keep, (n, (v, _)) -> (n, v));
+set saved_acquisitions = current_acquisitions;
+let earned_by = permanent(_, Record { owner, request = Request { name, target, .. }, operation,
+    outcome = Success(receipt), .. }) |- ((owner, name, (operation, target, receipt)), ());
+let claims_by_action = unclaimed | map((r, (o, req : Request)) -> (req.name, (r, o, req)));
+let inverse_claims = claims_by_action | join(inverses, (_, ((r, o, req), (forward, _))) ->
+    (r, (o, req, forward)));
+let inverse_requests = inverse_claims | map((r, (o, req, _)) -> (r, (o, req)));
+let authorized_inverses = current_acquisitions((o, _), (r, v, a))
+    * inverse_claims(r, (o, req, name)) * earned_by((o, name, a), _) |- (r, (o, req, v, a))
+    | filter((_, (_, req : Request, v, a : Acquisition)) ->
+        ((req.target, v) eq, (req.key, a.operation) eq) all)
+    | map((r, (o, req, _, _)) -> (r, (o, req))) | distinct;
+let initial = unclaimed - inverse_requests + authorized_inverses;
 
 -- An offer describes one proposed transition. The provider needs the old
 -- target and its receipt to replace or undo a hold. The prior operation ID

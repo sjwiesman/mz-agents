@@ -44,8 +44,11 @@ def acquisition(request: pb.Declaration, answer: pb.Answer) -> Acquisition | Non
     return Acquisition(operation=answer.acquired_operation, target=request.payload, receipt=answer.result)
 
 
-def verify_saga(app: App, trace: pb.Trace, answers: dict[str, tuple[pb.Declaration, str | None, pb.Answer]]) -> None:
+def verify_saga(
+    app: App, trace: pb.Trace, answers: dict[str, tuple[pb.Declaration, str | None, pb.Answer]]
+) -> dict[int, Acquisition]:
     """Verify the worker's sequence against the runtime's pinned answers."""
+    verified: dict[int, Acquisition] = {}
     stack: list[tuple[Action, Acquisition]] = []
     unwinding = stopped = False
     slots = trace.slots
@@ -57,12 +60,12 @@ def verify_saga(app: App, trace: pb.Trace, answers: dict[str, tuple[pb.Declarati
         request = slots[i].declare
         action = app.actions[request.action]
         if action.inverse_of:
-            if (
-                not unwinding
-                or not stack
-                or stack.pop() != (action.inverse_of, action.payload.validate_json(request.payload, strict=True))
-            ):
+            if not unwinding or not stack:
                 raise ProtocolError("unearned compensation")
+            forward, acquired = stack.pop()
+            if forward != action.inverse_of or acquired != action.payload.validate_json(request.payload, strict=True):
+                raise ProtocolError("unearned compensation")
+            verified[i] = acquired
         elif unwinding:
             raise ProtocolError("continued after refusal")
         waiting = i + 1 == len(slots)
@@ -70,7 +73,7 @@ def verify_saga(app: App, trace: pb.Trace, answers: dict[str, tuple[pb.Declarati
         if token not in answers or answers[token][0] != request:
             raise ProtocolError("expected matching saga receipt")
         if waiting:
-            return
+            return verified
         answer = answers[token][2]
         if answer.HasField("refusal"):
             stopped = unwinding
@@ -79,6 +82,7 @@ def verify_saga(app: App, trace: pb.Trace, answers: dict[str, tuple[pb.Declarati
             stack.append((action, owned))
     if unwinding and stack and not stopped:
         raise ProtocolError("incomplete saga prefix")
+    return verified
 
 
 class Compensation(Action[Acquisition, None]):

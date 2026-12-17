@@ -79,15 +79,11 @@ def costs(node: Proof):
 
 
 def intents(node: Proof):
-    receipts = dict(node.receipts)
     for d in node.declarations:
         delay = -1 if d.promote_ms is None else d.promote_ms
         kind = MAINTAIN if d.kind == "maintain" else COMMIT
         req = DeclarationInput(kind, d.action, d.key, d.payload, delay)
-        # The workflow may ask about a receipt after declaring the action. A changed receipt
-        # invalidates the position that depended on its answer.
-        pos = node.receipt_slots.get(d.pos, d.pos)
-        yield Intent(pos, d.resource, req, int(d.awaited), receipts.get(pos, ""))
+        yield Intent(d.pos, d.resource, req, int(d.awaited), "")
     for obs in node.observations:
         req = DeclarationInput(OBSERVE, obs.name, "", obs.args, -1)
         if obs.expected is None:
@@ -106,7 +102,7 @@ class History(NamedTuple):
     target: str
     old: str
     answer: str
-    success: int
+    status: str
     start: int
 
 
@@ -262,9 +258,9 @@ def history_row(row: Update):
         h.key,
         h.target or None,
         h.old or None,
-        h.answer if h.success else None,
-        None if h.success else h.answer,
-        "result" if h.success else "refusal",
+        h.answer if h.status == "result" else None,
+        h.answer if h.status == "refusal" else None,
+        h.status,
         h.start,
         h.start,
         row.time,

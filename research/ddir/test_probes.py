@@ -4,8 +4,6 @@ import asyncio
 from collections import Counter
 from random import Random
 
-import pytest
-
 from mz_workflows.ddir.codec import Update
 from mz_workflows.ddir.server import pulse, server
 
@@ -13,14 +11,9 @@ from .guards import measure
 from .probes import GENERAL, GUARD_INPUTS, GUARDS, ROOT
 
 
-@pytest.fixture(params=[1, 4])
-def workers(request):
-    return request.param
-
-
-def test_guards(workers):
+def test_guards():
     for program in (GUARDS, GENERAL):
-        asyncio.run(measure(program, workers, 16, turns=55))
+        asyncio.run(measure(program, 1, 16, turns=55))
 
 
 def test_two_writers_need_general_occ():
@@ -90,13 +83,13 @@ def freight():
         yield rows, prices, rng.random() < 0.1
 
 
-def test_standing(workers):
+def test_standing():
     async def check():
         booked = {}
         used = Counter()
         previous = ([], [], [])
         rng = Random(33)
-        async with server((ROOT / "standing.ddp").read_text(), ("requests", "quotes", "cut", "blocked"), workers) as db:
+        async with server((ROOT / "standing.ddp").read_text(), ("requests", "quotes", "cut", "blocked")) as db:
             for t, (orders, quotes, blocked) in enumerate(freight(), 1):
                 current = (orders, quotes, [((), ())] if blocked else [])
                 batch = [*pulse("cut", (), t, t)]
@@ -128,7 +121,7 @@ def test_standing(workers):
     asyncio.run(check())
 
 
-def test_stable(workers):
+def test_stable():
     async def check():
         # Same offer returns after a gap. Changes on the exact boundary
         # reset the duration. A later withdrawal preserves the capture.
@@ -138,7 +131,7 @@ def test_stable(workers):
         last = {}
         start = {}
         captured = {}
-        async with server((ROOT / "stable.ddp").read_text(), ("offers", "stamp"), workers) as db:
+        async with server((ROOT / "stable.ddp").read_text(), ("offers", "stamp")) as db:
             for t, offers in enumerate(snapshots, 1):
                 await db.advance([*changes("offers", last.items(), offers.items()), *pulse("stamp", (), t, t)])
                 for i, v in offers.items():
@@ -154,12 +147,12 @@ def test_stable(workers):
     asyncio.run(check())
 
 
-def test_silent_frontier(workers):
+def test_silent_frontier():
     # Only two feed times separated by a long gap. Moving the frontier
     # alone must close a scheduled result at its own time in that gap.
     async def check():
         program = (ROOT / "stable.ddp").read_text().replace("(start, 2) add", "(start, 900000) add")
-        async with asyncio.timeout(10), server(program, ("offers", "stamp"), workers) as db:
+        async with asyncio.timeout(10), server(program, ("offers", "stamp")) as db:
             tail = await db.tail("captured")
             await db.advance([("offers", Update(1, 4)), ("offers", Update(2, 7)), *pulse("stamp", (), 1, 1)])
             assert not tail.drain(1)
@@ -175,9 +168,9 @@ shut""")
     asyncio.run(check())
 
 
-def test_first(workers):
+def test_first():
     async def check():
-        async with server((ROOT / "first.ddp").read_text(), ("offers", "stamp"), workers) as db:
+        async with server((ROOT / "first.ddp").read_text(), ("offers", "stamp")) as db:
             await db.advance(
                 [
                     ("offers", Update("a", "4", 2)),

@@ -30,7 +30,25 @@ let capabilities = input "capabilities" : ((int, Text), Capability);
 struct WireIntent = { position: int, resource: Text, request: DeclarationInput, awaited: int, expected: Text, observed: int };
 -- An empty expected value can mean that a caller continued without asking,
 -- or that it stopped to wait. The awaited flag disambiguates those cases.
-let intents = input "intents" : (Ticket, (Question, WireIntent))
+-- A declaration can precede one or more uses. The first receipt read
+-- determines which part of a proof to repair when its operation changes.
+let receipt_uses = input "receipt_uses" : ((Ticket, Question, int), (int, Text));
+let earliest = receipt_uses | min;
+let declarations = input "intents" : (Ticket, (Question, WireIntent))
+    | map((t, (q, v : WireIntent)) -> ((t, q, v.position), v));
+let untouched = declarations(k, v) * !earliest(k, _) |- (k, v);
+let consumed_inputs = declarations | join(earliest, (k, ((_, r, req, wait, _, _), (pos, op))) ->
+    (k, (pos, r, req, wait, op, 0)));
+-- Ordinary commits may immediately adopt a matching hold. A saga
+-- requires a permanent forward operation before earning a reversal.
+let sagas = input "sagas" : (Text, ());
+let incoming = untouched + consumed_inputs
+    | map(((t, q, _), v) -> (t, (q, v)));
+let commitments = incoming(t, ((fn, args), (pos, r, (2, name, key, target, delay), wait, v, tag)))
+    * !sagas(fn, _) |- (t, ((fn, args), (pos, r, (2, name, key, target, delay), wait, v, tag)));
+let adopt = commitments | map((t, (q, (pos, r, (kind, name, key, target, _), wait, v, tag))) ->
+    (t, (q, (pos, r, (kind, name, key, target, 0), wait, v, tag))));
+let intents = incoming - commitments + adopt
     | map((t, (q, (position, resource, (kind, name, key, target, delay), awaited, expected, observed))) ->
         (((kind, 0) eq, name), (t, q, position, resource, kind, key, target, delay, awaited, expected, observed)))
     | join(capabilities, ((observe, name), ((t, q, position, resource, kind, key, target, promotion, awaited, expected, observed),
@@ -88,8 +106,8 @@ var refused : (Text, Record);
 let rejected = settled - applied;
 -- A declined hold can become possible after a restock or release.
 -- Watch only its own partitions. A declined commit stays definitive.
-var watched : (Text, (Text, int, int, int, int));
-let snapshots = preliminary | map(((k, _), (a, p, n, h)) -> ((k, a, p, n, h), ()));
+var watched : (Text, (Partition, int, int, int, int));
+let snapshots = preliminary | map((k, (a, p, n, h)) -> ((k, a, p, n, h), ()));
 let stable = watched | map((r, snap) -> (snap, r)) | join(snapshots, (snap, (r, _)) -> (r, snap));
 let refresh = watched - stable | map((r, _) -> (r, ())) | distinct;
 let forgotten = refresh + (applied | map((r, _) -> (r, ()))) | distinct;

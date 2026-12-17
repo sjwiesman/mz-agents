@@ -3,11 +3,15 @@
 -- One request can spend a fixed business amount and reserve a provider
 -- maximum. The lanes have separate names even when they share a budget.
 -- A quote identifies (lane, budget, partition), units, limit and window.
--- Lane 0 pays for business work, 1 for a provider, 2 for cleanup.
-struct Lane = { kind: int, budget: Text, bucket: Text };
+-- Registration supplies business and provider quotes. Only an
+-- applied hold can give the engine a cleanup allowance.
+enum LaneKind = Business | Provider | Cleanup;
+enum Usage = Unreported | Measured int;
+struct Lane = { kind: LaneKind, budget: Text, bucket: Text };
+struct LaneInput = { kind: int, budget: Text, bucket: Text };
 struct Cost = { lane: Lane, units: int, limit: int, window: Millis };
 struct Price = {
-    resource: Text, kind: int, target: Json, lane: Lane, units: int
+    resource: Text, kind: int, target: Json, lane: LaneInput, units: int
 };
 struct BudgetPolicy = { limit: int, window: Millis };
 let budget_policy = input "budget_policy" : (Text, BudgetPolicy);
@@ -25,8 +29,8 @@ set prices = current_prices;
 -- Match a price to the exact offer, including the declaring owner.
 -- Cleanup needs the original provider quote even after the owner leaves.
 let price_index = current_prices
-    | map(((o, _), (r, kind, v, lane : Lane, units)) ->
-        (lane.budget, ((r, o, ((), kind) branch Operation, v), lane, units)))
+    | map(((o, _), (r, kind, v, (tag, name, bucket), units)) ->
+        (name, ((r, o, ((), kind) branch Operation, v), (((), tag) branch LaneKind, name, bucket), units)))
     | join(budget_policy, (_, ((key, lane, units), (cap, span))) ->
         (key, (lane, units, cap, span))) | distinct;
 let service_keys = offers | map((r, offer : Offer) ->
@@ -43,20 +47,18 @@ let requested_costs = quoted + clearing;
 var outstanding : (AssignmentId, (Text, Cost));
 let open_costs = outstanding(id, v) * !done(id, _) |- (id, v);
 
--- A completion with no measurement skipped delivery. A negative measurement
--- means the provider gave no usage figure, so keep the full reservation as
--- the charge. Zero is a real measurement.
-let billed = outstanding | join(measured, (id, ((_, ((lane, name, bucket), units, _, span)), (actual, paid))) ->
-    (id, ((lane, name, bucket), units, actual, (paid, span) add)));
-let fixed = billed | filter((_, ((lane, _, _), _, actual, _)) -> ((lane, 0) eq, (actual, 0) lt) any)
-    | map((id, (lane, units, _, end)) -> (id, (lane, units, end)));
-let actual = billed - (billed | filter((_, ((lane, _, _), _, used, _)) -> ((lane, 0) eq, (used, 0) lt) any));
-let metered = actual | map((id, (lane, _, used, end)) -> (id, (lane, used, end)));
+-- Only definitive replies are billed. A provider that did not report
+-- usage consumes its full allowance. An explicit zero releases it all.
+let charges_now = outstanding | join(measured, (id, ((_, (lane : Lane, units, _, span)), (usage, paid))) ->
+    let actual = usage match (Unreported (_ -> 0), Measured (n -> n)) in
+    let full_cost = ((lane.kind, () inject Business) eq, (usage, () inject Unreported) eq) any in
+    let amount = (full_cost, units, actual) select in
+    (id, (lane, amount, (paid, span) add)));
 
 -- The expiry is exclusive. When a charge leaves this window its state
 -- disappears. Progress releases room even on an idle source.
 var paid : (AssignmentId, (Lane, int, Millis));
-let charges = paid + fixed + metered;
+let charges = paid + charges_now;
 let retained_charges = charges - (charges | delay((_, (_, _, end)) -> end));
 set paid = retained_charges;
 
@@ -72,8 +74,8 @@ let spent = (retained_charges | map((_, (lane, units, _)) -> (lane, units)))
 let taken = outstanding | map((_, pair) -> pair);
 let save = taken | join(applied)
     | filter((_, (((lane, _, _), _, _, _), record : Record)) ->
-        ((lane, 1) eq, (record.request.kind, () inject Maintain) eq) all)
-    | map((r, (((_, name, bucket), u, c, w), _)) -> (r, ((2, name, bucket), u, c, w)));
+        ((lane, () inject Provider) eq, (record.request.kind, () inject Maintain) eq) all)
+    | map((r, (((_, name, bucket), u, c, w), _)) -> (r, ((() inject Cleanup, name, bucket), u, c, w)));
 set cleanup_prices = (cleanup_prices - (cleanup_prices(r, v) * applied(r, _) |- (r, v))) + save;
 
 -- Compare against remaining room before adding a quote, so even a pair

@@ -245,11 +245,11 @@ def test_count_overlapping_purchase():
         engine.program(1)
         .replace(
             "let awaiting = unsettled + newly_due;",
-            'let due = input "due" : (Text, (int,int,Text,Text,int)); let awaiting = unsettled + newly_due + due;',
+            'let due = input "due" : (Partition, (int,int,Text,Text,int)); let awaiting = unsettled + newly_due + due;',
         )
         .replace(
             "let valid_reports = reports(",
-            'let count_probe = input "counts" : (Text,(int,int,int)); let valid_reports = count_probe + (reports(',
+            'let count_probe = input "counts" : (Partition,(int,int,int)); let valid_reports = count_probe + (reports(',
         )
         .replace("|- (k, (start, amount, end));", "|- (k, (start, amount, end)));")
         + """
@@ -260,10 +260,45 @@ output "supply" = sampled;
 
     async def run():
         async with server(program, (*engine.INPUTS, "due", "counts")) as db:
-            await db.advance(pulse("due", "stock", (2, 5, "count", "x", 10), 5), 5)
+            await db.advance(pulse("due", ("cap", "stock"), (2, 5, "count", "x", 10), 5), 5)
             for t, start, n in [(6, 4, 8), (7, 5, -1), (8, 5, 0)]:
-                await db.advance(pulse("counts", "stock", (start, n, t + 10), t), t)
-                assert await db.peek("corrections", t) == ([Update("stock", -2)] if t == 8 else [])
-                assert await db.peek("supply", t) == ([Update("stock", (0, 1))] if t == 8 else [])
+                await db.advance(pulse("counts", ("cap", "stock"), (start, n, t + 10), t), t)
+                assert await db.peek("corrections", t) == ([Update(("cap", "stock"), -2)] if t == 8 else [])
+                assert await db.peek("supply", t) == ([Update(("cap", "stock"), (0, 1))] if t == 8 else [])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "operation,usage,error", [("late", 1, "wrong invocation"), ("op", 6, "reservation"), ("op", -1, "reservation")]
+)
+def test_invalid_reply_cannot_settle(operation, usage, error):
+    from unittest.mock import AsyncMock
+
+    from mz_workflows.ddir.codec import Update
+    from mz_workflows.ddir.providers import OBSERVE, Offer, Request
+    from mz_workflows.protocol import runtime_pb2 as pb
+    from mz_workflows.protocol.session import ProtocolError
+
+    async def run():
+        app = App("meter")
+
+        @app.observable()
+        async def ask(zone: str) -> str:
+            return zone
+
+        socket = AsyncMock()
+        socket.recv.return_value = pb.Frame(
+            id=operation, outcome=pb.Outcome(result='"West"', usage=usage)
+        ).SerializeToString()
+        events = asyncio.Queue()
+        job = engine.Assignment(1, 3, ("", "r"), "", "r")
+        call = asyncio.create_task(engine.deliver(socket, app, events, job))
+        check = await events.get()
+        offer = Offer(("quote", "A"), Request(OBSERVE, "ask", "", '["West"]', 0, -1), "", "", "", 0)
+        check.authorized.set_result([Update((1, 3), ("op", "r", offer, 5))])
+        with pytest.raises(ProtocolError, match=error):
+            await call
+        assert events.empty()
 
     asyncio.run(run())

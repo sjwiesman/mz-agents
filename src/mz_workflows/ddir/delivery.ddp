@@ -24,7 +24,7 @@ let transfers_due = authorized(id, (op, (r, offer))) * done(id, _) |- (id, (op, 
 let copies = transfers_due | filter((_, (_, _, a : Offer)) -> (a.request.kind, () inject Promote) eq)
     | map((id, (op, r, a : Offer)) -> (id, (op, r, a, a.receipt inject Success, a.prior)));
 let sends = granted | filter((_, (_, v : Reservation)) -> (v.offer.request.kind, () inject Promote) ne);
-let bounds = outstanding | filter((_, (_, c : Cost)) -> (c.lane.kind, 0) ne)
+let bounds = outstanding | filter((_, (_, c : Cost)) -> (c.lane.kind, () inject Business) ne)
     | map((id, (_, c : Cost)) -> (id, c.units));
 let unbounded = sends(id, v) * !bounds(id, _) |- (id, (v, -1));
 let commands = unbounded + (sends | join(bounds));
@@ -41,7 +41,8 @@ let returned_answers = replies_in(id, result) * authorized(id, (op, (r, offer)))
     |- (id, (op, r, offer, result));
 let definitive = returned_answers | filter((_, (_, _, a : Offer, _)) ->
     ((a.request.kind, () inject Promote) ne, (a.request.kind, () inject Sample) ne) all);
-let measured = definitive | map((id, (_, _, _, v : ProviderReply)) -> ((), (id, v.usage)))
+let measured = definitive | map((id, (_, _, _, v : ProviderReply)) ->
+        ((), (id, ((v.usage, 0) lt, () inject Unreported, v.usage inject Measured) select)))
     | join(reply_time, (_, ((id, usage), t)) -> (id, (usage, t)));
 let delivered = definitive | map((id, (op, r, a, v : ProviderReply)) ->
     (id, (op, r, a, (v.success, v.value inject Success, v.value inject Refusal) select, op)));
@@ -63,20 +64,20 @@ let counts_in = input "reports" : (AssignmentId, int);
 let returned_counts = counts_in(id, n) * authorized(id, (_, (r, offer))) * done(id, _)
     |- (id, (r, offer, n));
 let reports = returned_counts | filter((_, (_, a : Offer, _)) -> (a.request.kind, () inject Sample) eq)
-    | map((id, (r, a : Offer, n)) -> ((), (id, r, n, a.request.delay)))
-    | join(reply_time, (_, ((id, r, n, ttl), t)) -> (id, (r, n, (t, ttl) add)));
+    | map((id, (r, a : Offer, n)) -> ((), (id, r, (a.request.key, a.request.target), n, a.request.delay)))
+    | join(reply_time, (_, ((id, r, k, n, ttl), t)) -> (id, (r, k, n, (t, ttl) add)));
 
 -- Both paths publish the same operation history at the actual settlement
 -- timestamp, even when one frontier closes multiple local transitions.
 struct History = {
     operation: Text, owner: Owner, kind: Text, name: Text, key: Text,
-    target: Text, old: Text, answer: Text, success: int, start: Millis
+    target: Text, old: Text, answer: Text, status: Text, start: Millis
 };
 let local_log = results_local | map((r, (record : Record, old)) -> ((), (r, record, old, record.operation)))
     | join(selection_time, (_, ((r, record, old, op), t)) -> (r, (record, old, op, t)));
 output "history" = completed_orders + local_log | map((r, (record : Record, old, operation, start)) ->
     let kind = record.request.kind match (Observe (_ -> "observe"), Maintain (_ -> "maintain"),
         Commit (_ -> "commit"), Promote (_ -> "promote"), Undo (_ -> "maintain"), Sample (_ -> "sample")) in
-    let (answer, success) = record.outcome match (Success (v -> (v, 1)), Refusal (v -> (v, 0))) in
+    let (answer, status) = record.outcome match (Success (v -> (v, "result")), Refusal (v -> (v, "refusal"))) in
     (r, History { operation, owner = record.owner, kind, name = record.request.name, key = record.request.key,
-        target = record.request.target, old, answer, success, start }));
+        target = record.request.target, old, answer, status, start }));

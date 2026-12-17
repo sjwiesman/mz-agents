@@ -6,12 +6,28 @@ import subprocess
 
 import pytest
 
+from mz_workflows import App
 from mz_workflows.ddir import providers
 from mz_workflows.ddir.admission import LegInput, Proposal, Review
 from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, EdgeInput, NodeInput, Question, QuoteInput, ReadInput, program
+from mz_workflows.ddir.engine import (
+    INPUTS,
+    Assignment,
+    BoundaryInput,
+    Completion,
+    EdgeInput,
+    NodeInput,
+    Question,
+    QuoteInput,
+    ReadInput,
+    Reference,
+    program,
+)
 from mz_workflows.ddir.providers import Answer, DeclarationInput, History, Intent, Offer, Price, ProviderReply, Request
 from mz_workflows.ddir.server import binary, pulse, server
+from mz_workflows.runtime.evidence import Proof
+from mz_workflows.saga import Acquisition
+from mz_workflows.sdk.spans import SPAN, Boundary, Span
 from research.ddir.probes import GENERAL, GUARDS
 
 PROGRAM = program(1)
@@ -31,9 +47,13 @@ def test_inputs():
     "record",
     [
         Question,
+        Span,
+        Acquisition,
         NodeInput,
         ReadInput,
         EdgeInput,
+        Reference,
+        BoundaryInput,
         LegInput,
         QuoteInput,
         Proposal,
@@ -51,7 +71,7 @@ def test_inputs():
 def test_field_order(record):
     prefix = "Wire" if record in (Request, Intent, Offer) else ""
     fields = PROGRAM.split(f"struct {prefix}{record.__name__} = {{", 1)[1].split("}", 1)[0]
-    assert tuple(re.findall(r"(\w+)\s*:", fields)) == record._fields
+    assert tuple(re.findall(r"(\w+)\s*:", fields)) == tuple(record.__annotations__)
 
 
 @pytest.mark.parametrize("program", [GUARDS, PROGRAM, GENERAL], ids=["resolver", "workflow", "general"])
@@ -130,3 +150,91 @@ def test_read_and_result_variants():
             assert await prove("", 0, "null") == [Update(owner, "null")]
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_composition_from_leaf_boundaries(stop):
+    """An early stop or suspended right child propagates through both levels."""
+
+    async def run():
+        async with server(PROGRAM, INPUTS) as db:
+            owner = ("quote", "a")
+            job = Assignment(1, 1, owner, "quote", "{}")
+            await db.advance(
+                [
+                    ("bindings", Update("orders", ("quote", "@quote"))),
+                    ("rows", Update(("orders", "a"), "{}")),
+                    ("slots", Update(1)),
+                ]
+            )
+            parent = Span("quote", "next", "outer", "inner", "0", "null", 2, 4, 4, "4")
+            left = parent.half()
+            leaf = left.half()
+            boundary = Boundary(stop, 5, "5")
+            first = Proof(SPAN, leaf.encode(), boundary.encode())
+            answer = boundary.encode() if stop else None
+            pair = Proof(SPAN, left.encode(), answer, children={0: first.eid})
+            nodes = [first]
+            if not stop:
+                blocked = Proof(SPAN, left.half(boundary).encode(), None, gap=True)
+                nodes.append(blocked)
+                pair.children[1] = blocked.eid
+            whole = Proof(SPAN, parent.encode(), answer, children={0: pair.eid})
+            root = Proof("quote", "{}", "5" if stop else None, children={0: whole.eid})
+            reply = Completion(job, [*nodes, pair, whole, root], {})
+            edits = list(reply.changes(1, 2, App("forest")))
+            key = (owner, (SPAN, parent.encode()))
+            # Structural results never enter DDIR, even through the caller's handle.
+            assert not any(name == "references" for name, _ in edits)
+            for name, row in edits:
+                if (
+                    name == "ranges"
+                    and isinstance(row.value, tuple)
+                    and row.value[0] in (key[1], (SPAN, left.encode()))
+                ):
+                    assert row.value[2] == (0, 0, "")
+            await db.advance(edits)
+            assert await db.peek("range_reuse", 2, key) == ([Update(key, (1, 5, "5"))] if stop else [])
+            assert await db.peek("live", 2) == ([Update(owner, "5")] if stop else [])
+            if not stop:
+                [assignment] = await db.peek("assigned", 2)
+                assert assignment.value == (owner, (SPAN, left.half(boundary).encode()))
+
+    asyncio.run(run())
+
+
+def test_first_receipt_use_and_last_step():
+    """Only the first use can break a proof. Only the last call can seal."""
+    probe = (
+        PROGRAM
+        + """
+output "used" = intents(t, (_, Intent { position, expectation = Consumed(Applied(op)), .. })) |- (t, (position, op));
+output "frozen" = calls(t, (_, Edge { position, seal = 1, .. })) |- (t, position);
+"""
+    )
+
+    async def run():
+        async with server(probe, INPUTS) as db:
+            q = Question("quote", "")
+            req = DeclarationInput(providers.MAINTAIN, "hold", "x", "null", -1)
+            rows = [
+                ("capabilities", Update((0, "hold"), (0, -1))),
+                *pulse("intents", 1, (q, Intent(2, "r", req, 0, "")), 1),
+                *pulse("step_requests", (1, q), (), 1),
+            ]
+            for pos in [8, 4]:
+                rows.extend(pulse("receipt_uses", (1, q, 2), (pos, "op"), 1))
+                rows.extend(
+                    pulse(
+                        "references",
+                        (1, str(pos)),
+                        Reference(Question("f", str(pos)), "null", BoundaryInput(0, 0, "")),
+                        1,
+                    )
+                )
+                rows.extend(pulse("calls", 1, (q, EdgeInput(pos + 1, str(pos))), 1))
+            await db.advance(rows)
+            assert await db.peek("used", 1) == [Update(1, (4, "op"))]
+            assert await db.peek("frozen", 1) == [Update(1, 9)]
+
+    asyncio.run(run())

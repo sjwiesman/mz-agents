@@ -13,7 +13,7 @@ let capacities = input "capacities" : (Text, Text);
 let pages = input "pages" : (Text, int);
 let limits_in = input "limits" : (RowKey, (Text, int, int));
 let authoritative = ready | map((s, (k, _)) -> ((s, k), ()));
-let supply = sampled + (limits_in | join(authoritative, ((_, key), ((prefix, amount, price), _)) -> ((prefix, key) append, (amount, price))));
+let supply = sampled + (limits_in | join(authoritative, ((_, key), ((prefix, amount, price), _)) -> ((prefix, key), (amount, price))));
 
 -- An owner identifies the driver that requested work. A business key
 -- identifies what can be decided once. One page of bookings has one owner
@@ -102,7 +102,7 @@ let remaining_choices = old_choices - (old_choices(id, v) * resolved(id, _) |- (
 -- reserved at entry. Buying 50 at $1 holds $50. A move to $2 leaves
 -- the hold at $50. Approval replaces it with 50 live units worth $100.
 -- A rejection simply erases the hold. Neither outcome needs a new price.
-var holds_by_id : (Text, (Text, int, int));
+var holds_by_id : (Text, (Partition, int, int));
 let released = holds_by_id | join(resolutions, (id, (leg, _)) -> (id, leg));
 let converted = holds_by_id | join(resolutions)
     | filter((_, (_, (ok, _, _))) -> (ok, 1) eq)
@@ -112,7 +112,7 @@ let continuing = holds_by_id - released;
 -- The opening balance adds approved units and removes charges already
 -- reflected in a physical count (reconcile in samples.ddp). Only pending
 -- holds still need their original fixed reservation.
-var units : (Text, int);
+var units : (Partition, int);
 let opening = units + converted + reconcile | sum;
 let fixed_cost = continuing | map((_, (lane, _, amount)) -> (lane, amount)) | sum;
 
@@ -127,9 +127,9 @@ let room = free_zero + (supply | join(used, (k, ((cap, p), u)) -> (k, ((cap, u) 
 -- Each leg quotes gross consumption and credit separately. Credits
 -- apply only after success, so a transfer cannot fund its own debit.
 -- Earlier tickets can change the available amount in this same epoch.
-struct PricedLeg = { lane: Text, gross: int, net: int, pending: int, price: int, room: int };
+struct PricedLeg = { lane: Partition, gross: int, net: int, pending: int, price: int, room: int };
 let needs = legs | join(proposals_in, (t, (leg : Leg, p : Proposal)) ->
-    ((leg.lane.capacity, leg.lane.key) append,
+    (leg.lane,
      (t, leg.consumed, leg.credited, (p.review.source len, 0) gt)));
 
 -- Waiting for a price is different from running out of seats. A shortage is
@@ -261,15 +261,14 @@ let terminal = bindings_now | filter((_, d : Decision) -> (d.status, () inject P
     | map((k, Decision { value, .. }) -> (k, value));
 
 -- This is the balance after permanent decisions, before local actions.
--- allocations.ddp starts from it and publishes the combined balance. The
--- mirror key uses the lane as its first field and an empty second field.
+-- allocations.ddp publishes the combined balance by capacity and key.
 let closing_fixed = closing_holds | map((_, (k, _, gross)) -> (k, gross)) | sum;
 let bare = supply - (supply(k, v) * closing_units(k, _) |- (k, v));
 let valued = (bare | map((k, (a, p)) -> (k, (a, p, 0))))
     + (supply | join(closing_units, (k, ((a, p), n)) -> (k, (a, p, n))));
 let no_hold = valued - (valued(k, v) * closing_fixed(k, _) |- (k, v));
-let preliminary = (no_hold | map((k, (a, p, n)) -> ((k, (0, 0) range), (a, p, n, 0))))
-    + (valued | join(closing_fixed, (k, ((a, p, n), h)) -> ((k, (0, 0) range), (a, p, n, h))));
+let preliminary = (no_hold | map((k, (a, p, n)) -> (k, (a, p, n, 0))))
+    + (valued | join(closing_fixed, (k, ((a, p, n), h)) -> (k, (a, p, n, h))));
 
 -- Never wait for the mirror to echo a binding back to the driver.
 -- A page with even one bound member is ineligible as a whole. A driver

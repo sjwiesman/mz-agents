@@ -20,7 +20,7 @@ The [CLI test](tests/ddir/test_cli.py) runs install, run, serve and maintain in 
 
 ### Stage 3
 
-[Graph maintenance](src/mz_workflows/ddir/graph.ddp) joins calls by scoped question and exact consumed answer. Equal child answers repair parents inside the dataflow. A changed boundary asks the existing SDK to compose the affected range using pinned hits. [Graph tests](tests/ddir/test_graph.py) cover output reads, blocked children, switching branches, sealing and selective re-execution with two different transition budgets. The active graph is retained by reachability. A previous complete answer stays available for diagnostics. Retaining a disconnected suffix across a suspension and moving changed range composition entirely inside the dataflow are still open.
+[Graph maintenance](src/mz_workflows/ddir/graph.ddp) joins calls by scoped question and exact consumed answer. Equal child answers repair parents inside the dataflow. DDIR composes verified loop boundaries from ordered child links and pinned hits. [Graph tests](tests/ddir/test_graph.py) cover output reads, blocked children, switching branches, sealing and selective re-execution with two different transition budgets. The active graph is retained by reachability. A previous complete answer stays available for diagnostics. Retaining disconnected suffixes and discovering new range children without an SDK traversal remain open.
 
 ### Stage 4
 
@@ -44,7 +44,7 @@ The [pump](src/mz_workflows/ddir/engine.py) closes DDIR through Materialize subs
 
 ## Python runtime boundary
 
-The [implementation plan](docs/plans/2026-12-17-ddir-runtime-boundary.md) moves engine decisions into DDIR and leaves Python to relay facts. Keep application values as JSON and use handwritten types for engine records. Start with row and readiness guards, then compare the winners against the existing guarded publication tests.
+The [implementation plan and replay](docs/plans/2026-12-17-ddir-runtime-boundary.md) cover typed source guards, registrations, admission, proof edges, receipt visibility, spending, settlement and promotion. Handwritten DDP owns the fixed engine records. Application values stay JSON. The runtime still validates the wire and runs trusted application callbacks. The SDK discovers new loop children. Provision a fresh scratch schema for the typed mirror and input projections.
 
 ## DDIR research
 

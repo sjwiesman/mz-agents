@@ -8,7 +8,7 @@ from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.spans import Ranges, check_answer, check_edges, check_question
-from mz_workflows.saga import verify_saga
+from mz_workflows.saga import Acquisition, verify_saga
 from mz_workflows.sdk.app import App, Demand, Function, encode
 from mz_workflows.sdk.policy import Quotes, quotes
 from mz_workflows.sdk.spans import SPAN, Span
@@ -31,6 +31,7 @@ class Declaration(NamedTuple):
     promote_ms: int | None = None
     can_update: bool = True
     allocation: tuple[Demand, ...] | None = None
+    provider_resource: str = ""
 
 
 class Observation(NamedTuple):
@@ -52,7 +53,8 @@ class Proof:
     children: dict[int, str] = field(default_factory=dict)
     declarations: list[Declaration] = field(default_factory=list)
     receipts: list[tuple[int, str]] = field(default_factory=list)
-    receipt_slots: dict[int, int] = field(default_factory=dict)
+    acquisitions: dict[int, Acquisition] = field(default_factory=dict)
+    receipt_declarations: dict[int, int] = field(default_factory=dict)
     deadline: int | None = None
     observations: list[Observation] = field(default_factory=list)
     proposal: str | None = None
@@ -122,11 +124,7 @@ class Ledger:
             kind != "maintain" or not fn.allows(action, "commit") or declaration.promote_after_ms <= 0
         ):
             raise ProtocolError("unauthorized promotion")
-        # Zero permits immediate transfer of an exact hold. A compensating
-        # command can reuse a permanent receipt but never adopt a hold.
         delay = declaration.promote_after_ms if declaration.HasField("promote_after_ms") else None
-        if kind == "commit" and not fn.compensating:
-            delay = 0
         resource, key, costs = action.bind(self.invoke.owner, declaration.payload)
         return Declaration(
             pos,
@@ -139,6 +137,7 @@ class Ledger:
             promote_ms=delay,
             can_update=action.local or action.updater is not None,
             allocation=self.app.requirements(action, declaration.payload),
+            provider_resource=digest("resource", [action.applied_by.name, key]) if action.applied_by else "",
         )
 
     def answer(self, declaration: pb.Declaration, row: tuple | None) -> pb.Answer:
@@ -297,7 +296,7 @@ class Ledger:
                         index, operation = self.resolve(slot.receipt, declared, pending=False)
                         assert operation is not None
                         proof.receipts.append((pos, operation))
-                        proof.receipt_slots.setdefault(proof.declarations[index].pos, pos)
+                        proof.receipt_declarations[pos] = proof.declarations[index].pos
                     case "read":
                         if slot.read not in self.reads:
                             raise ProtocolError("unknown read")
@@ -324,7 +323,7 @@ class Ledger:
                     case _:
                         raise ProtocolError("empty slot")
             if fn.compensating:
-                verify_saga(self.app, trace, self.answers)
+                proof.acquisitions = verify_saga(self.app, trace, self.answers)
             check_edges(trace, fn, proof.children, self.ranges)
             if trace.gap:
                 blocked = proof.gap = True

@@ -28,26 +28,29 @@ let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
 -- at S can retire settlements through S. If any purchase is still busy
 -- or settled after S, discard the entire count and ask again. This
 -- conservative rule needs neither cumulative sales nor an external lock.
-var unsettled : (Text, (int, int, Text, Text, int));
+var unsettled : (Partition, (int, int, Text, Text, int));
 let newly_due = applied_stock | map((_, v) -> ((), v))
     | join(reply_time, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
 let awaiting = unsettled + newly_due;
 
 -- Use the epoch when the count was requested. The time it arrived says
 -- nothing about whether the warehouse had seen a concurrent purchase.
-let valid_reports = reports((slot, start), (k, amount, end)) * provider_slots((slot, start), k)
+let valid_reports = reports((slot, start), (r, k, amount, end)) * provider_slots((slot, start), r)
     |- (k, (start, amount, end));
 let overlap = valid_reports | join(awaiting)
     | filter((_, ((start, _, _), (_, settled_at, _, _, _))) -> (settled_at, start) gt)
     | map((k, _) -> (k, ()));
 let unsafe_sample = overlap + in_flight | distinct;
-let clean = valid_reports(k, v) * !unsafe_sample(k, _) |- (k, v);
+enum CountResult = FailedCount | Counted int;
+let clean = valid_reports(k, v) * !unsafe_sample(k, _) |- (k, v)
+    | map((k, (_, amount, end)) ->
+        (k, (((amount, 0) lt, () inject FailedCount, amount inject Counted) select, end)));
 
 -- If a fresh count says eight, those eight already account for every
 -- settled purchase it covers. Remove the matching local charges in the same
 -- epoch or the next cart would see only six. A failed count cannot retire
 -- any charges.
-let good = clean | filter((_, (_, amount, _)) -> (amount, 0) ge);
+let good = clean(k, (Counted(_), _)) |- (k, ());
 let covered = awaiting | join(good, (k, (v, _)) -> (k, v));
 let remaining_stock = awaiting - covered;
 set unsettled = remaining_stock;
@@ -57,11 +60,11 @@ let reconcile = covered | map((k, (n, _, _, _, _)) -> (k, (0, n) sub));
 -- count failed. Remember that failure for its time to live (TTL) to avoid
 -- continuously polling, but give admission no supply. A settlement
 -- invalidates an old count immediately.
-var samples : (Text, (int, Millis));
+var samples : (Partition, (CountResult, Millis));
 let replaced_counts = (newly_due | map((k, _) -> (k, ())))
     + (clean | map((k, _) -> (k, ()))) | distinct;
 let earlier_counts = samples(k, v) * !replaced_counts(k, _) |- (k, v);
-let counts_now = earlier_counts + (clean | map((k, (_, n, end)) -> (k, (n, end))));
+let counts_now = earlier_counts + clean;
 let current_counts = counts_now - (counts_now | delay((_, (_, end)) -> end));
 set samples = current_counts;
 
@@ -69,4 +72,4 @@ set samples = current_counts;
 -- from new buyers until it is safe to use again or a settlement replaces
 -- it.
 let usable_counts = current_counts(k, v) * !in_flight(k, _) |- (k, v);
-let sampled = usable_counts | filter((_, (n, _)) -> (n, 0) ge) | map((k, (n, _)) -> (k, (n, 1)));
+let sampled = usable_counts(k, (Counted(n), _)) |- (k, (n, 1));

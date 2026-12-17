@@ -1,6 +1,6 @@
 # A transport-only Python runtime for DDIR
 
-Proposed for `ddir-runtime`, starting at `c31db739`. This continues the [runtime plan](2026-12-15-ddir-runtime.md) with [native source time](../../formal/MODEL.md#native-source-time).
+Implemented on `ddir-runtime` from `c31db739`. This continues the [runtime plan](2026-12-15-ddir-runtime.md) with [native source time](../../formal/MODEL.md#native-source-time).
 
 **Materialize → DDIR → user code → DDIR → Materialize.** Python moves facts along those links. DDIR decides what to run, which evidence holds, what can be sent, what settled and what to publish. User code supplies computations, policy functions and external results. The same handwritten DDP program serves every application.
 
@@ -80,8 +80,28 @@ Promotions keep their slot through the progress acknowledgement. Removing it wou
 ### 7. Finish the application boundary
 
 - [x] Keep arbitrary key, budget partition, cost and allocation callbacks in trusted application code. Bind their outputs to the exact registered function, build, owner and payload or driver pin. Let DDIR aggregate demand, enforce limits, check credit backing and derive releases. Ordinary worker traces must never grant themselves credits, keys, prices or authority. Establish a trusted application execution path before removing today's independent recomputation. A manifest digest alone cannot establish that trust.
-- [ ] Translate the fixed SDK span, boundary and saga acquisition formats at the protocol edge. Keep user state, targets and receipts opaque. Derive proof edges, earliest consumed positions and seal requests from verified ordered references. Preserve saga ownership and reverse-order checks.
-- [ ] Separately test composing structural ranges in DDIR with only transition bodies running in application code. Preserve nested scope, early stop, suspension, batch limits and equal-answer repair. The SDK currently does this composition, so it need not block removal of runtime policy.
+- [x] Translate the fixed SDK span, boundary and saga acquisition formats at the protocol edge. Keep user state, targets and receipts opaque. Derive proof edges, earliest consumed positions and seal requests from verified ordered references. Preserve saga ownership and reverse-order checks.
+- [x] Separately test composing structural ranges in DDIR with only transition bodies running in application code. Preserve nested scope, early stop, suspension, batch limits and equal-answer repair. The SDK currently does this composition, so it need not block removal of runtime policy.
+
+## Implementation boundary
+
+The [pump](../../src/mz_workflows/ddir/engine.py) installs registration facts once. The [Materialize adapter](../../src/mz_workflows/ddir/inputs.sql) projects fields alongside signed rows. A fresh scratch schema is required because the subscription and mirror columns changed. Public views and worker protobuf stay compatible.
+
+- [Pinned evidence](../../src/mz_workflows/runtime/evidence.py) checks grants, exact handles, canonical encodings, range traces and saga reversal order. The trusted process invokes registered callbacks against the pinned driver or payload and rejects invalid quantities, unbacked credits and overflow. DDIR independently enforces backing and aggregates individual terms. Accepting arbitrary worker quotes would let a worker grant itself spending authority.
+- [Page validation](../../src/mz_workflows/runtime/cycle.py) compares the original driver identities with the typed SDK arguments to catch a decoder that changes their order. DDIR uses signed projections to decide which keys bind.
+- [Composition](../../src/mz_workflows/ddir/nodes.ddp) follows the final verified child recursively. A [replay](../../tests/ddir/test_program.py) supplies only leaf results and links for a nested stop and a suspended right child. Canonical span bytes identify lookups. The SDK traverses changed ranges to discover children and the ledger verifies the trace. Scheduling individual transitions without that traversal remains separate work.
+- A [delivery command](../../src/mz_workflows/ddir/delivery.ddp) is a keyed pulse at the authorization cut. An empty lookup requires only a fenced completion. DDIR distinguishes a skip from a transfer, computes receipt and stock lifetimes and emits a common history for local and external operations.
+
+### Replay against the starting revision
+
+One slot runs `claim:Z` at 1 and a hold at 2. The driver survives or is withdrawn at authorization time 3. Completion is at 4. The target is a JSON string of 256 ASCII letters, the resource is 64 ASCII bytes and the operation ID is 32 ASCII bytes. Both versions produced the same assignment and live deltas through 4.
+
+| Closed schedule | Delivery lookups before → after | Input bytes before → after |
+| --- | --- | --- |
+| Successful hold | 3 → 1 | 5,951 → 3,741 |
+| Withdrawal before authorization | 3 → 1 | 3,285 → 3,666 |
+
+The count includes newline-terminated `feed` commands, startup registrations and pulse retractions. It excludes seals, tails and responses. The authorization pulse adds input on cancellation. A definitive reply no longer echoes the assigned payload. This measures one trace and makes no latency claim.
 
 ## How to verify progress
 

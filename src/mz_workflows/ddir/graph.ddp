@@ -60,7 +60,9 @@ let mismatches = positions - same_value - same_absence;
 -- means demand must follow the call down, never run past that call.
 let by_child = current_links
     | map(((o, q), (p, child, expected, _)) -> ((o, child), (((o, q), p), expected)));
-let equal_child = by_child(child, (slot, Completed(value))) * completed_nodes(child, value)
+let node_values = graph | filter((_, v : Node) -> (v.result, () inject Suspended) ne)
+    | map((n, v : Node) -> (n, v.result));
+let equal_child = by_child(child, (slot, value)) * node_values(child, value)
     |- (slot, ());
 let call_slots = by_child | map((_, (np, _)) -> (np, ()));
 let different_child = call_slots - equal_child;
@@ -107,6 +109,9 @@ let readable = all_rows(k, v) * !blocked_keys(k, _) |- (k, (0, v));
 output "rows" = readable + (blocked_keys | map((k, _) -> (k, (1, ""))));
 output "blocked" = blocked_views;
 output "reuse" = reusable;
+let boundaries = node_values(n, Transition(b)) * !invalid(n, _) |- (n, b);
+output "range_reuse" = boundaries | map((n, (progress, end, state)) ->
+    (n, ((progress, () inject Stop) eq, end, state)));
 
 -- The last complete answer is diagnostic only. A confirmed withdrawal
 -- clears it. A suspension leaves it visible with valid = false.
@@ -167,7 +172,8 @@ walk: {
 -- A root always runs with the current driver. Helpers and ranges use the
 -- exact question already asked by their unchanged prefix.
 let actions = walk::visit | join(stop_here, (n, _) -> (n, ()));
-let helpers = actions((o, q), _) * invocations((o, q), Call()) |- (o, q);
+let nonroots = invocations | filter((_, v) -> (v, () inject Root) ne);
+let helpers = actions((o, q), _) * nonroots((o, q), _) |- (o, q);
 let rerun = actions | join(anchors, ((o, _), _) -> (o, ()));
 let fresh = eligible - (eligible(o, v) * known(o, _) |- (o, v));
 let roots_due = fresh + (eligible | join(rerun, (o, (v, _)) -> (o, v)));

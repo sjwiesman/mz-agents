@@ -115,7 +115,7 @@ def test_restock_at_receipt_time():
                     *pulse("replies", 1, ("buy", "a"), 200),
                     *pulse("returns", 1, (q, ("", 0, 0)), 200),
                     *pulse("intents", 1, (q, (1, "r", request, 1, "", 0)), 200),
-                    *pulse("quotes", 1, (q, (0, "r", "target", ("s", "ku"), 1, "")), 200),
+                    *pulse("quotes", 1, (q, (0, "r", "target", ("", "sku"), 1, "")), 200),
                 ],
                 200,
             )

@@ -119,16 +119,19 @@ CREATE INDEX capacity_key ON capacities (prefix);
 
 -- Only live units reprice. A pending reservation keeps its original cost
 -- until the reviewer accepts or releases it.
-CREATE VIEW capacity_balances AS
+CREATE VIEW partition_balances AS
 SELECT *, total * price + held AS used, supply - (total * price + held) AS available
 FROM (
-    SELECT workflow AS k, supply::numeric, price::numeric, total::numeric, held::numeric
+    SELECT workflow AS prefix, row_key AS partition_key, supply::numeric, price::numeric, total::numeric, held::numeric
     FROM mirror_heads WHERE kind = 'balances' AND supply IS NOT NULL
 ) balances;
+
+CREATE VIEW capacity_balances AS
+SELECT prefix || partition_key AS k, supply, price, total, held, used, available
+FROM partition_balances;
 CREATE INDEX balance_key ON capacity_balances (k);
 
 CREATE VIEW capacity_usage AS
-SELECT c.source, c.field, substring(b.k FROM length(c.prefix) + 1) AS partition_key,
-       b.supply, b.used, b.available
-FROM capacity_balances b JOIN capacities c ON left(b.k, length(c.prefix)) = c.prefix;
+SELECT c.source, c.field, b.partition_key, b.supply, b.used, b.available
+FROM partition_balances b JOIN capacities c USING (prefix);
 CREATE INDEX usage_key ON capacity_usage (source, field, partition_key);

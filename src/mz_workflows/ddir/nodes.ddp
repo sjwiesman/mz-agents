@@ -2,13 +2,23 @@
 -- A proof can be useful even when the run suspended. It tells the engine
 -- what the worker was waiting for and which earlier reads could change its
 -- mind.
-enum NodeResult = Completed Json | Suspended;
+-- The canonical range encoding remains the lookup key on the worker
+-- wire. Only transition state and inputs have application-defined shapes.
+struct Span = {
+    base: Text, transition: Text, path: Text, name: Text, initial: Json,
+    inputs: Json, depth: int, lo: int, width: int, state: Json
+};
+enum Invocation = Root | Call | Range Span;
+enum Progress = Continue | Stop;
+struct Boundary = { progress: Progress, end: int, state: Json };
+struct BoundaryInput = { stopped: int, end: int, state: Text };
+enum NodeResult = Completed Json | Suspended | Transition Boundary;
 enum ReadResult = Present Json | Missing | Blocked;
 
 -- A deadline asks for another evaluation at a source time. A gap marks work
 -- left over when the worker exhausted its budget. Positions put reads and
 -- calls in one order so repair can find the earliest broken assumption.
-struct Node = { result: NodeResult, deadline: Millis, gap: int };
+struct Node = { invocation: Invocation, result: NodeResult, deadline: Millis, gap: int };
 struct Read = { position: int, source: Text, key: Text, result: ReadResult };
 struct Edge = { position: int, child: Question, expected: NodeResult, seal: int };
 
@@ -17,21 +27,64 @@ struct Edge = { position: int, child: Question, expected: NodeResult, seal: int 
 -- nothing about the presence of a row and cannot certify absence.
 struct NodeInput = { result: Text, deadline: Millis, gap: int };
 struct ReadInput = { position: int, source: Text, key: Text, value: Text, blocked: int };
-struct EdgeInput = { position: int, child: Question, expected: Text, seal: int };
-let returns = input "returns" : (Ticket, (Question, NodeInput))
-    | map((t, (q, (v, deadline, gap))) ->
-        (t, (q, Node { result = (v len, v inject Completed, () inject Suspended) select, deadline, gap })));
+struct Reference = { child: Question, result: Text, boundary: BoundaryInput };
+struct EdgeInput = { position: int, handle: Text };
+let ordinary = input "returns" : (Ticket, (Question, NodeInput))
+    | map((t, (q : Question, (v, deadline, gap))) ->
+        (t, (q, Node { invocation = (q.args len, () inject Call, () inject Root) select, result = (v len, v inject Completed, () inject Suspended) select, deadline, gap })));
 let evidence = input "evidence" : (Ticket, (Question, ReadInput))
     | map((t, (q, (position, source, key, v, blocked))) ->
         let available = (v len, v inject Present, () inject Missing) select in
         (t, (q, Read { position, source, key, result = (blocked, () inject Blocked, available) select })));
 
--- A call records what the caller actually saw, even if the child has since
--- been evaluated again. A seal marks the one step whose result the worker
--- asked to freeze.
-let calls = input "calls" : (Ticket, (Question, EdgeInput))
-    | map((t, (q, (position, child, v, seal))) ->
-        (t, (q, Edge { position, child, expected = (v len, v inject Completed, () inject Suspended) select, seal })));
+-- Local traces and cached answers have invocation-scoped handles.
+-- Only references validated against the pinned ledger can enter this join.
+let references_in = input "references" : ((Ticket, Text), Reference);
+let cached_values = references_in | map((k, (child, v, (stopped, end, state))) ->
+    let b = Boundary { progress = (stopped, () inject Stop, () inject Continue) select, end, state } in
+    let plain = (v len, v inject Completed, () inject Suspended) select in
+    (k, (child, (end, b inject Transition, plain) select)));
+let local_handles = input "local_handles" : ((Ticket, Question), Text);
+let positions_in = input "calls" : (Ticket, (Question, EdgeInput))
+    | map((t, (q, (position, handle))) -> ((t, q), (position, handle)));
+let last_site = positions_in | map((k, (p, _)) -> (k, (0, p) sub)) | min
+    | map((k, neg) -> (k, (0, neg) sub));
+let step_requests = input "step_requests" : ((Ticket, Question), ());
+let freeze = last_site(k, p) * step_requests(k, _) |- ((k, p), ());
+-- A verified binary range has just the left child on stop or
+-- suspension. Otherwise it ends with the right child. Only a unit
+-- transition supplies its own result. A gap has no child or answer.
+let ranges = input "ranges" : (Ticket, (Question, Span, BoundaryInput, int))
+    | map((t, (q, span, b, gap)) -> ((t, q), (span, b, gap)));
+let leaves = ranges | filter((_, (s : Span, _, gap)) -> ((s.width, 1) eq, gap) any)
+    | map((k, (s, (stopped, end, state), gap)) ->
+        let b = Boundary { progress = (stopped, () inject Stop, () inject Continue) select, end, state } in
+        (k, (s, (end, b inject Transition, () inject Suspended) select, gap)));
+let structural = ranges | filter((_, (s : Span, _, gap)) -> ((s.width, 1) gt, (gap, 0) eq) all);
+let last_child = structural(k, _) * last_site(k, p) * positions_in(k, (p, h)) |- (k, h)
+    | map(((t, q), h) -> ((t, h), (t, q)));
+let direct_answers = (ordinary | map((t, (q, v : Node)) -> ((t, q), v.result)))
+    + (leaves | map((k, (_, result, _)) -> (k, result)));
+
+-- Every structural reference descends to a smaller width. Follow
+-- these verified edges to a transition, gap or pinned cached answer.
+-- A parent never supplies a second copy of its result.
+compose: {
+    let locals = values | join(local_handles, ((t, q), (v, h)) -> ((t, h), (q, v)));
+    let cited = cached_values + locals;
+    let derived = last_child | join(cited, (_, (k, (_, answer))) -> (k, answer));
+    set values = direct_answers + derived | distinct;
+}
+let composed = structural | join(compose::derived, (k, ((s, _, _), v)) -> (k, (s, v, 0)));
+let intervals = leaves + composed | map(((t, q), (s, result, gap)) ->
+    (t, (q, Node { invocation = s inject Range, result, deadline = 0, gap })));
+let returns = ordinary + intervals;
+let sites = positions_in | map(((t, q), (p, h)) -> ((t, h), ((t, q), p)))
+    | join(compose::cited, (_, (k, v)) -> (k, v));
+let open_calls = sites(k, v) * !freeze(k, _) |- (k, (v, 0));
+let steps = sites(k, v) * freeze(k, _) |- (k, (v, 1));
+let calls = open_calls + steps | map((((t, q), position), ((child, expected), seal)) ->
+    (t, (q, Edge { position, child, expected, seal })));
 
 -- A single worker reply may contain the root and several helpers. They
 -- share one write to the owner in resolver.ddp. A losing ticket must leave
@@ -61,9 +114,7 @@ let next_links = links - (links(n, v) * touched(n, _) |- (n, v)) + edges;
 -- The root records the driver at position -1, before anything the workflow
 -- can read. Changing the box count invalidates that read while keeping the
 -- same root. Helpers and loop ranges retain their exact arguments.
-enum Invocation = Root | Call;
-let invocations = candidates | map((n : NodeKey, _) ->
-    (n, (n.question.args len, () inject Call, () inject Root) select));
+let invocations = candidates | map((n, v : Node) -> (n, v.invocation));
 let roots = invocations((o, q), Root()) |- (o, (o, q));
 let known = roots | map((o, _) -> (o, ()));
 let absent = known - (known(o, ()) * present(o, _) |- (o, ()));

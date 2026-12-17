@@ -4,7 +4,7 @@ import asyncio
 from collections import defaultdict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from typing import NamedTuple
 from uuid import uuid4
 
@@ -13,10 +13,10 @@ from websockets.asyncio.server import ServerConnection, serve
 
 from mz_workflows import App
 from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError, decode, reply
 from mz_workflows.runtime.evidence import FinalProof, Ledger, Proof
 from mz_workflows.runtime.prefix import connect
+from mz_workflows.sdk.spans import SPAN, Boundary, Span
 
 from .admission import decision
 from .bridge import Cut, cuts, publish, validate
@@ -36,6 +36,7 @@ INPUTS = (
     "calls",
     "capabilities",
     "capacities",
+    "compensations",
     "costs",
     "done",
     "evidence",
@@ -46,20 +47,26 @@ INPUTS = (
     "labels",
     "legs",
     "limits",
+    "local_handles",
     "local_names",
     "members",
     "nonce",
     "pages",
     "proposals",
     "quotes",
+    "ranges",
+    "receipt_uses",
+    "references",
     "replies",
     "reports",
     "results",
     "returns",
     "rows",
+    "sagas",
     "sample_sources",
     "settlements",
     "slots",
+    "step_requests",
     "tracked",
 )
 PARTS = (
@@ -84,7 +91,7 @@ _TEMPLATE = "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
 # sometimes long after the pump has moved on. That difference determines how much history each
 # output must retain.
 TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations", "releases", "history")
-LOOKUPS = ("blocked", "rows", "reuse", "seals", "delivery", "receipts")
+LOOKUPS = ("blocked", "rows", "reuse", "seals", "delivery", "receipts", "range_reuse")
 
 
 def program(workers: int) -> str:
@@ -131,11 +138,28 @@ class QuoteInput(NamedTuple):
     provider: str
 
 
+class BoundaryInput(NamedTuple):
+    stopped: int
+    end: int
+    state: str
+
+
+class Reference(NamedTuple):
+    child: Question
+    result: str
+    boundary: BoundaryInput
+
+
 class EdgeInput(NamedTuple):
     position: int
-    child: Question
-    expected: str
-    seal: int
+    handle: str
+
+
+def boundary_input(raw: str) -> BoundaryInput:
+    if not raw:
+        return BoundaryInput(0, 0, "")
+    b = Boundary.decode(raw)
+    return BoundaryInput(int(b.stopped), b.end, b.state)
 
 
 @dataclass
@@ -164,7 +188,13 @@ class Completion:
 
         # The ledger validates exact handles. Project them to stable questions
         # only after verification. Repeated calls can share the same answer.
-        answers = {**self.cached, **{n.eid: (self.question(n), n.result or "") for n in self.proofs}}
+        cited = {handle for n in self.proofs for handle in n.children.values()}
+        for handle, (child, raw) in self.cached.items():
+            if handle in cited:
+                yield from self.reference(ticket, epoch, handle, child, raw)
+        for node in self.proofs:
+            if node.eid in cited:
+                yield from pulse("local_handles", (ticket, self.question(node)), node.eid, epoch)
         unique = {}
         for node in self.proofs:
             q = self.question(node)
@@ -172,29 +202,42 @@ class Completion:
                 raise ProtocolError("inconsistent results for one question")
             unique[q] = node
         for q, node in unique.items():
-            yield from pulse(
-                "returns", ticket, (q, NodeInput(node.result or "", node.deadline or 0, int(node.gap))), epoch
-            )
+            if q.fn == SPAN:
+                span = Span.decode(q.args)
+                boundary = boundary_input((node.result or "") if span.width == 1 else "")
+                yield from pulse("ranges", ticket, (q, astuple(span), boundary, int(node.gap)), epoch)
+            else:
+                yield from pulse(
+                    "returns", ticket, (q, NodeInput(node.result or "", node.deadline or 0, int(node.gap))), epoch
+                )
+            for position, op in node.receipts:
+                key = ticket, q, node.receipt_declarations[position]
+                yield from pulse("receipt_uses", key, (position, op), epoch)
             for pos, source, key, value, blocked in node.reads:
                 yield from pulse("evidence", ticket, (q, ReadInput(pos, source, key, value or "", int(blocked))), epoch)
             for d in node.declarations:
+                if acquired := node.acquisitions.get(d.pos):
+                    evidence = (acquired.operation, acquired.target, acquired.receipt)
+                    yield from pulse("compensations", ticket, (q, d.resource, d.payload, evidence), epoch)
                 if d.allocation:
-                    provider = app.actions[d.action].applied_by
-                    resource = digest("resource", [provider.name, d.key]) if provider else ""
                     for i, term in enumerate(d.allocation):
                         lane = term.capacity.prefix, term.key
-                        quote = QuoteInput(i, d.resource, d.payload, lane, term.units, resource)
+                        quote = QuoteInput(i, d.resource, d.payload, lane, term.units, d.provider_resource)
                         yield from pulse("quotes", ticket, (q, quote), epoch)
             for cost in costs(node):
                 yield from pulse("costs", ticket, (q, cost), epoch)
             for intent in intents(node):
                 yield from pulse("intents", ticket, (q, intent), epoch)
-            # Keep the value that justified the caller alongside the child it came from. A later
-            # run of that child can change its dependencies without changing this answer.
+            if node.proposal is not None:
+                yield from pulse("step_requests", (ticket, q), (), epoch)
             for pos, child in node.children.items():
-                target, result = answers[child]
-                seal = node.proposal is not None and pos == max(node.children)
-                yield from pulse("calls", ticket, (q, EdgeInput(pos, target, result, int(seal))), epoch)
+                yield from pulse("calls", ticket, (q, EdgeInput(pos, child)), epoch)
+
+    @staticmethod
+    def reference(ticket: int, epoch: int, handle: str, q: Question, raw: str):
+        span = q.fn == SPAN
+        ref = Reference(q, "" if span else raw, boundary_input(raw if span else ""))
+        yield from pulse("references", (ticket, handle), ref, epoch)
 
 
 class Active:
@@ -245,18 +288,25 @@ async def invoke(db: Server, socket: ServerConnection, app: App, job: Assignment
             lookup = frame.lookup
             ledger.check_lookup(lookup)
             question = Question(lookup.fn, lookup.args)
-            hits = await db.peek("seals" if lookup.step else "reuse", job.epoch, (job.owner, question))
+            index = "seals" if lookup.step else ("range_reuse" if lookup.fn == SPAN else "reuse")
+            hits = await db.peek(index, job.epoch, (job.owner, question))
             hit = None
             if hits:
                 [row] = hits
-                if not isinstance(row.value, str):
+                value = row.value
+                if index == "range_reuse":
+                    assert isinstance(value, tuple)
+                    stopped, end, state = value
+                    assert isinstance(end, int) and isinstance(state, str)
+                    value = Boundary(bool(stopped), end, state).encode()
+                if not isinstance(value, str):
                     raise ProtocolError("invalid child result")
                 if lookup.step:
-                    hit = (row.value,)
+                    hit = (value,)
                 else:
                     eid = uuid4().hex
-                    cached[eid] = (question, row.value)
-                    hit = (eid, row.value)
+                    cached[eid] = (question, value)
+                    hit = (eid, value)
             await socket.send(reply(pin, found=ledger.found(lookup, hit)))
             continue
         fetch = frame.fetch
@@ -368,11 +418,10 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
     # The first snapshot installs naming and policy facts for the life of the deployment.
     pending = [("bindings", Update(fn.driver.name, (fn.name, fn.source))) for fn in app.functions.values() if fn.driver]
     pending.extend(("final_names", Update(fn.name)) for fn in app.functions.values() if fn.final)
+    pending.extend(("sagas", Update(fn.name)) for fn in app.functions.values() if fn.compensating)
     pending.extend(("local_names", Update(a.name)) for a in app.actions.values() if a.local)
     pending.extend(
-        ("inverses", Update(a.name, (a.inverse_of.name, "null")))
-        for a in app.actions.values()
-        if a.local and a.inverse_of
+        ("inverses", Update(a.name, (a.inverse_of.name, "null"))) for a in app.actions.values() if a.inverse_of
     )
     pending.extend(
         ("tracked", Update(name)) for name in app.guarded_sources() | {c.over.name for c in app.capacities.values()}
