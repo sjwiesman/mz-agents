@@ -6,7 +6,7 @@ Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) on `ddir-r
 
 ### Single-program pinned reads
 
-[Resolve pinned questions in DDIR](docs/plans/2026-12-17-ddir-pinned-queries.md) separates the indexed answers needed by the worker from the dependency decisions at finish. The [tests](tests/ddir/test_pinned.py) exercise the same scalar program at interleaved assignment pins. The remaining pump work includes quiescence, usage enforcement and publication.
+[Resolve pinned questions in DDIR](docs/plans/2026-12-17-ddir-pinned-queries.md) separates the indexed answers needed by the worker from the dependency decisions at finish. The [tests](tests/ddir/test_pinned.py) exercise the same scalar program at interleaved assignment pins. The [temporary group query research](docs/ddir-ephemeral-queries.md) compares direct and pipelined peeks with a scalar import per group. The remaining pump work includes quiescence, usage enforcement and publication.
 
 ### Worker protocol v2
 

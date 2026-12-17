@@ -1,0 +1,23 @@
+-- One group per short-lived scalar dataflow. Its inputs close after one
+-- batch at the retained assignment pin. Positions can repeat a question.
+type Text = List(int);
+type Owner = (Text, Text);
+type Question = (Text, Text, int, Owner);
+type Answer = (Text, int, Text, Owner);
+let visible = input "receipts" : (Question, Answer);
+let members = input "members" : (int, Question);
+let personal = members | map((i, key) -> (key, i));
+let public = personal | map(((r, target, kind, _), i) -> ((r, target, kind, ("", "")), i));
+let matches = personal + public | join(visible, (_, (i, a)) -> (i, a));
+
+-- Never hide ambiguous scope or multiplicity behind a different missing key.
+let counts = matches | map((i, _) -> (i, ())) | count;
+let errors = counts | filter((_, n) -> (n, 1) ne) | map((_, _) -> ((), ())) | distinct;
+let absent = members(i, _) * !matches(i, _) |- ((), i);
+let blocked = absent | map((_, _) -> ((), ())) | distinct;
+let candidates = matches | map((i, a) -> ((), (i, a)));
+let ready = candidates(k, v) * !blocked(k, _) * !errors(k, _) |- (k, v);
+let missing = absent(k, i) * !errors(k, _) |- (k, i);
+output "result" = ready
+    + (missing | map((_, i) -> ((), (i, ("", -1, "", ("", ""))))))
+    + (errors | map((_, _) -> ((), (-1, ("", -2, "", ("", ""))))));

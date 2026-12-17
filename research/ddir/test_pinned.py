@@ -7,7 +7,9 @@ import pytest
 
 from mz_workflows.runtime.codec import Update, term
 from mz_workflows.runtime.engine import INPUTS, program
+from mz_workflows.runtime.providers import Answer
 from mz_workflows.runtime.server import ServerError, pulse, server
+from research.ddir.ephemeral import query
 
 LOOKUP = Path(__file__).with_name("pinned.ddp").read_text()
 LOAD = f"load lookup width=2 rows=mw::rows blocked=mw::blocked begin\n{LOOKUP}\nlookup end-load"
@@ -108,5 +110,12 @@ def test_wait_group_at_pin():
             assert await group(3, 4, "stock") == [Update(4, (0, "", -1, ""))]
             assert db.epoch == 4
             await db.request("drop waits")
+
+            stock = ("stock", "4", 1, ("quote", "A"))
+            other = ("other", "4", 1, ("quote", "A"))
+            assert await query(db, 4, [stock, other], []) == {1: None}
+            assert await query(db, 4, [stock], []) == {0: Answer("first", 1, "null", ("", ""))}
+            assert await query(db, 3, [stock], []) == {0: None}
+            assert db.epoch == 4
 
     asyncio.run(run())
