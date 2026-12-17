@@ -1,0 +1,18 @@
+-- Each request supplies a group of pinned questions. Emit the missing
+-- positions alone when blocked, otherwise emit every terminal answer.
+type Text = List(int);
+type Owner = (Text, Text);
+type Question = (Text, Text, int, Owner);
+type Answer = (Text, int, Text, Owner);
+
+let visible = input "receipts" : (Question, Answer);
+let members = input "members" : ((int, int), Question);
+let personal = members | map((position, key) -> (key, position));
+let public = members | map((position, (r, target, kind, _)) -> ((r, target, kind, ("", "")), position));
+let matches = personal + public | join(visible, (_, (position, answer)) -> (position, answer));
+let absent = members(position, _) * !matches(position, _) |- (position, ());
+let blocked = absent | map(((group, _), _) -> (group, ())) | distinct;
+let ready = matches((group, i), a) * !blocked(group, _) |- (group, (i, a));
+
+output "result" = (ready | map((group, (i, (op, ok, v, _))) -> (group, (i, op, ok, v))))
+    + (absent | map(((group, i), _) -> (group, (i, "", -1, ""))));

@@ -4,6 +4,10 @@
 
 Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) on `ddir-runtime` only. Never merge this branch into `main`. Use a separate checkout of [`a63416b`](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30) for SQL comparisons. Keep Materialize for application inputs and public outputs.
 
+### Next step
+
+[Resolve pinned questions in DDIR](docs/plans/2026-12-17-ddir-pinned-queries.md) describes the remaining Python decisions, the source fences to preserve and the [running probes](research/ddir/test_pinned.py) for queries that can advance independently of Materialize.
+
 ### Worker protocol v2
 
 [Implementation and measurements](docs/plans/2026-12-17-ddir-fact-stream.md) cover the breaking [worker protocol](docs/protocol.md), staged facts, assignment identity and delivery dispositions. The Python runtime and DDIR program share [one package](src/mz_workflows/runtime/). The synchronous read API is unchanged.

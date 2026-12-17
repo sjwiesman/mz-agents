@@ -1,0 +1,16 @@
+-- Import scalar engine outputs at [source_time, 0]. Each request
+-- occupies one step on the independent second coordinate.
+type Text = List(int);
+struct Key = { source: Text, key: Text };
+let rows = input "rows" : (Key, (int, Text));
+let blocked = input "blocked" : (Text, ());
+let questions = input "ask" : (int, Key);
+
+let unavailable = questions(id, (source, _)) * blocked(source, _) |- (id, ()) | distinct;
+let allowed = questions(id, k) * !unavailable(id, _) |- (id, k);
+let hits = allowed(id, k) * rows(k, value) |- (id, value);
+let absent = allowed(id, k) * !rows(k, _) |- (id, ());
+
+-- Only the probe uses these tags. Present includes the JSON bytes for null.
+output "answers" = hits + (unavailable | map((id, _) -> (id, (1, ""))))
+    + (absent | map((id, _) -> (id, (2, ""))));
