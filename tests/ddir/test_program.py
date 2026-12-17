@@ -7,12 +7,12 @@ import subprocess
 import pytest
 
 from mz_workflows.ddir import providers
-from mz_workflows.ddir.admission import GuardInput, Leg, Proposal
+from mz_workflows.ddir.admission import Leg, Proposal, Review
 from mz_workflows.ddir.codec import Update
 from mz_workflows.ddir.engine import INPUTS, EdgeInput, NodeInput, Question, ReadInput, program
 from mz_workflows.ddir.providers import DeclarationInput, Intent, Offer, Price, Record, Request
-from mz_workflows.ddir.server import RESOLVER, binary, pulse, server
-from research.ddir.probes import GENERAL
+from mz_workflows.ddir.server import binary, pulse, server
+from research.ddir.probes import GENERAL, GUARDS
 
 PROGRAM = program(1)
 
@@ -34,9 +34,9 @@ def test_inputs():
         NodeInput,
         ReadInput,
         EdgeInput,
-        GuardInput,
         Leg,
         Proposal,
+        Review,
         DeclarationInput,
         Intent,
         Offer,
@@ -51,7 +51,7 @@ def test_field_order(record):
     assert tuple(re.findall(r"(\w+)\s*:", fields)) == record._fields
 
 
-@pytest.mark.parametrize("program", [RESOLVER, PROGRAM, GENERAL], ids=["resolver", "workflow", "general"])
+@pytest.mark.parametrize("program", [GUARDS, PROGRAM, GENERAL], ids=["resolver", "workflow", "general"])
 def test_round_trip(program, tmp_path):
     planner = binary().with_name("ddir-plan")
     if not planner.exists():

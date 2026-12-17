@@ -12,7 +12,6 @@ from pathlib import Path
 from .codec import Term, Update, term, updates
 
 ROOT = Path(__file__).parent
-RESOLVER = (ROOT / "types.ddp").read_text() + (ROOT / "resolver.ddp").read_text()
 
 
 class ServerError(RuntimeError):

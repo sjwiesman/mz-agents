@@ -1,17 +1,19 @@
 """Closed application inputs in, append-only public answers out."""
 
-import json
 from collections import defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from dataclasses import dataclass
-from typing import LiteralString, cast
+from itertools import batched
+from typing import LiteralString, NamedTuple, cast
 
 import psycopg
 from psycopg import AsyncConnection, sql
+from pydantic import TypeAdapter
 
 from mz_workflows.runtime.install import adapter
 from mz_workflows.sdk.app import App
 
+from .admission import Review
 from .codec import Update
 from .server import ROOT
 
@@ -101,6 +103,20 @@ async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
     raise ConnectionError("input subscription ended")
 
 
+class Binding(NamedTuple):
+    id: str
+    start: int
+    body: tuple[tuple[str, str], Review]
+    value: str
+    status: str
+    proof: str
+    end: int
+
+
+BINDING = TypeAdapter(Binding)
+BALANCE = TypeAdapter(tuple[int, int, int, int])
+
+
 async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Update]]):
     """Coalesce a replacement and its retraction into one version per key."""
     batch = {}
@@ -113,41 +129,30 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
             if row.diff > 0:
                 if batch.get(key) is not None:
                     raise ValueError("multiple current answers")
-                if kind == "balances":
-                    batch[key] = json.dumps(row.value)
-                elif kind == "bindings":
-                    assert isinstance(row.value, tuple)
-                    admission, start, raw, value, pending, proof, end = row.value
-                    assert isinstance(raw, str) and isinstance(proof, str)
-                    body = json.loads(raw)
-                    # Review adds evidence to the original admission. A shortage can instead
-                    # close a proposed review immediately, in which case no pending request
-                    # should remain visible.
-                    if proof:
-                        body.update(
-                            status="resolved", resolution=json.loads(proof), admission_id=admission, admitted_at=start
-                        )
-                    elif not pending and "source" in body:
-                        body = {k: body[k] for k in ("workflow", "key", "owner")}
-                    body["encoded"] = value
-                    batch[key] = json.dumps(
-                        dict(
-                            id=admission,
-                            start=start,
-                            end=end,
-                            body=body,
-                            completion=f"{epoch}:{admission}" if proof else admission,
-                        )
-                    )
-                else:
-                    batch[key] = row.value
-            else:
-                # A retraction alone publishes a tombstone. In a replacement the positive row
-                # wins regardless of which change arrived first.
+                batch[key] = row.value
+            elif kind != "releases":
+                # Release alternatives are immutable events. Only their
+                # insertion is published. Other tails carry replacements.
                 batch.setdefault(key, None)
-    if batch:
-        values = sql.SQL(",").join([sql.SQL("(%s,%s,%s,%s,%s)")] * len(batch))
-        await db.execute(
-            sql.SQL("INSERT INTO mirror VALUES ") + values,
-            [v for key, value in batch.items() for v in (*key, epoch, value)],
-        )
+    if not batch:
+        return
+    records = []
+    for (kind, workflow, key), row_value in batch.items():
+        binding: tuple = (None,) * 9
+        balance: tuple = (None,) * 4
+        encoded = None
+        if row_value is not None:
+            if kind == "bindings":
+                admission, start, ((_, driver), (source, accept, request)), encoded, status, proof, end = (
+                    BINDING.validate_python(row_value)
+                )
+                binding = (admission, start, driver, source, accept, request, status, proof, end)
+            elif kind == "balances":
+                balance = BALANCE.validate_python(row_value)
+            else:
+                encoded = row_value
+        records.append((kind, workflow, key, epoch, encoded, *binding, *balance))
+    # Keep large pages below the PostgreSQL parameter count limit.
+    for chunk in batched(records, 3000, strict=False):
+        values = sql.SQL(",").join([sql.SQL("({})").format(sql.SQL(",").join([sql.Placeholder()] * 18))] * len(chunk))
+        await db.execute(sql.SQL("INSERT INTO mirror VALUES ") + values, [v for row in chunk for v in row])

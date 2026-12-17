@@ -52,9 +52,9 @@ This first change keeps the existing pulse timing and isolates representation fr
 
 ### 3. Derive admission and publish typed bindings
 
-- [ ] In DDIR, derive revisions from raw changes, including withdrawals, and derive checks from reads and capacity dependencies. Validate whole pages, pair results by position against the pinned membership and derive negative final reads. Keep all rows of a ticket together. Never eliminate an invalid page member by filtering it out.
-- [ ] Replace `Proposal.body` and `Decision.body` with typed fields and choice rows. Preserve review metadata for public history after active choices expire. Publish explicit direct, pending and resolved states. A shortage bypasses review. Remove the serialization in `finalize`, the immediate parse in `decision` and the status inference in [bridge.publish](../../src/mz_workflows/ddir/bridge.py).
-- [ ] Publish typed balance and binding columns through append-only mirror relations. Preserve tombstones, maintenance and the existing JSON projections for SQL consumers. Test the trading desk's feedback through `final_bindings` and `pending_decisions`, including a one-cut vote while every worker is busy.
+- [x] In DDIR, derive revisions from raw changes, including withdrawals, and derive checks from reads and capacity dependencies. Validate whole pages, pair results by position against the pinned membership and derive negative final reads. Keep all rows of a ticket together. Never eliminate an invalid page member by filtering it out.
+- [x] Replace `Proposal.body` and `Decision.body` with typed fields and choice rows. Preserve review metadata for public history after active choices expire. Publish explicit direct, pending and resolved states. A shortage bypasses review. Remove the serialization in `finalize`, the immediate parse in `decision` and the status inference in [bridge.publish](../../src/mz_workflows/ddir/bridge.py).
+- [x] Publish typed balance and binding columns through append-only mirror relations. Preserve tombstones, maintenance and the existing JSON projections for SQL consumers. Test the trading desk's feedback through `final_bindings` and `pending_decisions`, including a one-cut vote while every worker is busy.
 
 ### 4. Share read and receipt rules
 

@@ -6,7 +6,10 @@ CREATE DEFAULT INDEX ON installed;
 -- One append-only stream conveys both live answers and diagnostic values.
 -- A null encoded payload removes a key. JSON null is the text 'null'.
 CREATE TABLE mirror (
-    kind text, workflow text, row_key text, epoch bigint, encoded text
+    kind text, workflow text, row_key text, epoch bigint, encoded text,
+    admission text, admitted_at bigint, driver_key text, review_source text,
+    accept_label text, request text, status text, proof text, finished_at bigint,
+    supply bigint, price bigint, total bigint, held bigint
 );
 
 -- Select the newest version before removing tombstones. Otherwise an old
@@ -71,16 +74,27 @@ CREATE INDEX answers_idx ON answer_heads (resource);
 -- Here ticket identifies the admission across reviews. The epoch fields
 -- and mirror.epoch use the same Materialize millisecond timeline.
 -- A later resolution preserves the original admission timestamp.
+CREATE VIEW review_releases AS
+SELECT workflow AS admission, jsonb_object_agg(row_key, encoded) AS alternatives
+FROM mirror_heads WHERE kind = 'releases' GROUP BY workflow;
+
 CREATE MATERIALIZED VIEW final_bindings AS
 SELECT workflow || ':' || row_key AS k, workflow, row_key,
-       b->>'id' AS ticket, (b->>'start')::bigint AS epoch,
-       b->>'completion' AS current_ticket, (b->>'end')::bigint AS current_epoch,
-       b->'body' AS body, b->'body'->>'source' AS source,
-       b->'body'->'resolution' AS resolution, coalesce(b->'body'->>'status', 'direct') AS status
-FROM (
-    SELECT workflow, row_key, encoded::jsonb AS b FROM mirror_heads
-    WHERE kind = 'bindings' AND encoded IS NOT NULL
-) rows;
+       admission AS ticket, admitted_at AS epoch,
+       CASE WHEN status = 'resolved' THEN epoch::text || ':' || admission ELSE admission END AS current_ticket,
+       finished_at AS current_epoch,
+       jsonb_build_object('workflow', workflow, 'key', row_key, 'owner', workflow || ':' || driver_key,
+                          'encoded', encoded)
+       || CASE WHEN status = 'direct' THEN '{}'::jsonb ELSE
+            jsonb_build_object('status', status, 'source', review_source, 'accept', accept_label,
+                               'request', request, 'release', coalesce(alternatives, '{}'::jsonb)) END
+       || CASE WHEN status = 'resolved' THEN
+            jsonb_build_object('resolution', nullif(proof,'')::jsonb,
+                               'admission_id', admission, 'admitted_at', admitted_at)
+          ELSE '{}'::jsonb END AS body,
+       nullif(review_source, '') AS source, nullif(proof,'')::jsonb AS resolution, status
+FROM mirror_heads LEFT JOIN review_releases USING (admission)
+WHERE kind = 'bindings' AND encoded IS NOT NULL;
 CREATE INDEX binding_key ON final_bindings (workflow, row_key);
 
 -- An admission under review already owns its business key. Reviewers can
@@ -108,10 +122,8 @@ CREATE INDEX capacity_key ON capacities (prefix);
 CREATE VIEW capacity_balances AS
 SELECT *, total * price + held AS used, supply - (total * price + held) AS available
 FROM (
-    SELECT workflow AS k, (encoded::jsonb->>0)::numeric AS supply,
-           (encoded::jsonb->>1)::numeric AS price, (encoded::jsonb->>2)::numeric AS total,
-           (encoded::jsonb->>3)::numeric AS held
-    FROM mirror_heads WHERE kind = 'balances' AND encoded IS NOT NULL
+    SELECT workflow AS k, supply::numeric, price::numeric, total::numeric, held::numeric
+    FROM mirror_heads WHERE kind = 'balances' AND supply IS NOT NULL
 ) balances;
 CREATE INDEX balance_key ON capacity_balances (k);
 

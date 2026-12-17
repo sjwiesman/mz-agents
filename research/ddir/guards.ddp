@@ -1,0 +1,5 @@
+struct GuardInput = { source: Text, key: Text, readiness: int };
+let edits = input "edits" : (GuardInput, Epoch)
+    | map(((s, k, ready), e) -> ((ready, s inject Readiness, (s, k) inject RowRevision) select, e));
+let checks = input "checks" : (GuardInput, (Ticket, Epoch))
+    | map(((s, k, ready), v) -> ((ready, s inject Readiness, (s, k) inject RowRevision) select, v));

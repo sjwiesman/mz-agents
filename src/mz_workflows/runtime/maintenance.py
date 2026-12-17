@@ -34,7 +34,9 @@ async def maintain(db: AsyncConnection, limit: int = 128) -> int:
     if not rows:
         return 0
     if blind:
-        fields = sql.SQL("(%s::text,%s::text,%s::text,%s::bigint,%s::text)")
+        text, number = sql.SQL("%s::text"), sql.SQL("%s::bigint")
+        columns = [text, text, text, number, text, text, number, *([text] * 6), *([number] * 5)]
+        fields = sql.SQL("({})").format(sql.SQL(",").join(columns))
         query = sql.SQL("INSERT INTO mirror SELECT v.* FROM (VALUES {}) AS v, mz_catalog.repeat_row(-1)")
         values = [value for row in rows for value in row]
     else:

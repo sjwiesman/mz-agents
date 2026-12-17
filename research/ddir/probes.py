@@ -5,7 +5,7 @@ from pathlib import Path
 from statistics import median
 
 from mz_workflows.ddir.engine import program
-from mz_workflows.ddir.server import RESOLVER, ROOT as DDIR_ROOT
+from mz_workflows.ddir.server import ROOT as DDIR_ROOT
 
 ROOT = Path(__file__).parent
 
@@ -20,7 +20,9 @@ def recursive(slots: int):
     return before + (ROOT / "recursive.ddp").read_text() + "set queued =" + after
 
 
-GUARDS = RESOLVER
+GUARDS = (
+    (DDIR_ROOT / "types.ddp").read_text() + (ROOT / "guards.ddp").read_text() + (DDIR_ROOT / "resolver.ddp").read_text()
+)
 GUARD_INPUTS = ("checks", "edits", "replies")
 
 

@@ -11,7 +11,6 @@ from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.cycle import finalize
 from mz_workflows.runtime.evidence import Ledger, Proof
-from mz_workflows.runtime.graph import Work
 from mz_workflows.sdk.worker import evaluate
 
 
@@ -115,9 +114,8 @@ def test_marker_and_evidence():
 def test_exact_group(keys, values):
     _, fn = application(contract)
     args = json.dumps({"orders": [{"id": k} for k in keys]})
-    job = Work("review:X", "review", "X", 0, "invoke", "review", args, None, "1")
     with pytest.raises(ProtocolError):
-        finalize(fn, job, Proof(fn.name, args, json.dumps(values)), 0)
+        finalize(fn, args, Proof(fn.name, args, json.dumps(values)))
 
 
 def test_null_is_a_completed_value():
@@ -135,6 +133,4 @@ def test_null_is_a_completed_value():
     result = asyncio.run(evaluate(app, job, exchange))
     [proof] = Ledger(app, job).verify(result)
     assert result.nodes[0].finalized and proof.result == "null"
-    work = Work(job.owner, job.fn, "X", 0, "invoke", job.fn, job.args, None, "1")
-    proposal = finalize(close, work, proof, 0)
-    assert json.loads(proposal.writes["final", "close:X"])["encoded"] == "null"
+    assert finalize(close, job.args, proof) == ["null"]

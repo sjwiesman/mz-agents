@@ -32,6 +32,7 @@ struct Owner = { workflow: Text, key: Text };
 -- A read names a row in a source, such as (prices, West). Many owners can
 -- depend on that row. Workflow outputs can be sources too.
 struct RowKey = { source: Text, key: Text };
+enum Guard = RowRevision RowKey | Readiness Text;
 
 -- A capacity and its business key identify one separately charged partition.
 struct Partition = { capacity: Text, key: Text };

@@ -1,0 +1,26 @@
+-- Lift before dropping payloads. A replacement at one timestamp has
+-- opposite signs and would vanish if we projected to keys first.
+let tracked = input "tracked" : (Text, ());
+let watched_rows = rows((s, k), v) * tracked(s, _) |- ((s, k), v);
+let changes = watched_rows | lift;
+let row_edits = changes - (changes | delay((_, (_, (t))) -> (t, 1) add))
+    | distinct | map((key, (_, (t))) -> (key inject RowRevision, t));
+let readiness = blocked_sources(s, _) * tracked(s, _) |- (s, ());
+let loading = readiness | lift;
+let readiness_edits = loading - (loading | delay((_, (_, (t))) -> (t, 1) add))
+    | distinct | map((s, (_, (t))) -> (s inject Readiness, t));
+let edits = row_edits + readiness_edits | distinct;
+
+-- Each read depends on the row and on the source's ability to answer.
+-- Prices implicitly read by a policy carry the same two dependencies.
+let final_reads = input "final_reads" : (Ticket, (RowKey, int));
+let explicit_reads = final_reads(t, ((s, k), _)) * tracked(s, _) |- (t, (s, k));
+let implicit_reads = legs(t, ((prefix, key), _, _)) * capacities(prefix, s) |- (t, (s, key));
+let dependencies = explicit_reads + implicit_reads | distinct;
+let pinned = dependencies | join(proposals_in, (t, (key, p : Proposal)) -> (key, (t, p.pin)));
+let checks = (pinned | map((key, v) -> (key inject RowRevision, v)))
+    + (pinned | map(((s, _), v) -> (s inject Readiness, v))) | distinct;
+
+-- A permanent answer can only change an absence into a publication.
+let by_name = names | map((fn, s) -> (s, fn));
+let negatives = final_reads(t, ((s, k), 1)) * by_name(s, fn) |- (t, (fn, k)) | distinct;

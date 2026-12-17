@@ -6,9 +6,8 @@ from random import Random
 import pytest
 
 from mz_workflows.ddir.codec import Update, term
-from mz_workflows.ddir.engine import INPUTS, program
 from mz_workflows.ddir.server import ServerError, pulse, server
-from research.ddir.probes import GENERAL
+from research.ddir.probes import GENERAL, GUARD_INPUTS, GUARDS
 
 
 @pytest.fixture(params=[1, 4])
@@ -123,14 +122,14 @@ def test_dependencies_and_compaction(workers):
 def test_guarded_publication(workers):
     async def check():
         probe = (
-            program(1)
+            GUARDS
             + """
 output "winners" = owners;
 output "versions" = latest | map((g, e) ->
     (g match (RowRevision ((s, k) -> (s, k, 0)), Readiness (s -> (s, "", 1))), e));
 """
         )
-        async with server(probe, INPUTS, workers) as db:
+        async with server(probe, GUARD_INPUTS, workers) as db:
             key = ("北:🌾", "x:y", 0)
             ready = ("北:🌾", "", 1)
             await db.advance([*pulse("edits", key, 1, 1)])
@@ -156,5 +155,32 @@ output "versions" = latest | map((g, e) ->
             await db.advance()
             assert not await db.peek("winners", 5)
             assert set(await db.peek("versions", 5)) == {Update(key, 3), Update(ready, 4)}
+
+    asyncio.run(check())
+
+
+def test_signed_source_revisions(workers):
+    """A pure deletion advances a guard, including the last readiness retraction."""
+    from mz_workflows.ddir.engine import INPUTS, program
+
+    async def check():
+        probe = (
+            program(1)
+            + """
+output "row_versions" = latest(RowRevision(k), t) |- (k, t);
+output "source_versions" = latest(Readiness(s), t) |- (s, t);
+"""
+        )
+        async with server(probe, INPUTS, workers) as db:
+            key = ("a:北", "")
+            await db.advance(
+                [("tracked", Update(key[0])), ("rows", Update(key, "a")), ("blocked_sources", Update(key[0]))], 10
+            )
+            await db.advance([("rows", Update(key, "a", -1)), ("rows", Update(key, "b"))], 12)
+            assert await db.peek("row_versions", 12) == [Update(key, 12)]
+            await db.advance([("rows", Update(key, "b", -1)), ("blocked_sources", Update(key[0], (), -1))], 14)
+            await db.advance([], 99)
+            assert await db.peek("row_versions", 99) == [Update(key, 14)]
+            assert await db.peek("source_versions", 99) == [Update(key[0], 14)]
 
     asyncio.run(check())

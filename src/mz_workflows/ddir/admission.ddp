@@ -36,27 +36,31 @@ let complete_pages = page_keys | map((page, _) -> (page, ())) | count
 let members = single_members + (page_keys(((fn, k), size), id) * complete_pages(((fn, k), size), _)
     |- ((fn, k), (fn, id)));
 
--- A proposal carries the answer for one business key. Its id follows the
--- admission through review, long after this epoch's Ticket has expired. A
--- page shares one Ticket so its members succeed or fail together. Only a
--- successful proposal can require review.
-struct Proposal = {
-    key: BusinessKey, id: Text, body: Json,
-    success: Json, shortage: Text, pending: int
-};
-
--- A leg describes what the proposal would take from and return to one lane.
--- branches lists the outcomes a reviewer can choose. negatives lists
--- permanent answers the worker relied on being absent.
-struct Leg = { lane: Text, consumed: int, credited: int, pending: int };
+-- Only winners have unchanged driver membership since their pin.
+-- Join each ordered result to that position. Reject an incomplete page
+-- before its keys can compete, even if the remaining positions are valid.
+struct Review = { source: Text, accept: Text, request: Text };
+struct Proposal = { id: Text, pin: Epoch, size: int, review: Review, shortage: Text };
+struct Body = { owner: Owner, review: Review };
+struct Entry = { key: BusinessKey, id: Text, body: Body, success: Json, shortage: Text, pending: int };
+struct Leg = { lane: Partition, consumed: int, credited: int };
 let proposals_in = input "proposals" : (Ticket, Proposal);
+let results = input "results" : (Ticket, (int, Json));
 let legs = input "legs" : (Ticket, Leg);
-let branches = input "branches" : (Ticket, (ChoiceKey, (int, Json)));
-let negatives = input "negatives" : (Ticket, BusinessKey) | distinct;
-
--- Only the resolver's winning owner writes can compete. This excludes a
--- reply if a guarded source changed while the worker was deciding.
-let entries = proposals_in | join(owners, (t, (entry, _)) -> (t, entry));
+let branches = input "branches" : (Ticket, (Text, Json));
+let ordered = (single_members | map((o, k) -> ((o, 1), (1, k))))
+    + (page_items((fn, k), (id, pos, size)) * complete_pages(((fn, k), size), _)
+        |- (((fn, k), size), (pos, (fn, id))));
+let accepted_pages = owners | join(proposals_in, (t, (o, p : Proposal)) -> ((o, p.size), (t, p)));
+let positions_by_ticket = accepted_pages | join(ordered, ((o, size), ((t, p), (pos, k))) ->
+    ((t, pos), (o, p, k)));
+let answers_by_position = results | map((t, (pos, v)) -> ((t, pos), v));
+let matched_results = positions_by_ticket | join(answers_by_position, ((t, _), ((o, p : Proposal, k), v)) ->
+    (t, Entry { key = k, id = p.id, body = (o, p.review), success = v, shortage = p.shortage,
+        pending = (p.review.source len, 0) gt }));
+let sizes = matched_results | map((t, _) -> (t, ())) | count;
+let whole = sizes(t, n) * proposals_in(t, Proposal { size = n, .. }) |- (t, ());
+let entries = matched_results(t, entry) * whole(t, _) |- (t, entry);
 
 -- Resolve existing holds first. A choice names the exact admission,
 -- source and allowed label. All three must match. The first closed cut
@@ -100,7 +104,9 @@ let room = free_zero + (supply | join(used, (k, ((cap, p), u)) -> (k, ((cap, u) 
 -- apply only after success, so a transfer cannot fund its own debit.
 -- Earlier tickets can change the available amount in this same epoch.
 struct PricedLeg = { lane: Text, gross: int, net: int, pending: int, price: int, room: int };
-let needs = legs | map((t, leg : Leg) -> (leg.lane, (t, leg.consumed, leg.credited, leg.pending)));
+let needs = legs | join(proposals_in, (t, (leg : Leg, p : Proposal)) ->
+    ((leg.lane.capacity, leg.lane.key) append,
+     (t, leg.consumed, leg.credited, (p.review.source len, 0) gt)));
 
 -- Waiting for a price is different from running out of seats. A shortage is
 -- permanent, so an unknown price on even one leg must defer the ticket.
@@ -118,7 +124,7 @@ let priced = needs | join(room, (lane, ((t, consumed, credited, pending), (amoun
 -- answer and Resolved carries the evidence that completed a review.
 enum DecisionStatus = Pending | Final | Resolved Json;
 struct Decision = {
-    id: Text, start: Millis, body: Json, value: Json, status: DecisionStatus, end: Millis
+    id: Text, start: Millis, body: Body, value: Json, status: DecisionStatus, end: Millis
 };
 var decisions : (BusinessKey, Decision);
 
@@ -129,7 +135,7 @@ let taken_keys = decisions | map((k, _) -> (k, ()));
 let closed_keys = decisions(k, Decision { id, .. }) * resolved(id, _) |- (k, ());
 let published = (decisions | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
     | map((k, _) -> (k, ()))) + closed_keys;
-let claims = entries | map((t, p : Proposal) -> (p.key, t));
+let claims = entries | map((t, p : Entry) -> (p.key, t));
 let absence = negatives | map((t, k) -> (k, t));
 let conflicts = (claims | join(taken_keys, (_, (t, _)) -> (t, ())))
     + (absence | join(published, (_, (t, _)) -> (t, ()))) + waiting | distinct;
@@ -142,7 +148,7 @@ let possible = contenders(t, ()) * !conflicts(t, _) |- (t, ());
 -- answer. Only paying winners consume capacity.
 admit: {
     let winners = possible - (possible(t, ()) * retry(t, _) |- (t, ()));
-    let writes = entries | join(winners, (t, (p : Proposal, _)) -> (p.key, t));
+    let writes = entries | join(winners, (t, (p : Entry, _)) -> (p.key, t));
     let clash = claims + absence | join(writes, (_, (t, other)) -> (t, other))
         | filter((t, other) -> (other, t) lt) | map((t, _) -> (t, ()));
     set retry = clash | distinct;
@@ -173,23 +179,31 @@ admit: {
 let booked_units = priced | filter((_, leg : PricedLeg) -> (leg.pending, 0) eq)
     | join(admit::paying, (_, (leg : PricedLeg, _)) -> (leg.lane, leg.net));
 let paid_entries = entries(t, proposal) * admit::paying(t, _) |- (t, proposal);
-let pending_ids = paid_entries | filter((_, p : Proposal) -> (p.pending, 1) eq)
-    | map((t, p : Proposal) -> (t, p.id));
+let pending_ids = paid_entries | filter((_, p : Entry) -> (p.pending, 1) eq)
+    | map((t, p : Entry) -> (t, p.id));
 let locked = priced | join(pending_ids, (_, (leg : PricedLeg, id)) -> (id, (leg.lane, leg.net, leg.gross)));
 let closing_holds = continuing + locked;
 let closing_units = opening + booked_units | sum;
 
 set holds_by_id = closing_holds;
+-- The decision supplies its own acceptance value. Save release
+-- alternatives separately for public history after review has closed.
+let pending_entries = paid_entries | filter((_, p : Entry) -> p.pending);
+let accept = pending_entries | map((_, p : Entry) ->
+    ((p.body.review.source, p.id, p.body.review.accept), (1, p.success)));
+let releases = branches | join(pending_entries, (_, ((label, v), p : Entry)) ->
+    ((p.body.review.source, p.id, label), (0, v)));
+output "releases" = releases | map(((_, id, label), (_, v)) -> ((id, label), v));
 set choices = (remaining_choices | map((id, (s, label, v)) -> ((s, id, label), v)))
-    + (branches | join(pending_ids, (_, (v, _)) -> v));
+    + releases + accept;
 
 -- A shortage completes immediately even when success would have required
 -- review. For a pending success, start is the time of admission. Resolution
 -- preserves that time and records when the answer became final.
 let losses = admit::winners - admit::paying;
-let denied_entries = entries | join(losses, (_, (p : Proposal, _)) ->
-    ((), (p.key, p.id, p.body, p.shortage, 0)));
-let successful = paid_entries | map((_, p : Proposal) ->
+let denied_entries = entries | join(losses, (_, (p : Entry, _)) ->
+    ((), (p.key, p.id, (p.body.owner, ("", "", "")), p.shortage, 0)));
+let successful = paid_entries | map((_, p : Entry) ->
     ((), (p.key, p.id, p.body, p.success, p.pending)));
 let admitted = successful + denied_entries | join(reply_time, (_, ((k, id, body, value, pending), now)) ->
     (k, Decision { id, start = now, body, value,
@@ -213,9 +227,9 @@ let bindings_now = unchanged + admitted + finished;
 set decisions = bindings_now;
 -- Only a resolved decision carries reviewer evidence in the mirror.
 output "bindings" = bindings_now | map((key, d : Decision) ->
-    let (pending, proof) = d.status match (
-        Pending (_ -> (1, "")), Final (_ -> (0, "")), Resolved (body -> (0, body))
-    ) in (key, (d.id, d.start, d.body, d.value, pending, proof, d.end)));
+    let (status, proof) = d.status match (
+        Pending (_ -> ("pending", "")), Final (_ -> ("direct", "")), Resolved (body -> ("resolved", body))
+    ) in (key, (d.id, d.start, d.body, d.value, status, proof, d.end)));
 
 -- graph.ddp can expose these values to readers immediately. Pending rows
 -- remain visible only to the application managing the review.

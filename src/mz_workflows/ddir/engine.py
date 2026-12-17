@@ -18,11 +18,11 @@ from mz_workflows.protocol.session import ProtocolError, decode, reply
 from mz_workflows.runtime.evidence import FinalProof, Ledger, Proof
 from mz_workflows.runtime.prefix import connect
 
-from .admission import decision, project
+from .admission import decision
 from .bridge import Cut, cuts, publish, validate
 from .codec import Update
 from .providers import Check, Settlement, answers, costs, deliver, intents, local_history
-from .server import RESOLVER, ROOT, Server, Tail, pulse, server
+from .server import ROOT, Server, Tail, pulse, server
 
 # The pump is the only writer to the dataflow. Each input must advance even on a turn with no
 # rows for that input. Otherwise a downstream decision could still be waiting for evidence from
@@ -35,12 +35,11 @@ INPUTS = (
     "calls",
     "capabilities",
     "capacities",
-    "checks",
     "costs",
     "done",
-    "edits",
     "evidence",
     "final_names",
+    "final_reads",
     "intents",
     "inverses",
     "labels",
@@ -49,20 +48,24 @@ INPUTS = (
     "local_names",
     "measured",
     "members",
-    "negatives",
     "nonce",
     "pages",
     "proposals",
     "quotes",
     "replies",
     "reports",
+    "results",
     "returns",
     "rows",
     "sample_sources",
     "settlements",
     "slots",
+    "tracked",
 )
 PARTS = (
+    "types",
+    "guards",
+    "resolver",
     "inputs",
     "samples",
     "admission",
@@ -74,12 +77,12 @@ PARTS = (
     "budgets",
     "assignment",
 )
-_TEMPLATE = RESOLVER + "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
+_TEMPLATE = "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
 
 # The pump follows changes to the tails. Workers ask point questions against the lookups,
 # sometimes long after the pump has moved on. That difference determines how much history each
 # output must retain.
-TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations")
+TAILS = ("assigned", "live", "standing", "bindings", "balances", "allocations", "releases")
 LOOKUPS = ("blocked", "duplicates", "rows", "reuse", "seals", "offers", "receipts", "limits")
 
 
@@ -337,15 +340,13 @@ def output_batches(tails: dict[str, Tail], epoch: int, history: list[tuple]):
 
 async def publish_batch(mirror: AsyncConnection, epoch: int, delta: dict[str, list[Update]], history: list[tuple]):
     # Publish a balance and the operations that changed it atomically.
-    if history:
-        async with mirror.transaction():
-            await publish(mirror, epoch, delta)
+    async with mirror.transaction():
+        await publish(mirror, epoch, delta)
+        if history:
             async with mirror.cursor() as cur:
                 await cur.executemany(
                     "INSERT INTO delivery_log VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", history
                 )
-    else:
-        await publish(mirror, epoch, delta)
 
 
 async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Queue[Event]):
@@ -360,6 +361,9 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
         ("inverses", Update(a.name, (a.inverse_of.name, "null")))
         for a in app.actions.values()
         if a.local and a.inverse_of
+    )
+    pending.extend(
+        ("tracked", Update(name)) for name in app.guarded_sources() | {c.over.name for c in app.capacities.values()}
     )
     pending.extend(("budget_policy", Update(name, (cap, window))) for name, cap, window in app.limits())
     for a in app.actions.values():
@@ -380,7 +384,6 @@ async def pump(app: App, db: Server, mirror: AsyncConnection, events: asyncio.Qu
     async for event, replies in closed_batches(mirror, events):
         epoch = event.time
         pending.extend(event.rows)
-        pending.extend(project(app, event.rows, epoch))
         checks = []
         history = []
         for ticket, completion in enumerate(replies, 1):

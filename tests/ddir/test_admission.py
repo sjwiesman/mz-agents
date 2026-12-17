@@ -84,6 +84,8 @@ def test_ordered_admission_and_fleeting_vote(workers):
     async def run():
         async with server(program(1), INPUTS, workers) as db:
             rows = [("rows", Update(("cap", "x"), "value")), ("limits", Update(("cap", "x"), ("", 10, 1)))]
+            rows.extend([("final_names", Update("claim")), ("bindings", Update("driver", ("claim", "@claim")))])
+            rows.extend(("rows", Update(("driver", str(i)), "driver")) for i in range(1, 4))
             await db.advance(rows)
             edits = list(pulse("done", (1, 1), (), 2))
             # First ticket cannot fund its own gross debit with its credit.
@@ -91,17 +93,19 @@ def test_ordered_admission_and_fleeting_vote(workers):
             for t, units, credit, pending in [(1, 11, 6, 0), (2, 6, 0, 1), (3, 5, 0, 0)]:
                 key = ("claim", str(t))
                 edits.extend(pulse("replies", t, key, 2))
-                edits.extend(pulse("proposals", t, (key, str(t), "{}", "yes", "no", pending), 2))
-                edits.extend(pulse("legs", t, ("x", units, credit, pending), 2))
-            edits.extend(pulse("branches", 2, (("vote", "2", "approve"), (1, "yes")), 2))
+                review = ("vote", "approve", "{}") if pending else ("", "", "")
+                edits.extend(pulse("proposals", t, (str(t), 1, 1, review, "no"), 2))
+                edits.extend(pulse("results", t, (1, "yes"), 2))
+                edits.extend(pulse("legs", t, (("", "x"), units, credit), 2))
+            edits.extend(pulse("branches", 2, ("deny", "no"), 2))
             await db.advance(edits)
             assert [r.value for r in await db.peek("balances", 2)] == [(10, 1, 0, 6)]
             assert sorted(
                 (r.key, r.value[3], r.value[4]) for r in await db.peek("bindings", 2) if isinstance(r.value, tuple)
             ) == [
-                (("claim", "1"), "no", 0),
-                (("claim", "2"), "yes", 1),
-                (("claim", "3"), "no", 0),
+                (("claim", "1"), "no", "direct"),
+                (("claim", "2"), "yes", "pending"),
+                (("claim", "3"), "no", "direct"),
             ]
             # There are no worker slots. The row lives for exactly one epoch.
             await db.advance(
@@ -135,6 +139,10 @@ def test_desk_withdrawal_and_vote_tie(mz):
             )
             await wait(demo.db, "SELECT value->>'status' FROM final_outputs", [("rejected",)])
             assert demo.rows("SELECT resolution->>'reviewer' FROM final_bindings") == [("first",)]
+            [(body,)] = demo.rows("SELECT body FROM final_bindings")
+            assert body["status"] == "resolved" and body["accept"] == "approved"
+            assert set(body["release"]) == {"expired", "rejected"}
+            assert body["encoded"] == body["release"]["rejected"]
             assert demo.rows("SELECT buy_room,sell_room FROM app.positions") == [(100, 100)]
 
     asyncio.run(run())
