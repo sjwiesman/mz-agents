@@ -122,10 +122,17 @@ def test_dependencies_and_compaction(workers):
 
 def test_guarded_publication(workers):
     async def check():
-        probe = program(1) + '\noutput "winners" = owners;\noutput "versions" = latest;\n'
+        probe = (
+            program(1)
+            + """
+output "winners" = owners;
+output "versions" = latest | map((g, e) ->
+    (g match (RowRevision ((s, k) -> (s, k, 0)), Readiness (s -> (s, "", 1))), e));
+"""
+        )
         async with server(probe, INPUTS, workers) as db:
-            key = ("$input", "x")
-            ready = ("$blocked", "prices")
+            key = ("北:🌾", "x:y", 0)
+            ready = ("北:🌾", "", 1)
             await db.advance([*pulse("edits", key, 1, 1)])
             await db.advance([*pulse("edits", key, 2, 2)])
             await db.advance([*pulse("edits", key, 3, 3)])
@@ -141,7 +148,7 @@ def test_guarded_publication(workers):
                 (2, ready, 2),
                 (3, key, 3),
                 (4, ready, 3),
-                (3, ("$input", "absent"), 3),
+                (3, ("北:🌾", "", 0), 3),
             ]:
                 rows.extend(pulse("checks", k, (t, pin), 4))
             await db.advance(reversed(rows))

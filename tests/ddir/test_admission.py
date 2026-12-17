@@ -15,11 +15,12 @@ from tests.ddir.test_quote import Order, Rate, running, wait
 from tests.sdk.test_finalize import application, contract
 
 
-def test_aba_before_binding(mz, monkeypatch):
+@pytest.mark.parametrize("edit", ["replace", "delete", "readiness"])
+def test_aba_before_binding(mz, monkeypatch, edit):
     async def run():
         app = App("bind")
         orders = app.view("app.orders", "id", Order)
-        rates = app.view("app.rates", "zone", Rate)
+        rates = app.view("app.rates", "zone", Rate, readiness="app.coverage")
         calls = []
 
         @app.workflow(over=orders, reads=[rates], final=True)
@@ -42,8 +43,15 @@ def test_aba_before_binding(mz, monkeypatch):
         monkeypatch.setattr(worker, "evaluate", delay)
         async with running(mz, app) as db:
             await ready.wait()
-            for price in [9, 4]:
-                db.execute("UPDATE app.rates SET price=%s WHERE zone='West'", (price,))
+            if edit == "delete":
+                db.execute("DELETE FROM app.rates WHERE zone='West'")
+                db.execute("INSERT INTO app.rates VALUES ('West',4)")
+            elif edit == "readiness":
+                db.execute("UPDATE app.coverage SET ready=false")
+                db.execute("UPDATE app.coverage SET ready=true")
+            else:
+                for price in [9, 4]:
+                    db.execute("UPDATE app.rates SET price=%s WHERE zone='West'", (price,))
             release.set()
             await wait(db, "SELECT value FROM mw.final_outputs", [(4,)])
             assert calls == [4, 4]

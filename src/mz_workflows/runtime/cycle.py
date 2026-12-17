@@ -7,7 +7,7 @@ from mz_workflows import FinalPage, Function
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime import graph
 from mz_workflows.runtime.evidence import FinalProof, Proof
-from mz_workflows.runtime.prefix import Key, Proposal
+from mz_workflows.runtime.prefix import Proposal
 from mz_workflows.sdk.app import encode
 
 
@@ -33,16 +33,8 @@ def finalize(fn: Function, job: graph.Work, root: Proof, pin: int) -> Proposal:
     else:
         keys, values = [job.key], [root.result]
 
-    reads: set[Key] = set()
-    for _, source, key, _, blocked in root.reads:
-        if blocked:
-            raise ProtocolError("blocked final input")
-        if source.startswith("@"):
-            # A pending or absent output can publish before this ticket.
-            reads.add(("final", f"{source[1:]}:{key}"))
-        else:
-            reads.add(("input", f"{len(source)}:{source}{key}"))
-            reads.add(("blocked", source))
+    if any(blocked for _, _, _, _, blocked in root.reads):
+        raise ProtocolError("blocked final input")
     condition = {}
     if isinstance(root, FinalProof) and (pending := root.pending) is not None:
         condition = dict(
@@ -58,4 +50,4 @@ def finalize(fn: Function, job: graph.Work, root: Proof, pin: int) -> Proposal:
         )
         for key, value in zip(keys, values, strict=True)
     }
-    return Proposal(uuid4().hex, pin, writes, frozenset(reads), bind=frozenset(writes))
+    return Proposal(uuid4().hex, pin, writes, bind=frozenset(writes))

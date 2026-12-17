@@ -26,6 +26,12 @@ class Proposal(NamedTuple):
     pending: int
 
 
+class GuardInput(NamedTuple):
+    source: str
+    key: str
+    readiness: int = 0
+
+
 class Leg(NamedTuple):
     lane: str
     consumed: int
@@ -44,14 +50,15 @@ def project(app: App, updates: list[tuple[str, Update]], epoch: int):
         # rows. The source therefore has a revision of its own.
         if channel == "blocked_sources":
             if row.key in tracked:
-                guards.add(("$blocked", row.key))
+                assert isinstance(row.key, str)
+                guards.add(GuardInput(row.key, "", 1))
             continue
         assert isinstance(row.key, tuple) and isinstance(row.value, str)
         source, key = row.key
         assert isinstance(source, str) and isinstance(key, str)
         if source not in tracked:
             continue
-        guards.add(("$input", f"{len(source)}:{source}{key}"))
+        guards.add(GuardInput(source, key))
         # These projections only describe possible evidence. admission.ddp still checks
         # readiness and uniqueness. A malformed limit must never silently become zero supply.
         fields = json.loads(row.value)
@@ -90,9 +97,11 @@ def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
     # Source revisions protect ordinary reads. Permanent outputs bind only once, so the
     # vulnerable case is an absence that could have become a publication during the run.
     # admission.ddp checks those keys directly.
-    guards = {("$" + scope, key) for scope, key in proposal.reads if scope != "final"}
+    guards = set()
     for _, source, key, value, _ in proof.reads:
-        if source.startswith("@") and value is None:
+        if not source.startswith("@"):
+            guards.update((GuardInput(source, key), GuardInput(source, "", 1)))
+        elif value is None:
             yield from pulse("negatives", ticket, (source[1:], key), epoch)
     pending = proof.pending
     # Policy can depend on a price the workflow did not explicitly fetch. Guard that input and
@@ -101,7 +110,7 @@ def decision(app: App, job, proof: FinalProof, ticket: int, epoch: int):
         for lane, leg in changes(app, fn, job.args).items():
             prefix, key = lane.split("/", 2)[1:]
             source = app.capacities["capacity/" + prefix + "/"].over.name
-            guards.update({("$input", f"{len(source)}:{source}{key}"), ("$blocked", source)})
+            guards.update((GuardInput(source, key), GuardInput(source, "", 1)))
             yield from pulse("legs", ticket, Leg(lane, leg.consumed, leg.credited, int(pending is not None)), epoch)
     for guard in guards:
         yield from pulse("checks", guard, (ticket, job.epoch), epoch)

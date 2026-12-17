@@ -42,6 +42,10 @@ The [formal model](formal/MODEL.md#ddir-assignment-and-guarded-publication) chec
 
 The [pump](src/mz_workflows/ddir/engine.py) closes DDIR through Materialize subscription progress. The [timeline tests](tests/ddir/test_timeline.py) check reply fences, exact assignment pins across sparse progress, timer cancellation and a restock at receipt time. [The formal model](formal/MODEL.md#native-source-time) covers the timing rules. The earlier performance measurements predate this scheduling change.
 
+## Python runtime boundary
+
+The [implementation plan](docs/plans/2026-12-17-ddir-runtime-boundary.md) moves engine decisions into DDIR and leaves Python to relay facts. Keep application values as JSON and use handwritten types for engine records. Start with row and readiness guards, then compare the winners against the existing guarded publication tests.
+
 ## DDIR research
 
 The [standalone programs](research/ddir/) test capturing first and stable offers and booking from a shared lane. [Source-time decisions](docs/ddir-research.md) describes the proposed SDK and open questions.
