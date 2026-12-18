@@ -56,6 +56,8 @@ The [implementation plan and replay](docs/plans/2026-12-17-ddir-runtime-boundary
 
 ## Proposed next steps
 
+[Simplify the engine with DDIR collection functions](docs/plans/2026-12-18-ddir-functions.md) moves each module into a typed `func`. It shares the repeated patterns through one library and leaves state and time operators in a single root shell.
+
 [Stream worker facts into DDIR](docs/plans/2026-12-17-ddir-fact-stream.md) starts with a breaking worker protocol, then simplifies assignment and delivery. The goal is to remove the workflow graph from both Python processes while preserving one atomic decision per pinned invocation.
 
 ## DDIR research
