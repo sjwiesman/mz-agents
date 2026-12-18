@@ -8,7 +8,7 @@ The vendored DDIR at [8f78e9b6](../../vendor/README.md) adds [generic collection
 
 Each epoch, the engine takes the previous state and the new inputs and computes the next state and its outputs. Write it that way.
 
-- **Shell.** One root file, `engine.ddp`, holds everything a function cannot hold. That is every `input`, every `var` and `set`, every operator that reads time, and every `output`. The operators that read time are `lift`, `delay` and the lift-based `sum`. The shell calls the modules in dataflow order. It is the only place where module outputs meet, so it becomes the single map of the engine.
+- **Shell.** One root file, `engine.ddp`, holds everything a function cannot hold. That is every `input`, every `var` and `set`, every operator that reads time, and every `output`. The operators that read time are `lift`, `delay` and DDIR's built-in `sum`, which expands to `lift`. The engine sums only with the built-in `sum`, so every sum lives in the shell. The shell calls the modules in dataflow order. It is the only place where module outputs meet, so it becomes the single map of the engine.
 - **Core.** Each current file becomes one or more concrete functions. One example is `func resolve { input checks; input edits; input revisions; input replies; output latest; output owners; }`. A module reads the previous state as an input and returns the next state as an output. The shell feeds that output to `set`. Module signatures list their row shapes. They replace the `--   name   key -> value` comments, which nothing checks.
 - **Library.** `lib.ddp` holds about ten generic functions. They replace the patterns that are now copied by hand across files.
 
@@ -21,12 +21,11 @@ These results come from small programs run with `ddir-plan` at 8f78e9b6.
 | Works inside a function | Rejected inside a function |
 | --- | --- |
 | `map`, `filter`, joins, rule joins, anti-joins, `distinct`, `count`, `min`, `reduce(limit n, …)` | `lift`, `delay`, `join_function`, `half_join` |
-| Root `struct`, `enum` and `type` declarations, including field access on an opaque `T` paired with a struct | The lift-based `sum` |
+| Root `struct`, `enum` and `type` declarations, including field access on an opaque `T` paired with a struct | The built-in `sum` |
 | Inner `loop`s with `var` and `set` | Feedback at the function's root, and recursive calls |
-| A caller's `var` fed from a function output, such as `set saved = r::next` | Scalar parameters. `limit WORKERS` stays a literal. |
-| A sum written as `reduce((k, vals) -> (vals map ((v, d) -> (v, d) mul) fold_add, 1) enlist) \| filter(...)` | Including another file. Composition is still by concatenation. |
+| A caller's `var` fed from a function output, such as `set saved = r::next` | Scalar parameters, so `limit WORKERS` stays a literal. Including another file, so composition is still by concatenation. |
 
-The reduce-based sum reads the whole group on every change. Use it only for small groups. Otherwise keep `sum` in the shell.
+A `reduce` with `fold_add` compiles inside a function, but the engine does not use it. A hand-written sum rereads each group on every change and can disagree with `sum` on zero totals. Use only the built-in `sum`, in the shell.
 
 ## The shared library
 
@@ -54,7 +53,7 @@ Operators that read time cannot move. Gather them in one section of `engine.ddp`
 
 - **Change-time pulses.** These use the shape `x - (x | delay(t + 1))`. They appear in guards `row_edits` and `readiness_edits`, inputs `reply_time`, admission `resolution_time`, assignment ×2 and allocations `selection_time`. Some modules use a pulse midway through their logic. Split each such module into two functions around the pulse.
 - **Expiry by delay.** This appears in receipts, samples, budgets, graph `awake` and providers.
-- **`sum` on large groups.** This includes admission's ticket-prefix loop `admit`, and the rolling totals in allocations and budgets. `admit` reads `sum` inside a loop, so it stays in the shell whole.
+- **Every `sum`.** This includes admission's `debits_in`/`credits_in`, `high`/`low` and ticket-prefix loop `admit`, and the rolling totals in allocations and budgets. A module that needs a total takes it as an input. The shell computes the total from the module's output, so the module splits into two functions around the `sum`. `admit` reads `sum` inside a loop, so it stays in the shell whole.
 - **Every `var`.** Each one is a single line next to the `set` that feeds it from a module output.
 
 Find out whether the scalar pulses `reply_time`, `resolution_time`, `selection_time` and `dispatch_time` are always equal. If so, merge them into one clock. Do not assume they are. Each one marks the change times of a different collection.
@@ -91,7 +90,7 @@ Each step is a separate commit. Every step must keep the engine's behaviour unch
 - [ ] **2. Resolver and guards as functions.** Write `resolve` and `guard_checks`. Move `revisions` and both pulses to the shell. Rewrite research/ddir/guards.ddp and test_resolver as harnesses. This step tests the harness pattern.
 - [ ] **3. Assignment.** Use `rank` and `pair`. Swap research/ddir/probes.py's recursive matcher with a different call instead of string splicing.
 - [ ] **4. Validation and intake.** Add `unique`, `duplicates` and `attach`. Write one function per check, and make `invalid_stream` a union of calls. Share the veto with waits.ddp.
-- [ ] **5. Admission, allocations, budgets and providers.** Add `split`, `auction` and `stamp`. Split admission around `resolution_time` and `admit`. Decide each `sum` site by group size.
+- [ ] **5. Admission, allocations, budgets and providers.** Add `split`, `auction` and `stamp`. Split admission around `resolution_time`, `admit` and each `sum`. Move each `sum` in allocations and budgets to the shell.
 - [ ] **6. The shell.** Move every remaining root-level `let` into a module. `engine.ddp` then contains only inputs, vars, time operators, calls and outputs. Delete the string surgery in tests and research. Update CLAUDE.md's DDP guidance: each module file is still a walkthrough with examples, and its function signatures carry the row shapes.
 - [ ] **7. Measure.** Compare the plan report, the [retention probe](../../scripts/ddir_retention.py) and the [evaluation](../ddir-evaluation.md) workloads with the baseline. Record DDP line counts per file before and after.
 
@@ -100,7 +99,7 @@ Each step is a separate commit. Every step must keep the engine's behaviour unch
 These are not needed for the plan. Each one would move more code out of the shell.
 
 - Allow `lift` and `delay` in a function when it declares a time requirement. The change-time pulse and expiry could then become library functions.
-- A lift-free `sum` reduction that costs the same as `count`.
+- Allow the built-in `sum` inside a function. It uses `lift` only to hand `join_function` each row's own time, so it does not depend on the caller's time order. This would keep the admission and accounting modules whole.
 - Scalar or literal function parameters, for `limit WORKERS`.
 - An `include` or `use` statement, which would replace concatenation in Python.
 
