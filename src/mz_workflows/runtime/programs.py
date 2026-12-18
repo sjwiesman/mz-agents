@@ -3,7 +3,11 @@
 from pathlib import Path
 
 DDP_ROOT = Path(__file__).with_name("ddp")
-DEFINITIONS = ("types",)
+DEFINITIONS = (
+    "types",
+    "functions/totals",
+    "functions/admission",
+)
 PARTS = (
     "guards",
     "resolver",

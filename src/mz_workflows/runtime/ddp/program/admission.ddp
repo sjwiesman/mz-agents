@@ -98,68 +98,21 @@ struct Review = { source: Text, accept: Text, request: Text };
 struct Proposal = { id: Text, pin: Epoch, size: int, review: Review, shortage: Text };
 struct Body = { owner: Owner, review: Review };
 struct Entry = { key: BusinessKey, id: Text, body: Body, success: Json, shortage: Text, pending: int };
-struct Leg = { lane: Partition, consumed: int, credited: int };
 let proposals_in = wire_proposals;
 let results = wire_results;
 
 -- 4. Can the proposed transfer create capacity?
 --
--- Group units by (ticket, partition). Two identical requirements both count.
--- Keep sides separate, including when they cancel. Taking units is a debit.
--- Returning them is a credit. To take three and return two, a transfer
--- must find three available before it can return two.
---
---   partition      debits_in   credits_in    resulting leg
---   seats 42           3            .         (3,0)
---   seats 43           .            2         (0,2)
---   meals West         1            1         (1,1)
-struct LegInput = { position: int, lane: Partition, units: int, credit: int };
-let terms = wire_legs;
-let debits_in = terms(t, (_, k, n, 0)) |- ((t, k), n) | sum;
-let credits_in = terms(t, (_, k, n, 1)) |- ((t, k), n) | sum;
-
--- debit_only supplies a zero for the missing credit. credit_only does the
--- reverse. A plain inner join would lose both flight legs in the example.
-let debit_only = debits_in(k, n) * !credits_in(k, _) |- (k, (n, 0));
-let credit_only = credits_in(k, n) * !debits_in(k, _) |- (k, (0, n));
-let legs = debit_only + credit_only + (debits_in | join(credits_in))
-    | map(((t, k), (consumed, credited)) -> (t, Leg { lane = k, consumed, credited }));
-
--- Credits need backing. The proposal must take at least as many units
--- as it returns for each capacity, before pricing. The flight legs
--- above leave one unit of seats consumed. Meals cannot back a seat credit.
---
--- Across many partitions the total can exceed a signed integer. Split each
--- amount at B = 2^32 and sum high and low differences separately. The
--- difference is high * B + low. Carry whole multiples of B out of low and
--- inspect the remaining sign without constructing the full product.
-let amounts = legs | map((t, ((prefix, _), a, b)) -> ((t, prefix), (a, b)));
-let high = amounts | map((k, (a, b)) -> (k, ((a, 4294967296) div, (b, 4294967296) div) sub)) | sum;
-let low = amounts | map((k, (a, b)) -> (k, ((a, 4294967296) rem, (b, 4294967296) rem) sub)) | sum;
-
--- A zero sum can disappear from a collection. Restore the missing half as
--- zero before combining. For high = 1 and low = -B the total is exactly
--- zero. For high = 0 and low = -1 it is negative, even with zero carry.
---
---   amounts      (ticket, capacity) -> (consumed, credited) per lane
---   upper_only   a high difference and zero low part
---   lower_only   a low difference and zero high part
---   unbacked     offending ticket -> () across all capacities
-let upper_only = high(k, n) * !low(k, _) |- (k, (n, 0));
-let lower_only = low(k, n) * !high(k, _) |- (k, (0, n));
-let unbacked = upper_only + lower_only + (high | join(low))
-    | filter((_, (hi, lo)) ->
-        let carry = (lo, 4294967296) div in
-        let total = (hi, carry) add in
-        ((total, 0) lt, ((total, 0) eq, ((lo, 4294967296) rem, 0) lt) all) any)
-    | map(((t, _), _) -> (t, ())) | distinct;
-
--- A negative total means an invalid policy. Report it to the runtime loop
--- (the pump). This prevents a permanent shortage answer or an endless
--- retry. backed removes every leg of that ticket. conflicts below also
--- removes its key claims from play.
+-- A leg totals what one ticket takes from and returns to a partition.
+-- A transfer is backed when it returns no more than it takes for each
+-- kind of capacity. See functions/admission.ddp for the arithmetic.
+-- Guards need every leg to identify prices that could have changed.
+-- Only backed legs may compete for capacity.
+let transfer = call check_backing { terms = wire_legs };
+let legs = transfer::legs;
+let backed = transfer::backed;
+let unbacked = transfer::unbacked;
 output "policy_errors" = unbacked | map((t, _) -> (t, "unbacked credit"));
-let backed = legs(t, leg) * !unbacked(t, _) |- (t, leg);
 
 -- branches carries the alternatives written by the original workflow.
 -- A later reviewer can select one label but cannot submit a new price.

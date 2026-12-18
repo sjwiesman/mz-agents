@@ -278,8 +278,11 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --
 -- Reading order
 --
--- engine.py joins these files in PARTS order. Their rules share the root
--- scope, so a rule can refer to a name defined in a later file.
+-- programs.py lists the shared definitions and the files under program/.
+-- The latter form one program and share the root scope. Each call to a
+-- collection function in functions/ takes named inputs and returns named
+-- outputs. For example transfer::legs selects one result of check_backing.
+-- The call runs at the same timestamp as the surrounding rules.
 --
 --   types        Which identities survive a change of data?
 --   guards       Which edits would invalidate a final proposal?
