@@ -1,60 +1,49 @@
--- Is a worker's proposal still based on current data?
+-- resolver.ddp: reject final proposals that read stale data
 --
--- The workflow name and the key of the row it runs for identify an owner.
--- Starting a job on a worker connection (a slot) creates an assignment.
--- The assignment fixes the time the worker reads, called its pin. A ticket
--- orders the finished reply among all replies processed at the same time.
+-- A slot runs one evaluation per owner at a time, so two runs of book(A)
+-- never race each other. Data can still change while a worker runs. This
+-- file rejects every ticket whose pin is older than the last revision of
+-- any guard it depends on. All other tickets pass through as owners.
 --
--- For a permanent booking, guards.ddp supplies a guard for each row or
--- source whose changes would invalidate the proposal. A revision records
--- when such a change happened. We check through the current cut, the state
--- after all updates at this timestamp.
+-- Uses      wire_replies (intake.ddp), edits, checks (guards.ddp)
+-- Provides  owners
 --
--- An assignment serializes evaluations for one owner. That protects A17 from
--- a concurrent evaluation of A17. It does nothing to stop the price of West
--- changing while the worker is away. That is the race this file resolves.
+-- Example. book(A) has pin 7 and depends on (trucks, West). That row is
+-- edited at 8 and 9. The reply arrives at 10 as ticket 3.
 
--- 1. Start with a completed, validated stream.
+-- replies   ticket -> Owner    every validated reply finishing now
 --
---   replies   ticket -> Owner
---
--- Finishing releases a slot independently of winning this check. A loser can
--- therefore be scheduled again immediately.
+-- An ordinary (reactive) reply has no checks and always passes. Its
+-- evidence may still be stale, but graph.ddp handles that by refusing to
+-- publish the answer and scheduling a repair.
 let replies = wire_replies;
 
--- 2. Remember edits, including deletions.
+-- 1. Remember the last revision of every guard
 --
---   time   edit to West    revisions on entry    latest at this time
---     7    insert $4               absent                  7
---     8    replace by $5              7                    8
---     9    restore $4                 8                    9
---    10    none                       9                    9
+--   revisions   Guard -> epoch    last edit before this epoch (idiom 1)
+--   latest      Guard -> epoch    last edit up to and including this one
 --
--- retained removes only guards edited now. Their replacements participate
--- in this cut before the state passes to the next timestamp. A missing guard
--- has never been edited. A deleted row still has a revision.
+--   epoch   edit to (trucks, West)   revisions   latest
+--     7     inserted                     .          7
+--     8     changed                      7          8
+--     9     changed back                 8          9
+--    10     none                         9          9
+--
+-- Deleting the row is an edit too, so a guard never loses its revision.
+-- A guard with no row in latest has never been edited.
 var revisions : (Guard, Epoch);
 let retained = revisions(k, stamp) * !edits(k, _) |- (k, stamp);
 let latest = retained + edits;
 set revisions = latest;
 
--- 3. One counterexample defeats the whole ticket.
+-- 2. Reject stale tickets
 --
---   stale_replies   ticket -> ()
---   owners          surviving ticket -> Owner
+--   stale_replies   ticket -> ()       some guard changed after the pin
+--   owners          ticket -> Owner    the replies that survive
 --
--- A pin at 7 loses to revision 9. A pin at 9 already saw that change, hence
--- the strict comparison. Several failed checks still exclude a ticket once,
--- even if one reply proposes several bookings together. Admission still
--- has to decide whether the survivor can claim those booking keys.
--- Ordinary calls lack these permanent checks. Their evidence can replace an
--- older graph even when graph.ddp immediately marks the answer stale.
+-- Pin 7 against revision 9 is stale. A pin of 9 is not: the worker read
+-- the state after the edit at 9. One stale guard rejects the whole
+-- ticket, including every member of a page (idiom 7).
 let stale_replies = checks(k, (t, pin)) * latest(k, stamp) * @lt(pin, stamp)
     |- (t, ()) | distinct;
 let owners = replies(t, owner) * !stale_replies(t, _) |- (t, owner);
-
--- Place in the program
---   intake and validation   wire_replies pairs a ticket with its owner
---   guards                  edits and the checks required by each ticket
---   nodes and admission     consume surviving owners
---   research/ddir/guards    can supply just these relations in isolation

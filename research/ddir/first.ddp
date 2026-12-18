@@ -1,52 +1,57 @@
--- Can we book a price that lasts for only one timestamp?
+-- research/ddir/first.ddp: capture an offer that lasts one epoch
 --
--- An instruction asks us to book when its conditions are met. An offer
--- pairs the instruction ID with terms we could accept, such as a price.
--- A cut is the state after all changes at one timestamp. We want the
--- first cut where there is exactly one offer for the instruction.
+-- Can the dataflow act on a row that exists for a single source time,
+-- with no worker involved? This standalone program keeps the first
+-- unambiguous offer for each instruction, forever. first.py feeds it from
+-- a real indexed Materialize view, and test_probes.py from fixtures.
+-- See src/mz_workflows/runtime/types.ddp for the vocabulary.
 --
--- An instruction X sees a price of $4 at 7. At 8 the offer disappears.
--- A worker that first connects at 9 should still find X booked at $4.
--- Unlike stable.ddp, no minimum duration is required.
+-- Inputs    offers, stamp
+-- Outputs   captured
+--
+-- Example. Instruction A17 sees one offer of $4 at 7. At 8 the offer is
+-- gone. A reader at 9 still finds A17 captured at $4 from 7. Unlike
+-- stable.ddp, the offer need not last any minimum time.
 
--- 1. Which IDs have exactly one offer?
+-- 1. Offers with exactly one row
 --
---   offers   opaque instruction ID -> opaque terms
---   stamp    () -> time of this cut
---   counts   ID -> total copies
+--   offers   instruction ID -> terms    upstream removes unready offers
+--   stamp    () -> epoch                one pulse per changed source time
+--   counts   instruction ID -> copies
 --
--- Identical copies are still ambiguous. Consolidate all edits at one time
--- before deciding. A retraction and addition at 7 can leave exactly one
--- offer regardless of their order on the wire.
+-- Two identical offers are still ambiguous (idiom 6). Counting happens
+-- after all edits at one epoch, so a removal and an addition at 7 leave
+-- one offer whatever their order on the wire.
 type Bytes = List(int);
 let offers = input "offers" : (Bytes, Bytes);
 let stamp = input "stamp" : ((), int);             -- one pulse per changed source time
 let counts = offers | map((id, _) -> (id, ())) | count;
 
--- 2. Has this instruction ever won?
+-- 2. First capture per instruction
 --
---   time   offers for X   prior on entry   fresh    won
---     6    $4, $4               .            .       .
---     7    $4                   .           $4      ($4,7)
---     8    none               ($4,7)         .       .
---     9    $3                 ($4,7)         .       .
+--   prior   instruction ID -> (terms, epoch)    captures before this epoch
+--   fresh   () -> (ID, terms)                   unique, never captured
+--   won     instruction ID -> (terms, epoch)    captured now
 --
--- The unit key pairs each new match with the single stamp. Reusing X
--- for a new instruction would suppress it too. Give each lifetime its own ID.
+--   epoch   offers for A17   prior      fresh   won
+--     6     $4, $4             .          .      .
+--     7     $4                 .         $4     ($4, 7)
+--     8     none             ($4, 7)      .      .
+--     9     $3               ($4, 7)      .      .
+--
+-- The unit key pairs every new capture with the single stamp row. An ID
+-- names one instruction's lifetime: reusing it would stay suppressed.
 var prior : (Bytes, (Bytes, int));
 let fresh = offers(id, v) * counts(id, 1) * !prior(id, _) |- ((), (id, v));
 let won = fresh | join(stamp, (_, ((id, v), t)) -> (id, (v, t)));
 
--- 3. Freeze the terms.
+-- 3. Captures that outlive their offer
 --
--- closing adds this cut's winners to the opening state. The output exposes
--- them immediately. Feedback excludes them from fresh at the next timestamp.
--- A price change can retract an offer without retracting the booking.
+--   captured   instruction ID -> (terms, epoch)
+--
+-- The output includes this epoch's winners at once. From the next epoch
+-- prior excludes them from fresh, even if no input changes. Removing the
+-- offer later never removes the capture.
 let closing = prior + won;
 set prior = closing;
 output "captured" = closing;
-
--- Place in the experiment
---   The upstream view decides eligibility and removes unready offers.
---   The harness sends signed offer changes and a source timestamp.
---   The captured output preserves the first unambiguous answer per ID.

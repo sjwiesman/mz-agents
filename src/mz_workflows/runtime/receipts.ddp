@@ -1,116 +1,106 @@
--- Which results can a worker rely on?
+-- receipts.ddp: saved declarations and the receipt index
 --
--- A provider is a service such as a shipping company. A declaration tells
--- us what the workflow wants the provider to do. The shipment we track is
--- the resource. The requested shipping details are its target. One attempt
--- to apply those details has an operation ID. A receipt records the result
--- of an operation, including a definitive refusal.
+-- A workflow declares actions and later reads their receipts. This file
+-- saves each declaration on its node, together with what the caller
+-- expects from it. It keeps the current receipt of every resource,
+-- publishes the receipts lookup that workers read, and reports the sites
+-- whose receipt no longer matches what the caller saw.
 --
--- The workflow and the key of its input row identify the owner. Within
--- one call, each read, declaration or use of a result has a numbered
--- position called a site. Consuming a receipt means using its answer.
+-- Uses      wire_intents, wire_receipt_uses (intake.ddp), owners
+--           (resolver.ddp), touched, reach::keep (nodes.ddp), external
+--           (delivery.ddp), local_records, watched, forward_names
+--           (allocations.ddp), preliminary (admission.ddp)
+-- Provides  Outcome, Expectation, Operation, Request, Intent, Record,
+--           capabilities, sagas, attached_uses, by_resource, applied,
+--           active, failures, permanent, stable, receipt_issues,
+--           collisions, receipts
 --
--- A17 declares a shipment at position 1, reads West at 2 and consumes the
--- shipment receipt at 3. B9 may later ask for the same shipment. Keep three
--- questions separate. What did A17 ask for? What actually happened? Who
--- may rely on that answer or reverse it?
+-- Example. ship(A17) declares a label from the carrier at site 1, reads
+-- West at site 2 and uses the label's receipt at site 3. The resource is
+-- A17's label. The carrier bought it as operation X. If West changes, the
+-- read at 2 is the first broken site, so the repair starts there.
 
--- 1. What evidence would justify the next line of user code?
+-- 1. What the caller expects
 --
--- A read-only request is an observation. An action can change the world.
--- A hold asks to maintain a state while it is wanted. A commit asks for
--- a permanent action. Each can succeed or receive a refusal.
+--   Declared   the call declared the action and did not use an answer
+--   Waiting    the call stopped to wait for an answer
+--   Consumed   the call used an answer
 --
---   Declared   no answer used
---   Waiting    evaluation stopped for lack of an answer
---   Consumed   an action operation ID or an observation outcome was used
---
--- Two actions returning identical bytes can be different operations.
--- An observation instead depends on its outcome, including the refusal tag.
+-- An action is identified by its operation ID: two operations can return
+-- the same bytes. An observation is identified by its outcome, including
+-- whether it was a refusal.
 enum Outcome = Success Json | Refusal Text;
 enum Evidence = Applied Text | Observed Outcome;
 enum Expectation = Declared | Waiting | Consumed Evidence;
 
--- The order fixes the integer tags used on the wire. Promotion makes an
--- existing hold permanent. Undo removes a hold. Sample asks for a physical
--- count and takes a separate path through delivery.
+-- The declaration order fixes the integer tags on the wire.
 enum Operation = Observe | Maintain | Commit | Promote | Undo | Sample;
 
--- A request includes the business key, target and registered update mode.
--- delay carries the observation lifetime or promotion timing. The intent
--- adds the resource index, site and expectation specific to this execution.
+--   Request   kind, action name, business key, target, update, delay
+--   Intent    the site, resource, request and expectation
+--
+-- update is 1 when the action may replace an existing hold. delay is the
+-- observation's lifetime or, for a commit, how long a hold must exist
+-- before it can be promoted.
 struct Request = { kind: Operation, name: Text, key: Text, target: Text, update: int, delay: Millis };
 struct Intent = { position: int, resource: Text, request: Request, expectation: Expectation };
 
--- The runtime code forwarding worker facts is the relay. It supplies
--- the trusted resource and target. Deployment supplies capabilities,
--- the permitted operations keyed by (is observation, name). The time
--- to live (ttl) limits reuse. A missing observation has tag 0, a value
--- 1 and a refusal 2, including an empty refusal string.
+--   capabilities   (is observation, name) -> (update, ttl)
+--
+-- Deployment registers every action and observation. In WireIntent,
+-- observed is 0 for no outcome, 1 for a value and 2 for a refusal, and
+-- expected holds the operation ID or the observed bytes.
 struct DeclarationInput = { kind: int, name: Text, key: Text, target: Text, delay: Millis };
 struct Capability = { update: int, ttl: Millis };
 let capabilities = input "capabilities" : ((int, Text), Capability);
 struct WireIntent = { position: int, resource: Text, request: DeclarationInput, awaited: int, expected: Text, observed: int };
 
--- 2. Where did the caller first depend on this action?
+-- 2. Declarations and their first use
 --
--- A ticket orders a worker reply within its batch. A question pairs
--- a function and its arguments. We save its facts together in a node.
--- The outermost call is the root. In the example op X is the operation
--- that created the shipment.
+--   receipt_uses   (ticket, question, declaration site) -> (use site, op)
+--   earliest       the same key -> the smallest use site
+--   declarations   (ticket, question, declaration site) -> WireIntent
+--   untouched      declarations with no use
 --
---   receipt_uses   (ticket, question, declaration 1) -> (site 3, op X)
---                                                  -> (site 5, op X)
---   earliest       same key                         -> (site 3, op X)
---
--- Preserve untouched declarations. For a consumed action place the evidence
--- at 3. If West changes at 2, that earlier read must win the repair order.
+-- Label declared at 1 and used at 3 and 5: earliest is (3, X). The saved
+-- intent moves to site 3, because that is where losing the receipt could
+-- first change the call's path. A read of West at 2 still comes first.
 let receipt_uses = wire_receipt_uses;
 let earliest = receipt_uses | min;
 let declarations = wire_intents
     | map((t, (q, v : WireIntent)) -> ((t, q, v.position), v));
 let untouched = declarations(k, v) * !earliest(k, _) |- (k, v);
 
--- consumed_inputs retains the declaration key for this join but writes the
--- use position into the payload. A declaration can exist for a long time
--- before its answer affects the caller's control flow.
+-- consumed_inputs   the used declarations, with the use site and op
 let consumed_inputs = declarations | join(earliest, (k, ((_, r, req, wait, _, _), (pos, op))) ->
     (k, (pos, r, req, wait, op, 0)));
 
--- Ordinary commits can adopt a compatible hold immediately. Give them zero
--- promotion delay. A saga is a sequence of actions with registered ways
--- to undo earlier successes if a later action fails. An acquisition is
--- a success the saga itself obtained. Keep the original terms so we can
--- tell which saga earned the right to reverse it.
+--   sagas         workflow -> ()    deployment marks saga workflows
+--   incoming      ticket -> (question, declaration)
+--   commitments   commits (kind 2) outside saga workflows
+--   adopt         the same commits with delay 0
+--
+-- An ordinary commit may adopt a matching hold at once. A saga keeps the
+-- declared delay, so it can tell which success it acquired itself.
 let sagas = input "sagas" : (Text, ());
 let incoming = untouched + consumed_inputs
     | map(((t, q, _), v) -> (t, (q, v)));
 let commitments = incoming(t, ((fn, args), (pos, r, (2, name, key, target, delay), wait, v, tag)))
     * !sagas(fn, _) |- (t, ((fn, args), (pos, r, (2, name, key, target, delay), wait, v, tag)));
-
---   incoming      ticket -> (question, declaration or use)
---   commitments   commits whose function is absent from sagas
---   adopt         those same requests with immediate adoption enabled
---
--- The subtraction below removes the old terms before adding their
--- replacement. Each declaration contributes one intent either way.
 let adopt = commitments | map((t, (q, (pos, r, (kind, name, key, target, _), wait, v, tag))) ->
     (t, (q, (pos, r, (kind, name, key, target, 0), wait, v, tag))));
 
--- 3. Recover a typed Intent.
+--   intents   ticket -> (question, Intent)
 --
--- Move the capability lookup ahead of construction. For an observation,
--- the tag tells us whether an outcome exists. For an action, nonempty
--- operation bytes prove use. Without either, awaited distinguishes a wait
--- from a declaration that let the worker continue.
+-- Subtracting commitments and adding adopt swaps the terms; each
+-- declaration still gives one intent. The capability join supplies
+-- update and the observation lifetime.
 --
---   observed tag   expected bytes   awaited   resulting expectation
---        2              empty           0       Consumed(Observed(Refusal))
---        0              empty           1       Waiting
---        0              empty           0       Declared
---
--- The last two lines use unanswered. A consumed action instead has a
--- nonempty operation ID even when its returned JSON value is null.
+--   observed   expected    awaited   expectation
+--      2        refusal       .      Consumed(Observed(Refusal))
+--      0         op X         .      Consumed(Applied(X)), for an action
+--      0        empty         1      Waiting
+--      0        empty         0      Declared
 let intents = incoming - commitments + adopt
     | map((t, (q, (position, resource, (kind, name, key, target, delay), awaited, expected, observed))) ->
         (((kind, 0) eq, name), (t, q, position, resource, kind, key, target, delay, awaited, expected, observed)))
@@ -127,109 +117,107 @@ let intents = incoming - commitments + adopt
             expectation = (present, evidence inject Consumed, unanswered) select
         })));
 
---   uses            NodeKey -> Intent
---   offered         replacements from winning tickets
---   carry           old intents outside the touched set
---   attached_uses   surviving intents on reachable nodes
+-- 3. Intents saved on the graph
 --
--- A replacement that declares nothing still clears the earlier intents.
--- Index by resource so different owners asking for one shipment can meet.
+--   uses            NodeKey -> Intent    saved at the start of the epoch
+--   offered         NodeKey -> Intent    from surviving tickets
+--   attached_uses   NodeKey -> Intent    on reachable nodes, after both
+--   by_resource     resource -> (NodeKey, site, Request, Expectation)
+--
+-- Idiom 2 with touched: a rerun that declares nothing clears the node's
+-- old intents. by_resource lets owners asking for one resource meet.
 var uses : (NodeKey, Intent);
 let offered = owners | join(intents, (_, (o, (q, intent))) -> ((o, q), intent));
 let carry = uses - (uses(n, intent) * touched(n, _) |- (n, intent));
 let attached_uses = carry + offered | join(reach::keep, (n, (intent, _)) -> (n, intent));
 set uses = attached_uses;
-
---   by_resource   shipment -> ((A17, root), 3, request, Consumed(X))
---
--- Both issuance and invalidation consult this index. A second owner
--- asking for shipment produces a separate value under the same key.
 let by_resource = attached_uses | map((n, intent : Intent) ->
     (intent.resource, (n, intent.position, intent.request, intent.expectation)));
 
--- 4. What state did the provider leave behind?
+-- 4. Current state of each resource
 --
---   settled   resource -> Record
+--   Record     owner, request, operation ID, outcome, since, expires
+--   settled    resource -> Record    outcomes recorded this epoch
 --
--- Settlement records a definitive outcome. An external reply enters
--- the receipt index at settlement. A local allocation at 7
--- changes balances immediately but its record joins here at 8. That one
--- timestamp of feedback separates choosing an allocation from observing it.
+-- delivery.ddp settles provider replies at the reply epoch. A local
+-- action chosen at 7 changes balances at 7, but its record arrives here
+-- at 8 through local_records. That keeps choosing an allocation and
+-- observing it in different epochs.
 struct Record = {
     owner: Owner, request: Request, operation: Text,
     outcome: Outcome, since: Millis, expires: Millis
 };
 var local_records : (Text, Record);
-
--- local_records holds the prior timestamp's local verdicts. The external
--- branch already has the provider's authoritative reply at this time.
 let settled = external + local_records;
 
--- Assume one settlement per resource at a time. A successful write replaces
--- the old receipt. A successful undo removes it without inserting another.
--- An observation caches either outcome. A failed replacement must leave the
--- previously applied state intact, so it takes the refusal path below.
+--   applied   resource -> Record    observations, and successful actions
+--
+-- At most one settlement per resource per epoch is assumed. A refused
+-- action leaves the earlier state in place, so it is not applied.
 var records : (Text, Record);
 let applied = settled | filter((_, r : Record) ->
     ((r.request.kind, () inject Observe) eq, r.outcome match (Success (_ -> 1), Refusal (_ -> 0))) any);
 
---   previous_receipts  earlier records except resources updated now
---   keep_receipts      the current applications that leave state behind
---   receipts           both sets before expiry
+--   records   resource -> Record    the state at the start of the epoch
+--   receipts  resource -> Record    after this epoch's applications
+--   active    the same, minus records whose expiry has come
+--
+-- Idiom 2: an applied record replaces the old one. A successful undo
+-- removes the old record and adds nothing. Idiom 4: a record with
+-- expires 32 disappears at 32; zero means it never expires. The delayed
+-- copy carries the exact record, so it removes only that record.
 let previous_receipts = records - (records(r, v) * applied(r, _) |- (r, v));
 let keep_receipts = applied | filter((_, r : Record) -> (r.request.kind, () inject Undo) ne);
 let receipts = previous_receipts + keep_receipts;
-
--- An expiry of 30 retracts the receipt at 30. Zero means no scheduled
--- retraction. An earlier replacement also retracts the pending expiry.
---
--- expiring carries the original Record through delay. Retraction must
--- remove those exact bytes, even if the resource has since been reused.
 let expiring = receipts | filter((_, r : Record) -> (r.expires, 0) gt);
 let active = receipts - (expiring | delay((_, r : Record) -> r.expires));
 set records = active;
 
--- 5. When is an old refusal still useful?
+-- 5. Refusals worth keeping
 --
--- Suppose a local hold needs three units with two available. The failed
--- target must be visible without destroying an earlier successful hold.
+-- ship(A17) asks to hold three truck spaces where two are free. The
+-- refusal must be readable without erasing an earlier successful hold.
+--
+--   refused    resource -> Record    refusals kept from earlier epochs
+--   rejected   resource -> Record    refusals settled now
 var refused : (Text, Record);
 let rejected = settled - applied;
 
 --   watched     resource -> (partition, supply, price, used, held)
---   snapshots   same tuple -> ()
---   stable      exactly matching snapshots by resource
+--   snapshots   (partition, supply, price, used, held) -> ()   now
+--   stable      resource -> snapshot that still matches exactly
 --
--- A change to any watched partition refreshes the resource. A successful
--- application also clears the saved failure. An external refusal with no
--- watched partition cannot expire through this comparison alone.
+-- allocations.ddp records the balances a refused local hold saw. When
+-- any of them changes, for example a restock, the refusal is forgotten
+-- and the hold can be tried again. An external refusal has no watched
+-- partition, so only a success can clear it.
 var watched : (Text, (Partition, int, int, int, int));
 let snapshots = preliminary | map((k, (a, p, n, h)) -> ((k, a, p, n, h), ()));
 let stable = watched | map((r, snap) -> (snap, r)) | join(snapshots, (snap, (r, _)) -> (r, snap));
 
---   rejected      action refusals in this cut
---   refresh       resources whose saved snapshot no longer matches
---   forgotten     refreshed resources and successful applications
---   refused_now   prior refusals plus new ones before forgetting
+--   refresh     resource -> ()    a watched balance changed
+--   forgotten   resource -> ()    refreshed or successfully applied
+--   failures    resource -> Record    refusals still in force
 --
--- Filtering the combined set lets a restock invalidate a refusal in the
--- very cut that its local record first becomes visible.
+-- Filtering old and new refusals together lets a restock clear a refusal
+-- in the same epoch it is first recorded.
 let refresh = watched - stable | map((r, _) -> (r, ())) | distinct;
 let forgotten = refresh + (applied | map((r, _) -> (r, ()))) | distinct;
 let refused_now = refused + rejected;
 let failures = refused_now(r, v) * !forgotten(r, _) |- (r, v);
 set refused = failures;
 
--- 6. Which audience can see the result?
+-- 6. Who can read a receipt
 --
---   record                          key kind          audience
---   ordinary hold or observation    original          owner
---   refused commit                  Commit            shared
---   applied commit or promotion     Commit            shared
---   same permanent success          Maintain          shared
+--   record                          looked up as     visible to
+--   hold or observation             its own kind     its owner
+--   refused commit                  Commit           everyone
+--   successful commit or promote    Commit           everyone
+--   successful commit or promote    Maintain         everyone
 --
--- A successful permanent shipment satisfies a later request to keep the
--- same shipment. A refused commit makes no such promise about a hold.
+-- A label bought for A17 is a fact for every owner. A permanent success
+-- also satisfies a request to hold the same target. A refused commit
+-- promises nothing about a hold.
 enum Audience = Shared | Private Owner;
 struct ReceiptKey = { resource: Text, target: Text, kind: Operation, audience: Audience };
 struct Answer = { operation: Text, success: int, value: Text, acquired_by: Owner };
@@ -239,9 +227,7 @@ let permanent = active | filter((_, r : Record) ->
 let shared_commits = permanent + (failures | filter((_, r : Record) -> (r.request.kind, () inject Commit) eq));
 let scoped = outcomes - shared_commits;
 
--- outcomes includes active records and refusals. shared_commits selects
--- the records to index under Commit. scoped keeps the rest under the
--- original owner. Only permanent successes get a second lookup key.
+--   visible   ReceiptKey -> Record
 let visible = (scoped | map((r, v : Record) ->
         ((r, v.request.target, v.request.kind, v.owner inject Private), v)))
     + (shared_commits | map((r, v : Record) ->
@@ -249,27 +235,24 @@ let visible = (scoped | map((r, v : Record) ->
     + (permanent | map((r, v : Record) ->
         ((r, v.request.target, () inject Maintain, () inject Shared), v)));
 
--- Reading a shared commit does not make B9 the acquiring saga. Recover
--- the original workflow and require both saga registration and a known
--- forward action before carrying its owner as a possible grantee.
+--   grantable   shared commits a saga may later undo
+--
+-- Only the owner that made the commit may undo it, and only if it is a
+-- saga and the action has a registered inverse. B9 reading A17's label
+-- learns the outcome but gains no right to undo it.
 let grantable = visible((r, target, Commit(), Shared()), v) |- (r, (target, v))
     | map((r, (target, v : Record)) -> (v.owner.workflow, (r, target, v)))
     | join(sagas, (_, ((r, target, v : Record), _)) -> (v.request.name, (r, target, v)))
     | join(forward_names, (_, ((r, target, v : Record), _)) ->
         ((r, target, () inject Commit, () inject Shared), v));
 
---   receipts   (resource, target, kind ordinal, scope) -> Answer
+--   receipts   (resource, target, kind tag, scope owner) -> Answer
 --
--- The empty owner encodes shared scope. A failed operation carries no
--- grantee. The relay compares a nonempty grantee to the active owner before
--- issuing a compensation handle. Both lookup paths use this same index.
---
---   grantable         shared commit and registered reversible action
---   ordinary_answers  every other visible answer
---   receipt_answers   both sets with the prospective grantee attached
---
--- Only the commit key can carry acquired_by. A lookup of the same success
--- through the Maintain key receives the value without the right to undo.
+-- The empty owner means shared. acquired_by names the owner allowed to
+-- undo, and is empty for a refusal or an ordinary answer. The relay
+-- compares it with the asking owner before handing out an undo right.
+-- Only the Commit key carries it; the Maintain key gives the same value
+-- without the right.
 let ordinary_answers = visible - grantable;
 let receipt_answers = (ordinary_answers | map((k, v) -> (k, (v, ("", "")))))
     + (grantable | map((k, v : Record) -> (k, (v, v.owner))));
@@ -279,14 +262,15 @@ output "receipts" = receipt_answers | map(((r, target, kind, audience), (v : Rec
     let acquired_by = (success, grantee, ("", "")) select in
     ((r, target, kind enlist unweave .0 head, scope), Answer { operation = v.operation, success, value, acquired_by }));
 
--- 7. Would a repeat read justify the same continuation?
+-- 7. Sites whose receipt changed
 --
---   personal, public_reads   receipt key -> ((node, position), expectation)
---   available                site -> (saved expectation, current evidence)
+--   awaited        by_resource rows that waited for or used an answer
+--   personal       ReceiptKey (own scope) -> ((NodeKey, site), expectation)
+--   public_reads   the same, under the shared scope
+--   available      (NodeKey, site) -> (expectation, current evidence)
 --
--- Probe the same two scopes used at fetch. Waiting differs from any actual
--- answer, so arrival wakes a waiter. A consumed action compares operation
--- identity. An observation compares the tagged outcome.
+-- These are the two scopes a worker's lookup tries. A waiting site
+-- differs from any real answer, so an arriving receipt wakes it.
 let awaited = by_resource | filter((_, (_, _, _, expectation)) -> (expectation, () inject Declared) ne);
 let personal = awaited | map((r, ((o, q), pos, req : Request, e)) ->
     ((r, req.target, req.kind, o inject Private), (((o, q), pos), e)));
@@ -294,33 +278,24 @@ let public_reads = personal | map(((r, target, kind, _), slot) -> ((r, target, k
 let available = personal + public_reads | join(visible, (k : ReceiptKey, ((slot, e), v : Record)) ->
     (slot, (e, ((k.kind, () inject Observe) eq, v.outcome inject Observed, v.operation inject Applied) select)));
 
--- mismatch catches changed or newly present answers. lost catches a
--- consumed answer that vanished entirely, for example at expiry. A missing
--- answer to a still-pending wait triggers neither path.
+--   mismatch         (NodeKey, site) -> ()    the answer now differs
+--   lost             (NodeKey, site) -> ()    a used answer vanished,
+--                                             for example at expiry
+--   receipt_issues   either reason
+--
+-- A wait with no answer yet triggers neither. Subtracting read_back
+-- assumes one visible answer per site; both lookups reject ambiguity.
 let read_back = available | map((np, _) -> (np, ()));
 let mismatch = available | filter((_, (expected, actual)) -> (expected, actual inject Consumed) ne)
     | map((np, _) -> (np, ()));
 let consumed = attached_uses(n, Intent { position, expectation = Consumed(_), .. }) |- ((n, position), ());
 let lost = consumed - (consumed(np, ()) * read_back(np, _) |- (np, ()));
-
--- read_back records positions with any current witness. Subtracting it
--- from consumed assumes a unique visible answer at each position. Both
--- lookup paths reject ambiguity. receipt_issues combines the two ways a
--- previously justified continuation can cease to hold.
 let receipt_issues = mismatch + lost | distinct;
 
--- Finally count non-observation declarations across all attached nodes of
--- one owner. A root and helper can each be locally well formed yet declare
--- the same resource. collisions prevents that root from publishing.
+--   collisions   owner -> ()    two attached nodes act on one resource
+--
+-- The root and a helper can each be well formed yet both declare A17's
+-- label. Such an owner cannot publish or act. Observations never collide.
 let collisions = by_resource | filter((_, (_, _, req : Request, _)) -> (req.kind, () inject Observe) ne)
     | map((r, ((o, _), _, _, _)) -> ((o, r), ())) | count
     | filter((_, n) -> (n, 1) gt) | map(((o, _), _) -> (o, ())) | distinct;
-
--- Place in the program
---   intake      sends declarations once and cites them at later use sites
---   nodes       supplies touched nodes and reachability
---   delivery    provides external settlements
---   allocations feeds local records back one timestamp later
---   providers   compares outstanding requests to applied state and failures
---   workers     peek receipts directly or import it into waits.ddp
---   graph       receives changed evidence by site and collisions by owner

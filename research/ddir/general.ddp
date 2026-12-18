@@ -1,52 +1,66 @@
--- Why can choosing a winner independently for each key reject a valid write?
+-- research/ddir/general.ddp: optimistic writes with arbitrary read sets
 --
--- A proposal lists keys it read and keys it wants to write together.
--- A ticket numbers one proposal within an epoch, the batch of changes
--- at one timestamp. Lower ticket numbers go first. A dot in the table
--- means the proposal reads no keys.
+-- Why can't each key simply pick its own winner? A ticket that loses one
+-- key loses all its writes, and a later ticket may depend on that. This
+-- program resolves tickets that read and write any keys, in ticket order,
+-- without a worker. probes.py joins it to types.ddp. test_resolver.py
+-- compares it with a serial oracle and guards.py measures it. The
+-- installed resolver.ddp handles a narrower case, guards on one owner.
 --
--- At epoch 7 all three tickets start from an empty store.
+-- Inputs    accesses
+-- Outputs   current, retry
 --
---   ticket    reads     writes
---      1        .          X
---      2        .          X,Y
---      3        Y          Z
+-- Example. At epoch 7 the store is empty and three tickets arrive. A dot
+-- means no keys.
 --
--- Ticket 1 wins X, so ticket 2 cannot write Y either. Ticket 3 may rely on
--- Y being absent. A per-key minimum would still give Y to ticket 2 and
--- spuriously reject ticket 3. This probe handles arbitrary read and write
--- sets. The installed workflow resolver exploits a narrower ownership rule.
+--   ticket   reads   writes
+--     1        .       X
+--     2        .       X, Y
+--     3        Y       Z
+--
+-- Serially, 1 wins X, so 2 loses and writes nothing, so 3 correctly read
+-- Y as absent. Picking a winner per key would give Y to ticket 2 and
+-- wrongly reject ticket 3.
 
--- 1. What did each ticket assume?
+-- 1. Accesses
 --
--- AccessKey separates namespace and key bytes so punctuation inside a key
--- cannot change its identity. The writes bit distinguishes reading from
--- replacing. Access carries the seen version, proposed epoch and payload.
+--   AccessKey   (ticket, (namespace, key), writes bit)
+--   Access      (seen, epoch, value)
+--
+--   accesses   AccessKey -> Access    one pulse per read or write
+--
+-- seen is the last epoch the ticket could observe. Namespace and key stay
+-- separate fields, so punctuation in a key cannot change its identity.
 struct AccessKey = { ticket: Ticket, key: (Text, Text), writes: int };
 struct Access = { seen: Epoch, epoch: Epoch, value: Text };
 let accesses = input "accesses" : (AccessKey, Access);
 
---   heads   (namespace, key) -> (latest winning epoch, value)
+--   heads   (namespace, key) -> Head    last winning write (idiom 1)
 --
--- This root variable carries the previous closing state. An absent key
--- acts like version zero. Zero is the right guard for a first write.
+-- A key with no head acts as version zero, so seen = 0 is the guard for
+-- a first write.
 struct Head = { version: Epoch, value: Text };
 var heads : ((Text, Text), Head);
 
--- Every access contributes a check, including a write. Only writes
--- contribute new heads. Keep them grouped by ticket so a failed read can
--- withdraw every proposed write at once.
+--   checks   (namespace, key) -> (ticket, seen)    every access, writes too
+--   writes   ticket -> (key, Head)                 what a winner installs
+--
+-- writes is keyed by ticket so a failed check withdraws all of a ticket's
+-- writes together.
 let checks = accesses | map((a : AccessKey, read : Access) -> (a.key, (a.ticket, read.seen)));
 let writes = accesses
     | filter((a : AccessKey, _) -> (a.writes, 1) eq)
     | map((a : AccessKey, write : Access) ->
         (a.ticket, (a.key, Head { version = write.epoch, value = write.value })));
 
--- 2. Which assumptions already fail against the opening state?
+-- 2. Tickets that fail before competing
 --
--- A newer head defeats a ticket even when the payload has returned to its
--- old value. At epoch 7 a snapshot of 7 is still open. future rejects it
--- and later snapshots. negative rejects versions below zero.
+--   stale      a head is newer than seen, even if its value is unchanged
+--   future     seen is not before the ticket's own epoch
+--   negative   seen is below zero
+--
+-- Only a closed epoch is a valid snapshot. At epoch 7, seen = 7 is still
+-- open, so future rejects it.
 let stale = checks
     | join(heads, (_, ((t, seen), head : Head)) -> (t, (seen, head.version)))
     | filter((_, (seen, version)) -> (seen, version) lt)
@@ -58,16 +72,21 @@ let negative = checks
     | filter((_, (_, seen)) -> (seen, 0) lt)
     | map((_, (t, _)) -> (t, ()));
 
--- 3. Which earlier winners invalidate later tickets?
+-- 3. Conflicts within the epoch
 --
---   round   retry on entry    accepted writes by ticket    retry next
---     1          .                   1,2,3                    2,3
---     2         2,3                    1                       2
---     3          2                    1,3                      2
+--   accepted    ticket -> (key, Head)    writes of tickets not retrying
+--   winners     key -> ticket            tentative writer of each key
+--   conflicts   ticket -> ()             an earlier ticket writes a key
+--                                        this ticket reads or writes
 --
--- winners indexes tentative writes by key. conflicts only looks at smaller
--- ticket numbers. Once a prefix settles the next verdict is fixed. The
--- number of tickets bounds the rounds even when a rejection is retracted.
+--   round   retry on entry   accepted   retry next
+--     1           .            1,2,3        2,3
+--     2          2,3             1           2
+--     3           2             1,3          2
+--
+-- Only smaller tickets can veto. Once every smaller ticket is settled a
+-- ticket's verdict is fixed, so the number of tickets bounds the rounds
+-- even when a veto is later retracted, as ticket 3's is.
 resolve: {
     let accepted = writes - (writes(t, change) * retry(t, _) |- (t, change));
     let winners = accepted | map((t, (k, _)) -> (k, t));
@@ -76,28 +95,27 @@ resolve: {
         | filter((t, winner) -> (winner, t) lt)
         | map((t, _) -> (t, ()));
 
-    -- A losing ticket may fail several checks. Subtract its writes just once.
+    -- Idiom 7: a ticket's writes are subtracted once, however many
+    -- reasons it has to retry.
     set retry = stale + future + negative + conflicts | distinct;
 }
 
--- 4. Close the epoch.
+-- 4. The closing state
 --
--- changed has at most one winner per key. Remove its old head exactly once,
--- even if the bytes agree. The new version is evidence of the write.
+--   changed    key -> Head    at most one winner per key
+--   replaced   key -> old Head
+--
+-- The old head is removed even when the new value is the same bytes. The
+-- new version is what tells later readers a write happened.
 let changed = resolve::accepted | map((_, (k, head)) -> (k, head));
 let replaced = heads | join(changed, (k, (old, _)) -> (k, old));
 let closing = heads - replaced + changed;
 
--- On the next timestamp the access pulses disappear. heads retains X and
--- Z at version 7. Y remains absent. An idle epoch preserves all three facts.
+-- The accesses are pulses and vanish next epoch. The heads keep X and Z
+-- at version 7 and leave Y absent. An empty epoch changes nothing.
 set heads = closing;
 
--- current exposes persistent heads. retry reports the losing ticket in
--- this cut so the serial comparison can check both kinds of output.
+--   current   key -> Head      the heads after this epoch
+--   retry     ticket -> ()     losers in this epoch
 output "current" = closing;
 output "retry" = resolve::retry;
-
--- Place in the experiment
---   probes.py supplies the shared vocabulary from runtime/types.ddp.
---   Each access is a read or proposed write for one ticket.
---   The comparison oracle observes both current heads and retry tickets.

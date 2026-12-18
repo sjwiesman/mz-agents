@@ -1,32 +1,48 @@
--- Has the same price stayed available long enough?
+-- research/ddir/stable.ddp: capture an offer that stays unchanged long enough
 --
--- An offer pairs a request ID with terms we can accept. Here the terms
--- are just a price. One tick is a unit of source time. A run is the
--- uninterrupted time for which a particular offer stays available.
+-- Can the dataflow wait until an offer has held the same terms for a
+-- minimum time, without visiting every offer at every epoch? This
+-- standalone program schedules each run's completion with delay.
+-- test_probes.py checks it against a simple model, and dwell.py compares
+-- it with a version that joins every offer with the clock. Both swap the
+-- duration of two ticks for another. See types.ddp for the vocabulary.
 --
--- Suppose offer 8 first costs 40 at time 5. At exactly 7 it changes to 35.
--- The two-tick requirement applies to the terms a worker would actually
--- accept. Even a better price starts another run.
+-- Inputs    offers, stamp
+-- Outputs   captured
+--
+-- Example. Offer 8 costs 40 from time 5. At exactly 7 it changes to 35.
+-- The 40 run would have qualified at 7, but it ends at 7, so it never
+-- does. The 35 run starts at 7 and is captured at 9 if unchanged.
 
--- 1. Which bytes belong in the offer?
+-- 1. Offers and the clock
 --
--- Include every term that must stay fixed. Leave out unrelated metadata
--- that would spuriously reset the clock. Upstream retracts the offer on
--- withdrawal, ambiguity or loss of readiness.
+--   offers   instruction ID -> payload    at most one per ID
+--   stamp    () -> epoch                  one pulse per source time
+--   Run      (payload, start)
+--
+-- The payload holds every term that must stay fixed, and nothing else:
+-- an unrelated field would restart the wait. Upstream removes an offer
+-- on withdrawal, ambiguity or loss of readiness.
 let offers = input "offers" : (int, int);
-let now = input "stamp" : ((), int);              -- source time, present once per cut
+let now = input "stamp" : ((), int);              -- source time, one pulse per cut
 type Run = (int, int);                      -- payload, start
 
--- 2. Preserve a start only across uninterrupted equality.
+-- 2. Runs of unchanged terms
 --
---   time    open_offers    continuing    starts      active
---     5         40              .         (40,5)     (40,5)
---     6         40            (40,5)        .        (40,5)
---     7         35              .         (35,7)     (35,7)
---     8         35            (35,7)        .        (35,7)
+--   runs          ID -> Run                    the current run (idiom 1)
+--   filled        ID -> (payload, start, at)   permanent captures
+--   open_offers   offers not yet captured
+--   continuing    same payload as the current run, keeping its start
+--   starts        new or changed payload, starting now
+--   active        ID -> Run                    the run after this epoch
 --
--- runs holds the current interval. filled remembers a permanent capture.
--- Match on both ID and payload. Only fresh starts need the timestamp row.
+--   epoch   open_offers   continuing   starts    active
+--     5         40             .       (40,5)    (40,5)
+--     6         40          (40,5)        .      (40,5)
+--     7         35             .       (35,7)    (35,7)
+--     8         35          (35,7)        .      (35,7)
+--
+-- Only new runs join the clock. Continuing runs need no timestamp.
 var runs : (int, Run);
 var filled : (int, (int, int, int));        -- payload, start, captured at
 let open_offers = offers(id, v) * !filled(id, _) |- (id, v);
@@ -36,23 +52,21 @@ let starts = fresh | join(now, (_, ((id, v), t)) -> (id, (v, t)));
 let active = continuing + starts;
 set runs = active;
 
--- 3. Schedule a change rather than visiting every offer at every cut.
+-- 3. Scheduled completion
 --
--- The time-5 addition is due at 7. Its retraction at 7 is also due at 7.
--- They cancel, including on that exact boundary. The second addition is
--- due at 9. If unchanged, it yields 8 -> (35,7,9) even when progress jumps
--- past 9 in one advance.
+--   mature     ID -> Run                     each run, moved to start + 2
+--   captured   ID -> (payload, start, at)
+--
+-- The 40 run is added at 5, due at 7, and removed at 7, also due at 7.
+-- The two cancel, including on that exact boundary. The 35 run is due at
+-- 9 and yields 8 -> (35, 7, 9), even if progress jumps past 9 at once.
 let mature = active | delay((_, (_, start)) -> (start, 2) add);
 let captured = mature | map((id, (v, start)) -> (id, (v, start, (start, 2) add)));
 
--- At the next time filled removes the offer from the open set. That ends
--- the active run and its mature contribution. The saved capture takes its
--- place. The first successful interval remains readable after withdrawal.
+-- 4. Captures that outlive their offer
+--
+-- From the next epoch filled removes the ID from open_offers, which ends
+-- its run and its scheduled copy. The capture stays after the offer goes.
 let closing = filled + captured;
 set filled = closing;
 output "captured" = closing;
-
--- Place in the experiment
---   The source supplies at most one eligible payload per instruction.
---   dwell.py varies the duration and compares scheduling with a clock join.
---   captured exposes the payload, start and time the requirement was met.

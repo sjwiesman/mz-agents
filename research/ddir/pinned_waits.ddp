@@ -1,26 +1,28 @@
--- Can two groups of requests share an index of results?
+-- research/ddir/pinned_waits.ddp: many wait groups in one query
 --
--- A wait group asks for several results that must be returned together.
--- Each recorded result is a receipt. DDIR calls the index of these rows
--- an arrangement. The assignment pin is the time at which the worker
--- must read that index. A commit asks for a permanent action and an
--- observation asks only to read something.
+-- Can one long-lived query answer many wait groups, each at its own pin?
+-- test_pinned.py loads this standalone program with two time coordinates,
+-- [pin, sequence], and binds receipts to the receipts lookup of the main
+-- program (receipts.ddp). Each group arrives at its assignment's pin and
+-- its own sequence number. The runtime instead runs src/mz_workflows/
+-- runtime/waits.ddp, one short query per group. See types.ddp for the
+-- vocabulary.
 --
--- Group 7 asks for a commit and an observation. Group 8 asks for the same
--- commit alone. Only the commit is present at the assignment pin.
+-- Inputs    receipts (bound to the main program), members
+-- Outputs   result
+--
+-- Example. Group 7 asks for A17's label commit and an observation. Group 8
+-- asks for the same commit alone. At the pin only the commit has a
+-- receipt, so group 8 is ready and group 7 is not.
 
--- 1. Keep the owner in the lookup key.
+-- 1. Receipt keys keep their owner
 --
--- The resource identifies what the request concerns. The target gives
--- the requested value. A workflow name and input key identify an owner.
--- Compensation means undoing an operation that owner previously acquired.
---
---   Question   (resource, target, kind, owner)
---   Answer     (operation, success bit, bytes, acquiring owner)
+--   Question   (resource, target, kind, owner)    a receipt key
+--   Answer     (operation ID, success bit, value, grantee)
 --   members    (group, position) -> Question
 --
--- The owner on the request determines private visibility. The owner in
--- the answer concerns compensation and plays no part in this probe's output.
+-- The owner in the key selects a private receipt. The grantee in the
+-- answer concerns compensation and is not part of this probe's result.
 type Text = List(int);
 type Owner = (Text, Text);
 type Question = (Text, Text, int, Owner);
@@ -28,36 +30,35 @@ type Answer = (Text, int, Text, Owner);
 let visible = input "receipts" : (Question, Answer);
 let members = input "members" : ((int, int), Question);
 
--- 2. Try the private and shared scopes.
+-- 2. Private and shared matches
 --
--- personal preserves the owner and public substitutes the empty owner.
--- Both carry the full position through the join. The probe assumes at
--- most one visible answer across the two scopes.
+--   personal   Question -> (group, position)    the owner's own key
+--   public     same, with the empty shared owner
+--   matches    (group, position) -> Answer
+--
+-- The probe assumes at most one answer across the two scopes. waits.ddp
+-- checks that assumption.
 let personal = members | map((position, key) -> (key, position));
 let public = members | map((position, (r, target, kind, _)) -> ((r, target, kind, ("", "")), position));
 let matches = personal + public | join(visible, (_, (position, answer)) -> (position, answer));
 
--- 3. Block exactly the affected group.
+-- 3. Blocks per group
 --
---   matches   (7,0) -> commit, (8,0) -> commit
---   absent    (7,1) -> ()
---   blocked   7 -> ()
---   ready     8 -> (0, commit)
+--   absent    (7, 1) -> ()          a member with no answer
+--   blocked   7 -> ()               a group with an absent member
+--   ready     8 -> (0, commit)      answers of complete groups
 --
--- A terminal refusal counts as an answer. A match in group 7 must never
--- cause the commit there to escape while its observation is missing.
+-- A refusal counts as an answer. The commit in group 7 has an answer, yet
+-- it must not escape while the observation is missing. The group is part
+-- of the key, so group 7's block leaves group 8 alone.
 let absent = members(position, _) * !matches(position, _) |- (position, ());
 let blocked = absent | map(((group, _), _) -> (group, ())) | distinct;
 let ready = matches((group, i), a) * !blocked(group, _) |- (group, (i, a));
 
--- Return terminal answers for group 8 and the missing position alone for
--- group 7. The -1 tag for missing is specific to this probe. The production
--- query also checks for ambiguous answers and carries acquisition rights.
+--   result   8 -> (0, operation, success bit, value)
+--            7 -> (1, "", -1, "")     a missing position, tagged -1
+--
+-- Unlike waits.ddp, this probe does not report ambiguous answers or carry
+-- the grantee.
 output "result" = (ready | map((group, (i, (op, ok, v, _))) -> (group, (i, op, ok, v))))
     + (absent | map(((group, i), _) -> (group, (i, "", -1, ""))));
-
--- Place in the experiment
---   The imported receipts relation has the scalar workflow's lookup shape.
---   A request supplies its group and member positions on a second time axis.
---   result reports readiness separately for each group. Compare the runtime
---   waits.ddp query, which isolates each group in a short-lived program.

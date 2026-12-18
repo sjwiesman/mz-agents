@@ -1,43 +1,42 @@
--- Can we test for stale reads without running a workflow?
+-- research/ddir/guards.ddp: drive the resolver with ready-made guards
 --
--- A ticket identifies one reply in a batch. Its owner is the workflow
--- and the key of its input row. A guard names a condition the reply
--- depends on, such as a price or the readiness of the source supplying
--- prices. A revision records when that condition changed.
+-- Can the installed stale-read check be measured on its own? probes.py
+-- places this adapter between types.ddp and resolver.ddp, so the test
+-- supplies the edits and checks that guards.ddp would derive from source
+-- rows and final proposals. test_resolver.py and guards.py compare it with
+-- general.ddp on the same traces.
 --
--- Ticket 3 read prices at 7. At 9 West changes. A reply at 10 depends on
--- both West and the readiness of prices. Either revision can defeat it.
+-- Uses      nothing beyond types.ddp
+-- Provides  wire_replies, edits, checks (read by resolver.ddp)
+--
+-- Example. Ticket 3 for (quote, A17) has pin 7 and depends on
+-- (rates, West) and on the readiness of rates. West is edited at 9, so
+-- resolver.ddp rejects ticket 3 at 10.
 
--- 1. Identify the proposer.
+-- 1. Replies
 --
---   replies   3 -> (quote,A17)
+--   replies   3 -> (quote, A17)
 --
--- The ticket number groups the checks below. The owner is the payload
--- that survives only if every guard succeeds.
+-- The owner passes through only if every check for ticket 3 passes.
 let wire_replies = input "replies" : (Ticket, Owner);
 
--- 2. Encode the same key on both sides.
+-- 2. One guard encoding for both sides
 --
---   (prices,West,0)   becomes RowRevision(prices,West)
---   (prices,empty,1)  becomes Readiness(prices)
+--   GuardInput   (source, key, readiness bit)
+--   (rates, West, 0)    becomes RowRevision(rates, West)
+--   (rates, empty, 1)   becomes Readiness(rates)
 --
--- The source-wide branch deliberately drops the key. One edit can therefore
--- invalidate readers of several different keys in the same source.
+-- The readiness form drops the key, so one source edit meets readers of
+-- every key in that source.
 struct GuardInput = { source: Text, key: Text, readiness: int };
+
+--   edits    RowRevision(rates, West) -> 9    a guard edited now
 let edits = input "edits" : (GuardInput, Epoch)
     | map(((s, k, ready), e) -> ((ready, s inject Readiness, (s, k) inject RowRevision) select, e));
 
--- 3. Attach the pin to each check.
+--   checks   RowRevision(rates, West) -> (3, 7)    ticket and pin
 --
---   edits    RowRevision(prices,West) -> 9
---   checks   RowRevision(prices,West) -> (3,7)
---
--- The resolver retains the latest edit past the edit pulse. Ticket 3 loses
--- even if West has already returned to its original value by time 10.
+-- resolver.ddp keeps the latest revision after the edit pulse ends, so
+-- ticket 3 loses even if West is back at $4 by 10.
 let checks = input "checks" : (GuardInput, (Ticket, Epoch))
     | map(((s, k, ready), v) -> ((ready, s inject Readiness, (s, k) inject RowRevision) select, v));
-
--- Place in the experiment
---   probes.py joins this adapter to types.ddp and resolver.ddp.
---   The harness supplies edits and checks normally derived by guards.ddp.
---   The resolver exposes surviving owners to the surrounding test.

@@ -1,62 +1,62 @@
--- Which job should the next available worker take?
+-- assignment.ddp: match waiting jobs to free slots
 --
--- A slot is a numbered worker connection. Demand is the set of jobs the
--- engine wants to run. A job either evaluates a workflow for one input row
--- or asks a provider, such as a carrier, to perform an operation. Pairing
--- a job with a slot creates an assignment. Its start time fixes the data
--- the worker sees, called its snapshot. We call that time the read pin.
+-- Demand lists every job the engine wants to run. This file keeps a queue
+-- of those jobs ordered by arrival, pairs the oldest jobs with the
+-- lowest-numbered free slots, and records each pair as an assignment. The
+-- epoch of the match becomes the assignment's pin. A service job also
+-- reserves its budget at this moment.
 --
--- Suppose slots 1 and 3 are occupied. A17 has waited since 6, B9 since 7.
--- At 9 a worker connects on slot 2. At 10 West changes price. A17 finishes
--- at 12 and needs an immediate retry. Assume the other slots stay busy.
--- Who runs at 9 and 12?
+-- Uses      held, slots, reply_time, busy, Job (inputs.ddp),
+--           demand, requested_costs, open_costs (budgets.ddp)
+-- Provides  assigned, queued, busy (set here), outstanding (set here)
+--
+-- Example. Slots 1 and 3 are busy. quote(A17) has waited since 6 and
+-- quote(B9) since 7. At 9 slot 2 connects and takes A17, so the pin of
+-- assignment (2, 9) is 9. A17 replies at 12 and needs another run. It
+-- rejoins the queue at 12, behind B9, so slot 2 now takes B9.
 
--- 1. Remove work already in progress on both sides of the match.
+-- 1. Free slots and jobs not already running
 --
---   occupied   slot -> ()       1, 3
---   running    Job -> ()        the two jobs on those slots
---   free       slot -> ()       2
+--   occupied     slot -> ()         a slot with a held assignment: 1, 3
+--   running      Job -> ()          the jobs on those slots
+--   free         slot -> ()         connected and not occupied: 2
+--   ready_jobs   Job -> payload     demand that is not running
 --
--- held already excludes this timestamp's completions. Each held ID must
--- contribute one job and one occupied slot for the subtractions to balance.
+-- held already excludes this epoch's replies, so a slot freed at 12 is
+-- free at 12. The subtractions use plain joins, which multiply weights,
+-- so they rely on each slot and each job having at most one held
+-- assignment. A running job stays out of the queue even when its payload
+-- changes: an edit to A17 waits for the current run to finish.
 let occupied = held | map((id : AssignmentId, _) -> (id.slot, ()));
 let running = held | map((_, job) -> (job, ()));
 let free = slots - (slots(slot, ()) * occupied(slot, _) |- (slot, ()));
-
---   ready_jobs   Job -> current payload
---
--- Demand can change while work runs. A change to the arguments of A17 must
--- wait for its worker to finish. The job key stays the same across edits.
 let ready_jobs = demand - (demand(job, v) * running(job, _) |- (job, v));
 
--- 2. Carry the arrival time, independently of the payload.
+-- 2. Arrival times
 --
---   queued          Job -> time first eligible and still waiting
---   still_waiting   Job -> same time, if eligible now
---   needed          Job -> ()
---   arrivals        Job -> () for each newly eligible job
+--   queued          Job -> epoch    the queue before this epoch (idiom 1)
+--   still_waiting   Job -> epoch    queued jobs that are still ready
+--   needed          Job -> ()       every ready job
+--   arrivals        Job -> ()       ready jobs not yet in the queue
 --
--- The input row for an evaluation is its driver. The queue stores
--- one row per job and leaves the driver's contents out. A17 keeps its
--- place in line even if its box count changes.
+-- The queue keeps only the job and its arrival time, not the payload, so
+-- A17 keeps its place in line when its driver row changes.
 var queued : (Job, Epoch);
 let still_waiting = queued | join(ready_jobs, (job, (age, _)) -> (job, age));
 let needed = ready_jobs | map((job, _) -> (job, ()));
 let arrivals = needed - (needed(job, ()) * still_waiting(job, _) |- (job, ()));
 
--- How do we know the time without broadcasting every idle millisecond?
--- A new pairing needs a change in eligibility, a connection or a return.
--- Keep each change at its own time by subtracting its delayed copy. Even a
--- retraction can be a witness. distinct coalesces simultaneous causes.
+-- A match can only appear when something changes: a job becomes ready or
+-- leaves, a slot connects or a worker replies. Each of these yields the
+-- current epoch (idiom 3), and that epoch stamps new arrivals and new
+-- assignments.
 --
---   candidates_at  job -> (payload, (time))
---   changes_at     () -> time of an eligibility change
---   slots_at       slot -> ((), (time))
---   connections    () -> time a new worker became available
+--   changes_at      () -> epoch     ready_jobs changed now
+--   connections     () -> epoch     slots changed now
+--   dispatch_time   () -> epoch     any of the above, or a reply now
 --
--- At 12 A17 can return and immediately need another turn. Even if the free
--- set and demand are unchanged, reply_time gives us a time to stamp the
--- next assignment. A deadline can create changes_at between source batches.
+-- A reply needs its own witness: when A17 finishes at 12 and is ready
+-- again, ready_jobs and the free set can look exactly as before.
 let candidates_at = ready_jobs | lift;
 let changes_at = candidates_at - (candidates_at | delay((_, (_, (t))) -> (t, 1) add))
     | distinct | map((_, (_, (t))) -> ((), t));
@@ -64,79 +64,60 @@ let slots_at = slots | lift;
 let connections = slots_at - (slots_at | delay((_, (_, (t))) -> (t, 1) add))
     | map((_, (_, (t))) -> ((), t));
 
---   dispatch_time   () -> 9 when slot 2 joins
---   entering        fresh Job -> 9
---   line            A17 -> 6, B9 -> 7
---
--- A connection need not coincide with a new arrival. The existing queue
--- can use the slot immediately.
+--   entering   Job -> epoch      new arrivals stamped with now
+--   line       Job -> epoch      the whole queue: A17 -> 6, B9 -> 7
 let dispatch_time = changes_at + connections + reply_time | distinct;
 let entering = arrivals | map((job, _) -> ((), job)) | join(dispatch_time, (_, (job, e)) -> (job, e));
 let line = still_waiting + entering;
 
--- 3. Rank both sides from zero.
+-- 3. Rank both sides and pair equal ranks
 --
---   rank    jobs by (arrival, Job)     workers by slot
---     0             A17                       2
---     1             B9                        .
+--   jobs      rank -> Job     0 -> A17, 1 -> B9, ordered by (arrival, Job)
+--   workers   rank -> slot    0 -> 2, ordered by slot number
 --
--- The reduce receives ordered (value, weight) pairs. zip gives each value
--- its rank. The listener bounds the lifetime number of slots by WORKERS.
--- Even with every slot free, no job past that prefix can match. Taking the
--- same bound on both sides therefore preserves every possible pair.
+-- The reduce sees its values in order. Zipping them with 0, 1, 2, ...
+-- numbers them. The engine replaces WORKERS with the most slots a
+-- listener ever opens, so no job past that prefix could find a slot even
+-- if every slot were free.
 let jobs = line | map((job, age) -> ((), (age, job)))
     | reduce(limit WORKERS, (_, xs) -> ((0, xs len) range, xs) zip
         map ((rank, ((_, job), _)) -> ((rank, job), 1)))
     | map((_, pair) -> pair);
 
--- The two lists need not have the same length. Number each against its
--- own length and join the ranks. A direct zip of unequal lists would pad
--- the shorter list with zero, which could invent a slot.
+-- Each side is numbered against its own length. Zipping the two lists
+-- directly would pad the shorter one with zeros and invent a slot 0.
 let workers = free | map((slot, _) -> ((), slot))
     | reduce(limit WORKERS, (_, xs) -> ((0, xs len) range, xs) zip
         map ((rank, (slot, _)) -> ((rank, slot), 1)))
     | map((_, pair) -> pair);
 
---   matched   Job -> slot
+--   matched   Job -> slot     A17 -> 2
 --
--- Only equal ranks meet. Remove A17 from the line and carry B9 with age 7.
--- When A17 needs work again at 12 it enters behind B9 with age 12. Slot 2
--- therefore takes B9, even though A17 sorts first among equal arrivals.
+-- Matched jobs leave the queue. B9 stays with arrival 7.
 let matched = jobs(i, job) * workers(i, slot) |- (job, slot);
 set queued = line - (line(job, age) * matched(job, _) |- (job, age));
 
--- 4. What exactly will the worker run?
+-- 4. Record the assignment
 --
--- A question pairs the function with its current arguments. Read both
--- when the job gets a slot. A provider job is called a service. It acts
--- on a resource such as a shipment. Each separate spending limit for
--- that service has a counter called a budget lane.
+--   selected   Job -> AssignmentId           Evaluate(A17) -> (2, 9)
+--   assigned   AssignmentId -> (Job, payload)
 --
---   selected    Evaluate(A17) -> (2, 9)
---   assigned    (2, 9) -> (Evaluate(A17), current question)
---
--- Even after West changes at 10, this worker reads at 9. busy needs just
--- the job identity to exclude concurrent work. The consumer of assigned
--- keeps the payload needed to authenticate the reply.
+-- The payload is read at the moment of assignment: for an evaluation the
+-- question to run, for a service the resource. The worker then reads at
+-- pin 9, even after West changes at 10. busy needs only the job.
 let selected = matched | map((job, slot) -> ((), (job, slot)))
     | join(dispatch_time, (_, ((job, slot), epoch)) -> (job, AssignmentId { slot, epoch }));
 let assigned = selected | join(ready_jobs, (job, (id, v)) -> (id, (job, v)));
 set busy = held + (assigned | map((id, (job, _)) -> (id, job)));
 
--- For a service, reserve every priced lane against this exact assignment.
--- open_costs carries earlier reservations whose calls have yet to finish.
--- A skipped delivery eventually returns its slot and releases its units.
+-- A service job reserves the cost of every budget lane it uses, under
+-- this exact assignment. The reservation lasts until the slot returns,
+-- even if delivery later skips the send.
 --
---   reservations   service assignment -> (resource, provider cost)
---   outstanding    retained reservations plus actual starts
+--   reservations   AssignmentId -> (resource, Cost)
+--   outstanding    reservations still open after this epoch (idiom 1)
 --
--- A request that cleared its budget but found no worker reserves nothing.
+-- A service that fits its budget but finds no free slot reserves nothing.
 let reservations = assigned(id, (Service(r), _)) * requested_costs(r, cost)
     |- (id, (r, cost));
 set outstanding = open_costs + reservations;
-
--- Place in the program
---   inputs      slots, held and reply_time describe the worker pool
---   graph, providers and budgets supply demand and requested_costs
---   intake and delivery retain the question or offer selected here
---   dispatch routes the two kinds of assignment to the pump

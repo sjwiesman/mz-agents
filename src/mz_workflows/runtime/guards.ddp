@@ -1,102 +1,87 @@
--- What can invalidate a booking before it becomes permanent?
+-- guards.ddp: what a final proposal depends on
 --
--- A worker proposes a booking at a price it read earlier. A guard names
--- something that must have stayed unchanged since that read. We track
--- edits to the price row and changes in whether its source can answer
--- queries. Each such change is a revision. The resolver in resolver.ddp
--- compares the latest revision with the time the worker read, the pin.
+-- A final proposal is only safe to accept if nothing it read has changed
+-- since its pin. This file lists, per ticket, the guards to check, and
+-- records the epoch of every edit to a guarded row or source. resolver.ddp
+-- compares the two.
 --
--- At 7 A17 reads West at $4. At 8 the price rises to $5 and at 9 it falls
--- back to $4. Comparing values at 7 and 10 misses both revisions. Give the
--- resolver the last time the key changed, even if the key is now absent.
+-- Uses      rows, blocked_sources, names (inputs.ddp), wire_final_reads
+--           (intake.ddp), legs, capacities, proposals_in (admission.ddp)
+-- Provides  edits, checks, negatives, tracked
+--
+-- Example. book(A) runs at pin 7 and reads the truck limit row
+-- (trucks, West). The row changes at 8 and changes back at 9. At 10 the
+-- values match what the worker saw, yet the proposal is stale: the
+-- worker never saw the state at 8, and a decision made then might have
+-- differed. So the engine compares edit times, not values.
 
--- 1. Turn an edit into a one-millisecond event.
+-- 1. When did each guard last change?
 --
---   tracked       source -> ()
---   watched_rows  (source, key) -> encoded value
---   changes       (source, key) -> (encoded value, (time))
+--   tracked        trucks -> ()                     deployment marks the
+--                                                   sources finals can read
+--   watched_rows   (trucks, West) -> row
+--   changes        (trucks, West) -> (row, epoch)   idiom 3, before distinct
 --
--- Deployment limits revision tracking to the sources that need it. At 8 the
--- old value has weight -1 and the new one +1. Keep the payload through lift
--- and distinct. Projecting to West first would add the two weights to zero.
+-- A replacement at 8 is -(old, 8) and +(new, 8). Keeping the row in the
+-- payload through distinct stops the two from cancelling.
 let tracked = input "tracked" : (Text, ());
 let watched_rows = rows((s, k), v) * tracked(s, _) |- ((s, k), v);
 let changes = watched_rows | lift;
 
--- A copy delayed until 9 cancels each signed change from then on. At 8 each
--- nonzero weight yields one witness. Both witnesses become the same guard.
+--   row_edits   RowRevision(trucks, West) -> 8    present at 8 only
 --
---   time   signed changes        row_edits after projection
---     8    -($4,8), +($5,8)       two witnesses for West at 8
---     9    -($5,9), +($4,9)       two witnesses for West at 9
---
--- At 9 the delayed changes for 8 have removed the earlier witnesses.
+-- Idiom 3. An insertion, a deletion and a replacement are all edits.
 let row_edits = changes - (changes | delay((_, (_, (t))) -> (t, 1) add))
     | distinct | map((key, (_, (t))) -> (key inject RowRevision, t));
 
--- The same construction covers entering and leaving a loading state. One
--- source revision can invalidate a read of a key that never had a row.
+--   readiness_edits   Readiness(trucks) -> 8    the source started or
+--                                               stopped loading at 8
+--
+-- A proposal that read "no row for East" relies on the whole source being
+-- ready. Any key's guard therefore also checks its source.
 let readiness = blocked_sources(s, _) * tracked(s, _) |- (s, ());
 let loading = readiness | lift;
 let readiness_edits = loading - (loading | delay((_, (_, (t))) -> (t, 1) add))
     | distinct | map((s, (_, (t))) -> (s inject Readiness, t));
 
---   edits   Guard -> epoch
---
--- There is one witness per guard at a time, even for a replacement.
---
--- readiness and readiness_edits share one key for the entire source.
--- The final distinct also merges the two row witnesses in the example.
+--   edits   Guard -> epoch    one row per guard edited at this epoch
 let edits = row_edits + readiness_edits | distinct;
 
--- 2. What did this proposal depend on?
+-- 2. Which guards does each ticket depend on?
 --
---   explicit_reads  ticket -> (source, key)
---   implicit_reads  ticket -> (capacity source, partition key)
+--   final_reads      ticket -> ((source, key), missing)    what it read
+--   explicit_reads   ticket -> (source, key)               tracked reads
+--   implicit_reads   ticket -> (source, key)               limit rows
 --
--- A ticket is the position of a reply in this batch. A booking may
--- spend several kinds of capacity. Each part of the request that uses
--- one partition, such as seats on flight 42, is a leg.
---
--- A worker may never ask for a price itself. Charging a leg against a limit
--- still relies on that partition. Include it once even for several legs.
+-- A proposal that takes truck space depends on the limit row of each
+-- partition it uses, even if the workflow never read that row itself.
+-- capacities (admission.ddp) names the source behind each capacity.
 let final_reads = wire_final_reads;
 let explicit_reads = final_reads(t, ((s, k), _)) * tracked(s, _) |- (t, (s, k));
 let implicit_reads = legs(t, ((prefix, key), _, _)) * capacities(prefix, s) |- (t, (s, key));
 
--- A negative read records that a lookup found no row. final_reads keeps
--- the missing bit so we can check that absence again below.
--- dependencies ignores it. An insertion can invalidate absence just as
--- a deletion can invalidate a value.
+-- A read that found no row is still a dependency: an insertion breaks
+-- it just as a deletion breaks a read that found a row.
 let dependencies = explicit_reads + implicit_reads | distinct;
 
--- Reverse the index so one edit meets every interested ticket.
+--   pinned   (trucks, West) -> (ticket 3, pin 7)
+--   checks   RowRevision(trucks, West) -> (3, 7)
+--            Readiness(trucks)         -> (3, 7)
 --
---   pinned   (prices, West) -> (ticket 3, pin 7)
---   checks   RowRevision(prices, West) -> (3, 7)
---            Readiness(prices)         -> (3, 7)
---
--- Several price reads can share the second check.
+-- Keyed by guard, so one edit meets every ticket that depends on it.
 let pinned = dependencies | join(proposals_in, (t, (key, p : Proposal)) -> (key, (t, p.pin)));
 let checks = (pinned | map((key, v) -> (key inject RowRevision, v)))
     + (pinned | map(((s, _), v) -> (s inject Readiness, v))) | distinct;
 
--- 3. What if a read saw no permanent result?
+-- 3. Reads that found no decision
 --
--- The missing flag is 1. Translate the output source back to the workflow
--- that can publish the key. An earlier winner in this very batch can fill
--- the absence before ticket 3 gets its turn. Admission handles that ordering.
+-- A final workflow can read another final workflow's answers, for
+-- example book reading its own output source booked. A read that found
+-- no row there assumes no decision exists for that business key yet.
+-- Revisions cannot protect that assumption: an earlier ticket in this
+-- very epoch might bind the key. admission.ddp checks these instead.
 --
---   negatives   ticket -> (workflow, business key)
---
---   by_name    quotes -> quote
---   example    missing (quotes,A17) becomes the key (quote,A17)
+--   by_name     booked -> book              output source -> workflow
+--   negatives   ticket -> (book, B)         business keys read as absent
 let by_name = names | map((fn, s) -> (s, fn));
 let negatives = final_reads(t, ((s, k), 1)) * by_name(s, fn) |- (t, (fn, k)) | distinct;
-
--- Place in the program
---   inputs       rows, blocked_sources and workflow output names
---   intake       reads and the assignment pin of each final proposal
---   admission    policy legs and the sources behind their capacities
---   resolver     consumes edits and checks
---   admission    also tests negatives against business keys

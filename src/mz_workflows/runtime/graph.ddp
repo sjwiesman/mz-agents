@@ -1,50 +1,43 @@
--- When does a saved answer stop being safe, and what should run again?
+-- graph.ddp: valid answers and the next work to run
 --
--- Each workflow runs for an input row called the driver. The workflow
--- name and driver key identify its owner. For that owner we save a graph
--- of calls. Each node stores the answer to one question. The root is the
--- workflow itself. An edge connects a parent call to a child whose answer
--- it used. A site is a position within a call, such as its first read.
+-- This file checks every saved read and child answer against the current
+-- data, spreads failures to the callers and readers that relied on them,
+-- and publishes the answers that still hold. It then walks each owner's
+-- graph to the first broken site and picks the one question to run next.
 --
--- A read can also connect two workflows when one reads the other's output.
--- We follow both kinds of connection to find the work that needs to run
--- again. We call that work repair.
+-- Uses      graph, current_reads, current_links, invocations, attached,
+--           anchors, known, gone (nodes.ddp), receipt_issues, collisions
+--           (receipts.ddp), terminal, eligible, final_names,
+--           blocked_workflows (admission.ddp), unique_rows, counts,
+--           duplicates, names, present, blocked_sources (inputs.ddp)
+-- Provides  completed, live, standing, invalid, timers, awake, walk::visit,
+--           evaluations, the lookups rows, blocked, reuse, range_reuse
+--           and steps, and the tails live and standing
 --
--- A17 prices three boxes at $4. Its root calls price(West). A shipping
--- workflow reads the $12 quote as a row. West rises to $5 while both the
--- helper and the root still hold their old answers. Follow the change along
--- two different kinds of edge and then back to the first repair.
+-- Example. quote(A17) calls rate(West), which read West = $4, and returns
+-- $12. invoice(A17) reads quotes A17 = $12. At 8 West becomes $5. The
+-- failure travels from rate(West) up to quote(A17) along a call edge, and
+-- on to invoice(A17) along a read of quote's output. The walk then picks
+-- rate(West) as the first repair.
 
--- 1. What answer would the saved graph give before checking freshness?
+-- 1. Candidate answers
 --
--- An action request is a declaration. Two incompatible declarations
--- for the same resource, such as different sizes for one reservation,
--- collide. The workflow must resolve that conflict before publishing.
+--   completed_nodes   NodeKey -> Json    every saved value
+--   publishable       root NodeKey -> () roots whose owner has no collision
+--   completed         owner -> Json      candidate answer: (quote, A17) -> $12
 --
---   completed_nodes   node -> JSON for every ordinary return
---   publishable       root node -> () if declarations do not collide
---   completed         owner -> candidate value, here A17 -> $12
---
--- The helper can be reusable without being a workflow output. Only roots
--- enter the candidate output relation.
+-- A helper's value can be reused, but only roots become outputs.
 let completed_nodes = graph(n, Node { result = Completed(value), .. }) |- (n, value);
 let publishable = anchors - (anchors | map(((o, q), _) -> (o, q))
     | join(collisions, (o, (q, _)) -> ((o, q), ())));
 let completed = completed_nodes | join(publishable, ((o, _), (v, _)) -> (o, v));
 
--- A reactive workflow updates its answer when inputs change. Its driver
--- announces an output key before the first result. A final workflow
--- binds a permanent answer to its key and publishes through terminal.
--- Translate both completed and terminal answers into the source names
--- used by readers.
+--   reactive      quote -> A17         drivers of reactive workflows
+--   output_keys   (quotes, A17) -> (quote, A17)
+--   outputs       (quotes, A17) -> $12
 --
---   driver_names   quote -> A17
---   reactive       quote -> A17 if quote is a reactive workflow
---   output_keys    (quotes,A17) -> (quote,A17)
---   outputs        (quotes,A17) -> $12
---
--- The first use of names promises a key. The second supplies a value.
--- A promise can precede its first value.
+-- A reactive driver announces its output key before the first answer
+-- exists. outputs combines reactive answers with terminal final decisions.
 let driver_names = present | map(((fn, k), _) -> (fn, k));
 let reactive = driver_names - (driver_names(fn, k) * final_names(fn, _) |- (fn, k));
 let output_keys = reactive
@@ -52,119 +45,106 @@ let output_keys = reactive
 let outputs = completed + terminal | map(((fn, k), v) -> (fn, (k, v)))
     | join(names, (_, ((k, v), name)) -> ((name, k), v));
 
---   producers    (quotes,A17) -> root node of quote(A17)
---   announced    keys promised by reactive drivers
---   unfinished   announced keys with no candidate output
+--   producers    (quotes, A17) -> root NodeKey of quote(A17)
+--   announced    (quotes, A17) -> ()
+--   unfinished   announced keys with no answer yet
 --
--- A workflow waiting for its first quote cannot treat that quote as absent.
--- The producer index also gives us the reverse path to shipping later on.
+-- An unfinished key is not absent: invoice must wait for the first quote.
 let producers = output_keys | map((k, o) -> (o, k))
     | join(attached, (_, (k, n)) -> (k, n));
 let announced = output_keys | map((k, _) -> (k, ()));
 let unfinished = announced - (announced(k, ()) * outputs(k, _) |- (k, ()));
 
--- blocked_views extends source-wide blocks through workflow output names.
--- all_rows combines candidate outputs and unique source rows. An ambiguous
--- or unfinished key is unusable but still occupied. Otherwise a saved read
--- of absence could pass just because there was no unique answer.
+--   blocked_views   source -> ()    loading sources, and the outputs of
+--                                   workflows whose drivers are loading
+--   all_rows        (source, key) -> Json    source rows and outputs
+--   unusable        (source, key) -> ()      duplicate or unfinished
+--   occupied_keys   (source, key) -> ()      anything that could answer
+--
+-- A read of absence holds only while nothing occupies the key. An
+-- unusable key cannot be read but still counts as occupied. A final
+-- decision occupies its key even after its driver is gone.
 let blocked_views = blocked_sources + (blocked_workflows | join(names, (_, (_, name)) -> (name, ())));
 let all_rows = unique_rows + outputs;
 let unusable = duplicates + unfinished;
-
--- occupied_keys combines physical rows, promises and actual values.
--- A published permanent key has a value even after its driver disappears.
 let occupied_keys = (counts | map((k, _) -> (k, ()))) + announced + (outputs | map((k, _) -> (k, ()))) | distinct;
 
--- 2. Check individual reads before propagating anything.
+-- 2. Reads that no longer hold
 --
---   questions     (prices,West) -> (price node, site 0)
---   unavailable   (node, site) -> () for a blocked key or source
+--   questions     (rates, West) -> (NodeKey, site)
+--   unavailable   (NodeKey, site) -> ()    the key or source is blocked
 --
--- Preserve the position. A worker blocked on its second read might be able
--- to run again if its first read changed and takes a different branch.
+-- Sites are kept: a worker blocked on its second read may take another
+-- branch if its first read changed.
 let questions = current_reads(node, Read { position, source, key, .. })
     |- ((source, key), (node, position));
 let unavailable = (questions(row, slot) * unusable(row, _) |- (slot, ()))
     + (questions((source, _), slot) * blocked_views(source, _) |- (slot, ())) | distinct;
 
--- A saved present value needs exactly the same bytes. A saved absence
--- needs no occupied key. A previously blocked read has neither witness.
--- Subtract both successful cases from all read positions. West at $5 leaves
--- the helper's site 0 in mismatches.
+--   same_value     (NodeKey, site) -> ()    a value read still matches
+--   same_absence   (NodeKey, site) -> ()    a missing read is still missing
+--   mismatches     every other read site
+--
+--   saved read     now          result
+--   $4             $5           mismatch
+--   missing        unoccupied   holds
+--   blocked        $4           mismatch: a blocked read never holds
+--
+-- A read that holds can still be unavailable if its source is loading.
 let same_value = current_reads(node, Read { position, source, key, result = Present(value) })
     * all_rows((source, key), value) |- ((node, position), ());
 let same_absence = current_reads(node, Read { position, source, key, result = Missing() })
     * !occupied_keys((source, key), _) |- ((node, position), ());
-
---   saved read      current row        same_value     same_absence
---   $4              $5                     .               .
---   missing         unoccupied             .               yes
---   blocked         $4                     .               .
---
--- unavailable is independent. The second line can still be unsafe if the
--- source itself has gone back to loading.
 let positions = questions | map((_, slot) -> (slot, ()));
 let mismatches = positions - same_value - same_absence;
 
--- 3. Does a child still give the answer its parent used?
+-- 3. Children that no longer give the expected answer
 --
---   by_child     child -> ((parent, position), expected result)
---   node_values  child -> completed value or transition boundary
+--   by_child          child -> ((parent, site), expected result)
+--   node_values       NodeKey -> NodeResult, except suspensions
+--   equal_child       (parent, site) -> ()    the child still agrees
+--   different_child   every other call site
 --
--- A child that stopped to wait for data is suspended. Without an answer
--- it cannot prove agreement. If the helper still stores $4,
--- the caller's comparison can pass even though West has changed. We need a
--- separate test of the helper's own evidence.
+-- A suspended child has no answer, so it cannot agree. Agreement alone
+-- is not enough: rate(West) still stores $4, so quote agrees with it,
+-- and the helper's own bad read is what fails. If a repair of rate(West)
+-- returns $4 again, the failure retracts and quote needs no rerun.
 let by_child = current_links
     | map(((o, q), (p, child, expected, _)) -> ((o, child), (((o, q), p), expected)));
 let node_values = graph | filter((_, v : Node) -> (v.result, () inject Suspended) ne)
     | map((n, v : Node) -> (n, v.result));
-
---   equal_child       (A17, site 1) -> () if the helper still returns $4
---   call_slots        every saved (caller, site)
---   different_child   sites lacking that agreement
---
--- If repair recomputes $4 from a new set of reads, agreement survives.
--- The propagated failure retracts and A17 can recover without running.
 let equal_child = by_child(child, (slot, value)) * node_values(child, value)
     |- (slot, ());
 let call_slots = by_child | map((_, (np, _)) -> (np, ()));
 let different_child = call_slots - equal_child;
 
--- local records direct failures by site. callers reverses call edges and
--- consumers reverses reads of outputs. Both lead back to the exact site at
--- which an invalid answer would have been used.
+--   local       (NodeKey, site) -> ()    a failure at this site itself
+--   callers     child -> (parent, site)
+--   consumers   producer root -> (reader, site)
 let local = receipt_issues + mismatches + unavailable + different_child | distinct;
 let callers = by_child | map((child, (np, _)) -> (child, np));
 let consumers = questions(row, slot) * producers(row, producer) |- (producer, slot);
 
--- A timer becomes a reason to run at its deadline, including equality.
--- Replacing the node early retracts its future wake. A gap marks work the
--- worker could not finish within its execution budget.
+--   timers   NodeKey -> deadline
+--   awake    NodeKey -> ()    from the deadline on, including equality
+--   gaps     NodeKey -> ()    the call stopped at its work limit
+--
+-- The delay schedules the wake. Replacing the node earlier retracts it.
 let timers = graph | filter((_, node : Node) -> (node.deadline, 0) gt)
     | map((n, node : Node) -> (n, node.deadline));
-
---   timers   node -> deadline 15
---   awake    node -> () from 15 while that timer remains
---   gaps     node -> () when the run ended at a work limit
 let awake = timers | delay((_, due) -> due) | map((n, _) -> (n, ()));
 let gaps = graph | filter((_, node : Node) -> (node.gap, 1) eq) | map((n, _) -> (n, ()));
 
--- 4. How far does a bad read travel?
+-- 4. Spread failures to callers and readers
 --
---   round   new members of bad        path
---     1     price(West)               saved $4 differs from $5
---     2     quote(A17)                via_child
---     3     shipping                  via_output
---     4     none                      fixed point
+--   round   added to bad    via
+--     1     rate(West)      its own read of West
+--     2     quote(A17)      via_child
+--     3     invoice(A17)    via_output
 --
--- A node enters bad at most once. The finite set of readers bounds this
--- expansion even when output reads form a cycle. Keep the intermediate
--- sites as well, since the walk below needs to choose the earliest one.
---
--- bad_local forgets positions only for propagation. indirect does the
--- same for parents reached by either route. The original relations still
--- name those positions when we choose a repair below.
+-- Idiom 1, nested. Each node enters bad once, so the scope stops even if
+-- output reads form a cycle. via_child and via_output keep the site;
+-- the walk below needs it.
 let bad_local = local | map(((n, _), _) -> (n, ()));
 invalidate: {
     let via_child = bad | join(callers, (_, (_, np)) -> (np, ()));
@@ -174,182 +154,148 @@ invalidate: {
 }
 let invalid = invalidate::bad;
 
--- 5. What can a worker see at this snapshot?
+-- 5. What workers and readers see
 --
---   reusable        completed nodes outside bad
---   live            reusable roots eligible to publish
---   stale_outputs   output keys whose producers are in bad
+--   reusable        NodeKey -> Json    values outside invalid
+--   live            owner -> Json      valid answers of publishable roots
+--   stale_outputs   (quotes, A17) -> ()    the producer is invalid
 --
--- For shipping, the old $12 must cease to be readable before the $15
--- replacement exists. A blocked answer prevents branching on a false miss.
+-- invoice cannot read the old $12 once West has changed, even before $15
+-- exists.
 let reusable = completed_nodes - (completed_nodes(n, v) * invalid(n, _) |- (n, v));
 let live = reusable | join(publishable, ((o, _), (v, _)) -> (o, v));
 let stale_outputs = producers | map((k, n) -> (n, k)) | join(invalid, (_, (k, _)) -> (k, ()));
 
--- The rows index returns either bytes or an explicit block for a known
--- bad key. A miss still requires checking blocked by source. This covers a
--- never-seen key during loading without enumerating all possible keys.
+--   rows      (source, key) -> (blocked, Json)    the rows lookup
+--   blocked   source -> ()                        the blocked lookup
 --
--- blocked_keys includes ambiguous or unfinished keys as well as stale
--- producer values. Keep the per-key block even when the old bytes could
--- still be compared inside the graph.
+-- A blocked key gets an explicit row. A key with no row is checked
+-- against blocked by source, which covers keys never seen while loading.
 let blocked_keys = unusable + stale_outputs | distinct;
 struct RowAnswer = { blocked: int, value: Text };
 let readable = all_rows((s, k), v) * !blocked_keys((s, k), _) * !blocked_views(s, _) |- ((s, k), (0, v));
 output "rows" = readable + (blocked_keys | map((k, _) -> (k, RowAnswer { blocked = 1, value = "" })));
 output "blocked" = blocked_views | distinct;
 
--- A range represents consecutive loop iterations. To resume a loop we
--- need the stop bit, next offset and state. Ordinary calls reuse a JSON
--- value. Both indexes exclude invalid nodes.
+--   reuse         NodeKey -> Json    valid saved values
+--   range_reuse   NodeKey -> (stopped, end, state)    valid loop boundaries
+--
+-- A worker resuming a loop at a range that ended with (continue, 4, S)
+-- continues at 4 with state S instead of rerunning the range.
 output "reuse" = reusable;
-
--- boundaries exposes only valid Transition results. A completed leaf at
--- offset 3 might return (continue, 4, S). Its parent can then continue at
--- 4 with S instead of asking the worker to rerun that interval.
 let boundaries = node_values(n, Transition(b)) * !invalid(n, _) |- (n, b);
 output "range_reuse" = boundaries | map((n, (progress, end, state)) ->
     (n, ((progress, () inject Stop) eq, end, state)));
 
--- 6. Is the last answer still on record?
+-- 6. Live and standing answers
 --
---   time     completed    standing    live
---     7         $12          $12       $12
---     8         $12          $12        .
---     9          .           $12        .
---    10         $15          $15       $15
+--   epoch   completed   standing   live
+--     7       $12         $12       $12
+--     8       $12         $12        .      West changed
+--     9        .          $12        .      the root suspended
+--    12       $15         $15       $15
 --
--- At 9 the root suspends. Its previous value stays on record. Replacement
--- or confirmed removal clears it. Only live can justify a downstream read.
+--   standing   owner -> Json    the last completed answer
+--
+-- A suspension keeps the standing answer. A new answer or a departed
+-- owner clears it. Only live may justify a downstream read.
 var previous : (Owner, Json);
-
--- clear covers a complete replacement or a removed owner. A suspension
--- supplies neither. A confirmed departure clears standing even if the last
--- value was already invalid.
 let clear = (completed | map((o, _) -> (o, ()))) + gone;
 let standing = previous - (previous(o, v) * clear(o, _) |- (o, v)) + completed;
 set previous = standing;
 output "live" = live;
 output "standing" = standing;
 
--- 7. When can the caller freeze a child's answer?
+-- 7. Seals for steps
 --
--- A call made with ctx.step asks to keep the first safe answer even if
--- the child's inputs change. The permanent record of that answer is a
--- seal. The caller waits for the seal before it continues.
+--   requests    NodeKey -> Edge    edges made by a step
+--   safe        those whose caller is valid
+--   proposals   (owner, child) -> Json    a completed value to freeze
+--   sealed      (owner, child) -> Json    seals so far (idiom 1)
 --
--- requests are the edges that asked for a seal. A safe caller can propose
--- only a completed child value. An invalid caller cannot freeze an answer
--- even if the child still has one in storage.
+-- The worker stopped at the step, so nothing after it influenced the
+-- value. A seal never changes and survives the owner's withdrawal. An
+-- ordinary call of the same question still follows the child.
 var sealed : (NodeKey, Json);
 let requests = current_links | filter((_, edge : Edge) -> (edge.seal, 1) eq);
 let safe = requests - (requests(n, r) * invalid(n, _) |- (n, r));
-
---   proposals   (owner, child question) -> expected JSON
---
--- The worker stopped at this use, so no subsequent work influenced the
--- choice. The seal survives withdrawal. An ordinary call of that same
--- question still follows the child's current evidence.
 let proposals = safe((o, _), Edge { child, expected = Completed(value), .. }) |- ((o, child), value);
-
--- additions fills absent seal keys. The key is (owner, child question).
--- Existing seals survive changes to the child and outrank ordinary reuse.
--- The separate reuse index remains reactive for an ordinary call.
 let additions = proposals - (proposals(k, v) * sealed(k, _) |- (k, v));
 let seals = sealed + additions;
 set sealed = seals;
 
---   steps   node -> (sealed bit, JSON)
+--   steps    NodeKey -> (sealed bit, Json)    the steps lookup
+--   resume   NodeKey -> ()    callers that need another pass to read
+--                             their seal
 --
--- A reusable but unsealed answer saves an execution. The caller still has
--- to suspend for a seal. resume marks callers with a step site for another
--- pass so they can read the decision.
+-- An unsealed reusable value saves rerunning the child, but the caller
+-- still suspends until the seal exists.
 struct StepAnswer = { sealed: int, value: Text };
 let unsealed = reusable(n, v) * !seals(n, _) |- (n, v);
 output "steps" = (seals | map((n, v) -> (n, StepAnswer { sealed = 1, value = v })))
     + (unsealed | map((n, v) -> (n, StepAnswer { sealed = 0, value = v })));
 let resume = requests | map((n, _) -> (n, ()));
 
--- 8. Which site should run next?
+-- 8. The first broken site of each node
 --
---   issues    (node, position) -> local or propagated failure
---   first     earliest such site per node
---   waits     nodes whose first problem needs a source or producer
+--   issues   (NodeKey, site) -> ()    local or spread failures
+--   first    (NodeKey, site) -> ()    the smallest such site
+--   waits    NodeKey -> ()            its first problem is a blocked
+--                                     input or an invalid producer
 --
--- The driver's implicit read at -1 precedes all explicit sites. If A17 now
--- requests East, running price(West) again would repair an obsolete branch.
+-- The driver read at site -1 comes first. If A17 now ships East, rerun
+-- the root rather than repair the obsolete rate(West).
 let issues = local + invalidate::via_child + invalidate::via_output | distinct;
 let first = issues | map(((n, p), _) -> (n, p)) | min | map(np -> (np, ()));
 let blocked = unavailable + invalidate::via_output | distinct;
 let waits = first | join(blocked, ((n, _), _) -> (n, ()));
 
---   descend   parent -> child at the first failing site
+--   incomplete   NodeKey -> ()    suspended nodes
+--   descend      parent -> child at the parent's first broken site
 --
--- An invalid or unfinished child can be the next repair. A completed child
--- that now gives a different answer calls for rerunning the parent instead.
--- A pending effect by itself creates no evaluation until something changes.
+-- Descend into an invalid or suspended child. A suspended child may be
+-- waiting for a receipt; visiting it lets providers.ddp find the missing
+-- operation. A valid child that returns a new value is not descended:
+-- the parent reruns instead.
 let incomplete = graph(n, Node { result = Suspended(), .. }) |- (n, ());
-
--- incomplete adds suspended children to follow. A child waiting on a
--- receipt can be valid yet have no answer. Visiting it lets providers.ddp
--- discover the missing operation at the right site.
 let follow = invalid + incomplete | distinct;
 let descend = callers | join(follow, (child, (np, _)) -> (np, child))
     | join(first, ((n, _), (child, _)) -> (n, child));
 
--- A wanted node can run here only when it neither waits on an input nor
--- needs a child repaired first. A timer or gap can qualify without a bad
--- read at any particular site.
+--   wanted      NodeKey -> ()    invalid, or a caller waiting on a seal
+--   stop_here   wanted nodes that neither wait nor descend
+--
+-- A timer or gap makes a node wanted without a broken site.
 let wanted = invalid + resume | distinct;
-
---   wanted      nodes needing repair or resumption
---   stop_here   those that can make progress here
 let stop_here = wanted - (wanted(n, ()) * waits(n, _) |- (n, ()))
     - (wanted(n, ()) * descend(n, _) |- (n, ()));
 
--- Start at attached roots with eligible drivers. For our example the walk
--- follows the call within A17 and stops shipping at the output dependency.
+-- 9. The walk
 --
---   round    newly visited              action
---     1      quote(A17), shipping       descend from quote, wait at shipping
---     2      price(West)                repair this helper
---     3      none                       fixed point
+--   round   visited                    action
+--     1     quote(A17), invoice(A17)   descend from quote; invoice waits
+--     2     rate(West)                 run here
 --
--- Each successor is an existing child. distinct limits visit to one row
--- per node, so repeated paths cannot keep the iteration alive.
+-- Idiom 1, nested. The walk starts at attached roots with eligible
+-- drivers and follows only descend, which stays inside one owner, so
+-- each job runs under its own owner's assignment.
 let starts = attached | join(eligible, (_, (n, _)) -> (n, ()));
 walk: {
-    -- starts anchors the walk only at runnable owners. next_node follows
-    -- the selected repair edge. Crossing into shipping's producer here would
-    -- put a different owner's work under the wrong assignment.
     let next_node = visit | join(descend, (_, (_, child)) -> (child, ()));
     set visit = starts + next_node | distinct;
 }
 
--- 9. What question does the scheduler get?
+--   actions       NodeKey -> ()    visited nodes that can run now
+--   helpers       owner -> question    a non-root question to rerun
+--   rerun         owner -> ()          roots to rerun
+--   fresh         eligible drivers with no saved root
+--   evaluations   owner -> (function, encoded arguments)
 --
--- helpers carries the original question and arguments. rerun asks for the
--- current driver payload at a known root. fresh supplies eligible drivers
--- that have no saved root at all. All share the owner as their job key.
+-- A root runs with the current driver row as its arguments.
 let actions = walk::visit | join(stop_here, (n, _) -> (n, ()));
-
---   actions     visited keys that can make progress here
---   nonroots    calls and ranges carrying their original invocation
---   roots_due   new drivers and known drivers selected for re-execution
---   evaluations owner -> (function, encoded arguments)
 let nonroots = invocations | filter((_, v) -> (v, () inject Root) ne);
 let helpers = actions((o, q), _) * nonroots((o, q), _) |- (o, q);
 let rerun = actions | join(anchors, ((o, _), _) -> (o, ()));
 let fresh = eligible - (eligible(o, v) * known(o, _) |- (o, v));
 let roots_due = fresh + (eligible | join(rerun, (o, (v, _)) -> (o, v)));
 let evaluations = helpers + (roots_due | map(((fn, k), v) -> ((fn, k), (fn, v))));
-
--- Place in the program
---   nodes       saved graph, positions, edges and attached roots
---   inputs      source values, driver keys, duplicates and readiness
---   admission   terminal decisions and the owners eligible to run
---   receipts    receipt_issues by position and collisions by owner
---   providers   relies on validity before authorizing actions
---   assignment  takes evaluations into the job queue
---   workers     look up rows, blocked, reuse, range_reuse and steps
---   bridge      mirrors live and standing on separate tails

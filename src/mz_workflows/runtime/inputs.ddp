@@ -1,105 +1,102 @@
--- Which workers and data are ready?
+-- inputs.ddp: worker slots, source rows and drivers
 --
--- A slot is a numbered worker connection. An assignment pairs a job with
--- that slot at a particular start time. The start time is the read pin,
--- the timestamp of the data the worker sees. A source supplies rows. Its
--- readiness tells us whether we can trust what we see, including absence.
+-- This file turns raw runtime inputs into the facts most other files
+-- start from: which slots are busy, when a worker replied, which source
+-- rows can be trusted and which drivers want their workflow to run.
 --
--- Slot 2 starts order A17 at 7. The orders source starts loading at 8. At 10
--- the worker finishes. The slot can be used again even if there is no safe
--- answer to publish for A17.
+-- Uses      wire_done (intake.ddp), busy (set in assignment.ddp)
+-- Provides  slots, done, reply_time, Job, busy, held,
+--           rows, counts, duplicates, unique_rows, blocked_sources,
+--           drivers, names, ready, driving, present, blocked_drivers
+--
+-- Example. Slot 2 runs quote(A17) from 7 and replies at 10. Meanwhile the
+-- orders source starts reloading at 8. The slot is free again at 10, but
+-- the engine cannot tell whether A17 still exists until orders is ready.
 
--- 1. What returned, and when?
+-- 1. Worker slots and replies
 --
--- A pulse is a row present for one timestamp. All the changes at that
--- time give us one consistent state, the cut.
+--   slots   slot -> ()            the slot's worker is connected
+--   done    AssignmentId -> ()    a pulse: this assignment finished now
 --
---   slots   slot number -> ()       connected for this session
---   done    AssignmentId -> ()      one pulse per completion
---
--- A job can finish without producing a proposal. Returning a slot depends
--- on the matching assignment, independently of what the resolver accepts.
+-- A reply frees its slot whether or not the engine accepts its answer.
 let slots = input "slots" : (int, ());
 let done = wire_done | distinct;
 
--- At 10 lift carries the change time alongside the assignment. Subtract
--- the same change at 11 before projecting away the ID. Several completions
--- at 10 give just one ((), 10) for stamping replies in this cut.
+--   reply_time   () -> epoch      present at an epoch with a reply
 --
---   returned_slots   (2,7) -> ((), (10)) for the positive change
---
--- When a worker finishes an operation for an external service, recording
--- the definitive outcome is called settlement.
---
--- The pin and change time occur in the same lifted row. Using 7 to stamp
--- a settlement here would backdate it to assignment.
+-- Idiom 3. Rules that record a reply stamp it with this epoch, never with
+-- the pin. A label bought by a worker pinned at 7 that replies at 10 is
+-- settled at 10. Several replies at 10 still give one row ((), 10).
 let returned_slots = done | lift;
 let reply_time = returned_slots - (returned_slots | delay((_, (_, (t))) -> (t, 1) add))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
 
--- The external service is a provider. Its job occupies a resource, such
--- as one reservation. Running workflow code is an evaluation. It occupies
--- an owner (the workflow name and the key of its input row),
--- including when it repairs one helper. The variant order puts service
--- first on an equal arrival time in assignment.ddp.
+-- A job is the unit that never runs twice at once. A service job holds a
+-- resource, such as A17's label. An evaluation holds an owner, even when
+-- it only repairs one helper. Service is declared first, so it sorts
+-- first when assignment.ddp breaks a tie between jobs.
 enum Job = Service Text | Evaluate Owner;
 
---   busy   (slot, start) -> Job on entry
---   held   (slot, start) -> Job still running after returns
+--   busy   AssignmentId -> Job    jobs running at the start of the epoch
+--   held   AssignmentId -> Job    those still running after this epoch's
+--                                 replies
 --
--- A completion for (2, 7) cannot match (2, 10). Testing the slot alone would
--- allow an old completion to release its successor.
+-- assignment.ddp sets busy (idiom 1). The match is on the whole
+-- AssignmentId: a late reply for (2, 7) must not free (2, 10).
 var busy : (AssignmentId, Job);
 let held = busy(id, job) * !done(id, _) |- (id, job);
 
--- 2. Can a worker read this key?
+-- 2. Source rows
 --
---   rows              (source, key) -> Json
---   blocked_sources   source -> ()
+--   rows              (source, key) -> Json    every row Materialize sent
+--   blocked_sources   source -> ()             the source is loading
 --
--- The orders source can be blocked even if no row for A17 has arrived yet.
--- A worker must be able to distinguish that state from confirmed absence.
+-- A loading source blocks every key in it, including keys with no row.
 let rows = input "rows" : (RowKey, Json);
 let blocked_sources = input "blocked_sources" : (Text, ()) | distinct;
 
--- A deployment binding such as orders -> (quote, quotes) gives two indexes.
--- drivers finds the workflow to start. names finds the output source where a
--- different workflow could read its result.
+-- Deployment binds each driver source to a workflow and to the source
+-- where that workflow's answers appear.
+--
+--   bindings   orders -> (quote, quotes)
+--   drivers    orders -> quote          which workflow a driver row starts
+--   names      quote -> quotes          where quote's answers are read
 let bindings = input "bindings" : (Text, (Text, Text));
 let drivers = bindings | map((s, (fn, _)) -> (s, fn));
 let names = bindings | map((_, pair) -> pair);
 
--- Count copies before choosing a value. Two copies of the same order create
--- the same ambiguity as two different orders under the same key. When both
--- go away the count row disappears too.
+-- Idiom 6. Two rows under one key, even identical ones, make the key
+-- ambiguous. Count before looking at values.
 --
---   counts       (orders,A17) -> 2
---   duplicates   (orders,A17) -> ()
+--   counts        (orders, A17) -> 2       rows under the key
+--   duplicates    (orders, A17) -> ()      the key has a count other than 1
+--   unique_rows   rows whose key is not a duplicate
 --
--- Absence from unique_rows alone would be insufficient proof of deletion.
+-- When both copies go away the count row disappears too, so the key is
+-- simply absent again.
 let counts = rows | map((k, _) -> (k, ())) | count;
 let duplicates = counts | filter((_, n) -> (n, 1) ne) | map((k, _) -> (k, ()));
-
--- unique_rows removes every copy of an ambiguous key. Re-keying by source
--- then lets a single readiness change withhold all rows of that source.
 let unique_rows = rows - (rows(k, v) * duplicates(k, _) |- (k, v));
 
--- 3. Is A17 gone or merely unavailable?
+-- 3. Drivers
 --
---   state of orders     driving(quote,A17)     present     blocked_drivers
---   one ready row           driver JSON           yes             no
---   duplicate rows              .                 yes             no
---   one row, loading            .                 yes             yes
---   no row, loading             .                  .              yes
---   no row, ready               .                  .               .
+--   ready             orders -> (A17, row)    unique rows of ready sources
+--   driving           (quote, A17) -> row     drivers that can start work
+--   present           (quote, A17) -> ()      some row exists, usable or not
+--   blocked_drivers   quote -> ()             quote's driver source is loading
 --
--- Only the last case permits withdrawal on absence. driving uses the safe
--- rows. present deliberately uses all counted keys. blocked_drivers tests
--- the workflow even when the key has never appeared.
+-- Withdrawing an answer needs proof that the driver is gone, so present
+-- counts duplicate and loading rows too, and blocked_drivers covers keys
+-- that have never appeared.
 --
---   by_source   orders -> (A17, driver bytes)
---   ready       same pair while orders can answer
---   driving     (quote,A17) -> driver bytes
+--   state of A17 in orders     driving   present   blocked_drivers
+--   one row, source ready        yes       yes          .
+--   two rows                      .        yes          .
+--   one row, source loading       .        yes         yes
+--   no row, source loading        .         .          yes
+--   no row, source ready          .         .           .
+--
+-- Only the last state proves that A17 is gone.
 let by_source = unique_rows | map(((s, k), v) -> (s, (k, v)));
 let ready = by_source(s, kv) * !blocked_sources(s, _) |- (s, kv);
 let driving = ready | join(drivers, (_, ((k, v), fn)) -> ((fn, k), v));
@@ -108,10 +105,3 @@ let present = counts
     | join(drivers, (_, (k, fn)) -> ((fn, k), ()));
 let blocked_drivers = drivers
     | join(blocked_sources, (_, (fn, ())) -> (fn, ()));
-
--- Place in the program
---   deployment and the pump   slots, workflow bindings, rows and readiness
---   intake                    wire_done names the assignment that returned
---   assignment                reads held and writes the next busy relation
---   samples and delivery      use busy and reply_time for settlement
---   guards, admission, graph  use the source indexes and driver status

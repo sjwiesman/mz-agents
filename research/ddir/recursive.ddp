@@ -1,46 +1,49 @@
--- Which job should go to which worker?
+-- research/ddir/recursive.ddp: match jobs to slots one pair per round
 --
--- Each available worker connection is a free slot. The engine ranks jobs
--- by arrival time, breaking ties by job identity. It pairs the first job
--- with the lowest numbered free slot, the second with the next slot, and
--- so on up to the worker limit. Here we check that order one pair at a time.
+-- Does ranking both sides, as assignment.ddp does, give the same pairs as
+-- the obvious loop that repeatedly takes the first job and the lowest
+-- free slot? probes.recursive builds the program from direct.py and
+-- replaces assignment.ddp's ranked matching with this fragment, keeping
+-- the queue around it. dispatch.py compares the speed of the two.
 --
--- Jobs A, B and C entered at 6, 7 and 7. B sorts before C. Slots 2 and
--- 5 are free. Repeatedly taking both minima gives a simple reference.
+-- Uses      line, free (assignment.ddp)
+-- Provides  matched    Job -> slot, read by the rest of assignment.ddp
+--
+-- Example. Jobs A, B and C joined the line at 6, 7 and 7, and B sorts
+-- before C. Slots 2 and 5 are free.
 
--- 1. Remove earlier pairs inside this timestamp.
+-- 1. Remove pairs already made in this epoch
 --
---   round   available    remaining    next_pair    matched after round
---     1     A,B,C          2,5         A -> 2       A -> 2
---     2     B,C             5          B -> 5       A -> 2, B -> 5
---     3     C               .            .          unchanged
+--   used        slot -> ()       slots matched in earlier rounds
+--   remaining   slot -> ()       free slots not yet used
+--   available   Job -> epoch     jobs not yet matched, with arrival time
 --
--- used lists the slots already taken. Remove each matched job along
--- with its arrival time. The other jobs keep their place in line.
+--   round   available   remaining   next_pair   matched after
+--     1     A, B, C       2, 5       A -> 2     A -> 2
+--     2     B, C           5         B -> 5     A -> 2, B -> 5
+--     3     C              .           .        unchanged
 pair: {
     let used = matched | map((_, slot) -> (slot, ()));
     let remaining = free - (free | join(used, (slot, _) -> (slot, ())));
     let available = line - (line | join(matched, (o, (age, _)) -> (o, age)));
 
-    -- 2. Take one pair.
+    -- 2. Take one pair
     --
-    -- The unit key finds a global minimum on each side. Compare jobs by age
-    -- then identity. If either input is empty the join emits no pair. Every
-    -- productive round consumes one free slot and one job, bounding the rounds
-    -- by the smaller input size plus the final unchanged round.
+    --   worker      () -> lowest remaining slot
+    --   job         () -> (arrival, Job), earliest first, then by Job
+    --   next_pair   Job -> slot
+    --
+    -- The unit key makes each minimum global. When either side is empty
+    -- the join is empty. Each productive round uses one slot and one job,
+    -- so the rounds are bounded by the smaller side plus one.
     let worker = remaining | map((slot, _) -> ((), slot)) | min;
     let job = available | map((o, age) -> ((), (age, o))) | min;
     let next_pair = job | join(worker, (_, ((_, o), slot)) -> (o, slot));
     set matched = matched + next_pair | distinct;
 }
 
--- 3. Hand the result back to the surrounding assignment rules.
+-- 3. The result for assignment.ddp
 --
--- C keeps its original arrival time. The production matcher reaches the
--- same pairs by joining equal ranks without iterating once per worker.
+-- C stays in line with its original arrival time. assignment.ddp reaches
+-- the same pairs by joining equal ranks, without one round per slot.
 let matched = pair::matched;
-
--- Place in the experiment
---   probes.recursive substitutes this scope for the ranked prefixes in
---   assignment.ddp. It keeps the same line, free slots and queue feedback.
---   The outer matched relation must still map a job to its slot.

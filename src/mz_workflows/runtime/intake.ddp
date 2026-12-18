@@ -1,74 +1,84 @@
--- How do we know which facts belong to one run?
+-- intake.ddp: collect a worker's facts until its reply is complete
 --
--- An invocation is one run of a function on a worker. Its assignment ID
--- pairs the worker connection (slot) with its start time. That time
--- fixes the snapshot it reads and is called the pin. The workflow name
--- and input key identify the owner. A question pairs the function
--- with its arguments. A repair reruns just the question that needs work.
+-- A worker reports an evaluation as a stream of small facts: "I read
+-- West", "rate(West) returned $4", "the root called h1 at site 0". The
+-- relay forwards them in batches under the assignment's ID. This file
+-- holds them in an inbox until the finish arrives, hands the complete
+-- stream to validation.ddp, and then splits the accepted stream into the
+-- wire_* relations that the rest of the program consumes.
 --
--- The worker sends facts such as "I read West" and "I returned $12".
--- Each call gets a local name, its handle. A site is a position within
--- a call where something happened, such as a read or a call to a helper.
--- A finish tells us how many facts to expect across all calls.
+-- Uses      busy, drivers (inputs.ddp), assigned (assignment.ddp),
+--           accepted_stream, first_calls, saga_earned (validation.ddp)
+-- Provides  closing, wire_done, completed_stream, terminals and the site
+--           relations used by validation.ddp; wire_replies, wire_returns,
+--           wire_ranges, wire_evidence, wire_final_reads, wire_calls,
+--           wire_local_handles, wire_references, wire_step_requests,
+--           wire_intents, wire_receipt_uses, wire_costs, wire_quotes,
+--           wire_compensations, wire_proposals, wire_results, wire_legs,
+--           wire_branches
 --
--- Follow an evaluation of quote(A17). Slot 2 starts at 7. Its helper reads
--- West. The facts arrive in two messages before the finish at 10.
--- Neither message alone may replace A17's answer. Keep three numbering
--- systems apart.
+-- Example. Slot 2 runs quote(A17) as assignment (2, 7). The root (empty
+-- handle) calls rate(West) as handle h1, which reads West. Facts 1 and 2
+-- arrive at 8, facts 3 and 4 at 9, and the finish arrives at 10 with
+-- ticket 3 and a count of 4. Three numberings stay separate:
 --
---   assignment (2,7)    identifies the invocation across messages
---   ordinal i           numbers all projected facts from 1 across calls
---   position p          numbers sites from 0 inside one call handle h
+--   (2, 7)    the assignment, which ties the messages together
+--   ordinal   1, 2, 3, ... across every fact of the reply
+--   site      0, 1, 2, ... inside one call handle
 --
--- The ticket t orders this reply among those finishing together. Only
--- at finish do we learn t.
+-- The ticket is only known when the finish arrives.
 
--- 1. Which assignment finished?
+-- 1. Finished assignments
 --
--- Evaluations run workflow code. Service jobs run operations for an
--- external provider, such as buying a label from a carrier.
+--   evaluating   (2, 7) -> ((quote, A17), question)   running evaluations
+--   finishes     (2, 7) -> (ticket 3, 4 facts)        the worker finished
+--   service_done (2, 7) -> ()                         a service job returned
 --
--- evaluating retains the exact question, including arguments for a repair.
--- eval_starts adds only evaluations. A service returns on its own channel.
+-- evaluating keeps the exact assigned question, including a helper's
+-- arguments when the job is a repair. Service jobs never enter it.
 var evaluating : (AssignmentId, (Owner, Question));
 let eval_starts = assigned(id, (Evaluate(o), q)) |- (id, (o, q));
-
---   finishes        (2,7) -> (ticket 3, expected number of facts)
---   settled_slots   service IDs that still own their jobs
---   closing         (2,7) -> (3, count, (quote,A17), assigned question)
---
--- A late finish for a previous occupant finds no evaluating row. Neither
--- channel lets a worker supply an owner or choose a new snapshot.
 let finishes = input "finish" : (AssignmentId, (Ticket, int));
-
---   service_done    assignment -> ()
---   finishes        assignment -> (ticket, count)
---
--- The former meets busy under the Service tag. The latter needs the full
--- evaluation question. A provider reply cannot close an evaluation.
 let service_done = input "service_done" : (AssignmentId, ());
+
+--   settled_slots   (2, 7) -> ()    a return for a running service job
+--   closing         (2, 7) -> (3, 4, (quote, A17), question)
+--
+-- A message only counts if it matches the kind of job that holds the
+-- assignment. A late finish for an earlier occupant of slot 2 finds no
+-- row. The owner and question always come from the assignment, never
+-- from the worker.
 let settled_slots = service_done(id, ()) * busy(id, Service(_)) |- (id, ());
 let closing = finishes(id, (t, n)) * evaluating(id, (o, q)) |- (id, (t, n, o, q));
 
--- wire_done releases the slot even if validation rejects the stream. The
--- next occupant can enter at this same timestamp with a different ID.
+--   wire_done   (2, 7) -> ()    a pulse: this assignment ended now
+--
+-- The slot is freed even if validation rejects the reply. The slot's next
+-- assignment can start in this same epoch under a new ID.
 let wire_done = settled_slots + (closing | map((id, _) -> (id, ())));
 set evaluating = eval_starts + (evaluating(id, v) * !wire_done(id, _) |- (id, v));
 
--- 2. What can one occurrence of a call say?
+-- 2. The kinds of fact
 --
--- The outermost call is the root. It can call a helper, its child.
--- Each saved call is a node. An edge records the parent's use of a child.
+-- Every fact arrives as (AssignmentId, (ordinal, handle, payload)). These
+-- structs describe the payloads.
 --
--- A loop can run a range of iterations at once. A span describes the
--- range and its starting state. Its boundary gives the state and next
--- position on exit. A gap means the worker ran out of work allowance.
--- A step asks to freeze a child's answer permanently in a seal.
---
--- EndSite closes a handle with its question, answer and site count. A link
--- names the child occurrence and the first position that cited it. A hit
--- can supply an answer without executing that child. A repeated read points
--- back to the original site in this call.
+--   EndSite        The call's terminal: its question, its result, how many
+--                  sites it used and whether it ended on a step.
+--   SpanSite       The span and boundary of a loop range the call ran.
+--   LinkSite       At this site the caller used child handle h1. first is
+--                  the site of the caller's first use of that child.
+--   HitSite        A child answered from the cache, without running.
+--   CachedSpan     A cached range child, with its saved boundary.
+--   RepeatedRead   A read at this site repeats the read at site prior.
+--   DecisionSite   A final proposal: admission ID, page size, review terms.
+--   ItemValue      The answer for one page position.
+--   BranchValue    One labelled alternative a reviewer may pick.
+--   UseSite        A use of a declared action's receipt. status: 0 still
+--                  pending, 1 an acquisition, 2 another success, 3 refusal.
+--   Reversal       At this site the saga undoes the action declared at
+--                  forward.
+--   WaitGroup      A wait covers sites [first, first + size).
 struct EndSite = { question: Question, node: NodeInput, size: int, step: int };
 struct CachedSpan = { child: Text, span: Span, boundary: BoundaryInput };
 struct DecisionSite = { id: Text, size: int, source: Text, accept: Text, shortage: Text };
@@ -76,48 +86,23 @@ struct RepeatedRead = { position: int, prior: int };
 struct SpanSite = { span: Span, boundary: BoundaryInput };
 struct LinkSite = { position: int, child: Text, first: int };
 struct HitSite = { handle: Text, answer: Reference };
-
--- A declaration requests an action on a resource such as a reservation.
--- The target is the requested value. A hold is a temporary reservation.
--- The request and what the caller expects form an intent. We call an
--- action that changes something an effect and a read-only request an
--- observation. A receipt records an outcome. A wait groups requests
--- whose answers the worker must receive together.
--- An acquisition is an action this workflow successfully obtained itself.
--- The forward action is the one a later reversal would undo.
---
--- A wait covers [first, first + size). An effect use cites an earlier
--- declaration. Status 0 is pending, 1 an owned acquisition, 2 another
--- success and 3 a refusal. A reversal names the forward declaration.
---
--- For a permanent decision a driver (the input row) may carry a page,
--- a bounded list of separately keyed requests answered together in order.
--- A single request may need review, where a vote selects a named outcome.
--- Positions on page items and labels on review branches have a separate
--- purpose. They associate application values with the decision that chose them.
 struct WaitGroup = { first: int, size: int };
 struct UseSite = { position: int, declaration: int, operation: Text, status: int, receipt: Text };
 struct Reversal = { position: int, forward: int };
 struct ItemValue = { position: int, value: Json };
 struct BranchValue = { label: Text, value: Json };
 
--- Fact gives each incoming payload a tag. All channels below have the same
--- outer shape, AssignmentId -> (ordinal, handle, payload). Tagging before
--- union means an end and a read claiming the same ordinal remain detectable.
+-- Fact tags each payload with its kind, so every input channel can share
+-- one inbox. Tagging before the union keeps two facts that claim the same
+-- ordinal visible as two rows, which validation.ddp rejects.
 enum Fact = EndFact EndSite | SpanFact SpanSite | LinkFact LinkSite | HitFact HitSite
     | ReadFact ReadInput | IntentFact WireIntent | PriceFact Price | QuoteFact QuoteInput
     | HiddenFact (WaitGroup, int) | UseFact (WaitGroup, UseSite) | ObservationFact (WaitGroup, WireIntent) | ReverseFact Reversal | FinalFact DecisionSite | CachedFact CachedSpan | RepeatedFact RepeatedRead | ItemFact ItemValue
     | LegFact LegInput | BranchFact BranchValue;
 
--- Call structure. A fresh child brings its own end. A hit carries a reference
--- on the caller. A cached range also supplies the boundary used in validation.
+-- 3. One input per fact kind
 --
---   endings        return or suspension of this occurrence
---   intervals_in   span and boundary for a range occurrence
---   linking        parent position, child handle and original site
---   hits_in        child handle and pinned answer
---   repeated_reads new position and earlier read position
---   cached_spans   child handle, span and cached boundary
+-- Call structure.
 let endings = input "end" : (AssignmentId, (int, Text, EndSite))
     | map((id, (i, h, v)) -> (id, (i, h, v inject EndFact)));
 let intervals_in = input "span" : (AssignmentId, (int, Text, SpanSite))
@@ -131,52 +116,38 @@ let repeated_reads = input "reread" : (AssignmentId, (int, Text, RepeatedRead))
 let cached_spans = input "cached_span" : (AssignmentId, (int, Text, CachedSpan))
     | map((id, (i, h, v)) -> (id, (i, h, v inject CachedFact)));
 
--- Data and declarations. One action declaration can produce several prices
--- or allocation terms. These extra rows have their own ordinals even though
--- they came from one worker fact.
+-- Reads and declarations. One declaration can also produce several price
+-- or quote facts, for example truck space in two partitions. Each has its
+-- own ordinal and the same handle.
 let reading = input "read" : (AssignmentId, (int, Text, ReadInput))
     | map((id, (i, h, v)) -> (id, (i, h, v inject ReadFact)));
 let declaring = input "intent" : (AssignmentId, (int, Text, WireIntent))
     | map((id, (i, h, v)) -> (id, (i, h, v inject IntentFact)));
-
--- A partition is a pool with its own limit, such as seats on one flight.
---
---   reading      actual read or a record of a blocked lookup
---   declaring    one complete request at the declaration position
---   charges_in   budget prices for an external service
---   amounts_in   units per partition for a local operation
---
--- A single cart can consume seats in two partitions. Both quantities need
--- the same call handle, even though their ordinals must differ.
 let charges_in = input "price" : (AssignmentId, (int, Text, Price))
     | map((id, (i, h, v)) -> (id, (i, h, v inject PriceFact)));
 let amounts_in = input "quote" : (AssignmentId, (int, Text, QuoteInput))
     | map((id, (i, h, v)) -> (id, (i, h, v inject QuoteFact)));
 
--- Group evidence. For a pending pair with the effect already complete and
--- the observation missing, the two rows are HiddenFact and ObservationFact.
--- The hidden position has no receipt, price or authority to compensate.
+-- Wait groups. Every member of a wait arrives as one of these:
+--
+--   hidden        a member whose answer the worker was not shown, because
+--                 another member was still missing
+--   observation   an observation member, with its intent
+--   use           an action member, with its receipt use
+--
+-- A hidden site carries no receipt, price or right to compensate.
 let withholding = input "hidden" : (AssignmentId, (int, Text, (WaitGroup, int)))
     | map((id, (i, h, v)) -> (id, (i, h, v inject HiddenFact)));
 let observing = input "observation" : (AssignmentId, (int, Text, (WaitGroup, WireIntent)))
     | map((id, (i, h, v)) -> (id, (i, h, v inject ObservationFact)));
 let using_receipt = input "use" : (AssignmentId, (int, Text, (WaitGroup, UseSite)))
     | map((id, (i, h, v)) -> (id, (i, h, v inject UseFact)));
-
---   withholding    group bounds and a site number only
---   observing      group bounds and an observation intent
---   using_receipt  group bounds and an effect use
---   inverse_sites  compensation site and earlier forward site
 let inverse_sites = input "reverse" : (AssignmentId, (int, Text, Reversal))
     | map((id, (i, h, v)) -> (id, (i, h, v inject ReverseFact)));
 
--- Permanent decisions. Keep each result, quantity and alternative separate
--- so admission can check membership and aggregate across the whole page.
---
---   deciding     one proposal and its review terms
---   items_in     a result per business position
---   legs_in      a debit or credit against a partition
---   choices_in   alternatives a later reviewer may select
+-- Final proposals. The proposal, each page answer, each leg and each
+-- review alternative arrive separately so admission.ddp can check the
+-- page as a whole.
 let deciding = input "proposal" : (AssignmentId, (int, Text, DecisionSite))
     | map((id, (i, h, v)) -> (id, (i, h, v inject FinalFact)));
 let items_in = input "item" : (AssignmentId, (int, Text, ItemValue))
@@ -186,211 +157,208 @@ let legs_in = input "leg" : (AssignmentId, (int, Text, LegInput))
 let choices_in = input "branch" : (AssignmentId, (int, Text, BranchValue))
     | map((id, (i, h, v)) -> (id, (i, h, v inject BranchFact)));
 
--- 3. When may facts escape the inbox?
+-- 4. The inbox
 --
---   time   arrived for (2,7)   closing    next inbox   completed_stream
---     8       1,2                 .          1,2              .
---     9       3                   .          1,2,3            .
---    10       4                   3          empty            1,2,3,4
+--   inbox    (2, 7) -> (ordinal, handle, Fact)   facts held before this epoch
+--   staged   inbox plus the facts arriving now for running evaluations
 --
--- staged includes new facts for running evaluations. Use it both to clear
--- finished assignments and to read the final batch. Reading the next inbox
--- would lose everything. Reading only the old one would drop ordinal 4.
+--   epoch   arriving   closing   inbox after   completed_stream
+--     8       1, 2        .        1, 2              .
+--     9       3, 4        .        1, 2, 3, 4        .
+--    10       .        (3, 4)      empty           1, 2, 3, 4
+--
+-- The finish may share an epoch with the last facts, so the complete
+-- stream reads staged. Every finished assignment leaves the inbox, even
+-- when its reply is rejected.
 var inbox : (AssignmentId, (int, Text, Fact));
 let arrived = repeated_reads + cached_spans + endings + intervals_in + linking + hits_in + reading + declaring
     + charges_in + amounts_in + withholding + observing + using_receipt + inverse_sites + deciding + items_in + legs_in + choices_in;
 let staged = inbox + (arrived(id, v) * evaluating(id, _) |- (id, v));
 set inbox = staged(id, v) * !wire_done(id, _) |- (id, v);
 
---   completed_stream   (ticket, handle) -> (ordinal, Fact)
---   terminals          (ticket, handle) -> (ordinal, EndSite)
+--   completed_stream   (3, handle) -> (ordinal, Fact)    a finished reply
+--   terminals          (3, handle) -> (ordinal, EndSite)
 --
--- Below, k abbreviates (t,h). Two handles can independently answer the
--- same question. Validation must see both before we select one.
+-- From here on k stands for (ticket, handle). Two handles can answer the
+-- same question. Validation sees both before one is selected below.
 let completed_stream = staged | join(closing, (_, ((i, h, v), (t, _, _, _))) -> ((t, h), (i, v)));
 let terminals = completed_stream(k, (i, EndFact(e))) |- (k, (i, e));
 
--- 4. Which dependencies did the worker see at 7?
+-- 5. Sites by kind
 --
---   hidden_members        (k, group) -> position
---   effect_members        (k, group) -> UseSite
---   observation_members   (k, group) -> WireIntent
+--   hidden_members        (k, group) -> site       withheld member
+--   effect_members        (k, group) -> UseSite    action member
+--   observation_members   (k, group) -> WireIntent observation member
+--   pending_groups        (k, group) -> ()         some member is missing
 --
--- Only a missing effect or observation creates a pending group. Count a
--- group once even if both are missing. A new receipt at 10 can invalidate
--- the evidence. Looking it up here would rewrite what the worker saw.
+-- A group is pending when an action member has status 0 or an observation
+-- member is still awaited. A group with both counts once. These facts
+-- record what the worker saw at its pin. A receipt settled since then
+-- must not change them, so nothing here looks at current receipts.
 let hidden_members = completed_stream(k, (_, HiddenFact((g, p)))) |- ((k, g), p);
 let effect_members = completed_stream(k, (_, UseFact((g, u)))) |- ((k, g), u);
 let observation_members = completed_stream(k, (_, ObservationFact((g, d)))) |- ((k, g), d);
 let pending_effects = effect_members(key, (_, _, _, 0, _)) |- (key, ());
 let pending_observations = observation_members(key, (_, _, _, 1, _, _)) |- (key, ());
-
---   pending_effects       ((3,h1), (2,3)) -> () for a missing effect
---   pending_observations  ((3,h1), (2,3)) -> () for a missing observation
---   pending_groups        ((3,h1), (2,3)) -> () even when both occur
 let pending_groups = pending_effects + pending_observations | distinct;
 
--- Strip group bounds for the consumers that need individual sites. A
--- hidden member counts toward group coverage only. A declared effect still
--- has its original IntentFact even when a particular use was withheld.
+--   consumed_sites   k -> UseSite       every receipt use, pending or not
+--   declared_sites   k -> WireIntent    declarations and observations
+--   linked_sites     k -> LinkSite
+--   hit_sites        k -> HitSite
+--   range_sites      k -> SpanSite
+--
+-- A hidden member counts only toward its group. An action that was
+-- declared still has its own declaration fact.
 let consumed_sites = effect_members((k, _), u) |- (k, u);
 let declared_sites = (completed_stream(k, (_, IntentFact(d))) |- (k, d))
     + (observation_members((k, _), d) |- (k, d));
-
---   consumed_sites    k -> UseSite including a missing effect
---   declared_sites    k -> WireIntent including individual observations
---   linked_sites      k -> caller position and cited child
---   hit_sites         k -> cached child and reference
---   range_sites       k -> executed span and boundary
 let linked_sites = completed_stream(k, (_, LinkFact(l))) |- (k, l);
 let hit_sites = completed_stream(k, (_, HitFact(v))) |- (k, v);
 let range_sites = completed_stream(k, (_, SpanFact(v))) |- (k, v);
 
--- Expand a reread at its new position using the value and blocked flag of
--- its first read. Keep read_again so validation can detect a dangling
--- reference, which would otherwise silently disappear in the join.
+--   pinned_reads   k -> ReadInput    reads the worker made
+--   read_again     k -> RepeatedRead
+--   read_sites     k -> ReadInput    both, a repeat copying its original
+--
+-- A read at site 0 repeated at site 4 gives two reads with the same value
+-- and blocked flag. read_again stays separate so validation.ddp can
+-- reject a repeat whose original is missing; the join here would drop it.
 let pinned_reads = completed_stream(k, (_, ReadFact(r))) |- (k, r);
 let read_again = completed_stream(k, (_, RepeatedFact(r))) |- (k, r);
 let read_sites = pinned_reads + (read_again(k, (p, i)) * pinned_reads(k, (i, s, key, v, b)) |- (k, (p, s, key, v, b)));
-
--- For a read at 0 repeated at 4, pinned_reads holds only site 0. read_sites
--- contains both, with identical value and block bit. reversals and
--- final_sites are separate facts because neither describes a read.
 let reversals = completed_stream(k, (_, ReverseFact(r))) |- (k, r);
 let final_sites = completed_stream(k, (_, FinalFact(p))) |- (k, p);
 
--- 5. Which occurrence supplies the saved evidence?
+-- 6. Select one occurrence per question
 --
---   occurrences   (3, price(West)) -> (-4, h1), (-9, h2)
---   last_occurrence                  (-9, h2)
+--   occurrences       (3, rate(West)) -> (-ordinal, handle)
+--   last_occurrence   the occurrence that ended last
+--   selected_sites    (3, handle) -> question    accepted tickets only
+--   wire_replies      3 -> (quote, A17)
 --
--- Minimum negative ordinal selects the last completed occurrence. Validation
--- checks agreement first. Only selected_sites and wire_replies for accepted
--- tickets can leave this stage.
+-- If rate(West) ran as h1 (ending at ordinal 4) and again as h2 (ending
+-- at 9), the minimum of -4 and -9 selects h2. validation.ddp has already
+-- checked that both returned the same result.
 let occurrences = terminals | map(((t, h), (i, e : EndSite)) -> ((t, e.question), ((0, i) sub, h)));
 let last_occurrence = occurrences | min;
 let selected_sites = last_occurrence((t, q), (_, h)) * accepted_stream(t, _) |- ((t, h), q);
 let wire_replies = accepted_stream | map((t, (o, _)) -> (t, o));
 
--- Add the implicit driver read at position -1, before any explicit site.
--- The repeated variable fn restricts this to the workflow itself. Repairing
--- price(West) does not give that helper a new read of the order.
+-- Every run of a workflow's root also depends on its driver row. Record
+-- that as a read at site -1, before every real site.
 --
 --   driver_keys    quote -> orders
---   driver_reads   3 -> (quote root, (-1, orders, A17, original bytes, 0))
+--   driver_reads   3 -> ((quote, empty), (-1, orders, A17, row, 0))
+--
+-- The repeated fn matches only root runs, where the assigned question is
+-- the workflow itself. A repair of rate(West) gets no driver read.
 let driver_keys = drivers | map((s, fn) -> (fn, s));
 let driver_reads = accepted_stream(t, ((fn, k), (fn, args))) * driver_keys(fn, source) |- (t, (fn, source, k, args))
     | map((t, (fn, source, k, args)) -> (t, ((fn, (0, 0) range), (-1, source, k, args, 0))));
 
--- 6. Split the two publication paths.
+-- 7. Reactive answers and final proposals
 --
--- Ordinary answers give nodes.ddp either a plain return or a range with a
--- boundary. Both carry any deadline and gap. Permanent tickets contribute
--- guard keys and an absence bit instead of reusable graph nodes.
+--   final_tickets   3 -> ()                 the reply is a final proposal
+--   live_sites      (3, handle) -> question selected, reactive tickets only
+--
+-- A final ticket goes to admission and saves no graph nodes. A reactive
+-- ticket goes to nodes.ddp.
 let final_tickets = final_sites((t, _), _) |- (t, ());
 let live_sites = selected_sites((t, h), q) * !final_tickets(t, _) |- ((t, h), q);
 
--- final_tickets partitions selected_sites. Only live_sites can produce
--- wire_returns or wire_ranges. A suspended range still needs its span,
--- even when it supplies no boundary to the next call.
+--   wire_returns   3 -> (question, NodeInput)        a plain call's result
+--   wire_ranges    3 -> (question, span, boundary, gap, deadline)
+--
+-- A range keeps its span even when it suspended and has no boundary.
 let wire_returns = live_sites((t, h), q) * terminals((t, h), (_, (_, node, _, _)))
     * !range_sites((t, h), _) |- (t, (q, node));
 let wire_ranges = live_sites((t, h), q) * range_sites((t, h), (s, b))
     * terminals((t, h), (_, (_, (_, deadline, gap), _, _))) |- (t, (q, s, b, gap, deadline));
 
---   all_evidence       ticket -> (question, read including position and value)
---   wire_final_reads   ticket -> ((source, key), missing)
+--   all_evidence       3 -> (question, read)    reads of selected calls
+--   wire_evidence      3 -> (rate(West), (0, rates, West, $4, 0))
+--   wire_final_reads   3 -> ((source, key), missing)
 --
--- An encoded JSON null is present. Only an empty byte string denotes absence.
+-- Reactive tickets keep each read's exact bytes, which graph.ddp compares.
+-- Final tickets keep only whether the row was missing; guards.ddp checks
+-- revisions instead. Empty bytes mean missing. JSON null is present.
 let all_evidence = driver_reads +
     (read_sites((t, h), r) * selected_sites((t, h), q) |- (t, (q, r)));
-
---   wire_evidence   3 -> (price(West), (0, prices, West, $4, 0))
---
--- The ordinary path keeps the exact comparison value. Revision guards for
--- the final path can discard it after computing the missing bit.
 let wire_evidence = all_evidence(t, v) * !final_tickets(t, _) |- (t, v);
 let wire_final_reads = all_evidence(t, (_, (_, s, k, v, _))) * final_tickets(t, _) |- (t, ((s, k), v))
     | map((t, (k, v)) -> (t, (k, (v len, 0) eq)));
 
--- Keep the child handle on each edge. nodes.ddp can resolve it from a
--- local answer or a cached reference. Even an earlier equivalent child may
--- be cited. A step marks the caller whose last link needs a seal.
+-- 8. Edges between calls
 --
---   wire_calls           3 -> (root, (position 2, h1))
---   wire_local_handles   (3, price(West)) -> h1 for an executed child
---   wire_references      (3, h1) -> Reference for a cache hit instead
---   wire_step_requests   (3, root) -> () if the caller ended on a step
+--   wire_calls           3 -> (root, (site 0, h1))    a call site
+--   wire_local_handles   (3, rate(West)) -> h1        a child that ran
+--   wire_references      (3, h1) -> Reference         a cache hit instead
+--   wire_step_requests   (3, root) -> ()              root ended on a step
+--
+-- An edge names the child handle. nodes.ddp resolves the handle through a
+-- local answer or a cache hit. Any executed occurrence can answer, since
+-- all occurrences of one question agree.
 let wire_calls = linked_sites((t, h), (p, child, _)) * live_sites((t, h), q) |- (t, (q, (p, child)));
 let wire_local_handles = terminals((t, h), (_, (q, _, _, _))) * first_calls((t, h), _) * accepted_stream(t, _) |- ((t, q), h);
 let wire_references = hit_sites((t, h), (child, v)) * live_sites((t, h), _) |- ((t, child), v);
 let wire_step_requests = terminals((t, h), (_, (_, _, _, 1))) * live_sites((t, h), q) |- ((t, q), ());
 
--- 7. What did a declaration authorize?
+-- 9. Declarations and their uses
 --
---   waiting_sites   ((ticket, handle), declaration position) -> ()
---   raw_intents     same key -> (question, resource, request, evidence...)
+--   waiting_sites   ((3, handle), declaration site) -> ()   a pending use
+--   raw_intents     same key -> (question, declaration fields)
+--   wire_intents    3 -> (question, WireIntent)
 --
--- A pending use sets awaited on its declaration. A successful use instead
--- records the operation and the position at which the caller relied on it.
--- That distinction matters if an earlier read later becomes stale.
+-- A pending use of a declaration marks the declaration as awaited, which
+-- sets its awaited field to 1.
 let waiting_sites = consumed_sites(k, (_, pos, _, 0, _)) |- ((k, pos), ()) | distinct;
 let raw_intents = declared_sites(k, (p, r, req, a, v, obs)) * live_sites(k, q) |- ((k, p), (q, r, req, a, v, obs));
 let wire_intents = (raw_intents(((t, h), p), (q, r, req, a, v, obs))
     * !waiting_sites(((t, h), p), _) |- (t, (q, (p, r, req, a, v, obs))))
     + (raw_intents(((t, h), p), (q, r, req, _, v, obs)) * waiting_sites(((t, h), p), _) |- (t, (q, (p, r, req, 1, v, obs))));
 
---   wire_intents        ticket -> (question, declaration)
---   wire_receipt_uses   (ticket, question, declaration) -> (use site, op)
+--   wire_receipt_uses   (3, question, declaration site) -> (use site, op)
 --
--- Several successful uses can cite the same declaration. receipts.ddp
--- keeps the first position where losing the receipt could change control
--- flow. A pending use has no operation to put in this second index.
+-- Only answered uses appear, with the operation ID they relied on. A
+-- declaration can be used several times. receipts.ddp keeps the earliest.
 let wire_receipt_uses = consumed_sites((t, h), (p, d, op, status, _)) * live_sites((t, h), q)
     |- ((t, q, d), (p, op, status)) | filter((_, (_, _, s)) -> (s, 0) ne)
     | map((k, (p, op, _)) -> (k, (p, op)));
 
--- Prices and quantities travel with the selected question. For an inverse,
--- recover the acquisition from the earned forward site and pair it with
--- the inverse's own resource and target. No worker-supplied receipt can
--- stand in for that acquisition.
+--   wire_costs   3 -> (question, Price)         budget terms
+--   wire_quotes  3 -> (question, QuoteInput)    capacity terms
 let wire_costs = completed_stream((t, h), (_, PriceFact(v))) * live_sites((t, h), q) |- (t, (q, v));
 let wire_quotes = completed_stream((t, h), (_, QuoteFact(v))) * live_sites((t, h), q) |- (t, (q, v));
 
---   wire_costs          ticket -> (question, Price)
---   wire_quotes         ticket -> (question, QuoteInput)
---   acquisitions_at     (call, forward site) -> Acquisition
---   wire_compensations  ticket -> (question, resource, target, acquisition)
+--   acquisitions_at      ((3, handle), forward site) -> Acquisition
+--   wire_compensations   3 -> (question, resource, target, Acquisition)
+--
+-- An undo inherits the acquisition that validation.ddp found at its
+-- forward site (saga_earned). The worker cannot supply one itself.
 let acquisitions_at = saga_earned((k, _), (f, a)) |- ((k, f), a);
 let wire_compensations = reversals((t, h), (p, f)) * acquisitions_at(((t, h), f), a)
     * declared_sites((t, h), (p, r, (_, _, _, v, _), _, _, _))
     * live_sites((t, h), q) |- (t, (q, r, v, a));
 
--- 8. Recover permanent terms from the assignment.
+-- 10. Final proposal terms
 --
--- ticket_pins recovers (7, driver arguments) from closing. The proposal uses
--- the driver arguments as the request for review only when a review source
--- exists. Page results, legs and alternatives keep the same ticket throughout
--- admission, so one conflicting member can defeat the entire proposal.
+--   ticket_pins      3 -> (pin 7, assigned arguments)
+--   wire_proposals   3 -> (admission ID, pin, size, review, shortage)
+--
+-- The pin comes from the assignment. When the proposal names a review
+-- source, its review request is the driver row the worker was assigned.
 let ticket_pins = closing | map(((_, pin), (t, _, _, (_, args))) -> (t, (pin, args)));
 let wire_proposals = final_sites((t, h), (id, n, source, accept, shortage)) * selected_sites((t, h), _)
     * ticket_pins(t, (pin, args)) |- (t, (pin, args, id, n, source, accept, shortage))
     | map((t, (pin, args, id, n, s, a, v)) -> (t, (id, pin, n, (s, a, (s len, args, (0, 0) range) select), v)));
 
---   wire_proposals   3 -> (X, pin 7, size 2, review terms, shortage)
---   wire_results     3 -> (1, first value), (2, second value)
---   wire_legs        3 -> position and signed policy terms
---   wire_branches    3 -> (release label, alternative value)
+--   wire_results    3 -> (page position, answer)
+--   wire_legs       3 -> LegInput
+--   wire_branches   3 -> (label, alternative)
 --
--- Only the result position identifies which page member gets the value.
--- The order of arrival across the input channels has no such meaning.
+-- The position, not the arrival order, says which page member an answer
+-- belongs to.
 let wire_results = completed_stream((t, h), (_, ItemFact(v))) * selected_sites((t, h), _) |- (t, v);
 let wire_legs = completed_stream((t, h), (_, LegFact(v))) * selected_sites((t, h), _) |- (t, v);
 let wire_branches = completed_stream((t, h), (_, BranchFact(v))) * selected_sites((t, h), _) |- (t, v);
-
--- Place in the program
---   assignment    assigns an owner and question to a specific slot and pin
---   stream.py     stages typed facts under that ID, then supplies a finish
---   validation    checks the completed stream and returns accepted_stream
---   resolver      receives tickets and their assigned owners
---   nodes, receipts, budgets, allocations and admission consume wire_* rows

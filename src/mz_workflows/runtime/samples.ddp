@@ -1,76 +1,82 @@
--- When is it safe to believe a warehouse count?
+-- samples.ddp: when a physical stock count can be trusted
 --
--- The warehouse is the provider that fulfills our purchases. A sample is
--- its count of stock in one partition, such as the West warehouse. We
--- call that partition a lane in the rules below. A local debit sets units
--- aside here while we wait for a count that reflects the purchase.
+-- Some capacities are supplied by a provider's count of physical stock
+-- rather than by a limit row. When the engine spends units locally, it
+-- records a debit and buys the units from the provider. The debit must
+-- stay until a count is known to include the purchase. This file decides
+-- which counts are safe, retires the debits they cover, and caches the
+-- latest count as supply for admission.ddp.
 --
--- We sell two of ten. The warehouse may already show eight while the
--- provider reply is still in transit. Subtracting our two from that eight
--- would promise only six. When can we rely on the new count?
+-- Uses      busy, reply_time (inputs.ddp), external, Record (receipts.ddp),
+--           reports (delivery.ddp), SampleRequest (allocations.ddp)
+-- Provides  acquisitions, unfinished_stock, in_flight, remaining_stock,
+--           reconcile, current_counts, sampled
+--
+-- Example. The carrier counts 10 free spaces on the West truck. The engine
+-- takes 2 of them for A17 and buys them from the carrier on slot 2. The
+-- purchase settles at 12. A count pinned at 10 may still say 10. Only a
+-- count pinned at 12 or later can say 8 and retire the local debit of 2.
 
--- 1. Follow a purchase until the matching provider operation returns.
+-- 1. Purchases still on their way
 --
--- Each purchase asks for a particular value (the target) for a named
--- resource. Starting that operation on a worker connection, or slot,
--- fixes the time it sees (its pin). Settlement is the time we record a
--- definitive reply. A count can start before settlement and finish after.
+--   provider_slots   AssignmentId -> resource    service jobs on slots
+--                                                at the start of the epoch
 --
---   provider_slots   (slot, start) -> resource
---
--- busy records which jobs occupied slots at the start of the timestamp.
--- Even a job finishing now could have affected a count in progress.
+-- busy, not held: a purchase that returns now could still have touched a
+-- count that is in progress.
 let provider_slots = busy(id, Service(resource)) |- (id, resource);
 
--- A commit asks the provider to make a permanent purchase. Here an
--- acquisition links the local debit to that purchase until it returns.
+--   acquisitions       (resource, target) -> SampleRequest    purchases whose
+--                                                             debit is open
+--   returned           (resource, target) -> ()    a commit settled now
+--   applied_stock      acquisitions settled now
+--   unfinished_stock   acquisitions still waiting
 --
---   acquisitions       (resource, target) -> SampleRequest
---   returned           (resource, target) -> ()
---   applied_stock      requests with a definitive commit reply
---   unfinished_stock   requests still waiting for that exact pair
---
--- Even a refusal warrants a recount. A reply for the same resource with
--- a different target cannot retire this purchase.
+-- allocations.ddp adds acquisitions (idiom 1). A refusal also settles the
+-- purchase: the stock may still have moved, so it needs a recount like a
+-- success. A settlement for the same resource with another target does
+-- not match.
 var acquisitions : ((Text, Json), SampleRequest);
 let returned = external | filter((_, record : Record) -> (record.request.kind, () inject Commit) eq)
     | map((r, record : Record) -> ((r, record.request.target), ()));
 let applied_stock = acquisitions | join(returned, (key, (v, _)) -> (key, v));
 let unfinished_stock = acquisitions - applied_stock;
 
--- busy_resources forgets the slot after identifying a service. A count
--- returning alongside a commit still sees that commit in busy.
-let busy_resources = provider_slots | map((_, r) -> (r, ()));
-
---   in_flight   partition -> ()
+--   busy_resources   resource -> ()     some slot is working on it
+--   in_flight        partition -> ()    a purchase for it is on a slot
 --
--- Any busy resource with a pending acquisition can be changing the physical
--- count. Collapse witnesses so several purchases block the lane only once.
+-- While a purchase is on a slot the physical count can change at any
+-- moment, so no count of that partition is safe.
+let busy_resources = provider_slots | map((_, r) -> (r, ()));
 let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
     | join(busy_resources, (_, (k, _)) -> (k, ())) | distinct;
 
--- 2. Remember when the warehouse could have changed.
+-- 2. Debits waiting for a count
 --
---   unsettled   partition -> (units, settlement, sampler, args, lifetime in ms)
---   newly_due   West -> (2, 12, count, West, 50)
---   awaiting    old and new debits still awaiting a reliable count
+--   unsettled   partition -> (units, settled at, sampler, args, ttl)
+--   newly_due   (truck, West) -> (2, 12, count, West, 50)
+--   awaiting    both, the debits a count must include
 --
--- The time that matters is settlement, even if the purchase began long ago.
+-- Idiom 3 via reply_time: the settlement epoch matters, not when the
+-- purchase started.
 var unsettled : (Partition, (int, int, Text, Text, int));
 let newly_due = applied_stock | map((_, v) -> ((), v))
     | join(reply_time, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
 let awaiting = unsettled + newly_due;
 
--- 3. Does the measurement cover every debit?
+-- 3. Safe counts
 --
---   count start   purchase settled   still in flight   safe to use?
---        10               12                no               no
---        12               12                no               yes
---        14               12                yes              no
+--   valid_reports   partition -> (count pin, amount, expiry)
+--   overlap         partition -> ()    a debit settled after the pin
+--   unsafe_sample   partition -> ()    overlap or a purchase in flight
 --
--- valid_reports checks the assignment and resource together. A single later
--- settlement puts the whole partition in overlap. At equality the purchase
--- was visible at the count's pin. unsafe_sample also excludes a busy writer.
+--   count pin   settled at   in flight   safe
+--      10           12           no        no
+--      12           12           no        yes
+--      14           12           yes       no
+--
+-- A report counts only if its assignment really ran that resource. At
+-- equality the purchase was visible at the pin, hence the strict test.
 let valid_reports = reports((slot, start), (r, k, amount, end)) * provider_slots((slot, start), r)
     |- (k, (start, amount, end));
 let overlap = valid_reports | join(awaiting)
@@ -78,44 +84,41 @@ let overlap = valid_reports | join(awaiting)
     | map((k, _) -> (k, ()));
 let unsafe_sample = overlap + in_flight | distinct;
 
---   clean   partition -> (CountResult, expiry)
+--   clean   partition -> (CountResult, expiry)    safe reports
 --
--- Negative amounts signal a failed measurement. Keep that failure distinct
--- from a reliable count of zero, which can settle outstanding debits.
+-- A negative amount means the count failed. It stays distinct from a
+-- real count of zero, which can still retire debits.
 enum CountResult = FailedCount | Counted int;
 let clean = valid_reports(k, v) * !unsafe_sample(k, _) |- (k, v)
     | map((k, (_, amount, end)) ->
         (k, (((amount, 0) lt, () inject FailedCount, amount inject Counted) select, end)));
 
--- 4. Reconcile once.
+-- 4. Retire covered debits
 --
--- A reliable eight covers the two units. covered removes their pending row.
--- reconcile contributes -2 to usage while supply becomes eight. Available
--- room stays eight. A failed count covers no debit and releases nothing.
+--   good              partition -> ()             a safe, successful count
+--   covered           awaiting rows of those partitions
+--   remaining_stock   awaiting rows still uncovered
+--   reconcile         partition -> -units         undo the local debit
 --
---   good             partition -> () on a successful count
---   remaining_stock  uncovered rows that need another measurement
---
--- One count covers every earlier debit in the partition. If three purchases
--- already changed the physical stock, retire all three adjustments together.
+-- One count covers every earlier debit in its partition. With a count of
+-- 8 and a debit of 2, reconcile gives -2 to used units while supply
+-- becomes 8, so free space stays 8. A failed count retires nothing.
 let good = clean(k, (Counted(_), _)) |- (k, ());
 let covered = awaiting | join(good, (k, (v, _)) -> (k, v));
 let remaining_stock = awaiting - covered;
 set unsettled = remaining_stock;
 let reconcile = covered | map((k, (n, _, _, _, _)) -> (k, (0, n) sub));
 
--- 5. How long can another purchase rely on this count?
+-- 5. Cache the latest count
 --
--- A new settlement invalidates a cached count. A clean report replaces it,
--- including a clean failure. Subtract each count at its expiry. An early
--- replacement also retracts the old scheduled subtraction.
+--   samples           partition -> (CountResult, expiry)    the cache
+--   replaced_counts   partition -> ()    a settlement or a clean report now
+--   current_counts    the cache after replacement and expiry
+--
+-- Idiom 2 and idiom 4. A new settlement makes the cached count stale, so
+-- it drops out even without a new report. A clean failure replaces a
+-- cached count too.
 var samples : (Partition, (CountResult, Millis));
-
---   samples           partition -> (last count or failure, expiry)
---   replaced_counts   partitions with a settlement or clean measurement
---   earlier_counts    untouched cache entries
---   counts_now        those entries plus the new report
---   current_counts    entries whose expiry has yet to pass
 let replaced_counts = (newly_due | map((k, _) -> (k, ())))
     + (clean | map((k, _) -> (k, ()))) | distinct;
 let earlier_counts = samples(k, v) * !replaced_counts(k, _) |- (k, v);
@@ -123,14 +126,9 @@ let counts_now = earlier_counts + clean;
 let current_counts = counts_now - (counts_now | delay((_, (_, end)) -> end));
 set samples = current_counts;
 
--- usable_counts temporarily hides even an unexpired count during a purchase.
--- Only Counted reaches sampled. Its second field gives the unit price of one.
--- A FailedCount cannot become an offer of zero supply.
+--   sampled   partition -> (amount, price 1)    supply for admission.ddp
+--
+-- A purchase in flight hides even an unexpired count. A FailedCount never
+-- becomes supply, so it cannot look like zero free space.
 let usable_counts = current_counts(k, v) * !in_flight(k, _) |- (k, v);
 let sampled = usable_counts(k, (Counted(n), _)) |- (k, (n, 1));
-
--- Place in the program
---   allocations  links purchases to local debits and asks for new counts
---   delivery     supplies definitive commits, count reports and their times
---   budgets      sends eligible count requests into the service queue
---   admission    uses sampled supply and reconciles covered debits

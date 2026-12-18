@@ -1,333 +1,360 @@
--- What is a Materialize workflow?
+-- types.ddp: start here
 --
--- A view is a table of results defined by a query. Materialize keeps the
--- view up to date as the underlying data changes. A materialized workflow
--- keeps an answer up to date for each row in a view. You write an async
--- Python function that computes the answer for one row. The workflow
--- engine remembers which data the function read and runs it again when
--- those inputs change. Applications can query the answers in Materialize.
+-- This file introduces the workflow engine, the example that every other
+-- file follows, the vocabulary they share and the DDIR idioms they repeat.
+-- It also declares the types that cross file boundaries. engine.py joins
+-- all the files listed under "Reading order" into one DDIR program.
 --
--- Imagine a store that needs a shipping quote for every open order.
--- A quote is an estimate of what it would cost to ship the order today.
--- The store has two views in Materialize. One lists open orders. The
--- other gives the price to ship one box to each delivery zone.
+-- ===================================================================
+-- What the engine does
+-- ===================================================================
 --
---   orders                          rates
---   id     boxes    zone            zone    price per box
---   A17        3    West            West       $4
---   B9         1    East            East       $8
---
--- The workflow looks up the rate for the order's zone and multiplies
--- it by the number of boxes. In this example a missing rate means $0.
+-- Materialize keeps the results of SQL views up to date. A materialized
+-- workflow does the same for a Python function: it keeps one answer per
+-- row of a view, and reruns the function when something the function read
+-- has changed.
 --
 --   @app.workflow(over=orders, reads=[rates])
 --   async def quote(ctx: Ctx, order: Order) -> int:
 --       rate = ctx.rows(rates).get(order.zone)
 --       return order.boxes * rate.price if rate else 0
 --
--- The @app.workflow line tells the engine to run quote for each row in orders.
--- We call that row the driver. Its key is the value that identifies it,
--- such as A17. The function may read any row in rates.
--- For A17 it reads just West. For B9 it reads just East.
+-- Python workers run the functions. This DDIR program decides everything
+-- else: which answers are still valid, what to run next, which worker runs
+-- it, which actions to send to outside services, and which permanent
+-- decisions to accept. The Python runtime only moves data. It feeds
+-- Materialize changes and worker replies in, and carries the program's
+-- outputs back to workers and to Materialize.
 --
---   Change                          A17 quote    B9 quote
---   Both orders arrive                  $12          $8
---   West rises to $5 per box            $15          $8
---   A17 ships to East instead           $24          $8
---   West rises again                    $24          $8
+-- ===================================================================
+-- The example
+-- ===================================================================
 --
--- These are the results after the system catches up with each change.
--- When A17 switches to East, two things change. Its quote becomes $24
--- and it now depends on the East rate. The next change to West affects
--- neither order, so the engine can leave both quotes alone. You can
--- query the current quotes in mw.workflow_outputs.
+-- Every file uses the same small store. Two Materialize views hold the data.
 --
--- A workflow can also ask for something to happen. A store might use
--- ctx.maintain to reserve space on a truck while an order is open, then
--- ctx.commit to buy a shipping label once. If the order disappears, the
--- engine can release the reservation. That withdrawal does not undo the
--- purchase. The function declares these actions so the engine can decide
--- which ones still need to run when it evaluates the order again.
+--   orders   A17 -> 3 boxes to West        B9 -> 1 box to East
+--   rates    West -> $4 per box            East -> $8 per box
 --
--- Who does the work?
+-- Three workflows run over orders.
 --
--- A worker is a process that runs your Python function. One run is an
--- invocation. During an invocation the worker reports facts such as
--- "I read the West rate" and "I returned $12". The runtime is the Python
--- process that carries data between workers, Materialize and the engine.
+--   quote   Reactive. Calls the helper rate(West) and returns 3 * $4 = $12.
+--           Its answers appear in the view quotes, so A17 -> $12.
+--   ship    Reactive. Holds space on a truck while the order is open and
+--           buys a shipping label from a carrier once.
+--   book    Final. Books truck space permanently. A booking can wait for a
+--           manager to approve it.
 --
--- The engine runs these files as a DDIR program. DDIR is a language for
--- describing how changes in one collection of rows affect other collections.
--- We call that network of calculations a dataflow. Here it tracks which
--- facts support each answer and decides what work to assign next.
+-- book has its own sources. Its decisions appear in the view booked.
 --
--- What happens if a price changes while the worker runs?
+--   bookings   A -> 2 spaces on the West truck    (book's driver)
+--   trucks     West -> limit 10 at $1 a space     (the capacity truck)
 --
--- Materialize gives each change a timestamp. A snapshot is the state of
--- all the inputs at a particular timestamp. When DDIR assigns an order to
--- a worker, it fixes the snapshot for that invocation. We call its time
--- the read pin.
+-- One timeline recurs. Times are milliseconds of Materialize time.
 --
--- Suppose the price changes while the very first quote is in progress.
+--   7    Worker slot 2 starts quote(A17). Every read it makes sees the
+--        data as of 7, so it sees West at $4.
+--   8    West rises to $5.
+--   10   The worker replies with $12 and the fact that it read West = $4.
+--        The engine accepts the saved work but sees that West changed
+--        after 7, so it does not publish $12. It schedules a repair.
+--   12   The repair finishes with $15, which is published.
 --
---   Time 7    A worker takes A17. Its snapshot has three boxes at $4.
---   Time 8    The West rate rises to $5.
---   Time 10   The worker returns $12, along with its read of West at $4.
+-- A file that needs a different situation says so and keeps these names.
 --
--- Every read in that run sees the same snapshot, even a read made after
--- time 8. The $12 calculation is correct for the pin at 7. DDIR can see
--- that its inputs are already stale, withhold the quote and assign work
--- to get the current $15 answer.
+-- ===================================================================
+-- Vocabulary
+-- ===================================================================
 --
--- Try tests/ddir/test_quote.py. Its test_delayed_fetch holds a worker
--- at the old price while the new price arrives.
+-- Every other file uses these words without defining them again.
 --
--- Each file follows a small example of its own. A17 and West recur so the
--- keys are easy to recognize. Times and amounts are local to each example.
--- In tables, a dot means there is no matching row.
+-- Data and time
 --
--- How to follow the examples
+--   source        A Materialize view the engine reads, such as rates.
+--   row key       A source and a key inside it: (rates, West).
+--   driver        The row a workflow runs for. A17 is quote's driver.
+--   epoch         One Materialize timestamp. The program's clock.
+--   cut           The state after every change at one epoch.
+--   pulse         A row added at one epoch and removed at the next. Worker
+--                 replies arrive as pulses. A rule that must remember one
+--                 longer stores it in feedback (idiom 1 below).
+--   blocked       A source that is still loading, or a key with several
+--                 rows. Neither can answer a read, not even with "absent".
 --
--- In a diagram, an arrow connects a calculation to one that uses its
--- result. In a row example, key -> value means "look up this key and
--- find this value". A key can have several values. We write names like
--- West without quotes and use parentheses to group related fields.
+-- Workers
 --
--- Reading a rule
+--   worker        A Python process that runs workflow functions.
+--   slot          One numbered worker connection. It runs one job at a time.
+--   job           Work for a slot. An evaluation runs workflow code. A
+--                 service job performs one operation with a provider.
+--   assignment    A job given to a slot at an epoch. AssignmentId (2, 7)
+--                 means slot 2, assigned at 7.
+--   pin           The epoch of the assignment. Every read the worker makes
+--                 sees the data as of its pin, however long it runs.
+--   invocation    One run of a function on a worker.
+--   relay         The runtime code that checks each worker message and
+--                 forwards it to this program as facts.
+--   ticket        A number for one finished reply, unique within an epoch.
+--                 Smaller tickets win ties against larger ones.
+--   pump          The runtime loop that feeds inputs, closes epochs and
+--                 reads outputs.
+--   tail          An output the pump follows as a stream of changes.
+--   lookup        An output a worker reads at its pin, one key at a time.
+--   mirror        Copies of outputs that the pump writes to Materialize.
 --
---   prices(region, cost) * orders(region, id) |- (id, cost)
---   orders(region, id) * !blocked(region, _) |- (id, ())
+-- Saved calls (the graph)
 --
--- Read the first line as a join. Match a price and an order on the same
--- region, then build the row to the right of |-. Given (West, 4) and
--- (West, A17), the result is (A17, 4). The second line uses ! to keep an
--- order only when its region has no block. This is an antijoin. A ? asks
--- only whether a match exists. An underscore ignores a field.
+--   owner         A workflow and its driver key: (quote, A17).
+--   question      A function and its encoded arguments: rate(West).
+--                 The workflow's own call has empty arguments.
+--   node          One question of one owner, with its saved answer.
+--   root          The node of the workflow's own call.
+--   helper        Any other function the workflow calls.
+--   parent, child A caller and a function it called.
+--   edge          The parent's record of what a child returned.
+--   site          A numbered step inside one call: a read, a call or a
+--                 declaration. Also called a position.
+--   handle        The worker's name for one call inside one invocation.
+--   evidence      Everything a call saw: reads, child answers, receipts.
+--   repair        Running a node again because its evidence changed.
+--   live          The current answer, when its evidence still holds.
+--   standing      The last completed answer, valid or not.
+--   timer         A deadline after which a node must run again.
+--   gap           The worker stopped a call at its work limit.
+--   step          A call made with ctx.step. It asks the engine to freeze
+--                 the child's first good answer. The frozen answer is a seal.
+--   range         Consecutive iterations of a loop. A span describes the
+--                 range and its starting state. A boundary describes where
+--                 it ended. A transition is the loop body.
 --
--- DDIR allows multiple copies of a row. The number of copies is its
--- weight. Adding a copy contributes +1. Removing one, called a retraction,
--- contributes -1. Replacing a price produces both changes at one time.
--- A join multiplies the weights of matching rows. If West occurs twice
--- on each side, the first rule produces four copies of the answer.
+-- Final decisions
 --
--- A count sums weights for a key. The distinct rule keeps one copy
--- of each whole row whose weight is nonzero. Many rules here subtract
--- matching rows. To remove one order, the subtraction must remove exactly
--- one copy, however many reasons we found to remove it.
+--   final         A workflow whose answer, once accepted, never changes.
+--   proposal      A final workflow's reply, before it is accepted.
+--   business key  The key a decision answers for: (book, A).
+--   decision      The accepted answer bound to a business key.
+--   admission     The rules that accept or reject proposals.
+--   guard         A row or source whose change invalidates a proposal.
+--   revision      The epoch at which a guard last changed.
+--   page          A driver that carries several requests. Each request is
+--                 a member. A page is accepted whole or not at all.
+--   review        A pending decision waits for a vote. The vote picks one
+--                 of the labelled alternatives the workflow supplied. The
+--                 admission ID names the proposal the vote refers to.
+--   capacity      A limited quantity, such as truck space.
+--   partition     One independently limited part of a capacity:
+--                 (truck, West). Some code calls a partition a lane.
+--   leg           The units one proposal takes from (debit) and returns
+--                 to (credit) one partition.
+--   shortage      The answer a final workflow supplies for "not enough".
 --
---   name    key -> value      row shapes in the walkthroughs
---   ()                        unit, often a presence flag or a common key
---   x | map(...) | join(y)    transform the preceding collection, then join
---   (flag, a, b) select       choose a on true and b on false
---   value inject Variant      tag a payload for later pattern matching
---   lift                      pair the value with the time of its change
---   delay                     move the change forward to the requested time
+-- Actions
 --
--- A scope is a group of rules that share names. The outermost scope is
--- the root scope. A let names a calculation. A var names a collection
--- that feeds back into a calculation, and set supplies its next value.
--- At the root, feedback arrives at the next timestamp. Inside a nested
--- scope it arrives in the next round of the same timestamp. Rounds end
--- when the results stop changing. That state is called a fixed point.
--- Compare busy in inputs.ddp with reach in nodes.ddp.
+--   provider      An outside service, such as the carrier.
+--   declaration   A workflow's request for an action, such as ctx.commit.
+--   intent        A saved declaration together with what the caller
+--                 expects to learn from it.
+--   resource      The thing an action changes: A17's label.
+--   target        The state requested for the resource.
+--   kind          Observe reads only. Maintain holds a state while it is
+--                 wanted. Commit acts once, permanently. Promote turns a
+--                 hold permanent. Undo releases a hold. Sample asks for a
+--                 physical count of stock.
+--   offer         The single operation the engine would perform next on a
+--                 resource, with the state it expects to replace.
+--   operation ID  The identity of one performed operation.
+--   source fence  Before a send, the runtime waits until Materialize has
+--                 reported every change up to a fresh timestamp. The offer
+--                 is checked again at that cut. This is authorization.
+--   settlement    Recording the definitive outcome of an operation.
+--   receipt       The recorded outcome a workflow reads: a success or a
+--                 refusal.
+--   local         An action this program settles itself, such as taking
+--                 truck space, with no provider call.
+--   saga          A workflow that undoes its earlier actions when a later
+--                 one fails. An acquisition is a success the saga obtained
+--                 itself. The inverse is the registered undo action.
+--                 Running it is compensation.
+--   budget        A limit on provider usage over a rolling window, counted
+--                 separately per bucket (for example per customer).
+--   sample        A count of physical stock reported by a provider.
 --
--- See vendor/differential-dataflow/interactive/LANGUAGE.md for the grammar.
+-- ===================================================================
+-- Reading DDIR
+-- ===================================================================
+--
+-- vendor/differential-dataflow/interactive/LANGUAGE.md is the reference.
+-- These forms cover most of this program.
+--
+--   rates(zone, price) * orders(id, zone) |- (id, price)
+--       A join. Match rows on zone and build the row after |-.
+--   orders(id, zone) * !blocked(zone, _) |- (id, zone)
+--       Keep orders whose zone has no blocked row (an antijoin).
+--       ?blocked(...) keeps those that do. _ ignores a field.
+--   @lt(a, b), @le(a, b), @eq(a, b)
+--       Keep rows where the comparison holds.
+--   xs | map(...) | join(ys)
+--       Transform a collection, then join it with ys on the key.
+--   (flag, a, b) select
+--       a when flag is nonzero, else b.
+--   v inject Name, v match (...)
+--       Build and take apart a value of an enum.
+--
+-- A collection is a multiset of (key, value) rows. Each row has a weight:
+-- an addition contributes +1 and a removal -1. A replacement is both at
+-- one epoch. A join multiplies weights, so a key present twice on each
+-- side gives four rows. distinct keeps one copy of each row. count sums
+-- weights per key.
+--
+-- The row tables in the comments use this form.
+--
+--   name    key -> value    what one row means
+--
+-- ===================================================================
+-- Idioms
+-- ===================================================================
+--
+-- The other files refer to these by number.
+--
+-- 1. Feedback. A var declares state and its set statement gives the next
+--    value. At the root, the var at epoch E holds what the set expression
+--    held at E - 1. This is how the program remembers anything beyond
+--    one epoch. Inside a named scope such as reach: { ... } the same pair
+--    repeats within one epoch until nothing changes (a fixed point). Each
+--    pass is a round. Code outside reads the result as reach::name.
+--
+-- 2. Replace by key. To keep old rows except those for keys that changed:
+--
+--      old - (old(k, v) * changed(k, _) |- (k, v)) + new
+--
+--    The subtraction removes exactly the old rows for those keys. It is
+--    exact because the antijoin keeps each row's own weight.
+--
+-- 3. Time of change. DDIR has no "now". To stamp a row with the current
+--    epoch, find something that changes at this epoch:
+--
+--      x | lift                       pair each change with its epoch t
+--      ... - (... | delay(t + 1))     keep it at t only
+--      | distinct | map(-> ((), t))   one row ((), t) for the whole epoch
+--
+--    reply_time in inputs.ddp is the common case: a worker replied now.
+--    A removal is a change too, so a pulse at 10 yields a time row at 10
+--    and another at 11. Rules join these rows with this epoch's facts,
+--    so the extra row only matters where the file says so.
+--
+-- 4. Expiry. x - (x | delay(row -> t)) removes each row at its own time
+--    t. Replacing the row earlier also cancels its scheduled removal.
+--
+-- 5. Default for a missing side. A join drops keys missing on one side.
+--    To keep them, add a(k, v) * !b(k, _) |- (k, (v, 0)) to the join.
+--
+-- 6. Exactly one. Count rows per key and keep keys whose count is 1.
+--    Two identical rows are as ambiguous as two different ones.
+--
+-- 7. Veto per ticket. Many rules each emit (ticket, ()) for one reason to
+--    reject a ticket. distinct turns any number of reasons into one veto,
+--    which is then subtracted with an antijoin.
+--
+-- ===================================================================
+-- Reading order
+-- ===================================================================
+--
+-- Each epoch flows through the files roughly in this order. All rules
+-- share one scope, so a file can use a name that a later file defines.
+--
+--   types        Shared vocabulary and types (this file).
+--   guards       Which edits can invalidate a final proposal.
+--   resolver     Did any of those edits happen after the pin?
+--   inputs       Usable rows, drivers, worker slots, reply time.
+--   samples      When a physical stock count can be trusted.
+--   admission    Which final proposals bind, and the review process.
+--   nodes        Save a winning reply into the graph.
+--   receipts     Saved declarations and the receipt index.
+--   graph        Which saved answers are valid. What to run next.
+--   providers    The next operation on each resource.
+--   allocations  Local actions on capacity, settled in this program.
+--   budgets      Which provider calls fit their budgets.
+--   assignment   Match jobs to free slots.
+--   delivery     Authorize sends at the source fence, record outcomes.
+--   intake       Collect a worker's facts until the reply is complete.
+--   validation   Reject replies whose facts do not fit together.
+--   dispatch     Messages to workers.
+--
+--   Materialize rows                    worker replies
+--          |                                  |
+--          v                                  v
+--   inputs, guards                     intake, validation
+--          |                                  |
+--          +-------> resolver <---------------+
+--                       |
+--          +------------+--------------+
+--          v                           v
+--   admission                   nodes, receipts
+--          |                           |
+--          v                           v
+--   samples, allocations        graph, providers
+--          |                           |
+--          +------> budgets <----------+
+--                      |
+--                 assignment -> delivery -> dispatch -> workers
+--
+-- waits.ddp is a separate short query that a worker runs to read several
+-- receipts at once. research/ddir holds small experiments that reuse
+-- pieces of this program.
+--
+-- Outputs, as listed in engine.py
+--
+--   tails     evaluate, service        start work on a slot
+--             send, skip, transfer     act on an authorized offer
+--             live, standing           workflow answers
+--             bindings, releases       final decisions and alternatives
+--             balances, history        capacity and operation records
+--             allocations              local operations performed
+--             policy_errors, invalid   rejected proposals and replies
+--   lookups   rows, blocked            source rows and readiness
+--             reuse, steps,            saved answers, seals and loop
+--             range_reuse              boundaries a worker can reuse
+--             receipts                 operation outcomes
+--
+-- ===================================================================
+-- Shared types
+-- ===================================================================
 
--- 1. How does Python send a value to DDIR?
---
--- The runtime encodes text as a list of UTF-8 bytes and application
--- values as JSON text. Even JSON null takes four bytes. This leaves zero
--- bytes available to signal absence. A struct groups named fields. Python
--- sends their values in the order they are declared here.
+-- Text is UTF-8 bytes. Json is the JSON text of an application value.
+-- Every JSON value, even null, has at least one byte, so empty bytes can
+-- mean "no value". Struct fields cross the wire in declaration order.
 type Text = List(int);
 type Json = Text;
 
--- 2. Which changes belong together?
---
--- An epoch is one Materialize timestamp, measured in milliseconds. When
--- Materialize reports that no more changes can arrive through time 10,
--- the runtime can close all epochs through 10 together. We call the state
--- after all changes at one time a cut. A change due at 9 still takes
--- effect at 9 even if one progress message covers 8, 9 and 10.
---
--- A pulse is a row that lasts for just one epoch. To send a reply as a
--- pulse, add it at 10 and retract it at 11. Any rule that needs to keep
--- the result longer must remember it through feedback.
+-- An epoch is a Materialize timestamp in milliseconds. The runtime closes
+-- epochs in order. If one progress message covers 8, 9 and 10, a change at
+-- 9 still takes effect at 9.
 type Millis = int;
 type Epoch = Millis;
 
--- A shipping quote can change. A booking often needs a decision that
--- lasts. A final workflow returns ctx.finalize(...) to propose such a
--- decision. We call its reply a proposal. The engine checks that the
--- data it used is still current and decides which proposals can claim
--- keys and spend limited resources. We call this process admission.
---
--- The runtime groups replies processed at the same cut into a batch.
--- A ticket is a reply's place in that batch. When two proposals ask for
--- the last seat, the lower ticket number gets the first chance to book it.
---
--- One driver row can contain a bounded, ordered list of requests. We
--- call that list a page and each request a member. Suppose the workflow
--- book receives a page P with two members, bookings A and B. The worker
--- returns one answer per member in the same order. Both share one ticket.
---
--- Each booking has its own business key, (book, A) or (book, B). Binding
--- a key gives one decision the exclusive right to answer for it. If A
--- is already bound, the engine rejects the whole page. B cannot get a
--- decision from that proposal either.
---
--- A single booking can require review. For example, the engine can hold
--- the seat until a manager approves or declines. Ticket 3 at time 10 and
--- ticket 3 at time 12 can refer to different bookings. The manager cites
--- the admission ID, a lasting identifier for the original proposal.
+-- A ticket numbers one finished reply within its epoch. Ticket 3 at 10
+-- and ticket 3 at 12 are unrelated replies.
 type Ticket = int;
 
--- 3. What stays the same across runs?
---
--- An owner pairs a workflow name with its driver key. Editing the box
--- count leaves (quote, A17) intact. The owner lets a new invocation
--- replace the earlier quote. For page P there is one owner, (book, P),
--- even though the proposal asks to bind two business keys.
+-- (quote, A17). The owner survives edits to the driver row, so a repair
+-- after the box count changes still replaces the earlier answer.
 struct Owner = { workflow: Text, key: Text };
 
--- A source supplies rows a workflow can read. A row key pairs the source
--- name with the key inside that source, for example (rates, West).
---
--- A guard is a condition that must still hold for a proposed answer to
--- be accepted. RowRevision tracks changes to one row. Readiness tracks
--- whether a source can answer reliably, even for a missing key. A source
--- that is still loading cannot tell us that West is absent.
+-- (rates, West). A guard is either one row key or a whole source. A source
+-- guard catches a read of a missing key when the source starts loading.
 struct RowKey = { source: Text, key: Text };
 enum Guard = RowRevision RowKey | Readiness Text;
 
--- A capacity names a limited resource, such as pallet space. Each
--- independently limited part is a partition. A warehouse with ten free
--- spaces in West and none in East has two partitions. A booking against
--- (pallets, East) cannot spend space in (pallets, West).
+-- (truck, West). A booking against (truck, East) cannot use West's space.
 struct Partition = { capacity: Text, key: Text };
 
--- A question names a function and the arguments it was asked to use.
--- The workflow's top-level call is the root. Its arguments come from
--- the driver, so its saved question has empty argument bytes. A function
--- called by the workflow is a helper. Even a helper with no arguments
--- has an encoded argument list.
+-- rate(West). quote's own call is (quote, empty arguments). A helper's
+-- arguments are an encoded list, which is never empty.
 struct Question = { fn: Text, args: Text };
 
--- The engine saves each answer and the facts that justify it in a
--- graph. A node represents one question for one owner. An edge records
--- that one node used another's answer. If quote calls a helper named
--- price twice for West, both calls can refer to the same node. A second
--- order can ask price(West) without sharing A17's saved work.
+-- One saved call: ((quote, A17), rate(West)). B9 asking rate(West) gets
+-- its own node, so owners never share saved work.
 struct NodeKey = { owner: Owner, question: Question };
 
--- A slot is a numbered worker connection. Giving one job to a slot
--- creates an assignment. Its ID pairs the slot with the start time,
--- which is also the read pin. A reply for (2, 7) cannot release the next
--- job on the same slot, (2, 10).
+-- (2, 7): slot 2, assigned at 7. A late reply for (2, 7) cannot finish
+-- the slot's next assignment, (2, 10).
 struct AssignmentId = { slot: int, epoch: Epoch };
-
--- How does work get out of DDIR?
---
--- The runtime runs a loop called the pump. It sends input changes to
--- DDIR and follows streams of output changes called tails. Some tails
--- send work to workers. Others keep a copy of the results in Materialize
--- called the mirror. The pump publishes changes for one timestamp together.
---
--- A lookup reads one saved snapshot. While slot 2 is working at time 7,
--- DDIR may already have processed time 10. The runtime keeps enough
--- history for the oldest active assignment to finish its reads.
---
--- Suppose A17 needs a shipping label. Its workflow declares an action
--- to buy one. The carrier is the provider, the service that performs
--- the action. The label purchase for A17 is the resource we track.
--- An offer describes the operation a worker could perform on it. Before
--- sending it, the runtime waits for Materialize to report progress past
--- a fresh timestamp. This wait is the source fence. DDIR checks the offer
--- again with all source changes through that time.
---
--- When the worker reports a definitive outcome, the engine records it.
--- We call that step settlement. A receipt is the record a workflow can
--- read to learn what happened, such as the label number it purchased.
---
--- Follow one timestamp
---
---   Materialize changes                worker replies
---            |                               |
---            v                               v
---   rows and readiness              intake and validation
---            |                               |
---            +----> check for stale reads <--+
---                            |
---             +--------------+-------------+
---             v                            v
---     admit final decisions        save calls and receipts
---             |                            |
---             v                            v
---     update available space       find answers to recompute
---             |                            |
---             +----> work ready to run <---+
---                            |
---              free slots -> assignments -> worker tails
---
--- Reading order
---
--- engine.py joins these files in PARTS order. Their rules share the root
--- scope, so a rule can refer to a name defined in a later file.
---
---   types        Which identities survive a change of data?
---   guards       Which edits would invalidate a final proposal?
---   resolver     Have any of those edits occurred since the worker read?
---   inputs       Which rows and worker slots are usable?
---   samples      Can a warehouse count have overlapped a purchase?
---   admission    Which decisions can bind, and how does review work?
---   nodes        Which calls, reads and values belong to this owner now?
---   receipts     What did a call wait for, read or simply declare?
---   graph        Which answers can we reuse and which need new work?
---   providers    What action would bring a resource into agreement?
---   allocations  Which local changes fit, and who can reverse them?
---   budgets      How many external calls can start in a given period?
---   assignment   Who has waited longest for a free slot?
---   delivery     Does an offer still hold when the worker can send it?
---   intake       What facts did the assigned worker finish sending?
---   validation   Do those facts describe a complete, consistent call?
---   dispatch     Which messages leave on the worker tails?
---
--- One more file runs separately. When a worker asks for several receipts
--- together, waits.ddp looks them up at the read pin. That query ends
--- after answering the group. The workflow keeps running. research/ddir
--- contains smaller experiments that exercise parts of the program.
---
--- Three routes through the program
---
--- For a shipping quote, follow driving in inputs to evaluations in graph,
--- demand in budgets and assigned in assignment. The evaluate tail starts
--- the worker. Its reply enters intake and validation. Follow owners through
--- nodes, then compare completed, standing and live in graph.
---
--- For a payment, follow the declaration in receipts through requested and
--- options in providers to offers in allocations. After assignment, delivery
--- checks the offer again at the source fence. Follow the result back through
--- external to the receipt that wakes the caller.
---
--- For a permanent booking, follow changes to the driver through guards
--- and resolver into admission. Compare a missing price, a shortage and a
--- pending review. Only one of these publishes an immediate result.
---
--- Finding an output in engine.py
---
---   TAILS
---   evaluate, service          start work on a slot
---   send, skip, transfer       tell a worker how to proceed with an offer
---   live, standing             usable answer and last completed answer
---   bindings, releases         permanent decisions and review alternatives
---   balances, history          available capacity and operation records
---   allocations                local results due to enter the next epoch
---   policy_errors, invalid     faults that prevent normal processing
---
---   LOOKUPS
---   rows, blocked              read a row or determine source readiness
---   reuse, steps, range_reuse  find saved answers and completed work
---   receipts                   find provider answers the caller may see
---
--- Other readers can use these outputs too. For instance, witnesses in
--- nodes.ddp lets a diagnostic query trace a source row to saved reads.

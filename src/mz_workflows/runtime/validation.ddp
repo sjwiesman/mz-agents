@@ -1,99 +1,91 @@
--- Can all the facts belong to one execution?
+-- validation.ddp: reject replies whose facts do not fit together
 --
--- An assignment gives a worker one job. Each fact in the reply has a
--- sequence number, its ordinal, starting at 1. A finish reports how many
--- facts to expect. The ticket orders this reply among all replies the
--- runtime processes together at one timestamp.
+-- The relay checks each fact on its own: the call was allowed to read
+-- that row, the value parses. This file checks the relationships between
+-- facts in one complete reply: every ordinal arrives once, every call has
+-- one terminal, children finish before their callers, waits disclose
+-- nothing early, sagas undo what they acquired, and loop ranges join up.
 --
--- A handle names a call within this run. The outermost call, the root,
--- uses the empty handle. A call it makes is a child. Each read or call
--- occupies a numbered position, or site, in the caller. A terminal is the
--- fact that ends a call and reports its result.
+-- Almost every rule is idiom 7: it emits (ticket, ()) for one reason to
+-- reject, and invalid_stream at the end combines them. Each rule below
+-- gives its meaning and a small reply that fails it.
 --
--- The relay is the part of the runtime that forwards worker facts.
--- A grant gives the active call permission to request data. The relay
--- checks grants and application values one fact at a time.
--- Here we check relationships. Follow ticket 3 with root handle empty and
--- child h1. Each failure below emits (3, ()). A hundred reasons still veto
--- the ticket just once.
+-- Uses      closing, completed_stream, terminals and the site relations
+--           (intake.ddp), sagas (receipts.ddp), inverses (allocations.ddp)
+-- Provides  accepted_stream, first_calls, saga_earned, invalid
+--
+-- Example. Ticket 3 is quote(A17) from assignment (2, 7). The root has the
+-- empty handle and calls rate(West) as h1 at site 0.
 
--- 1. Does this finish identify one complete stream?
+-- 1. One complete stream per ticket
 --
--- The owner pairs a workflow with the key of its input row, the driver.
--- The assigned question names the function and arguments to run. A repair
--- can assign just a helper called by the workflow.
+--   attempts        3 -> (fact count, (quote, A17), assigned question)
+--   finish_counts   (2, 7) -> finishes for the assignment
+--   ticket_counts   3 -> assignments finishing under the ticket
 --
---   attempts        ticket -> (expected count, owner, assigned question)
---   finish_counts   assignment -> number of finishes
---   ticket_counts   ticket -> number of assignments finishing under it
---
--- Neither a second finish nor a shared ticket may multiply the evidence.
+-- An ordinal is unique only within one ticket, so two finishes for one
+-- assignment, or two assignments sharing a ticket, could make one stream
+-- look like it completes the other.
 let attempts = closing | map((_, (t, n, o, q)) -> (t, (n, o, q)));
 let finish_counts = closing | map((id, _) -> (id, ())) | count;
 let ticket_counts = attempts | map((t, _) -> (t, ())) | count;
 
---   duplicate_finish   reject every ticket on a multiply closed assignment
---   duplicate_ticket   reject a number reused by two assignments
---
--- An ordinal is unique only within its own ticket. Mixing two assignments
--- first could make one stream appear to complete the other.
+--   duplicate_finish   (2, 7) finished twice
+--   duplicate_ticket   (2, 7) and (5, 7) both finished as ticket 3
 let duplicate_finish = closing(id, (t, _, _, _)) * !finish_counts(id, 1) |- (t, ());
 let duplicate_ticket = attempts(t, _) * !ticket_counts(t, 1) |- (t, ());
 
---   ordinals   (ticket, i) -> ()
+-- The finish promises n facts. Three checks together prove the ordinals
+-- are exactly 1 through n, without listing that range.
 --
--- For n = 4, [1,2,2,4] has the right size but a repetition. [1,2,3,5]
--- has four different ordinals but one outside the interval. Together the
--- three tests prove coverage of 1 through n without enumerating that range.
+--   repeated       an ordinal appears twice: 1, 2, 2, 4
+--   short_stream   the number of facts is not n: 1, 2, 3 for n = 4
+--   outside        an ordinal is below 1 or above n: 1, 2, 3, 5
 let ordinals = completed_stream | map(((t, _), (i, _)) -> ((t, i), ()));
 let repeated = ordinals | count | filter((_, n) -> (n, 1) ne)
     | map(((t, _), _) -> (t, ()));
-
--- stream_sizes counts rows without collapsing equal ordinals. short_stream
--- compares that total with the declared size, catching excess rows too.
--- outside checks the interval independently of that count.
 let stream_sizes = ordinals | map(((t, _), _) -> (t, ())) | count;
 let short_stream = attempts(t, (n, _, _)) * !stream_sizes(t, n) |- (t, ());
 let outside = completed_stream((t, _), (i, _)) * attempts(t, (n, _, _)) |- (t, (i, n))
     | filter((_, (i, n)) -> ((i, 1) lt, (i, n) gt) any) | map((t, _) -> (t, ()));
 
--- Every handle with facts needs exactly one terminal. The empty handle
--- identifies the top of this execution. For a driver run its saved question
--- uses empty arguments. A helper repair retains the assigned arguments.
+--   orphan_fact   h1 sent a read but no terminal, or two terminals
+--   wrong_root    the empty handle ended a question other than the one
+--                 assigned
+--
+-- For a driver run the expected root is (quote, empty arguments). For a
+-- repair of rate(West) it is the assigned helper question.
 let terminal_counts = terminals | map((k, _) -> (k, ())) | count;
 let orphan_fact = completed_stream((t, h), _) * !terminal_counts((t, h), 1) |- (t, ());
-
---   terminal_counts        (3,h1) -> 1
---   orphan_fact            ticket with a handle lacking exactly one end
---   stream_roots           3 -> actual question at the empty handle
---   expected_stream_roots  3 -> question derived from the assignment
---   wrong_root             ticket lacking that exact match
 let stream_roots = terminals | filter(((_, h), _) -> (h len, 0) eq)
     | map(((t, _), (_, e : EndSite)) -> (t, e.question));
 let expected_stream_roots = attempts | map((t, (_, (driver, _), (fn, args))) ->
     (t, (fn, ((driver, fn) eq, (0, 0) range, args) select)));
 let wrong_root = expected_stream_roots(t, q) * !stream_roots(t, q) |- (t, ());
 
--- 2. Who can cite h1?
+-- 2. Calls form a tree
 --
---   citations    (3,h1) -> (caller, position, first position)
---   first_calls  (3,h1) -> (caller, first position)
+--   citations     (3, h1) -> (caller, site, first site)   every use of h1
+--   first_calls   (3, h1) -> (caller, first site)         its first use
 --
--- A repeat at 5 citing site 2 must find that same child first called at 2
--- by the same parent. A position in a sibling cannot satisfy the join.
+-- A caller can use one child at several sites. Each later use names the
+-- site of the first use, and that first use must exist in the same
+-- caller.
+--
+--   bad_repeat   the root uses h1 at site 5 citing site 2, but did not
+--                call h1 at site 2
 let citations = linked_sites | map(((t, h), (p, c, first)) -> ((t, c), (h, p, first)));
 let first_calls = citations(k, (h, p, p)) |- (k, (h, p));
 let bad_repeat = citations((t, c), (h, _, p)) * !first_calls((t, c), (h, p)) |- (t, ());
 
--- A cached hit can satisfy a citation directly. A fresh child must finish
--- before its caller. Strictly decreasing end ordinals rule out a cycle of
--- fresh calls. Every non-root terminal also needs an incoming first call.
+-- A child that ran must end before its caller ends. Strictly smaller end
+-- ordinals rule out a cycle of calls. A cache hit needs no end at all.
 --
---   bad_repeat      no matching first citation in this caller
---   cached_hits     (3,h1) -> caller that received the cached answer
---   valid_children  (3,h1) -> (caller, position) for an earlier child end
---   missing_link    neither a valid end nor a cache hit
---   unattached      an executed non-root with no incoming first call
+--   cached_hits      (3, h1) -> caller that got h1 from the cache
+--   valid_children   (3, h1) -> (caller, site) for a child that ended first
+--   missing_link     the root cites h1, which neither ended before the
+--                    root nor was a cache hit
+--   unattached       h1 ran but no caller ever used it
 let cached_hits = hit_sites((t, h), (c, _)) |- ((t, c), h);
 let valid_children = citations((t, c), (h, p, _)) * terminals((t, c), (i, _))
     * terminals((t, h), (j, _)) * @lt(i, j) |- ((t, c), (h, p));
@@ -102,52 +94,42 @@ let missing_link = citations((t, c), (h, p, _)) * !valid_children((t, c), (h, p)
 let unattached = terminals((t, h), _) * !first_calls((t, h), _) |- (t, h)
     | filter((_, h) -> (h len, 0) ne) | map((t, _) -> (t, ()));
 
--- Compare distinct result bytes by question. Two identical answers can
--- share a saved node. Choosing the later occurrence would hide disagreement
--- if we did that selection before this check.
+--   inconsistent   rate(West) ran twice in the reply, returning $4 and $5
 --
--- inconsistent counts distinct results after forgetting the handle.
--- For a ticket with two price(West) calls, $4 and $4 give one result.
--- $4 and $5 produce a counterexample even if both calls were attached.
+-- Two runs of one question share one node, so they must agree. This
+-- check runs before intake.ddp selects one of them.
 let inconsistent = terminals | map(((t, _), (_, e : EndSite)) -> ((t, e.question), e.node.result))
     | distinct | map((k, _) -> (k, ())) | count | filter((_, n) -> (n, 1) gt)
     | map(((t, _), _) -> (t, ()));
 
--- 3. Did a wait disclose a partial answer?
+-- 3. Waits disclose all answers or none
 --
--- A wait groups requests so that the worker gets all their answers
--- together. Each member asks for a read-only result (an observation)
--- or the recorded outcome of an action (a receipt).
+-- A wait group occupies consecutive sites of one call. If any member is
+-- missing, the worker must have been shown none of the answers.
 --
---   group (first 2, size 3)    site 2    site 3     site 4
---   ready                       result    refusal    result
---   pending                     hidden    pending    hidden
---   invalid                     result    pending    hidden
+--   group [2, 5)   site 2    site 3    site 4
+--   ready          result    refusal   result
+--   pending        hidden    missing   hidden
+--   invalid        result    missing   hidden
 --
--- A refusal is terminal. Any terminal member beside a pending one is a leak.
--- Any hidden member without a pending one leaves a completed wait unexplained.
---
---   answered_members   ((ticket, handle), group) -> () per terminal use
---   partial_disclosure ticket with an answer in a pending group
---   unexpected_hidden  ticket with a withheld site in a ready group
+--   answered_members     a member with an answer (a refusal counts)
+--   partial_disclosure   a pending group that also has an answered member
+--   unexpected_hidden    a hidden member in a group with nothing missing
 let answered_members = (effect_members | filter((_, u : UseSite) -> (u.status, 0) ne) | map((k, _) -> (k, ())))
     + (observation_members(k, (_, _, _, 0, _, _)) |- (k, ()));
 let partial_disclosure = answered_members(((t, h), g), _) * pending_groups(((t, h), g), _) |- (t, ());
 let unexpected_hidden = hidden_members(((t, h), g), _) * !pending_groups(((t, h), g), _) |- (t, ());
 
---   group_positions   ((ticket, handle), group) -> position
+--   group_positions   ((3, h1), [2, 5)) -> site    each member's site
 --
--- Three positions must fit in [2,5) and the call must extend through 5.
--- Check uniqueness across the entire call so overlapping groups cannot both
--- claim a site. A pending group must finish exactly at the end of the call.
+--   wrong_size        the group promises 3 members and has 2
+--   misplaced         a member at 5, outside [2, 5), or the group runs
+--                     past the end of the call
+--   repeated_member   two members at site 3, in one group or two groups
+--   past_wait         a pending group that is not the last thing the call
+--                     did: the call used more sites after it
 let group_positions = hidden_members + (effect_members(key, (p, _, _, _, _)) |- (key, p))
     + (observation_members(key, (p, _, _, _, _, _)) |- (key, p));
-
---   group_sizes       ((3,h1), (2,3)) -> 3
---   wrong_size        two rows for the promised three
---   misplaced         positions 2,3,5 in the interval [2,5)
---   repeated_member   positions 2,3,3 or a site shared by two groups
---   past_wait         pending [2,5) followed by a site at 5
 let group_sizes = group_positions | map((key, _) -> (key, ())) | count;
 let wrong_size = group_sizes | filter(((_, g : WaitGroup), n) -> (n, g.size) ne)
     | map((((t, _), _), _) -> (t, ()));
@@ -161,20 +143,22 @@ let past_wait = pending_groups | map(((k, g : WaitGroup), _) -> (k, (g.first, g.
     | join(terminals, (k, (end, (_, e : EndSite))) -> (k, (end, e.size)))
     | filter((_, (end, n)) -> (end, n) ne) | map(((t, _), _) -> (t, ()));
 
--- 4. Can a receipt use point to this declaration?
+-- 4. Receipt uses point back to declarations
 --
--- A non-observation resource has at most one declaration per call.
--- effects_at and uses_at meet at ((ticket, handle), declaration position).
--- A missing declaration and a declaration after its use are separate errors.
--- Observations ask their own questions and need no earlier declaration.
+-- Observations are their own declarations. Every other action is
+-- declared once per call and used later.
+--
+--   effects_at   ((3, h1), site) -> WireIntent    action declarations
+--   uses_at      ((3, h1), declaration site) -> UseSite
+--
+--   duplicated_resource   ship declares label:A17 twice in one call
+--   unknown_use           a use cites site 4, which declares nothing
+--   future_use            a use at site 2 cites a declaration at site 2
+--                         or later
 let resource_counts = declared_sites | filter((_, d : WireIntent) -> (d.request.kind, 0) ne)
     | map((k, d : WireIntent) -> ((k, d.resource), ())) | count;
 let duplicated_resource = resource_counts | filter((_, n) -> (n, 1) gt)
     | map((((t, _), _), _) -> (t, ()));
-
--- resource_counts groups by (call, resource) before duplicated_resource
--- removes the position. unknown_use catches an unresolved citation.
--- future_use also rejects equality, so a declaration cannot use itself.
 let effects_at = declared_sites | filter((_, d : WireIntent) -> (d.request.kind, 0) ne)
     | map((k, d : WireIntent) -> ((k, d.position), d));
 let uses_at = consumed_sites | map((k, u : UseSite) -> ((k, u.declaration), u));
@@ -182,18 +166,18 @@ let unknown_use = consumed_sites((t, h), (_, p, _, _, _)) * !effects_at(((t, h),
 let future_use = consumed_sites | filter((_, u : UseSite) -> (u.position, u.declaration) le)
     | map(((t, _), _) -> (t, ()));
 
--- 5. Why did the call stop?
+-- 5. A call without a result says why
 --
--- A suspension ends a call without an answer. A timer asks to run again
--- at a deadline. A gap means the worker reached its work limit. A step
--- waits for the engine to freeze a child's answer permanently.
+-- An empty result is a suspension. It needs exactly one reason, and a
+-- call that returned a value must have none. The reasons are a pending
+-- wait, a blocked site, a timer, a gap and a step.
 --
---   awaits          call -> () once per pending group
---   child_stops     call -> () for an empty result
---   blocked_sites   caller -> position of a blocked read or stopped child
---
--- If a read blocks at site 3, the call size must be 4. Continuing would let
--- the caller make decisions beyond an unavailable input.
+--   awaits          call -> ()        once per pending group
+--   child_stops     call -> ()        the call returned no result
+--   blocked_sites   call -> site      a blocked read, or a child that
+--                                     returned no result
+--   continued       the root's read at site 3 was blocked, yet the call
+--                   used 5 sites: it acted beyond a missing input
 let awaits = pending_groups((k, _), _) |- (k, ());
 let child_stops = terminals | filter((_, (_, e : EndSite)) -> (e.node.result len, 0) eq)
     | map((k, _) -> (k, ()));
@@ -202,15 +186,10 @@ let blocked_sites = (read_sites(k, (p, _, _, _, 1)) |- (k, p))
 let continued = blocked_sites | join(terminals, (k, (p, (_, e : EndSite))) -> (k, (p, e.size)))
     | filter((_, (p, n)) -> ((p, 1) add, n) ne) | map(((t, _), _) -> (t, ()));
 
--- Account for each empty result exactly once. A timer, gap or step can
--- also explain it. A call with a value must have no suspension reason.
--- Two missing members of the same wait count once through pending_groups.
---
---   continued           blocked site followed by more work
---   suspensions         call -> () per reason
---   suspend_counts      call -> number of reasons
---   short_stream_result empty result with zero or several reasons
---   unexpected_result   value returned despite a suspension
+--   suspensions           call -> ()     one row per reason
+--   short_stream_result   h1 returned nothing with no reason, or with
+--                         both a timer and a pending wait
+--   unexpected_result     h1 returned $4 but also set a timer
 let suspensions = awaits + (blocked_sites | map((k, _) -> (k, ())))
     + (terminals | filter((_, (_, e : EndSite)) -> (e.node.deadline, 0) gt) | map((k, _) -> (k, ())))
     + (terminals(k, (_, (_, (_, _, 1), _, _))) |- (k, ()))
@@ -219,14 +198,10 @@ let suspend_counts = suspensions | count;
 let short_stream_result = child_stops((t, h), _) * !suspend_counts((t, h), 1) |- (t, ());
 let unexpected_result = suspensions((t, h), _) * !child_stops((t, h), _) |- (t, ());
 
--- A step can freeze only the last child call. A missing effect cannot
--- suspend twice on the same declaration. A repeated read needs a pinned
--- original even if its missing join contributed no evidence.
---
---   last_calls       calls ending exactly at their final child
---   wrong_step       step flag without such a child
---   duplicate_wait   several pending uses of the same declaration
---   unknown_read     reread with no direct read at the cited site
+--   last_calls       call -> ()    its last site is a child call
+--   wrong_step       the root ended on a step, but its last site was a read
+--   duplicate_wait   two pending uses of the same declaration
+--   unknown_read     a repeat at site 4 cites site 1, which read nothing
 let last_calls = linked_sites | join(terminals, (k, (l : LinkSite, (_, e : EndSite))) -> (k, (l.position, e.size)))
     | filter((_, (p, n)) -> ((p, 1) add, n) eq) | map((k, _) -> (k, ()));
 let wrong_step = terminals((t, h), (_, (_, _, _, 1))) * !last_calls((t, h), _) |- (t, ());
@@ -234,79 +209,74 @@ let duplicate_wait = consumed_sites(k, (_, p, _, 0, _)) |- ((k, p), ()) | count
     | filter((_, n) -> (n, 1) gt) | map((((t, _), _), _) -> (t, ()));
 let unknown_read = read_again((t, h), (_, p)) * !pinned_reads((t, h), (p, _, _, _, _)) |- (t, ());
 
--- 6. Which earlier successes may this workflow undo?
+-- 6. Sagas undo exactly what they acquired
 --
--- A saga is a sequence of actions that can undo its earlier successes
--- if a later action fails. A success it obtained itself is an acquisition.
--- Undoing it is compensation, performed by a registered inverse action.
+-- A saga call alternates declaring an action and using its receipt. When
+-- an action is refused, the saga undoes its acquisitions, latest first,
+-- and then stops.
 --
--- A saga alternates declarations and uses. pairs attaches a use at p+1 to
--- a declaration at p. A nonempty terminal of size ten needs five such pairs.
+--   site   0            2            4            6             8
+--   does   hold truck   buy label    pay carrier  undo label    undo truck
+--   use    status 1     status 1     status 3     status 2      status 2
 --
---   declaration    0        2        4          6           8
---   operation      book     pay      ship       undo pay    undo book
---   use status     owned    owned    refused    success     success
+--   saga_sites   call -> site count, here 10
+--   saga_ops     (call, declaration site) -> declaration
+--   pairs        call -> (p, declaration, use at p + 1)
 let saga_sites = terminals((t, h), (_, ((fn, _), _, n, _))) * sagas(fn, _) |- ((t, h), n);
 let saga_ops = effects_at((k, p), d) * saga_sites(k, _) |- ((k, p), d);
 let pairs = saga_ops | join(uses_at, ((k, p), (d, u : UseSite)) -> (k, (p, d, u)))
     | filter((_, (p, _, u : UseSite)) -> ((p, 1) add, u.position) eq);
 
---   saga_sites   call -> site count, here 10
---   saga_ops     (call, declaration position) -> action
---   pair_counts  call -> 5
---   bad_pairs    candidate nonempty (call, site count) pairs to check
---   paired       (call, twice the number of adjacent pairs) -> ()
+--   broken_saga   a saga call of 10 sites with fewer than 5 adjacent pairs
 --
--- The difference is broken_saga. Empty sagas need no count row.
+-- An empty saga call needs no pairs.
 let pair_counts = pairs | map((k, _) -> (k, ())) | count;
 let bad_pairs = saga_sites | filter((_, n) -> (n, 0) gt)
     | map((k, n) -> ((k, n), ()));
 let paired = pair_counts | map((k, n) -> ((k, (n, n) add), ()));
 let broken_saga = bad_pairs(((t, h), n), _) * !paired(((t, h), n), _) |- (t, ());
 
--- Separate forward pairs from inverse sites and recover the registered
--- forward action of each inverse. Only a status-1 forward use contributes
--- to saga_earned. Seeing another owner's successful receipt earns nothing.
+--   unwinding       call -> (site, forward action, forward site, use)
+--                   pairs that undo an earlier action
+--   forward_sites   the other pairs
+--   failures_at     call -> 4             forward actions refused
+--   saga_earned     (call, action) -> (site, (op, target, receipt))
+--                   forward actions the saga acquired: status 1
+--
+-- Only status 1 earns the right to undo. Seeing another owner's
+-- successful receipt (status 2) earns nothing. inverses names the forward
+-- action each inverse undoes.
 let inverse_sites_by_pos = reversals(k, (p, a)) |- ((k, p), a);
 let unwinding = pairs(k, (p, (_, _, (_, name, _, _, _), _, _, _), u))
     * inverse_sites_by_pos((k, p), a) * inverses(name, (forward, _)) |- (k, (p, forward, a, u));
-
--- inverse_sites_by_pos separates unwinding from forward_sites. Here
--- failures_at contains 4 and saga_earned retains the acquisitions at 0
--- and 2. A successful but unowned use adds no entry to that set.
 let forward_sites = pairs(k, (p, d, u)) * !inverse_sites_by_pos((k, p), _) |- (k, (p, d, u));
 let failures_at = forward_sites(k, (p, _, (_, _, _, 3, _))) |- (k, p);
 let saga_earned = forward_sites(k, (p, (_, _, (_, name, _, target, _), _, _, _), (_, _, op, 1, receipt)))
     |- ((k, name), (p, (op, target, receipt)));
 
---   earned_reversals   call -> (inverse position, forward position)
+--   earned_reversals   call -> (undo site, forward site)
 --
--- The example needs 2 < 4 < 6 and 0 < 4 < 8. Starting another forward
--- operation after 4 would cross the refusal. Increasing inverse positions
--- must point to strictly decreasing forward positions.
+-- An undo is earned when it cites an acquisition of the matching forward
+-- action, made before the refusal, and the undo itself comes after it.
+-- In the example 0 < 4 < 8 and 2 < 4 < 6.
+--
+--   forged_reversal   an undo with no earned acquisition behind it
+--   past_failure      a forward action after the refusal at 4
+--   wrong_order       undo truck at 6 before undo label at 8
 let earned_reversals = unwinding(k, (p, name, earlier, _)) * saga_earned((k, name), (earlier, _))
     * failures_at(k, fail) * @lt(earlier, fail) * @lt(fail, p) |- (k, (p, earlier));
-
---   forged_reversal   cited action has no earned inverse at this site
---   past_failure      another forward call follows the first refusal
---   wrong_order       later undo cites an equal or later forward site
 let forged_reversal = unwinding((t, h), (p, _, _, _)) * !earned_reversals((t, h), (p, _)) |- (t, ());
 let past_failure = failures_at((t, h), p) * forward_sites((t, h), (i, _, _)) * @lt(p, i) |- (t, ());
 let wrong_order = earned_reversals((t, h), (p, i)) * earned_reversals((t, h), (q, j))
     * @lt(p, q) * @le(i, j) |- (t, ());
 
--- omitted contains any acquired position still owed after a failure.
--- Undoing 0 while skipping 2 is invalid even if undo 0 then fails. A failed
--- inverse stops the unwind. Only a pending wait or a failed inverse explains
--- an outstanding suffix when the call ends.
+--   owned_at   call -> 0, 2          acquired sites
+--   omitted    call -> site          acquired, refusal seen, not yet undone
 --
---   owned_at         call -> 0, 2
---   skipped_inverse  undo 0 while 2 remains owed
---   failed_unwind    call -> position of a refused inverse
---   past_reversal    another inverse after such a refusal
---   early_exit       positions still owed with no stop or pending wait
---
--- bad_saga rolls these and the earlier pairing failures up to the ticket.
+--   skipped_inverse   undo truck (0) while the label (2) is still owed
+--   past_reversal     another undo after an undo was refused
+--   early_exit        the call ends with acquisitions owed, and no refused
+--                     undo or pending wait explains why
 let owned_at = saga_earned((k, _), (p, _)) |- (k, p);
 let omitted = owned_at(k, p) * failures_at(k, _) * !earned_reversals(k, (_, p)) |- (k, p);
 let skipped_inverse = omitted((t, h), p) * earned_reversals((t, h), (_, q)) * @lt(q, p) |- (t, ());
@@ -316,18 +286,15 @@ let early_exit = omitted((t, h), _) * !failed_unwind((t, h), _) * !awaits((t, h)
 let bad_saga = broken_saga + forged_reversal + past_failure + wrong_order + skipped_inverse
     + past_reversal + early_exit;
 
--- 7. Do nested ranges describe one continuous computation?
+-- 7. Nested loop ranges describe one computation
 --
--- A loop advances its state with a function called a transition. A range
--- is an interval of iterations. Its span describes the interval and the
--- state on entry. Its boundary gives the next position and state on exit.
+-- A range wider than one iteration, with no gap, ran as child ranges: a
+-- left half and, if the loop kept going, a right half. The parent's
+-- boundary is the boundary of its last child.
 --
---   all_ranges    (ticket, handle) -> (span, boundary)
---   range_parts   expanded parent -> (span, child count)
---   range_links   (parent, position) -> (child, span)
---
--- Cached spans already have a boundary. A fresh interval wider than one
--- with no gap must derive its boundary from the last half actually visited.
+--   all_ranges    (3, h1) -> (span, boundary)   ran or cached
+--   range_parts   (3, h1) -> (span, children)   expanded ranges
+--   range_links   ((3, caller), site) -> (child, child span)
 let hit_ranges = completed_stream((t, _), (_, CachedFact((c, s, b)))) |- ((t, c), (s, b));
 let all_ranges = range_sites + hit_ranges;
 let range_parts = range_sites | filter((_, (s : Span, _)) -> (s.width, 1) gt)
@@ -335,37 +302,35 @@ let range_parts = range_sites | filter((_, (s : Span, _)) -> (s.width, 1) gt)
     | filter((_, (_, _, gap)) -> (gap, 0) eq) | map((k, (s, n, _)) -> (k, (s, n)));
 let range_links = citations((t, c), (h, p, _)) * all_ranges((t, c), (s, _)) |- (((t, h), p), (c, s));
 
--- last_halves maps that child back to the parent. For [0,4), suppose both
--- halves continue and [3,4) ends in state S.
+--   last_halves       (3, child) -> (3, parent)   the parent's last child
+--   base_boundaries   (3, handle) -> boundary     leaves and cached ranges
 --
---   round    new span_tree values carrying S
---     1      leaf [3,4) from base_boundaries
---     2      [2,4) via its last child
---     3      [0,4) via its last child
---     4      no new pair
+-- span_tree copies each boundary up to its parent (idiom 1, nested).
+-- For [0, 4), where [3, 4) ends in state S:
 --
--- The loop copies existing boundaries over a finite set of handles. distinct
--- bounds even malformed input by the number of handle and boundary pairs.
+--   round   new boundary carrying S
+--     1     [3, 4)
+--     2     [2, 4), its parent
+--     3     [0, 4)
+--     4     none: fixed point
 --
--- hit_ranges attaches a cached boundary directly to its child handle.
--- The last index in an expanded call with n children is n-1. This is the
--- only index needed to propagate the result, even though both halves need
--- validation when both executed.
+-- The rounds are bounded by the number of handles, even for bad input.
 let last_halves = range_parts(k, (_, n)) |- (k, n)
     | map((k, n) -> ((k, (n, 1) sub), ()))
     | join(range_links, (((t, h), _), (_, (c, _))) -> ((t, c), (t, h)));
 let base_boundaries = all_ranges(k, (_, b)) * !range_parts(k, _) |- (k, b);
 span_tree: {
-    -- Each boundary stays under (ticket, handle) throughout this scope.
-    -- Each expansion follows last_halves from a child to its parent.
+    -- values holds (ticket, handle) -> boundary. next lifts a child's
+    -- boundary to its parent.
     let next = values | join(last_halves, (_, (b, parent)) -> (parent, b));
     set values = base_boundaries + next | distinct;
 }
 
--- child_bounds makes the derived boundary available at the caller's site.
--- The left half must start with the parent's state, cover exactly half the
--- width and describe the same transition. A stopped or suspended left side
--- requires one child. A continuing left side requires two.
+--   child_bounds   ((3, caller), site) -> (child span, child boundary)
+--   half_pairs     parent -> (span, children, left span, left boundary)
+--   valid_left     the left half starts where the parent starts, in the
+--                  same loop, at half the width. A left half that stopped
+--                  or suspended needs 1 child, one that continued needs 2.
 let child_bounds = range_links(((t, h), p), (c, s)) * span_tree::values((t, c), b)
     |- (((t, h), p), (s, b));
 let half_pairs = range_parts(k, (s, n)) * child_bounds((k, 0), (left, b)) |- (k, (s, n, left, b));
@@ -375,39 +340,36 @@ let valid_left = half_pairs | filter((_, (s : Span, n, l : Span, b : BoundaryInp
      (s.lo, l.lo) eq, (s.width, (l.width, l.width) add) eq, (s.state, l.state) eq,
      (n, (((b.end, 0) eq, b.stopped) any, 1, 2) select) eq) all);
 
--- The right half starts at the midpoint in the state produced on the left.
--- Checking both joins for missing witnesses catches a required half even
--- when that half supplied no usable boundary.
+--   right_pairs   parent -> (span, left boundary, right span)
+--   valid_right   the right half starts at the midpoint, in the state the
+--                 left half ended in
 --
---   half_pairs   parent -> (parent span, size, left span, left boundary)
---   valid_left   same rows after checking the left and expected size
---   right_pairs  parent -> (parent span, left boundary, right span)
+-- For [0, 4), a left [0, 2) ending in S needs a right [2, 4) starting in S.
 --
--- For [0,4), a continuing [0,2) ending in S requires [2,4) starting in S.
--- A right side restarting from the original seed fails valid_right.
+--   wrong_left    an expanded range with no valid left half
+--   wrong_right   a range promising two children with no valid right half
 let right_pairs = valid_left(k, (s, 2, _, b)) * child_bounds((k, 1), (r, _)) |- (k, (s, b, r));
 let valid_right = right_pairs | filter((_, (s : Span, b : BoundaryInput, r : Span)) ->
     ((s.base, r.base) eq, (s.transition, r.transition) eq, (s.path, r.path) eq,
      (s.name, r.name) eq, (s.initial, r.initial) eq, (s.inputs, r.inputs) eq, (s.depth, r.depth) eq,
      ((s.lo, r.width) add, r.lo) eq, (s.width, (r.width, r.width) add) eq, (b.state, r.state) eq) all);
-
--- wrong_left checks every expanded interval. wrong_right checks only
--- those promising two children. A stop after one child needs no right half.
 let wrong_left = range_parts((t, h), _) * !valid_left((t, h), _) |- (t, ());
 let wrong_right = range_parts((t, h), (_, 2)) * !valid_right((t, h), _) |- (t, ());
 
--- 8. How do top-level intervals connect?
+-- 8. Top-level ranges continue each other
 --
--- A loop starts once per name at offset zero, width one and its seed state.
--- The caller can then double the covered prefix, for example [0,1), [1,2),
--- [2,4). The previous end determines the next offset and width.
+-- A call drives a loop with a sequence of top-level ranges. The first
+-- starts at 0 with width 1 and the seed state. Each next range starts
+-- where the previous one ended, with that state and a width equal to its
+-- offset, doubling the covered prefix: [0, 1), [1, 2), [2, 4), ...
+--
+--   loops_in         caller -> (site, (span, boundary))
+--   first_ranges     the ranges starting at 0
+--
+--   reused_name   two loops in one call share a name
+--   wrong_seed    the first range has width 2 or does not start in the
+--                 seed state
 let loops_in = child_bounds((k, p), pair) * !range_parts(k, _) |- (k, (p, pair));
-
---   loops_in        caller -> (site, interval and boundary)
---   first_ranges    intervals starting at zero
---   starts_by_name  (caller, loop name) -> number of starts
---   reused_name     more than one start with the same name
---   wrong_seed      the first width or initial state is wrong
 let first_ranges = loops_in | filter((_, (_, (s : Span, _))) -> (s.lo, 0) eq);
 let starts_by_name = first_ranges | map((k, (_, (s : Span, _))) -> ((k, s.name), ())) | count;
 let reused_name = starts_by_name | filter((_, n) -> (n, 1) gt)
@@ -415,43 +377,35 @@ let reused_name = starts_by_name | filter((_, n) -> (n, 1) gt)
 let wrong_seed = first_ranges | filter((_, (_, (s : Span, _))) ->
     ((s.width, 1) ne, (s.state, s.initial) ne) any) | map(((t, _), _) -> (t, ()));
 
--- followers predicts the next site and span after a continuing interval.
--- following_ranges describes actual noninitial spans. Test both differences
--- to catch a missing continuation and an unexplained extra interval.
+--   followers          (caller, next site) -> the span a continuing range
+--                      predicts next
+--   following_ranges   (caller, site) -> each actual later span
+--   disconnected       either side lacks a match: [2, 4) is missing, or
+--                      it starts in the wrong state
 let followers = loops_in | filter((_, (_, (_, b : BoundaryInput))) ->
     ((b.end, 0) gt, (b.stopped, 0) eq) all)
     | map((k, (p, (s : Span, b : BoundaryInput))) ->
         ((k, (p, 1) add), (s.base, s.transition, s.path, s.name, s.initial, s.inputs, s.depth, b.end, b.end, b.state)));
 let following_ranges = loops_in | filter((_, (_, (s : Span, _))) -> (s.lo, 0) gt)
     | map((k, (p, (s, _))) -> ((k, p), s));
-
--- disconnected is a symmetric difference. A missing [2,4) and a [2,4)
--- with the wrong state both fail, even when all the other intervals match.
 let disconnected = (followers(((t, h), p), s) * !following_ranges(((t, h), p), s) |- (t, ()))
     + (following_ranges(((t, h), p), s) * !followers(((t, h), p), s) |- (t, ()));
 
--- Equivalent spans in one ticket must resolve to one boundary, even if
--- one occurrence was cached. Count distinct boundaries after propagation.
---
---   distinct_boundaries     (ticket, span) -> derived boundary
---   conflicting_boundaries  a span with multiple distinct answers
---
--- bad_range combines disagreement with malformed halves and broken
--- sequences. These all have the same consequence for publication.
+--   conflicting_boundaries   one span in the ticket ends in two different
+--                            boundaries, for example once cached and once
+--                            run
 let distinct_boundaries = all_ranges | join(span_tree::values,
     ((t, _), ((s, _), b)) -> ((t, s), b)) | distinct;
 let conflicting_boundaries = distinct_boundaries | map((k, _) -> (k, ())) | count
     | filter((_, n) -> (n, 1) gt) | map(((t, _), _) -> (t, ()));
 let bad_range = conflicting_boundaries + wrong_left + wrong_right + reused_name + wrong_seed + disconnected;
 
--- 9. Return one verdict per ticket.
+-- 9. The verdict
 --
--- Only a complete attempt without a counterexample supplies an owner and
--- question to intake. The pump sees invalid separately. Rejection still
--- clears the provisional inbox and releases the assignment.
+--   invalid           3 -> ()                     rejected, a tail
+--   accepted_stream   3 -> ((quote, A17), question)
 --
---   invalid_stream    rejected ticket -> ()
---   accepted_stream   surviving ticket -> (assigned owner, question)
+-- A rejected reply still frees its slot and clears its inbox (intake.ddp).
 let invalid_stream = duplicate_finish + duplicate_ticket + bad_range + bad_saga + unknown_read + repeated + short_stream + outside + orphan_fact + wrong_root
     + bad_repeat + missing_link + unattached + inconsistent + duplicated_resource
     + unknown_use + future_use + continued + short_stream_result + unexpected_result
@@ -459,9 +413,3 @@ let invalid_stream = duplicate_finish + duplicate_ticket + bad_range + bad_saga 
     + wrong_step + duplicate_wait | distinct;
 output "invalid" = invalid_stream;
 let accepted_stream = attempts(t, (_, o, q)) * !invalid_stream(t, _) |- (t, (o, q));
-
--- Place in the program
---   intake       supplies attempts, call occurrences and their ordered sites
---   deployment   supplies saga and inverse registrations
---   invalid      reports rejected tickets on the pump tail
---   intake       uses accepted_stream to select evidence for the resolver
