@@ -15,7 +15,9 @@ jobs:
         with:
           python-version: '3.13'
       - run: cargo build --locked --manifest-path vendor/differential-dataflow/Cargo.toml -p interactive --bin ddir-plan
-      - run: uv run --locked pytest -q tests/ddir/test_resolver.py tests/ddir/test_assignment.py tests/ddir/test_program.py tests/ddir/test_timeline.py research/ddir
+      - run: uv build --wheel
+      - run: uv run --locked python -I tests/ddir/check_wheel.py dist/*.whl
+      - run: uv run --locked pytest -q tests/ddir/functions tests/ddir/test_resolver.py tests/ddir/test_assignment.py tests/ddir/test_program.py tests/ddir/test_timeline.py tests/ddir/test_stream.py tests/ddir/test_pinned.py tests/ddir/test_waits.py research/ddir
 
   formal:
     runs-on: ubuntu-latest

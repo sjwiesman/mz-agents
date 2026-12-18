@@ -186,7 +186,7 @@ async def schedule(ctx: Ctx, load: Load) -> Booking:
 
 All three checks use one candidate state. A cargo conflict leaves the dock and pallet space available. No workflow takes the dock and waits while another holds the trailer. Unrelated facilities need no shared lock. If a trailer moves between facilities, the partition proof fails. Use a common authority for the overlapping claims or reject that configuration.
 
-The final receipt and the lifetime of the resource are distinct. A dock interval stops conflicting at its end. Release cargo and pallet occupancy on an authoritative unload for the exact booking. Retain decision identity after occupancy ends. For inventory sampled as “available now”, preserve the [coverage protocol](../../src/mz_workflows/ddir/samples.ddp) when retiring a reflected purchase. Never subtract the same purchase a second time.
+The final receipt and the lifetime of the resource are distinct. A dock interval stops conflicting at its end. Release cargo and pallet occupancy on an authoritative unload for the exact booking. Retain decision identity after occupancy ends. For inventory sampled as “available now”, preserve the [coverage protocol](../../src/mz_workflows/runtime/ddp/program/samples.ddp) when retiring a reflected purchase. Never subtract the same purchase a second time.
 
 ### Which predicates are safe?
 
@@ -225,7 +225,7 @@ Do not put arbitrary Python callbacks in the serial decision loop. A Python pred
 
 ## Execution in DDIR
 
-The current [SDK](../../src/mz_workflows/sdk/app.py) separates pure final workflows from action workflows. [Local allocation](../../src/mz_workflows/ddir/allocations.ddp) supports positive quantities, [final admission](../../src/mz_workflows/ddir/admission.ddp) supports signed legs and protected review holds, and [provider dispatch](../../src/mz_workflows/ddir/providers.ddp) tracks action ownership. None currently implements this combined contract. Avoid simply removing the SDK restriction.
+The current [SDK](../../src/mz_workflows/sdk/app.py) separates pure final workflows from action workflows. [Local allocation](../../src/mz_workflows/runtime/ddp/program/allocations.ddp) supports positive quantities, [final admission](../../src/mz_workflows/runtime/ddp/program/admission.ddp) supports signed legs and protected review holds, and [provider dispatch](../../src/mz_workflows/runtime/ddp/program/providers.ddp) tracks action ownership. None currently implements this combined contract. Avoid simply removing the SDK restriction.
 
 ### Keep three identities separate
 

@@ -1,0 +1,88 @@
+-- How can a test supply a worker's results directly?
+--
+-- A worker normally reports facts about a run, such as the rows it read.
+-- The runtime checks the call's permission to make those reads (its grant)
+-- and stages facts in an inbox. A ticket groups the facts in one finished
+-- reply and orders it among replies at that timestamp.
+--
+-- For ticket 3, imagine quote(A17) reads West and calls price(West). The
+-- test supplies the same ticket on every fact. There is no socket, grant
+-- check or inbox here. A passing test establishes a property of the rules
+-- downstream of that boundary.
+
+-- 1. Which parts of an offer must the test see?
+--
+-- An offer describes an operation the engine could send to an external
+-- service. A receipt records the previous result. Tenure measures how
+-- long the existing hold has been in place.
+--
+-- WireRequest replaces the operation variant with its numeric tag. WireOffer
+-- retains the prior receipt and tenure as well as the current request, so a
+-- test can compare the complete authorized operation.
+struct WireOffer = { owner: Owner, request: WireRequest, old: Text, receipt: Text, prior: Text, since: Millis };
+struct WireRequest = { kind: int, name: Text, key: Text, target: Text, update: int, delay: Millis };
+
+-- 2. Supply prevalidated ticket rows.
+--
+--   replies       3 -> (quote,A17)
+--   final_reads   3 -> ((prices,West), missing bit)
+--
+-- A permanent ticket also carries a proposal, positioned page results,
+-- capacity legs and review alternatives. These feed guards and admission
+-- without manufacturing an EndSite for each test case.
+let wire_replies = input "replies" : (Ticket, Owner);
+let wire_final_reads = input "final_reads" : (Ticket, (RowKey, int));
+let wire_proposals = input "proposals" : (Ticket, Proposal);
+let wire_results = input "results" : (Ticket, (int, Json));
+let wire_legs = input "legs" : (Ticket, LegInput);
+let wire_branches = input "branches" : (Ticket, (Text, Json));
+
+-- Graph tests supply individual answers and read positions. A call cites a
+-- handle. Resolve it either through a cached reference or through the local
+-- question-to-handle relation. A step marks the caller separately.
+let wire_returns = input "returns" : (Ticket, (Question, NodeInput));
+let wire_evidence = input "evidence" : (Ticket, (Question, ReadInput));
+let wire_references = input "references" : ((Ticket, Text), Reference);
+let wire_local_handles = input "local_handles" : ((Ticket, Question), Text);
+let wire_calls = input "calls" : (Ticket, (Question, EdgeInput));
+let wire_step_requests = input "step_requests" : ((Ticket, Question), ());
+
+-- A range fixture omits the deadline. Add zero at the boundary so the
+-- fixture means a range with no scheduled wake.
+let wire_ranges = input "ranges" : (Ticket, (Question, Span, BoundaryInput, int))
+    | map((t, (q, s, b, gap)) -> (t, (q, s, b, gap, 0)));
+
+-- A declaration and a use have different positions. Keep operation IDs on
+-- the uses. Attach acquisition evidence, quantity quotes and prices to the
+-- question whose proof will replace them.
+let wire_receipt_uses = input "receipt_uses" : ((Ticket, Question, int), (int, Text));
+let wire_intents = input "intents" : (Ticket, (Question, WireIntent));
+let wire_compensations = input "compensations" : (Ticket, (Question, Text, Json, Acquisition));
+let wire_quotes = input "quotes" : (Ticket, (Question, QuoteInput));
+let wire_costs = input "costs" : (Ticket, (Question, Price));
+
+-- 3. What does the harness observe?
+--
+-- Return the exact assignment independently of a proposed write. For an
+-- evaluation, assigned carries the owner and question. For a service, the
+-- empty workflow field lets tests recognize the resource in the same shape.
+let wire_done = input "done" : (AssignmentId, ()) ;
+output "assigned" = assigned | map((id, (job, call)) ->
+    (id, (job match (Service (r -> ("", r)), Evaluate (owner -> owner)), call)));
+
+--   delivery   assignment -> (operation, resource, original offer, bound)
+--
+-- Only commands appear here. Tests of skip and transfer messages need the
+-- production dispatch fragment. Expose seals directly to check step history
+-- without conflating it with an ordinary reusable answer.
+output "delivery" = commands | map((id, ((op, (r, (owner, (kind, name, key, target, update, delay),
+        old, receipt, prior, since))), limit)) ->
+    (id, (op, r, WireOffer { owner, request = (kind enlist unweave .0 head, name, key, target, update, delay),
+        old, receipt, prior, since }, limit)));
+output "seals" = seals;
+
+-- Place in the experiment
+--   direct.py assembles the runtime fragments without intake, validation
+--   or dispatch and inserts this adapter in their place. Tests inject the
+--   relations that a validated stream would produce and inspect assignments,
+--   complete delivery commands and seals directly.

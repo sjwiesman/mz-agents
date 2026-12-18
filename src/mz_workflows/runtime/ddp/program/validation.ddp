@@ -1,0 +1,150 @@
+-- Can all the facts belong to one execution?
+--
+-- An assignment gives a worker one job. Each fact in the reply has a
+-- sequence number, its ordinal, starting at 1. A finish reports how many
+-- facts to expect. The ticket orders this reply among all replies the
+-- runtime processes together at one timestamp.
+--
+-- A handle names a call within this run. The outermost call, the root,
+-- uses the empty handle. A call it makes is a child. Each read or call
+-- occupies a numbered position, or site, in the caller. A terminal is the
+-- fact that ends a call and reports its result.
+--
+-- The relay is the part of the runtime that forwards worker facts.
+-- A grant gives the active call permission to request data. The relay
+-- checks grants and application values one fact at a time.
+-- Here we check relationships. Follow ticket 3 with root handle empty and
+-- child h1. Each failure below emits (3, ()). A hundred reasons still veto
+-- the ticket just once.
+
+-- 1. A finish must account for every numbered fact and end the
+-- assigned question at the root. Keep the assignment for acceptance.
+let stream_check = call check_stream {
+    closing = closing, completed_stream = completed_stream, terminals = terminals
+};
+let assignments = stream_check::assignments;
+
+-- 2. A citation is a parent's reference to a child. Check the first
+-- use and each repeat. Intake keeps one handle for each executed child.
+let citations = linked_sites | map(((t, h), (p, c, first)) -> ((t, c), (h, p, first)));
+let call_check = call check_calls {
+    citations = citations, hit_sites = hit_sites, terminals = terminals
+};
+
+-- 3. A pending wait explains why its caller stopped. Two missing
+-- members in one group must give the caller only one reason to stop.
+let wait_check = call check_waits {
+    hidden_members = hidden_members, effect_members = effect_members,
+    observation_members = observation_members, terminals = terminals
+};
+let awaits = wait_check::awaits;
+
+-- 4. Can a receipt use point to this declaration?
+--
+-- A non-observation resource has at most one declaration per call.
+-- effects_at and uses_at meet at ((ticket, handle), declaration position).
+-- A missing declaration and a declaration after its use are separate errors.
+-- Observations ask their own questions and need no earlier declaration.
+let resource_counts = declared_sites | filter((_, d : WireIntent) -> (d.request.kind, 0) ne)
+    | map((k, d : WireIntent) -> ((k, d.resource), ())) | count;
+let duplicated_resource = resource_counts | filter((_, n) -> (n, 1) gt)
+    | map((((t, _), _), _) -> (t, ()));
+
+-- resource_counts groups by (call, resource) before duplicated_resource
+-- removes the position. unknown_use catches an unresolved citation.
+-- future_use also rejects equality, so a declaration cannot use itself.
+let effects_at = declared_sites | filter((_, d : WireIntent) -> (d.request.kind, 0) ne)
+    | map((k, d : WireIntent) -> ((k, d.position), d));
+let uses_at = consumed_sites | map((k, u : UseSite) -> ((k, u.declaration), u));
+let unknown_use = consumed_sites((t, h), (_, p, _, _, _)) * !effects_at(((t, h), p), _) |- (t, ());
+let future_use = consumed_sites | filter((_, u : UseSite) -> (u.position, u.declaration) le)
+    | map(((t, _), _) -> (t, ()));
+
+-- 5. Why did the call stop?
+--
+-- A suspension ends a call without an answer. A timer asks to run again
+-- at a deadline. A gap means the worker reached its work limit. A step
+-- waits for the engine to freeze a child's answer permanently.
+--
+--   awaits          call -> () once per pending group
+--   child_stops     call -> () for an empty result
+--   blocked_sites   caller -> position of a blocked read or stopped child
+--
+-- If a read blocks at site 3, the call size must be 4. Continuing would let
+-- the caller make decisions beyond an unavailable input.
+let child_stops = terminals | filter((_, (_, e : EndSite)) -> (e.node.result len, 0) eq)
+    | map((k, _) -> (k, ()));
+let blocked_sites = (read_sites(k, (p, _, _, _, 1)) |- (k, p))
+    + (citations((t, c), (h, p, _)) * child_stops((t, c), ()) |- ((t, h), p));
+let continued = blocked_sites | join(terminals, (k, (p, (_, e : EndSite))) -> (k, (p, e.size)))
+    | filter((_, (p, n)) -> ((p, 1) add, n) ne) | map(((t, _), _) -> (t, ()));
+
+-- Account for each empty result exactly once. A timer, gap or step can
+-- also explain it. A call with a value must have no suspension reason.
+-- Two missing members of the same wait count once through check_waits.
+--
+--   continued           blocked site followed by more work
+--   suspensions         call -> () per reason
+--   suspend_counts      call -> number of reasons
+--   short_stream_result empty result with zero or several reasons
+--   unexpected_result   value returned despite a suspension
+let suspensions = awaits + (blocked_sites | map((k, _) -> (k, ())))
+    + (terminals | filter((_, (_, e : EndSite)) -> (e.node.deadline, 0) gt) | map((k, _) -> (k, ())))
+    + (terminals(k, (_, (_, (_, _, 1), _, _))) |- (k, ()))
+    + (terminals(k, (_, (_, _, _, 1))) |- (k, ()));
+let suspend_counts = suspensions | count;
+let short_stream_result = child_stops((t, h), _) * !suspend_counts((t, h), 1) |- (t, ());
+let unexpected_result = suspensions((t, h), _) * !child_stops((t, h), _) |- (t, ());
+
+-- A step can freeze only the last child call. A missing effect cannot
+-- suspend twice on the same declaration. A repeated read needs a pinned
+-- original even if its missing join contributed no evidence.
+--
+--   last_calls       calls ending exactly at their final child
+--   wrong_step       step flag without such a child
+--   duplicate_wait   several pending uses of the same declaration
+--   unknown_read     reread with no direct read at the cited site
+let last_calls = linked_sites | join(terminals, (k, (l : LinkSite, (_, e : EndSite))) -> (k, (l.position, e.size)))
+    | filter((_, (p, n)) -> ((p, 1) add, n) eq) | map((k, _) -> (k, ()));
+let wrong_step = terminals((t, h), (_, (_, _, _, 1))) * !last_calls((t, h), _) |- (t, ());
+let duplicate_wait = consumed_sites(k, (_, p, _, 0, _)) |- ((k, p), ()) | count
+    | filter((_, n) -> (n, 1) gt) | map((((t, _), _), _) -> (t, ()));
+let unknown_read = read_again((t, h), (_, p)) * !pinned_reads((t, h), (p, _, _, _, _)) |- (t, ());
+
+-- 6. A saga can undo actions it obtained before a failure. Intake
+-- records those acquisitions only if the whole reply passes validation.
+let saga_check = call check_saga {
+    terminals = terminals, sagas = sagas, effects_at = effects_at, uses_at = uses_at,
+    reversals = reversals, inverses = inverses, awaits = awaits
+};
+let saga_earned = saga_check::saga_earned;
+
+-- 7. A loop can mix newly computed and cached intervals. They must
+-- describe a single continuous sequence of states in the caller.
+let hit_ranges = completed_stream((t, _), (_, CachedFact((c, s, b)))) |- ((t, c), (s, b));
+let range_check = call check_ranges {
+    range_sites = range_sites, hit_ranges = hit_ranges,
+    terminals = terminals, citations = citations
+};
+
+-- 8. Return one verdict per ticket.
+--
+-- Only a complete attempt without a counterexample supplies an owner and
+-- question to intake. The pump sees invalid separately. Rejection still
+-- clears the provisional inbox and releases the assignment.
+--
+--   invalid_stream    rejected ticket -> ()
+--   accepted_stream   surviving ticket -> (assigned owner, question)
+let invalid_stream = stream_check::errors + call_check::errors + wait_check::errors
+    + saga_check::errors + range_check::errors + duplicated_resource + unknown_use
+    + future_use + continued + short_stream_result + unexpected_result
+    + wrong_step + duplicate_wait + unknown_read | distinct;
+
+output "invalid" = invalid_stream;
+let accepted_stream = assignments(t, job) * !invalid_stream(t, _) |- (t, job);
+
+-- Place in the program
+--   intake       supplies finishes, call occurrences and their ordered sites
+--   deployment   supplies saga and inverse registrations
+--   invalid      reports rejected tickets on the pump tail
+--   intake       uses accepted_stream to select evidence for the resolver

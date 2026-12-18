@@ -4,6 +4,10 @@ from typing import Any
 
 from mz_workflows.protocol import runtime_pb2 as pb
 
+VERSION = 2
+MAX_BATCH = 64
+MAX_FACTS = 1 << 18
+
 
 class ProtocolError(ValueError):
     pass
@@ -15,10 +19,13 @@ def decode(raw: str | bytes, *kinds: str, pin: pb.Frame | None = None) -> pb.Fra
     frame = pb.Frame.FromString(raw)
     if frame.WhichOneof("message") not in kinds:
         raise ProtocolError("unexpected message")
-    if pin is not None and (frame.id != pin.id or frame.read_at != pin.read_at):
+    if pin is not None and (frame.id != pin.id or frame.assignment != pin.assignment):
         raise ProtocolError("wrong invocation or snapshot")
     return frame
 
 
 def reply(pin: pb.Frame, **payload: Any) -> bytes:
-    return pb.Frame(id=pin.id, read_at=pin.read_at, **payload).SerializeToString()
+    frame = pb.Frame(id=pin.id, **payload)
+    if pin.HasField("assignment"):
+        frame.assignment.CopyFrom(pin.assignment)
+    return frame.SerializeToString()

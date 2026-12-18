@@ -98,7 +98,7 @@ fn collapse_arranges(scope: &mut Scope, dead: &mut [bool], note: &mut dyn FnMut(
         if dead[i] { continue; }
         let Item::Op(Node::Arrange(Ref::Local(j))) = &scope.items[i] else { continue };
         let j = remap[*j];
-        if !dead[j] && matches!(&scope.items[j], Item::Op(Node::Arrange(_) | Node::Reduce { .. })) {
+        if !dead[j] && matches!(&scope.items[j], Item::Op(n) if n.indexed()) {
             note(scope, "removed redundant arrange", i, j);
             remap[i] = j;
             dead[i] = true;
@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn dedup_chains_in_one_walk() {
-        let mut scope = Scope::default();
+        let mut scope = Scope::new(crate::scope_ir::ScopeKind::Region, "root");
         let mut inputs = [Ref::Import(0), Ref::Import(0)];
         for _ in 0..128 {
             for (input, names) in inputs.iter_mut().zip(["(k, v)", "(p, q)"]) {

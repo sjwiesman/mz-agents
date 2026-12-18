@@ -337,27 +337,39 @@ class App:
 
         return register
 
-    def demands(self, action: Action, raw: str) -> dict[str, int] | None:
-        """Only a registered policy can charge capacity. SQL derives releases from prior receipts."""
-        if not action.local:
+    def demands(self, action: Action, raw: str) -> dict[tuple[str, str], int] | None:
+        """Return the totals of a registered action policy for inspection."""
+        terms = self.requirements(action, raw)
+        if terms is None:
             return None
-        if action.inverse_of:
-            return {}
-        assert action.allocation
-        value = action.payload.validate_json(raw, strict=True)
-        units: dict[str, int] = {}
-        for need in action.allocation(value):
-            if not isinstance(need, Demand) or self.capacities.get(need.capacity.prefix) is not need.capacity:
-                raise ValueError("expected consumption of a registered capacity")
-            if need.credit:
-                raise ValueError("credits require final allocation")
-            if isinstance(need.capacity.over, Observable) != (action.applied_by is not None):
-                raise ValueError("sampled capacities require applied_by and cannot mix with view limits")
-            k = need.capacity.prefix + need.key
-            units[k] = integer(units.get(k, 0) + need.units, minimum=1)
-        if not units:
+        totals = {}
+        for need in terms:
+            k = need.capacity.prefix, need.key
+            totals[k] = totals.get(k, 0) + need.units
+        return totals
+
+    def requirements(self, policy: Action | Function, raw: str) -> tuple[Demand, ...] | None:
+        """Validate registered callback terms and bigint bounds before DDIR sums them."""
+        if not policy.allocation:
+            return () if isinstance(policy, Action) and policy.local else None
+        sampled = isinstance(policy, Action) and policy.applied_by is not None
+        if isinstance(policy, Action):
+            terms = tuple(policy.allocation(policy.payload.validate_json(raw, strict=True)))
+        else:
+            terms = tuple(policy.allocation(*policy.arguments(raw)))
+        if not terms:
             raise ValueError("empty allocation")
-        return units
+        units: dict[tuple[str, str, bool], int] = {}
+        for need in terms:
+            if not isinstance(need, Demand) or self.capacities.get(need.capacity.prefix) is not need.capacity:
+                raise ValueError("expected a registered capacity demand")
+            if need.credit and isinstance(policy, Action):
+                raise ValueError("credits require final allocation")
+            if isinstance(need.capacity.over, Observable) != sampled:
+                raise ValueError("sampled capacities require applied_by and cannot mix with view limits")
+            k = need.capacity.prefix, need.key, need.credit
+            units[k] = integer(units.get(k, 0) + need.units, minimum=1)
+        return terms
 
     def observable(
         self,

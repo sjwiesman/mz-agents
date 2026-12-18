@@ -1,0 +1,4 @@
+let eligible = input "eligible" : (int, ());
+let races = input "races" : (int, int);
+let winners = call choose_by_lane { eligible = eligible, races = races };
+output "selected" = winners::selected;

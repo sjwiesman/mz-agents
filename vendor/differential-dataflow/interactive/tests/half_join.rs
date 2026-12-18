@@ -157,7 +157,6 @@ fn delta_joins_of_late_imports_are_joins() {
                 program
             };
             let mut server = Server::new();
-            server.set_arranged_imports(true);
             server.install(worker, "producer", &program(HOT_PRODUCER)).unwrap();
             for tick in 0..16 {
                 if tick == late { server.install(worker, "consumer", &program(HOT_CONSUMER)).unwrap(); }
@@ -201,8 +200,8 @@ fn projection_sees_joined_data_time_at_the_stream_timestamp() {
         let point = |x, y| HostTime::new(smallvec::smallvec![x, y]);
         let mut server = Server::new();
         server.set_passes(interactive::passes::Config::all());
-        let program = lower::lower_tree(parse::pipe::parse(src));
-        server.install_with_width(worker, "p", &program, 2).unwrap();
+        let program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
+        server.install(worker, "p", &program).unwrap();
         server.feed_at("p", &0.into(), "7 val=10 diff=2", &point(1, 0)).unwrap();
         server.feed_at("p", &1.into(), "7 val=20 diff=-3", &point(0, 2)).unwrap();
         for input in [0, 1] { server.seal("p", &input.into(), &Antichain::new()).unwrap(); }
@@ -220,5 +219,53 @@ fn projection_sees_joined_data_time_at_the_stream_timestamp() {
             let rows = server.snapshot_as_of(worker, &format!("p::{name}"), &point(1, 0)).unwrap().rows();
             assert_eq!(rows, vec![(key.into(), val.into(), -6)], "{name}");
         }
+    });
+}
+
+/// With one possible time, only the non-strict half contributes at the root.
+/// The same delta join inside the reachability loop still sees successive rounds.
+#[test]
+fn delta_join_with_no_outer_coordinates() {
+    timely::execute(timely::Config::process(2), |worker| {
+        let mut server = Server::new();
+        let program = lower::lower_tree_at_width(parse::pipe::parse(PROGRAM), [], 0).unwrap();
+        server.install(worker, "p", &program).unwrap();
+        if worker.index() == 0 {
+            server.feed_now("p", &0.into(), "1,9").unwrap();
+        } else {
+            server.feed_now("p", &1.into(), "1,2\n2,3\n3,1").unwrap();
+        }
+        server.seal("p", &0.into(), &Antichain::new()).unwrap();
+        assert_eq!(server.latest_readable("p::join").unwrap(), None);
+        server.seal("p", &1.into(), &Antichain::new()).unwrap();
+        let [delta, join, reach_delta, reach_join] = ["delta", "join", "reach_delta", "reach_join"]
+            .map(|name| server.snapshot(worker, &format!("p::{name}")).unwrap().rows());
+        if worker.index() == 0 {
+            assert_eq!(join.len(), 1);
+            assert_eq!(reach_join.len(), 3);
+            assert_eq!(delta, join);
+            assert_eq!(reach_delta, reach_join);
+        }
+    }).unwrap().join().into_iter().for_each(|result| result.unwrap());
+}
+
+/// Both sides of a half join must preserve the empty time tuple through upstream operators.
+#[test]
+fn join_and_reduce_preserve_zero_width() {
+    timely::execute_directly(|worker| {
+        let text = r#"
+            let a = input 0 : (int, int);
+            let b = a | join(a, (k, (v, _)) -> (k, v));
+            let c = a | min;
+            output rows = b | lift | half_join(c, 0, (k, ((v, w), ())) -> (k, (v, w)));
+        "#;
+        let program = lower::lower_tree_at_width(parse::pipe::parse(text), [], 0).unwrap();
+        let mut server = Server::new();
+        server.install(worker, "p", &program).unwrap();
+        server.feed_now("p", &0.into(), "1 val=2\n1 val=3").unwrap();
+        server.seal("p", &0.into(), &Antichain::new()).unwrap();
+        let mut rows = server.snapshot(worker, "p::rows").unwrap().rows();
+        rows.sort();
+        assert_eq!(rows, [("1".into(), "tuple(2,2)".into(), 2), ("1".into(), "tuple(3,2)".into(), 2)]);
     });
 }

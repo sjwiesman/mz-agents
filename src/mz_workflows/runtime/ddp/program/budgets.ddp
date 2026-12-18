@@ -1,0 +1,181 @@
+-- Can we afford to start another external call?
+--
+-- A budget limits spending over a period of time. A bucket identifies
+-- whose calls count together, for example all calls for one customer.
+-- We count charges over a rolling window. Each charge stays in the total
+-- for a fixed duration after the call finishes. While a call runs, we
+-- set aside its estimated cost. That estimate is its reservation.
+--
+-- Consider a model call in a bucket of 100 units per 20 milliseconds.
+-- It reserves 60 at 7, reports 35 at 12 and leaves the window at 32.
+-- Can another call reserving 50 start at 8? At 12? At 32?
+
+-- 1. Which counters apply?
+--
+-- A workflow declares an operation with a desired value, its target.
+-- An offer is the operation the engine proposes to send to an external
+-- service (the provider). The call that declared it has a saved record,
+-- or node. A replacement touches that node when it supplies new facts.
+--
+-- A lane separates business, provider and cleanup usage even for the same
+-- budget and bucket. A price names the declared target and units. Joining
+-- the budget policy supplies its limit and rolling duration. Usage
+-- distinguishes a measured zero from an omitted report.
+enum Usage = Unreported | Measured int;
+struct LaneInput = { kind: int, budget: Text, bucket: Text };
+struct Price = {
+    resource: Text, kind: int, target: Json, lane: LaneInput, units: int
+};
+struct BudgetPolicy = { limit: int, window: Millis };
+
+--   budget_policy   model calls -> (100 units, window 20)
+--   example lane    (Provider, model calls, customer A)
+let budget_policy = input "budget_policy" : (Text, BudgetPolicy);
+
+--   prices           node -> Price
+--   bids             new prices on accepted nodes
+--   current_prices   retained and replacement prices on reachable nodes
+--
+-- A rule that stops declaring the operation must also stop pricing it.
+-- An in-flight reservation already owns a separate copy of its terms.
+let costs = wire_costs;
+var prices : (NodeKey, Price);
+let bids = owners | join(costs, (_, (o, (q, price))) -> ((o, q), price));
+
+-- current_facts removes the entire old set for each touched node. A new bid
+-- of 40 therefore replaces a previous 60 without billing both.
+let active_prices = call current_facts {
+    prior = prices, touched = touched, fresh = bids, keep = reachable
+};
+let current_prices = active_prices::rows;
+set prices = current_prices;
+
+-- 2. Which offer was priced?
+--
+-- A declaration asks for an operation on a resource, such as a seat
+-- reservation. The owner is the workflow and input key asking for it.
+-- A hold keeps that reservation in place until it is withdrawn. Starting
+-- work on a worker connection (a slot) creates an assignment.
+--
+--   price_index   (resource, owner, kind, target) -> Cost
+--   service_keys  exact same key -> ()
+--   quoted        resource -> applicable costs
+--
+-- The cost of a different target cannot pay for the current one. A single
+-- offer can need both business units and a provider allowance.
+let price_index = current_prices
+    | map(((o, _), (r, kind, v, (tag, name, bucket), units)) ->
+        (name, ((r, o, ((), kind) branch Operation, v), (((), tag) branch LaneKind, name, bucket), units)))
+    | join(budget_policy, (_, ((key, lane, units), (cap, span))) ->
+        (key, (lane, units, cap, span))) | distinct;
+let service_keys = offers | map((r, offer : Offer) ->
+    ((r, offer.owner, offer.request.kind, offer.request.target), ()));
+let quoted = service_keys | join(price_index, ((r, _, _, _), (_, cost)) -> (r, cost));
+
+-- Undo can outlive the declaration that priced the hold. clearing retrieves
+-- its saved cleanup terms. requested_costs feeds both the affordability
+-- check and the actual reservation in assignment.ddp.
+--
+--   cleanup_prices   resource -> saved cost in the Cleanup lane
+var cleanup_prices : (Text, Cost);
+let clearing = undo | join(cleanup_prices, (r, (_, cost)) -> (r, cost));
+let requested_costs = quoted + clearing;
+
+-- 3. How much has this bucket spent?
+--
+--   outstanding   assignment -> (resource, cost)
+--   open_costs    the same reservations except those finishing now
+--
+-- Settlement records the definitive result. At that timestamp (the cut),
+-- the actual charge replaces the estimate. A skip means authorization
+-- failed before sending. It simply releases the estimate.
+var outstanding : (AssignmentId, (Text, Cost));
+let open_costs = outstanding(id, v) * !done(id, _) |- (id, v);
+
+--   charges_now   assignment -> (lane, billed units, expiry)
+--
+-- Business calls pay face value. A missing report also pays the reservation.
+-- For a measured provider lane use the supplied number, even on a definitive
+-- refusal. This rule applies no cap to that number.
+let charges_now = outstanding | join(measured, (id, ((_, (lane : Lane, units, _, span)), (usage, paid))) ->
+    let actual = usage match (Unreported (_ -> 0), Measured (n -> n)) in
+    let full_cost = ((lane.kind, () inject Business) eq, (usage, () inject Unreported) eq) any in
+    let amount = (full_cost, units, actual) select in
+    (id, (lane, amount, (paid, span) add)));
+
+-- A charge paid at 12 for a window of 20 is present at 31 and gone at 32.
+-- The delayed subtraction schedules the change without a poll from Python.
+--
+-- full_cost selects the reservation for fixed business charges and missing
+-- reports. For a reported provider call the billed amount comes from usage.
+var paid : (AssignmentId, (Lane, int, Millis));
+let charges = paid + charges_now;
+
+--   retained_charges   (slot,7) -> (provider lane,35,32) at 12
+--   open_costs         no row for (slot,7) after the return
+let retained_charges = charges - (charges | delay((_, (_, _, end)) -> (end)));
+set paid = retained_charges;
+
+-- 4. Who pays for a future undo?
+--
+-- A maintain asks to hold a resource until the workflow withdraws its
+-- request. When it applies, save the provider cost under Cleanup. A
+-- replacement refreshes it. An undo clears it. The separate lane means an
+-- exhausted ordinary provider budget need not prevent releasing a hold.
+let taken = outstanding | map((_, pair) -> pair);
+
+-- taken projects reservations by resource. Joining it to applied binds
+-- the cleanup price to the call that actually changed the hold. A refused
+-- replacement cannot overwrite that price.
+let save = taken | join(applied)
+    | filter((_, (((lane, _, _), _, _, _), record : Record)) ->
+        ((lane, () inject Provider) eq, (record.request.kind, () inject Maintain) eq) all)
+    | map((r, (((_, name, bucket), u, c, w), _)) -> (r, ((() inject Cleanup, name, bucket), u, c, w)));
+set cleanup_prices = (cleanup_prices - (cleanup_prices(r, v) * applied(r, _) |- (r, v))) + save;
+
+-- 5. Who may enter the assignment queue?
+--
+-- Combine outstanding reservations with the charges still in the
+-- window. The caller schedules expiry even when no new jobs arrive.
+let usage_now = call check_budget {
+    charges = retained_charges, reservations = open_costs, requested = requested_costs
+};
+let spent = usage_now::spent;
+
+-- booked excludes calls that still have a slot. They already hold
+-- reservations and must not participate in a new race for the same units.
+let booked = held(_, Service(resource)) |- (resource, ());
+
+-- denied_budget drops the reason and keeps a set of excluded resources.
+-- affordable can therefore contain R at most once for its one offer.
+let denied_budget = usage_now::over + booked | distinct;
+let affordable = offers(r, v) * !denied_budget(r, _) |- (r, v);
+
+--   races   lane -> affordable resource
+--
+-- Two requests of 60 each can individually fit in 100. Let only the first
+-- resource in each lane proceed. A request losing even one lane defers on
+-- all of them. Disjoint winners can proceed together. This conservative
+-- rule can leave room unused. An unpriced offer enters no race.
+let races = requested_costs | join(affordable, (r, ((lane, _, _, _), _)) -> (lane, r));
+
+let capacity_winners = call choose_by_lane { eligible = affordable, races = races };
+let funded = capacity_winners::selected;
+
+--   demand   Job -> payload
+--
+-- The service payload identifies the resource. The evaluation payload is
+-- the assigned question. A single row per job lets assignment rank jobs
+-- without duplicating an owner across worker slots.
+--
+-- services carries a placeholder function name and the resource. The
+-- actual command is recovered only after the authorization fence.
+let services = funded | map((r, _) -> (r inject Service, ("", r)));
+let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call))) + services;
+
+-- Place in the program
+--   intake and nodes  prices attached to saved declarations
+--   allocations       external offers including physical counts
+--   assignment        reserves requested_costs and consumes demand
+--   delivery          returns usage and the settlement timestamp
+--   graph             supplies evaluation jobs that require no provider quota

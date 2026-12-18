@@ -1,0 +1,8 @@
+let prior = input "prior" : (NodeKey, int);
+let touched = input "touched" : (NodeKey, ());
+let fresh = input "fresh" : (NodeKey, int);
+let keep = input "keep" : (NodeKey, ());
+let actual = call current_facts {
+    prior = prior, touched = touched, fresh = fresh, keep = keep
+};
+output "rows" = actual::rows;

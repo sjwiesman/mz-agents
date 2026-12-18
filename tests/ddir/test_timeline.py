@@ -5,10 +5,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from mz_workflows.ddir.bridge import Cut
-from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, Slot, closed_batches, output_batches, program
-from mz_workflows.ddir.server import Tail, pulse, server
+from mz_workflows.runtime.bridge import Cut
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.engine import closed_batches, output_batches
+from mz_workflows.runtime.inputs import Slot
+from mz_workflows.runtime.server import Tail, pulse, server
+from research.ddir.direct import INPUTS, program
 
 
 def test_reply_fences():
@@ -33,7 +35,7 @@ def test_reply_fences():
             Cut(121, []),
         ):
             events.put_nowait(event)
-        batches = closed_batches(mirror, events)
+        batches = closed_batches(mirror, events, AsyncMock())
         assert await anext(batches) == (Cut(100, []), [slot])
         assert await anext(batches) == (Cut(104, []), [])
         assert await anext(batches) == (changed, [first])
@@ -44,10 +46,9 @@ def test_reply_fences():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("workers", [1, 4])
-def test_deadlines_inside_a_frontier_jump(workers):
+def test_deadlines_inside_a_frontier_jump():
     async def run():
-        async with server(program(3), INPUTS, workers) as db:
+        async with server(program(3), INPUTS) as db:
             assignments = await db.tail("assigned")
             start = 1_800_000_000_000
             changes = [("bindings", Update("orders", ("quote", "@quote")))]
@@ -94,28 +95,29 @@ def test_restock_at_receipt_time():
     async def run():
         async with server(program(1), INPUTS) as db:
             allocations = await db.tail("allocations")
-            key = ("stock", "item")
+            key = ("stock", "sku")
             await db.advance(
                 [
                     ("rows", Update(key, "empty")),
-                    ("limits", Update(key, ("sku", 0, 1))),
+                    ("limits", Update(key, ("", 0, 1))),
                     ("rows", Update(("orders", "a"), "cart")),
                     ("bindings", Update("orders", ("buy", "@buy"))),
                     ("slots", Update(1)),
                     ("local_names", Update("hold")),
+                    ("capabilities", Update((0, "hold"), (1, -1))),
                     ("nonce", Update((), ("run", "shortage"))),
                 ],
                 100,
             )
             q = ("buy", "")
-            request = (1, "hold", "item", "target", 0, -1)
+            request = (1, "hold", "item", "target", -1)
             await db.advance(
                 [
                     *pulse("done", (1, 100), (), 200),
                     *pulse("replies", 1, ("buy", "a"), 200),
                     *pulse("returns", 1, (q, ("", 0, 0)), 200),
-                    *pulse("intents", 1, (q, (1, "r", request, 1, "")), 200),
-                    *pulse("quotes", 1, (q, ("r", "target", "sku", 1)), 200),
+                    *pulse("intents", 1, (q, (1, "r", request, 1, "", 0)), 200),
+                    *pulse("quotes", 1, (q, (0, "r", "target", ("", "sku"), 1, "")), 200),
                 ],
                 200,
             )
@@ -123,17 +125,18 @@ def test_restock_at_receipt_time():
                 [
                     ("rows", Update(key, "empty", -1, 201)),
                     ("rows", Update(key, "restocked", 1, 201)),
-                    ("limits", Update(key, ("sku", 0, 1), -1, 201)),
-                    ("limits", Update(key, ("sku", 1, 1), 1, 201)),
+                    ("limits", Update(key, ("", 0, 1), -1, 201)),
+                    ("limits", Update(key, ("", 1, 1), 1, 201)),
                 ],
                 300,
             )
             applied = sorted((r.time, r.value) for r in allocations.drain(300) if r.diff > 0)
             assert [t for t, _ in applied] == [200, 201]
-            assert not await db.peek("receipts", 200, "r")
-            assert not await db.peek("receipts", 201, "r")
-            [receipt] = await db.peek("receipts", 202, "r")
-            assert isinstance(receipt.value, tuple) and receipt.value[4:6] == (1, 201)
+            receipt_key = ("r", "target", 1, ("buy", "a"))
+            assert not await db.peek("receipts", 200, receipt_key)
+            assert not await db.peek("receipts", 201, receipt_key)
+            [receipt] = await db.peek("receipts", 202, receipt_key)
+            assert isinstance(receipt.value, tuple) and receipt.value[1:3] == (1, "target")
             assert [row.value for row in await db.peek("balances", 300)] == [(1, 1, 1, 0)]
 
     asyncio.run(run())
@@ -144,8 +147,7 @@ def test_publication_order():
     last = Update(("quote", "a"), "4", -1, 180)
     diagnostic = Update(("quote", "a"), "4", 1, 150)
     tails = {"live": Tail(201, [last, first]), "standing": Tail(201, [diagnostic])}
-    assert list(output_batches(tails, 200, [("delivery",)])) == [
+    assert list(output_batches(tails, 200)) == [
         (150, {"live": [first], "standing": [diagnostic]}),
         (180, {"live": [last]}),
-        (200, {}),
     ]

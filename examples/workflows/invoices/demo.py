@@ -16,8 +16,8 @@ from psycopg.conninfo import make_conninfo
 
 from examples.workflows.invoices.app import app
 from mz_workflows.cli import DEFAULT_URL
-from mz_workflows.ddir.bridge import install
-from mz_workflows.ddir.engine import Drain, listen
+from mz_workflows.runtime.deployment import install
+from mz_workflows.runtime.engine import Drain, listen
 
 
 @asynccontextmanager

@@ -1,114 +1,80 @@
-"""Stable representative frames, including a missing key and a successful null."""
+"""Stable binary frames for the assignment-scoped fact stream."""
 
 from pathlib import Path
 
 from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.session import reply
+from mz_workflows.protocol.session import VERSION, reply
 
 OUT = Path(__file__).with_name("frames.txt")
 
 
 def frames() -> str:
-    pin = pb.Frame(id="r", read_at="42", invoke=pb.Invoke(owner="review:i", fn="review", args='{"qty":10}'))
+    pin = pb.Frame(
+        assignment=pb.AssignmentId(slot=1, epoch=42),
+        invoke=pb.Invoke(owner="review:i", fn="review", args='{"qty":10}'),
+    )
     declaration = pb.Declaration(kind="maintain", promote_after_ms=90000, action="hold", payload='"i"')
-    act = pb.Frame(id="attempt", act=pb.Act(operation="op", owner="review:i", action="hold", key="i", target='"i"'))
+    act = pb.Frame(
+        id="attempt",
+        assignment=pin.assignment,
+        act=pb.Act(operation="op", owner="review:i", action="hold", key="i", target='"i"'),
+    )
     query = pb.Query(name="price", args='["vendor"]')
-    span = pb.Lookup(caller="review", fn="$span", args='["review","page","scope","pages","0","10",1,0,1,"0"]')
+
+    def batch(*facts, first=1):
+        return reply(pin, batch=pb.Batch(first=first, facts=facts))
+
     cases = {
-        "pending": reply(
-            pin,
-            result=pb.RoundResult(
-                nodes=[
-                    pb.Trace(
-                        fn="review",
-                        args=pin.invoke.args,
+        "hello": pb.Frame(hello=pb.Hello(manifest="app", version=VERSION)).SerializeToString(),
+        "invoke": pin.SerializeToString(),
+        "read": batch(pb.Fact(fetch=pb.Fetch(fn="review", source="orders", key="i"))),
+        "missing": reply(pin, values=pb.Values(read_id=1)),
+        "blocked": reply(pin, values=pb.Values(read_id=1, blocked=True)),
+        "null": reply(pin, values=pb.Values(read_id=1, payload="null")),
+        "repeat": batch(pb.Fact(reread=1), first=2),
+        "call": batch(pb.Fact(lookup=pb.Lookup(caller="review", fn="cost", args="[1]"))),
+        "reference": reply(pin, found=pb.Found(reference=pb.Reference(position=0, occurrence="1"), result="4")),
+        "step": batch(pb.Fact(lookup=pb.Lookup(caller="review", fn="cost", args="[1]", step=True))),
+        "range": batch(
+            pb.Fact(
+                lookup=pb.Lookup(
+                    caller="review", fn="$span", args='["review","page","scope","pages","0","10",1,0,1,"0"]'
+                )
+            )
+        ),
+        "transition": batch(pb.Fact(end=pb.End(transition=pb.Transition(stopped=True, end=1, state="1")))),
+        "gap": batch(pb.Fact(end=pb.End(gap=True))),
+        "pending": batch(
+            pb.Fact(
+                end=pb.End(
+                    final=pb.Final(
                         result="true",
-                        finalized=True,
                         otherwise="false",
                         pending=pb.Until(source="app.results", accept="ok", release={"cancel": "false"}),
                     )
-                ]
-            ),
+                )
+            )
         ),
-        "final": reply(
+        "final": batch(pb.Fact(end=pb.End(final=pb.Final(result="false")))),
+        "timer": batch(pb.Fact(end=pb.End(deadline_ms=43))),
+        "declaration": batch(
+            pb.Fact(declare=declaration), pb.Fact(fetch=pb.Fetch(fn="review", effects=[1], observations=[query]))
+        ),
+        "answers": reply(
             pin,
-            result=pb.RoundResult(nodes=[pb.Trace(fn="review", args=pin.invoke.args, result="false", finalized=True)]),
+            values=pb.Values(answers=[pb.Answer(result="null", acquired=True)], observations=[pb.Answer()]),
         ),
-        "range": reply(pin, lookup=span),
-        "cold": reply(pin, found=pb.Found(cold=True)),
-        "gap": reply(
-            pin,
-            result=pb.RoundResult(
-                nodes=[
-                    pb.Trace(fn=span.fn, args=span.args, gap=True),
-                    pb.Trace(fn="review", args=pin.invoke.args, slots=[pb.Slot(local=0)]),
-                ]
-            ),
-        ),
-        "step": reply(pin, lookup=pb.Lookup(caller="review", fn="match", args="[10]", step=True)),
-        "propose": reply(
-            pin,
-            result=pb.RoundResult(
-                nodes=[pb.Trace(fn="review", args=pin.invoke.args, slots=[pb.Slot(cached="c")], proposal="p")]
-            ),
-        ),
-        "sealed": reply(
-            pin,
-            result=pb.RoundResult(
-                nodes=[pb.Trace(fn="review", args=pin.invoke.args, slots=[pb.Slot(sealed="s")], result="false")]
-            ),
-        ),
-        "questions": reply(pin, fetch=pb.Fetch(fn="review", observations=[query])),
-        "observation": reply(pin, values=pb.Values(observations=[pb.Answer(handle="q", result="null")])),
+        "compensate": batch(pb.Fact(compensate=1), first=3),
+        "suspended": batch(pb.Fact(end=pb.End(suspended=True)), first=3),
+        "finish": reply(pin, finish=pb.Finish(count=3)),
+        "act": act.SerializeToString(),
         "observe": pb.Frame(
-            id="attempt", observe=pb.Observe(query=query, fingerprint="f", generation=2)
+            id="attempt", assignment=pin.assignment, observe=pb.Observe(query=query)
         ).SerializeToString(),
         "measured": reply(act, outcome=pb.Outcome(result="null", usage=2)),
         "retryable": reply(act, outcome=pb.Outcome(retryable="busy")),
-        "acquired": reply(
-            pin, values=pb.Values(answers=[pb.Answer(handle="a", result="null", acquired_operation="op")])
-        ),
-        "requests": reply(pin, fetch=pb.Fetch(fn="review", effects=[declaration])),
-        "answers": reply(pin, values=pb.Values(answers=[pb.Answer(handle="a", result="null"), pb.Answer(handle="b")])),
-        "wait": reply(
-            pin,
-            result=pb.RoundResult(
-                nodes=[pb.Trace(fn="review", args=pin.invoke.args, slots=[pb.Slot(declare=declaration)], waits=["b"])]
-            ),
-        ),
-        "timer": reply(
-            pin,
-            result=pb.RoundResult(
-                nodes=[
-                    pb.Trace(fn="review", args=pin.invoke.args, slots=[pb.Slot(declare=declaration)], deadline_ms=43)
-                ]
-            ),
-        ),
-        "act": act.SerializeToString(),
-        "receipt": reply(act, outcome=pb.Outcome(result="null")),
         "refusal": reply(act, outcome=pb.Outcome(refusal="denied")),
         "unknown": reply(act, outcome=pb.Outcome(unknown=True)),
-        "hello": pb.Frame(hello=pb.Hello(manifest="build")).SerializeToString(),
-        "invoke": pin.SerializeToString(),
-        "fetch": reply(pin, fetch=pb.Fetch(fn="review", source="app.receipts", key="po")),
-        "absent": reply(pin, values=pb.Values(handle="w")),
-        "present-null": reply(pin, values=pb.Values(handle="w", payload="null")),
-        "blocked": reply(pin, values=pb.Values(handle="w", blocked=True)),
-        "lookup": reply(pin, lookup=pb.Lookup(caller="review", fn="match", args="[10]")),
-        "found": reply(pin, found=pb.Found(handle="c", result="false")),
-        "result": reply(
-            pin,
-            result=pb.RoundResult(
-                nodes=[
-                    pb.Trace(
-                        fn="review",
-                        args=pin.invoke.args,
-                        result="false",
-                        slots=[pb.Slot(read="w"), pb.Slot(cached="c")],
-                    )
-                ]
-            ),
-        ),
     }
     return "".join(f"{name} {data.hex()}\n" for name, data in cases.items())
 

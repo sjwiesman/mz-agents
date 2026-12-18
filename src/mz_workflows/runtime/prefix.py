@@ -1,37 +1,9 @@
-"""Proposal contracts and Materialize bridge connections."""
+"""Materialize bridge connections and append-only writes."""
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
 from itertools import batched
 
 from psycopg import AsyncConnection, sql
-
-from mz_workflows.runtime.maintenance import maintain as maintain
-
-type Key = tuple[str, str]
-
-
-@dataclass(frozen=True)
-class Proposal:
-    ticket: str
-    seen: int
-    writes: dict[Key, str]
-    reads: frozenset[Key] = frozenset()
-
-    # A binding requires absence even when the snapshot includes the key.
-    # Shortage may select alternate values for a subset of ordinary writes.
-    bind: frozenset[Key] = frozenset()
-    on_short: dict[Key, str] = field(default_factory=dict)
-
-    def rows(self):
-        if not self.writes:
-            raise ValueError("a proposal requires at least one write")
-        special = self.bind | self.on_short.keys()
-        if not special <= self.writes.keys() or any(scope == "quota" for scope, _ in special):
-            raise ValueError("bindings and shortage alternatives require ordinary writes")
-        for key in self.reads | self.writes.keys():
-            bound = 0 if key in self.bind else self.seen
-            yield self.ticket, bound, *key, key in self.writes, self.writes.get(key), self.on_short.get(key)
 
 
 async def connect(url: str) -> AsyncConnection:

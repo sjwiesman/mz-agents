@@ -9,9 +9,9 @@ from examples.workflows.trading.app import Trade, app as trading
 from mz_workflows import App, Ctx, FinalPage, Until
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.accounting import changes
-from mz_workflows.runtime.evidence import Ledger
+from mz_workflows.runtime.evidence import final_values
 from mz_workflows.sdk.worker import evaluate
+from tests.protocol.relay import terminal
 
 
 class Item(BaseModel):
@@ -19,7 +19,7 @@ class Item(BaseModel):
     price: int
 
 
-def test_credits_are_backed():
+def test_registered_credit_terms():
     app = App("inventory")
     source = app.view("app.stock", "sku", Item)
     stock = app.capacity(over=source, limit="units", price="price")
@@ -47,14 +47,12 @@ def test_credits_are_backed():
     for policy in (transfer, mix):
         send.__name__ = policy.__name__
         fn = app.workflow(over=source, final=True, allocation=policy)(send)
-        with pytest.raises(ValueError, match="unbacked"):
-            changes(app, fn, Item(units=4, price=5).model_dump_json())
+        terms = app.requirements(fn, Item(units=4, price=5).model_dump_json())
+        assert terms == (stock.consume("A", 4), stock.credit("B", 5) if policy is transfer else cash.credit("B", 4))
 
     fn = app.functions["transfer"]
-    legs = changes(app, fn, Item(units=4, price=4).model_dump_json())
-    assert legs[stock.prefix + "A"].quote(20, 3, True) == (0, 20, 12, 3)
-    assert legs[stock.prefix + "B"].quote(20, 3, True) == (0, None, 0, 3)
-    assert legs[stock.prefix + "B"].quote(20, 3, False) == (-4, None, 0, 3)
+    legs = app.requirements(fn, Item(units=4, price=4).model_dump_json())
+    assert legs == (stock.consume("A", 4), stock.credit("B", 4))
 
 
 def test_wire_alternatives():
@@ -65,29 +63,28 @@ def test_wire_alternatives():
     async def exchange(_):
         raise AssertionError("unexpected lookup")
 
-    result = asyncio.run(evaluate(trading, job, exchange))
-    [trace] = result.nodes
+    trace = terminal(trading, job).final
     assert trace.pending.source == "app.trade_resolutions"
     assert trace.pending.accept == "approved"
     assert trace.pending.release["expired"] == trade.receipt("expired").model_dump_json()
     assert trace.otherwise == trade.receipt("insufficient").model_dump_json()
-    Ledger(trading, job).verify(result)
+    final_values(trading.functions[job.fn], trace, job.args)
     for invalid in ("app.limits", "app.next_requests", "unknown"):
         trace.pending.source = invalid
         with pytest.raises(ProtocolError, match="pending"):
-            Ledger(trading, job).verify(result)
+            final_values(trading.functions[job.fn], trace, job.args)
     trace.pending.source = "app.trade_resolutions"
     for invalid in ("", "  ", "rejected"):
         trace.pending.accept = invalid
         with pytest.raises(ProtocolError, match="pending"):
-            Ledger(trading, job).verify(result)
+            final_values(trading.functions[job.fn], trace, job.args)
     trace.pending.accept = "approved"
     trace.pending.release["expired"] = '"unknown"'
     with pytest.raises(ValueError):
-        Ledger(trading, job).verify(result)
+        final_values(trading.functions[job.fn], trace, job.args)
     trace.ClearField("otherwise")
     with pytest.raises(ProtocolError, match="fallback"):
-        Ledger(trading, job).verify(result)
+        final_values(trading.functions[job.fn], trace, job.args)
 
 
 def test_plain_condition():
@@ -109,13 +106,13 @@ def test_plain_condition():
         raise AssertionError("unexpected lookup")
 
     job = pb.Invoke(owner="review:item", fn="review", args=Item(units=1, price=1).model_dump_json())
-    result = asyncio.run(evaluate(app, job, exchange))
-    assert result.nodes[0].pending.source == "app.status"
-    assert result.nodes[0].pending.release["lost"] == "null"
-    Ledger(app, job).verify(result)
-    result.nodes[0].otherwise = "null"
+    trace = terminal(app, job).final
+    assert trace.pending.source == "app.status"
+    assert trace.pending.release["lost"] == "null"
+    final_values(app.functions[job.fn], trace, job.args)
+    trace.otherwise = "null"
     with pytest.raises(ProtocolError, match="fallback"):
-        Ledger(app, job).verify(result)
+        final_values(app.functions[job.fn], trace, job.args)
 
 
 def test_condition_requires_authorized_view_and_distinct_labels():

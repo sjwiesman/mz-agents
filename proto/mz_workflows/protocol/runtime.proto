@@ -1,7 +1,8 @@
 syntax = "proto3";
 package mz_workflows.protocol;
 
-message Hello { string manifest = 1; }
+message Hello { string manifest = 1; uint32 version = 2; }
+message AssignmentId { uint32 slot = 1; int64 epoch = 2; }
 message Invoke {
   string owner = 1;
   string fn = 2;
@@ -16,20 +17,18 @@ message Declaration {
 message Query { string name = 1; string args = 2; }
 message Observe {
   Query query = 1;
-  string fingerprint = 2;
-  int64 generation = 3;
+  reserved 2, 3;
 }
 message Fetch {
   string fn = 1;
   string source = 2;
   string key = 3;
-  repeated Declaration effects = 4;
+  repeated uint32 effects = 4;
   repeated Query observations = 5;
 }
 message Answer {
   // Only for a saga's own successful forward commit.
-  string acquired_operation = 4;
-  string handle = 1;
+  bool acquired = 4;
   oneof terminal {
     string result = 2;
     string refusal = 3;
@@ -55,7 +54,7 @@ message Outcome {
   optional int64 usage = 5;
 }
 message Values {
-  string handle = 1;
+  uint32 read_id = 1;
   optional string payload = 2;
   bool blocked = 3;
   repeated Answer answers = 4;
@@ -63,57 +62,61 @@ message Values {
 }
 message Lookup { string caller = 1; string fn = 2; string args = 3; bool step = 4; }
 message Found {
-  string handle = 1;
-  optional string result = 2;
-  // No range with this seed exists at this pin. The worker may discover
-  // additional ranges for the same seed without further lookups.
-  bool cold = 3;
+  optional string result = 1;
+  bool sealed = 2;
+  Reference reference = 3;
 }
-message Slot {
-  oneof use {
-    string read = 1;
-    string cached = 2;
-    uint32 local = 3;
-    Declaration declare = 4;
-    string receipt = 5;
-    string observation = 6;
-    string sealed = 7;
-  }
-}
+message Reference { uint32 position = 1; string occurrence = 2; }
 message Until {
   string source = 1;
   string accept = 2;
   map<string, string> release = 3;
 }
-message Trace {
-  string fn = 1;
-  string args = 2;
-  optional string result = 3;
-  repeated Slot slots = 4;
-  repeated string waits = 5;
-  optional int64 deadline_ms = 6;
-  repeated string missing = 7;
-  string proposal = 8;
-  // An unanswered range at the batch limit has only fn, args and gap.
-  bool gap = 9;
-  // Only a complete, registered final root can mark its result for publication.
-  bool finalized = 10;
-  // Typed alternatives only. The runtime owns accounting and native timestamps.
-  optional string otherwise = 11;
-  Until pending = 12;
+message Final {
+  string result = 1;
+  optional string otherwise = 2;
+  Until pending = 3;
 }
-message RoundResult { repeated Trace nodes = 1; }
+message Transition { bool stopped = 1; int64 end = 2; string state = 3; }
+message End {
+  oneof outcome {
+    string result = 1;
+    bool suspended = 2;
+    int64 deadline_ms = 3;
+    bool step = 4;
+    bool gap = 5;
+    Transition transition = 6;
+    bool composed = 7;
+    Final final = 8;
+  }
+}
+// The current call determines scope. A lookup miss enters the child.
+// End retires the grant. Only the runtime can supply pinned evidence.
+message Fact {
+  oneof site {
+    Declaration declare = 1;
+    Fetch fetch = 2;
+    Lookup lookup = 3;
+    Reference repeat = 4;
+    End end = 5;
+    uint32 reread = 6;
+    uint32 compensate = 7;
+  }
+}
+// The ordinal first + offset is also the ID of a declaration.
+message Batch { uint64 first = 1; repeated Fact facts = 2; }
+message Finish { uint64 count = 1; }
 message Frame {
   string id = 1;
-  string read_at = 2;
+  reserved 2;
+  AssignmentId assignment = 14;
   oneof message {
     Hello hello = 3;
     Invoke invoke = 4;
-    Fetch fetch = 5;
+    Batch batch = 5;
     Values values = 6;
-    Lookup lookup = 7;
+    Finish finish = 7;
     Found found = 8;
-    RoundResult result = 9;
     string failure = 10;
     Act act = 11;
     Outcome outcome = 12;

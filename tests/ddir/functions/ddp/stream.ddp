@@ -1,0 +1,5 @@
+let closing = input "closing" : (AssignmentId, (Ticket, int, Owner, Question));
+let facts = input "facts" : (Occurrence, (int, ()));
+let ends = input "ends" : (Occurrence, (int, EndSite));
+let checked = call check_stream { closing = closing, completed_stream = facts, terminals = ends };
+output "errors" = checked::errors | distinct;

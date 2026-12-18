@@ -23,15 +23,16 @@ use crate::scope_ir::{Item, Node, Program, Ref, Scope};
 
 /// Insert, at each lifted stream all of whose paths reach a strict half join, a filter that drops
 /// its updates at `as_of`. Returns the number of filters inserted.
-pub(super) fn drop_dead_as_of(prog: &mut Program, as_of: &Time, root: usize) -> usize {
-    drop_in_scope(&mut prog.root, Level::root(root), as_of)
+pub(super) fn drop_dead_as_of(prog: &mut Program, as_of: &Time) -> usize {
+    let level = Level::root(prog.root_width());
+    drop_in_scope(&mut prog.root, level, as_of)
 }
 
 /// Whether `op` leaves every row's time as it is. Only these may sit between a lift and the strict
 /// half join that makes its updates at the as-of time dead.
 fn keeps_times(op: &LinearOp) -> bool {
     match op {
-        LinearOp::Project(_) | LinearOp::Filter(_) | LinearOp::Negate | LinearOp::FlatMap(_) | LinearOp::Lift => true,
+        LinearOp::Project(_) | LinearOp::Filter(_) | LinearOp::Negate | LinearOp::FlatMap(_) | LinearOp::Scale | LinearOp::Lift => true,
         LinearOp::JoinFunction(_) => false,
     }
 }
@@ -51,7 +52,7 @@ enum Use {
 fn drop_in_scope(s: &mut Scope, level: Level, as_of: &Time) -> usize {
     let mut inserted = 0;
     for item in s.items.iter_mut() {
-        if let Item::Sub(child) = item { inserted += drop_in_scope(child, level.child(), as_of); }
+        if let Item::Sub(child) = item { inserted += drop_in_scope(child, level.enter(child.kind), as_of); }
     }
     // The as-of time as `lift` writes it at this level: root lanes, then one per loop. A time
     // with more coordinates than this scope has lanes is not one this scope's lift can write.
@@ -128,10 +129,9 @@ fn dead_on(u: Use, covered: &[bool]) -> bool {
 /// A filter on a lifted row, `(key, (val, time))`, keeping it unless its time is `lanes`.
 fn not_at(lanes: &[u64]) -> Lambda {
     let names: Vec<String> = (0..lanes.len()).map(|j| format!("t{j}")).collect();
-    let mut body = format!("({}, {}) ne", names[0], lanes[0]);
-    for (name, lane) in names.iter().zip(lanes).skip(1) {
-        body = format!("({body}, ({name}, {lane}) ne) or");
-    }
+    let body = names.iter().zip(lanes).map(|(name, lane)| format!("({name}, {lane}) ne"))
+        .reduce(|a, b| format!("({a}, {b}) or"))
+        .unwrap_or_else(|| "0".into());
     let mut lambda = Lambda::new(format!("let (_, (_, ({}))) = input in {body}", names.join(", ")), &corgi::Scope::default());
     lambda.added_by = Some("as-of drop");
     lambda
@@ -188,11 +188,11 @@ mod tests {
         let mut prog = crate::lower::lower_bound(src);
         crate::passes::optimize(&mut prog);
         let as_of = crate::server::host_time(AS_OF);
-        let inserted = drop_dead_as_of(&mut prog, &as_of, 1);
+        let inserted = drop_dead_as_of(&mut prog, &as_of);
         let (_, problems) = crate::shapes::infer(&prog, &|s| match s {
             Source::Trace(_) => Some((corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Int]), corgi::Shape::Unit)),
             _ => None,
-        }, 1);
+        });
         assert!(problems.conflicts.is_empty() && problems.unknown.is_empty(), "the rewritten program infers: {problems:?}");
         (prog, inserted)
     }

@@ -7,11 +7,11 @@
 //! Every quantity is little-endian. `keys` and `vals` are each one column in corgi's
 //! self-describing encoding (`CORGIAR1`), so a decoder reads their shapes from the bytes.
 //! The times are `lanes` columns of `rows` words, one per coordinate. A timestamped feed
-//! supplies one point per row. Scalar tails use one lane. Snapshots and time=now use zero.
+//! supplies one point per row. Tails use the declared width, at least one lane.
+//! Snapshots and time=now use zero.
 //! Every section is a whole number of 64-bit words.
 
-use corgi::{Limits, Shape};
-use super::publication::{image, receive};
+use corgi::{Limits, Shape, ValidatedValue};
 
 use crate::runtime::container::Updates;
 use crate::ir::Diff;
@@ -22,13 +22,21 @@ pub const MAX_LANES: u64 = 64;
 /// `updates`, each at its time in `lanes` (one column per time coordinate; none for no times), as
 /// a frame's payload.
 pub fn encode(updates: &Updates, lanes: &[Vec<u64>]) -> Vec<u8> {
+    encode_at_width(updates, lanes, lanes.len())
+}
+
+/// Write the declared number of time coordinates, padding omitted trailing lanes directly in the frame.
+pub fn encode_at_width(updates: &Updates, lanes: &[Vec<u64>], width: usize) -> Vec<u8> {
     let rows = updates.len();
-    assert!(lanes.len() as u64 <= MAX_LANES, "a frame holds at most {MAX_LANES} time lanes");
+    assert!(lanes.len() <= width, "time exceeds frame width");
+    assert!(width as u64 <= MAX_LANES, "a frame holds at most {MAX_LANES} time lanes");
     assert!(lanes.iter().all(|lane| lane.len() == rows), "every time lane has a time per update");
     assert_eq!((updates.keys.len(), updates.vals.len()), (rows, rows));
-    let (keys, vals) = (image(&updates.keys), image(&updates.vals));
-    let mut bytes = Vec::with_capacity(32 + keys.len() + vals.len() + 8 * rows * (1 + lanes.len()));
-    for count in [rows, lanes.len(), keys.len(), vals.len()] {
+    let keys = updates.keys.encoded().expect("serializable keys");
+    let vals = updates.vals.encoded().expect("serializable values");
+    let len = 32 + keys.len() + vals.len() + 8 * rows * (1 + width);
+    let mut bytes = Vec::with_capacity(len);
+    for count in [rows, width, keys.len(), vals.len()] {
         bytes.extend_from_slice(&(count as u64).to_le_bytes());
     }
     bytes.extend_from_slice(&keys);
@@ -39,6 +47,7 @@ pub fn encode(updates: &Updates, lanes: &[Vec<u64>]) -> Vec<u8> {
     for time in lanes.iter().flatten() {
         bytes.extend_from_slice(&time.to_le_bytes());
     }
+    bytes.resize(len, 0);
     bytes
 }
 
@@ -68,8 +77,8 @@ fn bounded(bytes: &[u8], max_rows: u64) -> Result<(Updates, Vec<Vec<u64>>), Stri
         loaded_bytes: bytes.len().saturating_mul(16), depth: 128,
         rows: usize::try_from(max_rows).unwrap_or(usize::MAX).saturating_mul(16) };
     let mid = 32 + ks as usize;
-    let keys = receive(&bytes[32..mid], limits)?;
-    let vals = receive(&bytes[mid..at], limits)?;
+    let keys = std::sync::Arc::new(ValidatedValue::from_bytes(&bytes[32..mid], limits)?);
+    let vals = std::sync::Arc::new(ValidatedValue::from_bytes(&bytes[mid..at], limits)?);
     if keys.len() as u64 != rows || vals.len() as u64 != rows {
         return Err("frame: inconsistent row counts".into());
     }
@@ -145,7 +154,7 @@ mod tests {
         assert_eq!(decode_feed(&encode(&updates, &[]), &shape, 1 << 20).unwrap(), (updates.clone(), vec![]));
         assert_eq!(decode_feed(&encode(&updates, &[vec![4, 9]]), &shape, 1 << 20).unwrap(), (updates.clone(), vec![vec![4, 9]]), "a frame with times");
         assert!(decode_feed(&encode(&updates, &[]), &(Shape::Int, Shape::Unit), 1 << 20).is_err(), "another shape");
-        let units = Updates { keys: super::super::publication::build(|h| h.unit(5)), vals: super::super::publication::build(|h| h.unit(5)), diffs: vec![1; 5] };
+        let units = Updates { keys: corgi::build(|h| h.unit(5)).unwrap(), vals: corgi::build(|h| h.unit(5)).unwrap(), diffs: vec![1; 5] };
         let unit = (Shape::Unit, Shape::Unit);
         assert!(decode_feed(&encode(&units, &[]), &unit, 5).is_ok());
         assert!(decode_feed(&encode(&units, &[]), &unit, 4).is_err(), "more rows than a feed may");

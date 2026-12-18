@@ -13,8 +13,16 @@ pub mod exchange;
 pub mod feed;
 pub mod frame;
 pub(crate) mod half_join;
-pub mod kernels;
 pub(crate) mod join;
 pub(crate) mod reduce;
 mod search;
-pub(crate) mod publication;
+#[cfg(test)]
+pub(crate) mod fixtures;
+
+// Internal traffic uses the same limits as local publication. External feeds
+// impose their own byte and row budgets in frame.
+const LOCAL: corgi::Limits = corgi::Limits { input_bytes: usize::MAX, nodes: usize::MAX,
+    rows: usize::MAX, loaded_bytes: usize::MAX, depth: 128 };
+
+static EMPTY: std::sync::LazyLock<corgi::Root> =
+    std::sync::LazyLock::new(|| corgi::build(|h| h.unit(0)).unwrap());

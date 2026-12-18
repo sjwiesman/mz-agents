@@ -4,6 +4,8 @@
 \* Dispatch.tla checks the slot and epoch guard before a settlement enters this prefix.
 \* Epochs are Materialize milliseconds. A seal closes a strict prefix
 \* that can contain several ticket times, including ties and idle gaps.
+\* Waits.tla checks pinned group disclosure, staged positions and dependency selection.
+\* Stream.tla checks that only a complete assignment supplies a ticket.
 \* Timeline.tla checks source fences, timer cancellation and local feedback.
 EXTENDS Integers, FiniteSets
 CONSTANT Off

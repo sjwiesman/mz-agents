@@ -11,6 +11,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::parse::*;
 use crate::ir::LinearOp;
+mod functions;
+use functions::{Functions, Pending};
+
+enum Child<'a> {
+    Body(st::ScopeKind, &'a [Stmt]),
+    Call(&'a str, &'a [(String, Expr)]),
+}
 
 
 #[derive(Clone, Copy)]
@@ -63,19 +70,20 @@ fn export_slots(wanted: &[PathKey], address: &[String]) -> Vec<usize> {
     }).collect()
 }
 
-fn collect_scopes(body: &[Stmt], path: &[String], visible: &mut HashMap<String, Vec<String>>,
+fn collect_scopes(funcs: &Functions, body: &[Stmt], path: &[String], visible: &mut HashMap<String, Vec<String>>,
                   scopes: &mut HashMap<Vec<String>, ScopeNames>) {
     let mut names = ScopeNames::default();
     let mut all = BTreeSet::new();
     for stmt in body {
         let name = match stmt {
-            Stmt::Let(n, _) | Stmt::Set(n, _) | Stmt::Scope(n, _) => n,
+            Stmt::Func { .. } => panic!("function declarations belong at the program root"),
+            Stmt::Let(n, _) | Stmt::PublicLet(n, ..) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) | Stmt::Call { name: n, .. } => n,
             Stmt::Var(..) | Stmt::Output(..) => continue,
         };
         // Duplicate and conflicting definitions are reported while lowering.
         all.insert(name.clone());
         match stmt {
-            Stmt::Scope(..) => { names.children.insert(name.clone()); }
+            Stmt::Scope(..) | Stmt::Call { .. } => { names.children.insert(name.clone()); }
             _ => { names.bindings.insert(name.clone()); }
         }
     }
@@ -90,10 +98,16 @@ fn collect_scopes(body: &[Stmt], path: &[String], visible: &mut HashMap<String, 
     }
     scopes.insert(path.to_vec(), names);
     for stmt in body {
-        if let Stmt::Scope(name, nested) = stmt {
+        if let Stmt::Scope(name, _, nested) = stmt {
             let mut address = path.to_vec();
             address.push(name.clone());
-            collect_scopes(nested, &address, visible, scopes);
+            collect_scopes(funcs, nested, &address, visible, scopes);
+        } else if let Stmt::Call { name, func, .. } = stmt {
+            let template = funcs.get(func).unwrap_or_else(|| panic!("unknown function `{func}`"));
+            let bindings = template.root.exports.iter().map(|e| e.name.clone()).collect();
+            let mut address = path.to_vec();
+            address.push(name.clone());
+            scopes.insert(address, ScopeNames { bindings, children: BTreeSet::new() });
         }
     }
     // Siblings share the same visible names. Remove only this scope's additions
@@ -188,7 +202,7 @@ fn resolve_expr(expr: &mut Expr, here: &[String], item: Option<&str>,
             *expr = Expr::ResolvedPath { anchor: key.anchor, target: key.target, field: key.field };
         }
         Expr::TypedSource(e, _, _) | Expr::Map(e, _) | Expr::Reduce(e, _) | Expr::Filter(e, _)
-        | Expr::Negate(e) | Expr::FlatMap(e, _)
+        | Expr::Negate(e) | Expr::Scale(e) | Expr::FlatMap(e, _)
         | Expr::Lift(e) | Expr::JoinFunction(e, _) | Expr::Inspect(e, _) | Expr::Arrange(e) =>
             resolve_expr(e, here, item, scopes, plan),
         Expr::Join(l, r, _) | Expr::HalfJoin(l, r, _, _) => {
@@ -203,10 +217,14 @@ fn resolve_expr(expr: &mut Expr, here: &[String], item: Option<&str>,
 fn resolve_body(body: &mut [Stmt], here: &[String], scopes: &HashMap<Vec<String>, ScopeNames>, plan: &mut PathPlan) {
     for stmt in body {
         match stmt {
-            Stmt::Let(name, expr) => resolve_expr(expr, here, Some(name), scopes, plan),
+            Stmt::Func { .. } => panic!("function declarations belong at the program root"),
+            Stmt::Let(name, expr) | Stmt::PublicLet(name, _, expr) => resolve_expr(expr, here, Some(name), scopes, plan),
             Stmt::Set(_, expr) | Stmt::Output(_, _, expr) => resolve_expr(expr, here, None, scopes, plan),
             Stmt::Var(..) => {},
-            Stmt::Scope(name, nested) => {
+            Stmt::Call { name, args, .. } => {
+                for (_, arg) in args { resolve_expr(arg, here, Some(name), scopes, plan); }
+            }
+            Stmt::Scope(name, _, nested) => {
                 let mut address = here.to_vec();
                 address.push(name.clone());
                 resolve_body(nested, &address, scopes, plan);
@@ -247,7 +265,7 @@ fn expr_free_names(expr: &Expr, out: &mut BTreeSet<RefName>) {
         Expr::ResolvedPath { .. } => {},
         Expr::Path(..) => unreachable!("paths must be resolved before lowering"),
         Expr::TypedSource(e, _, _) | Expr::Map(e, _) | Expr::Reduce(e, _) | Expr::Filter(e, _)
-            | Expr::Negate(e)
+            | Expr::Negate(e) | Expr::Scale(e)
             | Expr::FlatMap(e, _) | Expr::Lift(e) | Expr::JoinFunction(e, _)
             | Expr::Inspect(e, _) | Expr::Arrange(e) => expr_free_names(e, out),
         Expr::Join(l, r, _) | Expr::HalfJoin(l, r, _, _) => { expr_free_names(l, out); expr_free_names(r, out); },
@@ -262,7 +280,8 @@ fn collect_body_free_names(body: &[Stmt], out: &mut BTreeSet<RefName>) {
     let mut local = BTreeSet::new();
     for stmt in body {
         match stmt {
-            Stmt::Let(n, _) | Stmt::Var(n, _) | Stmt::Set(n, _) | Stmt::Scope(n, _) => { local.insert(n.as_str()); },
+            Stmt::Func { .. } => panic!("function declarations belong at the program root"),
+            Stmt::Let(n, _) | Stmt::PublicLet(n, ..) | Stmt::Var(n, _) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) | Stmt::Call { name: n, .. } => { local.insert(n.as_str()); },
             Stmt::Output(_, _, _) => {},
         }
     }
@@ -281,9 +300,11 @@ fn collect_body_free_names(body: &[Stmt], out: &mut BTreeSet<RefName>) {
 fn collect_body_references(body: &[Stmt], out: &mut BTreeSet<RefName>) {
     for stmt in body {
         match stmt {
-            Stmt::Let(_, e) | Stmt::Set(_, e) | Stmt::Output(_, _, e) => expr_free_names(e, out),
+            Stmt::Func { .. } => panic!("function declarations belong at the program root"),
+            Stmt::Let(_, e) | Stmt::PublicLet(_, _, e) | Stmt::Set(_, e) | Stmt::Output(_, _, e) => expr_free_names(e, out),
             Stmt::Var(_, _) => {},
-            Stmt::Scope(_, b) => collect_body_free_names(b, out),
+            Stmt::Call { args, .. } => for (_, arg) in args { expr_free_names(arg, out); },
+            Stmt::Scope(_, _, b) => collect_body_free_names(b, out),
         }
     }
 }
@@ -298,10 +319,6 @@ fn collect_body_references(body: &[Stmt], out: &mut BTreeSet<RefName>) {
 
 use crate::scope_ir as st;
 
-pub(crate) fn is_arranged(input: &st::Ref, items: &[st::Item]) -> bool {
-    matches!(input, st::Ref::Local(i) if matches!(&items[*i], st::Item::Op(st::Node::Arrange(_) | st::Node::Reduce { .. })))
-}
-
 /// Lower `text` with each named input bound to the trace its label names, for tests of programs
 /// that read published traces.
 #[cfg(test)]
@@ -314,19 +331,51 @@ pub(crate) fn lower_bound(text: &str) -> st::Program {
     program
 }
 
-pub fn lower_tree(mut stmts: Vec<Stmt>) -> st::Program {
+pub fn lower_tree(stmts: Vec<Stmt>) -> st::Program {
+    lower_tree_with_bindings(stmts, []).expect("no bindings to resolve")
+}
+
+/// Bind before inserting required arrangements so a trace can serve its readers directly.
+pub fn lower_tree_with_bindings<'a>(
+    stmts: Vec<Stmt>,
+    bindings: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<st::Program, String> {
+    lower_tree_at_width(stmts, bindings, 1)
+}
+
+/// Lower at the root width that will be used to install the program.
+/// A call's argument may contain time as data. Its signature is only
+/// available here, before the call becomes an ordinary region.
+pub fn lower_tree_at_width<'a>(
+    mut stmts: Vec<Stmt>,
+    bindings: impl IntoIterator<Item = (&'a str, &'a str)>,
+    width: usize,
+) -> Result<st::Program, String> {
+    let funcs = functions::definitions(&mut stmts, width)?;
+    let (mut program, pending) = lower_body(stmts, &funcs, width);
+    let (shapes, _) = crate::shapes::infer(&program, &|_| None);
+    pending.check_calls(&funcs, &shapes, &[])?;
+    program.bind(bindings)?;
+    crate::reducers::finish_lowering(&mut program.root, &shapes, &pending.by_shape, &mut Vec::new(), None);
+    if !funcs.is_empty() {
+        functions::avoid_shadowing(&mut program.root, &mut HashSet::new());
+    }
+    Ok(program)
+}
+
+// A function body uses the same lowering as a program, up to the point where
+// the caller's input shapes and indexes determine the final arrangements.
+fn lower_body(mut stmts: Vec<Stmt>, funcs: &Functions, width: usize) -> (st::Program, Pending) {
     let mut scopes = HashMap::new();
     // The program root has no source-level name; `::` is its only explicit anchor.
     let mut visible = HashMap::new();
-    collect_scopes(&stmts, &[], &mut visible, &mut scopes);
+    collect_scopes(funcs, &stmts, &[], &mut visible, &mut scopes);
     let mut plan = PathPlan::default();
     resolve_body(&mut stmts, &[], &scopes, &mut plan);
     let empty = HashMap::new();
-    let mut by_shape = HashMap::new();
-    let mut program = st::Program { root: lower_scope_tree(&[], &stmts, &empty, &[], &plan, true, &mut by_shape) };
-    let (shapes, _) = crate::shapes::infer(&program, &|_| None, 1);
-    crate::reducers::expand_by_shape(&mut program.root, &shapes, &by_shape, &mut Vec::new());
-    program
+    let mut pending = Pending::default();
+    let root = lower_scope_tree(&[], &stmts, &empty, &[], &plan, st::ScopeKind::Region, funcs, &mut pending);
+    (st::Program::new(root, width), pending)
 }
 
 /// Expr-lowering state for one scope. Resolves names to scope-local `Ref`s and
@@ -350,10 +399,6 @@ impl ScopeLower {
         self.items.push(st::Item::Op(n));
         self.labels.push(self.statement.clone());
         st::Ref::Local(i)
-    }
-    fn arrange(&mut self, input: st::Ref) -> st::Ref {
-        if is_arranged(&input, &self.items) { input }
-        else { self.push(st::Node::Arrange(input)) }
     }
     /// The root import for the input with label `id`, named by its label.
     fn input_ref(&mut self, id: &crate::scope_ir::InputId) -> st::Ref {
@@ -387,31 +432,33 @@ impl ScopeLower {
             Expr::Filter(e, c)  => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Filter(c.clone())] }) },
             Expr::Negate(e)     => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Negate] }) },
             Expr::FlatMap(e, t) => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::FlatMap(t.clone())] }) },
+            Expr::Scale(e)      => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Scale] }) },
             Expr::Lift(e)       => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Lift] }) },
             Expr::JoinFunction(e, t) => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::JoinFunction(t.clone())] }) },
             Expr::Arrange(e)    => { let r = self.lower_expr(e); self.push(st::Node::Arrange(r)) },
-            // Join/Reduce consume arrangements; reuse local arrangements.
+            // After shape-dependent rewrites, finish_lowering arranges join and reduce
+            // inputs, reusing local arrangements. Explicit arranges stay where written.
             Expr::Join(l, r, p) => {
-                let lr = self.lower_expr(l); let la = self.arrange(lr);
-                let rr = self.lower_expr(r); let ra = self.arrange(rr);
-                self.push(st::Node::Join { left: la, right: ra, projection: p.clone() })
+                let left = self.lower_expr(l);
+                let right = self.lower_expr(r);
+                self.push(st::Node::Join { left, right, projection: p.clone() })
             },
             // A half join reads its stream as updates and only its second input arranged.
             Expr::HalfJoin(s, r, strict, p) => {
                 let stream = self.lower_expr(s);
-                let rr = self.lower_expr(r); let ra = self.arrange(rr);
-                self.push(st::Node::HalfJoin { stream, arrangement: ra, strict: *strict, projection: p.clone() })
+                let arrangement = self.lower_expr(r);
+                self.push(st::Node::HalfJoin { stream, arrangement, strict: *strict, projection: p.clone() })
             },
             Expr::Reduce(e, red)=> {
                 let r = self.lower_expr(e);
-                let a = match red {
+                match red {
                     // Once shapes are known, lower distinct by key or by whole record.
-                    Reducer::Distinct => { self.by_shape.push((self.items.len(), crate::reducers::ByShape::Distinct)); r }
+                    Reducer::Distinct => { self.by_shape.push((self.items.len(), crate::reducers::ByShape::Distinct)); }
                     // Once shapes are known, project count's values away if they are not unit.
-                    Reducer::Count => { self.by_shape.push((self.items.len(), crate::reducers::ByShape::Count)); r }
-                    _ => self.arrange(r),
+                    Reducer::Count => { self.by_shape.push((self.items.len(), crate::reducers::ByShape::Count)); }
+                    _ => (),
                 };
-                self.push(st::Node::Reduce { input: a, reducer: crate::ir::Reducer::Expr(red.lambda()), limit: red.limit() })
+                self.push(st::Node::Reduce { input: r, reducer: crate::ir::Reducer::Expr(red.lambda()), limit: red.limit() })
             },
             Expr::Inspect(e, l) => { let r = self.lower_expr(e); self.push(st::Node::Inspect { input: r, label: l.clone() }) },
             Expr::Concat(es)    => { let rs: Vec<st::Ref> = es.iter().map(|e| self.lower_expr(e)).collect(); self.push(st::Node::Concat(rs)) },
@@ -425,9 +472,11 @@ fn lower_scope_tree(
     parent_env: &HashMap<RefName, st::Ref>,
     exports_wanted: &[PathKey],
     plan: &PathPlan,
-    is_root: bool,
-    by_shape: &mut HashMap<Vec<String>, Vec<(usize, crate::reducers::ByShape)>>,
+    kind: st::ScopeKind,
+    funcs: &Functions,
+    work: &mut Pending,
 ) -> st::Scope {
+    let is_root = address.is_empty();
     let scope_name = scope_label(address);
     let mut s = ScopeLower {
         by_shape: Vec::new(),
@@ -467,22 +516,27 @@ fn lower_scope_tree(
     let mut sets: Vec<(&str, &Expr)> = Vec::new();
     let mut set_names = HashSet::new();
     let mut declarations: HashMap<&str, &Option<st::RowShape>> = HashMap::new();
-    let mut child_bodies: HashMap<String, &[Stmt]> = HashMap::new();
-    let mut export_stmts: Vec<(&str, &Option<st::RowShape>, &Expr)> = Vec::new();
+    let mut child_bodies: HashMap<String, Child> = HashMap::new();
     let mut order: Vec<(ItemKind, String)> = Vec::new();
+    let mut output_names = HashSet::new();
     for stmt in body {
+        if let Stmt::PublicLet(n, ..) | Stmt::Output(n, ..) = stmt {
+            assert!(output_names.insert(n), "output `{n}` defined twice");
+        }
         match stmt {
-            Stmt::Let(n, e)  => { assert!(lets.insert(n.clone(), e).is_none(), "let `{n}` defined twice"); order.push((ItemKind::Let, n.clone())); },
+            Stmt::Func { .. } => panic!("function declarations belong at the program root"),
+            Stmt::Let(n, e) | Stmt::PublicLet(n, _, e) => { assert!(lets.insert(n.clone(), e).is_none(), "let `{n}` defined twice"); order.push((ItemKind::Let, n.clone())); },
             Stmt::Var(n, s) => { assert!(declarations.insert(n, s).is_none(), "var `{n}` declared twice"); },
             Stmt::Set(n, e) => {
                 assert!(set_names.insert(n.as_str()), "set `{n}` defined twice");
                 sets.push((n, e));
             },
-            Stmt::Scope(n, b)=> { assert!(child_bodies.insert(n.clone(), b.as_slice()).is_none(), "scope `{n}` defined twice"); order.push((ItemKind::Scope, n.clone())); },
-            Stmt::Output(n, s, e) => {
-                assert!(export_stmts.iter().all(|(m, _, _)| *m != n.as_str()), "output `{n}` defined twice");
-                export_stmts.push((n.as_str(), s, e));
-            },
+            Stmt::Scope(n, kind, b) => { assert!(child_bodies.insert(n.clone(), Child::Body(*kind, b)).is_none(), "scope `{n}` defined twice"); order.push((ItemKind::Scope, n.clone())); },
+            Stmt::Call { name, func, args } => {
+                assert!(child_bodies.insert(name.clone(), Child::Call(func, args)).is_none(), "scope `{name}` defined twice");
+                order.push((ItemKind::Scope, name.clone()));
+            }
+            Stmt::Output(..) => {},
         }
     }
 
@@ -515,7 +569,13 @@ fn lower_scope_tree(
         .chain(child_bodies.keys().map(|k| k.as_str())).collect();
     let mut deps: HashMap<String, BTreeSet<String>> = HashMap::new();
     for (n, e) in &lets { deps.insert(n.clone(), expr_deps(e, &defined, n)); }
-    for (n, b) in &child_bodies { deps.insert(n.clone(), scope_body_deps(b, &defined, n)); }
+    for (n, child) in &child_bodies {
+        let needed = match child {
+            Child::Body(_, b) => scope_body_deps(b, &defined, n),
+            Child::Call(_, args) => args.iter().flat_map(|(_, e)| expr_deps(e, &defined, n)).collect(),
+        };
+        deps.insert(n.clone(), needed);
+    }
     if let Some(path_deps) = plan.deps.get(address) {
         for (name, needed) in path_deps {
             if let Some(deps) = deps.get_mut(name) {
@@ -557,11 +617,21 @@ fn lower_scope_tree(
                 s.env.insert(RefName::Path(PathKey { anchor: address.to_vec(), target: address.to_vec(), field: name }), r);
             },
             ItemKind::Scope => {
-                let b = child_bodies.remove(&name).unwrap();
                 let mut child_address = address.to_vec();
                 child_address.push(name.clone());
                 let wanted: Vec<PathKey> = plan.exports.get(&child_address).into_iter().flatten().cloned().collect();
-                let child = lower_scope_tree(&child_address, b, &s.env, &wanted, plan, false, by_shape);
+                let child = match child_bodies.remove(&name).unwrap() {
+                    Child::Body(kind, b) => {
+                        work.path.push(s.items.len());
+                        let child = lower_scope_tree(&child_address, b, &s.env, &wanted, plan, kind, funcs, work);
+                        work.path.pop();
+                        child
+                    }
+                    Child::Call(func, args) => {
+                        s.statement = name.clone();
+                        funcs[func].instantiate(&child_address, args, &wanted, &mut s, work)
+                    }
+                };
                 let slots = export_slots(&wanted, &child_address);
                 let cidx = s.items.len();
                 s.items.push(st::Item::Sub(child));
@@ -579,7 +649,7 @@ fn lower_scope_tree(
         let paths: BTreeSet<_> = plan.path_edges.get(address).into_iter().flat_map(HashMap::iter)
             .filter(|((from, to), _)| names.contains(from) && names.contains(to))
             .flat_map(|(_, paths)| paths.iter().cloned()).collect();
-        panic!("cycle between scopes or lets in `{scope_name}` ({}): {:?}; paths {:?}; use `set` for recursion",
+        panic!("cycle between scopes or lets in `{scope_name}` ({}): {:?}; paths {:?}; use `set` in this scope to break the cycle",
             scope_address(address), rest, paths);
     }
 
@@ -595,10 +665,17 @@ fn lower_scope_tree(
     // fields its parent asked for.
     let mut exports: Vec<st::Export> = Vec::new();
     if is_root {
-        for (name, shape, e) in &export_stmts {
-            s.statement = format!("output {name}");
-            let r = s.lower_expr(e);
-            exports.push(st::Export { name: (*name).to_string(), value: r, shape: (*shape).clone() });
+        for stmt in body {
+            // Public lets have already been computed in dependency order.
+            let (name, shape, value) = match stmt {
+                Stmt::PublicLet(n, shape, _) => (n, shape, s.env[&RefName::Plain(n.clone())].clone()),
+                Stmt::Output(n, shape, expr) => {
+                    s.statement = format!("output {n}");
+                    (n, shape, s.lower_expr(expr))
+                }
+                _ => continue,
+            };
+            exports.push(st::Export { name: name.clone(), value, shape: shape.clone() });
         }
     } else {
         let mut seen = BTreeSet::new();
@@ -612,8 +689,8 @@ fn lower_scope_tree(
         }
     }
 
-    by_shape.insert(address.to_vec(), s.by_shape);
-    st::Scope { name: scope_name.to_string(), imports: s.imports, vars, items: s.items, labels: s.labels, names, binds, exports }
+    work.by_shape.insert(address.to_vec(), s.by_shape);
+    st::Scope { kind, name: scope_name.to_string(), imports: s.imports, vars, items: s.items, labels: s.labels, names, binds, exports }
 }
 
 #[cfg(test)]
@@ -653,6 +730,32 @@ mod tree_tests {
     }
 
     #[test]
+    fn distinct_reuses_its_index_only_for_unit_values() {
+        // Whole-record distinct maps back to the original key. Its consumer
+        // needs an index on that key.
+        for (value, expected) in [("()", 1), ("int", 2)] {
+            let text = format!(r#"output "out" = input 0 : (int, {value}) | distinct | min;"#);
+            let program = lower_tree(parse(&text));
+            let indexes = program.root.items.iter().filter(|i| matches!(i, st::Item::Op(st::Node::Arrange(_))));
+            assert_eq!(indexes.count(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn arranges_only_the_lookup_side_of_a_half_join() {
+        use st::{Item::Op, Node::*};
+        let program = lower_tree(parse(r#"
+            let a = input 0 : (int, int);
+            let b = input 1 : (int, int);
+            output "pairs" = a | lift | half_join(b, 0);
+        "#));
+        assert!(matches!(program.root.items.as_slice(), [
+            Op(Linear { .. }), Op(Arrange(Ref::Import(1))),
+            Op(HalfJoin { stream: Ref::Local(0), arrangement: Ref::Local(1), .. }),
+        ]));
+    }
+
+    #[test]
     fn arranges_consumers_of_whole_record_distinct() {
         let program = lower_tree(parse(r#"
             let rows = input 0 : (int, int) | distinct;
@@ -668,26 +771,46 @@ mod tree_tests {
                 st::Item::Op(st::Node::Reduce { input, .. }) => vec![input],
                 _ => Vec::new(),
             };
-            for input in inputs { assert!(is_arranged(input, &program.root.items), "{item:?}"); }
+            for input in inputs { assert!(st::indexed(&program.root.items, &[], input), "{item:?}"); }
         }
     }
 
     #[test]
     fn keeps_explicit_arranges_and_scope_boundaries() {
-        let program = lower_bound(r#"
+        let program = lower_tree_with_bindings(parse(r#"
             let rows = input 0 : (int, ()) | arrange | arrange;
             inner: { let reduced = rows | min; }
             output "local" = rows | min | arrange;
             output "child" = inner::reduced | min;
             output "trace" = input "trace" : (int, ()) | min;
-        "#);
+        "#), [("trace", "p::trace")]).unwrap();
         let arranges: Vec<_> = program.root.items.iter().filter_map(|item| match item {
             st::Item::Op(st::Node::Arrange(input)) => Some(input),
             _ => None,
         }).collect();
+        // The two written indexes on rows and the one after min survive,
+        // alongside the required index on the child export. The trace is already indexed.
+        assert_eq!(arranges.len(), 4);
         assert!(arranges.iter().any(|input| matches!(input, Ref::ChildExport(..))));
         let inner = child(&program.root, "inner");
-        assert!(matches!(&inner.items[0], st::Item::Op(st::Node::Arrange(Ref::Import(_)))));
+        assert!(matches!(&inner.items[0], st::Item::Op(st::Node::Reduce { input: Ref::Import(_), .. })));
+        program.root.check_indexes(None).unwrap();
+    }
+
+    #[test]
+    fn child_reads_the_final_result_of_distinct() {
+        // Unit distinct ends in a Reduce. Whole-record distinct ends in a map.
+        for (value, needs_index) in [("()", false), ("int", true)] {
+            let text = format!(r#"
+                let rows = input 0 : (int, {value}) | distinct;
+                child: {{ let low = rows | min; }}
+                output "low" = child::low;
+            "#);
+            let program = lower_tree(parse(&text));
+            let first = &child(&program.root, "child").items[0];
+            assert_eq!(matches!(first, st::Item::Op(st::Node::Arrange(_))), needs_index);
+            program.root.check_indexes(None).unwrap();
+        }
     }
 
     #[test]
@@ -1015,20 +1138,18 @@ mod optimize_tests {
 
     #[test]
     fn collapses_arrange_of_reduce() {
-        // distinct produces an arrangement; joining on it must not re-arrange.
+        // An explicit Arrange directly after a Reduce can be collapsed.
         let src = "\
-            let a = input 0 | map(((a, b), ()) -> (a, b)) | distinct;\n\
-            let b = input 0 | map(((a, b), ()) -> (a, b));\n\
+            let a = input 0 : (int, ()) | distinct | arrange;\n\
+            let b = input 1 : (int, int);\n\
             output \"result\" = a | join(b, (_, (x, _)) -> (x, ()));";
         let mut p = lower_tree(parse(src));
+        let redundant = |program: &st::Program| ops(&program.root).into_iter().any(|n| {
+            matches!(n, Node::Arrange(Ref::Local(j)) if matches!(&program.root.items[*j], Item::Op(Node::Reduce { .. })))
+        });
+        assert!(redundant(&p));
         crate::passes::optimize(&mut p);
-        // No Arrange may target a Reduce item.
-        for n in ops(&p.root) {
-            if let Node::Arrange(Ref::Local(j)) = n {
-                assert!(!matches!(&p.root.items[*j], Item::Op(Node::Reduce { .. })),
-                    "Arrange of a Reduce should have collapsed");
-            }
-        }
+        assert!(!redundant(&p), "Arrange of a Reduce should have collapsed");
     }
 
     #[test]

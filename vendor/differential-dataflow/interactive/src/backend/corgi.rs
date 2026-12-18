@@ -23,8 +23,7 @@ use differential_dataflow::operators::arrange::arrangement::arrange_core;
 use differential_dataflow::operators::arrange::{Arranged, TraceAgent};
 use differential_dataflow::trace::chunk::{Chunk, ChunkBatcher};
 
-use corgi::{Heap, Partition};
-use crate::runtime::publication::publish;
+use corgi::{Heap, publish};
 use crate::runtime::feed::Column;
 
 use crate::backend::Backend;
@@ -58,7 +57,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// `op` compiled at the shapes `kshape` and `vshape` it reads. A type error is a panic with
     /// corgi's message: install type-checked the program, so it is not reached. `level` is the
-    /// op's root width and scope depth, which fix the width of a time as data.
+    /// op's root width and loop depth, which fix the width of a time as data.
     fn new(op: &LinearOp, kshape: Shape, vshape: Shape, level: Level) -> Plan {
         let (k, v) = (&kshape, &vshape);
         let (what, graph) = match op {
@@ -66,7 +65,7 @@ impl Plan {
             LinearOp::Filter(cond) => ("filter", Some(compile_predicate(cond, k, v))),
             LinearOp::FlatMap(list) => ("flatmap", Some(compile_flatmap(list, k, v))),
             LinearOp::JoinFunction(lambda) => ("join_function", Some(compile_join_function(lambda, k, v, level.width()))),
-            LinearOp::Negate | LinearOp::Lift => ("", None),
+            LinearOp::Negate | LinearOp::Scale | LinearOp::Lift => ("", None),
         };
         let graph = graph.map(|g| g.unwrap_or_else(|e| panic!("{what}: type error at shapes ({kshape}, {vshape}): {e}")));
         Plan { shape: (kshape, vshape), graph }
@@ -78,6 +77,12 @@ impl Plan {
         assert!(k == kshape && v == vshape, "a batch of shape ({kshape}, {vshape}) reached an operator compiled at ({k}, {v})");
         self.graph.as_ref().expect("an op that compiles a graph")
     }
+}
+
+/// Apply the integer factors from `scale` or `join_function` to the corresponding updates.
+fn scale_diffs(diffs: &mut [Diff], factors: &[Diff]) {
+    debug_assert_eq!(diffs.len(), factors.len());
+    for (d, factor) in diffs.iter_mut().zip(factors) { *d *= factor; }
 }
 
 /// Apply a `LinearOp` chain to one corgi container (the corgi-native compute per batch).
@@ -92,7 +97,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
     // A container with no rows may have no SHAPE either, and each op below checks its batch's
     // shapes: an empty batch passes through untouched (every `LinearOp` maps zero rows to zero
     // rows), and nothing downstream reads its shape — `CorgiChunker::push_into` drops empty
-    // containers before they reach `concat_blocks`, the one place shapes must agree. The check
+    // containers before they reach the block gather, the one place shapes must agree. The check
     // belongs at the top of the LOOP, not before it: a filter can empty a batch mid-chain, and
     // the next op in the same `ops` slice must not check the erased container.
     if c.times.is_empty() { return c; }
@@ -127,11 +132,17 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 c.diffs = keep.iter().map(|&i| c.diffs[i]).collect();
             }
             LinearOp::Negate => for d in &mut c.diffs { *d = -*d; },
-            // A time as data is the root coordinates and one per scope: level.width()
+            LinearOp::Scale => {
+                let (values, factors) = h.unpair(vals);
+                scale_diffs(&mut c.diffs, &h.ints(&factors));
+                h.release(factors);
+                vals = values;
+            }
+            // A time as data is the root coordinates and one per loop: level.width()
             // lanes, zero where the column is narrower.
             LinearOp::Lift => {
                 let lanes: Vec<_> = (0..level.width()).map(|j| h.i64(c.times.lane(j).into_iter().map(|x| x as i64).collect())).collect();
-                let time = h.prod(lanes);
+                let time = crate::runtime::col_times::time_column(&mut h, lanes, c.times.len());
                 vals = h.prod([vals, time]);
             }
             LinearOp::JoinFunction(_) | LinearOp::FlatMap(_) => {
@@ -139,8 +150,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 let list = h.eval(plan.graph(&kshape, &vshape), input).unwrap();
                 let (bounds, elems) = h.split_list(list);
                 // Enlist's uniform 1:1 case can retain the original metadata columns.
-                if !matches!(bounds, Partition::Stride(1, _)) {
-                    let reps = repeats(bounds, h.rows(&elems));
+                if let Some(reps) = bounds.parents() {
                     c.times = c.times.gather(&reps);
                     c.diffs = reps.iter().map(|&r| c.diffs[r]).collect();
                 }
@@ -149,45 +159,23 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                     let time = h.field_of(&elems, 1);
                     let diff = h.field_of(&elems, 2);
                     h.release(elems);
-                    for (d, factor) in c.diffs.iter_mut().zip(h.ints(&diff).iter()) { *d *= factor; }
+                    scale_diffs(&mut c.diffs, &h.ints(&diff));
                     h.release(diff);
-                    // A single coordinate can be bare. Negative coordinates clamp to
-                    // zero, the minimum, which lane_max leaves alone.
-                    let lanes = match h.logical_shape(&time) {
-                        Shape::Prod(fs) => {
-                            let lanes = (0..fs.len()).map(|i| h.field_of(&time, i)).collect();
-                            h.release(time);
-                            lanes
-                        }
-                        _ => vec![time],
-                    };
-                    for (j, lane) in lanes.into_iter().enumerate() {
+                    // Negative coordinates clamp to zero, the minimum, which lane_max leaves alone.
+                    for j in 0..level.width() {
+                        let lane = h.field_of(&time, j);
                         let values: Vec<_> = h.ints(&lane).iter().map(|&x| x.max(0) as u64).collect();
                         c.times.lane_max(j, &values);
                         h.release(lane);
                     }
+                    h.release(time);
                     row
                 } else { elems };
                 (keys, vals) = h.unpair(row);
             }
         }
     }
-    CorgiContainer { keys: publish(&mut h, keys), vals: publish(&mut h, vals), times: c.times, diffs: c.diffs }
-}
-
-fn repeats(bounds: Partition, len: usize) -> Vec<usize> {
-    let mut reps = Vec::with_capacity(len);
-    match bounds {
-        Partition::Stride(k, n) => for r in 0..n { reps.extend(std::iter::repeat_n(r, k)); },
-        Partition::Ends(ends) => {
-            let mut start = 0;
-            for (r, end) in ends.into_iter().enumerate() {
-                reps.extend(std::iter::repeat_n(r, end - start));
-                start = end;
-            }
-        }
-    }
-    reps
+    CorgiContainer { keys: publish(&mut h, keys).unwrap(), vals: publish(&mut h, vals).unwrap(), times: c.times, diffs: c.diffs }
 }
 
 /// The corgi backend's arrangement: one a program built, or a published export it imported.
@@ -276,7 +264,7 @@ impl Backend for CorgiBackend {
 
     fn linear<'s>(c: Collection<'s, Time, CC>, ops: Vec<LinearOp>, level: Level, (k, v): st::RowShape) -> Collection<'s, Time, CC> {
         // Container-level: fold the LinearOp chain over each corgi batch (no inter-op transcode).
-        // `level` is the scope depth, which fixes the number of time lanes.
+        // `level` is the loop depth, which fixes the number of time lanes.
         // Every op compiles now, at the shape it will see.
         let steps = crate::shapes::linear_shapes(&ops, k, v, level).expect("install inferred these shapes");
         let plans: Vec<Plan> = ops.iter().zip(steps).map(|(op, (key, val))| Plan::new(op, key, val, level)).collect();
@@ -385,6 +373,10 @@ impl Backend for CorgiBackend {
     fn enter_region<'s, 'r>(a: Self::Arr<'s>, region: Scope<'r, Time>) -> Self::Arr<'r> {
         Arr { arranged: a.arranged.enter_region(region), since: a.since }
     }
+
+    fn leave_region<'s, 'r>(a: Self::Arr<'s>, outer: Scope<'r, Time>) -> Self::Arr<'r> {
+        Arr { arranged: a.arranged.leave_region(outer), since: a.since }
+    }
 }
 
 /// A root import for [`render_program`]: corgi containers, or a published export read as of the
@@ -395,32 +387,32 @@ pub(crate) enum CorgiImport<'s> {
     Export(Arr<'s>),
 }
 
-/// Render the root scope `s` with the corgi substrate ([`crate::backend::render_scope`]) at the
+/// Render the root scope `s` with the corgi substrate ([`crate::backend::render_tree`]) at the
 /// `shapes` install inferred, and arrange each export. A published export arrives as its
 /// producer's arrangement, which the program's `arrange`s, joins, and reduces read in place; an
 /// export that is already an arrangement is returned as it is. Shape ascriptions are the
 /// driver's to check, before it renders.
 pub(crate) fn render_program<'s>(
-    s: &st::Scope,
+    program: &st::Program,
     scope: Scope<'s, Time>,
     imports: Vec<CorgiImport<'s>>,
     shapes: &crate::shapes::ScopeShapes,
-    root: usize,
 ) -> Vec<Arranged<'s, ExportTrace>> {
+    let s = &program.root;
     assert_eq!(s.imports.len(), imports.len());
     let imports = imports.into_iter().map(|imp| match imp {
         CorgiImport::Columns(c) => crate::backend::Rendered::Collection(c),
         CorgiImport::Export(a) => crate::backend::Rendered::Arrangement(a),
     }).collect();
-    let rendered = crate::backend::render_scope::<CorgiBackend>(s, scope, Level::root(root), imports, shapes);
+    let rendered = crate::backend::render_tree::<CorgiBackend>(s, scope, Level::root(program.root_width()), imports, shapes);
     // An export that is not already an arrangement is arranged here, after its statement has
     // rendered: label those operators with the export, for diagnostics.
     let logger = scope.worker().logger_for::<crate::backend::LabelEventBuilder>("ddir/labels");
-    let arranged = rendered.iter().zip(&s.exports).map(|(r, export)| {
+    let arranged = rendered.into_iter().zip(&s.exports).map(|(r, export)| {
         let first = scope.worker().peek_identifier();
-        // A re-exported import is the producer's arrangement; its own readers import it as of
-        // the times they start.
-        let arranged = r.arrange().arranged;
+        // Re-export the producer's arrangement when supplied. Its own readers
+        // import it as of the times they start.
+        let arranged = r.ensure_index().index().arranged;
         if let Some(logger) = &logger {
             let end = scope.worker().peek_identifier();
             logger.log(crate::backend::LabelEvent { first, end, label: format!("output {}", export.name) });

@@ -1,0 +1,4 @@
+let seeds = input "seeds" : (int, int);
+let edges = input "edges" : (int, int);
+let actual = call propagate { seeds = seeds, edges = edges };
+output "reached" = actual::reached;

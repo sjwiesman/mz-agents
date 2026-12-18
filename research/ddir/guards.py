@@ -4,8 +4,8 @@ import asyncio
 from random import Random
 from time import perf_counter
 
-from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.server import pulse, server
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.server import pulse, server
 
 from .probes import GENERAL, GUARD_INPUTS, GUARDS, summary
 
@@ -24,7 +24,7 @@ def trace(size, turns, general, seed=187):
         retry = set()
         for k in rng.sample(keys, 4):
             revisions[k] = e
-            batch.extend(pulse("accesses", (0, k, 1), (e - 1, e, ""), e) if general else pulse("edits", k, e, e))
+            batch.extend(pulse("accesses", (0, k, 1), (e - 1, e, ""), e) if general else pulse("edits", (*k, 0), e, e))
         if e > 1:
             for t, i in enumerate(rng.sample(range(4 * size), size), 1):
                 owner = ("job", str(i))
@@ -33,7 +33,9 @@ def trace(size, turns, general, seed=187):
                 reads = rng.sample(keys, 0 if i % 2 else 4)
                 for k in reads:
                     batch.extend(
-                        pulse("accesses", (t, k, 0), (pin, e, ""), e) if general else pulse("checks", k, (t, pin), e)
+                        pulse("accesses", (t, k, 0), (pin, e, ""), e)
+                        if general
+                        else pulse("checks", (*k, 0), (t, pin), e)
                     )
                 batch.extend(
                     pulse("accesses", (t, owner, 1), (pin, e, str(e)), e) if general else pulse("replies", t, owner, e)

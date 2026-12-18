@@ -1,0 +1,357 @@
+"""A worker can finish its reads while the scalar source frontier is stationary."""
+
+import asyncio
+from dataclasses import replace
+
+import pytest
+
+from mz_workflows import App, Budget, Ctx, EffectFailed
+from mz_workflows.protocol import runtime_pb2 as pb
+from mz_workflows.protocol.session import ProtocolError
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.deployment import registration
+from mz_workflows.runtime.engine import INPUTS, LOOKUPS, program
+from mz_workflows.runtime.evidence import Policy
+from mz_workflows.runtime.inputs import COMMIT, OBSERVE, WaitGroup
+from mz_workflows.runtime.server import ServerError, pulse, server
+from tests.ddir.test_quote import Order, Rate
+from tests.protocol.relay import Relay
+
+# Success and refusal records enter through the same visibility rules as
+# provider replies. Their times can advance independently of the worker.
+PROBE = (
+    program(1).replace(
+        "let settled = external + local_records;",
+        """
+let injected = input "inject_record" : (Text, (Owner, int, Text, Text, int, Text, int));
+let settled = external + local_records + (injected
+    | map((r, (owner, kind, name, target, ok, v, expires)) ->
+        (r, Record { owner, request = (((), kind) branch Operation, name, "", target, 0, -1),
+            operation = r, outcome = (ok, v inject Success, v inject Refusal) select, since = 1, expires })));
+""",
+    )
+    + """
+output "dependencies" = wire_intents | map((_, (_, v : WireIntent)) -> (v.resource, (v.awaited, v.observed)));
+output "consumed" = wire_receipt_uses | map((_, (_, op)) -> (op, ()));
+output "costs_at" = wire_costs | map((_, (_, p : Price)) -> (p.resource, p.units));
+"""
+)
+
+
+def test_single_program_interleaved_reads():
+    app = App("reads")
+    orders = app.view("orders", "id", Order)
+    rates = app.view("rates", "zone", Rate)
+
+    @app.workflow(over=orders, reads=[rates])
+    async def work(ctx: Ctx, order: Order) -> int:
+        return ctx.rows(rates)[order.zone].price
+
+    async def run():
+        async with server(program(2), INPUTS) as db:
+            key = ("rates", "west")
+            await db.advance([*registration(app), ("rows", Update(key, '{"price":4}'))], 10)
+            await db.advance([("blocked_sources", Update("rates"))], 11)
+            await db.advance(
+                [
+                    ("blocked_sources", Update("rates", (), -1)),
+                    ("rows", Update(key, '{"price":4}', -1)),
+                    ("rows", Update(key, '{"price":5}')),
+                    ("rows", Update(("rates", "duplicate"), "1", 2)),
+                    ("rows", Update(("rates", "null"), "null")),
+                ],
+                12,
+            )
+
+            async def read(pin, k):
+                job = pb.Invoke(fn="work", owner="work:a", args='{"boxes":1,"zone":"west"}')
+                relay = Relay(app, job, db=db, epoch=pin)
+                fact = pb.Fact(fetch=pb.Fetch(fn="work", source="rates", key=k))
+                response = await relay.exchange(pb.Batch(first=1, facts=[fact]))
+                assert response
+                return response.values
+
+            assert await asyncio.gather(read(12, "west"), read(10, "west")) == [
+                pb.Values(read_id=1, payload='{"price":5}'),
+                pb.Values(read_id=1, payload='{"price":4}'),
+            ]
+            for pin, k in [(11, "west"), (11, "absent"), (12, "duplicate")]:
+                assert await read(pin, k) == pb.Values(read_id=1, blocked=True)
+            assert await read(12, "null") == pb.Values(read_id=1, payload="null")
+            assert await read(12, "absent") == pb.Values(read_id=1)
+            await db.request("\n".join(["open", *(f"trim mw::{name} 12" for name in LOOKUPS), "shut"]))
+            with pytest.raises(ServerError, match="read floor"):
+                await read(10, "west")
+            assert (await read(12, "west")).payload == '{"price":5}'
+            assert db.epoch == 12
+
+    asyncio.run(run())
+
+
+class Capture(Relay):
+    values_sent: pb.Values
+
+    async def exchange(self, batch):
+        response = await super().exchange(batch)
+        if response and response.HasField("values"):
+            self.values_sent = response.values
+        return response
+
+
+@pytest.mark.parametrize("missing", [(), ("a",), ("obs",), ("a", "b", "obs")])
+def test_mixed_wait_at_pin(missing):
+    app = App("waits")
+    orders = app.view("orders", "id", Order)
+    cap = Budget("lookup", 10, 1000, partition=lambda *_: "x", units=lambda *_: 1)
+
+    @app.action(key=str)
+    async def buy(name: str) -> str:
+        return name
+
+    @app.observable(calls=cap)
+    async def ask(zone: str) -> str:
+        return zone
+
+    @app.workflow(over=orders, commit=[buy], observes=[ask])
+    async def work(ctx: Ctx, order: Order) -> str:
+        a = ctx.commit(buy, "a")
+        b = ctx.commit(buy, "b")
+        obs = ctx.observe(ask, order.zone)
+        try:
+            await ctx.all(b, obs, a, b, obs)
+        except EffectFailed:
+            return "declined"
+        return "ok"
+
+    job = pb.Invoke(fn="work", owner="work:1", args='{"boxes":1,"zone":"west"}')
+    policy = Policy(app, job.owner)
+    q = policy.question(work, pb.Query(name="ask", args='["west"]'))
+    resources = {k: buy.bind(job.owner, f'"{k}"')[0] for k in ("a", "b")}
+    resources["obs"] = q.fingerprint
+    records = {
+        "a": (("work", "other"), COMMIT, "buy", '"a"', 1, '"shared"', 0),
+        "b": (("work", "1"), COMMIT, "buy", '"b"', 0, "declined", 0),
+        "obs": (("work", "1"), OBSERVE, "ask", q.args, 1, '"secret"', 13),
+    }
+
+    async def run():
+        async with server(PROBE, (*INPUTS, "inject_record")) as db:
+            initial = [*registration(app), ("rows", Update(("orders", "1"), job.args)), ("slots", Update(1))]
+            for name, record in records.items():
+                if name not in missing:
+                    initial.extend(pulse("inject_record", resources[name], record, 10))
+            await db.advance(initial, 10)
+            assert await db.peek("evaluate", 10)
+            relay = Capture(app, job, epoch=10, db=db)
+            await relay.run(batch_size=1)
+            assert db.epoch == 10
+            assert len(relay.values("use")) == (len(set(missing) & {"a", "b"}) if missing else 2)
+            assert len(relay.values("observation")) == int(not missing or "obs" in missing)
+            assert len(relay.values("hidden")) == (3 - len(missing) if missing else 0)
+            if missing:
+                assert "secret" not in repr(relay.rows) and "declined" not in repr(relay.rows)
+            assert relay.facts[-1].end.suspended == bool(missing)
+            if missing:
+                assert relay.values_sent == pb.Values(answers=[pb.Answer(), pb.Answer()], observations=[pb.Answer()])
+            else:
+                assert relay.values_sent == pb.Values(
+                    answers=[pb.Answer(refusal="declined"), pb.Answer(result='"shared"')],
+                    observations=[pb.Answer(result='"secret"')],
+                )
+            # Some facts arrive before a late settlement, the rest at finish.
+            await db.stage(relay.rows[:3])
+            late = [change for name in missing for change in pulse("inject_record", resources[name], records[name], 12)]
+            await db.advance(late, 12)
+            assert not await db.peek("dependencies", 12)
+            await db.stage(relay.rows[3:])
+            await db.advance(pulse("finish", relay.job.id, (1, len(relay.rows)), 13), 13)
+            assert not await db.peek("invalid", 13)
+            deps = {row.key: row.value for row in await db.peek("dependencies", 13)}
+            for name in ("a", "b"):
+                assert deps[resources[name]] == (int(name in missing), 0)
+            assert {row.key for row in await db.peek("consumed", 13)} == (
+                set() if missing else {resources["a"], resources["b"]}
+            )
+            if missing and "obs" not in missing:
+                assert q.fingerprint not in deps
+                assert not await db.peek("costs_at", 13)
+            else:
+                assert deps[q.fingerprint] == ((1, 0) if missing else (0, 1))
+                assert await db.peek("costs_at", 13) == [Update(q.fingerprint, 1)]
+            # A late observation already expired at finish is still missing.
+            if missing == ("obs",):
+                assert await db.peek("service", 13) == [Update((1, 13), q.fingerprint)]
+                assert not await db.peek("evaluate", 13)
+            else:
+                assert await db.peek("evaluate", 13)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "truncated", "outside", "continued", "unknown", "leak", "hidden"])
+def test_invalid_group_never_publishes(damage):
+    from tests.ddir.test_stream import rejected
+
+    app = App("invalid")
+    orders = app.view("orders", "id", Order)
+
+    @app.action(key=str)
+    async def buy(name: str) -> str:
+        return name
+
+    @app.workflow(over=orders, commit=[buy])
+    async def work(ctx: Ctx, order: Order) -> str:
+        await ctx.all(ctx.commit(buy, "a"), ctx.commit(buy, "b"))
+        return "ok"
+
+    async def run():
+        job = pb.Invoke(fn="work", owner="work:1", args='{"boxes":1,"zone":"west"}')
+        async with server(program(1), INPUTS) as db:
+            await db.advance()
+            relay = Relay(app, job, db=db)
+            await relay.run()
+        for i, (name, row) in enumerate(relay.rows):
+            if name == "use":
+                seq, h, (group, site) = row.value
+                if damage == "duplicate":
+                    site = site._replace(position=group.first)
+                elif damage == "truncated":
+                    group = WaitGroup(group.first, 3)
+                elif damage == "outside":
+                    site = site._replace(position=7)
+                elif damage == "unknown":
+                    site = site._replace(declaration=-1)
+                elif damage == "leak" and site.position == group.first:
+                    site = site._replace(operation="hidden", status=2)
+                elif damage == "hidden":
+                    relay.rows[i] = "hidden", replace(row, value=(seq, h, (group, site.position)))
+                    continue
+                relay.rows[i] = name, replace(row, value=(seq, h, (group, site)))
+            if name == "end" and damage == "continued":
+                seq, h, (q, node, size, step) = row.value
+                relay.rows[i] = name, replace(row, value=(seq, h, (q, node, size + 1, step)))
+        await rejected(relay)
+
+    asyncio.run(run())
+
+
+def test_ambiguous_receipts_fail_before_disclosure():
+    from unittest.mock import AsyncMock
+
+    from mz_workflows.runtime.providers import receipt
+    from mz_workflows.runtime.server import point
+
+    async def run():
+        db = AsyncMock()
+        owner = ("work", "1")
+        key = ("r", "t", COMMIT, owner)
+        db.peek.return_value = [Update(key, ("op", 1, "null", owner), 2)]
+        with pytest.raises(ServerError, match="ambiguous"):
+            await point(db, "receipts", 1, key)
+        db.peek.side_effect = lambda name, pin, k: [Update(k, ("op", 1, "null", owner))]
+        with pytest.raises(ProtocolError, match="ambiguous"):
+            await receipt(db, 1, owner, "r", "t", COMMIT)
+
+    asyncio.run(run())
+
+
+def test_only_the_acquiring_saga_gets_a_grant():
+    from mz_workflows import Saga
+    from mz_workflows.runtime.providers import receipt
+
+    app = App("saga")
+    orders = app.view("orders", "id", Order)
+
+    @app.action(key=str)
+    async def buy(name: str) -> str:
+        return name
+
+    @buy.undo
+    async def release(receipt: str) -> None:
+        pass
+
+    @app.saga(over=orders, actions=[buy])
+    async def work(saga: Saga, order: Order) -> str:
+        return await saga.commit(buy, "a")
+
+    async def run():
+        owner = ("work", "1")
+        other = ("work", "2")
+        target = '"a"'
+        resource = buy.bind("work:1", target)[0]
+        async with server(PROBE, (*INPUTS, "inject_record")) as db:
+            initial = list(registration(app))
+            for r, name, ok in [(resource, "buy", 1), ("reversal", "buy$compensate", 1), ("declined", "buy", 0)]:
+                initial.extend(pulse("inject_record", r, (owner, COMMIT, name, target, ok, '"a"', 0), 10))
+            await db.advance(initial, 10)
+            for who in (owner, other):
+                job = pb.Invoke(fn="work", owner=":".join(who), args='{"boxes":1,"zone":"west"}')
+                relay = Capture(app, job, epoch=10, db=db)
+                await relay.run()
+                [answer] = relay.values_sent.answers
+                assert answer.result == target and answer.acquired == (who == owner)
+            for r in ("reversal", "declined"):
+                result = await receipt(db, 10, owner, r, target, COMMIT)
+                assert result and result.acquired_by == ("", "")
+            assert db.epoch == 10
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_step_and_reactive_call_at_stalled_pin(warm):
+    app = App("steps")
+    orders = app.view("orders", "id", Order)
+    rates = app.view("rates", "zone", Rate)
+
+    @app.compute(reads=[rates])
+    async def rate(ctx: Ctx, zone: str) -> int:
+        return ctx.rows(rates)[zone].price
+
+    @app.workflow(over=orders, calls=[rate])
+    async def work(ctx: Ctx, order: Order) -> int:
+        if not order.boxes:
+            return await ctx.compute(rate, order.zone)
+        return await ctx.step(rate, order.zone) + await ctx.compute(rate, order.zone)
+
+    job = pb.Invoke(fn="work", owner="work:1", args='{"boxes":1,"zone":"west"}')
+
+    async def run():
+        async with server(program(1), INPUTS) as db:
+            initial = [*registration(app), ("slots", Update(1)), ("rows", Update(("rates", "west"), '{"price":4}'))]
+            driver = ("orders", "1")
+            if warm:
+                earlier = pb.Invoke(fn=job.fn, owner=job.owner, args='{"boxes":0,"zone":"west"}')
+                await db.advance([*initial, ("rows", Update(driver, earlier.args))], 8)
+                first = Relay(app, earlier, epoch=8, db=db)
+                await first.run()
+                await db.stage(first.rows)
+                await db.advance(pulse("finish", first.job.id, (1, len(first.rows)), 9), 9)
+                initial = [("rows", Update(driver, earlier.args, -1))]
+            await db.advance([*initial, ("rows", Update(driver, job.args))], 10)
+            assert await db.peek("evaluate", 10)
+            relay = Relay(app, job, epoch=10, db=db)
+            await relay.run()
+            assert relay.facts[-1].end.step and db.epoch == 10
+            assert bool(relay.values("hit")) == warm
+            await db.stage(relay.rows)
+            await db.advance(pulse("finish", relay.job.id, (1, len(relay.rows)), 11), 11)
+            assert await db.peek("evaluate", 11)
+            key = (("work", "1"), ("rate", '["west"]'))
+            assert await db.peek("steps", 11, key) == [Update(key, (1, "4"))]
+            await db.advance(
+                [
+                    ("rows", Update(("rates", "west"), '{"price":4}', -1)),
+                    ("rows", Update(("rates", "west"), '{"price":9}')),
+                ],
+                12,
+            )
+            assert not await db.peek("reuse", 12, key)
+            assert await db.peek("steps", 12, key) == [Update(key, (1, "4"))]
+            for pin, expected in [(12, "13"), (11, "8")]:
+                relay = Relay(app, job, epoch=pin, db=db)
+                await relay.run()
+                assert relay.facts[-1].end.result == expected
+                assert db.epoch == 12
+
+    asyncio.run(run())

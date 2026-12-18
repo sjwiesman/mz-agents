@@ -5,10 +5,10 @@ import os
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 
-from mz_workflows.ddir.bridge import cuts
-from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.server import pulse, server
+from mz_workflows.runtime.bridge import cuts
+from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.prefix import connect
+from mz_workflows.runtime.server import pulse, server
 from tests.conftest import DEFAULT_URL
 from tests.reference.db import scratch
 
@@ -24,9 +24,11 @@ async def run(url):
         sql.execute("""CREATE VIEW latest AS SELECT price FROM prices ORDER BY revision DESC LIMIT 1""")
         sql.execute("CREATE DEFAULT INDEX ON latest")
         sql.execute("""CREATE VIEW input_rows AS
-            SELECT ''::text AS source, ''::text AS id, ''::text AS payload
+            SELECT 'rows'::text AS channel, ''::text AS source, ''::text AS id, ''::text AS payload,
+                   NULL::text AS label, NULL::bigint AS n, NULL::bigint AS p
             UNION ALL
-            SELECT 'eligible', 'A', price::text FROM latest WHERE price <= 5""")
+            SELECT 'rows', 'eligible', 'A', price::text, NULL::text, NULL::bigint, NULL::bigint
+            FROM latest WHERE price <= 5""")
         sql.execute("CREATE DEFAULT INDEX ON input_rows")
         async with (
             await connect(sql.info.dsn) as source,

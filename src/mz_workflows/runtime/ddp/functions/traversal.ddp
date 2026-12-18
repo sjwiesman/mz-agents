@@ -1,0 +1,15 @@
+-- Which values can travel from a starting key to another key?
+--
+-- Carry each seed value forward one edge per round. A pair reached along
+-- two paths appears once and survives the loss of either path. A cycle
+-- stops adding pairs once every reachable key has the value.
+func propagate<K, V> {
+    input seeds : (K, V);
+    input edges : (K, K);
+
+    let traversal = loop {
+        let next = seen | join(edges, (_, (v, dst)) -> (dst, v));
+        set seen = seeds + next | distinct;
+    };
+    output reached = traversal::seen;
+}

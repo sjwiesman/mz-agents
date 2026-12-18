@@ -324,3 +324,57 @@ theorem receipt_with_source (allocation edit upper : Nat)
   omega
 
 end MzAgents.Timeline
+
+namespace MzAgents.Stream
+
+/-- The slot and epoch select the active assignment. Only a complete
+    sequence including the last batch may replace the current decision. -/
+def finish (active reply : Nat × Nat) (expected staged batch previous : List Nat) :=
+  if active = reply ∧ staged ++ batch = expected then staged ++ batch else previous
+
+theorem stale (active reply : Nat × Nat) (expected staged batch previous : List Nat)
+    (different : active ≠ reply) :
+    finish active reply expected staged batch previous = previous := by
+  simp [finish, different]
+
+theorem incomplete (active reply : Nat × Nat) (expected staged batch previous : List Nat)
+    (bad : staged ++ batch ≠ expected) :
+    finish active reply expected staged batch previous = previous := by
+  simp [finish, bad]
+
+theorem split (active : Nat × Nat) (first mid last previous : List Nat) :
+    finish active active (first ++ mid ++ last) first (mid ++ last) previous =
+    finish active active (first ++ mid ++ last) (first ++ mid) last previous := by
+  simp [finish, List.append_assoc]
+
+end MzAgents.Stream
+
+namespace MzAgents.Waits
+
+/-- A missing operation blocks the whole group, including any refusals. -/
+def selectMembers (pinned : List Bool) : List Bool :=
+  if false ∈ pinned then pinned.filter (fun ready => !ready) else pinned
+
+theorem partial_group (pinned : List Bool) (missing : false ∈ pinned) :
+    false ∈ selectMembers pinned ∧ true ∉ selectMembers pinned := by
+  simp [selectMembers, missing]
+
+theorem terminal_group (pinned : List Bool) (ready : false ∉ pinned) :
+    selectMembers pinned = pinned := by
+  simp [selectMembers, ready]
+
+def withheld (pinned : List Bool) : List Bool :=
+  if false ∈ pinned then pinned.filter id else []
+
+theorem coverage (pinned : List Bool) :
+    (selectMembers pinned).length + (withheld pinned).length = pinned.length := by
+  by_cases missing : false ∈ pinned
+  · simp only [selectMembers, withheld, if_pos missing]
+    clear missing
+    induction pinned with
+    | nil => rfl
+    | cons b rest ih =>
+      cases b <;> simp at ih ⊢ <;> omega
+  · simp [selectMembers, withheld, missing]
+
+end MzAgents.Waits

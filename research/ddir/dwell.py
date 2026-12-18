@@ -3,14 +3,14 @@
 import asyncio
 from time import perf_counter
 
-from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.server import pulse, server
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.server import pulse, server
 
 from .probes import ROOT, summary
 
 DELAY = (ROOT / "stable.ddp").read_text().replace("(start, 2) add", "(start, 36) add")
 CLOCK = DELAY.replace(
-    "let mature = active | delay((_, (_, start)) -> (start, 36) add);",
+    "let mature = active | delay((_, (_, start)) -> ((start, 36) add));",
     """let mature = active | map((id, v) -> ((), (id, v)))
         | join(now) | filter((_, ((_, (_, start)), t)) -> ((start, 36) add, t) le)
         | map((_, (row, _)) -> row);""",

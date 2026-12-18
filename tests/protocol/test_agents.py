@@ -9,8 +9,9 @@ from pydantic import BaseModel, ValidationError
 from mz_workflows import App
 from mz_workflows.agents import Agent, Call, Final, Limits, Reply, Request, Tool, run_agent
 from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.runtime.evidence import Ledger
+from mz_workflows.runtime.codec import Update
 from mz_workflows.sdk.worker import evaluate
+from tests.protocol.relay import Relay
 
 
 class Ticket(BaseModel):
@@ -46,18 +47,22 @@ def play(replies, limits=None):
         return answer.output
 
     job = pb.Invoke(fn=decide.name, owner="decide:1", args='{"id":"private"}')
-    ledger = Ledger(app, job)
+    relay = Relay(app, job)
 
-    async def exchange(req):
-        if isinstance(req, pb.Lookup):
-            return pb.Frame(found=ledger.found(req, None, cold=True))
-        q = ledger.question(req.fn, req.observations[0])
-        answer = await model.body(*model.args.validate_json(q.args))
-        value = ledger.observed(req.fn, q, ("+" + answer.model_dump_json(),))
-        return pb.Frame(values=pb.Values(observations=[value]))
+    async def exchange(batch):
+        ask = batch.facts[-1]
+        if ask.HasField("fetch"):
+            q = ask.fetch.observations[0]
+            answer = await model.body(*model.args.validate_json(q.args))
+            relay.db.peek.side_effect = lambda name, epoch, key: (
+                [Update(key, ("op", 1, answer.model_dump_json(), ("decide", "1")))]
+                if name == "receipts" and key[-1] == ("decide", "1")
+                else []
+            )
+        return await relay.exchange(batch)
 
-    proof = ledger.verify(asyncio.run(evaluate(app, job, exchange)))
-    assert all(not p.declarations for p in proof)
+    asyncio.run(evaluate(app, job, exchange))
+    assert all(not f.HasField("declare") for f in relay.facts)
     return seen
 
 

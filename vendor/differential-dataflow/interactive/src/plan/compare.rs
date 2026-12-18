@@ -15,6 +15,9 @@ impl Report {
             differences.push("cannot compare unresolved imports".into());
         }
         let (a, b) = (self.stages.last().unwrap(), other.stages.last().unwrap());
+        if a.program.root_width() != b.program.root_width() {
+            differences.push(format!("root time width {} differs from {}", a.program.root_width(), b.program.root_width()));
+        }
         if !a.problems.is_empty() || !b.problems.is_empty() { differences.push("cannot compare invalid shapes".into()); }
         compare(&a.program.root, &a.shapes, &b.program.root, &b.shapes, None, "root", &mut differences);
         differences
@@ -79,7 +82,7 @@ fn linear(a: &LinearOp, b: &LinearOp, input: Option<&corgi::Shape>) -> bool {
         (LinearOp::Project(a), LinearOp::Project(b)) | (LinearOp::Filter(a), LinearOp::Filter(b))
         | (LinearOp::FlatMap(a), LinearOp::FlatMap(b))
         | (LinearOp::JoinFunction(a), LinearOp::JoinFunction(b)) => lambda(a, b, input),
-        (LinearOp::Negate, LinearOp::Negate) | (LinearOp::Lift, LinearOp::Lift) => true,
+        (LinearOp::Negate, LinearOp::Negate) | (LinearOp::Scale, LinearOp::Scale) | (LinearOp::Lift, LinearOp::Lift) => true,
         _ => false,
     }
 }
@@ -148,6 +151,7 @@ fn compare(a: &Scope, ash: &ScopeShapes, b: &Scope, bsh: &ScopeShapes, parent: O
                 let found = b.items.iter().enumerate().find(|(j, item)| !used[*j] && matches!(item, Item::Sub(c) if c.name == child.name))
                     .or_else(|| b.items.iter().enumerate().find(|(j, item)| !used[*j] && matches!(item, Item::Sub(_))));
                 if let Some((j, Item::Sub(other))) = found {
+                    if child.kind != other.kind { diff.push(format!("{at}: scope kind changed")); }
                     let (ItemShapes::Sub(x), ItemShapes::Sub(y)) = (&ash.items[i], &bsh.items[j]) else { unreachable!() };
                     map.items[i] = j; used[j] = true;
                     map.exports[i] = compare(child, x, other, y, Some(&map), &format!("{path}/{}", child.name), diff);

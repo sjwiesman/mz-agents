@@ -3,9 +3,9 @@
 import asyncio
 from time import perf_counter
 
-from mz_workflows.ddir.codec import Update
-from mz_workflows.ddir.engine import INPUTS, program
-from mz_workflows.ddir.server import pulse, server
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.server import pulse, server
+from research.ddir.direct import INPUTS, program
 
 from .probes import recursive, summary
 

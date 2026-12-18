@@ -31,10 +31,10 @@ fn feeds(tick: i64) -> Vec<(i64, i64, i64)> {
 }
 
 /// Every export, read after the last tick.
-fn run(workers: usize) -> Vec<Vec<(String, String, i64)>> {
+fn run(src: &'static str, workers: usize) -> Vec<Vec<(String, String, i64)>> {
     let guards = timely::execute(timely::Config::process(workers), move |worker| {
         let mut server = Server::new();
-        let mut program = lower::lower_tree(parse::pipe::parse(PROGRAM));
+        let mut program = lower::lower_tree(parse::pipe::parse(src));
         interactive::passes::optimize(&mut program);
         server.install(worker, "p", &program).unwrap();
         for tick in 0..3 {
@@ -82,43 +82,48 @@ fn expected() -> Vec<Vec<(String, String, i64)>> {
 fn rows_are_as_expected() {
     let want = expected();
     for workers in [1, 3] {
-        for ((name, got), want) in NAMES.iter().zip(run(workers)).zip(&want) {
+        for ((name, got), want) in NAMES.iter().zip(run(PROGRAM, workers)).zip(&want) {
             assert_eq!(&got, want, "{name}: {workers} workers");
         }
     }
 }
 
-/// A time of one coordinate may be written bare: `0` and `(0)` are the same time, at the root of a
-/// program with one root coordinate.
+/// The same rows and lifted times with regions around and inside the loop.
 #[test]
-fn one_coordinate_times_may_be_bare() {
-    let tupled = r#"
+fn regions_preserve_times() {
+    let src = r#"
         let pairs = input 0 : ((int, int), ()) | map(((a, b), ()) -> (a, b));
-        output "epoch" = pairs | delay((_, b) -> (b)) | lift;
+        let bundle = region {
+            let lifted = pairs | lift;
+            let epoch = pairs | delay((_, b) -> (b)) | lift;
+            let stepped = loop {
+                let work = region {
+                    set at = pairs | delay((_, b) -> (0, b)) | lift;
+                    set below = pairs | delay((_, b) -> (0, (0, b) sub)) | lift;
+                };
+            };
+        };
+        output "lift" = bundle::lifted;
+        output "epoch" = bundle::epoch;
         output "join_function" = pairs | join_function((a, b) -> (((b, a), (0), 2) enlist, ((a, a), (0), -1) enlist) append);
+        output "delay" = bundle::stepped::work::at;
+        output "negative" = bundle::stepped::work::below;
     "#;
-    let bare = r#"
-        let pairs = input 0 : ((int, int), ()) | map(((a, b), ()) -> (a, b));
-        output "epoch" = pairs | delay((_, b) -> b) | lift;
-        output "join_function" = pairs | join_function((a, b) -> (((b, a), 0, 2) enlist, ((a, a), 0, -1) enlist) append);
-    "#;
-    let run = |src: &'static str| timely::execute_directly(move |worker| {
-        let mut server = Server::new();
-        let mut program = lower::lower_tree(parse::pipe::parse(src));
-        interactive::passes::optimize(&mut program);
-        server.install(worker, "p", &program).unwrap();
-        for tick in 0..3 {
-            for (k, v, d) in feeds(tick) {
-                server.feed("p", &0.into(), &format!("{k},{v} diff={d}"), tick as u64).unwrap();
-            }
-            server.seal("p", &0.into(), &Antichain::from_elem(host_time(tick as u64 + 1))).unwrap();
-            server.spin(worker);
+    for workers in [1, 3] {
+        assert_eq!(run(src, workers), expected());
+    }
+}
+
+/// Both spellings of the operator require the same tuple that `lift` produces.
+#[test]
+fn one_coordinate_times_require_a_tuple() {
+    for op in ["delay((_, b) -> b)", "join_function((a, b) -> ((a, b), 0, 1) enlist)"] {
+        let src = format!("output rows = input 0 : (int, int) | {op};");
+        let report = interactive::plan::report(&src, &|_| None, &interactive::passes::Config::all()).unwrap();
+        for stage in report.stages {
+            assert!(stage.problems.iter().any(|e| e.contains("one-coordinate time tuple") && e.contains("`(t)`")), "{op}: {:?}", stage.problems);
         }
-        ["epoch", "join_function"].map(|name| server.snapshot(worker, &format!("p::{name}")).unwrap().rows()).to_vec()
-    });
-    let want = expected();
-    assert_eq!(run(bare), vec![want[1].clone(), want[2].clone()]);
-    assert_eq!(run(tupled), run(bare));
+    }
 }
 
 /// A time of the wrong width, or a `join_function` lambda not giving a list of `((key, val), time, diff)`, is
@@ -137,4 +142,16 @@ fn ill_shaped_times_are_refused_at_install() {
             assert!(error.contains(says), "{src}: {error}");
         }
     });
+}
+
+#[test]
+fn projection_and_explanation_keep_the_time_tuple() {
+    let src = "output rows = input 0 : (int, int) | delay((_, d) -> (0, d));";
+    let mut p = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
+    interactive::passes::projection::demand_graph(&p, &|_| None).unwrap();
+    interactive::passes::projection::pushdown(&mut p, &|_| None).unwrap();
+    let ex = interactive::explain::explain(&p);
+    assert_eq!(ex.root_width(), 2);
+    let (_, problems) = interactive::shapes::infer(&ex, &|_| None);
+    assert!(problems.conflicts.is_empty() && problems.unknown.is_empty(), "{problems:?}");
 }

@@ -1,0 +1,15 @@
+-- How many units came in and went out under each key?
+--
+-- Each copy of a row contributes to its side. A zero sum has no row.
+-- Keep (3, 0) when only three units came in, and (0, 2) when only two
+-- left. If both sums disappear there is no key to report.
+func paired_sums<K> {
+    input left : (K, int);
+    input right : (K, int);
+
+    let a = left | sum;
+    let b = right | sum;
+    let only_a = a(k, n) * !b(k, _) |- (k, (n, 0));
+    let only_b = b(k, n) * !a(k, _) |- (k, (0, n));
+    output totals = only_a + only_b + (a | join(b));
+}

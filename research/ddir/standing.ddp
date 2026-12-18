@@ -1,13 +1,19 @@
--- A freight desk wants a booking when the quoted price is low enough.
+-- Can a freight desk book a short-lived quote while every worker is busy?
 --
--- What should happen if a quote is good for only one source timestamp
--- while every Python worker is busy? The commitment can be an output of
--- the dataflow itself. Workers can deliver it later using the frozen price.
+-- A lane is a shipping route. Its quote gives the current price and
+-- number of pallet spaces. Each request sets a maximum price (its
+-- ceiling) and a priority (its rank). A cut is the state after all
+-- changes at one timestamp. We can choose bookings at that cut.
 --
--- This experiment runs on SOURCE time, with one closed cut per timestamp.
--- A request ID names one lifetime. A withdrawn request cannot win while absent.
--- Input weights are nonnegative. Every quote supplies a gross ceiling.
--- The adapter would have to project source fields into these typed tuples.
+-- Lane 7 has five pallet slots. Three requests in rank order want four,
+-- three and one. A price of $8 meets all three ceilings at time 10 only.
+-- The desk can book the first and third together without waiting for a worker.
+
+-- 1. What is known at the cut?
+--
+-- Request IDs name one lifetime. A smaller rank comes first. The quote
+-- supplies the gross number of slots, including ones already booked here.
+-- A single cut row stamps all the new bookings at this source time.
 type Request = (int, int, int, int, int);
 type Booking = (int, int, int, int);
 let requests_in = input "requests" : (int, Request); -- id -> lane, pallets, max price, rank, deadline
@@ -15,42 +21,61 @@ let quotes_in = input "quotes" : (int, (int, int));    -- lane -> quote price, t
 let cut = input "cut" : ((), int);             -- one timestamp for receipt provenance
 let blocked = input "blocked" : ((), ()) | distinct; -- either source still loading
 
--- Multiple rows for one key, even identical rows, make it unsafe to
--- act. Preserve the instruction while the price is unknown. If either
--- source is loading, no new booking can be authorized on this cut.
+-- Counts guard both sides of the join. Two identical quote rows cannot
+-- double capacity and two copies of one instruction cannot book twice.
+-- A valid instruction requests a positive number of pallets.
 let request_counts = requests_in | map((id, _) -> (id, ())) | count;
 let quote_counts = quotes_in | map((lane, _) -> (lane, ())) | count;
 let instructions = requests_in(id, row) * request_counts(id, 1) |- (id, row)
     | filter((_, (_, n, _, _, _)) -> (n, 0) gt);
+
+-- Give quotes the unit key to apply the single readiness block to all
+-- lanes. Keep requests open when quotes disappear. Negative prices or slot
+-- counts supply no authority to book.
 let quotes = quotes_in(lane, row) * quote_counts(lane, 1) |- ((), (lane, row));
 let ready_quotes = quotes - (quotes | join(blocked, (_, (v, _)) -> ((), v)));
 let prices = ready_quotes | map((_, row) -> row)
     | filter((_, (price, n)) -> ((price, 0) ge, (n, 0) ge) all);
 
--- The small amount of history that must survive a disappearing quote.
--- Bookings are immutable, even after the instruction itself disappears.
--- The outstanding capacity is derived from them, so never also deduct
--- bookings from the input ceiling. This is a gross ceiling, not a sample.
+-- 2. How many slots remain?
+--
+--   prior         request ID -> frozen booking
+--   open_orders   valid requests without a prior booking
+--   used          lane -> sum of booked pallets
+--   remaining     lane -> current gross slots less used
+--
+-- Deleting a request after it wins leaves the booking in prior. Feeding a
+-- ceiling already reduced by these bookings would deduct the pallets twice.
 var prior : (int, Booking);                  -- id -> lane, pallets, price, booked at
 let open_orders = instructions(id, request) * !prior(id, _) |- (id, request);
 let used = prior | map((_, (lane, n, _, _)) -> (lane, n)) | sum;
 let capacity = prices | map((lane, (_, n)) -> (lane, n));
 let remaining = capacity - used | sum;
 
--- A scheduled copy arrives at max(arrival, deadline). Subtracting that
--- copy makes the interval half-open. A withdrawal before expiry also
--- retracts the scheduled copy. No clock change scans the waiting orders.
--- The deadline wins a tie with an attractive price.
-let expired = open_orders | delay((_, (_, _, _, _, end)) -> end);
+-- 3. Is the request still eligible?
+--
+-- Subtract the scheduled copy at its deadline. The interval ends just
+-- before that time, so a quote arriving exactly then is too late. Early
+-- withdrawal cancels the scheduled copy. Join only affordable quotes.
+let expired = open_orders | delay((_, (_, _, _, _, end)) -> (end));
 let eligible = open_orders - expired;
 let offers = eligible(id, (lane, n, ceiling, rank, _))
     * prices(lane, (price, _)) * @le(price, ceiling)
     |- (lane, (rank, id, n, price));
 
--- This is a single-resource decision. Collect in (priority, ID) order
--- within each lane. Skip an order that does not fit and let a smaller
--- one try. Never split a booking. A zero remainder is absent after sum,
--- which is safe here because every request has positive size.
+-- 4. Who fits at $8?
+--
+-- collect orders the lane's candidates by rank then ID. foldscan carries
+-- the remaining space and emits one verdict for each candidate.
+--
+--   request    need   before    fits    after
+--     A          4       5       yes       1
+--     B          3       1       no        1
+--     C          1       1       yes       0
+--
+-- A failed request spends nothing. Filter the verdicts and pair each winner
+-- with its lane again. A zero sum can produce no remaining row. Since every
+-- request is positive this has the same outcome as testing zero room.
 let winners = offers | collect
     | join(remaining, (lane, (orders, space)) ->
         let (_, verdicts) = (space, orders) foldscan ((left, (_, id, n, price)) ->
@@ -60,13 +85,21 @@ let winners = offers | collect
         (lane, verdicts filter))
     | flatmap((lane, orders) -> (lane, orders) cap_list);
 
--- Only a new winner needs the clock. The current cut includes its
--- booking, and on the next cut the anti-join suppresses its instruction.
--- A worker can be absent for the whole run. Query the persistent result
--- when it returns. External execution still needs a delivery protocol.
+-- 5. Which terms survive the next quote?
+--
+--   booked    A -> (7,4,8,10), C -> (7,1,8,10)
+--   waiting   B -> original request, until withdrawal, expiry or booking
+--
+-- Stamp the winners and exclude them from waiting immediately. At the next
+-- cut prior suppresses them even if the carrier changes or removes the price.
 let won = winners | map((lane, (id, n, price)) -> ((), (id, lane, n, price)))
     | join(cut, (_, ((id, lane, n, price), t)) -> (id, (lane, n, price, t)));
 let closing = prior + won;
 set prior = closing;
 output "booked" = closing;
 output "waiting" = eligible(id, order) * !won(id, _) |- (id, order);
+
+-- Place in the experiment
+--   The harness supplies typed requests, lane quotes and source progress.
+--   booked is the durable choice within this run. waiting shows open demand.
+--   The dataflow chooses the price and quantity. Delivery is a separate task.

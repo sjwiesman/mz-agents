@@ -1,0 +1,6 @@
+let take = input "take" : (Partition, int);
+let give = input "give" : (Partition, int);
+let forward = call paired_sums { left = take, right = give };
+let reverse = call paired_sums { left = give, right = take };
+output "outbound" = forward::totals;
+output "inbound" = reverse::totals;

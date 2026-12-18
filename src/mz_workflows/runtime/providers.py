@@ -1,0 +1,131 @@
+"""Serve pinned provider reads and deliver one authorized external operation."""
+
+import asyncio
+import json
+from typing import Literal, NamedTuple
+
+from pydantic import TypeAdapter
+from websockets.asyncio.server import ServerConnection
+
+from mz_workflows import App
+from mz_workflows.protocol import runtime_pb2 as pb
+from mz_workflows.protocol.session import ProtocolError, decode
+from mz_workflows.sdk.app import encode
+
+from .codec import Update
+from .inputs import OBSERVE, SAMPLE, UNDO, Authorize, Command, ProviderReply, Service, Settlement, Slot
+from .server import Server, point
+
+
+class History(NamedTuple):
+    operation: str
+    owner: tuple[str, str]
+    kind: str
+    name: str
+    key: str
+    target: str
+    old: str
+    answer: str
+    status: str
+    start: int
+
+
+HISTORY = TypeAdapter(History)
+COMMAND = TypeAdapter(Command)
+
+
+class Answer(NamedTuple):
+    operation: str
+    success: Literal[0, 1]
+    value: str
+    acquired_by: tuple[str, str]
+
+
+ANSWER = TypeAdapter(Answer)
+
+
+async def receipt(
+    db: Server, epoch: int, owner: tuple[str, str], resource: str, target: str, kind: int
+) -> Answer | None:
+    shared, private = await asyncio.gather(
+        *(point(db, "receipts", epoch, (resource, target, kind, scope)) for scope in (("", ""), owner))
+    )
+    if shared is not None and private is not None:
+        raise ProtocolError("ambiguous receipt scope")
+    value = private if shared is None else shared
+    return None if value is None else ANSWER.validate_python(value, strict=True)
+
+
+async def deliver(socket: ServerConnection, app: App, events: asyncio.Queue, job: Service, slot: Slot) -> Settlement:
+    await events.put(Authorize(job.id))
+    command = await slot.delivery.get()
+    if isinstance(command, str):
+        # Both a skip and a transfer need a fresh acknowledgment fence.
+        return Settlement(job.id)
+    operation, owner, kind, name, key, target, old, previous, limit = command
+    who = ":".join(owner)
+    usage = -1
+    if kind in (OBSERVE, SAMPLE):
+        frame = pb.Frame(
+            id=operation,
+            observe=pb.Observe(
+                query=pb.Query(
+                    name=name,
+                    args=json.dumps([target], ensure_ascii=False) if kind == SAMPLE else target,
+                ),
+            ),
+        )
+        schema = app.observables[name].result
+    else:
+        frame = pb.Frame(
+            id=operation,
+            act=pb.Act(
+                owner=who,
+                action=name,
+                key=key,
+                operation=operation,
+                target=target or None,
+                previous=old or None,
+                receipt=previous or None,
+            ),
+        )
+        schema = app.actions[name].outcome(kind == UNDO)
+    frame.assignment.CopyFrom(pb.AssignmentId(slot=job.id.slot, epoch=job.id.epoch))
+    await socket.send(frame.SerializeToString())
+    outcome = decode(await socket.recv(), "outcome", pin=frame).outcome
+    # No usage figure leaves the maximum charge in place. An explicit zero releases all of
+    # the provider reservation.
+    if outcome.HasField("usage"):
+        usage = outcome.usage
+        if usage < 0 or (limit >= 0 and usage > limit):
+            raise ProtocolError("provider exceeded its declared reservation")
+    ok = outcome.HasField("result")
+    if ok:
+        result = encode(schema, schema.validate_json(outcome.result, strict=True))
+    elif outcome.HasField("refusal"):
+        result = outcome.refusal
+    else:
+        raise ProtocolError("provider needs a definitive reply")
+    if kind == SAMPLE:
+        return Settlement(job.id, int(result) if ok else -1)
+    return Settlement(job.id, ProviderReply(int(ok), result, usage))
+
+
+def history_row(row: Update):
+    h = HISTORY.validate_python(row.value)
+    return (
+        h.operation,
+        ":".join(h.owner),
+        row.key,
+        h.kind,
+        h.name,
+        h.key,
+        h.target or None,
+        h.old or None,
+        h.answer if h.status == "result" else None,
+        h.answer if h.status == "refusal" else None,
+        h.status,
+        h.start,
+        h.start,
+        row.time,
+    )

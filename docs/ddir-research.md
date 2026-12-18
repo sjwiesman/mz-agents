@@ -1,6 +1,6 @@
 # What can a workflow remember?
 
-**Research on the DDIR branch, December 2026.** The [installed engine](../src/mz_workflows/ddir/engine.py) uses ranked matching and guarded publication. The [source-time experiments](../research/ddir/) are standalone. The SDK has no capture API.
+**Research on the DDIR branch, December 2026.** The [installed engine](../src/mz_workflows/runtime/engine.py) uses ranked matching and guarded publication. The [source-time experiments](../research/ddir/) are standalone. The SDK has no capture API.
 
 Imagine a freight desk willing to pay up to $5 per pallet. Every worker is busy. The price goes from $9 to $4 and back to $9.
 
@@ -27,7 +27,7 @@ DDIR gives us three different ways to express time. Mixing them up would change 
 | A nested recursive scope | What agrees within this cut? | Find all nodes reachable from the current roots. |
 | `delay` | At which later time should this change count? | Wake a rule after a price has held for a minute. |
 
-An ordinary join keeps reacting to both sides. To **freeze** a decision we publish the closing state now, carry it forward, and use the prior state to exclude keys that already won. A permanent input that remains true for a week must not cause a week of repeated charges. The runtime already does this for [approval choices](../src/mz_workflows/ddir/admission.ddp). Today those choices resolve an existing pending decision with preset alternatives and save the evidence. A standing rule can also bind a new value supplied by a future offer.
+An ordinary join keeps reacting to both sides. To **freeze** a decision we publish the closing state now, carry it forward, and use the prior state to exclude keys that already won. A permanent input that remains true for a week must not cause a week of repeated charges. The runtime already does this for [approval choices](../src/mz_workflows/runtime/ddp/program/admission.ddp). Today those choices resolve an existing pending decision with preset alternatives and save the evidence. A standing rule can also bind a new value supplied by a future offer.
 
 SQL with a durable upstream booking table could also supply these outcomes. Here the application can start with only current views. There is no workflow journal to append or replay.
 
@@ -61,7 +61,7 @@ A first version could use these rules.
 
 The smallest implementation is [first.ddp](../research/ddir/first.ddp). Its input is a live relation plus a timestamp pulse. A count guards uniqueness. An anti-join removes earlier winners. Only fresh candidates join the pulse. Feedback stores the ID, payload and time. No worker, OCC ticket or later recheck of the live price is involved in this local transition.
 
-**Observed with Materialize.** The [live test](../research/ddir/first.py) subscribes to an indexed view, waits for its initial snapshot, pauses consumption, then writes the two price changes in separate transactions. It verifies the current price is already $9 before draining the subscription. In one run the offer appeared at 1797382771503 and disappeared at 1797382771519. DDIR kept $4 at the earlier time. The adapter uses the runtime's [cut reader](../src/mz_workflows/ddir/bridge.py) and a separate DDIR program. No Python workflow ran. The output was read from DDIR. Wiring that result into the normal SDK and SQL mirror is future work.
+**Observed with Materialize.** The [live test](../research/ddir/first.py) subscribes to an indexed view, waits for its initial snapshot, pauses consumption, then writes the two price changes in separate transactions. It verifies the current price is already $9 before draining the subscription. In one run the offer appeared at 1797382771503 and disappeared at 1797382771519. DDIR kept $4 at the earlier time. The adapter uses the runtime's [cut reader](../src/mz_workflows/runtime/bridge.py) and a separate DDIR program. No Python workflow ran. The output was read from DDIR. Wiring that result into the normal SDK and SQL mirror is future work.
 
 ## Two variations worth separating
 
@@ -85,9 +85,9 @@ This suggests composing a view of stable candidates with capture. A cool-down af
 | 4–5 | Orders return with a duplicate quote, then an unready source | No new booking. |
 | 6 | Five spaces, price $5 | Order 3 takes the two remaining spaces. Order 2 cannot spend again. |
 
-No terminal rejection is recorded on expiry. A lower ceiling does not unwind earlier bookings. This example assumes the input supplies a **gross** limit. For a current inventory sample that already reflects prior purchases, subtracting all bookings again would double count. Keep the [sample coverage rules](../src/mz_workflows/ddir/samples.ddp) for that case.
+No terminal rejection is recorded on expiry. A lower ceiling does not unwind earlier bookings. This example assumes the input supplies a **gross** limit. For a current inventory sample that already reflects prior purchases, subtracting all bookings again would double count. Keep the [sample coverage rules](../src/mz_workflows/runtime/ddp/program/samples.ddp) for that case.
 
-The fold is sequential inside each changed lane. Different lanes can run independently. Collecting a hot lane can revisit every candidate. This is incremental across lanes and cuts, with no guarantee of incremental work *within* a changed list. A multi-leg transaction cannot independently win half its legs. For example, two debits of 6 against 10 yield one success in serial order. Vetoing every debit on an overloaded account yields zero. Both respect the limit, with different business outcomes. Keep [ordered admission](../src/mz_workflows/ddir/admission.ddp) for the current policy.
+The fold is sequential inside each changed lane. Different lanes can run independently. Collecting a hot lane can revisit every candidate. This is incremental across lanes and cuts, with no guarantee of incremental work *within* a changed list. A multi-leg transaction cannot independently win half its legs. For example, two debits of 6 against 10 yield one success in serial order. Vetoing every debit on an overloaded account yields zero. Both respect the limit, with different business outcomes. Keep [ordered admission](../src/mz_workflows/runtime/ddp/program/admission.ddp) for the current policy.
 
 Do not expose a free-standing balance mutator yet. To integrate, give standing requests and workflow requests one authority over each shared balance and define their order on ties. Two programs admitting against the same balance could each spend the last unit.
 
@@ -95,7 +95,7 @@ Do not expose a free-standing balance mutator yet. To integrate, give standing r
 
 ### Match workers by rank
 
-The [recursive reference](../research/ddir/recursive.ddp) picks the oldest waiting owner and the lowest free slot, removes both and repeats. Neither choice changes the order of the rest. [Assignment](../src/mz_workflows/ddir/assignment.ddp) computes two sorted prefixes and joins them by position. If two slots are free, only the first two owners can match. Every selected job keeps the same snapshot, fairness and reservation rules.
+The [recursive reference](../research/ddir/recursive.ddp) picks the oldest waiting owner and the lowest free slot, removes both and repeats. Neither choice changes the order of the rest. [Assignment](../src/mz_workflows/runtime/ddp/program/assignment.ddp) computes two sorted prefixes and joins them by position. If two slots are free, only the first two owners can match. Every selected job keeps the same snapshot, fairness and reservation rules.
 
 `reduce(limit K, ...)` bounds the prefix passed to the ranking code. The backing arrangement still stores the queue. One group orders all owners, so this is still a global decision. K is the configured listener limit, supplied as a literal at program load. A [late connection test](../tests/ddir/test_assignment.py) keeps one slot busy while the other 39 join and checks all free slots get work on that cut.
 
@@ -103,17 +103,17 @@ The [recursive reference](../research/ddir/recursive.ddp) picks the oldest waiti
 
 The [formal proof](../formal/MODEL.md#ddir-assignment-and-guarded-publication) identifies when a check of source revisions gives the same verdicts as the [general resolver](../research/ddir/general.ddp).
 
-1. Each workflow response writes one owner. The [pump](../src/mz_workflows/ddir/engine.py) checks that every active slot and owner is unique and that each response matches its active assignment. A later assignment can start in the completion cut and sees that cut's changes.
-2. Only [source edits](../src/mz_workflows/ddir/admission.py) advance guarded keys, including withdrawals and readiness changes. Permanent proposals can read those keys. The inputs for revisions, reads and completed owners are separate.
-3. Competing final identities, absent output reads, pages and resource claims are resolved separately by admission. Ordinary results still pass through [graph validity](../src/mz_workflows/ddir/graph.ddp). A newly installed graph can already be stale.
+1. Each workflow response writes one owner. The [pump](../src/mz_workflows/runtime/engine.py) checks that every active slot and owner is unique and that each response matches its active assignment. A later assignment can start in the completion cut and sees that cut's changes.
+2. Only [source edits](../src/mz_workflows/runtime/ddp/program/guards.ddp) advance guarded keys, including withdrawals and readiness changes. Permanent proposals can read those keys. The inputs for revisions, reads and completed owners are separate.
+3. Competing final identities, absent output reads, pages and resource claims are resolved separately by admission. Ordinary results still pass through [graph validity](../src/mz_workflows/runtime/ddp/program/graph.ddp). A newly installed graph can already be stale.
 
-[Source guards](../src/mz_workflows/ddir/resolver.ddp) keep just the most recent source change per guarded key. Reject a whole proposal if any of its keys changed after its pin, **including in this cut**. A change from A to B to A still invalidates it. The engine needs no recursive owner conflict loop, persistent owner version index or private current and retry outputs. Guarded source revisions, including absences, can still grow with the number of distinct keys.
+[Source guards](../src/mz_workflows/runtime/ddp/program/resolver.ddp) keep just the most recent source change per guarded key. Reject a whole proposal if any of its keys changed after its pin, **including in this cut**. A change from A to B to A still invalidates it. The engine needs no recursive owner conflict loop, persistent owner version index or private current and retry outputs. Guarded source revisions, including absences, can still grow with the number of distinct keys.
 
 The [counterexample](../research/ddir/test_probes.py) bypasses the pump and sends two simultaneous writes to one owner. The general resolver retries ticket 2. The narrower rule would accept both. The installed pump rejects duplicate assignment or completion as a protocol error. Speculative duplicate workers, shared writable nodes or multi-owner writes would require arbitration again.
 
 ### Source time in the runtime
 
-The [runtime](../src/mz_workflows/ddir/engine.py) feeds each source cut at its native millisecond and seals all inputs through the last closed time. The [dataflow](../src/mz_workflows/ddir/graph.ddp) uses `delay` for deadlines. [Dispatch](../src/mz_workflows/ddir/assignment.ddp) uses `lift` to capture the time of a change, including a wake between two external inputs. Subtracting the lifted change one millisecond later bounds its lifetime. Projecting a retraction directly with `lift` would stamp it with a different time from the insertion.
+The [runtime](../src/mz_workflows/runtime/engine.py) feeds each source cut at its native millisecond and seals all inputs through the last closed time. The [dataflow](../src/mz_workflows/runtime/ddp/program/graph.ddp) uses `delay` for deadlines. [Dispatch](../src/mz_workflows/runtime/ddp/program/assignment.ddp) uses `lift` to capture the time of a change, including a wake between two external inputs. Subtracting the lifted change one millisecond later bounds its lifetime. Projecting a retraction directly with `lift` would stamp it with a different time from the insertion.
 
 A worker reads the exact assignment time. The [freshness check](../formal/MODEL.md#native-source-time) orders its later reply after source edits already committed when the reply arrived. A standing rule can capture an earlier offer. A worker cannot retroactively claim it. The [frontier tests](../tests/ddir/test_timeline.py) exercise sparse progress and a source change coinciding with a receipt.
 
@@ -122,7 +122,7 @@ A worker reads the exact assignment time. The [freshness check](../formal/MODEL.
 | Idea | Why it could help | What would rule it out |
 | --- | --- | --- |
 | Use `lift` and strict/inclusive `half_join` on a one-time trigger | Compare the prior and closing values for a threshold crossing or pick a rate at event time. Keep only the resulting decision. | A delayed worker fetch needs an arbitrary older pin. A half-join reacts at the trigger's time. Keep `peek as-of` for worker reads. Test retractions explicitly since lifting them stamps their own update times. |
-| Dispatch several funded jobs per lane | Scan a bounded priority prefix against remaining room, then reserve only actual assignments. [Budgets](../src/mz_workflows/ddir/budgets.ddp) allow one new job per shared lane per cut today. | Charging before matching leaks funds. Skipping a large request can starve it. Test under a full worker pool and shared cleanup budgets. |
+| Dispatch several funded jobs per lane | Scan a bounded priority prefix against remaining room, then reserve only actual assignments. [Budgets](../src/mz_workflows/runtime/ddp/program/budgets.ddp) allow one new job per shared lane per cut today. | Charging before matching leaks funds. Skipping a large request can starve it. Test under a full worker pool and shared cleanup budgets. |
 | Consolidate keyed reads | The [quote benchmark](ddir-evaluation.md) used 687 peeks for 229 fetches. A tagged row could combine duplicate and value checks. Cache readiness at the assignment pin if small. | Missing keys in a blocked source still have to block. One fewer request may have little effect because the three peeks run together. Measure end-to-end time. |
 | Advance a loop from saved edges inside DDIR | Recompose cached adjacent ranges when the outgoing and incoming states match. Invoke Python only for a missing transition. | Source history is irreversible. A workflow loop describes a computation that can change after an edit. Root feedback cannot stand in for replaying that computation. Check edits at the start, middle and end and suspension across a missing edge. |
 

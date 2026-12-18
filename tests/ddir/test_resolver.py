@@ -5,21 +5,15 @@ from random import Random
 
 import pytest
 
-from mz_workflows.ddir.codec import Update, term
-from mz_workflows.ddir.engine import INPUTS, program
-from mz_workflows.ddir.server import ServerError, pulse, server
-from research.ddir.probes import GENERAL
+from mz_workflows.runtime.codec import Update, term
+from mz_workflows.runtime.server import ServerError, pulse, server
+from research.ddir.probes import GENERAL, GUARD_INPUTS, GUARDS
 
 
-@pytest.fixture(params=[1, 4])
-def workers(request):
-    return request.param
-
-
-def test_resolver(workers):
+def test_resolver():
     async def check():
         rng = Random(713)
-        async with server(GENERAL, ("accesses",), workers) as db:
+        async with server(GENERAL, ("accesses",)) as db:
             heads = {}
             for epoch in range(1, 101):
                 changes = []
@@ -49,7 +43,7 @@ def test_resolver(workers):
     asyncio.run(check())
 
 
-def test_pins(workers):
+def test_pins():
     async def check():
         program = """
 -- Keep a rate by zone. An idle second input can still change the result
@@ -58,7 +52,7 @@ let a = input "rates_a" : (List(int), (int, List(int)));
 let b = input "rates_b" : (List(int), (int, List(int)));
 output "rates" = a + b;
 """
-        async with server(program, ("rates_a", "rates_b"), workers) as db:
+        async with server(program, ("rates_a", "rates_b")) as db:
             tail = await db.tail("rates")
             old = ("北\n:🌾", (-(2**63), '{"price":4}'))
             new = (old[0], (2**63 - 1, '{"price":5}'))
@@ -88,9 +82,9 @@ def test_bounds():
             term(invalid)
 
 
-def test_dependencies_and_compaction(workers):
+def test_dependencies_and_compaction():
     async def check():
-        async with server(GENERAL, ("accesses",), workers) as db:
+        async with server(GENERAL, ("accesses",)) as db:
             # Odd tickets win. Each even ticket loses its read, so its
             # proposed write cannot block the next ticket in this chain.
             changes = []
@@ -120,12 +114,19 @@ def test_dependencies_and_compaction(workers):
     asyncio.run(check())
 
 
-def test_guarded_publication(workers):
+def test_guarded_publication():
     async def check():
-        probe = program(1) + '\noutput "winners" = owners;\noutput "versions" = latest;\n'
-        async with server(probe, INPUTS, workers) as db:
-            key = ("$input", "x")
-            ready = ("$blocked", "prices")
+        probe = (
+            GUARDS
+            + """
+output "winners" = owners;
+output "versions" = latest | map((g, e) ->
+    (g match (RowRevision ((s, k) -> (s, k, 0)), Readiness (s -> (s, "", 1))), e));
+"""
+        )
+        async with server(probe, GUARD_INPUTS) as db:
+            key = ("北:🌾", "x:y", 0)
+            ready = ("北:🌾", "", 1)
             await db.advance([*pulse("edits", key, 1, 1)])
             await db.advance([*pulse("edits", key, 2, 2)])
             await db.advance([*pulse("edits", key, 3, 3)])
@@ -141,7 +142,7 @@ def test_guarded_publication(workers):
                 (2, ready, 2),
                 (3, key, 3),
                 (4, ready, 3),
-                (3, ("$input", "absent"), 3),
+                (3, ("北:🌾", "", 0), 3),
             ]:
                 rows.extend(pulse("checks", k, (t, pin), 4))
             await db.advance(reversed(rows))
@@ -149,5 +150,32 @@ def test_guarded_publication(workers):
             await db.advance()
             assert not await db.peek("winners", 5)
             assert set(await db.peek("versions", 5)) == {Update(key, 3), Update(ready, 4)}
+
+    asyncio.run(check())
+
+
+def test_signed_source_revisions():
+    """A pure deletion advances a guard, including the last readiness retraction."""
+    from mz_workflows.runtime.engine import INPUTS, program
+
+    async def check():
+        probe = (
+            program(1)
+            + """
+output "row_versions" = latest(RowRevision(k), t) |- (k, t);
+output "source_versions" = latest(Readiness(s), t) |- (s, t);
+"""
+        )
+        async with server(probe, INPUTS) as db:
+            key = ("a:北", "")
+            await db.advance(
+                [("tracked", Update(key[0])), ("rows", Update(key, "a")), ("blocked_sources", Update(key[0]))], 10
+            )
+            await db.advance([("rows", Update(key, "a", -1)), ("rows", Update(key, "b"))], 12)
+            assert await db.peek("row_versions", 12) == [Update(key, 12)]
+            await db.advance([("rows", Update(key, "b", -1)), ("blocked_sources", Update(key[0], (), -1))], 14)
+            await db.advance([], 99)
+            assert await db.peek("row_versions", 99) == [Update(key, 14)]
+            assert await db.peek("source_versions", 99) == [Update(key[0], 14)]
 
     asyncio.run(check())

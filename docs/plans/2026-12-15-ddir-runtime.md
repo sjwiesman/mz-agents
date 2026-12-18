@@ -101,7 +101,7 @@ Each stage should land separately with its tests. Make unsupported features fail
 
 ### 1. Build a vertical slice
 
-- Add `src/mz_workflows/ddir/` with an engine entry point, server transport, bridge and static DDIR program. Invoke it directly from the integration test. Keep the SQL CLI working until the quote passes. Keep `serve`, `App` and worker frames unchanged. Check the manifest at startup.
+- Add `src/mz_workflows/runtime/` with an engine entry point, server transport, bridge and static DDIR program. Invoke it directly from the integration test. Keep the SQL CLI working until the quote passes. Keep `serve`, `App` and worker frames unchanged. Check the manifest at startup.
 - Extract the small pinned lookup boundary from [graph.py](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/graph.py). Share frame validation, ledger and codecs. Keep engine-specific scheduling and storage separate. Start with a single worker and a single live root, including driver and dynamic read witnesses. Use the stage 0 resolver for the proposal's node batch and root writes.
 - Implement both bridge directions. Publish `mw.workflow_outputs` and `mw.decision_status`. Add a quote fixture with order A17, three boxes and a West rate of $4. Pause Python after it starts, change West to $5 and resume it.
 

@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from mz_workflows import App, Ctx, Saga
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.evidence import Ledger
+from mz_workflows.runtime.evidence import Policy
 from mz_workflows.sdk.app import encode
 
 
@@ -44,7 +44,7 @@ def test_limits_and_demands():
         app.demands(request, "1")
     with pytest.raises(ValueError, match="bigint"):
         app.demands(request, str(2**62))
-    assert app.demands(request, "2") == {stock.prefix + "a": 4}
+    assert app.demands(request, "2") == {(stock.prefix, "a"): 4}
     with pytest.raises(ValueError):
         request.undo(lambda _: None)
 
@@ -54,8 +54,11 @@ def test_local_grants_and_guard_coverage():
     source = app.view("app.inventory", "id", Limit)
     stock = app.capacity(over=source, limit="units")
 
+    quoted = []
+
     @app.allocation(key=lambda item: item.label)
     def hold(item: Limit):
+        quoted.append(item.units)
         yield stock.consume("warehouse", item.units)
 
     @app.workflow(over=source, maintain=[hold])
@@ -78,15 +81,21 @@ def test_local_grants_and_guard_coverage():
     with pytest.raises(ValueError, match="expiring"):
         app.workflow(over=source, commit=[hold], calls=[cost])(decide)
 
-    ledger = Ledger(app, pb.Invoke(owner="take:A", fn="take"))
+    policy = Policy(app, "take:A")
     target = encode(hold.payload, Limit(label="A", units=4))
     req = pb.Declaration(action="hold", kind="maintain", payload=target)
-    declaration = ledger.bind(take, req)
-    assert declaration.can_update
-    assert declaration.allocation == {stock.prefix + "warehouse": 4}
+    declaration = policy.bind(take, req)
+    assert declaration.allocation == (stock.consume("warehouse", 4),)
+    same = pb.Declaration.FromString(req.SerializeToString())
+    assert quoted == [4]
+    other = Policy(app, "take:A")
+    other.bind(take, same)
+    same.payload = encode(hold.payload, Limit(label="A", units=3))
+    assert policy.bind(take, same).allocation == (stock.consume("warehouse", 3),)
+    assert quoted == [4, 4, 3]
     req.kind = "commit"
     with pytest.raises(ProtocolError, match="lifecycle"):
-        ledger.bind(take, req)
+        policy.bind(take, req)
 
 
 def test_inverse_cannot_be_granted_as_an_allocation():

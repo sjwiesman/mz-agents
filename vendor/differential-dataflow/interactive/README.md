@@ -95,13 +95,15 @@ let members = groups | map((grp, who) -> (grp inject Group, who));
 <summary><b>Recursion</b>: defining collections in terms of themselves</summary>
 <p>
 
-Scopes of the form `name: { .. }` set up regions that can be potentially recursive.
+A `let name = region { .. };` block groups statements in a named timely region at the enclosing time.
+A `let name = loop { .. };` block also adds a round coordinate and computes a fixed point.
+The shorter `name: { .. }` also means a loop.
 
 * The `var` keyword announces a collection that can change round to round; its use is optional.
 * The `let` keyword defines an equality that always holds.
 * The `set` keyword assigns the value of a variable in the next iteration.
 
-Within a scope, the values of variables are established like so:
+Within a loop, the values of variables are established like so:
 
 1. Initially, each variable is the empty collection.
 2. Repeatedly, all variables synchronously update to new values, as a function of their prior values.
@@ -112,8 +114,10 @@ From outside the scope, a path `scope::name` references the fixed point of the c
 If any recursive definitions fail to reach a fixed point the computation diverges (please avoid doing this).
 All cycles of definitions must include at least one variable.
 
-At a program's root, `var` and `set` carry state from one time to the next instead.
-A root variable is empty at first, and at each time t holds what its `set` held at t - 1, so nothing iterates and there is no fixed point to reach.
+Feedback advances the last timestamp coordinate by one.
+At a program's root, each step is visible to readers.
+For example, at `(a, 0)` a variable is empty, and at `(a, b + 1)` it holds what its `set` held at `(a, b)`.
+A region preserves the enclosing coordinates, and a loop adds a round as the last coordinate.
 Anything may feed the `set`, as the cycle passes through the step.
 To see what a variable is about to become, bind the `set` value with a `let` and read that.
 
@@ -289,7 +293,7 @@ I didn't write it, but I find `ok bye` hilarious.
 
 ## Architecture
 
-A program moves through four parts, each using only the ones before it.
+The implementation has four parts.
 
 1. **The language.** `parse/` reads `.ddp` text. `lower.rs` turns it into the scope-tree IR of
    `scope_ir.rs`: scopes, items, imports, and exports. `shapes.rs` infers the
@@ -311,6 +315,47 @@ A program moves through four parts, each using only the ones before it.
    one file per concern.
    `diag.rs` turns the server's own logging into the `diag.*` collections. The `ddir-server`
    crate in `server/` is the executable that drives it all.
+
+### Where arrangements enter the program
+
+Consider `output "pairs" = x | join(y);` with two declared inputs.
+If the client feeds both inputs, lowering inserts an `arrange` on each side.
+If the load binds `y` to another program's output, the join uses that trace directly.
+The same rule applies when a loop or region reads an index from its parent.
+An index can also leave a region intact.
+Leaving a loop drops the round coordinate and produces rows.
+The host publishes the join result by building a separate index.
+
+1. Parsing expands join fragments into ordinary expressions.
+2. `lower_tree_at_width` resolves dependencies into an ordered scope tree and applies the load's bindings.
+   The resulting `Program` records the root time width used to check the calls, even after their signatures disappear.
+   `reducers::finish_lowering` expands shape-dependent operations and supplies the indexes each reader requires.
+   For example, a unit-valued `distinct` ends in an indexed reduce, while a whole-record `distinct` ends in a map back to the original key.
+3. The server checks the submitted tree, runs `passes::run`, and checks the result.
+   The optional passes may share or remove arrangements.
+   With all of them off, the lowered tree already supplies every required index.
+4. The renderer reads each index where the tree supplies it.
+   A row reader of an arrangement receives its updates.
+   The renderer may still build indexes for root publication and to net root feedback.
+
+`Node::inputs` describes what each operand requires.
+`Node::indexed` describes what each operator produces.
+`Scope::check_indexes` follows these guarantees through imports and rejects a missing index.
+When introducing a new operator, record what its implementation actually produces, even if it computes the same collection as another operator.
+
+For example, with `p.ddp` publishing `edges` and `q.ddp` declaring an input of that name, compare the following views.
+
+```sh
+ddir-plan --passes none --emit-ddp-stage lowered q.ddp
+ddir-plan --passes none --emit-ddp-stage lowered p=p.ddp --bind edges=p::edges q.ddp
+```
+
+The second view marks `edges` as sharing the trace's index.
+Bindings belong to the load, so supply the same bindings when replaying emitted DDP.
+Calling `Program::bind` after lowering an unbound program also works.
+It leaves any existing `Arrange` nodes in place, and they reuse the trace at installation.
+
+### Optional rewrites
 
 The `dead-code` pass runs before `structural` in each optimizer round, after the
 initial invariant-hoisting phase, so dead readers cannot inflate fusion's use
@@ -371,13 +416,27 @@ I would not recommend relying on any of this yet.
 
 ## Plan without running
 
-`cargo run -p interactive --bin ddir-plan -- [--bind label=trace ...] [name=]file.ddp [[--bind label=trace ...] [name=]more.ddp ...]` prints
-lowering, optimization, projection, and as-of-drop stages. `--passes LIST` switches
-passes off as the server's `DDIR_PASSES` does; a switched-off stage is shown unchanged. Earlier files supply
-their inferred output shapes to later files, as `<name>::<output>`, where `name` is given or is the file's stem.
-`--bind label=trace` binds an input of the next file to such a trace, as a load does. No dataflow or generated source is
-installed. A missing provider is unresolved even though the bound input declares a shape;
-the tool prints the partial report and exits unsuccessfully.
+Run `cargo run -p interactive --bin ddir-plan -- file.ddp` to print the lowering, optimization, projection, and as-of-drop stages.
+`--passes LIST` switches passes off as the server's `DDIR_PASSES` does.
+A switched-off stage is shown unchanged.
+
+Earlier files supply their inferred output shapes and root widths to later files as `<name>::<output>`.
+Use `name=file.ddp` to override the file stem.
+`--bind label=trace` and `--width N` apply to the next file.
+Each file defaults to one root coordinate.
+Use `--width 0` to plan a program whose only time outside loops is `()`.
+For example, `ddir-plan p=p.ddp --width 2 --bind edges=p::edges q.ddp` plans a two-coordinate consumer of a one-coordinate trace.
+A wider trace cannot be imported into a narrower program.
+A missing provider is unresolved even though the bound input declares a shape.
+The tool prints the partial report and exits unsuccessfully.
+It installs no dataflow or generated source.
+
+`--as-of T` supplies the import read floor for the whole invocation.
+It must fit every file.
+For example, `ddir-plan --width 2 --as-of '[7,3]' q.ddp` uses two coordinates.
+The declared width determines the shape of `lift` even when the floor ends in zeros.
+When reloading emitted DDP, supply the same width and bindings.
+`--check-roundtrip` does this automatically.
 
 `ddir-plan --timings file.ddp` adds wall times, call counts, rewrite counts, and
 fixed-point rounds. The table separates parsing, lowering, preparation stages,
@@ -399,13 +458,20 @@ the final stable round; optimizer totals include projection's optimizer calls.
 supplies the lowering measurement. `report_program` leaves parse and lowering
 counts at zero. Collection uses clocks around calls, never around individual items.
 
-The library entry point is `plan::report(text, source, passes)`, where `source` looks up a
-published trace's shape and `passes` says which passes run. `Report::print` prints all
-stages; `Stage::print` prints one. Reports assume arranged imports and use placeholder
-as-of time `(1, [])`, for installation at epoch 2.
-They ignore environment switches. The output is diagnostic text, not yet
-parseable DDP. Renderer notes describe known storage conversions and non-unit
-distinct; other renderer expansions are not shown.
+Use `plan::report` for an unbound program and `plan::report_bound` to supply trace bindings and a provider shape lookup.
+Both take an explicit pass configuration and default to one root coordinate and the as-of time of a fresh server.
+Use `plan::report_at_width` to choose the width and supply a read floor.
+
+In Rust, choose the root width once with `lower::lower_tree_at_width(stmts, bindings, width)`.
+The shorthand `lower_tree` and `lower_tree_with_bindings` use one coordinate.
+Inference, optimization, explanation, planning and installation read `Program::root_width()`.
+Use `Server::install` for the read floor implied by the imports or `Server::install_at` to supply a point.
+To run the same source at another width, lower it again.
+
+`Report::print` prints diagnostics for all stages and `Stage::print` prints one.
+Renderer notes describe known storage conversions.
+Use `--emit-ddp-stage` for DDP at the parsed, lowered, optimized, projected or as-of stage.
+The default `--emit-ddp` includes any time-specific filters inserted by the as-of pass.
 
 Lambdas print from the typed, optimized corgi graph, using the public
 `Graph::nodes` and `Graph::output` methods in the pinned dependency.

@@ -12,9 +12,9 @@ fn signed_sums_at_product_times() {
             nested: { set total = sum | sum; }
             output "nested" = nested::total;
         "#;
-        let mut program = lower::lower_tree(parse::pipe::parse(src));
+        let mut program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
         interactive::passes::optimize(&mut program);
-        server.install_with_width(worker, "p", &program, 2).unwrap();
+        server.install(worker, "p", &program).unwrap();
         let time = |a, b| HostTime::new(smallvec::smallvec![a, b]);
         server.feed_at("p", &"amounts".into(), "1 val=5 diff=2\n2 val=-3\n3 val=0", &time(0, 1)).unwrap();
         server.feed_at("p", &"amounts".into(), "1 val=10 diff=-1\n2 val=-3 diff=-2", &time(1, 0)).unwrap();
@@ -43,7 +43,31 @@ fn sum_requires_integer_values() {
             let src = format!(r#"output "total" = input 0 : (int, {value}) | sum;"#);
             let program = lower::lower_tree(parse::pipe::parse(&src));
             let error = Server::new().install(worker, "p", &program).unwrap_err();
-            assert!(error.contains("join_function") && error.contains("Int"), "{value}: {error}");
+            assert!(error.contains("scale") && error.contains("Int"), "{value}: {error}");
         }
     });
+}
+
+#[test]
+fn scale_preserves_values_and_multiplies_signed_diffs() {
+    let src = r#"
+        let x = input 0 : (int, (int, int));
+        output rows = x | scale;
+        output totals = x | scale | count;
+    "#;
+    for optimize in [false, true] {
+        timely::execute_directly(move |worker| {
+            let mut server = Server::new();
+            let mut program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 0).unwrap();
+            if optimize { interactive::passes::optimize(&mut program); }
+            server.install(worker, "p", &program).unwrap();
+            let rows = "1 val=tuple(7,-3) diff=2\n1 val=tuple(8,4) diff=-1\n2 val=tuple(9,0)";
+            server.feed_at("p", &0.into(), rows, &HostTime::default()).unwrap();
+            server.seal("p", &0.into(), &Antichain::new()).unwrap();
+            assert_eq!(server.snapshot(worker, "p::rows").unwrap().rows(), [
+                ("1".into(), "7".into(), -6), ("1".into(), "8".into(), -4)
+            ]);
+            assert_eq!(server.snapshot(worker, "p::totals").unwrap().rows(), [("1".into(), "-10".into(), 1)]);
+        });
+    }
 }

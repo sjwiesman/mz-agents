@@ -1,7 +1,6 @@
 """Lifecycle capabilities and compensation evidence on the worker protocol."""
 
 import asyncio
-import json
 from datetime import timedelta
 
 import pytest
@@ -10,8 +9,10 @@ from pydantic import BaseModel
 from mz_workflows import ActionCtx, App, Budget, Ctx, EffectFailed, Saga
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.evidence import Ledger
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.evidence import Policy
 from mz_workflows.sdk.worker import evaluate, perform
+from tests.protocol.relay import Relay
 
 
 class Command(BaseModel):
@@ -51,11 +52,11 @@ def test_grants_and_handler_types():
 
     fn = app.workflow(over=commands, maintain=[provision])(root)
     job = pb.Invoke(fn="root", owner="root:a", args='{"name":"a"}')
-    ledger = Ledger(app, job)
+    policy = Policy(app, job.owner)
     with pytest.raises(ProtocolError, match="lifecycle"):
-        ledger.bind(fn, pb.Declaration(action="provision", kind="commit", payload='"a"'))
+        policy.bind(fn, pb.Declaration(action="provision", kind="commit", payload='"a"'))
     with pytest.raises(ProtocolError, match="promotion"):
-        ledger.bind(fn, pb.Declaration(action="provision", kind="maintain", payload='"a"', promote_after_ms=1))
+        policy.bind(fn, pb.Declaration(action="provision", kind="maintain", payload='"a"', promote_after_ms=1))
 
     async def unexpected(request):
         raise AssertionError(request)
@@ -81,20 +82,18 @@ def test_lifecycle_bound_receipt():
         return await ctx.maintain(provision, command.name, promote_after=timedelta(microseconds=1))
 
     job = pb.Invoke(fn="root", owner="root:a", args='{"name":"a"}')
-    ledger = Ledger(app, job)
-
-    async def exchange(request):
-        [d] = request.effects
-        assert d.promote_after_ms == 1
-        return pb.Frame(values=pb.Values(answers=[ledger.answer(d, ("op", "1", None, None))]))
-
-    trace = asyncio.run(evaluate(app, job, exchange))
-    assert ledger.verify(trace)[0].declarations[0].promote_ms == 1
-    declaration = trace.nodes[0].slots[0].declare
-    declaration.ClearField("promote_after_ms")
-    declaration.kind = "commit"
-    with pytest.raises(ProtocolError, match="mismatched"):
-        ledger.verify(trace)
+    relay = Relay(app, job)
+    relay.db.peek.side_effect = lambda _, epoch, key: (
+        [Update(key, ("op", 1, "1", ("", "")))] if key[-1] == ("root", "a") else []
+    )
+    asyncio.run(relay.run())
+    declaration, fetch, end = relay.facts
+    assert declaration.declare.promote_after_ms == 1
+    assert list(fetch.fetch.effects) == [1] and end.end.result == "1"
+    assert relay.values("use") == [((1, 1), (1, 0, "op", 2, ""))]
+    assert len(relay.values("intent")) == 1
+    with pytest.raises(ProtocolError, match="unknown declaration"):
+        asyncio.run(Relay(app, job).exchange(pb.Batch(first=1, facts=[fetch])))
 
 
 def test_saga_provenance_and_refusal():
@@ -117,31 +116,25 @@ def test_saga_provenance_and_refusal():
         return await saga.commit(provision, str(first))
 
     job = pb.Invoke(fn="onboard", owner="onboard:a", args='{"name":"abc"}')
-    ledger = Ledger(app, job)
-    answers = iter([("a", "3", None, job.owner), ("b", None, "unavailable", None), None])
+    relay = Relay(app, job)
+    responses = iter([("a", 1, "3", ("onboard", "a")), ("b", 0, "unavailable", ("", "")), None])
 
-    async def exchange(request):
-        [d] = request.effects
-        ledger.bind(onboard, d)
-        return pb.Frame(values=pb.Values(answers=[ledger.answer(d, next(answers))]))
+    def lookup(name, epoch, key):
+        if key[-1] == ("", ""):
+            return []
+        value = next(responses)
+        return [Update(key, value)] if value else []
 
-    trace = asyncio.run(evaluate(app, job, exchange))
-    proof = ledger.verify(trace)[0]
-    assert proof.result is None
-    inverse = proof.declarations[-1]
-    assert inverse.awaited and inverse.key == "a"
-    quote = ("shared", "onboard:a/abc", 3)
-    assert proof.declarations[0].quotes == {"provider": quote, "business": quote}
-    assert all(d.promote_ms is None for d in proof.declarations)
-    assert inverse.quotes == {"provider": quote}
-    request = pb.Act(operation="undo", owner=job.owner, key=inverse.key, action=inverse.action, target=inverse.payload)
+    relay.db.peek.side_effect = lookup
+    asyncio.run(relay.run())
+    assert relay.facts[-1].end.suspended
+    assert [f.compensate for f in relay.facts if f.HasField("compensate")] == [1]
+    inverse = relay.values("intent")[-1].request
+    assert relay.values("reverse") == [(4, 0)]
+    assert [price[3][0] for price in relay.values("price")] == [0, 1, 0, 1, 1]
+    request = pb.Act(operation="undo", owner=job.owner, key="a", action=inverse.name, target=inverse.target)
     assert asyncio.run(perform(app, pb.Frame(act=request))).result == "null"
     assert calls == [(ActionCtx("undo", job.owner, "abc"), 3)]
-    forged = trace.nodes[0].slots[-1].declare
-    forged.payload = forged.payload.replace('"receipt":"3"', '"receipt":"4"')
-    assert json.loads(forged.payload)["receipt"] == "4"
-    with pytest.raises(ProtocolError, match="unearned"):
-        ledger.verify(trace)
 
 
 def test_body_exception_does_not_start_compensation():
@@ -164,48 +157,8 @@ def test_body_exception_does_not_start_compensation():
     job = pb.Invoke(fn="checkout", owner="checkout:a", args='{"name":"a"}')
 
     async def exchange(request):
-        assert request.effects[0].action == "reserve"
-        return pb.Frame(values=pb.Values(answers=[pb.Answer(handle="a", result='"a"', acquired_operation="1")]))
+        assert request.facts[0].declare.action == "reserve"
+        return pb.Frame(values=pb.Values(answers=[pb.Answer(result='"a"', acquired=True)]))
 
     with pytest.raises(EffectFailed, match="application exception"):
         asyncio.run(evaluate(app, job, exchange))
-
-
-def test_saga_grants_stay_internal_and_reject_duplicate_resources():
-    app = App("permissions")
-    commands = app.view("app.commands", "id", Command)
-
-    @app.action(key=str)
-    async def take(name: str) -> str:
-        return name
-
-    @take.undo
-    async def release(receipt: str) -> None:
-        pass
-
-    @app.saga(over=commands, actions=[take])
-    async def purchase(saga: Saga, command: Command) -> str:
-        await saga.commit(take, command.name)
-        return await saga.commit(take, command.name)
-
-    inverse = next(action for action in purchase.committed if action.inverse_of)
-    with pytest.raises(ValueError, match="requires a saga"):
-        app.workflow(over=commands, commit=[inverse])
-
-    async def wrong(saga: Saga, name: str) -> str:
-        return await saga.commit(take, name)
-
-    with pytest.raises(ValueError, match="driver model"):
-        app.saga(over=commands, actions=[take])(wrong)
-
-    job = pb.Invoke(fn=purchase.name, owner="purchase:a", args='{"name":"a"}')
-    ledger = Ledger(app, job)
-
-    async def exchange(request):
-        [declaration] = request.effects
-        answer = ledger.answer(declaration, ("op", '"a"', None, job.owner))
-        return pb.Frame(values=pb.Values(answers=[answer]))
-
-    trace = asyncio.run(evaluate(app, job, exchange))
-    with pytest.raises(ProtocolError, match="duplicate resource"):
-        ledger.verify(trace)

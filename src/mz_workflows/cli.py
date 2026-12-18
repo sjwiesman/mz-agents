@@ -8,8 +8,8 @@ from importlib import import_module
 import psycopg
 
 from mz_workflows import App
-from mz_workflows.ddir.bridge import install
-from mz_workflows.ddir.engine import listen
+from mz_workflows.runtime.deployment import install
+from mz_workflows.runtime.engine import listen
 from mz_workflows.runtime.maintenance import can_retract, maintain
 from mz_workflows.runtime.prefix import connect
 from mz_workflows.sdk.worker import serve

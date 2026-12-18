@@ -1,0 +1,96 @@
+-- Can the worker see every answer it asked for?
+--
+-- One invocation, or run of a workflow, can ask for several results at
+-- once. This is a wait group. Each request has a position in the group.
+-- A receipt is a recorded outcome, such as the result of buying a label.
+-- We can reveal answers only when the entire group is ready.
+--
+-- The main DDIR program maintains an index of receipts. DDIR calls such
+-- an index an arrangement. This short-lived query imports the index,
+-- meaning it can read that existing data at the time fixed when the job
+-- started. That time is the assignment pin.
+--
+-- Supply the requests as members at the pin. Close that input to say
+-- the group is complete and read result at the same pin. Dropping this
+-- query releases its import.
+-- The workflow can keep advancing throughout.
+
+-- 1. Which receipt may each position use?
+--
+-- The resource identifies what the operation acts on and the target
+-- says what was requested. An owner pairs a workflow name and input
+-- key. The grantee is the owner entitled to undo the operation, if any.
+--
+--   Question   (resource, target, operation kind, requesting owner)
+--   Answer     (operation ID, success bit, value, compensation grantee)
+--
+-- These tuple fields match the receipt output of the main program. The
+-- question here is a receipt key, distinct from a workflow call.
+type Text = List(int);
+type Owner = (Text, Text);
+type Question = (Text, Text, int, Owner);
+type Answer = (Text, int, Text, Owner);
+
+--   visible   receipt key -> answer at the retained snapshot
+--   members   position -> requested key
+--
+-- A commit is permanent, a hold can be withdrawn and an observation
+-- is a read-only request.
+--
+-- Suppose 0 asks for a shared commit, 1 a private hold and 2 an observation.
+-- Each position can match its own owner or the shared empty owner. Keeping
+-- the position lets two separate occurrences ask the same question.
+let visible = input "receipts" : (Question, Answer);
+let members = input "members" : (int, Question);
+
+--   personal   (stock, West, maintain, A17) -> 1
+--   public     (stock, West, maintain, empty owner) -> 1
+--   matches    1 -> (hold ID, 1, receipt, empty grantee)
+let personal = members | map((i, key) -> (key, i));
+let public = personal | map(((r, target, kind, _), i) -> ((r, target, kind, ("", "")), i));
+let matches = personal + public | join(visible, (_, (i, a)) -> (i, a));
+
+-- 2. Check cardinality before disclosing anything.
+--
+--   counts   position -> number of matches
+--   errors   () -> () if a matched position has unexpected multiplicity
+--
+-- One shared and one private match at 0 are as ambiguous as two copies of
+-- the same receipt. A missing observation at 2 must never mask this error.
+let counts = matches | map((i, _) -> (i, ())) | count;
+let errors = counts | filter((_, n) -> (n, 1) ne) | map((_, _) -> ((), ())) | distinct;
+
+-- Absent positions have no match at all. Group them under the unit key.
+-- One missing position puts a block on every candidate, including refusals.
+-- An error suppresses both the ready and missing branches.
+let absent = members(i, _) * !matches(i, _) |- ((), i);
+let blocked = absent | map((_, _) -> ((), ())) | distinct;
+
+--   absent       () -> 2
+--   blocked      () -> ()
+--   candidates   () -> (0, commit), (1, hold)
+--
+-- The shared unit key works because this program owns exactly one group.
+-- In the multi-group research probe the key must include the group ID.
+let candidates = matches | map((i, a) -> ((), (i, a)));
+let ready = candidates(k, v) * !blocked(k, _) * !errors(k, _) |- (k, v);
+let missing = absent(k, i) * !errors(k, _) |- (k, i);
+
+-- 3. Read the disposition from the key.
+--
+--   matches at 0,1,2       result key    positions and payloads
+--        1,1,1                  0        all three answers
+--        1,1,0                  1        position 2 only, empty payload
+--        2,1,0                  2        error at sentinel position -1
+--
+-- In the middle case the worker receives three empty answers. Intake gets
+-- one missing dependency and two hidden positions. A settlement after the
+-- pin may wake the workflow later. It cannot change this particular result.
+output "result" = (ready | map((_, v) -> (0, v)))
+    + (missing | map((_, i) -> (1, (i, ("", 0, "", ("", ""))))))
+    + (errors | map((_, _) -> (2, (-1, ("", 0, "", ("", ""))))));
+
+-- Place in the program
+--   waits.py loads this short-lived program for a multi-member fetch
+--   receipts.ddp exports the arrangement imported here as receipts
+--   stream.py forwards the result and stages positions for intake.ddp

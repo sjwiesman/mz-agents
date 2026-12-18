@@ -703,17 +703,17 @@ fn delay_explanations_sufficient() {
     assert!(!assert_all_rows_sufficient(REACH_DELAY, &inputs).is_empty());
 }
 
-/// Root `join_function` and `delay` with bare one-coordinate times, through the rewrite.
-const BARE_TIMES: &str = r#"
+/// Root `join_function` and `delay` with one-coordinate time tuples, through the rewrite.
+const ROOT_TIMES: &str = r#"
     let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> (src, dst));
-    let degree = edges | join_function((src, _) -> ((src, ()), 0, 1) enlist) | count;
-    let later = edges | delay((_, dst) -> (dst, 100) rem) | map((src, dst) -> (dst, src));
+    let degree = edges | join_function((src, _) -> ((src, ()), (0), 1) enlist) | count;
+    let later = edges | delay((_, dst) -> ((dst, 100) rem)) | map((src, dst) -> (dst, src));
     output "result" = later | join(degree, (dst, (src, n)) -> (src, (dst, n)));
 "#;
 
 #[test]
-fn bare_time_explanations_sufficient() {
-    assert!(!assert_all_rows_sufficient(BARE_TIMES, &[gen_edges(50, 55)]).is_empty());
+fn root_time_explanations_sufficient() {
+    assert!(!assert_all_rows_sufficient(ROOT_TIMES, &[gen_edges(50, 55)]).is_empty());
 }
 
 /// A `min` reducer in an iterative loop, at depth 1.
@@ -808,7 +808,7 @@ fn declared_sources_shape_the_rewrite() {
     assert_eq!(query.shape, Some((Shape::Prod(vec![Shape::Int]), Shape::Prod(vec![Shape::Unit, Shape::Int]))));
     // So does a rewrite through nested iterative scopes.
     for ex in [ex, explain::explain(&lowered(SCC_ROW))] {
-        let (_, problems) = interactive::shapes::infer(&ex, &|_| None, 1);
+        let (_, problems) = interactive::shapes::infer(&ex, &|_| None);
         assert!(problems.unknown.is_empty() && problems.conflicts.is_empty(), "{problems:?}");
     }
 }
@@ -822,4 +822,24 @@ fn demand_outputs_are_named_by_label() {
     names.sort();
     assert_eq!(names, ["demand:0", "demand:input0"]);
     timely::execute_directly(move |worker| interactive::server::Server::new().install(worker, "p", &ex).unwrap());
+}
+
+#[test]
+fn explanations_count_only_loop_rounds() {
+    let src = r#"
+        let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
+        let roots = input 1 : ((int), ()) | map(((n), ()) -> ((n), ()));
+        let bundle = region {
+            let seeds = roots | delay((_, _) -> (0));
+            let reach = loop {
+                let work = region {
+                    let proposals = found | join(edges, (_, (_, dst)) -> (dst, ()));
+                    set found = seeds + proposals | distinct;
+                };
+            };
+        };
+        output "result" = bundle::reach::work::found;
+    "#;
+    let inputs = vec![gen_edges(50, 55), vec![(row(&[0]), unit())]];
+    assert_eq!(assert_all_rows_sufficient(src, &inputs).len(), 5);
 }

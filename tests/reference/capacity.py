@@ -1,11 +1,35 @@
 """Exercise the installed resolver with independent, value-based capacity quotes."""
 
 import json
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 
-from mz_workflows.runtime.prefix import Proposal
 from tests.reference.allocation import Allocation, Change, Ctx, Final
 from tests.reference.capacity_examples import Trade, admit, exposure
+
+type Key = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class Proposal:
+    ticket: str
+    seen: int
+    writes: dict[Key, str]
+    reads: frozenset[Key] = frozenset()
+
+    # A binding requires absence even when the snapshot includes the key.
+    # Shortage may select alternate values for a subset of ordinary writes.
+    bind: frozenset[Key] = frozenset()
+    on_short: dict[Key, str] = field(default_factory=dict)
+
+    def rows(self):
+        if not self.writes:
+            raise ValueError("a proposal requires at least one write")
+        special = self.bind | self.on_short.keys()
+        if not special <= self.writes.keys() or any(scope == "quota" for scope, _ in special):
+            raise ValueError("bindings and shortage alternatives require ordinary writes")
+        for key in self.reads | self.writes.keys():
+            bound = 0 if key in self.bind else self.seen
+            yield self.ticket, bound, *key, key in self.writes, self.writes.get(key), self.on_short.get(key)
 
 
 def limits(ticket, seen, values):

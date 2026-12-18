@@ -9,8 +9,10 @@ from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
 from mz_workflows import App, Ctx
-from mz_workflows.ddir.bridge import install
-from mz_workflows.ddir.engine import listen
+from mz_workflows.runtime.bridge import Cut, cuts
+from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.deployment import install, registration
+from mz_workflows.runtime.engine import listen
 from mz_workflows.sdk import worker
 from tests.reference.db import scratch
 
@@ -159,28 +161,97 @@ def test_idle_timer(mz):
 
 
 def test_closed_source_cuts():
-    from mz_workflows.ddir.bridge import cuts
-    from mz_workflows.ddir.codec import Update
-
-    async def rows():
-        yield 9, True, None, None, None, None
-        yield 10, False, 1, "", "", ""
-        yield 10, False, 1, "limit", "x", "4"
-        yield 10, True, None, None, None, None
-        yield 10, False, -1, "limit", "x", "8"
-        yield 11, False, -1, "input", "order", "old"
-        yield 12, True, None, None, None, None
-        yield 12, True, None, None, None, None
-        yield 2000, True, None, None, None, None
+    async def events():
+        yield 9, True, None, None, None, None, None, None, None, None
+        yield 10, False, 1, "rows", "", "", "", None, None, None
+        yield 10, False, 1, "rows", "limit", "x", "4", None, None, None
+        yield 10, True, None, None, None, None, None, None, None, None
+        yield 10, False, -1, "rows", "limit", "x", "8", None, None, None
+        yield 11, False, -1, "limits", "limit", "x", "cap", None, 8, 1
+        yield 11, False, 2, "labels", "votes", "x", "{}", "yes", None, None
+        yield 11, False, 1, "members", "page", "a", "x", None, 1, 1
+        yield 11, False, -1, "rows", "input", None, "blocked", None, None, None
+        yield 12, True, None, None, None, None, None, None, None, None
+        yield 12, True, None, None, None, None, None, None, None, None
+        yield 2000, True, None, None, None, None, None, None, None, None
 
     async def run():
-        stream = cuts(rows())
+        initial = tuple(registration(quotes([])))
+        assert initial == (("bindings", Update("app.orders", ("quote", "@quote"))),)
+        stream = cuts(events(), initial)
         first = await anext(stream)
         assert first.time == 10
-        assert first.rows == [("rows", Update(("limit", "x"), "4")), ("rows", Update(("limit", "x"), "8", -1))]
+        assert first.rows == [
+            *initial,
+            ("rows", Update(("limit", "x"), "4")),
+            ("rows", Update(("limit", "x"), "8", -1)),
+        ]
         second = await anext(stream)
-        assert second.time == 11 and second.rows == [("rows", Update(("input", "order"), "old", -1))]
+        assert second.time == 11
+        assert second.rows == [
+            ("limits", Update(("limit", "x"), ("cap", 8, 1), -1)),
+            ("labels", Update(("votes", "x"), ("yes", "{}"), 2)),
+            ("members", Update(("page", "a"), ("x", 1, 1))),
+            ("blocked_sources", Update("input", (), -1)),
+        ]
         idle = await anext(stream)
         assert idle.time == 1999 and not idle.rows
+
+    asyncio.run(run())
+
+
+def test_empty_snapshot_registration():
+    async def events():
+        yield 50, False, 1, "rows", "", "", "", None, None, None
+        yield 80, True, None, None, None, None, None, None, None, None
+        yield 82, True, None, None, None, None, None, None, None, None
+
+    async def run():
+        initial = tuple(registration(quotes([])))
+        stream = cuts(events(), initial)
+        assert await anext(stream) == Cut(79, list(initial))
+        assert await anext(stream) == Cut(81, [])
+        await stream.aclose()
+
+    asyncio.run(run())
+
+
+def test_disconnect_discards_staged_facts(mz):
+    import pytest
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import ConnectionClosed
+
+    from mz_workflows.protocol import runtime_pb2 as pb
+    from mz_workflows.protocol.session import MAX_BATCH, VERSION, decode, reply
+
+    async def run():
+        app = quotes([])
+        with scratch(mz) as db:
+            setup(db)
+            install(db, app)
+            url = make_conninfo(mz, dbname=db.info.dbname)
+            disconnected = False
+            try:
+                async with listen(app, url) as addr:
+                    async with connect(addr) as old:
+                        await old.send(pb.Frame(hello=pb.Hello(manifest=app.manifest)).SerializeToString())
+                        with pytest.raises(ConnectionClosed) as error:
+                            await old.recv()
+                        assert error.value.rcvd and error.value.rcvd.code == 1008
+                    async with connect(addr) as socket:
+                        hello = pb.Hello(version=VERSION, manifest=app.manifest)
+                        await socket.send(pb.Frame(hello=hello).SerializeToString())
+                        pin = decode(await socket.recv(), "invoke")
+                        read = pb.Fact(fetch=pb.Fetch(fn="quote", source="app.rates", key="West"))
+                        await socket.send(reply(pin, batch=pb.Batch(first=1, facts=[read])))
+                        ref = decode(await socket.recv(), "values", pin=pin).values.read_id
+                        batch = pb.Batch(first=2, facts=[pb.Fact(reread=ref)] * (MAX_BATCH - 1) + [read])
+                        await socket.send(reply(pin, batch=batch))
+                        decode(await socket.recv(), "values", pin=pin)
+                    await asyncio.sleep(5)
+            except* ConnectionClosed:
+                disconnected = True
+            assert disconnected
+            assert db.execute(OUTPUT).fetchall() == []
 
     asyncio.run(run())
