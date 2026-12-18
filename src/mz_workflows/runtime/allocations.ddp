@@ -206,7 +206,7 @@ let nonce = input "nonce" : ((), (Text, Text));
 let selected_keys = selected_local | map((r, _) -> (r, (0, 0) range));
 let prior_operations = local_records | map((r, record : Record) -> (r, record.operation));
 let selections = selected_keys + prior_operations | lift;
-let selection_time = selections - (selections | delay((_, (_, (t))) -> (t, 1) add))
+let selection_time = selections - (selections | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
 
 -- Generate a fixed sequence of decimal digits from powers of ten, least

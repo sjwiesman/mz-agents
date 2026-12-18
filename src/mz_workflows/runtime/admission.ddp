@@ -437,7 +437,7 @@ let indexed_old = decisions | map((k, d : Decision) -> (d.id, (k, d.start, d.bod
 --   resolution_time  () -> that time
 --   finished         key -> reviewed Decision with the original start
 let resolved_at = resolved | lift;
-let resolution_time = resolved_at - (resolved_at | delay((_, (_, (t))) -> (t, 1) add))
+let resolution_time = resolved_at - (resolved_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
 let finished = indexed_old | join(resolutions, (id, ((k, start, body), (_, result, proof))) ->
     ((), (k, id, start, body, result, proof)))

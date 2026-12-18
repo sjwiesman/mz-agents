@@ -57,7 +57,7 @@ let remaining = capacity - used | sum;
 -- Subtract the scheduled copy at its deadline. The interval ends just
 -- before that time, so a quote arriving exactly then is too late. Early
 -- withdrawal cancels the scheduled copy. Join only affordable quotes.
-let expired = open_orders | delay((_, (_, _, _, _, end)) -> end);
+let expired = open_orders | delay((_, (_, _, _, _, end)) -> (end));
 let eligible = open_orders - expired;
 let offers = eligible(id, (lane, n, ceiling, rank, _))
     * prices(lane, (price, _)) * @le(price, ceiling)

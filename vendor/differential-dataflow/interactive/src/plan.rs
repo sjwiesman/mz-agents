@@ -8,13 +8,14 @@ use std::fmt::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use corgi::Shape;
+use crate::server::{HostTime, host_time};
 use crate::ir::{Lambda, LinearOp, Reducer};
 use crate::passes::{Config, Measurement, Pass, Timings};
 use std::time::Instant;
-use crate::scope_ir::{Item, Node, Program, Ref, RowShape, Scope, Source};
+use crate::scope_ir::{Access, Item, Node, Program, Ref, RowShape, Scope, Source};
 use crate::shapes::{self, CollShape, ItemShapes, ScopeShapes};
 
-/// The four preparation stages. Imports are assumed to use the producer's arrangement.
+/// The four preparation stages. A bound trace supplies its producer's arrangement.
 /// A stage whose pass is switched off still appears, unchanged, and says so.
 pub struct Report {
     pub stages: Vec<Stage>,
@@ -27,7 +28,7 @@ pub struct Report {
     /// Inferred exports for planning another program. Empty if preparation is incomplete.
     pub exports: BTreeMap<String, RowShape>,
     context: ddp::Context,
-    as_of: u64,
+    as_of: Vec<u64>,
 }
 
 /// One scope tree and its inferred shapes, before rendering.
@@ -48,7 +49,7 @@ pub fn report(text: &str, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Co
     report_at(text, source, passes, 0)
 }
 
-/// Plan with an explicit root as-of time, extended by zero lanes in nested scopes.
+/// Plan with an explicit root as-of time, extended by zero lanes in nested loops.
 pub fn report_at(text: &str, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, as_of: u64) -> Result<Report, String> {
     report_with_read_floor(text, &[], source, passes, |_| as_of)
 }
@@ -66,21 +67,33 @@ pub fn report_with_read_floor(
     passes: &Config,
     read_floor: impl FnOnce(&Program) -> u64,
 ) -> Result<Report, String> {
+    report_at_width(text, bindings, source, passes, 1, |p| Ok(host_time(read_floor(p))))
+}
+
+/// Plan at the same root width and import read floor as installation.
+/// The floor alone cannot supply the width because timestamps omit trailing zeros.
+pub fn report_at_width(
+    text: &str,
+    bindings: &[(&str, &str)],
+    source: &dyn Fn(&str) -> Option<RowShape>,
+    passes: &Config,
+    width: usize,
+    read_floor: impl FnOnce(&Program) -> Result<HostTime, String>,
+) -> Result<Report, String> {
     caught_report(|| {
         let start = Instant::now();
         let parsed = crate::parse::pipe::parse(text);
         let mut parsing = Measurement::default();
         parsing.record(start.elapsed(), 0);
         let start = Instant::now();
-        let mut program = crate::lower::lower_tree(parsed);
-        program.bind(bindings.iter().copied())?;
+        let program = crate::lower::lower_tree_at_width(parsed, bindings.iter().copied(), width)?;
         let mut lowering = Measurement::default();
         lowering.record(start.elapsed(), 0);
         let start = Instant::now();
         let context = ddp::Context::new(text);
         let mut context_time = Measurement::default();
         context_time.record(start.elapsed(), 0);
-        let as_of = read_floor(&program);
+        let as_of = read_floor(&program)?;
         let mut report = build_report(program, context, source, passes, as_of)?;
         report.parsing = parsing;
         report.timings.lowering = lowering;
@@ -92,11 +105,11 @@ pub fn report_with_read_floor(
 /// Prepare an already lowered program, such as an explanation rewrite.
 /// Parsed syntax is unavailable for this entry point.
 pub fn report_program(program: Program, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config) -> Result<Report, String> {
-    report_program_at(program, source, passes, 0)
+    report_program_at(program, source, passes, host_time(0))
 }
 
 /// Prepare an already lowered program with an explicit root as-of time.
-pub fn report_program_at(program: Program, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, as_of: u64) -> Result<Report, String> {
+pub fn report_program_at(program: Program, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, as_of: HostTime) -> Result<Report, String> {
     caught_report(|| build_report(program, ddp::Context::for_program(), source, passes, as_of))
 }
 
@@ -113,7 +126,10 @@ pub fn emit_ddp(text: &str, source: &dyn Fn(&str) -> Option<RowShape>, passes: &
     report(text, source, passes)?.emit_ddp()
 }
 
-fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, as_of: u64) -> Result<Report, String> {
+fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, as_of: HostTime) -> Result<Report, String> {
+    program.check_feedback()?;
+    let width = program.root_width();
+    if as_of.len() > width { return Err("root width must contain the as-of point".into()); }
     let mut catalog = BTreeMap::new();
     let mut unresolved = Vec::new();
     let mut problems = Vec::new();
@@ -140,10 +156,10 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
         _ => None,
     };
     let mut stages: Vec<Stage> = Vec::new();
-    let timings = crate::passes::run(&mut program, &resolve, passes, &crate::server::host_time(as_of), 1, &mut |name, program, changes| {
-        let previous = stages.last().map(|stage| &stage.program);
-        let changes = stage_changes(name, changes, previous, program, &resolve);
-        stages.push(stage(name, program.clone(), changes, &resolve));
+    let timings = crate::passes::run(&mut program, &resolve, passes, &as_of, &mut |name, program, changes| {
+        let mut next = stage(name, program.clone(), &resolve);
+        next.changes = stage_changes(name, changes, stages.last(), &next);
+        stages.push(next);
     });
     let live_traces: BTreeSet<_> = program.root.imports.iter().filter_map(|i| match &i.from {
         Source::Trace(name) => Some(name.as_str()), _ => None,
@@ -157,10 +173,12 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
             shape.map(|shape| (export.name.clone(), (shape.key, shape.val)))
         }).collect()
     } else { BTreeMap::new() };
+    let mut as_of = as_of.to_vec();
+    as_of.resize(width, 0);
     Ok(Report { stages, timings, parsing: Measurement::default(), context_time: Measurement::default(), unresolved, exports, context, as_of })
 }
 
-fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&Program>, after: &Program, source: &dyn Fn(&Source) -> Option<RowShape>) -> Vec<String> {
+fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&Stage>, after: &Stage) -> Vec<String> {
     use crate::passes::Change;
     let mut result = Vec::new();
     for change in changes {
@@ -176,11 +194,11 @@ fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&
             Change::Rewritten { .. } => {},
             Change::Masked(masked) => {
                 result.push(format!("{masked} field masks and map fusions"));
-                result.extend(changed_statements(before.unwrap(), after, source, "masked"));
+                result.extend(changed_statements(before.unwrap(), after, "masked"));
             }
             Change::AsOf(inserted) => {
                 result.push(format!("inserted {inserted} filters dropping G where continuing paths reach a strict half join"));
-                result.extend(changed_statements(before.unwrap(), after, source, "added as-of filter to"));
+                result.extend(changed_statements(before.unwrap(), after, "added as-of filter to"));
             }
             Change::NoProjection => result.push("no fields masked (the pass also returns zero for unsupported or rejected candidates)".into()),
             Change::Rejected => result.push(if name == "after projection" {
@@ -195,13 +213,14 @@ fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&
     result
 }
 
-fn stage(name: &'static str, program: Program, changes: Vec<String>, source: &dyn Fn(&Source) -> Option<RowShape>) -> Stage {
-    let (shapes, problems) = shapes::infer(&program, source, 1);
+fn stage(name: &'static str, program: Program, source: &dyn Fn(&Source) -> Option<RowShape>) -> Stage {
+    let (shapes, mut problems) = shapes::infer(&program, source);
+    if let Err(e) = program.root.check_indexes(None) { problems.conflicts.push(e); }
     let unresolved = program.root.imports.iter().filter_map(|import| match &import.from {
         Source::Trace(name) if source(&import.from).is_none() => Some(name.clone()),
         _ => None,
     }).collect();
-    Stage { name, program, shapes, changes, problems: problems.conflicts.into_iter().chain(problems.unknown).collect(), unresolved }
+    Stage { name, program, shapes, changes: Vec::new(), problems: problems.conflicts.into_iter().chain(problems.unknown).collect(), unresolved }
 }
 
 /// Display options. Evaluation is opt-in because registered words can be expensive.
@@ -246,8 +265,7 @@ impl Report {
     pub fn print_with(&self, options: PrintOptions) -> PrintedPlan {
         let start = Instant::now();
         let mut out = String::from("Not yet parseable DDP. Read-only plan report.\n");
-        out.push_str("Assumptions: trace imports use arrangements; projection enabled; as-of drop enabled.\n");
-        writeln!(out, "Imported histories advance to G = ({}, []); nested lanes are zero.", self.as_of).unwrap();
+        writeln!(out, "Imported histories advance to G = {:?}; nested lanes are zero.", self.as_of).unwrap();
         out.push_str("All updates must be at or beyond G. No frontier checks or installation.\n");
         out.push_str("Lambda checks compare compiled graphs, then generated rows if the graphs differ. Sampling is not a proof.\n");
         out.push_str("Other renderer internals are not shown. Type variant names and erased aliases are not retained.\n");
@@ -308,10 +326,10 @@ impl Stage {
         if options.lambda_source { out.push_str("Lambdas show diagnostic source; it may differ from the graph. Checks still use graph output.\n"); }
         else { out.push_str("Lambdas show compiled graphs as DDP expressions; graph fallbacks are marked.\n"); }
         for problem in &self.problems { writeln!(out, "Problem: {problem}").unwrap(); }
-        out.push_str("Renderer notes assume arranged trace imports.\n");
+        out.push_str("Trace imports share the producer's arrangement. Row readers can share a conversion.\n");
         let mut slots = Slots { options, counts: LambdaCounts::default(), notes: Vec::new() };
         let unresolved = self.unresolved.iter().cloned().collect();
-        print_scope(&self.program.root, &self.shapes, None, &unresolved, 0, "root", &mut slots, &mut out);
+        print_scope(&self.program.root, &self.shapes, None, &unresolved, 0, crate::level::Level::root(self.program.root_width()), "root", &mut slots, &mut out);
         for note in slots.notes { writeln!(out, "{note}").unwrap(); }
         writeln!(out, "Lambdas: {}", slots.counts.line()).unwrap();
         PrintedPlan { text: out, lambdas: slots.counts }
@@ -427,7 +445,7 @@ fn node(node: &Node, names: &Names) -> String {
 }
 
 // Slot inputs mirror shapes::linear_shapes and the join/reduce typing rules.
-fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, depth: usize, at: &str, slots: &mut Slots) -> String {
+fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, level: crate::level::Level, at: &str, slots: &mut Slots) -> String {
     match node {
         Node::Linear { input, ops } => {
             let mut input = shapes.of(input).map(|s| (s.key, s.val));
@@ -444,7 +462,7 @@ fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, depth: usize, 
                         format!("{name}({})", slots.lambda(l, shape, &format!("{at}/{name}[{i}]"))),
                     _ => name.into(),
                 });
-                input = input.and_then(|(k, v)| shapes::linear_shapes(std::slice::from_ref(op), k, v, crate::level::Level { root: 1, depth }).ok()?.pop());
+                input = input.and_then(|(k, v)| shapes::linear_shapes(std::slice::from_ref(op), k, v, level).ok()?.pop());
             }
             let Node::Linear { input, .. } = node else { unreachable!() };
             format!("{} | linear [ {} ]", names.of(input), printed.join(" | "))
@@ -465,65 +483,29 @@ fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, depth: usize, 
     }
 }
 
-#[derive(Clone, Copy)]
-enum Form { Rows, Arrangement, Unknown }
-impl Form {
-    fn text(self) -> &'static str { match self { Self::Rows => "rows", Self::Arrangement => "arrangement", Self::Unknown => "unknown" } }
+fn form(indexed: bool) -> &'static str {
+    if indexed { "arrangement" } else { "rows" }
 }
 
-fn form(r: &Ref, imports: &[Form], items: &[Form]) -> Form {
-    match r {
-        Ref::Local(i) => items[*i], Ref::Import(i) => imports[*i],
-        Ref::Var(_) | Ref::ChildExport(..) => Form::Rows,
-    }
+fn access_name(access: Access) -> &'static str {
+    match access { Access::Rows => "rows", Access::Index => "index", Access::Ensure => "arrange/reuse" }
 }
 
-// These are the representation choices in backend::render_scope, not a second renderer.
-fn item_form(node: &Node) -> Form {
-    match node {
-        Node::Arrange(_) => Form::Arrangement,
-        Node::Reduce { .. } => Form::Arrangement,
-        _ => Form::Rows,
-    }
-}
-
-/// Input reads, separating row streams from index reads (including arranging/reusing a value).
-fn reads(node: &Node) -> Vec<(&Ref, &'static str)> {
-    match node {
-        Node::Linear { input, .. } | Node::Inspect { input, .. } => vec![(input, "rows")],
-        Node::Concat(refs) => refs.iter().map(|r| (r, "rows")).collect(),
-        Node::Arrange(input) => vec![(input, "arrange/reuse")],
-        Node::Join { left, right, .. } => vec![(left, "index"), (right, "index")],
-        Node::HalfJoin { stream, arrangement, .. } => vec![(stream, "rows"), (arrangement, "index")],
-        Node::Reduce { input, .. } => vec![(input, "index")],
-    }
-}
-
-fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Form])>, unresolved: &BTreeSet<String>, depth: usize, path: &str, slots: &mut Slots, out: &mut String) {
+fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Item], &[bool])>, unresolved: &BTreeSet<String>, depth: usize, level: crate::level::Level, path: &str, slots: &mut Slots, out: &mut String) {
     let names = Names::new(scope);
     let indent = "  ".repeat(depth);
-    writeln!(out, "{indent}scope {} {{", quote(&scope.name)).unwrap();
-    let sources: Vec<_> = scope.imports.iter().enumerate().map(|(i, import)| {
-        match &import.from {
-            Source::Input(id) => (format!("input {id}"), Form::Rows),
-            Source::Trace(name) if unresolved.contains(name) => (format!("unresolved trace {} (shape, if known, is declared)", quote(name)), Form::Unknown),
-            Source::Trace(name) => (format!("trace {}", quote(name)), Form::Arrangement),
-            Source::Parent(r) => {
-                let (names, forms) = parent.expect("a nested scope has a parent");
-                (format!("parent {}", names.of(r)), forms[i])
-            }
-        }
-    }).collect();
-    let imports: Vec<_> = sources.iter().map(|(_, form)| *form).collect();
+    writeln!(out, "{indent}{} {} {{", if depth == 0 { "scope" } else { scope.kind.keyword() }, quote(&scope.name)).unwrap();
+    let imports = scope.import_indexes(parent.map(|(_, items, indexes)| (items, indexes)));
     let mut readers = vec![Vec::new(); imports.len()];
     for (j, item) in scope.items.iter().enumerate() {
         match item {
-            Item::Op(node) => for (r, mode) in reads(node) {
+            Item::Op(node) => for (r, access) in node.inputs() {
+                let mode = access_name(access);
                 if let Ref::Import(i) = r { readers[*i].push(format!("{} ({mode})", names.items[j])); }
             },
             Item::Sub(child) => for imp in &child.imports {
                 if let Source::Parent(Ref::Import(i)) = &imp.from {
-                    readers[*i].push(format!("scope {} import {} (pass through {})", quote(&child.name), quote(&imp.name), imports[*i].text()));
+                    readers[*i].push(format!("scope {} import {} (pass through {})", quote(&child.name), quote(&imp.name), form(imports[*i])));
                 }
             },
         }
@@ -533,53 +515,54 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Fo
     }
     for export in &scope.exports {
         if let Ref::Import(i) = &export.value {
-            readers[*i].push(format!("output {} ({})", quote(&export.name), if depth == 0 { "arrange/reuse" } else { "rows" }));
+            readers[*i].push(format!("output {} ({})", quote(&export.name), if depth == 0 { "arrange/reuse" } else if scope.kind == crate::scope_ir::ScopeKind::Region { "pass through" } else { "rows" }));
         }
     }
-    for (i, (source, form)) in sources.iter().enumerate() {
-        writeln!(out, "{indent}  {} = {source} : {}; arrives as {}", names.imports[i], shape(shapes.imports[i].clone()), form.text()).unwrap();
+    for (i, import) in scope.imports.iter().enumerate() {
+        let source = match &import.from {
+            Source::Input(id) => format!("input {id}"),
+            Source::Trace(name) if unresolved.contains(name) => format!("unresolved trace {} (shape, if known, is declared)", quote(name)),
+            Source::Trace(name) => format!("trace {}", quote(name)),
+            Source::Parent(r) => format!("parent {}", parent.expect("a nested scope has a parent").0.of(r)),
+        };
+        writeln!(out, "{indent}  {} = {source} : {}; arrives as {}", names.imports[i], shape(shapes.imports[i].clone()), form(imports[i])).unwrap();
         writeln!(out, "{indent}    readers: {}", if readers[i].is_empty() { "none".into() } else { readers[i].join(", ") }).unwrap();
     }
     for (i, var) in scope.vars.iter().enumerate() {
         writeln!(out, "{indent}  var {} : {}", quote(&var.name), shape(shapes.vars[i].clone())).unwrap();
     }
-    let mut forms = Vec::new();
     for (i, item) in scope.items.iter().enumerate() {
         match item {
             Item::Sub(child) => {
                 let ItemShapes::Sub(child_shapes) = &shapes.items[i] else { unreachable!() };
-                let entering: Vec<_> = child.imports.iter().map(|imp| match &imp.from {
-                    Source::Parent(r) => form(r, &imports, &forms), _ => Form::Unknown,
-                }).collect();
-                print_scope(child, child_shapes, Some((&names, &entering)), unresolved, depth + 1, &format!("{path}/{}", child.name), slots, out);
-                forms.push(Form::Rows);
+                print_scope(child, child_shapes, Some((&names, &scope.items, &imports)), unresolved, depth + 1, level.enter(child.kind), &format!("{path}/{}", child.name), slots, out);
             }
             Item::Op(op) => {
-                let repr = item_form(op);
-                writeln!(out, "{indent}  let {} [statement {}] = {}", names.items[i], quote(&label(scope, i)), printed_node(op, &names, shapes, depth, &format!("{path}/{}", names.items[i]), slots)).unwrap();
-                writeln!(out, "{indent}    : {}; output {}", shape(shapes.of(&Ref::Local(i))), repr.text()).unwrap();
-                for (r, mode) in reads(op) {
-                    let supplied = form(r, &imports, &forms);
-                    let conversion = match (mode, supplied) {
-                        ("rows", Form::Arrangement) => "flatten arrangement to rows",
-                        ("index" | "arrange/reuse", Form::Rows) => "build arrangement",
-                        ("index" | "arrange/reuse", Form::Arrangement) => "reuse arrangement",
-                        _ => supplied.text(),
+                writeln!(out, "{indent}  let {} [statement {}] = {}", names.items[i], quote(&label(scope, i)), printed_node(op, &names, shapes, level, &format!("{path}/{}", names.items[i]), slots)).unwrap();
+                writeln!(out, "{indent}    : {}; output {}", shape(shapes.of(&Ref::Local(i))), form(op.indexed())).unwrap();
+                for (r, access) in op.inputs() {
+                    let mode = access_name(access);
+                    let conversion = match (access, crate::scope_ir::indexed(&scope.items, &imports, r)) {
+                        (Access::Rows, true) => "flatten arrangement to rows",
+                        (Access::Rows, false) => "rows",
+                        (Access::Index, false) => "missing arrangement",
+                        (Access::Ensure, false) => "build arrangement",
+                        (Access::Index | Access::Ensure, true) => "reuse arrangement",
                     };
                     writeln!(out, "{indent}    reads {} as {mode}: {conversion}", names.of(r)).unwrap();
                 }
-                forms.push(repr);
             }
         }
     }
     for bind in &scope.binds {
-        writeln!(out, "{indent}  set {} = {}; feedback advances scope lane {depth} by 1", names.vars[bind.var], names.of(&bind.value)).unwrap();
+        let net = if level.depth == 0 { "arrange to net updates, then " } else { "" };
+        writeln!(out, "{indent}  set {} = {}; {net}feedback advances scope lane {} by 1", names.vars[bind.var], names.of(&bind.value), level.width() - 1).unwrap();
     }
     for (i, export) in scope.exports.iter().enumerate() {
-        let action = if depth > 0 { "read rows; leave scope and truncate its time coordinate" }
-        else { match form(&export.value, &imports, &forms) {
-            Form::Arrangement => "publish existing arrangement", Form::Rows => "build export arrangement", Form::Unknown => "export storage not shown",
-        }};
+        let action = if scope.kind == crate::scope_ir::ScopeKind::Loop { "read rows; leave scope and truncate its time coordinate" }
+        else if depth > 0 { form(crate::scope_ir::indexed(&scope.items, &imports, &export.value)) }
+        else if crate::scope_ir::indexed(&scope.items, &imports, &export.value) { "publish existing arrangement" }
+        else { "build export arrangement" };
         writeln!(out, "{indent}  output {} = {} : {}; renderer: {action}", quote(&export.name), names.of(&export.value), shape(shapes.exports[i].clone())).unwrap();
     }
     writeln!(out, "{indent}}}").unwrap();
@@ -592,7 +575,7 @@ struct Statement {
     lambdas: Vec<String>,
 }
 
-fn statements(program: &Program, source: &dyn Fn(&Source) -> Option<RowShape>) -> BTreeMap<String, Statement> {
+fn statements(stage: &Stage) -> BTreeMap<String, Statement> {
     fn visit(scope: &Scope, shapes: &ScopeShapes, path: &str, result: &mut BTreeMap<String, Statement>) {
         let names = Names::new(scope);
         for (i, item) in scope.items.iter().enumerate() {
@@ -615,15 +598,14 @@ fn statements(program: &Program, source: &dyn Fn(&Source) -> Option<RowShape>) -
             }
         }
     }
-    let (shapes, _) = shapes::infer(program, source, 1);
     let mut result = BTreeMap::new();
-    visit(&program.root, &shapes, "root", &mut result);
+    visit(&stage.program.root, &stage.shapes, "root", &mut result);
     result
 }
 
-fn changed_statements(before: &Program, after: &Program, source: &dyn Fn(&Source) -> Option<RowShape>, action: &str) -> Vec<String> {
-    let before = statements(before, source);
-    let after = statements(after, source);
+fn changed_statements(before: &Stage, after: &Stage, action: &str) -> Vec<String> {
+    let before = statements(before);
+    let after = statements(after);
     let mut changes = Vec::new();
     for (name, next) in &after {
         if let Some(prev) = before.get(name) {

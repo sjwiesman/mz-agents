@@ -186,7 +186,7 @@ let receipts = previous_receipts + keep_receipts;
 -- expiring carries the original Record through delay. Retraction must
 -- remove those exact bytes, even if the resource has since been reused.
 let expiring = receipts | filter((_, r : Record) -> (r.expires, 0) gt);
-let active = receipts - (expiring | delay((_, r : Record) -> r.expires));
+let active = receipts - (expiring | delay((_, r : Record) -> (r.expires)));
 set records = active;
 
 -- 5. When is an old refusal still useful?

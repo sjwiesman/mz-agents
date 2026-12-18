@@ -29,7 +29,6 @@
 //! columns) still appear outside this module, in the shapes pass and the runtime; this module is
 //! where the language is chosen, not yet where it is abstracted.
 
-use crate::runtime::publication;
 use corgi::{ArithOp, Builder, CmpOp, Graph, NumOp, Op, Pred, Scalar, Shape, Handle, Heap};
 
 pub(crate) mod print;
@@ -299,12 +298,6 @@ pub fn lookup(name: &str) -> Option<Function> {
 
 type Res<T> = Result<T, String>;
 
-/// The total-order key of an `f64`, as corgi's `Scalar::Float` holds a float constant.
-fn float_key(f: f64) -> u64 {
-    let bits = f.to_bits();
-    if bits >> 63 == 1 { !bits } else { bits ^ (1 << 63) }
-}
-
 /// DDIR's Float functions past corgi's arithmetic, as words over their input: the argument, or the
 /// tuple of the two arguments. `fabs`, `fmin`, `fmax` and the comparisons are compositions of corgi
 /// ops; the rest are host kernels ([`float_kernels`]).
@@ -354,7 +347,7 @@ impl FloatWord {
             }
             FloatWord::Compare { pred, swap, negate } => {
                 let (x, y) = (b.add(Op::Field(0), vec![input]), b.add(Op::Field(1), vec![input]));
-                let zero = publication::build(|h| h.f64(vec![0.0]));
+                let zero = corgi::build(|h| h.f64(vec![0.0])).unwrap();
                 let zero = b.add(Op::Lit(zero), vec![input]);
                 let (cx, cy) = (fold_negative_zero(b, x, zero), fold_negative_zero(b, y, zero));
                 let p = b.tuple(if swap { vec![cy, cx] } else { vec![cx, cy] });
@@ -382,12 +375,12 @@ fn float_abs(b: &mut Builder<NumOp>, x: usize) -> usize {
 /// +inf in the total order.
 fn is_nan(b: &mut Builder<NumOp>, x: usize) -> usize {
     let abs = float_abs(b, x);
-    b.add(CmpOp::RelImm(Pred::Gt, Scalar::Float(float_key(f64::INFINITY))), vec![abs])
+    b.add(CmpOp::RelImm(Pred::Gt, Scalar::float(f64::INFINITY)), vec![abs])
 }
 
 /// Replace `-0.0` by `zero`, a column of `0.0`, in a float leaf.
 fn fold_negative_zero(b: &mut Builder<NumOp>, x: usize, zero: usize) -> usize {
-    let is_negative_zero = b.add(CmpOp::RelImm(Pred::Eq, Scalar::Float(float_key(-0.0))), vec![x]);
+    let is_negative_zero = b.add(CmpOp::RelImm(Pred::Eq, Scalar::float(-0.0)), vec![x]);
     let choices = b.tuple(vec![is_negative_zero, zero, x]);
     b.add(Op::Select, vec![choices])
 }
@@ -427,19 +420,13 @@ pub(crate) fn compile_reduce(lambda: &Lambda, kshape: &Shape, vshape: &Shape) ->
 }
 
 /// Compile a `JoinFunction`'s lambda → a `List` column of `((key, val), time, diff)`, one list per
-/// input row, with `time` a tuple of `width` `Int`s, or one `Int` when `width` is one. Any other
+/// input row, with `time` a tuple of `width` `Int`s. Any other
 /// shape is the type error: the backend explodes the column structurally and joins the time lanes
 /// into the rows' times.
 pub(crate) fn compile_join_function(lambda: &Lambda, kshape: &Shape, vshape: &Shape, width: usize) -> Res<Graph<NumOp>> {
     let (g, out) = slot_graph(lambda, &[kshape.clone(), vshape.clone()])?;
-    if let Shape::List(elem) = &out {
-        if let Shape::Prod(fs) = &**elem {
-            if fs.len() == 3 && matches!(&fs[0], Shape::Prod(kv) if kv.len() == 2) && crate::shapes::writes_time(&fs[1], width) && fs[2] == Shape::Int {
-                return Ok(g.graph().clone());
-            }
-        }
-    }
-    Err(format!("join_function output is not a list of ((key, val), time, diff) with {width} time coordinates: {out}"))
+    crate::shapes::join_function_output(&out, width)?;
+    Ok(g.graph().clone())
 }
 
 /// Compile a `Filter` predicate → a mask column (nonzero keeps the row). A predicate must be an
@@ -617,13 +604,14 @@ mod float_kernels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::publication::{Root, fixtures as f};
+    use corgi::Root;
+    use crate::runtime::fixtures as f;
 
     /// `body`, a lambda body over the floats `a` and `b` in the base scope, on each pair.
     fn floats(body: &str, pairs: &[(f64, f64)]) -> Root {
         let lambda = Lambda::new(format!("let (a, b) = input in {body}"), &base_scope());
         let (a, b) = pairs.iter().copied().unzip();
-        f::eval(lambda.graph().unwrap(), f::product(vec![f::floats(a), f::floats(b)]))
+        corgi::eval_graph(lambda.graph().unwrap(), f::product(vec![f::floats(a), f::floats(b)]))
     }
 
     /// Every pair of these floats: signed zeros, infinities, and both signs of NaN.

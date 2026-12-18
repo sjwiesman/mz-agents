@@ -9,7 +9,7 @@
 //! The clone-with-lifts is the foundation the rewrite's witness and
 //! forward copies are built from. `clone_into` clones an original
 //! program's scopes into an output scope under construction; every nested
-//! scope additionally lifts its round into each internal collection and exports it, so
+//! loop additionally lifts its round into each internal collection and exports it, so
 //! every value-producing site in the subtree has a "host-visible" form — its
 //! value as `(V, chain…)`, the user's value whole and then its user-iter
 //! coordinates, innermost first — at the
@@ -21,7 +21,8 @@
 //! of the depth structurally.
 
 use crate::ir::LinearOp;
-use crate::scope_ir::{Bind, Export, Import, Item, Node, Program, Ref, Scope, Source, Var};
+use crate::level::Level;
+use crate::scope_ir::{Bind, Export, Import, Item, Node, Program, Ref, Scope, ScopeKind, Source, Var};
 
 /// A value-producing site in an original tree: the `path` of `Sub` item
 /// indices from the root, then the site within that scope. Sites are ops and
@@ -47,14 +48,14 @@ pub(crate) enum Site {
 /// keep meaning); nested scopes gain lifted `$host:` exports after them.
 /// Returns the host-visible ref at the `out` level for every site in the
 /// subtree.
-fn clone_into(orig: &Scope, out: &mut Scope, import_map: &[Ref]) -> Vec<(Addr, Ref)> {
-    clone_rec(orig, out, import_map, &[], false)
+fn clone_into(orig: &Scope, out: &mut Scope, import_map: &[Ref], width: usize) -> Vec<(Addr, Ref)> {
+    clone_rec(orig, out, import_map, &[], Level::root(width), false)
 }
 
 /// As [`clone_into`], for the forward clone inside the explanation loop: each lambda's time
-/// gains that loop's round after the epoch.
-fn clone_forward(orig: &Scope, out: &mut Scope, import_map: &[Ref]) -> Vec<(Addr, Ref)> {
-    clone_rec(orig, out, import_map, &[], true)
+/// gains that loop's round after the root coordinates.
+fn clone_forward(orig: &Scope, out: &mut Scope, import_map: &[Ref], width: usize) -> Vec<(Addr, Ref)> {
+    clone_rec(orig, out, import_map, &[], Level::root(width), true)
 }
 
 /// The identity check: a program cloned into a fresh root computes the same
@@ -62,13 +63,12 @@ fn clone_forward(orig: &Scope, out: &mut Scope, import_map: &[Ref]) -> Vec<(Addr
 /// unconsumed). Pinned by the `clone_identity_preserves_*` tests.
 pub fn clone_identity(p: &Program) -> Program {
     let mut out = Scope {
-        name: p.root.name.clone(),
         imports: p.root.imports.clone(),
-        ..Scope::default()
+        ..Scope::new(ScopeKind::Region, &p.root.name)
     };
     let import_map: Vec<Ref> = (0..out.imports.len()).map(Ref::Import).collect();
-    let _visible = clone_into(&p.root, &mut out, &import_map);
-    Program { root: out }
+    let _visible = clone_into(&p.root, &mut out, &import_map, p.root_width());
+    Program::new(out, p.root_width())
 }
 
 fn map_ref(r: &Ref, locals: &[Option<Ref>], subs: &[Option<usize>], import_map: &[Ref], var_base: usize) -> Ref {
@@ -92,7 +92,7 @@ fn clone_node(node: &Node, m: impl Fn(&Ref) -> Ref) -> Node {
     }
 }
 
-fn clone_rec(orig: &Scope, out: &mut Scope, import_map: &[Ref], path: &[usize], forward: bool) -> Vec<(Addr, Ref)> {
+fn clone_rec(orig: &Scope, out: &mut Scope, import_map: &[Ref], path: &[usize], level: Level, forward: bool) -> Vec<(Addr, Ref)> {
     let addr = |site: Site| Addr { path: path.to_vec(), site };
     let mut visible: Vec<(Addr, Ref)> = Vec::new();
 
@@ -115,11 +115,11 @@ fn clone_rec(orig: &Scope, out: &mut Scope, import_map: &[Ref], path: &[usize], 
                     if let Node::Linear { ops, .. } = &mut cloned {
                         for op in ops {
                             if let LinearOp::JoinFunction(lambda) = op {
-                                // Epoch, explanation round, then the original loop coordinates.
+                                // Root coordinates, explanation round, then user loops.
                                 // Zero leaves the explanation round unchanged.
                                 *lambda = slot(2, &[(lambda, tup(vec![var(0), var(1)]))], |out| {
-                                    let mut time = vec!["t.0".into(), "0".into()];
-                                    time.extend((1..=path.len()).map(|j| format!("t.{j}")));
+                                    let mut time: Vec<_> = (0..level.width()).map(|j| format!("t.{j}")).collect();
+                                    time.insert(level.root, "0".into());
                                     format!("{} map ((row, t, d) -> (row, {}, d))", out[0], tup(time))
                                 });
                             }
@@ -160,15 +160,14 @@ fn clone_rec(orig: &Scope, out: &mut Scope, import_map: &[Ref], path: &[usize], 
                     },
                 }).collect();
                 let mut child_out = Scope {
-                    name: child.name.clone(),
                     imports: cloned_imports,
-                    ..Scope::default()
+                    ..Scope::new(child.kind, &child.name)
                 };
                 // Inside the child, its imports map to themselves (same order).
                 let ident: Vec<Ref> = (0..child.imports.len()).map(Ref::Import).collect();
                 let mut child_path = path.to_vec();
                 child_path.push(i);
-                let child_visible = clone_rec(child, &mut child_out, &ident, &child_path, forward);
+                let child_visible = clone_rec(child, &mut child_out, &ident, &child_path, level.enter(child.kind), forward);
 
                 // Lift each subtree site at this scope's exit and export it:
                 // the lift folds this scope's iteration coordinate into the
@@ -178,9 +177,9 @@ fn clone_rec(orig: &Scope, out: &mut Scope, import_map: &[Ref], path: &[usize], 
                 // lifts extend it to `(V, chain…)` with `V` whole.
                 //
                 // The fold is `lift` and then a map that keeps the value's fields and the time's
-                // last coordinate, which is this scope's round. Times here have one root
-                // coordinate, the forward clone's explanation round if `forward`, and one per scope.
-                let round = format!("v.1.{}", child_path.len() + usize::from(forward));
+                // last coordinate, which is this scope's round. The child loop appends its
+                // round after the parent time, including any explanation round.
+                let round = format!("v.1.{}", level.width() + usize::from(forward));
                 let sub_idx = out.items.len();
                 for (a, vref) in child_visible {
                     let vref = if a.path == child_path {
@@ -190,17 +189,22 @@ fn clone_rec(orig: &Scope, out: &mut Scope, import_map: &[Ref], path: &[usize], 
                     } else {
                         vref
                     };
-                    // The value is `(V)` and one coordinate for each deeper exit.
-                    let width = 1 + a.path.len() - child_path.len();
-                    let mut fields: Vec<String> = (0..width).map(|j| format!("v.0.{j}")).collect();
-                    fields.push(round.clone());
-                    let fold = LinearOp::Project(projection(var(0), tup(fields), 2));
-                    let lift_idx = child_out.items.len();
-                    child_out.items.push(Item::Op(Node::Linear { input: vref, ops: vec![LinearOp::Lift, fold] }));
+                    let value = if child.kind == ScopeKind::Loop {
+                        // The value is `(V)` and one coordinate for each deeper loop.
+                        let width = 1 + loop_depth(child, &a.path[child_path.len()..]);
+                        let mut fields: Vec<String> = (0..width).map(|j| format!("v.0.{j}")).collect();
+                        fields.push(round.clone());
+                        let fold = LinearOp::Project(projection(var(0), tup(fields), 2));
+                        let lift_idx = child_out.items.len();
+                        child_out.items.push(Item::Op(Node::Linear { input: vref, ops: vec![LinearOp::Lift, fold] }));
+                        Ref::Local(lift_idx)
+                    } else {
+                        vref
+                    };
                     let export_idx = child_out.exports.len();
                     child_out.exports.push(Export {
                         name: format!("$host:{}", export_idx),
-                        value: Ref::Local(lift_idx),
+                        value,
                         shape: None,
                     });
                     visible.push((a, Ref::ChildExport(sub_idx, export_idx)));
@@ -251,33 +255,30 @@ fn target_path(target: &Target) -> &[usize] {
     match target { Target::Site(a) => &a.path, Target::Source(_) => &[] }
 }
 
-/// How many enclosing scopes the scopes at `a` and `b` share.
-fn common_len(a: &[usize], b: &[usize]) -> usize {
-    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+/// A site address includes regions, but the demand chain has one round per loop.
+fn loop_depth(scope: &Scope, path: &[usize]) -> usize {
+    scope_at(scope, path).1
 }
 
-/// How many of the chain coordinates of demand in the scope at `from` a target in the scope at
-/// `to` can be compared with. A chain's coordinates are the rounds of the scopes enclosing `from`,
-/// innermost first, and a target outside one of them (in a sibling scope, say) has rounds of its
-/// own that those do not measure: only the coordinates of the scopes the two share count.
-fn shared_len(from: &[usize], to: &[usize]) -> usize {
-    let shared = common_len(from, to);
-    if shared >= from.len().min(to.len()) { from.len() } else { shared }
+/// A lookup can compare all rounds along a common chain. Across sibling
+/// loops it can compare only the rounds of their shared enclosing loops.
+fn shared_len(root: &Scope, from: &[usize], to: &[usize]) -> usize {
+    let common = from.iter().zip(to).take_while(|(x, y)| x == y).count();
+    let shared = loop_depth(root, &from[..common]);
+    if shared == loop_depth(root, to) { loop_depth(root, from) } else { shared }
 }
 
-/// Demand `dep`, in the scope at `from`, keeping only the outermost `keep` chain coordinates.
-fn outer(ex: &mut Sb, dep: Ref, from: &[usize], keep: usize) -> (Ref, usize) {
-    if keep == from.len() { return (dep, keep); }
+/// Keep only the outermost `keep` chain coordinates of demand `dep`.
+fn outer(ex: &mut Sb, dep: Ref, depth: usize, keep: usize) -> (Ref, usize) {
+    if keep == depth { return (dep, keep); }
     let mut val = vec![f(1, 0)];
-    val.extend(fidx(1, 1 + from.len() - keep, 1 + from.len()));
-    val.push(f(1, 1 + from.len()));
+    val.extend(fidx(1, 1 + depth - keep, 1 + depth));
+    val.push(f(1, 1 + depth));
     (ex.project(dep, projection(var(0), tup(val), 2)), keep)
 }
 
-/// Demand `dep`, in the scope at `from`, for a lookup against a target in the scope at `to`, and
-/// its chain length: see [`shared_len`].
-fn align(ex: &mut Sb, dep: Ref, from: &[usize], to: &[usize]) -> (Ref, usize) {
-    outer(ex, dep, from, shared_len(from, to))
+fn align(root: &Scope, ex: &mut Sb, dep: Ref, from: &[usize], to: &[usize]) -> (Ref, usize) {
+    outer(ex, dep, loop_depth(root, from), shared_len(root, from, to))
 }
 
 /// What a reference ultimately names: a value-producing site, or one of the
@@ -289,13 +290,15 @@ enum Target {
     Source(usize),
 }
 
-fn scope_at<'a>(root: &'a Scope, path: &[usize]) -> &'a Scope {
+fn scope_at<'a>(root: &'a Scope, path: &[usize]) -> (&'a Scope, usize) {
     let mut s = root;
+    let mut depth = 0;
     for &i in path {
         let Item::Sub(c) = &s.items[i] else { panic!("scope_at: path step is not a Sub") };
         s = c;
+        depth += usize::from(s.kind == ScopeKind::Loop);
     }
-    s
+    (s, depth)
 }
 
 /// Resolve `r`, a reference within the scope at `path`, to its target,
@@ -309,7 +312,7 @@ fn resolve(root: &Scope, path: &[usize], r: &Ref) -> Target {
                 Target::Source(*k)
             } else {
                 let parent_path = &path[..path.len() - 1];
-                let scope = scope_at(root, path);
+                let (scope, _) = scope_at(root, path);
                 match &scope.imports[*k].from {
                     Source::Parent(pr) => resolve(root, parent_path, pr),
                     _ => unreachable!("non-root scope with external source"),
@@ -319,7 +322,7 @@ fn resolve(root: &Scope, path: &[usize], r: &Ref) -> Target {
         Ref::ChildExport(c, j) => {
             let mut child_path = path.to_vec();
             child_path.push(*c);
-            let child = scope_at(root, &child_path);
+            let (child, _) = scope_at(root, &child_path);
             resolve(root, &child_path, &child.exports[*j].value.clone())
         }
     }
@@ -363,7 +366,7 @@ struct Sb {
 }
 
 impl Sb {
-    fn new(name: &str) -> Self { Sb { s: Scope { name: name.into(), ..Scope::default() }, debug: false } }
+    fn new(kind: ScopeKind, name: &str) -> Self { Sb { s: Scope::new(kind, name), debug: false } }
     fn op(&mut self, n: Node) -> Ref {
         let i = self.s.items.len();
         self.s.items.push(Item::Op(n));
@@ -529,9 +532,9 @@ impl Sb {
 
     /// Evaluate the list as data, pairing each output with its source row, chain and time.
     /// Demand the source when chain_in joined with that time is <= chain_out. Only loop
-    /// coordinates in the demand's chain are compared; dropping the epoch and other
+    /// coordinates in the demand's chain are compared; dropping the root and other
     /// coordinates can widen an explanation but cannot omit a contributing row.
-    fn emit_lookup_join_function(&mut self, dep_y: Ref, side: &Side, out_len: usize, lambda: &Lambda) -> Ref {
+    fn emit_lookup_join_function(&mut self, dep_y: Ref, side: &Side, out_len: usize, lambda: &Lambda, root_width: usize) -> Ref {
         let in_len = side.user_len;
         let src = self.concat(vec![side.witness.clone(), side.forward.clone()]);
         let rekeyed = self.project(src, projection(tup(vec![var(0), var(1)]), tup(Vec::new()), 2));
@@ -551,7 +554,7 @@ impl Sb {
         let joined = self.join(dep_keyed, pair, projection(format!("{source}.0"), tup(wide), 3));
         let filtered = match <Val as RowModel>::time_le(in_len, out_len) { Some(c) => self.filter(joined, c), None => joined };
         let time = f(1, in_len + out_len + 2);
-        let cond = and_all((0..out_len).map(|j| le(format!("{time}.{}", out_len - j), f(1, 1 + in_len + j))).collect());
+        let cond = and_all((0..out_len).map(|j| le(format!("{time}.{}", root_width + out_len - 1 - j), f(1, 1 + in_len + j))).collect());
         let filtered = match cond { Some(c) => self.filter(filtered, predicate(c)), None => filtered };
         self.project(filtered, <Val as RowModel>::strip(in_len, out_len, in_len))
     }
@@ -727,8 +730,7 @@ impl RowModel for Val {
 
 /// The shape of a query row against `p`'s first export, `(key, (val, q))`,
 /// when the export's shape follows from `p`'s declared sources.
-fn query_shape(p: &Program) -> Option<(corgi::Shape, corgi::Shape)> {
-    let (shapes, _) = crate::shapes::infer(p, &|_| None, 1);
+fn query_shape(shapes: &crate::shapes::ScopeShapes) -> Option<(corgi::Shape, corgi::Shape)> {
     let export = shapes.exports.first()?.clone()?;
     Some((export.key, corgi::Shape::Prod(vec![export.val, corgi::Shape::Int])))
 }
@@ -739,43 +741,50 @@ pub fn explain(p: &Program) -> Program {
     explain_with(p, Options::default())
 }
 
-/// `p`, with each root `join_function` that writes a bare integer time rewritten to write the
-/// one-coordinate tuple, which is the form explain's rules read. Only the root scope at one root
-/// coordinate has one-coordinate times; a site whose shapes are unknown is left as it is.
-fn tuple_bare_times(p: &Program) -> Program {
-    let mut p = p.clone();
-    let (shapes, _) = crate::shapes::infer(&p, &|_| None, 1);
-    for item in &mut p.root.items {
-        let Item::Op(Node::Linear { input, ops }) = item else { continue };
-        let Some(c) = shapes.of(input) else { continue };
-        let Ok(steps) = crate::shapes::linear_shapes(ops, c.key, c.val, crate::level::Level::root(1)) else { continue };
-        for (op, (k, v)) in ops.iter_mut().zip(steps) {
-            let LinearOp::JoinFunction(lambda) = op else { continue };
-            let bare = matches!(crate::lambda::slot_shape(lambda, &[k, v]),
-                Ok(corgi::Shape::List(e)) if matches!(&*e, corgi::Shape::Prod(fs) if fs.len() == 3 && fs[1] == corgi::Shape::Int));
-            if bare {
-                *lambda = slot(2, &[(lambda, tup(vec![var(0), var(1)]))], |out| format!("{} map ((row, t, d) -> (row, (t), d))", out[0]));
+/// Mark the root imports read through an index anywhere in the original tree.
+fn mark_index_readers(root: &Scope, scope: &Scope, path: &mut Vec<usize>, needed: &mut [bool]) {
+    for (i, item) in scope.items.iter().enumerate() {
+        match item {
+            Item::Sub(child) => {
+                path.push(i);
+                mark_index_readers(root, child, path, needed);
+                path.pop();
+            }
+            Item::Op(node) => {
+                for (r, access) in node.inputs() {
+                    if access != crate::scope_ir::Access::Index { continue; }
+                    if let Target::Source(k) = resolve(root, path, r) { needed[k] = true; }
+                }
             }
         }
     }
-    p
 }
 
 /// [`explain`], with [`Options`].
 pub fn explain_with(p: &Program, options: Options) -> Program {
-    assert!(p.root.vars.is_empty(), "explain does not cover feedback variables at a program's root");
-    let p = &tuple_bare_times(p);
+    try_explain_with(p, options).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Report shape conflicts in the original program before rewriting it.
+/// The explanation loop inserts one coordinate between the root coordinates and all user loops.
+/// As in [`explain_with`], unsupported operators can still panic.
+pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String> {
+    let width = p.root_width();
+    assert!(p.root.root_feedback().is_none(), "explain does not cover feedback variables at a program's root");
+    let (shapes, problems) = crate::shapes::infer(p, &|_| None);
+    // Otherwise a bad time can appear as a missing shape on the generated query input.
+    if !problems.conflicts.is_empty() { return Err(format!("explain: {}", problems.conflicts.join("; "))); }
     let n_sources = p.root.imports.len();
     let query = crate::scope_ir::InputId::Name("query".into());
     assert!(p.root.imports.iter().all(|imp| imp.from != Source::Input(query.clone())), "explain labels its query input `query`, which the program uses");
 
     // ---- output root: original sources + query input + witness clone ----
-    let mut root = Sb::new(&p.root.name);
+    let mut root = Sb::new(ScopeKind::Region, &p.root.name);
     root.s.imports = p.root.imports.clone();
     let src_refs: Vec<Ref> = (0..n_sources).map(Ref::Import).collect();
     let query_ref = root.import("query".into(), Source::Input(query));
-    if let Ref::Import(q) = query_ref { root.s.imports[q].shape = query_shape(p); }
-    let witness: BTreeMap<Addr, Ref> = clone_into(&p.root, &mut root.s, &src_refs).into_iter().collect();
+    if let Ref::Import(q) = query_ref { root.s.imports[q].shape = query_shape(&shapes); }
+    let witness: BTreeMap<Addr, Ref> = clone_into(&p.root, &mut root.s, &src_refs, width).into_iter().collect();
     // The witness clone re-exported the original program's exports; the
     // explain output's exports are the demand sets only.
     root.s.exports.clear();
@@ -783,7 +792,7 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
     // ---- explain scope ----
     // Root-level host forms and the sources are the user's rows, which enter
     // the envelope here; a nested host form was lifted into it on export.
-    let mut ex = Sb::new("explain");
+    let mut ex = Sb::new(ScopeKind::Loop, "explain");
     ex.debug = options.debug_inspects;
     let ex_src: Vec<Ref> = (0..n_sources)
         .map(|k| ex.import(format!("$src:{}", k), Source::Parent(src_refs[k].clone())))
@@ -809,27 +818,32 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
         if let Ref::Var(i) = v { ex.s.vars[i].shape = p.root.imports[k].shape.clone(); }
         v
     }).collect();
-    let fwd_inputs: Vec<Ref> = (0..n_sources).map(|k| ex.restrict(ex_src[k].clone(), dsets[k].clone())).collect();
+    // Restrict returns rows, even when the original input supplied an index.
+    // Follow the original readers through imports and re-exports, so all
+    // readers of the same restricted source share one explicit arrangement.
+    let mut needs_index = vec![false; n_sources];
+    mark_index_readers(&p.root, &p.root, &mut Vec::new(), &mut needs_index);
+    let fwd_inputs: Vec<Ref> = (0..n_sources).map(|k| {
+        let rows = ex.restrict(ex_src[k].clone(), dsets[k].clone());
+        if needs_index[k] { ex.op(Node::Arrange(rows)) } else { rows }
+    }).collect();
     let fwd_env: Vec<Ref> = fwd_inputs.iter().map(|r| { let env = ex.project(r.clone(), envelope()); ex.presence(env) }).collect();
-    let forward: BTreeMap<Addr, Ref> = clone_forward(&p.root, &mut ex.s, &fwd_inputs).into_iter()
+    let forward: BTreeMap<Addr, Ref> = clone_forward(&p.root, &mut ex.s, &fwd_inputs, width).into_iter()
         .map(|(a, r)| { let host = if a.path.is_empty() { ex.project(r, envelope()) } else { r }; (a, ex.presence(host)) })
         .collect();
     ex.s.exports.clear();
 
     // Pre-allocated demand variables for the original feedback vars (forward
     // cycles induce backward cycles that need a Variable to close).
-    let mut var_addrs: Vec<Addr> = Vec::new();
-    collect_var_addrs(&p.root, &[], &mut var_addrs);
     let mut demand: BTreeMap<Addr, Ref> = BTreeMap::new();
     // A demand variable no query reaches is bound only to demand derived from itself, which says
     // nothing of its shape: it declares the shape of the variable's rows as demand,
-    // `(K, (V, chain…, q))`, with a coordinate per scope enclosing it.
-    let (shapes, _) = crate::shapes::infer(p, &|_| None, 1);
-    for a in &var_addrs {
+    // `(K, (V, chain…, q))`, with a coordinate per loop enclosing it.
+    for a in witness.keys().filter(|a| matches!(a.site, Site::Var(_))) {
         let dv = ex.variable(&format!("demand_var_{:?}_{:?}", a.path, a.site));
         if let (Ref::Var(i), Site::Var(v)) = (&dv, &a.site) {
             if let Some(user) = shapes.at(&a.path).vars[*v].clone() {
-                let fields = std::iter::once(user.val).chain(std::iter::repeat_n(corgi::Shape::Int, a.path.len() + 1)).collect();
+                let fields = std::iter::once(user.val).chain(std::iter::repeat_n(corgi::Shape::Int, loop_depth(&p.root, &a.path) + 1)).collect();
                 ex.s.vars[*i].shape = Some((user.key, corgi::Shape::Prod(fields)));
             }
         }
@@ -838,6 +852,7 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
 
     // The reverse walk.
     let mut rev = Reverse {
+        root_width: width,
         orig: &p.root,
         wit: &wit,
         fwd: &forward,
@@ -886,24 +901,12 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
     for (name, j) in demand_exports {
         root.export(name, Ref::ChildExport(ex_idx, j));
     }
-    Program { root: root.s }
-}
-
-fn collect_var_addrs(s: &Scope, path: &[usize], out: &mut Vec<Addr>) {
-    for v in 0..s.vars.len() {
-        out.push(Addr { path: path.to_vec(), site: Site::Var(v) });
-    }
-    for (i, item) in s.items.iter().enumerate() {
-        if let Item::Sub(c) = item {
-            let mut cp = path.to_vec();
-            cp.push(i);
-            collect_var_addrs(c, &cp, out);
-        }
-    }
+    Ok(Program::new(root.s, width))
 }
 
 /// State for the reverse walk: demand refs per site, contributions per target.
 struct Reverse<'a> {
+    root_width: usize,
     orig: &'a Scope,
     wit: &'a BTreeMap<Addr, Ref>,
     fwd: &'a BTreeMap<Addr, Ref>,
@@ -919,7 +922,7 @@ impl<'a> Reverse<'a> {
             Target::Site(a) => Side {
                 witness: self.wit[a].clone(),
                 forward: self.fwd[a].clone(),
-                user_len: a.path.len(),
+                user_len: loop_depth(self.orig, &a.path),
             },
             Target::Source(k) => Side {
                 witness: self.src_env[*k].clone(),
@@ -936,7 +939,7 @@ impl<'a> Reverse<'a> {
         if target_path(target) == from {
             contrib
         } else {
-            let (contrib, from_len) = align(ex, contrib, from, target_path(target));
+            let (contrib, from_len) = align(self.orig, ex, contrib, from, target_path(target));
             let side = self.side(target);
             ex.emit_lookup_shape_preserving(contrib, &side, from_len)
         }
@@ -955,7 +958,7 @@ impl<'a> Reverse<'a> {
         for b in &s.binds {
             let var_addr = Addr { path: path.to_vec(), site: Site::Var(b.var) };
             let dv = self.demand[&var_addr].clone();
-            let var_user_len = path.len();
+            let var_user_len = loop_depth(self.orig, path);
             let filtered = match <Val as RowModel>::bind_filter() {
                 Some(c) => ex.filter(dv, c),
                 None => dv,
@@ -1012,7 +1015,7 @@ impl<'a> Reverse<'a> {
                         let target = resolve(self.orig, path, input);
                         let side = self.side(&target);
                         let proj = slot(2, &[(proj, tup(vec![var(0), f(1, 0)]))], |out| out[0].clone());
-                        let (dep, out_len) = align(ex, dep_this, path, target_path(&target));
+                        let (dep, out_len) = align(self.orig, ex, dep_this, path, target_path(&target));
                         let contrib = ex.emit_lookup_lossy(dep, &side, out_len, &proj);
                         self.contribs.entry(target).or_default().push(contrib);
                     }
@@ -1029,15 +1032,15 @@ impl<'a> Reverse<'a> {
                     LinearOp::JoinFunction(lambda) => {
                         let target = resolve(self.orig, path, input);
                         let side = self.side(&target);
-                        let (dep, out_len) = align(ex, dep_this, path, target_path(&target));
-                        let contrib = ex.emit_lookup_join_function(dep, &side, out_len, lambda);
+                        let (dep, out_len) = align(self.orig, ex, dep_this, path, target_path(&target));
+                        let contrib = ex.emit_lookup_join_function(dep, &side, out_len, lambda, self.root_width);
                         self.contribs.entry(target).or_default().push(contrib);
                     }
                     LinearOp::FlatMap(list) => {
                         let target = resolve(self.orig, path, input);
                         let side = self.side(&target);
                         let list = slot(2, &[(list, tup(vec![f(0, 0), var(1)]))], |out| out[0].clone());
-                        let (dep, out_len) = align(ex, dep_this, path, target_path(&target));
+                        let (dep, out_len) = align(self.orig, ex, dep_this, path, target_path(&target));
                         let contrib = ex.emit_lookup_flatmap(dep, &side, out_len, &list);
                         self.contribs.entry(target).or_default().push(contrib);
                     }
@@ -1047,7 +1050,7 @@ impl<'a> Reverse<'a> {
                 for r in refs {
                     let target = resolve(self.orig, path, r);
                     let side = self.side(&target);
-                    let (dep, out_len) = align(ex, dep_this.clone(), path, target_path(&target));
+                    let (dep, out_len) = align(self.orig, ex, dep_this.clone(), path, target_path(&target));
                     let contrib = ex.emit_lookup_shape_preserving(dep, &side, out_len);
                     self.contribs.entry(target).or_default().push(contrib);
                 }
@@ -1058,7 +1061,7 @@ impl<'a> Reverse<'a> {
             Node::Reduce { input, limit: None, .. } => {
                 let target = resolve(self.orig, path, input);
                 let side = self.side(&target);
-                let (dep, out_len) = align(ex, dep_this, path, target_path(&target));
+                let (dep, out_len) = align(self.orig, ex, dep_this, path, target_path(&target));
                 let contrib = ex.emit_lookup_keyed(dep, &side, out_len);
                 self.contribs.entry(target).or_default().push(contrib);
             }
@@ -1070,8 +1073,8 @@ impl<'a> Reverse<'a> {
                 let target = resolve(self.orig, path, input);
                 let side = self.side(&target);
                 let presented = self.side(&Target::Site(Addr { path: path.to_vec(), site: Site::Presented(i) }));
-                let values = ex.emit_lookup_presented(dep_this, &presented, path.len());
-                let (dep, out_len) = align(ex, values, path, target_path(&target));
+                let values = ex.emit_lookup_presented(dep_this, &presented, loop_depth(self.orig, path));
+                let (dep, out_len) = align(self.orig, ex, values, path, target_path(&target));
                 let contrib = ex.emit_lookup_shape_preserving(dep, &side, out_len);
                 self.contribs.entry(target).or_default().push(contrib);
             }
@@ -1085,8 +1088,8 @@ impl<'a> Reverse<'a> {
                 let projection = slot(3, &[(projection, tup(vec![var(0), tup(vec![f(1, 0), f(2, 0)])]))], |out| out[0].clone());
                 // Keep the coordinates of the scopes both sides share with this one: dropping more
                 // than one side needs only widens its demand, which is still sound.
-                let shared = shared_len(path, target_path(&lt)).min(shared_len(path, target_path(&rt)));
-                let (dep, out_len) = outer(ex, dep_this, path, shared);
+                let shared = shared_len(self.orig, path, target_path(&lt)).min(shared_len(self.orig, path, target_path(&rt)));
+                let (dep, out_len) = outer(ex, dep_this, loop_depth(self.orig, path), shared);
                 let (lc, rc) = ex.emit_lookup_join(dep, &ls, &rs, out_len, &projection);
                 self.contribs.entry(lt).or_default().push(lc);
                 self.contribs.entry(rt).or_default().push(rc);
@@ -1113,9 +1116,9 @@ mod tests {
     #[test]
     fn every_site_is_host_visible() {
         let p = lower_tree(parse(SCC));
-        let mut out = Scope { imports: p.root.imports.clone(), ..Scope::default() };
+        let mut out = Scope { imports: p.root.imports.clone(), ..Scope::new(ScopeKind::Region, "root") };
         let import_map: Vec<Ref> = (0..out.imports.len()).map(Ref::Import).collect();
-        let visible = clone_into(&p.root, &mut out, &import_map);
+        let visible = clone_into(&p.root, &mut out, &import_map, 1);
         fn limited(s: &Scope) -> usize {
             s.items.iter().map(|i| match i { Item::Sub(c) => limited(c), Item::Op(Node::Reduce { limit: Some(_), .. }) => 1, _ => 0 }).sum()
         }
@@ -1130,9 +1133,9 @@ mod tests {
     #[test]
     fn nested_exports_carry_one_lift_per_level() {
         let p = lower_tree(parse(SCC));
-        let mut out = Scope { imports: p.root.imports.clone(), ..Scope::default() };
+        let mut out = Scope { imports: p.root.imports.clone(), ..Scope::new(ScopeKind::Region, "root") };
         let import_map: Vec<Ref> = (0..out.imports.len()).map(Ref::Import).collect();
-        clone_into(&p.root, &mut out, &import_map);
+        clone_into(&p.root, &mut out, &import_map, 1);
         // outer's clone: every $host: export is a lift and a map; and the
         // ones re-exporting fwd/bwd internals chain TWO lifts (one per level):
         // the value behind the lift is itself a ChildExport of a lift.

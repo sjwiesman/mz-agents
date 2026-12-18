@@ -147,7 +147,7 @@ let timers = graph | filter((_, node : Node) -> (node.deadline, 0) gt)
 --   timers   node -> deadline 15
 --   awake    node -> () from 15 while that timer remains
 --   gaps     node -> () when the run ended at a work limit
-let awake = timers | delay((_, due) -> due) | map((n, _) -> (n, ()));
+let awake = timers | delay((_, due) -> (due)) | map((n, _) -> (n, ()));
 let gaps = graph | filter((_, node : Node) -> (node.gap, 1) eq) | map((n, _) -> (n, ()));
 
 -- 4. How far does a bad read travel?

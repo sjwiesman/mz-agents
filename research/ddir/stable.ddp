@@ -42,7 +42,7 @@ set runs = active;
 -- They cancel, including on that exact boundary. The second addition is
 -- due at 9. If unchanged, it yields 8 -> (35,7,9) even when progress jumps
 -- past 9 in one advance.
-let mature = active | delay((_, (_, start)) -> (start, 2) add);
+let mature = active | delay((_, (_, start)) -> ((start, 2) add));
 let captured = mature | map((id, (v, start)) -> (id, (v, start, (start, 2) add)));
 
 -- At the next time filled removes the offer from the open set. That ends

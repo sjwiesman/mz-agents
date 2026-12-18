@@ -114,7 +114,7 @@ let charges = paid + charges_now;
 
 --   retained_charges   (slot,7) -> (provider lane,35,32) at 12
 --   open_costs         no row for (slot,7) after the return
-let retained_charges = charges - (charges | delay((_, (_, _, end)) -> end));
+let retained_charges = charges - (charges | delay((_, (_, _, end)) -> (end)));
 set paid = retained_charges;
 
 -- spent sums charges and unfinished reservations by lane.

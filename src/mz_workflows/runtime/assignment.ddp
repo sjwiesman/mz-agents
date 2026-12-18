@@ -58,10 +58,10 @@ let arrivals = needed - (needed(job, ()) * still_waiting(job, _) |- (job, ()));
 -- set and demand are unchanged, reply_time gives us a time to stamp the
 -- next assignment. A deadline can create changes_at between source batches.
 let candidates_at = ready_jobs | lift;
-let changes_at = candidates_at - (candidates_at | delay((_, (_, (t))) -> (t, 1) add))
+let changes_at = candidates_at - (candidates_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t));
 let slots_at = slots | lift;
-let connections = slots_at - (slots_at | delay((_, (_, (t))) -> (t, 1) add))
+let connections = slots_at - (slots_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | map((_, (_, (t))) -> ((), t));
 
 --   dispatch_time   () -> 9 when slot 2 joins

@@ -46,10 +46,11 @@ pub(crate) trait Backend {
     /// Bring an arrangement into a child region. Regions share the timestamp, so this shares
     /// the trace rather than rebuilding it.
     fn enter_region<'s, 'r>(a: Self::Arr<'s>, region: Scope<'r, Time>) -> Self::Arr<'r>;
+    fn leave_region<'s, 'r>(a: Self::Arr<'s>, outer: Scope<'r, Time>) -> Self::Arr<'r>;
     fn as_collection<'s>(a: Self::Arr<'s>) -> Collection<'s, Time, Self::Container>;
     /// `shapes` are the two inputs' row shapes.
     fn join<'s>(l: Self::Arr<'s>, r: Self::Arr<'s>, projection: &Lambda, shapes: (st::RowShape, st::RowShape)) -> Collection<'s, Time, Self::Container>;
-    /// See `scope_ir::Node::HalfJoin`. `level` is the scope depth, which fixes the width of a time
+    /// See `scope_ir::Node::HalfJoin`. `level` counts the enclosing loops, which fixes the width of a time
     /// as data; `shapes` are the stream's and the arrangement's row shapes.
     fn half_join<'s>(stream: Collection<'s, Time, Self::Container>, arrangement: Self::Arr<'s>, strict: bool, projection: &Lambda, level: Level, shapes: (st::RowShape, st::RowShape)) -> Collection<'s, Time, Self::Container>;
     /// See `scope_ir::Node::Reduce`; `shape` is the input's row shape.
@@ -105,7 +106,7 @@ pub type LabelEventBuilder = timely::container::CapacityContainerBuilder<Vec<(st
 pub(crate) enum Rendered<'s, B: Backend> {
     Collection(Collection<'s, Time, B::Container>),
     Arrangement(B::Arr<'s>),
-    /// An imported arrangement that the scope also reads as rows: both forms, so the rows
+    /// An arrangement that the scope also reads as rows: both forms, so the rows
     /// are flattened out of it once rather than once per use.
     Both(B::Arr<'s>, Collection<'s, Time, B::Container>),
 }
@@ -130,25 +131,48 @@ impl<'s, B: Backend> Rendered<'s, B> {
             Rendered::Both(a, c) => Rendered::Both(B::enter_region(a.clone(), region), c.clone().enter(region)),
         }
     }
+    fn leave<'r>(self, outer: Scope<'r, Time>) -> Rendered<'r, B> {
+        match self {
+            Self::Collection(c) => Rendered::Collection(c.leave(outer)),
+            Self::Arrangement(a) => Rendered::Arrangement(B::leave_region(a, outer)),
+            Self::Both(a, c) => Rendered::Both(B::leave_region(a, outer), c.leave(outer)),
+        }
+    }
     pub(crate) fn collection(&self) -> Collection<'s, Time, B::Container> {
         match self {
             Rendered::Collection(c) | Rendered::Both(_, c) => c.clone(),
-            Rendered::Arrangement(a) => B::as_collection(a.clone()),
+            Rendered::Arrangement(_) => unreachable!("row reader missing from scope demand"),
         }
     }
-    pub(crate) fn arrange(&self) -> B::Arr<'s> {
+    fn with_rows(self, needed: bool) -> Self {
         match self {
-            Rendered::Arrangement(a) | Rendered::Both(a, _) => a.clone(),
-            Rendered::Collection(c) => B::arrange(c.clone()),
+            Self::Arrangement(a) if needed => {
+                let rows = B::as_collection(a.clone());
+                Self::Both(a, rows)
+            }
+            other => other,
+        }
+    }
+    fn index(self) -> B::Arr<'s> {
+        match self {
+            Rendered::Arrangement(a) | Rendered::Both(a, _) => a,
+            Rendered::Collection(_) => unreachable!("validated index input"),
+        }
+    }
+    /// Only explicit Arrange and root publication can request a build here.
+    fn ensure_index(self) -> Self {
+        match self {
+            Self::Collection(c) => Self::Arrangement(B::arrange(c)),
+            indexed => indexed, // Preserve any shared row stream on reuse.
         }
     }
 }
 
 /// A rendered scope item: an operator's value, or a child scope's surrendered
-/// exports (already returned to this scope's depth via `retime`).
+/// exports (loop outputs have already been retimed).
 enum RItem<'s, B: Backend> {
     Op(Rendered<'s, B>),
-    Sub(Vec<Collection<'s, Time, B::Container>>),
+    Sub(Vec<Rendered<'s, B>>),
 }
 
 fn resolve<'s, B: Backend>(
@@ -165,44 +189,38 @@ fn resolve<'s, B: Backend>(
         st::Ref::Import(i) => imports[*i].clone(),
         st::Ref::Var(i) => Rendered::Collection(var_cols[*i].clone()),
         st::Ref::ChildExport(i, j) => match &items[*i] {
-            RItem::Sub(exports) => Rendered::Collection(exports[*j].clone()),
+            RItem::Sub(exports) => exports[*j].clone(),
             RItem::Op(_) => panic!("Ref::ChildExport points at an operator"),
         },
     }
 }
 
-/// Whether scope `s` reads import `k` as rows: as a linear op's, concat's, or inspect's input,
-/// or as a bind or export. A child's import is not a read: the arrangement enters the child.
-fn reads_rows(s: &st::Scope, k: usize) -> bool {
-    let is_k = |r: &st::Ref| matches!(r, st::Ref::Import(i) if *i == k);
-    s.items.iter().any(|item| match item {
-        st::Item::Op(st::Node::Linear { input, .. } | st::Node::Inspect { input, .. }) => is_k(input),
-        st::Item::Op(st::Node::HalfJoin { stream, .. }) => is_k(stream),
-        st::Item::Op(st::Node::Concat(refs)) => refs.iter().any(is_k),
-        st::Item::Op(st::Node::Arrange(_) | st::Node::Join { .. } | st::Node::Reduce { .. }) => false,
-        st::Item::Sub(_) => false,
-    }) || s.binds.iter().any(|b| is_k(&b.value)) || s.exports.iter().any(|e| is_k(&e.value))
+/// Flatten each arrangement once for local row readers. A region passes
+/// indexes through. A loop has to retime every export as rows.
+fn row_readers(s: &st::Scope) -> std::collections::HashSet<st::Ref> {
+    let mut rows = std::collections::HashSet::new();
+    for b in &s.binds { rows.insert(b.value.clone()); }
+    if s.kind == st::ScopeKind::Loop {
+        rows.extend(s.exports.iter().map(|e| e.value.clone()));
+    }
+    // An Arrange may reuse its input. Propagate its readers back to share
+    // one flattening even across several names for the same index.
+    for (i, item) in s.items.iter().enumerate().rev() {
+        if let st::Item::Op(n) = item {
+            for (r, access) in n.inputs() {
+                if access == st::Access::Rows || (access == st::Access::Ensure && rows.contains(&st::Ref::Local(i))) {
+                    rows.insert(r.clone());
+                }
+            }
+        }
+    }
+    rows
 }
 
-/// Render one scope at `depth` (root = 0): feedback vars first (they're listed,
-/// not scanned for), then items in order, then binds close the loops, then the
-/// exports are surrendered. The returned collections are at this scope's depth;
-/// popping the coordinate (`retime`) is the caller's job. `shapes` are the
-/// scope's collections' shapes, which install inferred, all of them known: the
-/// operators compile against them before any data arrives.
+/// Render feedback variables first, then items in order, then close the loops.
+/// Export each value as rendered so regions and root publication can share indexes.
+/// Install has inferred all shapes before the operators compile.
 pub(crate) fn render_tree<'s, B: Backend>(
-    s: &st::Scope,
-    scope: Scope<'s, Time>,
-    level: Level,
-    imports: Vec<Rendered<'s, B>>,
-    shapes: &ScopeShapes,
-) -> Vec<Collection<'s, Time, B::Container>> {
-    render_scope::<B>(s, scope, level, imports, shapes).iter().map(Rendered::collection).collect()
-}
-
-/// [`render_tree`], with each export as it was rendered: an exported arrangement stays one, so
-/// a driver can publish it as it is.
-pub(crate) fn render_scope<'s, B: Backend>(
     s: &st::Scope,
     scope: Scope<'s, Time>,
     level: Level,
@@ -213,14 +231,8 @@ pub(crate) fn render_scope<'s, B: Backend>(
         let c = shapes.of(r).expect("install refuses a program with a collection of unknown shape");
         (c.key, c.val)
     };
-    // An arranged import that is also read as rows gets its rows flattened once, here.
-    let imports: Vec<Rendered<'s, B>> = imports.into_iter().enumerate().map(|(k, imp)| match imp {
-        Rendered::Arrangement(a) if reads_rows(s, k) => {
-            let rows = B::as_collection(a.clone());
-            Rendered::Both(a, rows)
-        }
-        other => other,
-    }).collect();
+    let rows = row_readers(s);
+    let imports: Vec<_> = imports.into_iter().enumerate().map(|(k, imp)| imp.with_rows(rows.contains(&st::Ref::Import(k)))).collect();
     let mut var_handles: Vec<Option<Variable<'s, Time, B::Container>>> = Vec::new();
     let mut var_cols: Vec<Collection<'s, Time, B::Container>> = Vec::new();
     for _ in &s.vars {
@@ -247,19 +259,19 @@ pub(crate) fn render_scope<'s, B: Backend>(
                         for r in &refs[1..] { c = c.concat(resolve(&items, &imports, &var_cols, r).collection()); }
                         Rendered::Collection(c)
                     },
-                    st::Node::Arrange(r) => Rendered::Arrangement(resolve(&items, &imports, &var_cols, r).arrange()),
+                    st::Node::Arrange(r) => resolve(&items, &imports, &var_cols, r).ensure_index(),
                     st::Node::Join { left, right, projection } => {
-                        let l = resolve(&items, &imports, &var_cols, left).arrange();
-                        let r = resolve(&items, &imports, &var_cols, right).arrange();
+                        let l = resolve(&items, &imports, &var_cols, left).index();
+                        let r = resolve(&items, &imports, &var_cols, right).index();
                         Rendered::Collection(B::join(l, r, projection, (shape_of(left), shape_of(right))))
                     },
                     st::Node::HalfJoin { stream, arrangement, strict, projection } => {
                         let c = resolve(&items, &imports, &var_cols, stream).collection();
-                        let a = resolve(&items, &imports, &var_cols, arrangement).arrange();
+                        let a = resolve(&items, &imports, &var_cols, arrangement).index();
                         Rendered::Collection(B::half_join(c, a, *strict, projection, level, (shape_of(stream), shape_of(arrangement))))
                     },
                     st::Node::Reduce { input, reducer, limit } => {
-                        let a = resolve(&items, &imports, &var_cols, input).arrange();
+                        let a = resolve(&items, &imports, &var_cols, input).index();
                         Rendered::Arrangement(B::reduce(a, reducer, *limit, shape_of(input)))
                     },
                     st::Node::Inspect { input, label } => {
@@ -267,23 +279,28 @@ pub(crate) fn render_scope<'s, B: Backend>(
                         Rendered::Collection(B::inspect(c, label.clone()))
                     },
                 };
-                items.push(RItem::Op(rendered));
+                items.push(RItem::Op(rendered.with_rows(rows.contains(&st::Ref::Local(index)))));
             },
             st::Item::Sub(child) => {
                 let child_imports: Vec<Rendered<'s, B>> = child.imports.iter().map(|imp| match &imp.from {
                     st::Source::Parent(r) => resolve(&items, &imports, &var_cols, r),
                     other => panic!("non-root scope with external source {:?}", other),
                 }).collect();
-                // Each `{}` scope is a real timely region: imports enter it,
-                // the child renders inside, exports leave it structurally —
-                // and then pop the child's dynamic coordinate.
                 let exported = scope.region_named(&child.name, |region| {
-                    let entered: Vec<_> = child_imports.iter().map(|imp| imp.enter(region)).collect();
+                    let entered = child_imports.iter().map(|imp| imp.enter(region)).collect();
                     let ItemShapes::Sub(child_shapes) = &shapes.items[index] else { panic!("a child scope's shapes are a scope's") };
-                    let exports = render_tree::<B>(child, region, level.child(), entered, child_shapes);
-                    exports.into_iter().map(|c| c.leave(scope)).collect::<Vec<_>>()
+                    let exports = render_tree::<B>(child, region, level.enter(child.kind), entered, child_shapes);
+                    exports.into_iter().map(|value| match child.kind {
+                        st::ScopeKind::Loop => Rendered::Collection(value.collection().leave(scope)),
+                        st::ScopeKind::Region => value.leave(scope),
+                    }).collect::<Vec<_>>()
                 });
-                let left: Vec<Collection<'s, Time, B::Container>> = exported.into_iter().map(|c| retime(c, PointStampSummary { retain: Some(level.width()), actions: Vec::new() }, "LeaveDynamic")).collect();
+                let left = exported.into_iter().enumerate().map(|(j, value)| match child.kind {
+                    st::ScopeKind::Loop => Rendered::Collection(retime(value.collection(), PointStampSummary {
+                        retain: Some(level.width()), actions: Vec::new(),
+                    }, "LeaveDynamic")),
+                    st::ScopeKind::Region => value.with_rows(rows.contains(&st::Ref::ChildExport(index, j))),
+                }).collect();
                 items.push(RItem::Sub(left));
             },
         }
@@ -298,9 +315,9 @@ pub(crate) fn render_scope<'s, B: Backend>(
 
     for bind in &s.binds {
         let mut c = resolve(&items, &imports, &var_cols, &bind.value).collection();
-        // At the root a variable steps the root time by one, and nothing iterates to a fixed point:
-        // an update and its retraction at one time would both go around again, at every later
-        // time. Arranging the bound value nets them first.
+        // Outside loops each step is visible. An update and its retraction at the same time
+        // could both circulate at every later step along the last coordinate.
+        // Arranging the bound value nets them first.
         if level.depth == 0 {
             c = B::as_collection(B::arrange(c));
         }

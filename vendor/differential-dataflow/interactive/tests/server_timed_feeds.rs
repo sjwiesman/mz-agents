@@ -72,8 +72,8 @@ fn one_container_can_use_incomparable_capabilities() {
     let point = |x, y| HostTime::new(smallvec::smallvec![x, y]);
     let guards = timely::execute(timely::Config::process(3), move |worker| {
         let mut server = Server::new();
-        let p = program(r#"output "rows" = input 0 : ((int), (int));"#);
-        server.install_with_root(worker, "p", &p, 2, point(0, 0)).unwrap();
+        let p = lower::lower_tree_at_width(parse::pipe::parse(r#"output "rows" = input 0 : ((int), (int));"#), [], 2).unwrap();
+        server.install_at(worker, "p", &p, point(0, 0)).unwrap();
         let split = [point(2, 0), point(0, 2)].into_iter().collect();
         server.seal("p", &0.into(), &split).unwrap();
         assert!(server.feed_now("p", &0.into(), "1 val=1").is_err());
@@ -105,4 +105,24 @@ fn one_container_can_use_incomparable_capabilities() {
         assert!(server.seal("p", &0.into(), &next).is_err());
     }).unwrap();
     for result in guards.join() { result.unwrap(); }
+}
+
+/// An all-zero lane on the wire is padding, even when the point has no coordinates.
+#[test]
+fn padded_times_at_width_zero() {
+    timely::execute_directly(|worker| {
+        let mut server = Server::new();
+        let text = r#"
+            let a = input 0 : ((int), (int));
+            output pairs = a | lift | half_join(a, 0);
+        "#;
+        let p = lower::lower_tree_at_width(parse::pipe::parse(text), [], 0).unwrap();
+        server.install(worker, "p", &p).unwrap();
+        let (rows, times) = batch(&[(1, 10, 0, 1), (2, 20, 1, 1)]);
+        assert!(server.feed_timed("p", &0.into(), rows, times).is_err());
+        let (rows, times) = batch(&[(1, 10, 0, 1), (2, 20, 0, 1)]);
+        server.feed_timed("p", &0.into(), rows, times).unwrap();
+        server.seal("p", &0.into(), &Antichain::new()).unwrap();
+        assert_eq!(server.snapshot(worker, "p::pairs").unwrap().len(), 2);
+    });
 }

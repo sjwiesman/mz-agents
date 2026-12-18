@@ -34,7 +34,7 @@ let done = wire_done | distinct;
 -- The pin and change time occur in the same lifted row. Using 7 to stamp
 -- a settlement here would backdate it to assignment.
 let returned_slots = done | lift;
-let reply_time = returned_slots - (returned_slots | delay((_, (_, (t))) -> (t, 1) add))
+let reply_time = returned_slots - (returned_slots | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
 
 -- The external service is a provider. Its job occupies a resource, such

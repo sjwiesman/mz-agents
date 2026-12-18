@@ -123,12 +123,19 @@
 --   lift                      pair the value with the time of its change
 --   delay                     move the change forward to the requested time
 --
+-- DDIR writes time as a tuple. Here a timestamp has one coordinate,
+-- so lift gives us (t). To schedule a change one millisecond later,
+-- (t, 1) add computes the number and ((t, 1) add) wraps it in the
+-- one-field tuple that delay expects.
+--
 -- A scope is a group of rules that share names. The outermost scope is
 -- the root scope. A let names a calculation. A var names a collection
 -- that feeds back into a calculation, and set supplies its next value.
--- At the root, feedback arrives at the next timestamp. Inside a nested
--- scope it arrives in the next round of the same timestamp. Rounds end
--- when the results stop changing. That state is called a fixed point.
+-- At the root, feedback arrives at the next timestamp. A region groups
+-- rules at the same time as its parent. A loop adds one coordinate for
+-- the round number. Inside a loop, feedback arrives in the next round of
+-- the same timestamp. Rounds end when the results stop changing. That
+-- state is called a fixed point. The syntax name: { ... } defines a loop.
 -- Compare busy in inputs.ddp with reach in nodes.ddp.
 --
 -- See vendor/differential-dataflow/interactive/LANGUAGE.md for the grammar.

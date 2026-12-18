@@ -120,7 +120,7 @@ let replaced_counts = (newly_due | map((k, _) -> (k, ())))
     + (clean | map((k, _) -> (k, ()))) | distinct;
 let earlier_counts = samples(k, v) * !replaced_counts(k, _) |- (k, v);
 let counts_now = earlier_counts + clean;
-let current_counts = counts_now - (counts_now | delay((_, (_, end)) -> end));
+let current_counts = counts_now - (counts_now | delay((_, (_, end)) -> (end)));
 set samples = current_counts;
 
 -- usable_counts temporarily hides even an unexpired count during a purchase.

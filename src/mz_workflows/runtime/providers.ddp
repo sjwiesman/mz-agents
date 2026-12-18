@@ -189,7 +189,7 @@ let transfers = own
             owner, request = Request { kind = () inject Promote, name, key, target, update = 0, delay = 0 },
             old = target, receipt = held.outcome unwrap, prior = held.operation, since = held.since
         })))
-    | delay((_, (due, _, _)) -> due);
+    | delay((_, (due, _, _)) -> (due));
 
 -- transfers carries the due time until the delay has fired. promote then
 -- recovers the resource index. Its offer still includes the earlier

@@ -1,19 +1,20 @@
 --- parsed
 +++ lowered
-@@ -1,21 +1,62 @@
+@@ -1,21 +1,61 @@
 +-- Time lanes: epoch.
-+-- Bound inputs use provider arrangements; history advances to G = (0, []).
++-- Imported histories advance to G = [0].
  let request = input 0 : ((int, int, int), ());
- let friend = input "friend" : (int, (int, int));
+-let friend = input "friend" : (int, (int, int));
 -let starts = (request | map(((rid, from, _), ()) -> ((rid, 0, from, 0), ()))) + (request | map(((rid, _, to), ()) -> ((rid, 1, to, 0), ())));
++let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
 +let starts_map = request | map(((rid, from, _), ()) -> ((rid, 0, from, 0), ()));
 +let starts_map2 = request | map(((rid, _, to), ()) -> ((rid, 1, to, 0), ()));
 +let starts = starts_map + starts_map2;
- search: {
+ let search = loop {
 -    let side0 = search | filter(((_, side, _, _), ()) -> (side, 0) eq) | map(((rid, _, node, d), ()) -> ((rid, node), d));
 -    let side1 = search | filter(((_, side, _, _), ()) -> (side, 1) eq) | map(((rid, _, node, d), ()) -> ((rid, node), d));
 -    let best = side0 | join(side1, ((rid, _), (d0, d1)) -> (rid, (d0, d1) add)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
-+    -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
++    -- Loop depth 1. The new coordinate starts at zero.
 +    var search;
 +    let side0_filter = search | filter(((_, side, _, _), ()) -> (side, 0) eq);
 +    let side0 = side0_filter | map(((rid, _, node, d), ()) -> ((rid, node), d));
@@ -42,15 +43,14 @@
 +    let grow_rows = open + near;
 +    let grow_map = grow_rows | map((rid, (side, node, d)) -> (node, (rid, side, d)));
 +    let grow_idx = grow_map | arrange;
-+    let friend_idx = ::friend | arrange;
-+    let grow = grow_idx | join(friend_idx, (_, ((rid, side, d), (next, _))) -> ((rid, side, next, (d, 1) add), ()));
++    let grow = grow_idx | join(::friend, (_, ((rid, side, d), (next, _))) -> ((rid, side, next, (d, 1) add), ()));
 +    let search_rows = ::starts + search + grow;
 +    let search_map = search_rows | map(((rid, side, node, d), ()) -> ((rid, side, node), d));
 +    let search_idx = search_map | arrange;
 +    let search_reduce = search_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
 +    let search_map2 = search_reduce | map(((rid, side, node), d) -> ((rid, side, node, d), ()));
 +    set search = search_map2;
- }
+ };
 -let side0 = search::search | filter(((_, side, _, _), ()) -> (side, 0) eq) | map(((rid, _, node, d), ()) -> ((rid, node), d));
 -let side1 = search::search | filter(((_, side, _, _), ()) -> (side, 1) eq) | map(((rid, _, node, d), ()) -> ((rid, node), d));
 -let best = side0 | join(side1, ((rid, _), (d0, d1)) -> (rid, (d0, d1) add)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);

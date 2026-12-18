@@ -18,14 +18,9 @@
 //!
 //! # Two axes of a scope
 //!
-//! Structurally, every `{ .. }` renders as a timely region (`enter_region` /
-//! `leave_region`): real dataflow nesting, timestamp *type* unchanged.
-//! Temporally, an *iterating* scope additionally pushes a `PointStamp`
-//! coordinate (`enter_dynamic` / `leave_dynamic`): a timestamp *value*, the
-//! iteration counter. A scope iterates iff it has `vars`; there is no
-//! separate kind field to fall out of sync with that. When acyclic scopes
-//! earn distinct (region-only) rendering, `Scope` becomes an enum so each
-//! variant carries only its valid fields.
+//! Both regions and loops render as timely regions. Only a loop adds a
+//! PointStamp coordinate. Feedback advances the current coordinate, so a
+//! region may contain feedback and a loop may have none.
 //!
 //! # Cross-scope names
 //!
@@ -112,7 +107,7 @@ pub enum Source {
     Parent(Ref),
     /// A program input, by its label (root only). Install gives it a slot of its own.
     Input(InputId),
-    /// A named external trace (root only).
+    /// A named external trace, always imported as an arrangement (root only).
     Trace(String),
 }
 
@@ -166,6 +161,11 @@ pub struct Bind {
 pub enum Node {
     Linear { input: Ref, ops: Vec<LinearOp> },
     Concat(Vec<Ref>),
+    /// Ensure an index, reusing one if supplied. Direct IR constructors must
+    /// provide an indexed input to both sides of Join, the second input of
+    /// HalfJoin, and the input of Reduce. Arrange, Reduce and bound traces
+    /// guarantee one, including through imports and region exports.
+    /// Re-lower old programs that relied on implicit reader builds.
     Arrange(Ref),
     /// `projection` is a lambda over `(key, (left val, right val))` giving `(key', val')`.
     Join { left: Ref, right: Ref, projection: Lambda },
@@ -182,26 +182,105 @@ pub enum Node {
     Inspect { input: Ref, label: String },
 }
 
-impl Node {
-    pub(crate) fn refs(&self) -> impl Iterator<Item = &Ref> {
-        let (first, second, rest): (_, _, &[_]) = match self {
-            Self::Linear { input, .. } | Self::Arrange(input)
-            | Self::Reduce { input, .. } | Self::Inspect { input, .. } => (Some(input), None, &[]),
-            Self::Join { left, right, .. } => (Some(left), Some(right), &[]),
-            Self::HalfJoin { stream, arrangement, .. } => (Some(stream), Some(arrangement), &[]),
-            Self::Concat(refs) => (None, None, refs),
+/// Only Index demands an indexed predecessor. Ensure is the Arrange boundary
+/// itself, which can reuse an index or build one from rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Access { Rows, Index, Ensure }
+
+// One edge order and policy for read-only walks and in-place remapping.
+// The same match borrows the node either immutably or mutably.
+macro_rules! inputs {
+    ($node:expr) => {{
+        use Access::*;
+        let (first, second, rest) = match $node {
+            Node::Linear { input, .. } | Node::Inspect { input, .. } => (Some((input, Rows)), None, None),
+            Node::Arrange(input) => (Some((input, Ensure)), None, None),
+            Node::Reduce { input, .. } => (Some((input, Index)), None, None),
+            Node::Join { left, right, .. } => (Some((left, Index)), Some((right, Index)), None),
+            Node::HalfJoin { stream, arrangement, .. } => (Some((stream, Rows)), Some((arrangement, Index)), None),
+            Node::Concat(rs) => (None, None, Some(rs)),
         };
-        first.into_iter().chain(second).chain(rest)
+        first.into_iter().chain(second).chain(rest.into_iter().flatten().map(|r| (r, Rows)))
+    }};
+}
+
+impl Node {
+    pub(crate) fn indexed(&self) -> bool {
+        match self {
+            Self::Arrange(_) | Self::Reduce { .. } => true,
+            Self::Join { .. } | Self::HalfJoin { .. } | Self::Linear { .. }
+            | Self::Concat(_) | Self::Inspect { .. } => false,
+        }
+    }
+    pub(crate) fn inputs(&self) -> impl Iterator<Item = (&Ref, Access)> { inputs!(self) }
+    pub(crate) fn inputs_mut(&mut self) -> impl Iterator<Item = (&mut Ref, Access)> { inputs!(self) }
+    pub(crate) fn refs(&self) -> impl Iterator<Item = &Ref> { self.inputs().map(|(r, _)| r) }
+    pub(crate) fn for_each_ref(&mut self, mut f: impl FnMut(&mut Ref)) {
+        for (r, _) in self.inputs_mut() { f(r); }
+    }
+}
+
+/// A region preserves indexes in both directions. Follow just the selected
+/// export, resolving a forwarded import in its parent. Loop exits retime rows.
+pub(crate) fn indexed(items: &[Item], imports: &[bool], r: &Ref) -> bool {
+    fn supplies(items: &[Item], r: &Ref, imported: &dyn Fn(usize) -> bool) -> bool {
+        match r {
+            Ref::Local(i) => matches!(items.get(*i), Some(Item::Op(n)) if n.indexed()),
+            Ref::Import(i) => imported(*i),
+            Ref::Var(_) => false,
+            Ref::ChildExport(i, e) => {
+                let Some(Item::Sub(child)) = items.get(*i) else { return false };
+                child.kind == ScopeKind::Region && supplies(&child.items, &child.exports[*e].value, &|k| {
+                    matches!(&child.imports[k].from, Source::Parent(r) if supplies(&items[..*i], r, imported))
+                })
+            }
+        }
+    }
+    supplies(items, r, &|i| imports.get(i).copied().unwrap_or(false))
+}
+
+impl Scope {
+    /// An empty scope. The program root is a region.
+    pub fn new(kind: ScopeKind, name: impl Into<String>) -> Self {
+        Self {
+            kind, name: name.into(), imports: Vec::new(), vars: Vec::new(), items: Vec::new(),
+            labels: Vec::new(), names: Vec::new(), binds: Vec::new(), exports: Vec::new(),
+        }
     }
 
-    pub(crate) fn for_each_ref(&mut self, mut f: impl FnMut(&mut Ref)) {
-        match self {
-            Self::Linear { input, .. } | Self::Arrange(input)
-            | Self::Reduce { input, .. } | Self::Inspect { input, .. } => f(input),
-            Self::Join { left, right, .. } => { f(left); f(right); }
-            Self::HalfJoin { stream, arrangement, .. } => { f(stream); f(arrangement); }
-            Self::Concat(refs) => for r in refs { f(r); },
+    /// Root feedback semantics extend through regions up to the first loop.
+    pub(crate) fn root_feedback(&self) -> Option<&Var> {
+        self.vars.first().or_else(|| self.items.iter().find_map(|item| match item {
+            Item::Sub(child) if child.kind == ScopeKind::Region => child.root_feedback(),
+            _ => None,
+        }))
+    }
+
+    /// A parent edge retains its representation on entry into a child.
+    pub(crate) fn import_indexes(&self, parent: Option<(&[Item], &[bool])>) -> Vec<bool> {
+        self.imports.iter().map(|i| match &i.from {
+            Source::Input(_) => false,
+            Source::Trace(_) => true,
+            Source::Parent(r) => parent.is_some_and(|(items, imports)| indexed(items, imports, r)),
+        }).collect()
+    }
+
+    /// Assumes a well-linked tree. No inference or repair of missing Arrange nodes.
+    pub(crate) fn check_indexes(&self, parent: Option<(&[Item], &[bool])>) -> Result<(), String> {
+        let imports = self.import_indexes(parent);
+        for (i, item) in self.items.iter().enumerate() {
+            match item {
+                Item::Sub(child) => child.check_indexes(Some((&self.items[..i], &imports)))
+                    .map_err(|e| format!("{}/{e}", self.name))?,
+                Item::Op(n) => for (r, access) in n.inputs() {
+                    if access == Access::Index && !indexed(&self.items[..i], &imports, r) {
+                        return Err(format!("{}/n{i} ({}) requires an arrangement of {r:?}", self.name,
+                            self.labels.get(i).map_or("unlabelled", String::as_str)));
+                    }
+                }
+            }
         }
+        Ok(())
     }
 }
 
@@ -220,6 +299,7 @@ pub enum Item {
 pub(crate) enum ItemKey<'a> {
     Op(&'a Node),
     Sub {
+        kind: ScopeKind,
         imports: Vec<(&'a Source, &'a Option<RowShape>)>,
         vars: Vec<&'a Option<RowShape>>,
         items: Vec<ItemKey<'a>>,
@@ -233,6 +313,7 @@ impl Item {
         match self {
             Item::Op(node) => ItemKey::Op(node),
             Item::Sub(s) => ItemKey::Sub {
+                kind: s.kind,
                 imports: s.imports.iter().map(|i| (&i.from, &i.shape)).collect(),
                 vars: s.vars.iter().map(|v| &v.shape).collect(),
                 items: s.items.iter().map(Item::key).collect(),
@@ -253,10 +334,23 @@ impl Item {
     }
 }
 
-/// A scope owns its IR. It iterates iff it has `vars`. Children are owned,
-/// inline in `items`.
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+/// The root inherits its time from the host, like a region from its parent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ScopeKind {
+    Region,
+    Loop,
+}
+
+impl ScopeKind {
+    pub(crate) fn keyword(self) -> &'static str {
+        match self { Self::Region => "region", Self::Loop => "loop" }
+    }
+}
+
+/// A scope owns its children inline in `items`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Scope {
+    pub kind: ScopeKind,
     /// The source name of the `{ .. }` block ("root" for the program root).
     /// Names the timely region at render time and labels the scope in viz.
     pub name: String,
@@ -275,14 +369,52 @@ pub struct Scope {
     pub exports: Vec<Export>,
 }
 
-/// A program is its root scope: root imports are the external sources, root
-/// exports are the program's outputs.
+/// The root scope imports the program's external sources and exports its outputs.
+/// Lowering fixes the number of root time coordinates before erasing call signatures.
+/// A stored timestamp can omit trailing zeros, so it cannot supply this width.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Program {
     pub root: Scope,
+    root_width: usize,
 }
 
 impl Program {
+    /// Build a program with this many root time coordinates.
+    pub fn new(root: Scope, root_width: usize) -> Self {
+        Self { root, root_width }
+    }
+
+    /// The arity of the root time tuple, independent of its stored coordinates.
+    pub fn root_width(&self) -> usize { self.root_width }
+
+    /// Check the feedback step even when planning a program without a trace catalog.
+    pub(crate) fn check_feedback(&self) -> Result<(), String> {
+        // Feedback advances the last coordinate by one. Only a loop introduces a coordinate.
+        if self.root_width() == 0 {
+            if let Some(var) = self.root.root_feedback() {
+                return Err(format!(
+                    "feedback variable `{}` has no time coordinate to advance at width 0. Use a loop to introduce a round",
+                    var.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the root time requirements shared by planning and installation.
+    /// A trace can have more coordinates than its current read floor.
+    pub fn check_root_width(&self, name: &str, trace_width: impl Fn(&str) -> Option<usize>) -> Result<(), String> {
+        let root_width = self.root_width();
+        self.check_feedback().map_err(|e| format!("program {name:?}: {e}"))?;
+        for imp in &self.root.imports {
+            let Source::Trace(key) = &imp.from else { continue };
+            if let Some(width) = trace_width(key).filter(|&width| width > root_width) {
+                return Err(format!("cannot import trace {key:?} of width {width} into width {root_width}"));
+            }
+        }
+        Ok(())
+    }
+
     /// Bind root inputs to published traces, as a load does: each `(label, trace)` makes the input
     /// with that label read the trace instead of being fed. A bound input keeps the shape it
     /// declares, which install checks against the trace's.
@@ -396,7 +528,7 @@ fn dump_scope_body(s: &Scope, indent: usize) {
                 println!("{}n{} = {};", pad2, i, desc);
             }
             Item::Sub(child) => {
-                print!("{}n{} = ", pad2, i);
+                print!("{}n{} = {} ", pad2, i, child.kind.keyword());
                 dump_scope_inner(child, indent + 1);
             }
         }
@@ -420,6 +552,7 @@ mod tests {
     fn expresses_a_scoped_iterative_program() {
         let noproj = Lambda::new("let _ = input in ((), ())".into(), &corgi::Scope::default());
         let inner = Scope {
+            kind: ScopeKind::Loop,
             name: "reach".into(),
             imports: vec![
                 Import { name: "edges".into(), from: Source::Parent(Ref::Import(0)), shape: None },
@@ -428,26 +561,27 @@ mod tests {
             vars: vec![Var { name: "reach".into(), shape: None }],
             items: vec![
                 // proposals = reach JOIN edges  — references Var + Import
-                Item::Op(Node::Join { left: Ref::Var(0), right: Ref::Import(0), projection: noproj.clone() }),
+                Item::Op(Node::Arrange(Ref::Var(0))),
+                Item::Op(Node::Arrange(Ref::Import(0))),
+                Item::Op(Node::Join { left: Ref::Local(0), right: Ref::Local(1), projection: noproj.clone() }),
                 // body = roots + proposals       — references Import + Local
-                Item::Op(Node::Concat(vec![Ref::Import(1), Ref::Local(0)])),
+                Item::Op(Node::Concat(vec![Ref::Import(1), Ref::Local(2)])),
             ],
             labels: vec![],
             names: vec![],
-            binds: vec![Bind { var: 0, value: Ref::Local(1) }], // reach <- body
+            binds: vec![Bind { var: 0, value: Ref::Local(3) }], // reach <- body
             exports: vec![Export { name: "reach".into(), value: Ref::Var(0), shape: None }],
         };
         let root = Scope {
-            name: "root".into(),
             imports: vec![
                 Import { name: "0".into(), from: Source::Input(0.into()), shape: None },
                 Import { name: "1".into(), from: Source::Input(1.into()), shape: None },
             ],
             items: vec![Item::Sub(inner)], // item 0 = the reach sub-scope
             exports: vec![Export { name: "result".into(), value: Ref::ChildExport(0, 0), shape: None }],
-            ..Scope::default()
+            ..Scope::new(ScopeKind::Region, "root")
         };
-        let prog = Program { root };
+        let prog = Program::new(root, 1);
 
         assert_eq!(prog.root.items.len(), 1);
         assert!(matches!(prog.root.items[0], Item::Sub(_)));
@@ -455,6 +589,7 @@ mod tests {
         assert_eq!(reach.vars.len(), 1);
         assert!(matches!(prog.root.exports[0].value, Ref::ChildExport(0, 0)));
         assert_eq!(prog.root.imports[0].from, Source::Input(0.into()));
-        assert!(matches!(reach.binds[0].value, Ref::Local(1)));
+        assert!(matches!(reach.binds[0].value, Ref::Local(3)));
+        prog.root.check_indexes(None).unwrap();
     }
 }

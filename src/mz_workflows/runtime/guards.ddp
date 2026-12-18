@@ -31,14 +31,14 @@ let changes = watched_rows | lift;
 --     9    -($5,9), +($4,9)       two witnesses for West at 9
 --
 -- At 9 the delayed changes for 8 have removed the earlier witnesses.
-let row_edits = changes - (changes | delay((_, (_, (t))) -> (t, 1) add))
+let row_edits = changes - (changes | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((key, (_, (t))) -> (key inject RowRevision, t));
 
 -- The same construction covers entering and leaving a loading state. One
 -- source revision can invalidate a read of a key that never had a row.
 let readiness = blocked_sources(s, _) * tracked(s, _) |- (s, ());
 let loading = readiness | lift;
-let readiness_edits = loading - (loading | delay((_, (_, (t))) -> (t, 1) add))
+let readiness_edits = loading - (loading | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((s, (_, (t))) -> (s inject Readiness, t));
 
 --   edits   Guard -> epoch

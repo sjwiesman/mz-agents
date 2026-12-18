@@ -54,7 +54,9 @@ An [import](../vendor/differential-dataflow/differential-dataflow/src/operators/
 
 ## Memory and teardown
 
-**Reuse a bounded set of names.** The server's [input catalog](../vendor/differential-dataflow/interactive/server/src/cmd.rs) remembers each loaded name and replaces its metadata on reuse. [Dropping the dataflow](../vendor/differential-dataflow/interactive/src/server/mod.rs) releases its operators, exports and import holds. It leaves that catalog entry in place.
+The runtime reuses one program name per worker slot. A successful drop releases the query's operators, exports and import holds. Since [upstream #1147](https://github.com/TimelyDataflow/differential-dataflow/pull/1147), the server also removes the program's input metadata and cleans up importer counts. A failed load leaves the installed program's input shapes intact.
+
+The measurements below used the earlier server at `cb821b30`, which kept a catalog entry for each distinct name after drop. They describe the original motivation for name reuse. The cost of fresh names on the upgraded server has not been measured here.
 
 Server resident memory in MiB for groups of four over 256 rows. One receipt changes every 100 queries. Halfway through each run the oldest snapshot is released, then the floor follows the latest cut.
 

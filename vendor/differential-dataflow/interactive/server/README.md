@@ -17,7 +17,7 @@ For a first session, load a program, feed timestamped updates, seal the contribu
 | `seal P I F` | Advance one input’s write frontier. Every new frontier element must be reachable from the old frontier. A scalar seal to 8 still permits writes at 8. `[]` finishes the input permanently. The reply acknowledges the promise immediately. |
 | `spin` | Wait for each output and active tail to reach or pass the meet of its program’s input and import write frontiers. An open input can limit this target. Use this to flush active tails, measure completion time, or sequence work across outputs. A peek waits for its own read. |
 | `peek P::OUT [KEY] [as-of T]` | Return a consolidated snapshot of the updates through T, optionally filtered to one key. T must be complete and retained. A successful read replies `ok as-of=T`, even for zero rows. A default scalar peek selects the latest complete retained time, or reports `err` if none exists. After all contributing inputs finish, a default scalar peek reads at `18446744073709551615` (the largest scalar timestamp). The returned point can be supplied to another peek. Multidimensional outputs require a point. |
-| `tail P::OUT` | Subscribe to a scalar output. Replay starts at its retained read floor and continues with timestamped changes, including retractions. Use `as corgi` for binary data and progress frames. |
+| `tail P::OUT` | Subscribe to an output at any time width. Replay starts at its retained read floor and continues with timestamped changes, including retractions. Use `as corgi` for binary data and progress frames. |
 | `stop ID` | Cancel the tail started under request ID on this connection. |
 | `open` … `shut` | Run the commands between as one request, back to back, with one answer. A group holds `feed`, `seal`, `trim` and `spin`. [Groups](#groups-open-and-shut) |
 | `trim P::OUT T` | The floor T must be at or before every point of the output’s commanded write frontier. Seal the contributing inputs first. While a narrower import is open, the wider program sees zeros in the coordinates absent from that import, so the floor can advance only in coordinates the import shares. The server waits for this output to reach T, then releases reads before T. Existing importers retain independent holds. `[]` releases all future reads through this handle. |
@@ -70,10 +70,11 @@ threads (default 1). `DDIR_PASSES` chooses the passes install runs on each progr
 round, removing unread computations and bindings while keeping root inputs.
 `all,-projection,-dead-code` disables that cleanup. None is needed to run a program; the server's `plan` command reports with the same choice.
 
-Installed programs render on the Corgi backend, and their data stays in Corgi
-columns: fed text is read into columns at each input's declared shape, exports are
-kept as traces of Corgi chunks, and imports, `peek` and `tail` read the
-chunks as containers.
+Installed programs render on the Corgi backend.
+Fed text becomes columns at each input's declared shape.
+Each published output is a trace of Corgi chunks.
+A program bound to that output imports its arrangement and can also read its updates as rows.
+`peek` and `tail` read the chunks as containers.
 
 Worker 0 admits one FIFO control stream and routes one ordered record to every
 worker. Small commands are replicated; framed input batches are partitioned by
@@ -133,27 +134,33 @@ Add `--timings` as `plan <name> from <path> --timings` or
 call/change counts, and fixed-point rounds. Timings are a display option;
 ordinary plan replies remain deterministic.
 
-Planning uses the configured passes, assumes bound inputs arrive arranged, and derives its scalar
-as-of point from the read floors of the traces they read, just as a scalar install does. Reports are not yet
-parseable DDP. The explain transform is not an option of `plan`. The report prints compiled lambda graphs.
+Planning uses the configured passes and treats bound inputs as arrangements.
+Like `load`, both forms of `plan` take `width=N` and default to one root coordinate.
+For example, `plan preview width=2 begin` checks calls and prints shapes with two root coordinates.
+Planning uses the full read floor of the bound inputs and rejects imports wider than the root.
+Reports are not yet parseable DDP.
+The explain transform is not an option of `plan`.
+The report prints compiled lambda graphs.
 The command does not run the optional generated-row checks.
 
 ## Reads: text, or binary frames
 
 By default, `peek` answers with one `data` line per consolidated row, written as
 `<key> [val=<v>] [diff=<d>]`. `tail` sends one `data` line per change, written as
-`<key> [val=<v>] time=<epoch> [diff=<d>]`. The key and value use the same
+`<key> [val=<v>] time=<point> [diff=<d>]`. The key and value use the same
 `tuple(…)`, `list(…)`, `inject(lane,payload)`, integer, and float spelling as a
 text feed. Unit values omit `val=`, and a diff of 1 omits `diff=`. For example,
 `_5 data tuple(inject(0,3),100) val=inject(1,tuple())` is a row that can be
 copied into `feed <prog> <in> tuple(inject(0,3),100) val=inject(1,tuple()) time=7`
 when the input has the same shape and accepts time 7. Text tail rows already carry
-their time. For a batch with one shared time, put `time=T` on the batch header.
+their time, such as `time=7` or `time=[2,0]`.
+For a batch with one shared time, put `time=T` on the batch header.
 
 `peek <trace> [key] as columns` and `tail <trace> as columns` print
 one `data` line of logical columns for a peek
 (`keys=… vals=… diffs=[…]`) or each tail batch
 (`times=… diffs=… keys=… vals=…`). Integers print at a common width. Floats show their raw bits. Lists show exclusive ends and sums show tags followed by payloads in occurrence order.
+Times appear in row order, for example `times=[[2,0], [0,3]]`.
 
 With `as corgi` (`peek <trace> [key] as corgi`, `tail <trace> as corgi`), they
 answer with binary frames instead. A frame is a header line
@@ -162,18 +169,25 @@ on WebSocket it is one binary message holding both. The kinds:
 
 | Kind | When | Payload |
 |---|---|---|
-| `schema` | first | text: `trace=<name> key=<shape> val=<shape>` |
-| `data` | a `peek`'s answer; a `tail`'s batch of changes | updates as columns, below |
-| `progress` | a `tail`'s frontier advances | little-endian `u64 upper` after all changes before that time, or zero bytes for a completed trace (empty frontier) |
+| `schema` | first | `trace=<name> key=<shape> val=<shape> [width=<n>]` |
+| `data` | a peek answer or a tail batch | updates as columns |
+| `progress` | a tail's frontier advances | the full frontier, one point after another |
 
-A `data` payload is `u64 rows | u64 lanes | u64 key_bytes | u64 val_bytes | keys | vals | i64*rows diffs |
-u64*rows*lanes times`, all little-endian. `keys` and `vals` are each one column in
-Corgi's self-describing byte encoding (`CORGIAR1`), so a client reads their
-shapes from the bytes. A `peek` frame has no times (`lanes` is 0); a `tail` frame
-has one lane containing each change's time. `interactive::runtime::frame` decodes a payload,
-and `../bench/ldbc/client.py` has a Python decoder. A `tail` whose client falls more
-than 256 MiB of frames behind gets `err client too slow` and `end`, and stops
-sending.
+A `data` payload is `u64 rows | u64 lanes | u64 key_bytes | u64 val_bytes | keys | vals | i64*rows diffs | u64*rows*lanes times`, all little-endian.
+`keys` and `vals` are each one column in Corgi's self-describing byte encoding (`CORGIAR1`), so a client reads their shapes from the bytes.
+A `peek` frame has no times (`lanes` is 0).
+A `tail` frame has one column of `rows` words per time coordinate.
+The tail schema includes `width=<n>` for widths greater than one.
+Otherwise the wire width is one, with the unit point encoded as zero.
+`interactive::runtime::frame` decodes a payload, and `../bench/ldbc/client.py` has a Python decoder for snapshots.
+
+A `progress` payload holds `nbytes / (8 * width)` points in any order, each with `width` little-endian `u64` coordinates.
+The server has sent all changes at time `t` if no frontier point is less than or equal to `t` in every coordinate.
+For example, the frontier `[[2,0],[0,3]]` can arrive as four words `2, 0, 0, 3`.
+It closes `[1,2]` and leaves both `[2,0]` and `[0,3]` open.
+An empty payload means the trace is complete.
+
+A `tail` whose client falls more than 256 MiB of frames behind gets `err client too slow` and `end`, and stops sending.
 
 ## Writes: `feed`
 
@@ -282,6 +296,23 @@ trim u::both 4
 
 The first spin returns with `b` still at zero because the union can still receive an update at zero. Sealing `b` to 5 makes the read at 4 complete and empty. The read at 7 returns 42. After trimming, a read at 2 is
 refused and time 4 is still available. [TCP regression test](tests/multiworker.rs)
+
+With `load p width=0 begin`, all writes have the same time, `()`.
+The point `()` and the empty frontier `[]` mean different things.
+For example, given `output rows = input 0 : (int, ());`, these commands leave one copy of 42.
+
+```
+feed p 0 42 time=()
+feed p 0 42 time=now
+feed p 0 42 time=() diff=-1
+seal p 0 []
+peek p::rows
+```
+
+The input can receive more updates until the seal.
+Once every contributing input is sealed to `[]`, the only point is complete.
+As at other widths, the protocol accepts and prints `0` as shorthand for the minimum point.
+A `tail` uses the existing scalar encoding with time zero.
 
 For two-dimensional inputs, `load p width=2 begin` sets the root timestamp width.
 `seal p 0 [[2,0],[0,2]]` permits writes at either point and at times reachable

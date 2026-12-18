@@ -2,7 +2,7 @@
 //!
 //! Every collection has one shape for all of its updates: a shape for its data, its time, and
 //! its diff. The data shape is a `(key, val)` pair of corgi shapes, while the IR keeps that split.
-//! The time is a product of integers, the root coordinates and one per scope depth.
+//! The time is a product of integers, the root coordinates and one per enclosing loop.
 //! The diff is an integer.
 //!
 //! Shapes start at the program's sources, from their ascriptions or from the caller, and follow
@@ -28,7 +28,7 @@ use crate::scope_ir as st;
 pub struct CollShape {
     pub key: Shape,
     pub val: Shape,
-    /// The number of integer coordinates in a time: the root width, plus one per scope depth.
+    /// The number of integer coordinates in a time: the root width, plus one per enclosing loop.
     pub time: usize,
     pub diff: Shape,
 }
@@ -95,10 +95,9 @@ pub struct Problems {
 }
 
 /// Infer the shapes of `program`'s collections. `source` supplies the shape of a root source
-/// that carries no ascription. Times have `root` root coordinates, then one per loop.
-pub fn infer(program: &st::Program, source: &dyn Fn(&st::Source) -> Option<(Shape, Shape)>, root: usize) -> (ScopeShapes, Problems) {
-    assert!(root > 0);
-    let level = Level::root(root);
+/// that carries no ascription. Each loop adds one coordinate to the program’s root time.
+pub fn infer(program: &st::Program, source: &dyn Fn(&st::Source) -> Option<(Shape, Shape)>) -> (ScopeShapes, Problems) {
+    let level = Level::root(program.root_width());
     let imports: Vec<Option<CollShape>> = program.root.imports.iter().map(|imp| {
         imp.shape.clone().or_else(|| source(&imp.from)).map(|(k, v)| CollShape::new(k, v, level))
     }).collect();
@@ -110,7 +109,9 @@ pub fn infer(program: &st::Program, source: &dyn Fn(&st::Source) -> Option<(Shap
     (shapes, problems)
 }
 
-fn infer_scope(s: &st::Scope, imports: Vec<Option<CollShape>>, level: Level, at: &str, problems: &mut Problems) -> ScopeShapes {
+fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level, at: &str, problems: &mut Problems) -> ScopeShapes {
+    let level = parent.enter(s.kind);
+    for shape in imports.iter_mut().flatten() { shape.time = level.width(); }
     // A declared variable starts at its declared shape; any other takes the shape bound to it.
     let mut vars: Vec<Option<CollShape>> = s.vars.iter().map(|v| v.shape.clone().map(|(k, v)| CollShape::new(k, v, level))).collect();
     if vars.iter().any(Option::is_none) {
@@ -126,11 +127,11 @@ fn infer_scope(s: &st::Scope, imports: Vec<Option<CollShape>>, level: Level, at:
                 st::Item::Op(node) => ItemShapes::Op(infer_node(node, &shapes, level, &here, &mut pass)),
                 st::Item::Sub(child) => {
                     let child_imports = child.imports.iter().map(|imp| match &imp.from {
-                        st::Source::Parent(r) => shapes.of(r).map(|c| CollShape::new(c.key, c.val, level.child())),
+                        st::Source::Parent(r) => shapes.of(r),
                         other => { pass.conflicts.push(format!("{here}: a nested scope imports {other:?}")); None }
                     }).collect();
                     let name = format!("{at}/{}", child.name);
-                    let c = infer_scope(child, child_imports, level.child(), &name, &mut pass);
+                    let c = infer_scope(child, child_imports, level, &name, &mut pass);
                     ItemShapes::Sub(c)
                 }
             };
@@ -160,7 +161,7 @@ fn infer_scope(s: &st::Scope, imports: Vec<Option<CollShape>>, level: Level, at:
                 (None, Some((k, v))) => (k.clone(), v.clone()),
                 (None, None) => return None,
             };
-            Some(CollShape::new(k, v, level.parent()))
+            Some(CollShape::new(k, v, parent))
         }).collect();
         problems.unknown.extend(pass.unknown);
         problems.conflicts.extend(pass.conflicts);
@@ -220,10 +221,10 @@ fn infer_variables(s: &st::Scope, imports: &[Option<CollShape>], vars: Vec<Optio
                 }
                 st::Item::Sub(child) => {
                     let imports = child.imports.iter().map(|import| match &import.from {
-                        st::Source::Parent(r) => shapes.of(r).map(|c| CollShape::new(c.key, c.val, level.child())),
+                        st::Source::Parent(r) => shapes.of(r),
                         _ => None,
                     }).collect();
-                    let next = infer_scope(child, imports, level.child(), at, &mut ignored);
+                    let next = infer_scope(child, imports, level, at, &mut ignored);
                     let changed = match &shapes.items[i] {
                         ItemShapes::Sub(old) => old.exports != next.exports,
                         _ => true,
@@ -244,17 +245,7 @@ fn infer_variables(s: &st::Scope, imports: &[Option<CollShape>], vars: Vec<Optio
 
 /// The shape of a time carried as data, with one integer per coordinate.
 pub(crate) fn time_shape(width: usize) -> Shape {
-    Shape::Prod(vec![Shape::Int; width])
-}
-
-/// Whether a `join_function` lambda may write a time of shape `shape` at a time `width` wide:
-/// a tuple of `width` integers, or a bare integer when there is one coordinate.
-pub(crate) fn writes_time(shape: &Shape, width: usize) -> bool {
-    match shape {
-        Shape::Prod(fs) => fs.len() == width && fs.iter().all(|f| *f == Shape::Int),
-        Shape::Int => width == 1,
-        _ => false,
-    }
+    if width == 0 { Shape::Unit } else { Shape::Prod(vec![Shape::Int; width]) }
 }
 
 /// The shapes a linear chain at `level` sees: before each op, then after the last.
@@ -276,7 +267,11 @@ pub(crate) fn linear_shapes(ops: &[LinearOp], key: Shape, val: Shape, level: Lev
                 s => return Err(format!("flatmap of shape {s}, not a list")),
             },
             LinearOp::Lift => v = Shape::Prod(vec![v, time_shape(level.width())]),
-            LinearOp::JoinFunction(t) => (k, v) = join_function_shape(t, &env, level)?,
+            LinearOp::JoinFunction(t) => {
+                let shape = slot_shape(t, &env).map_err(|e| format!("join_function: {e}"))?;
+                let (key, val) = join_function_output(&shape, level.width())?;
+                (k, v) = (key.clone(), val.clone());
+            }
         }
     }
     steps.push((k, v));
@@ -308,19 +303,21 @@ fn reduce_shape(lambda: &Lambda, key: &Shape, val: &Shape) -> Result<Shape, Stri
     }
 }
 
-/// The `(key, val)` shapes of a `join_function` lambda's output rows. The lambda gives a list of
-/// `((key, val), time, diff)`, with `time` the shape of a time at this level (see `writes_time`).
-fn join_function_shape(lambda: &Lambda, env: &[Shape], level: Level) -> Result<(Shape, Shape), String> {
-    let wrong = |s: &Shape| format!("join_function: output of shape {s}, not a list of ((key, val), {}, Int)", time_shape(level.width()));
-    let shape = slot_shape(lambda, env).map_err(|e| format!("join_function: {e}"))?;
-    let Shape::List(elem) = &shape else { return Err(wrong(&shape)) };
-    match &**elem {
-        Shape::Prod(fs) if fs.len() == 3 && writes_time(&fs[1], level.width()) && fs[2] == Shape::Int => match &fs[0] {
-            Shape::Prod(kv) if kv.len() == 2 => Ok((kv[0].clone(), kv[1].clone())),
-            _ => Err(wrong(&shape)),
-        },
-        _ => Err(wrong(&shape)),
+/// A `join_function` writes the same time tuple that `lift` reads.
+/// Inference and compilation both check the list before the backend reads its fields.
+pub(crate) fn join_function_output(shape: &Shape, width: usize) -> Result<(&Shape, &Shape), String> {
+    let wrong = || format!("join_function: expected a list of ((key, val), {}, Int), got {shape}", time_shape(width));
+    let Shape::List(elem) = shape else { return Err(wrong()) };
+    let Shape::Prod(fields) = &**elem else { return Err(wrong()) };
+    let [Shape::Prod(row), time, Shape::Int] = fields.as_slice() else { return Err(wrong()) };
+    let [key, val] = row.as_slice() else { return Err(wrong()) };
+    if *time != time_shape(width) {
+        if width == 1 && *time == Shape::Int {
+            return Err("join_function: expected a one-coordinate time tuple (Int), got Int. Write `(t)` for a scalar coordinate `t`".into());
+        }
+        return Err(wrong());
     }
+    Ok((key, val))
 }
 
 fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, problems: &mut Problems) -> Option<CollShape> {
@@ -382,7 +379,7 @@ mod tests {
     fn shapes_of(src: &str) -> (ScopeShapes, Problems) {
         let mut p = lower::lower_tree(parse::pipe::parse(src));
         crate::passes::optimize(&mut p);
-        infer(&p, &|_| None, 1)
+        infer(&p, &|_| None)
     }
 
     const REACH: &str = r#"

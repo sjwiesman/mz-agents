@@ -49,7 +49,7 @@ def decode(rows: list[Update], size: int) -> Group:
 async def query(
     request: Callable[[str], Awaitable[list[Update]]], assignment: AssignmentId, questions: Iterable[ReceiptKey]
 ) -> Group:
-    # DDIR retains input names after drop. One ordered fetch at a time owns this slot.
+    # Each slot runs one fetch at a time and drops its query before reusing the name.
     name = f"group{assignment.slot}"
     pin = assignment.epoch
     try:
