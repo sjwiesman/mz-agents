@@ -31,10 +31,12 @@ let quotes_in = quantities::quotes;
 var quotes_saved : (NodeKey, Quote);
 let proposed_quotes = quotes_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
 
--- retained_quotes excludes every touched node. requests_local below
+-- Replace all quotes for each touched node. requests_local below
 -- matches the replacement by owner, resource and target together.
-let retained_quotes = quotes_saved - (quotes_saved(n, v) * touched(n, _) |- (n, v));
-let quotes_now = retained_quotes + proposed_quotes | join(reach::keep, (n, (v, _)) -> (n, v));
+let active_quotes_saved = call current_facts {
+    prior = quotes_saved, touched = touched, fresh = proposed_quotes, keep = reachable
+};
+let quotes_now = active_quotes_saved::rows;
 set quotes_saved = quotes_now;
 
 --   demand_index   (owner, resource, target) -> (partition, units)

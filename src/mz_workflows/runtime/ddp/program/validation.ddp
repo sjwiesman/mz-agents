@@ -355,18 +355,15 @@ let last_halves = range_parts(k, (_, n)) |- (k, n)
     | map((k, n) -> ((k, (n, 1) sub), ()))
     | join(range_links, (((t, h), _), (_, (c, _))) -> ((t, c), (t, h)));
 let base_boundaries = all_ranges(k, (_, b)) * !range_parts(k, _) |- (k, b);
-span_tree: {
-    -- Each boundary stays under (ticket, handle) throughout this scope.
-    -- Each expansion follows last_halves from a child to its parent.
-    let next = values | join(last_halves, (_, (b, parent)) -> (parent, b));
-    set values = base_boundaries + next | distinct;
-}
+-- Carry each ending boundary from the final child to its parent.
+-- The ticket stays in both keys so different replies cannot meet.
+let span_tree = call propagate { seeds = base_boundaries, edges = last_halves };
 
 -- child_bounds makes the derived boundary available at the caller's site.
 -- The left half must start with the parent's state, cover exactly half the
 -- width and describe the same transition. A stopped or suspended left side
 -- requires one child. A continuing left side requires two.
-let child_bounds = range_links(((t, h), p), (c, s)) * span_tree::values((t, c), b)
+let child_bounds = range_links(((t, h), p), (c, s)) * span_tree::reached((t, c), b)
     |- (((t, h), p), (s, b));
 let half_pairs = range_parts(k, (s, n)) * child_bounds((k, 0), (left, b)) |- (k, (s, n, left, b));
 let valid_left = half_pairs | filter((_, (s : Span, n, l : Span, b : BoundaryInput)) ->
@@ -438,7 +435,7 @@ let disconnected = (followers(((t, h), p), s) * !following_ranges(((t, h), p), s
 --
 -- bad_range combines disagreement with malformed halves and broken
 -- sequences. These all have the same consequence for publication.
-let distinct_boundaries = all_ranges | join(span_tree::values,
+let distinct_boundaries = all_ranges | join(span_tree::reached,
     ((t, _), ((s, _), b)) -> ((t, s), b)) | distinct;
 let conflicting_boundaries = distinct_boundaries | map((k, _) -> (k, ())) | count
     | filter((_, n) -> (n, 1) gt) | map(((t, _), _) -> (t, ()));

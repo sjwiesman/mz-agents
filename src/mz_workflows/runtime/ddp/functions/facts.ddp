@@ -1,0 +1,25 @@
+-- Which facts survive a new execution of a call?
+--
+-- touched contains one row per recomputed key. A call can now request no
+-- actions at all. Remove its old rows even if fresh has none for this key.
+-- Preserve every copy of the other rows.
+func replace_rows<K, V> {
+    input prior : (K, V);
+    input touched : (K, ());
+    input fresh : (K, V);
+
+    let remaining = prior(k, v) * !touched(k, _) |- (k, v);
+    output rows = remaining + fresh;
+}
+
+-- A node belongs to an owner and answers one question. Its facts remain
+-- in force only while that owner can reach it from the root.
+func current_facts<V> {
+    input prior : (NodeKey, V);
+    input touched : (NodeKey, ());
+    input fresh : (NodeKey, V);
+    input keep : (NodeKey, ());
+
+    let changed = call replace_rows { prior = prior, touched = touched, fresh = fresh };
+    output rows = changed::rows | join(keep, (n, (v, _)) -> (n, v));
+}

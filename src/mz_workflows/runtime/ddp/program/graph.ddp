@@ -315,23 +315,19 @@ let stop_here = wanted - (wanted(n, ()) * waits(n, _) |- (n, ()))
 --     2      price(West)                repair this helper
 --     3      none                       fixed point
 --
--- Each successor is an existing child. distinct limits visit to one row
+-- Each successor is an existing child. distinct limits the walk to one row
 -- per node, so repeated paths cannot keep the iteration alive.
 let starts = attached | join(eligible, (_, (n, _)) -> (n, ()));
-walk: {
-    -- starts anchors the walk only at runnable owners. next_node follows
-    -- the selected repair edge. Crossing into shipping's producer here would
-    -- put a different owner's work under the wrong assignment.
-    let next_node = visit | join(descend, (_, (_, child)) -> (child, ()));
-    set visit = starts + next_node | distinct;
-}
+-- Follow the selected repair edge within its owner. Crossing into
+-- shipping's producer would assign another owner's work to this worker.
+let walk = call propagate { seeds = starts, edges = descend };
 
 -- 9. What question does the scheduler get?
 --
 -- helpers carries the original question and arguments. rerun asks for the
 -- current driver payload at a known root. fresh supplies eligible drivers
 -- that have no saved root at all. All share the owner as their job key.
-let actions = walk::visit | join(stop_here, (n, _) -> (n, ()));
+let actions = walk::reached | join(stop_here, (n, _) -> (n, ()));
 
 --   actions     visited keys that can make progress here
 --   nonroots    calls and ranges carrying their original invocation

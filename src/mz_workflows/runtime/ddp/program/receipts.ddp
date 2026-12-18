@@ -129,15 +129,16 @@ let intents = incoming - commitments + adopt
 
 --   uses            NodeKey -> Intent
 --   offered         replacements from winning tickets
---   carry           old intents outside the touched set
 --   attached_uses   surviving intents on reachable nodes
 --
 -- A replacement that declares nothing still clears the earlier intents.
 -- Index by resource so different owners asking for one shipment can meet.
 var uses : (NodeKey, Intent);
 let offered = owners | join(intents, (_, (o, (q, intent))) -> ((o, q), intent));
-let carry = uses - (uses(n, intent) * touched(n, _) |- (n, intent));
-let attached_uses = carry + offered | join(reach::keep, (n, (intent, _)) -> (n, intent));
+let active_uses = call current_facts {
+    prior = uses, touched = touched, fresh = offered, keep = reachable
+};
+let attached_uses = active_uses::rows;
 set uses = attached_uses;
 
 --   by_resource   shipment -> ((A17, root), 3, request, Consumed(X))

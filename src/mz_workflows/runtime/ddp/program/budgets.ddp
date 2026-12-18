@@ -42,10 +42,12 @@ let costs = wire_costs;
 var prices : (NodeKey, Price);
 let bids = owners | join(costs, (_, (o, (q, price))) -> ((o, q), price));
 
--- old_prices removes the entire old set for each touched node. A new bid
+-- current_facts removes the entire old set for each touched node. A new bid
 -- of 40 therefore replaces a previous 60 without billing both.
-let old_prices = prices - (prices(n, v) * touched(n, _) |- (n, v));
-let current_prices = old_prices + bids | join(reach::keep, (n, (v, _)) -> (n, v));
+let active_prices = call current_facts {
+    prior = prices, touched = touched, fresh = bids, keep = reachable
+};
+let current_prices = active_prices::rows;
 set prices = current_prices;
 
 -- 2. Which offer was priced?

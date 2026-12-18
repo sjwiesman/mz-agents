@@ -189,9 +189,18 @@ var links : (NodeKey, Edge);
 --
 -- A replacement can stop calling an old child. That child's own key might
 -- be untouched yet no longer needed.
-let candidates = nodes - (nodes(n, v) * touched(n, _) |- (n, v)) + answers;
-let next_reads = reads - (reads(n, v) * touched(n, _) |- (n, v)) + observations;
-let next_links = links - (links(n, v) * touched(n, _) |- (n, v)) + edges;
+let updated_nodes = call replace_rows {
+    prior = nodes, touched = touched, fresh = answers
+};
+let candidates = updated_nodes::rows;
+let updated_reads = call replace_rows {
+    prior = reads, touched = touched, fresh = observations
+};
+let next_reads = updated_reads::rows;
+let updated_links = call replace_rows {
+    prior = links, touched = touched, fresh = edges
+};
+let next_links = updated_links::rows;
 
 -- 6. Does this owner still have a root?
 --
@@ -217,7 +226,7 @@ let anchors = attached | map((_, n) -> (n, ()));
 
 -- 7. Which nodes can the new root still reach?
 --
---   round   new keys in keep for A17 -> price -> exchange
+--   round   new reachable keys for A17 -> price -> exchange
 --     1     A17
 --     2     price
 --     3     exchange
@@ -226,21 +235,22 @@ let anchors = attached | map((_, n) -> (n, ()));
 -- Removing the A17-to-price edge makes both descendants disappear unless a
 -- second path reaches them. Only existing edge endpoints can be added and
 -- distinct retains a single copy per key, even when paths converge.
-reach: {
-    let children = keep | join(next_links, ((o, _), (_, edge : Edge)) -> ((o, edge.child), ()));
-    set keep = anchors + children | distinct;
-}
+let reach = call propagate {
+    seeds = anchors,
+    edges = next_links | map(((o, q), edge : Edge) -> ((o, q), (o, edge.child)))
+};
+let reachable = reach::reached;
 
 -- Apply the same reachability test to all three collections before passing
 -- them to the next timestamp. graph.ddp decides whether a retained answer
 -- is usable. A stale answer can remain attached for repair.
-let graph = candidates(n, node) * reach::keep(n, _) |- (n, node);
+let graph = candidates(n, node) * reachable(n, _) |- (n, node);
 
 -- current_reads drives the row comparison in graph.ddp. current_links
 -- drives comparison of the expected child result. Both must be filtered
 -- by the same keep set as the answers they explain.
-let current_reads = next_reads(n, read) * reach::keep(n, _) |- (n, read);
-let current_links = next_links(n, edge) * reach::keep(n, _) |- (n, edge);
+let current_reads = next_reads(n, read) * reachable(n, _) |- (n, read);
+let current_links = next_links(n, edge) * reachable(n, _) |- (n, edge);
 set nodes = graph;
 set reads = current_reads;
 set links = current_links;
@@ -259,8 +269,11 @@ let fresh_versions = touched | map((n, _) -> ((), n)) | join(reply_time, (_, (n,
 -- fresh_versions dates replacements. all_versions is the matching
 -- candidate set before pruning. Reading the helper twice at 10 does not
 -- advance the version of a parent last written at 7.
-let all_versions = versions - (versions(n, v) * touched(n, _) |- (n, v)) + fresh_versions;
-let recorded = all_versions | join(reach::keep, (n, (v, _)) -> (n, v));
+let updated_versions = call replace_rows {
+    prior = versions, touched = touched, fresh = fresh_versions
+};
+let all_versions = updated_versions::rows;
+let recorded = all_versions | join(reachable, (n, (v, _)) -> (n, v));
 set versions = recorded;
 output "witnesses" = current_reads | join(recorded, (n, (read : Read, e)) -> (read.source, (read.key, n, e)));
 

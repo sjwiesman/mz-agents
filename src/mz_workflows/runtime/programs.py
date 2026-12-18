@@ -10,6 +10,8 @@ DEFINITIONS = (
     "functions/competition",
     "functions/allocations",
     "functions/budgets",
+    "functions/facts",
+    "functions/traversal",
 )
 PARTS = (
     "guards",
