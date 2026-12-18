@@ -1,0 +1,10 @@
+let requested = input "requested" : (Text, int);
+let charged = input "charged" : (AssignmentId, int);
+let open = input "open" : (AssignmentId, int);
+let usage = call check_budget {
+    requested = requested | map((r, n) -> (r, ((() inject Provider, "tokens", "A"), n, 100, 20))),
+    reservations = open | map((id, n) -> (id, ("R", ((() inject Provider, "tokens", "A"), n, 100, 20)))),
+    charges = charged | map((id, n) -> (id, ((() inject Provider, "tokens", "A"), n, 32)))
+};
+output "spent" = usage::spent | map(((_, name, _), n) -> (name, n));
+output "over" = usage::over;

@@ -16,22 +16,8 @@
 -- A quote links one resource and exact target to a partition, an amount
 -- and, for sampled stock, an external provider resource. The callback may
 -- mention West twice. Add the quantities before comparing with the hold.
-struct Quote = { resource: Text, target: Json, lane: Partition, units: int, provider: Text };
-struct QuoteInput = { position: int, resource: Text, target: Json, lane: Partition, units: int, provider: Text };
-let quote_terms = wire_quotes;
-
--- A ticket orders one worker reply within a batch. Each quantity comes
--- from a particular call in that reply. The question identifies the
--- function and arguments. The position locates the request in the call.
---
---   quote_terms   ticket -> (question, positioned quantity)
---   quotes_in     ticket -> (question, aggregate quote)
---
--- The total requested in one partition is a leg. Asking for one West
--- seat and then two more gives a single leg for three. Summing first
--- preserves repeated equal quantities too.
-let quotes_in = quote_terms | map((t, (q, (_, r, v, k, n, provider))) -> ((t, q, r, v, k, provider), n))
-    | sum | map(((t, q, r, v, k, provider), n) -> (t, (q, (r, v, k, n, provider))));
+let quantities = call quote_quantities { terms = wire_quotes };
+let quotes_in = quantities::quotes;
 
 -- The top-level call is the root. A node holds one saved call result.
 -- A new run touches a node when it replaces facts for that call.
@@ -96,9 +82,9 @@ let undo_legs = reversing | map((r, (key, _)) -> (key, r)) | join(reversible, (_
 -- no new room. Making a hold permanent is called promotion. If
 -- its target stays the same, the net change is zero.
 let prior_units = (allocated | join(local_offers, (r, (leg, _)) -> (r, leg))) + undo_legs;
-let differences = (target | map((r, (k, n)) -> ((r, k), n)))
-    + (prior_units | map((r, (k, n)) -> ((r, k), (0, n) sub))) | sum;
-let increases = differences | filter((_, n) -> (n, 0) gt) | map(((r, k), n) -> (k, (r, n)));
+let delta = call allocation_delta { target = target, prior = prior_units };
+let differences = delta::differences;
+let increases = delta::increases;
 
 -- 3. Does the offer have enough information to compete?
 --
@@ -126,10 +112,9 @@ let competing = differences | map(((r, k), _) -> (r, k))
 --   West           R, S               R
 --   East           Q, R               Q
 --
--- Assuming Q < R < S, deferred contains R and S. selected_local can include
--- Q. A multi-lane request never keeps a partial win across timestamps.
-let deferred = competing - (competing | min) | map((_, r) -> (r, ())) | distinct;
-let selected_local = contenders_local(r, v) * !deferred(r, _) |- (r, v);
+-- With Q < R < S only Q wins all its lanes. A multi-lane request never keeps a partial win across timestamps.
+let local_race = call choose_by_lane { eligible = contenders_local, races = competing };
+let selected_local = local_race::selected;
 
 -- 4. Does the complete change fit?
 --
@@ -179,16 +164,12 @@ set watched = (stable | join(failures, (r, (v, _)) -> (r, v))) + watch_new;
 -- If East fits, both balances rise by one. The balances output stream reports
 -- (amount, price, new units, fixed holds) for every supplied lane, including
 -- ones with no adjustment. A release can update units even without a price.
-let adjustments = differences | map(((r, k), n) -> (r, (k, n)))
-    | join(local_wins, (_, (leg, _)) -> leg) | sum;
-set units = closing_units + adjustments | sum;
-let unchanged_room = available_now - (available_now(k, v) * adjustments(k, _) |- (k, v));
-
--- unchanged_room and adjusted partition the visible supply. A change of
--- one seat updates units only. The current price and pending holds pass
--- through unchanged.
-let adjusted = available_now | join(adjustments, (k, ((a, p, n, h), delta)) -> (k, (a, p, (n, delta) add, h)));
-output "balances" = unchanged_room + adjusted;
+let applied_local = call apply_allocations {
+    closing_units = closing_units, preliminary = preliminary,
+    differences = differences, wins = local_wins
+};
+set units = applied_local::next_units;
+output "balances" = applied_local::balances;
 
 -- 6. Which operation supplied this receipt?
 --

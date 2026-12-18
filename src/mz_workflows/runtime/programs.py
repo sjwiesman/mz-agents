@@ -7,6 +7,9 @@ DEFINITIONS = (
     "types",
     "functions/totals",
     "functions/admission",
+    "functions/competition",
+    "functions/allocations",
+    "functions/budgets",
 )
 PARTS = (
     "guards",

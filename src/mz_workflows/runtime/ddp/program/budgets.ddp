@@ -21,11 +21,8 @@
 -- budget and bucket. A price names the declared target and units. Joining
 -- the budget policy supplies its limit and rolling duration. Usage
 -- distinguishes a measured zero from an omitted report.
-enum LaneKind = Business | Provider | Cleanup;
 enum Usage = Unreported | Measured int;
-struct Lane = { kind: LaneKind, budget: Text, bucket: Text };
 struct LaneInput = { kind: int, budget: Text, bucket: Text };
-struct Cost = { lane: Lane, units: int, limit: int, window: Millis };
 struct Price = {
     resource: Text, kind: int, target: Json, lane: LaneInput, units: int
 };
@@ -117,17 +114,6 @@ let charges = paid + charges_now;
 let retained_charges = charges - (charges | delay((_, (_, _, end)) -> (end)));
 set paid = retained_charges;
 
--- spent sums charges and unfinished reservations by lane.
---
---   time   open    paid   spent   room   can another 50 fit?
---     8      60       0      60     40           no
---    12       0      35      35     65           yes
---    32       0       0       0    100           yes
---
--- The last row assumes no other call started in between.
-let spent = (retained_charges | map((_, (lane, units, _)) -> (lane, units)))
-    + (open_costs | map((_, (_, (lane, units, _, _))) -> (lane, units))) | sum;
-
 -- 4. Who pays for a future undo?
 --
 -- A maintain asks to hold a resource until the workflow withdraws its
@@ -147,13 +133,12 @@ set cleanup_prices = (cleanup_prices - (cleanup_prices(r, v) * applied(r, _) |- 
 
 -- 5. Who may enter the assignment queue?
 --
--- over_limit catches an impossible request even when spent has no row.
--- full tests the remaining room on used lanes. Either failure on any one
--- lane blocks the entire resource.
-let over_limit = requested_costs | filter((_, cost : Cost) -> (cost.units, cost.limit) gt) | map((r, _) -> (r, ()));
-let full = requested_costs | map((r, cost : Cost) -> (cost.lane, (r, cost.units, cost.limit)))
-    | join(spent, (_, ((r, u, cap), used)) -> (r, (u, (cap, used) sub)))
-    | filter((_, (u, room)) -> (u, room) gt) | map((r, _) -> (r, ()));
+-- Combine outstanding reservations with the charges still in the
+-- window. The caller schedules expiry even when no new jobs arrive.
+let usage_now = call check_budget {
+    charges = retained_charges, reservations = open_costs, requested = requested_costs
+};
+let spent = usage_now::spent;
 
 -- booked excludes calls that still have a slot. They already hold
 -- reservations and must not participate in a new race for the same units.
@@ -161,7 +146,7 @@ let booked = held(_, Service(resource)) |- (resource, ());
 
 -- denied_budget drops the reason and keeps a set of excluded resources.
 -- affordable can therefore contain R at most once for its one offer.
-let denied_budget = over_limit + full + booked | distinct;
+let denied_budget = usage_now::over + booked | distinct;
 let affordable = offers(r, v) * !denied_budget(r, _) |- (r, v);
 
 --   races   lane -> affordable resource
@@ -172,16 +157,8 @@ let affordable = offers(r, v) * !denied_budget(r, _) |- (r, v);
 -- rule can leave room unused. An unpriced offer enters no race.
 let races = requested_costs | join(affordable, (r, ((lane, _, _, _), _)) -> (lane, r));
 
---   lane      races      first_in_lane
---   tokens    R, S       R
---   calls     Q, R       Q
---
--- Here Q sorts before R and R before S. defer includes R and S, so only Q
--- is funded. S must wait even though R did not start. There is no second
--- auction within this timestamp.
-let first_in_lane = races | min;
-let defer = (races - first_in_lane) | map((_, r) -> (r, ())) | distinct;
-let funded = affordable(r, v) * !defer(r, _) |- (r, v);
+let capacity_winners = call choose_by_lane { eligible = affordable, races = races };
+let funded = capacity_winners::selected;
 
 --   demand   Job -> payload
 --
