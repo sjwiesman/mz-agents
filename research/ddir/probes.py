@@ -21,7 +21,7 @@ def recursive(slots: int):
 
 
 GUARDS = source("types") + (ROOT / "guards.ddp").read_text() + source("program/resolver")
-GUARD_INPUTS = ("checks", "edits", "replies")
+GUARD_INPUTS = ("checks", "edits", "replies", "running")
 
 
 def summary(samples):

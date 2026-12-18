@@ -36,7 +36,19 @@ let replies = wire_replies;
 var revisions : (Guard, Epoch);
 let retained = revisions(k, stamp) * !edits(k, _) |- (k, stamp);
 let latest = retained + edits;
-set revisions = latest;
+--
+-- Only an assignment still running after this cut can be checked later, and
+-- a new assignment pins at the current epoch. A revision at or before the
+-- oldest pin among running_after can therefore never fail a check, so the
+-- carried state drops it. With nothing running it carries nothing. This cut
+-- still reads the full latest.
+--
+--   oldest_pin   () -> earliest epoch among running assignments
+let oldest_pin = running_after | map((id : AssignmentId, _) -> ((), id.epoch)) | min;
+set revisions = latest | map((k, s) -> ((), (k, s)))
+    | join(oldest_pin, (_, ((k, s), o)) -> ((k, s), o))
+    | filter(((_, s), o) -> (o, s) lt)
+    | map(((k, s), _) -> (k, s));
 
 -- 3. One counterexample defeats the whole ticket.
 --

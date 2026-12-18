@@ -121,7 +121,8 @@ set queued = line - (line(job, age) * matched(job, _) |- (job, age));
 let selected = matched | map((job, slot) -> ((), (job, slot)))
     | join(dispatch_time, (_, ((job, slot), epoch)) -> (job, AssignmentId { slot, epoch }));
 let assigned = selected | join(ready_jobs, (job, (id, v)) -> (id, (job, v)));
-set busy = held + (assigned | map((id, (job, _)) -> (id, job)));
+let running_after = held + (assigned | map((id, (job, _)) -> (id, job)));
+set busy = running_after;
 
 -- For a service, reserve every priced lane against this exact assignment.
 -- open_costs carries earlier reservations whose calls have yet to finish.
