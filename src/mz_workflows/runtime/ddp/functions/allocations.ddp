@@ -14,7 +14,7 @@ func quote_quantities {
     -- function and arguments. The position locates the request in the call.
     --
     --   terms   ticket -> (question, positioned quantity)
-    --   quotes     ticket -> (question, aggregate quote)
+    --   quotes  ticket -> (question, aggregate quote)
     --
     -- The total requested in one partition is a leg. Asking for one West
     -- seat and then two more gives a single leg for three. Summing first

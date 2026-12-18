@@ -33,10 +33,10 @@ let proposed_quotes = quotes_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
 
 -- Replace all quotes for each touched node. requests_local below
 -- matches the replacement by owner, resource and target together.
-let active_quotes_saved = call current_facts {
+let active_quotes = call current_facts {
     prior = quotes_saved, touched = touched, fresh = proposed_quotes, keep = reachable
 };
-let quotes_now = active_quotes_saved::rows;
+let quotes_now = active_quotes::rows;
 set quotes_saved = quotes_now;
 
 --   demand_index   (owner, resource, target) -> (partition, units)

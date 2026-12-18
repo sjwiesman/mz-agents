@@ -8,7 +8,7 @@ func replace_rows<K, V> {
     input touched : (K, ());
     input fresh : (K, V);
 
-    let remaining = prior(k, v) * !touched(k, _) |- (k, v);
+    let remaining = prior - (prior(k, v) * touched(k, _) |- (k, v));
     output rows = remaining + fresh;
 }
 

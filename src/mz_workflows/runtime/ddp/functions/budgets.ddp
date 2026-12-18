@@ -31,5 +31,7 @@ func check_budget {
         | join(spent, (_, ((r, u, cap), used)) -> (r, (u, (cap, used) sub)))
         | filter((_, (u, room)) -> (u, room) gt) | map((r, _) -> (r, ()));
 
-    output over = over_limit + full | distinct;
+    -- Return each reason. The caller combines them with busy resources
+    -- before taking distinct so it builds the exclusion set only once.
+    output over = over_limit + full;
 }

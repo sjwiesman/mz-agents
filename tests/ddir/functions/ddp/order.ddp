@@ -1,7 +1,7 @@
 let candidates = input "possible" : (Ticket, ());
 let claims = input "claims" : (BusinessKey, Ticket);
 let absence = input "absence" : (BusinessKey, Ticket);
-let needs = input "needs" : (Partition, (Ticket, int, int, int));
+let needs = input "needs" : (Partition, Ticket);
 let priced = input "priced" : (Ticket, PricedLeg);
 let admit = call admit_ordered {
     possible = candidates, claims = claims, absence = absence,

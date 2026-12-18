@@ -7,4 +7,4 @@ let usage = call check_budget {
     charges = charged | map((id, n) -> (id, ((() inject Provider, "tokens", "A"), n, 32)))
 };
 output "spent" = usage::spent | map(((_, name, _), n) -> (name, n));
-output "over" = usage::over;
+output "over" = usage::over | distinct;

@@ -106,10 +106,10 @@ struct Acquisition = { operation: Text, target: Json, receipt: Json };
 let compensations = wire_compensations;
 var saved_acquisitions : (NodeKey, (Text, Json, Acquisition));
 let new_acquisitions = compensations | join(owners, (_, ((q, r, v, a), o)) -> ((o, q), (r, v, a)));
-let active_saved_acquisitions = call current_facts {
+let active_acquisitions = call current_facts {
     prior = saved_acquisitions, touched = touched, fresh = new_acquisitions, keep = reachable
 };
-let current_acquisitions = active_saved_acquisitions::rows;
+let current_acquisitions = active_acquisitions::rows;
 set saved_acquisitions = current_acquisitions;
 
 --   earned_by   (owner, forward action, acquisition) -> ()

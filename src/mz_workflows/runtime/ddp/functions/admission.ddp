@@ -91,20 +91,22 @@ func price_requests {
     input proposals : (Ticket, Proposal);
     input room : (Partition, (int, int));
 
-    --   needs    partition -> (ticket, consumed, credited, pending bit)
+    --   requests partition -> (ticket, consumed, credited, pending bit)
+    --   needs    partition -> ticket
     --   priced   ticket -> PricedLeg
     --
     -- For three units at $2 with a one-unit credit, gross is $6, net is two
     -- units. Immediate success costs later tickets $4. A review reserves $6.
-    output needs = legs | join(proposals, (t, (leg : Leg, p : Proposal)) ->
+    let requests = legs | join(proposals, (t, (leg : Leg, p : Proposal)) ->
         (leg.lane,
          (t, leg.consumed, leg.credited, (p.review.source len, 0) gt)));
 
     -- A single unpriced leg puts the entire ticket in waiting. Missing evidence
     -- cannot justify a permanent shortage. The caller keeps the owner until a price changes.
-    let unpriced = needs - (needs(k, v) * room(k, _) |- (k, v));
+    let unpriced = requests - (requests(k, v) * room(k, _) |- (k, v));
     output waiting = unpriced | map((_, (t, _, _, _)) -> (t, ())) | distinct;
-    output priced = needs | join(room, (lane, ((t, consumed, credited, pending), (amount, price))) ->
+    output needs = requests | map((k, (t, _, _, _)) -> (k, t));
+    output priced = requests | join(room, (lane, ((t, consumed, credited, pending), (amount, price))) ->
         (t, PricedLeg {
             lane, gross = (consumed, price) mul, net = (consumed, credited) sub,
             pending, price, room = amount
@@ -151,7 +153,7 @@ func admit_ordered {
     input possible : (Ticket, ());
     input claims : (BusinessKey, Ticket);
     input absence : (BusinessKey, Ticket);
-    input needs : (Partition, (Ticket, int, int, int));
+    input needs : (Partition, Ticket);
     input priced : (Ticket, PricedLeg);
 
     -- Suppose room is one seat. Tickets 1 and 2 both claim A. Ticket 3 claims
@@ -186,8 +188,8 @@ func admit_ordered {
         let charges = priced | join(paying, (t, (leg : PricedLeg, _)) ->
             (leg.lane, (t, ((leg.pending, 1) eq, leg.gross, (leg.net, leg.price) mul) select)));
         let earlier = needs | join(charges)
-            | filter((_, ((t, _, _, _), (other, _))) -> (other, t) lt)
-            | map((k, ((t, _, _, _), (_, amount))) -> ((t, k), amount)) | sum;
+            | filter((_, (t, (other, _))) -> (other, t) lt)
+            | map((k, (t, (_, amount))) -> ((t, k), amount)) | sum;
 
         -- Only positive debits need room. A credit can reduce usage on a lane
         -- that is already over its limit. alone handles no earlier charge. combined

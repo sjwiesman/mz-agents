@@ -1,0 +1,4 @@
+let debits = input "debits" : (int, int);
+let credits = input "credits" : ((int, int), int);
+let totals = call paired_sums { left = debits, right = credits };
+output "actual" = totals::totals;

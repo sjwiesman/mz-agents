@@ -1,7 +1,13 @@
 import asyncio
+import subprocess
+from pathlib import Path
 from random import Random
 
+import pytest
+
 from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.programs import source
+from mz_workflows.runtime.server import binary
 
 from .harness import check
 
@@ -17,6 +23,42 @@ def test_paired_sums():
             ([("credits", Update(42, -2))], {"actual": []}),
         )
     )
+
+
+def test_two_transfers_can_cancel_independently():
+    lane = ("seats", "42")
+    other = ("seats", "43")
+    asyncio.run(
+        check(
+            "transfers",
+            ("totals",),
+            (
+                [
+                    ("take", Update(lane, 3)),
+                    ("take", Update(lane, -3)),
+                    ("give", Update(lane, 2)),
+                    ("take", Update(other, 1)),
+                    ("give", Update(other, 0)),
+                ],
+                {
+                    "outbound": [Update(lane, (0, 2)), Update(other, (1, 0))],
+                    "inbound": [Update(lane, (2, 0)), Update(other, (0, 1))],
+                },
+            ),
+        )
+    )
+
+
+def test_paired_sums_requires_one_key_type(tmp_path):
+    planner = binary().with_name("ddir-plan")
+    if not planner.exists():
+        pytest.skip("build ddir-plan alongside ddir_server")
+    caller = Path(__file__).with_name("ddp") / "incompatible.ddp"
+    path = tmp_path / "incompatible.ddp"
+    path.write_text(source("functions/totals") + caller.read_text())
+    result = subprocess.run([planner, path], capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "parameter `K` was Int, got (Int, Int)" in result.stderr
 
 
 def test_backing():
@@ -106,7 +148,7 @@ def test_ordered_bookings_against_serial_execution():
             changes.extend(("claims", Update(("book", key), ticket)) for key in keys)
             if missing:
                 changes.append(("absence", Update(("book", missing), ticket)))
-            changes.append(("needs", Update(lane, (ticket, debit, credit, pending))))
+            changes.append(("needs", Update(lane, ticket)))
             changes.append(("priced", Update(ticket, (lane, debit, debit - credit, pending, 1, capacity))))
             if taken.intersection(keys) or missing in taken:
                 continue
