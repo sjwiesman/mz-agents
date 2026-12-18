@@ -1,0 +1,21 @@
+let supply = input "supply" : (Partition, (int, int));
+let units = input "units" : (Partition, int);
+let holds = input "holds" : (Text, (Partition, int, int));
+let converted = input "converted" : (Partition, int);
+let corrections = input "corrections" : (Partition, int);
+let booked = input "booked" : (Partition, int);
+let legs = input "legs" : (Ticket, Leg);
+let proposals = input "proposals" : (Ticket, Proposal);
+
+let opening = call opening_capacity {
+    supply = supply, prior = units, converted = converted, corrections = corrections, holds = holds
+};
+let quotes = call price_requests { legs = legs, proposals = proposals, room = opening::room };
+let closing = call after_bookings {
+    supply = supply, opening = opening::opening, booked = booked, holds = holds
+};
+output "room" = opening::room;
+output "waiting" = quotes::waiting;
+output "priced" = quotes::priced;
+output "units_after" = closing::closing_units;
+output "balance" = closing::preliminary;

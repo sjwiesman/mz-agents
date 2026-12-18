@@ -1,4 +1,5 @@
 import asyncio
+from random import Random
 
 from mz_workflows.runtime.codec import Update
 
@@ -36,3 +37,87 @@ def test_backing():
             ),
         )
     )
+
+
+def test_review_at_new_price():
+    lane = ("seats", "42")
+    hold = ("booking", (lane, 10, 30))
+    initial = [
+        ("units", Update(lane, 5)),
+        ("holds", Update(*hold)),
+        ("legs", Update(1, (lane, 3, 1))),
+        ("proposals", Update(1, ("new", 1, 1, ("", "", ""), "full"))),
+    ]
+
+    def priced(price, room, live, reserved, cap):
+        return {
+            "room": [Update(lane, (room, price))],
+            "waiting": [],
+            "priced": [Update(1, (lane, 3 * price, 2, 0, price, room))],
+            "units_after": [Update(lane, live)],
+            "balance": [Update(lane, (cap, price, live, reserved))],
+        }
+
+    asyncio.run(
+        check(
+            "capacity",
+            ("totals", "admission"),
+            (
+                initial,
+                {"room": [], "waiting": [Update(1)], "priced": [], "units_after": [Update(lane, 5)], "balance": []},
+            ),
+            ([("supply", Update(lane, (45, 3)))], priced(3, 0, 5, 30, 45)),
+            ([("supply", Update(lane, (45, 3), -1)), ("supply", Update(lane, (100, 4)))], priced(4, 50, 5, 30, 100)),
+            (
+                [("holds", Update(*hold, -1)), ("converted", Update(lane, 10)), ("booked", Update(lane, 2))],
+                priced(4, 40, 17, 0, 100),
+            ),
+        )
+    )
+
+
+def test_ordered_bookings_against_serial_execution():
+    """A shortage still writes its keys. Only purchases spend room."""
+    rng = Random(42)
+    lane = ("seats", "42")
+    steps = []
+    previous = []
+    # Each case supplies keys, reads of missing keys, debit, credit and review bit.
+    cases = [
+        (1, [("A", "", 2, 0, 0), ("AB", "", 1, 0, 0), ("B", "", 1, 0, 0), ("C", "A", 0, 0, 0)]),
+        (2, [("A", "", 2, 1, 0), ("B", "", 1, 0, 0)]),
+        (2, [("A", "", 2, 1, 1), ("B", "", 1, 0, 0)]),
+    ]
+    for _ in range(30):
+        requests = []
+        for _ in range(10):
+            keys = "".join(rng.sample("ABCDEFGHIJK", rng.randint(1, 2)))
+            debit = rng.randrange(5)
+            requests.append((keys, rng.choice(["", "A", "B"]), debit, rng.randint(0, debit), rng.randrange(2)))
+        cases.append((rng.randrange(10), requests))
+
+    for capacity, requests in cases:
+        changes = []
+        taken = set()
+        remaining = capacity
+        winners, paying = [], []
+        for ticket, (keys, missing, debit, credit, pending) in enumerate(requests, 1):
+            changes.append(("possible", Update(ticket)))
+            changes.extend(("claims", Update(("book", key), ticket)) for key in keys)
+            if missing:
+                changes.append(("absence", Update(("book", missing), ticket)))
+            changes.append(("needs", Update(lane, (ticket, debit, credit, pending))))
+            changes.append(("priced", Update(ticket, (lane, debit, debit - credit, pending, 1, capacity))))
+            if taken.intersection(keys) or missing in taken:
+                continue
+            taken.update(keys)
+            winners.append(Update(ticket))
+            if remaining >= debit:
+                paying.append(Update(ticket))
+                remaining -= debit if pending else debit - credit
+
+        edits = [(name, Update(row.key, row.value, -1)) for name, row in previous] + changes
+        rng.shuffle(edits)
+        steps.append((edits, {"winners": winners, "paying": paying}))
+        previous = changes
+    asyncio.run(check("order", ("totals", "admission"), *steps))

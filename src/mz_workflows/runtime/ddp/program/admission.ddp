@@ -48,7 +48,6 @@ let supply = sampled + (limits_in | join(authoritative, ((_, key), ((prefix, amo
 -- The keys are (book,A) and (book,B). labels indexes potential review votes
 -- by their source row. final_names separates permanent workflows from the
 -- reactive workflows in graph.ddp, whose answers can keep changing.
-struct BusinessKey = { workflow: Text, key: Text };
 struct PageItem = { key: Text, position: int, size: int };
 let page_items = input "members" : (Owner, PageItem);
 let labels = input "labels" : (RowKey, (Text, Json));
@@ -94,8 +93,6 @@ let members = single_members + (page_keys(((fn, k), size), id) * complete_pages(
 -- Ticket 3 can be reused at another cut. A later review cites the
 -- admission ID, a lasting identifier for this proposal. Body preserves
 -- who asked and on what terms even if the driver subsequently changes.
-struct Review = { source: Text, accept: Text, request: Text };
-struct Proposal = { id: Text, pin: Epoch, size: int, review: Review, shortage: Text };
 struct Body = { owner: Owner, review: Review };
 struct Entry = { key: BusinessKey, id: Text, body: Body, success: Json, shortage: Text, pending: int };
 let proposals_in = wire_proposals;
@@ -110,7 +107,6 @@ let results = wire_results;
 -- Only backed legs may compete for capacity.
 let transfer = call check_backing { terms = wire_legs };
 let legs = transfer::legs;
-let backed = transfer::backed;
 let unbacked = transfer::unbacked;
 output "policy_errors" = unbacked | map((t, _) -> (t, "unbacked credit"));
 
@@ -193,45 +189,22 @@ let continuing = holds_by_id - released;
 
 -- units is the opening quantity inherited from allocations. Add approved
 -- units and reconcile purchases already reflected in warehouse counts.
--- fixed_cost sums the remaining reservations in their original price units.
+-- Continuing reservations retain their original cost.
 var units : (Partition, int);
-let opening = units + converted + reconcile | sum;
-let fixed_cost = continuing | map((_, (lane, _, amount)) -> (lane, amount)) | sum;
-
---   marked   partition -> opening units times current price
---   used     marked usage plus continuing fixed cost
---   room     partition -> (limit less used, price)
---
--- With limit 100, price 2, ten live units and a fixed hold of 30, room is
--- 50. free_zero covers an unused lane at its full limit. A missing supply
--- row provides no room row, which is different from known zero room.
-let marked = supply | join(opening, (k, ((_, p), n)) -> (k, (n, p) mul));
-let used = marked + fixed_cost | sum;
-let free_zero = supply - (supply(k, v) * used(k, _) |- (k, v));
-let room = free_zero + (supply | join(used, (k, ((cap, p), u)) -> (k, ((cap, u) sub, p))));
+let capacity_at_open = call opening_capacity {
+    supply = supply, prior = units, converted = converted,
+    corrections = reconcile, holds = continuing
+};
 
 -- 8. What does this ticket require at current prices?
 --
---   needs    partition -> (ticket, consumed, credited, pending bit)
---   priced   ticket -> PricedLeg
---
--- For three units at $2 with a one-unit credit, gross is $6, net is two
--- units. Immediate success costs later tickets $4. A review reserves $6.
-struct PricedLeg = { lane: Partition, gross: int, net: int, pending: int, price: int, room: int };
-let needs = backed | join(proposals_in, (t, (leg : Leg, p : Proposal)) ->
-    (leg.lane,
-     (t, leg.consumed, leg.credited, (p.review.source len, 0) gt)));
-
--- A single unpriced leg puts the entire ticket in waiting. Missing evidence
--- cannot justify a permanent shortage. Keep the owner for the wake rule
--- at the end of this file.
-let unpriced = needs - (needs(k, v) * room(k, _) |- (k, v));
-let waiting = unpriced | map((_, (t, _, _, _)) -> (t, ())) | distinct;
-let priced = needs | join(room, (lane, ((t, consumed, credited, pending), (amount, price))) ->
-    (t, PricedLeg {
-        lane, gross = (consumed, price) mul, net = (consumed, credited) sub,
-        pending, price, room = amount
-    }));
+-- One missing price makes the whole ticket wait. Known zero room
+-- still lets us decide, even if the answer will be a shortage.
+let pricing = call price_requests {
+    legs = transfer::backed, proposals = proposals_in, room = capacity_at_open::room
+};
+let waiting = pricing::waiting;
+let priced = pricing::priced;
 
 -- 9. Is the key already taken? Can another worker read its value?
 --
@@ -274,51 +247,13 @@ let possible = contenders(t, ()) * !conflicts(t, _) |- (t, ());
 
 -- 10. How can parallel rules agree with ticket order?
 --
--- Suppose room is one seat. Tickets 1 and 2 both claim A. Ticket 3 claims
--- B. Ticket 1 needs two seats. Tickets 2 and 3 each need one. All three
--- would charge immediately on success. A shortage still writes a key.
---
---   round   tentative winners   retry next   denied next   explanation
---     1        1,2,3                 2          1,2,3      all try to pay
---     2        1,3                   2          1          no earlier charge
---     3        1,3                   2          1          3 pays and fits
---
--- The first round can overestimate earlier writes and charges. A ticket's
--- retry depends only on keys written by strictly earlier winners. Its denial
--- depends only on strictly earlier payments. Once an earlier prefix settles,
--- the next ticket's two tests settle too. The finite ticket order bounds
--- the iteration even when an initially denied ticket comes back.
-admit: {
-    -- winners may bind keys. clash also tests reads of absence against earlier
-    -- writes. Several clashing keys still produce one retry. A retry leaves
-    -- no decision of its own.
-    let winners = possible - (possible(t, ()) * retry(t, _) |- (t, ()));
-    let writes = entries | join(winners, (t, (p : Entry, _)) -> (p.key, t));
-    let clash = claims + absence | join(writes, (_, (t, other)) -> (t, other))
-        | filter((t, other) -> (other, t) lt) | map((t, _) -> (t, ()));
-    set retry = clash | distinct;
-
-    -- paying excludes denials, keeping the shortage write in winners. charges
-    -- uses gross for pending work and priced net units for immediate work.
-    -- earlier sums only smaller ticket numbers on the same lane, so a credit
-    -- can help another buyer without paying for its own gross prerequisite.
-    let paying = winners - (winners(t, ()) * denied(t, _) |- (t, ()));
-    let charges = priced | join(paying, (t, (leg : PricedLeg, _)) ->
-        (leg.lane, (t, ((leg.pending, 1) eq, leg.gross, (leg.net, leg.price) mul) select)));
-    let earlier = needs | join(charges)
-        | filter((_, ((t, _, _, _), (other, _))) -> (other, t) lt)
-        | map((k, ((t, _, _, _), (_, amount))) -> ((t, k), amount)) | sum;
-
-    -- Only positive debits need room. A credit can reduce usage on a lane
-    -- that is already over its limit. alone handles no earlier charge. combined
-    -- subtracts earlier charges. One unaffordable leg denies every leg.
-    let debits = priced | filter((_, leg : PricedLeg) -> (leg.gross, 0) gt)
-        | map((t, leg : PricedLeg) -> ((t, leg.lane), (leg.gross, leg.room)));
-    let alone = debits - (debits(tk, v) * earlier(tk, _) |- (tk, v));
-    let combined = debits | join(earlier, (tk, ((gross, amount), prior)) -> (tk, (gross, (amount, prior) sub)));
-    set denied = alone + combined | filter((_, (gross, amount)) -> (gross, amount) gt)
-        | map(((t, _), _) -> (t, ())) | distinct;
-}
+-- A winner gets the key even when it cannot afford the booking.
+-- Only paying winners change balances. See functions/admission.ddp
+-- for the rounds that settle these two decisions in ticket order.
+let admit = call admit_ordered {
+    possible = possible, claims = claims, absence = absence,
+    needs = pricing::needs, priced = priced
+};
 
 -- 11. What survives the cut?
 --
@@ -343,7 +278,6 @@ let locked = priced | join(pending_ids, (_, (leg : PricedLeg, id)) -> (id, (leg.
 -- These are different dimensions. A price change revalues closing_units
 -- but leaves the gross amount of a continuing reservation untouched.
 let closing_holds = continuing + locked;
-let closing_units = opening + booked_units | sum;
 set holds_by_id = closing_holds;
 
 -- An acceptance chooses the stored success. Each release label has its
@@ -420,23 +354,14 @@ let terminal = bindings_now | filter((_, d : Decision) -> (d.status, () inject P
 
 -- 13. What can local allocations still spend?
 --
---   preliminary   partition -> (amount, price, live units, fixed holds)
---
--- Fill absent aggregates with zero in two steps. A supplied partition with
--- no activity still needs a balance. allocations.ddp applies local changes
--- before publishing the combined balance and feeding back units.
-let closing_fixed = closing_holds | map((_, (k, _, gross)) -> (k, gross)) | sum;
-let bare = supply - (supply(k, v) * closing_units(k, _) |- (k, v));
-let valued = (bare | map((k, (a, p)) -> (k, (a, p, 0))))
-    + (supply | join(closing_units, (k, ((a, p), n)) -> (k, (a, p, n))));
-
---   closing_fixed   gross amount under review by partition
---   bare            supplied partitions with no live units
---   valued          partition -> (amount, price, units)
---   no_hold         valued rows needing zero as the fourth field
-let no_hold = valued - (valued(k, v) * closing_fixed(k, _) |- (k, v));
-let preliminary = (no_hold | map((k, (a, p, n)) -> (k, (a, p, n, 0))))
-    + (valued | join(closing_fixed, (k, ((a, p, n), h)) -> (k, (a, p, n, h))));
+-- Combine the purchased units with the holds still under review.
+-- Allocations applies local changes before feeding units back.
+let balances_after_booking = call after_bookings {
+    supply = supply, opening = capacity_at_open::opening,
+    booked = booked_units, holds = closing_holds
+};
+let closing_units = balances_after_booking::closing_units;
+let preliminary = balances_after_booking::preliminary;
 
 -- 14. Which owners should the scheduler leave alone?
 --

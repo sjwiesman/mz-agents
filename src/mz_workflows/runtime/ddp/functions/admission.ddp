@@ -50,5 +50,156 @@ func check_backing {
 
     -- One unbacked credit rules out every leg of the ticket.
     output backed = legs(t, leg) * !unbacked(t, _) |- (t, leg);
+}
 
+-- How much can we spend after a review?
+--
+-- The prior quantity is in units. Approval converts a reservation into
+-- units, and a warehouse correction removes previously counted purchases.
+-- A continuing hold still costs the amount reserved at the original price.
+func opening_capacity {
+    input supply : (Partition, (int, int));
+    input prior : (Partition, int);
+    input converted : (Partition, int);
+    input corrections : (Partition, int);
+    input holds : (Text, (Partition, int, int));
+
+    output opening = prior + converted + corrections | sum;
+    let fixed_cost = holds | map((_, (lane, _, amount)) -> (lane, amount)) | sum;
+
+    --   marked   partition -> opening units times current price
+    --   used     marked usage plus continuing fixed cost
+    --   room     partition -> (limit less used, price)
+    --
+    -- With limit 100, price 2, ten live units and a fixed hold of 30, room is
+    -- 50. free_zero covers an unused lane at its full limit. A missing supply
+    -- row provides no room row, which is different from known zero room.
+    let marked = supply | join(opening, (k, ((_, p), n)) -> (k, (n, p) mul));
+    let used = marked + fixed_cost | sum;
+    let free_zero = supply - (supply(k, v) * used(k, _) |- (k, v));
+    output room = free_zero + (supply | join(used, (k, ((cap, p), u)) -> (k, ((cap, u) sub, p))));
+}
+
+-- A proposal can ask to reserve the full price until a reviewer votes.
+-- Its source names the input where the vote will appear.
+struct Review = { source: Text, accept: Text, request: Text };
+struct Proposal = { id: Text, pin: Epoch, size: int, review: Review, shortage: Text };
+struct PricedLeg = { lane: Partition, gross: int, net: int, pending: int, price: int, room: int };
+
+func price_requests {
+    input legs : (Ticket, Leg);
+    input proposals : (Ticket, Proposal);
+    input room : (Partition, (int, int));
+
+    --   needs    partition -> (ticket, consumed, credited, pending bit)
+    --   priced   ticket -> PricedLeg
+    --
+    -- For three units at $2 with a one-unit credit, gross is $6, net is two
+    -- units. Immediate success costs later tickets $4. A review reserves $6.
+    output needs = legs | join(proposals, (t, (leg : Leg, p : Proposal)) ->
+        (leg.lane,
+         (t, leg.consumed, leg.credited, (p.review.source len, 0) gt)));
+
+    -- A single unpriced leg puts the entire ticket in waiting. Missing evidence
+    -- cannot justify a permanent shortage. The caller keeps the owner until a price changes.
+    let unpriced = needs - (needs(k, v) * room(k, _) |- (k, v));
+    output waiting = unpriced | map((_, (t, _, _, _)) -> (t, ())) | distinct;
+    output priced = needs | join(room, (lane, ((t, consumed, credited, pending), (amount, price))) ->
+        (t, PricedLeg {
+            lane, gross = (consumed, price) mul, net = (consumed, credited) sub,
+            pending, price, room = amount
+        }));
+}
+
+-- What remains for local reservations?
+--
+-- A missing supply row hides the balance but does not erase units
+-- already in use. Return the units independently of the visible balances.
+func after_bookings {
+    input supply : (Partition, (int, int));
+    input opening : (Partition, int);
+    input booked : (Partition, int);
+    input holds : (Text, (Partition, int, int));
+
+    output closing_units = opening + booked | sum;
+
+    --   preliminary   partition -> (amount, price, live units, fixed holds)
+    --
+    -- Fill absent aggregates with zero in two steps. A supplied partition with
+    -- no activity still needs a balance. allocations.ddp applies local changes
+    -- before publishing the combined balance and feeding back units.
+    let closing_fixed = holds | map((_, (k, _, gross)) -> (k, gross)) | sum;
+    let bare = supply - (supply(k, v) * closing_units(k, _) |- (k, v));
+    let valued = (bare | map((k, (a, p)) -> (k, (a, p, 0))))
+        + (supply | join(closing_units, (k, ((a, p), n)) -> (k, (a, p, n))));
+
+    --   closing_fixed   gross amount under review by partition
+    --   bare            supplied partitions with no live units
+    --   valued          partition -> (amount, price, units)
+    --   no_hold         valued rows needing zero as the fourth field
+    let no_hold = valued - (valued(k, v) * closing_fixed(k, _) |- (k, v));
+    output preliminary = (no_hold | map((k, (a, p, n)) -> (k, (a, p, n, 0))))
+        + (valued | join(closing_fixed, (k, ((a, p, n), h)) -> (k, (a, p, n, h))));
+}
+
+-- A business key identifies one booking that can be decided once.
+-- Claims name the keys each ticket wants to write. Absence records
+-- keys the ticket expects to find empty.
+struct BusinessKey = { workflow: Text, key: Text };
+
+func admit_ordered {
+    input possible : (Ticket, ());
+    input claims : (BusinessKey, Ticket);
+    input absence : (BusinessKey, Ticket);
+    input needs : (Partition, (Ticket, int, int, int));
+    input priced : (Ticket, PricedLeg);
+
+    -- Suppose room is one seat. Tickets 1 and 2 both claim A. Ticket 3 claims
+    -- B. Ticket 1 needs two seats. Tickets 2 and 3 each need one. All three
+    -- would charge immediately on success. A shortage still writes a key.
+    --
+    --   round   tentative winners   retry next   denied next   explanation
+    --     1        1,2,3                 2          1,2,3      all try to pay
+    --     2        1,3                   2          1          no earlier charge
+    --     3        1,3                   2          1          3 pays and fits
+    --
+    -- The first round can overestimate earlier writes and charges. A ticket's
+    -- retry depends only on keys written by strictly earlier winners. Its denial
+    -- depends only on strictly earlier payments. Once an earlier prefix settles,
+    -- the next ticket's two tests settle too. The finite ticket order bounds
+    -- the iteration even when an initially denied ticket comes back.
+    let rounds = loop {
+        -- winners may bind keys. clash also tests reads of absence against earlier
+        -- writes. Several clashing keys still produce one retry. A retry leaves
+        -- no decision of its own.
+        let winners = possible - (possible(t, ()) * retry(t, _) |- (t, ()));
+        let writes = claims(k, t) * winners(t, _) |- (k, t);
+        let clash = claims + absence | join(writes, (_, (t, other)) -> (t, other))
+            | filter((t, other) -> (other, t) lt) | map((t, _) -> (t, ()));
+        set retry = clash | distinct;
+
+        -- paying excludes denials, keeping the shortage write in winners. charges
+        -- uses gross for pending work and priced net units for immediate work.
+        -- earlier sums only smaller ticket numbers on the same lane, so a credit
+        -- can help another buyer without paying for its own gross prerequisite.
+        let paying = winners - (winners(t, ()) * denied(t, _) |- (t, ()));
+        let charges = priced | join(paying, (t, (leg : PricedLeg, _)) ->
+            (leg.lane, (t, ((leg.pending, 1) eq, leg.gross, (leg.net, leg.price) mul) select)));
+        let earlier = needs | join(charges)
+            | filter((_, ((t, _, _, _), (other, _))) -> (other, t) lt)
+            | map((k, ((t, _, _, _), (_, amount))) -> ((t, k), amount)) | sum;
+
+        -- Only positive debits need room. A credit can reduce usage on a lane
+        -- that is already over its limit. alone handles no earlier charge. combined
+        -- subtracts earlier charges. One unaffordable leg denies every leg.
+        let debits = priced | filter((_, leg : PricedLeg) -> (leg.gross, 0) gt)
+            | map((t, leg : PricedLeg) -> ((t, leg.lane), (leg.gross, leg.room)));
+        let alone = debits - (debits(tk, v) * earlier(tk, _) |- (tk, v));
+        let combined = debits | join(earlier, (tk, ((gross, amount), prior)) -> (tk, (gross, (amount, prior) sub)));
+        set denied = alone + combined | filter((_, (gross, amount)) -> (gross, amount) gt)
+            | map(((t, _), _) -> (t, ())) | distinct;
+    };
+
+    output winners = rounds::winners;
+    output paying = rounds::paying;
 }
