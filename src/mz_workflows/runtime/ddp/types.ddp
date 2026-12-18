@@ -136,7 +136,13 @@
 -- the round number. Inside a loop, feedback arrives in the next round of
 -- the same timestamp. Rounds end when the results stop changing. That
 -- state is called a fixed point. The syntax name: { ... } defines a loop.
--- Compare busy in inputs.ddp with reach in nodes.ddp.
+-- Compare busy in inputs.ddp with the loop in functions/traversal.ddp.
+--
+-- A collection function groups rules that callers can reuse. Each call
+-- creates a region. The function declares its inputs and names its results
+-- with output. A quoted output name publishes a result to the server.
+-- An unquoted name belongs to its caller. For example reach::reached
+-- selects the reached rows from the call named reach in nodes.ddp.
 --
 -- See vendor/differential-dataflow/interactive/LANGUAGE.md for the grammar.
 

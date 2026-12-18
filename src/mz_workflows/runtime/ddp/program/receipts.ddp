@@ -47,10 +47,8 @@ struct Intent = { position: int, resource: Text, request: Request, expectation: 
 -- the permitted operations keyed by (is observation, name). The time
 -- to live (ttl) limits reuse. A missing observation has tag 0, a value
 -- 1 and a refusal 2, including an empty refusal string.
-struct DeclarationInput = { kind: int, name: Text, key: Text, target: Text, delay: Millis };
 struct Capability = { update: int, ttl: Millis };
 let capabilities = input "capabilities" : ((int, Text), Capability);
-struct WireIntent = { position: int, resource: Text, request: DeclarationInput, awaited: int, expected: Text, observed: int };
 
 -- 2. Where did the caller first depend on this action?
 --

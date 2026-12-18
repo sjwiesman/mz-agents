@@ -24,14 +24,9 @@
 -- A gap means the worker reached its work limit. A gap or a read that
 -- cannot proceed can suspend a call, leaving it without a result. For reads,
 -- confirmed absence is a usable answer while a block prevents progress.
-struct Span = {
-    base: Text, transition: Text, path: Text, name: Text, initial: Json,
-    inputs: Json, depth: int, lo: int, width: int, state: Json
-};
 enum Invocation = Root | Call | Range Span;
 enum Progress = Continue | Stop;
 struct Boundary = { progress: Progress, end: int, state: Json };
-struct BoundaryInput = { stopped: int, end: int, state: Text };
 enum NodeResult = Completed Json | Suspended | Transition Boundary;
 enum ReadResult = Present Json | Missing | Blocked;
 
@@ -48,9 +43,7 @@ struct Edge = { position: int, child: Question, expected: NodeResult, seal: int 
 -- A length test distinguishes an ordinary call from the root and a present
 -- JSON value from missing bytes. Even null has bytes. A blocked flag takes
 -- precedence over either interpretation of the read payload.
-struct NodeInput = { result: Text, deadline: Millis, gap: int };
 struct ReadInput = { position: int, source: Text, key: Text, value: Text, blocked: int };
-struct Reference = { child: Question, result: Text, boundary: BoundaryInput };
 struct EdgeInput = { position: int, handle: Text };
 let ordinary = wire_returns
     | map((t, (q : Question, (v, deadline, gap))) ->

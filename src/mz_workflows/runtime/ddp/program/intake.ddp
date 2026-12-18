@@ -69,13 +69,9 @@ set evaluating = eval_starts + (evaluating(id, v) * !wire_done(id, _) |- (id, v)
 -- names the child occurrence and the first position that cited it. A hit
 -- can supply an answer without executing that child. A repeated read points
 -- back to the original site in this call.
-struct EndSite = { question: Question, node: NodeInput, size: int, step: int };
 struct CachedSpan = { child: Text, span: Span, boundary: BoundaryInput };
 struct DecisionSite = { id: Text, size: int, source: Text, accept: Text, shortage: Text };
 struct RepeatedRead = { position: int, prior: int };
-struct SpanSite = { span: Span, boundary: BoundaryInput };
-struct LinkSite = { position: int, child: Text, first: int };
-struct HitSite = { handle: Text, answer: Reference };
 
 -- A declaration requests an action on a resource such as a reservation.
 -- The target is the requested value. A hold is a temporary reservation.
@@ -95,9 +91,6 @@ struct HitSite = { handle: Text, answer: Reference };
 -- A single request may need review, where a vote selects a named outcome.
 -- Positions on page items and labels on review branches have a separate
 -- purpose. They associate application values with the decision that chose them.
-struct WaitGroup = { first: int, size: int };
-struct UseSite = { position: int, declaration: int, operation: Text, status: int, receipt: Text };
-struct Reversal = { position: int, forward: int };
 struct ItemValue = { position: int, value: Json };
 struct BranchValue = { label: Text, value: Json };
 
@@ -222,13 +215,6 @@ let terminals = completed_stream(k, (i, EndFact(e))) |- (k, (i, e));
 let hidden_members = completed_stream(k, (_, HiddenFact((g, p)))) |- ((k, g), p);
 let effect_members = completed_stream(k, (_, UseFact((g, u)))) |- ((k, g), u);
 let observation_members = completed_stream(k, (_, ObservationFact((g, d)))) |- ((k, g), d);
-let pending_effects = effect_members(key, (_, _, _, 0, _)) |- (key, ());
-let pending_observations = observation_members(key, (_, _, _, 1, _, _)) |- (key, ());
-
---   pending_effects       ((3,h1), (2,3)) -> () for a missing effect
---   pending_observations  ((3,h1), (2,3)) -> () for a missing observation
---   pending_groups        ((3,h1), (2,3)) -> () even when both occur
-let pending_groups = pending_effects + pending_observations | distinct;
 
 -- Strip group bounds for the consumers that need individual sites. A
 -- hidden member counts toward group coverage only. A declared effect still
@@ -322,7 +308,7 @@ let wire_final_reads = all_evidence(t, (_, (_, s, k, v, _))) * final_tickets(t, 
 --   wire_references      (3, h1) -> Reference for a cache hit instead
 --   wire_step_requests   (3, root) -> () if the caller ended on a step
 let wire_calls = linked_sites((t, h), (p, child, _)) * live_sites((t, h), q) |- (t, (q, (p, child)));
-let wire_local_handles = terminals((t, h), (_, (q, _, _, _))) * first_calls((t, h), _) * accepted_stream(t, _) |- ((t, q), h);
+let wire_local_handles = call_check::local_handles(t, (q, h)) * accepted_stream(t, _) |- ((t, q), h);
 let wire_references = hit_sites((t, h), (child, v)) * live_sites((t, h), _) |- ((t, child), v);
 let wire_step_requests = terminals((t, h), (_, (_, _, _, 1))) * live_sites((t, h), q) |- ((t, q), ());
 

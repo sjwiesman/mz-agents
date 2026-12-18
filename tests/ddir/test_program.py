@@ -34,7 +34,7 @@ from mz_workflows.runtime.server import binary, point, pulse, server
 from mz_workflows.saga import Acquisition
 from mz_workflows.sdk.spans import SPAN, Boundary, Span
 from research.ddir.direct import INPUTS, program
-from research.ddir.probes import GENERAL, GUARDS
+from research.ddir.probes import GENERAL, GUARDS, recursive
 
 PROGRAM = program(1)
 
@@ -84,7 +84,9 @@ def test_field_order(record):
 
 
 @pytest.mark.parametrize(
-    "program", [GUARDS, engine.program(1), GENERAL, waits.QUERY], ids=["resolver", "workflow", "general", "waits"]
+    "program",
+    [GUARDS, engine.program(1), GENERAL, waits.QUERY, PROGRAM, recursive(1)],
+    ids=["resolver", "workflow", "general", "waits", "direct", "recursive"],
 )
 def test_round_trip(program, tmp_path):
     planner = binary().with_name("ddir-plan")

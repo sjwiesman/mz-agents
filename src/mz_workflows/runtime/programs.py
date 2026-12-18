@@ -12,6 +12,7 @@ DEFINITIONS = (
     "functions/budgets",
     "functions/facts",
     "functions/traversal",
+    "functions/validation",
 )
 PARTS = (
     "guards",

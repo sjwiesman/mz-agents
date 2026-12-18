@@ -73,13 +73,15 @@ Start with the [shared types](src/mz_workflows/runtime/ddp/types.ddp). An `Owner
 4. [Find authorized operations](src/mz_workflows/runtime/ddp/program/providers.ddp), [apply local changes](src/mz_workflows/runtime/ddp/program/allocations.ddp) and [check rolling budgets](src/mz_workflows/runtime/ddp/program/budgets.ddp).
 5. [Assign free workers](src/mz_workflows/runtime/ddp/program/assignment.ddp). The [intake](src/mz_workflows/runtime/ddp/program/intake.ddp) stages facts until a fenced finish. [Dispatch](src/mz_workflows/runtime/ddp/program/dispatch.ddp) emits evaluation, service and delivery commands.
 
-To trace a read, follow the named `evidence` input from `Completion.changes` into `nodes.ddp`. The bridge sends a tuple in `ReadInput` field order. The dataflow turns it into `Present`, `Missing` or `Blocked`. In `graph.ddp`, `same_absence` matches only a saved `Missing` read whose key remains unoccupied. A JSON `null` is a present value.
+To trace a read, follow the `read` input from [the worker relay](src/mz_workflows/runtime/stream.py) through `intake.ddp`. The relay sends a tuple in `ReadInput` field order. Once [validation](src/mz_workflows/runtime/ddp/program/validation.ddp) accepts the reply, `wire_evidence` carries the read into `nodes.ddp`. The dataflow turns it into `Present`, `Missing` or `Blocked`. In `graph.ddp`, `same_absence` matches only a saved `Missing` read whose key remains unoccupied. A JSON `null` is a present value.
+
+A [collection function](src/mz_workflows/runtime/ddp/functions/) names a calculation inside this program. For example, `check_backing` checks whether a transfer returns more units than it takes. Its [small test caller](tests/ddir/functions/ddp/backing.ddp) publishes the intermediate results so [the test](tests/ddir/functions/test_admission.py) can check both snapshots and changes without running a workflow.
 
 When changing these types, preserve field order at the Python boundary and check variant order wherever `min` chooses a winner. To check the [Python field order and planner round trips](tests/ddir/test_program.py), build the planner alongside the debug server and run the tests.
 
 ```sh
 cargo build --locked --manifest-path vendor/differential-dataflow/Cargo.toml -p interactive --bin ddir-plan
-uv run pytest -q tests/ddir/test_program.py
+uv run pytest -q tests/ddir/functions tests/ddir/test_program.py
 ```
 
 ## SQL reference guide

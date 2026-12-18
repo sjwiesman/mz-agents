@@ -132,6 +132,10 @@ def test_bad_stream(damage):
             assert await db.peek("invalid", 12) == [Update(1)]
             assert not await db.peek("live", 12)
             assert not await db.peek("edges_at", 12)
+            # Rejection releases the only slot. The retry gets a new read pin.
+            assert await db.peek("evaluate", 12) == [Update((1, 12), (("quote", "A"), ("quote", "1")))]
+            await db.advance()
+            assert not await db.peek("pending_rows", 13)
 
     asyncio.run(run())
 
