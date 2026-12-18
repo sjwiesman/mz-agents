@@ -23,8 +23,7 @@ use differential_dataflow::operators::arrange::arrangement::arrange_core;
 use differential_dataflow::operators::arrange::{Arranged, TraceAgent};
 use differential_dataflow::trace::chunk::{Chunk, ChunkBatcher};
 
-use corgi::{Heap, Partition};
-use crate::runtime::publication::publish;
+use corgi::{Heap, publish};
 use crate::runtime::feed::Column;
 
 use crate::backend::Backend;
@@ -58,7 +57,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// `op` compiled at the shapes `kshape` and `vshape` it reads. A type error is a panic with
     /// corgi's message: install type-checked the program, so it is not reached. `level` is the
-    /// op's root width and scope depth, which fix the width of a time as data.
+    /// op's root width and loop depth, which fix the width of a time as data.
     fn new(op: &LinearOp, kshape: Shape, vshape: Shape, level: Level) -> Plan {
         let (k, v) = (&kshape, &vshape);
         let (what, graph) = match op {
@@ -92,7 +91,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
     // A container with no rows may have no SHAPE either, and each op below checks its batch's
     // shapes: an empty batch passes through untouched (every `LinearOp` maps zero rows to zero
     // rows), and nothing downstream reads its shape — `CorgiChunker::push_into` drops empty
-    // containers before they reach `concat_blocks`, the one place shapes must agree. The check
+    // containers before they reach the block gather, the one place shapes must agree. The check
     // belongs at the top of the LOOP, not before it: a filter can empty a batch mid-chain, and
     // the next op in the same `ops` slice must not check the erased container.
     if c.times.is_empty() { return c; }
@@ -127,7 +126,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 c.diffs = keep.iter().map(|&i| c.diffs[i]).collect();
             }
             LinearOp::Negate => for d in &mut c.diffs { *d = -*d; },
-            // A time as data is the root coordinates and one per scope: level.width()
+            // A time as data is the root coordinates and one per loop: level.width()
             // lanes, zero where the column is narrower.
             LinearOp::Lift => {
                 let lanes: Vec<_> = (0..level.width()).map(|j| h.i64(c.times.lane(j).into_iter().map(|x| x as i64).collect())).collect();
@@ -139,8 +138,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 let list = h.eval(plan.graph(&kshape, &vshape), input).unwrap();
                 let (bounds, elems) = h.split_list(list);
                 // Enlist's uniform 1:1 case can retain the original metadata columns.
-                if !matches!(bounds, Partition::Stride(1, _)) {
-                    let reps = repeats(bounds, h.rows(&elems));
+                if let Some(reps) = bounds.parents() {
                     c.times = c.times.gather(&reps);
                     c.diffs = reps.iter().map(|&r| c.diffs[r]).collect();
                 }
@@ -172,22 +170,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
             }
         }
     }
-    CorgiContainer { keys: publish(&mut h, keys), vals: publish(&mut h, vals), times: c.times, diffs: c.diffs }
-}
-
-fn repeats(bounds: Partition, len: usize) -> Vec<usize> {
-    let mut reps = Vec::with_capacity(len);
-    match bounds {
-        Partition::Stride(k, n) => for r in 0..n { reps.extend(std::iter::repeat_n(r, k)); },
-        Partition::Ends(ends) => {
-            let mut start = 0;
-            for (r, end) in ends.into_iter().enumerate() {
-                reps.extend(std::iter::repeat_n(r, end - start));
-                start = end;
-            }
-        }
-    }
-    reps
+    CorgiContainer { keys: publish(&mut h, keys).unwrap(), vals: publish(&mut h, vals).unwrap(), times: c.times, diffs: c.diffs }
 }
 
 /// The corgi backend's arrangement: one a program built, or a published export it imported.
@@ -276,7 +259,7 @@ impl Backend for CorgiBackend {
 
     fn linear<'s>(c: Collection<'s, Time, CC>, ops: Vec<LinearOp>, level: Level, (k, v): st::RowShape) -> Collection<'s, Time, CC> {
         // Container-level: fold the LinearOp chain over each corgi batch (no inter-op transcode).
-        // `level` is the scope depth, which fixes the number of time lanes.
+        // `level` is the loop depth, which fixes the number of time lanes.
         // Every op compiles now, at the shape it will see.
         let steps = crate::shapes::linear_shapes(&ops, k, v, level).expect("install inferred these shapes");
         let plans: Vec<Plan> = ops.iter().zip(steps).map(|(op, (key, val))| Plan::new(op, key, val, level)).collect();
@@ -385,6 +368,10 @@ impl Backend for CorgiBackend {
     fn enter_region<'s, 'r>(a: Self::Arr<'s>, region: Scope<'r, Time>) -> Self::Arr<'r> {
         Arr { arranged: a.arranged.enter_region(region), since: a.since }
     }
+
+    fn leave_region<'s, 'r>(a: Self::Arr<'s>, outer: Scope<'r, Time>) -> Self::Arr<'r> {
+        Arr { arranged: a.arranged.leave_region(outer), since: a.since }
+    }
 }
 
 /// A root import for [`render_program`]: corgi containers, or a published export read as of the
@@ -395,7 +382,7 @@ pub(crate) enum CorgiImport<'s> {
     Export(Arr<'s>),
 }
 
-/// Render the root scope `s` with the corgi substrate ([`crate::backend::render_scope`]) at the
+/// Render the root scope `s` with the corgi substrate ([`crate::backend::render_tree`]) at the
 /// `shapes` install inferred, and arrange each export. A published export arrives as its
 /// producer's arrangement, which the program's `arrange`s, joins, and reduces read in place; an
 /// export that is already an arrangement is returned as it is. Shape ascriptions are the
@@ -412,15 +399,15 @@ pub(crate) fn render_program<'s>(
         CorgiImport::Columns(c) => crate::backend::Rendered::Collection(c),
         CorgiImport::Export(a) => crate::backend::Rendered::Arrangement(a),
     }).collect();
-    let rendered = crate::backend::render_scope::<CorgiBackend>(s, scope, Level::root(root), imports, shapes);
+    let rendered = crate::backend::render_tree::<CorgiBackend>(s, scope, Level::root(root), imports, shapes);
     // An export that is not already an arrangement is arranged here, after its statement has
     // rendered: label those operators with the export, for diagnostics.
     let logger = scope.worker().logger_for::<crate::backend::LabelEventBuilder>("ddir/labels");
-    let arranged = rendered.iter().zip(&s.exports).map(|(r, export)| {
+    let arranged = rendered.into_iter().zip(&s.exports).map(|(r, export)| {
         let first = scope.worker().peek_identifier();
-        // A re-exported import is the producer's arrangement; its own readers import it as of
-        // the times they start.
-        let arranged = r.arrange().arranged;
+        // Re-export the producer's arrangement when supplied. Its own readers
+        // import it as of the times they start.
+        let arranged = r.ensure_index().index().arranged;
         if let Some(logger) = &logger {
             let end = scope.worker().peek_identifier();
             logger.log(crate::backend::LabelEvent { first, end, label: format!("output {}", export.name) });

@@ -53,7 +53,7 @@ pub struct Config {
     pub dead_code: bool,
     /// Collapse arranges of arrangements, fuse linear chains, merge identical operators.
     pub structural: bool,
-    /// Remove arranges of parent bindings that already carry arrangements.
+    /// Remove arranges of imports that already carry arrangements.
     pub collapse_parent_arranges: bool,
     /// Move statements whose inputs are outside the scope, preserving time and effect barriers.
     pub hoist_invariant: bool,
@@ -181,7 +181,7 @@ pub fn run(
     let start = Instant::now();
     let (shapes, problems) = timings.pass_mut(Pass::ShapeInference).infer(program, source, root);
     let valid = problems.conflicts.is_empty() && problems.unknown.is_empty()
-        && program.root.vars.is_empty()
+        && program.root.root_feedback().is_none()
         && program.root.imports.iter().all(|import| match &import.from {
             Source::Trace(_) => source(&import.from).is_some_and(|shape| import.shape.as_ref().is_none_or(|declared| *declared == shape)),
             Source::Input(_) => import.shape.is_some(),

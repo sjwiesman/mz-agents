@@ -36,6 +36,29 @@ impl Server {
         floor
     }
 
+    /// Check the root time requirements shared by planning and installation.
+    /// A trace can have more coordinates than its current read floor.
+    pub fn check_root_width(&self, name: &str, prog: &st::Program, root_width: usize) -> Result<(), String> {
+        // A feedback variable at the root is not a loop: at each time t it holds what its `set`
+        // held at t - 1, so a program can carry state from one time to the next. The step is
+        // defined only when the root time has one coordinate.
+        if let Some(var) = prog.root.root_feedback() {
+            if root_width != 1 {
+                return Err(format!(
+                    "program {:?} has feedback variable `{}` at its root; a root variable steps a scalar time, and this root time has width {root_width}",
+                    name, var.name
+                ));
+            }
+        }
+        for imp in &prog.root.imports {
+            let st::Source::Trace(key) = &imp.from else { continue };
+            if let Some(width) = self.trace_width(key).filter(|&width| width > root_width) {
+                return Err(format!("cannot import trace {key:?} of width {width} into width {root_width}"));
+            }
+        }
+        Ok(())
+    }
+
     /// Install with `root_width` root coordinates and an explicit import/read floor.
     /// Wider imports are refused; narrower imports share their trace unchanged.
     /// New inputs start at `as_of`.
@@ -59,17 +82,7 @@ impl Server {
         if let Some(e) = prog.root.exports.iter().find(|e| !outputs.insert(&e.name)) {
             return Err(format!("program {name:?} has two outputs named {:?}", e.name));
         }
-        // A feedback variable at the root is not a loop: at each time t it holds what its `set`
-        // held at t - 1, so a program can carry state from one time to the next. The step is
-        // defined only when the root time has one coordinate.
-        if let Some(var) = prog.root.vars.first() {
-            if root_width != 1 {
-                return Err(format!(
-                    "program {:?} has feedback variable `{}` at its root; a root variable steps a scalar time, and this root time has width {root_width}",
-                    name, var.name
-                ));
-            }
-        }
+        self.check_root_width(name, prog, root_width)?;
         // An input is fed from outside, so it says what it holds, as a table declares its columns.
         for imp in &prog.root.imports {
             if let (st::Source::Input(written), None) = (&imp.from, &imp.shape) {
@@ -85,9 +98,6 @@ impl Server {
             if let st::Source::Trace(t) = &imp.from {
                 let key = t;
                 if let Some(output) = self.outputs.get(key) {
-                    if output.width > root_width {
-                        return Err(format!("cannot import trace {key:?} of width {} into width {root_width}", output.width));
-                    }
                     if !output.since.less_equal(&as_of) || !self.traces.get_mut(key).unwrap().get_logical_compaction().less_equal(&as_of) {
                         return Err(format!("as-of {} is before trace {key:?}'s compaction frontier", progress::coordinates(&as_of)));
                     }
@@ -111,7 +121,7 @@ impl Server {
                 }
             }
         }
-        self.check_shapes(name, prog, root_width)?;
+        self.check_program(name, prog, root_width)?;
         // Validate the submitted program before any pass can remove an invalid binding.
         // Workers have the current provider shapes and as-of. A pass panic must return
         // an install error, before creating sources or changing the server's catalog.
@@ -123,7 +133,7 @@ impl Server {
             }, &self.passes, &as_of, root_width, &mut |_, _, _| {});
         })).map_err(|_| format!("program {:?} panicked during preparation", name))?;
         let prog = &optimized;
-        let (scope_shapes, export_shapes) = self.check_shapes(name, prog, root_width)?;
+        let (scope_shapes, export_shapes) = self.check_program(name, prog, root_width)?;
         for key in diagnostics {
             if !self.is_published(&key) { self.install_diagnostics(worker, &key); }
         }
@@ -141,7 +151,6 @@ impl Server {
 
         let mut output_probes = HashMap::new();
         let root = &prog.root;
-        let arranged_imports = self.arranged_imports;
         let tapped = self.export_taps;
         let traces = &mut self.traces;
 
@@ -157,12 +166,11 @@ impl Server {
                 use timely::dataflow::operators::core::UnorderedInput as _;
                 use timely::dataflow::operators::Probe;
                 use differential_dataflow::AsCollection;
-                use crate::backend::corgi::{export_containers, Arr, CorgiImport};
+                use crate::backend::corgi::{Arr, CorgiImport};
                 let mut inputs: Vec<(InputId, ServerInput)> = Vec::new();
 
-                // One value per root import, rendered without rows. An input converts rows to
-                // columns as they are fed, and a published trace is read as its chunks, or with
-                // arranged imports as the producer's arrangement itself.
+                // Writable inputs supply updates. A trace binding always supplies the
+                // producer's index, including when some readers also need updates.
                 let imports: Vec<CorgiImport> = root
                     .imports
                     .iter()
@@ -181,11 +189,7 @@ impl Server {
                             let trace = traces.get_mut(key).expect("validated above");
                             debug_assert!(trace.get_logical_compaction().less_equal(&as_of), "an import as of {as_of:?}, before its trace's compaction frontier");
                             let arranged = trace.import(scope);
-                            if arranged_imports {
-                                CorgiImport::Export(Arr { arranged, since: as_of.clone() })
-                            } else {
-                                CorgiImport::Columns(export_containers(arranged, as_of.clone()))
-                            }
+                            CorgiImport::Export(Arr { arranged, since: as_of.clone() })
                         }
                         st::Source::Parent(_) => unreachable!("root import from a parent scope"),
                     })
@@ -243,11 +247,12 @@ impl Server {
         Ok(())
     }
 
-    /// Infer the shapes of `prog`'s collections, before anything is installed. An imported trace
+    /// Check index inputs and infer the shapes of `prog`'s collections, before anything is installed. An imported trace
     /// takes the shape it is published at; a declared import must match it. Returns the shapes,
     /// for rendering, and the shape of each export; or the conflicts that leave the program
     /// without meaning, or the collections whose shape nothing determines.
-    fn check_shapes(&self, name: &str, prog: &st::Program, root_width: usize) -> Result<(crate::shapes::ScopeShapes, Vec<(String, RowShape)>), String> {
+    fn check_program(&self, name: &str, prog: &st::Program, root_width: usize) -> Result<(crate::shapes::ScopeShapes, Vec<(String, RowShape)>), String> {
+        prog.root.check_indexes(None)?;
         let published = |t: &str| self.source_shape(t);
         for imp in &prog.root.imports {
             if let (st::Source::Trace(t), Some(declared)) = (&imp.from, &imp.shape) {
@@ -270,6 +275,18 @@ impl Server {
         }
         if !problems.unknown.is_empty() {
             return Err(format!("program {:?} has collections without a shape: {}", name, problems.unknown.join("; ")));
+        }
+        // Inference also serves abstract programs. Rendering requires data layouts.
+        fn concrete(s: &crate::shapes::ScopeShapes) -> bool {
+            use crate::shapes::ItemShapes;
+            s.imports.iter().chain(&s.vars).flatten().all(|row| row.key.is_concrete() && row.val.is_concrete())
+                && s.items.iter().all(|item| match item {
+                    ItemShapes::Sub(child) => concrete(child),
+                    ItemShapes::Op(_) => true,
+                })
+        }
+        if !concrete(&shapes) {
+            return Err(format!("program {name:?} needs concrete shapes before installation"));
         }
         let exports = prog.root.exports.iter().zip(&shapes.exports)
             .map(|(e, s)| {

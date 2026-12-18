@@ -82,6 +82,7 @@ struct Printer {
 impl Printer {
     fn shape(&mut self, shape: &Shape) -> Result<String, String> {
         Ok(match shape {
+            Shape::Opaque(_) => return Err(format!("cannot print an unresolved type parameter {shape}")),
             Shape::Unit => "()".into(), Shape::Int => "int".into(), Shape::Float => "float".into(),
             Shape::Prod(fs) => tuple(fs.iter().map(|s| self.shape(s)).collect::<Result<Vec<_>, _>>()?),
             Shape::List(elem) => format!("List({})", self.shape(elem)?),
@@ -325,6 +326,7 @@ impl Printer {
         if field.len() == 0 { return Ok(Vec::new()); }
         let child = |i| field.child(i).expect("field matches its shape");
         Ok(match shape {
+            Shape::Opaque(_) => unreachable!("literal values are concrete"),
             Shape::Int => field.ints().iter().map(i64::to_string).collect(),
             Shape::Float => field.floats().iter().map(|&x| {
                 if graph && !x.is_finite() { Ok(format!("float_bits(0x{:016x})", x.to_bits())) }
@@ -400,7 +402,7 @@ fn float(x: f64) -> Result<String, String> {
 fn scalar(s: Scalar) -> Result<String, String> {
     match s {
         Scalar::Int(i) => Ok(i.to_string()),
-        Scalar::Float(key) => float(f64::from_bits(if key >> 63 == 1 { key ^ (1 << 63) } else { !key })),
+        Scalar::Float(_) => float(s.as_float().unwrap()),
     }
 }
 
@@ -489,6 +491,7 @@ fn check_text(original: &G, shape: &Shape, text: &str) -> Check {
         let parsed = corgi::compile(parsed.clone(), shape)?;
         let parsed = parsed.graph();
         if corgi::compile(original.clone(), shape)?.graph() == parsed { return Ok(Check::Exact); }
+        if !shape.is_concrete() { return Ok(Check::Unchecked("sampling requires a concrete shape".into())); }
         let mut seed = 0x5eed_d1ff_c0de_2026;
         for rows in [0, 1, 17, 64] {
             let mut h = Heap::new();
@@ -497,7 +500,9 @@ fn check_text(original: &G, shape: &Shape, text: &str) -> Check {
             let a = h.eval(original, copy)?;
             let b = h.eval(parsed, input)?;
             if h.rows(&a) != h.rows(&b) { return Err(format!("row count differs on the {rows}-row batch")); }
-            if let Some(row) = crate::runtime::kernels::first_difference(&h, &a, &b) {
+            // First row at which the two equal-length columns disagree.
+            let indices: Vec<_> = (0..h.rows(&a)).collect();
+            if let Some(row) = h.equal_idx(&a, &b, &indices, &indices).iter().position(|&d| d != 0) {
                 return Err(format!("output differs at row {row} of the {rows}-row batch (seed 0x5eedd1ffc0de2026)"));
             }
         }
@@ -519,6 +524,7 @@ pub(crate) fn generated(h: &mut Heap, shape: &Shape, rows: usize, seed: &mut u64
         *seed ^= *seed << 13; *seed ^= *seed >> 7; *seed ^= *seed << 17; *seed
     }
     match shape {
+        Shape::Opaque(_) => unreachable!("sampling requires a concrete shape"),
         Shape::Int => h.i64((0..rows).map(|_| (next(seed) % 12) as i64 - 3).collect()),
         Shape::Float => h.f64((0..rows).map(|_| ((next(seed) % 25) as f64 - 12.0) / 4.0).collect()),
         Shape::Unit => h.unit(rows),
@@ -595,11 +601,11 @@ mod tests {
     fn operators_and_immediates_keep_operand_order() {
         checked("(3, input) sub", Shape::Int);
         checked("(1.25, input) div", Shape::Float);
-        use crate::runtime::publication::{build, fixtures::eval};
+        use corgi::{build, eval_graph};
         let input = build(|h| {
             let v = h.i64(vec![1, 2, 3, 3, 2, 1]);
             h.list_from_ends(vec![3, 3, 6], v).unwrap()
-        });
+        }).unwrap();
         for word in ["eq", "ne"] {
             for literal in ["[1, 2, 3]", "[] : List(int)"] {
                 for src in [format!("(input, {literal}) {word}"), format!("({literal}, input) {word}")] {
@@ -611,8 +617,8 @@ mod tests {
                     let [crate::parse::Stmt::Let(_, crate::parse::Expr::Map(_, lambda))] = statements.as_slice() else {
                         panic!("expected a map with one lambda for {text}");
                     };
-                    let actual = eval(lambda.graph().unwrap(), input.clone());
-                    assert_eq!(actual, eval(&source, input.clone()), "{src} printed as {text}");
+                    let actual = eval_graph(lambda.graph().unwrap(), input.clone());
+                    assert_eq!(actual, eval_graph(&source, input.clone()), "{src} printed as {text}");
                 }
             }
         }
@@ -683,7 +689,7 @@ mod tests {
         assert!(printed.text.contains("%1 = %0 weave\nreturn %1"));
         assert!(!printed.text.contains("Node"));
         let mut b = Builder::default(); let x = b.input();
-        let out = b.add(CmpOp::RelImm(Pred::Gt, Scalar::Float(super::super::float_key(f64::INFINITY))), vec![x]);
+        let out = b.add(CmpOp::RelImm(Pred::Gt, Scalar::float(f64::INFINITY)), vec![x]);
         let printed = print(&graph_lambda(b.finish(out)), Some(&Shape::Float), true);
         assert!(printed.fallback);
         assert!(printed.text.contains("0x7ff0000000000000"));
@@ -691,6 +697,16 @@ mod tests {
         let unknown = print(&l, None, true);
         assert!(unknown.fallback);
         assert!(matches!(unknown.check, Check::Unchecked(_)));
+    }
+
+    #[test]
+    fn first_difference_in_a_batch() {
+        let mut h = Heap::new();
+        let a = h.i64(vec![1, 1, 2, 4]);
+        let b = h.i64(vec![1, 2, 2, 3]);
+        let rows: Vec<_> = (0..h.rows(&a)).collect();
+        assert_eq!(h.equal_idx(&a, &b, &rows, &rows).iter().position(|&d| d != 0), Some(1));
+        assert!(h.equal_idx(&a, &a, &rows, &rows).iter().all(|&d| d == 0));
     }
 
     #[test]

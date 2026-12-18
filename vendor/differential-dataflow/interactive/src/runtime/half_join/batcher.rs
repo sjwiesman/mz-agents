@@ -10,11 +10,9 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::batcher::{Batcher, Extract};
 use differential_dataflow::batcher::merge::{MergeLadder, Merger};
 
-use crate::runtime::kernels::sort_blocks;
-use corgi::{Heap, Handle, Lens, Run as Survey};
-use crate::runtime::publication::{Root, empty, publish};
+use corgi::{Heap, Handle, Lens, Run as Survey, Root, publish};
+use crate::runtime::EMPTY;
 
-use crate::runtime::chunk::concat_blocks;
 use crate::runtime::col_times::{ColTimes, Lanes};
 use crate::ir::{Diff, Time};
 
@@ -41,7 +39,7 @@ pub(super) struct TimeChunk {
 }
 
 impl Default for TimeChunk {
-    fn default() -> Self { TimeChunk { rows: empty(), diffs: Vec::new(), start: 0, lower: Antichain::new() } }
+    fn default() -> Self { TimeChunk { rows: EMPTY.clone(), diffs: Vec::new(), start: 0, lower: Antichain::new() } }
 }
 
 impl TimeChunk {
@@ -53,12 +51,12 @@ impl TimeChunk {
 
     /// Sorts and consolidates rows `(t, key, val)`.
     fn form(h: &mut Heap, rows: Handle, diffs: Vec<Diff>) -> Option<Self> {
-        let (perm, labels) = sort_blocks(h, &[], &rows);
+        let (perm, starts) = h.sort_segments(&rows, &[]);
         let (mut keep, mut kept) = (Vec::new(), Vec::new());
         let mut i = 0;
         while i < perm.len() {
             let mut j = i + 1;
-            while j < perm.len() && labels[j] == labels[i] { j += 1; }
+            while j < perm.len() && !starts[j] { j += 1; }
             let d: Diff = perm[i..j].iter().map(|&p| diffs[p]).sum();
             if d != 0 {
                 keep.push(perm[i]);
@@ -68,7 +66,7 @@ impl TimeChunk {
         }
         if kept.is_empty() { return None; }
         let kept_rows = h.gather_rows(&rows, &keep);
-        Some(TimeChunk::new(publish(h, kept_rows), kept))
+        Some(TimeChunk::new(publish(h, kept_rows).unwrap(), kept))
     }
 
     /// The number of rows not yet released.
@@ -107,8 +105,8 @@ impl TimeChunk {
     fn release_to(&mut self, end: usize) -> TimeChunk {
         let mut h = Heap::new();
         let full = self.rows.import(&mut h);
-        let part = crate::runtime::kernels::range(&mut h, &full, self.start, end);
-        let released = TimeChunk { rows: publish(&mut h, part), diffs: self.diffs[self.start..end].to_vec(), start: 0, lower: Antichain::new() };
+        let part = h.gather_spans(&[&full], &[0], &[self.start], Lens::All(end - self.start));
+        let released = TimeChunk { rows: publish(&mut h, part).unwrap(), diffs: self.diffs[self.start..end].to_vec(), start: 0, lower: Antichain::new() };
         self.start = end;
         self.set_lower();
         released
@@ -122,8 +120,16 @@ fn stage_rows(stage: Vec<CC>, width: usize) -> Option<TimeChunk> {
     let mut h = Heap::new();
     let keys: Vec<_> = stage.iter().map(|c| c.keys.import(&mut h)).collect();
     let vals: Vec<_> = stage.iter().map(|c| c.vals.import(&mut h)).collect();
-    let keys = concat_blocks(&mut h, &keys);
-    let vals = concat_blocks(&mut h, &vals);
+    let [keys, vals] = if keys.len() == 1 {
+        [keys, vals].map(|mut blocks| blocks.pop().unwrap())
+    } else {
+        let tags: Vec<_> = (0..keys.len()).collect();
+        let starts = vec![0; keys.len()];
+        let lengths: Vec<_> = keys.iter().map(|k| h.rows(k)).collect();
+        [keys, vals].map(|blocks| {
+            h.gather_spans(&blocks.iter().collect::<Vec<_>>(), &tags, &starts, Lens::Each(&lengths))
+        })
+    };
     let lanes: Vec<_> = (0..width).map(|k| h.i64(stage.iter().flat_map(|c| c.times.lane(k)).map(|x| x as i64).collect())).collect();
     let diffs: Vec<Diff> = stage.iter().flat_map(|c| c.diffs.iter().copied()).collect();
     let time = h.prod(lanes);
@@ -196,7 +202,7 @@ impl Merger for TimeMerger {
         for lo in (0..diffs.len()).step_by(TIME_TARGET) {
             let hi = (lo + TIME_TARGET).min(diffs.len());
             let rows = h.gather(&[&a, &b], &tags[lo..hi], &offs[lo..hi]);
-            output.push(TimeChunk::new(publish(&mut h, rows), diffs[lo..hi].to_vec()));
+            output.push(TimeChunk::new(publish(&mut h, rows).unwrap(), diffs[lo..hi].to_vec()));
         }
     }
 
@@ -216,7 +222,7 @@ impl Merger for TimeMerger {
 /// rows are in no order of keys: the tactic sorts them as it takes them.
 pub(crate) struct HalfJoinBatcher {
     strict: bool,
-    /// The number of lanes in a time: the scope depth, plus one.
+    /// The number of lanes in a time: the root width plus the loop depth.
     width: usize,
     /// Arrivals not yet sorted.
     stage: Vec<CC>,

@@ -92,14 +92,23 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 | Statement | Meaning |
 |---|---|
 | `let x = expr;` | name a collection |
-| `output "x" = expr;` | publish a collection as `PROGRAM::x`; root scope only, and each name once per scope |
-| `name: { ... }` | a nested scope, which iterates to a fixed point (see [Iteration](#iteration)) |
+| `output x = expr;` | bind `x` like a `let` and export it from the program or function |
+| `output "x" = expr;` | publish as `PROGRAM::x` without binding a local name |
+| `let name = region { ... };` | group a computation at the enclosing time |
+| `let name = loop { ... };` | add a round coordinate and iterate to a fixed point (see [Iteration](#iteration)) |
+| `let name = call f { arg = expr, ... };` | bind the named outputs of a [collection function](#collection-functions-experimental) |
+| `name: { ... }` | another spelling of a loop |
 | `var x;` or `var x : (k, v);` | declare a feedback variable, optionally with its shape |
 | `set x = expr;` | bind a feedback variable |
 | `enum ...;`, `type ...;` | declare types |
 
 A `--` starts a comment to the end of the line, inside lambdas too.
 Within a scope the order of statements does not matter.
+
+An unquoted output name is available throughout the body, including before its definition.
+At the program root, `output pairs = expr;` means `let pairs = expr;` followed by `output "pairs" = pairs;`.
+A quoted label belongs only to the program’s exports, so `output "top" = top | count;` can use an existing local `top`.
+Each output name must be unique, even when mixing the two forms.
 
 ### Sources
 
@@ -116,6 +125,54 @@ An input must declare its shape.
 A program does not name the traces it reads.
 The client feeds an input by its label, or the load binds it to another program's output instead, as `load p from p.ddp edges=graph::edges`.
 A bound input's shape must match the shape the output is published at.
+
+### Collection functions (experimental)
+
+A `func` names a collection computation with named inputs and outputs.
+Here both inputs must have the same key shape `K`.
+Their value shapes `A` and `B` can differ.
+
+```ddp
+func pair_up<K, A, B> {
+    input left : (K, A);
+    input right : (K, B);
+
+    output pairs = left | join(right);
+    output counts = pairs | count;
+}
+
+let people = input 0 : (int, int);
+let addresses = input 1 : (int, List(int));
+let matches = call pair_up { left = people, right = addresses };
+output pairs = matches::pairs;
+output counts = matches::counts;
+```
+
+The function uses its own output `pairs` to compute `counts`.
+The join runs once even when the caller reads both outputs.
+
+DDIR checks the definition even if no one calls it.
+Each type parameter stands for an opaque shape.
+The body can pair two values of shape `A`, but cannot assume that `A` is itself a pair or an integer.
+Each parameter must occur in an input.
+Omit the angle brackets for a function with concrete inputs.
+
+After `call`, supply one collection expression per named input, in any order.
+Argument expressions use the caller’s bindings.
+DDIR matches the arguments against the declared shapes and infers the output shapes.
+Here `matches::pairs` has shape `(int, (int, List(int)))` and `matches::counts` has shape `(int, int)`.
+Only the named outputs are visible to the caller.
+A function can call other functions and cannot capture collections from its caller.
+
+Each call expands to a region at the caller's time.
+Use an explicit `loop` inside the function for feedback.
+Recursive calls and feedback at the function root are rejected.
+For now, let DDIR infer any loop variable whose shape involves a type parameter.
+The prototype excludes `lift`, `delay`, `join_function`, and `half_join` throughout the body.
+This also excludes `sum`, which expands to time operations.
+
+Run `ddir-plan --emit-ddp-stage parsed` to see the definitions and calls, or `ddir-plan --emit-ddp` to see the expanded plan.
+See [pairs.ddp](examples/programs/functions/pairs.ddp) for this example and [reach.ddp](examples/programs/functions/reach.ddp) for one traversal applied to two vertex shapes.
 
 ## Operators
 
@@ -143,7 +200,7 @@ The `time` is in the shape of the scope's time (see [Time](#time-and-scopes)), a
 | `delay((k, v) -> t)` | `join_function((k, v) -> ((k, v), t, 1) enlist)` |
 
 A `filter` keeps the rows where `mask` is a nonzero `int`.
-Inside a nested scope each `0` above is a time of every coordinate, such as `(0, 0)` one level down.
+Inside a loop each `0` above is a time of every coordinate, such as `(0, 0)` one loop down.
 
 `delay` retracts rows after a fixed time ([`retention`](examples/recipes/retention.ddp)) and orders work within a loop ([`connected_components`](examples/recipes/connected_components.ddp), [`shortest_paths`](examples/recipes/shortest_paths.ddp)).
 
@@ -249,8 +306,19 @@ A loop's round is the last coordinate of `lift`'s time.
 
 | Operator | Result |
 |---|---|
-| `arrange` | the collection, indexed by key; joins and reductions arrange their inputs themselves, and share an arrangement when they can |
+| `arrange` | the collection indexed by key, reusing an existing index when available |
 | `inspect(label)` | the collection unchanged, with its updates printed to the server's stdout |
+
+Both inputs of `join`, the lookup side of `half_join`, and the input of `reduce` require an index.
+Lowering inserts `arrange` wherever the input lacks one.
+A bound trace, `arrange`, or `reduce` supplies an index, which a child can use directly through a parent reference.
+A region also passes indexes back to its parent.
+A writable input, a feedback variable, or a result leaving a loop supplies rows.
+A written `arrange` stays in the lowered program even if redundant.
+Optional passes can share arrangements and remove redundant or unused work.
+
+Publishing a root output requires an index.
+Root feedback also arranges its updates to cancel opposite weights before advancing time.
 
 ## Lambdas
 
@@ -306,13 +374,34 @@ A program's root time is one integer by default, the time the client gives each 
 A program loaded with `width=N` has root times of `N` coordinates, written `[x,y]` in commands, compared coordinate by coordinate.
 The client advances an input's time with `seal`; a read at time `t` is complete once every input it depends on, fed or bound, is past `t`.
 
-Inside a nested scope the time gains one coordinate per level, the loop's round: `(epoch, round)` one level down.
-A `delay` or `join_function` there names every coordinate, as in `delay((_, d) -> (0, d))`.
+A region groups statements into a named timely region.
+Its bindings are available as `name::binding`.
+The enclosing scope orders the region as a unit, so a cycle of ordinary dependencies across its boundary is an error.
+A region keeps the same time as its parent.
+Each loop adds a coordinate for its round, even if it contains no feedback.
+
+```
+let rows = input 0 : (int, int);
+let bundle = region {
+    let low = rows | min;
+    let traversal = loop {
+        let scheduled = low | delay((_, d) -> (0, d)) | lift;
+    };
+};
+output "low" = bundle::low;
+output "schedule" = bundle::traversal::scheduled;
+```
+
+With a scalar root time, `low` has time `(epoch)` and `scheduled` observes `(epoch, round)`.
+Publishing `low` reuses the index built by `min`.
+The loop drops its round coordinate on exit, but the copy in the value survives.
+
+A `delay` or `join_function` names every coordinate, as in `delay((_, d) -> (0, d))`.
 `lift` gives the whole time, a tuple even at the root: `(k, (v, (t)))` for a one-coordinate time.
 
 ## Iteration
 
-A nested scope, `name: { ... }`, computes a fixed point.
+A loop, `let name = loop { ... };`, computes a fixed point.
 
 1. Each feedback variable starts empty.
 2. Each round, every variable becomes its `set` value, computed from the previous round's values.
@@ -325,10 +414,25 @@ A recursion that never stops changing never finishes, and holds up every program
 Prioritized iteration uses `delay` to hold some rows back to later rounds, so that work likely to be undone waits ([`connected_components`](examples/recipes/connected_components.ddp)).
 It can make the first computation much faster, and some later edits slower.
 
-At the root, `var` and `set` carry state from one time to the next instead.
+A region can declare its own `var` and `set`.
+They advance the round of the innermost enclosing loop.
+Outside any loop, including inside regions at root time, `var` and `set` carry state from one time to the next instead.
 A root variable is empty at first, and at each time `t` holds what its `set` held at `t - 1`.
 Nothing iterates, and anything may feed the `set`, as the cycle passes through the step ([`upsert`](examples/recipes/upsert.ddp)).
 Root variables need a one-coordinate root time.
+
+A `set` breaks a dependency cycle in the scope that owns the variable.
+For example, the parent can read a region's output to update a variable that the region reads.
+
+```
+let x = input 0 : (int, ());
+let r = region { let next = x + s; };
+set s = r::next;
+output "previous" = s;
+```
+
+Moving `set s` inside `r` while computing its next value in the parent from `r::s` would create a cycle between the parent binding and the region.
+Keep the feedback in the parent or move the computation of the next value into the region too.
 
 ## Design positions
 

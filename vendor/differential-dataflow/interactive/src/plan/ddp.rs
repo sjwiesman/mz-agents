@@ -7,7 +7,7 @@ use corgi::Shape;
 use crate::ir::{Lambda, LinearOp, Reducer};
 use crate::scope_ir::{Item, Node, Ref, Scope, Source};
 use crate::shapes::{self, ItemShapes, ScopeShapes};
-use super::{Form, Report};
+use super::Report;
 use crate::parse::{Expr, Stmt};
 
 mod parsed;
@@ -84,14 +84,14 @@ impl Report {
 
     /// Emit one whole program. The parsed view walks the AST; the others walk the actual IR.
     pub fn emit_ddp_at(&self, view: DdpStage) -> Result<Emitted, String> {
-        let mut printer = Printer { as_of: self.as_of, context: &self.context, types: self.context.types.clone(), counts: LambdaCounts::default() };
+        let mut printer = Printer { params: None, as_of: &self.as_of, context: &self.context, types: self.context.types.clone(), counts: LambdaCounts::default() };
         let mut body = String::new();
         if let Some(index) = view.ir_index() {
             let stage = self.stages.get(index).ok_or("missing preparation stage")?;
             if !self.unresolved.is_empty() || !stage.problems.is_empty() {
                 return Err(format!("incomplete plan: unresolved imports {:?}; problems {:?}", self.unresolved, stage.problems));
             }
-            printer.scope(&stage.program.root, &stage.shapes, None, 0, &mut body)?;
+            printer.scope(&stage.program.root, &stage.shapes, None, 0, crate::level::Level::root(stage.width), &mut body)?;
         } else {
             printer.statements(self.context.parsed.as_deref().ok_or("parsed syntax unavailable for a program supplied as IR")?, 0, &mut body)?;
         }
@@ -110,7 +110,8 @@ impl Report {
 }
 
 struct Printer<'a> {
-    as_of: u64,
+    params: Option<Vec<String>>,
+    as_of: &'a [u64],
     context: &'a Context,
     types: Vec<(String, Vec<(String, Shape)>)>,
     counts: LambdaCounts,
@@ -239,7 +240,7 @@ fn unread_imports(scope: &Scope, names: &Names) -> Vec<(String, Ref)> {
     for export in &scope.exports { mark(&export.value); }
     for item in &scope.items {
         match item {
-            Item::Op(node) => for (r, _) in super::reads(node) { mark(r); },
+            Item::Op(node) => for r in node.refs() { mark(r); },
             Item::Sub(child) => for import in &child.imports {
                 if let Source::Parent(r) = &import.from { mark(r); }
             },
@@ -269,6 +270,12 @@ impl Printer<'_> {
 
     fn shape(&mut self, shape: &Shape) -> Result<String, String> {
         Ok(match shape {
+            Shape::Opaque(i) => self.params.as_ref().and_then(|p| p.get(*i)).cloned()
+                .ok_or_else(|| format!("cannot emit an unresolved type parameter {shape}"))?,
+            Shape::Sum(parts) if !shape.is_concrete() => match parts.as_slice() {
+                [a,b] => format!("Result({}, {})", self.shape(a)?, self.shape(b)?),
+                _ => return Err("unknown parameterized sum".into()),
+            },
             Shape::Unit => "()".into(), Shape::Int => "int".into(), Shape::Float => "float".into(),
             Shape::Prod(fields) => format!("({})", fields.iter().map(|s| self.shape(s)).collect::<Result<Vec<_>, _>>()?.join(", ")),
             Shape::List(s) => format!("List({})", self.shape(s)?),
@@ -305,17 +312,19 @@ impl Printer<'_> {
         Ok(printed.text)
     }
 
-    fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names, &[Form], &[Form])>, depth: usize, out: &mut String) -> Result<(), String> {
-        let names = Names::new(scope, parent.map(|(s, n, _, _)| (s, n)));
+    fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names, &[bool])>, depth: usize, level: crate::level::Level, out: &mut String) -> Result<(), String> {
+        let names = Names::new(scope, parent.map(|(s, n, _)| (s, n)));
         let indent = "    ".repeat(depth);
-        writeln!(out, "{indent}-- Time lanes: epoch{}.", if depth == 0 { String::new() } else { format!(", then {depth} scope coordinates; this scope enters at zero") }).unwrap();
-        let imports: Vec<_> = scope.imports.iter().map(|imp| match &imp.from {
-            Source::Trace(_) => Form::Arrangement,
-            Source::Input(_) => Form::Rows,
-            Source::Parent(r) => parent.map(|(_, _, imports, forms)| super::form(r, imports, forms)).unwrap_or(Form::Unknown),
-        }).collect();
+        if scope.kind == crate::scope_ir::ScopeKind::Loop {
+            writeln!(out, "{indent}-- Loop depth {}. The new coordinate starts at zero.", level.depth).unwrap();
+        } else if depth == 0 && level.width() == 1 {
+            writeln!(out, "-- Time lanes: epoch.").unwrap();
+        } else if depth == 0 {
+            writeln!(out, "-- Root time width: {}.", level.width()).unwrap();
+        }
+        let imports = scope.import_indexes(parent.map(|(s, _, indexes)| (s.items.as_slice(), indexes)));
         if depth == 0 && scope.imports.iter().any(|i| matches!(i.from, Source::Trace(_))) {
-            writeln!(out, "-- Bound inputs use provider arrangements; history advances to G = ({}, []).", self.as_of).unwrap();
+            writeln!(out, "-- Imported histories advance to G = {:?}.", self.as_of).unwrap();
         }
         let mut defined = BTreeSet::new();
         for (i, imp) in scope.imports.iter().enumerate() {
@@ -331,7 +340,8 @@ impl Printer<'_> {
                         return Err(format!("source {:?} has no input label", imp.name));
                     };
                     let shape = imp.shape.clone().or_else(|| shapes.imports[i].as_ref().map(|s| (s.key.clone(), s.val.clone()))).ok_or("source shape unknown")?;
-                    writeln!(out, "{indent}let {name} = {source} : {};", self.row(&shape)?).unwrap();
+                    let index = if imports[i] { " -- Reuse the bound trace's index." } else { "" };
+                    writeln!(out, "{indent}let {name} = {source} : {};{index}", self.row(&shape)?).unwrap();
                     defined.insert(name.clone());
                 }
                 Source::Parent(_) => {},
@@ -354,21 +364,18 @@ impl Printer<'_> {
             aliases_at[at].push((name, r));
         }
         aliases(&aliases_at[0], &names, &mut defined, &indent, out);
-        let mut forms = Vec::new();
         for (i, item) in scope.items.iter().enumerate() {
             match item {
                 Item::Sub(child) => {
                     let ItemShapes::Sub(child_shapes) = &shapes.items[i] else { unreachable!() };
-                    writeln!(out, "{indent}{}: {{", child.name).unwrap();
-                    self.scope(child, child_shapes, Some((scope, &names, &imports, &forms)), depth + 1, out)?;
-                    writeln!(out, "{indent}}}").unwrap();
-                    forms.push(Form::Rows);
+                    writeln!(out, "{indent}let {} = {} {{", child.name, child.kind.keyword()).unwrap();
+                    self.scope(child, child_shapes, Some((scope, &names, &imports)), depth + 1, level.enter(child.kind), out)?;
+                    writeln!(out, "{indent}}};").unwrap();
                 }
                 Item::Op(node) => {
                     let name = names.items[i].clone();
-                    self.node(node, &name, &names, shapes, depth, &indent, out)?;
+                    self.node(node, &name, &names, shapes, level, &indent, out)?;
                     defined.insert(name);
-                    forms.push(super::item_form(node));
                 }
             }
             aliases(&aliases_at[i + 1], &names, &mut defined, &indent, out);
@@ -379,8 +386,10 @@ impl Printer<'_> {
         for (export, local) in scope.exports.iter().zip(local_exports) {
             let value = names.of(&export.value);
             if depth == 0 {
-                let storage = match super::form(&export.value, &imports, &forms) {
-                    Form::Arrangement => "publish the existing arrangement", _ => "build an export arrangement",
+                let storage = if crate::scope_ir::indexed(&scope.items, &imports, &export.value) {
+                    "publish the existing arrangement"
+                } else {
+                    "build an export arrangement"
                 };
                 writeln!(out, "{indent}-- Renderer: {storage}.").unwrap();
                 let shape = export.shape.as_ref().map(|s| self.row(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
@@ -393,7 +402,7 @@ impl Printer<'_> {
         Ok(())
     }
 
-    fn node(&mut self, node: &Node, name: &str, names: &Names, shapes: &ScopeShapes, depth: usize, indent: &str, out: &mut String) -> Result<(), String> {
+    fn node(&mut self, node: &Node, name: &str, names: &Names, shapes: &ScopeShapes, level: crate::level::Level, indent: &str, out: &mut String) -> Result<(), String> {
         let expr = match node {
             Node::Linear { input, ops } => {
                 let mut row = shapes.of(input).map(|s| (s.key, s.val));
@@ -408,7 +417,7 @@ impl Printer<'_> {
                     };
                     expr += &format!(" | {word}");
                     if let Some(l) = lambda { expr += &format!("({})", self.lambda(l, shape)?); }
-                    row = row.and_then(|(k, v)| shapes::linear_shapes(std::slice::from_ref(op), k, v, crate::level::Level { root: 1, depth }).ok()?.pop());
+                    row = row.and_then(|(k, v)| shapes::linear_shapes(std::slice::from_ref(op), k, v, level).ok()?.pop());
                 }
                 expr
             }
@@ -507,6 +516,43 @@ mod tests {
         assert!(before.compare_final(&after).is_empty(), "{:?}\n{output}", before.compare_final(&after));
         assert_eq!(output, after.emit_ddp().unwrap().text);
         output
+    }
+
+    #[test]
+    fn binding_a_trace_supplies_its_index() {
+        let text = r#"
+            let x = input "x" : (int, int);
+            output "relay" = x;
+            output "min" = x | min;
+        "#;
+        let report = super::super::report_bound(text, &[("x", "p::x")],
+            &|_| Some((corgi::Shape::Int, corgi::Shape::Int)), &crate::passes::Config::all()).unwrap();
+        let stage = report.stages.last().unwrap().print();
+        assert!(stage.contains("as index: reuse arrangement"), "{stage}");
+        let ddp = report.emit_ddp().unwrap().text;
+        assert!(ddp.contains("publish the existing arrangement"), "{ddp}");
+        assert!(ddp.contains("Reuse the bound trace's index."), "{ddp}");
+        assert!(!ddp.contains("| arrange;"), "{ddp}");
+    }
+
+    #[test]
+    fn a_loop_reuses_its_parent_index_without_optimization() {
+        let before = plan(r#"
+            let edges = input "edges" : (int, int);
+            let seed = input "seed" : (int, ());
+            let index = edges | arrange;
+            s: {
+                var seen : (int, ());
+                let step = seen | join(index, (_, ((), dst)) -> (dst, ()));
+                set seen = seed + step | distinct;
+            }
+            output "seen" = s::seen;
+        "#);
+        // Reapplying the optimizer would hide an extra Arrange added by lowering.
+        let text = before.emit_ddp().unwrap().text;
+        let after = super::super::report(&text, &|_| None, &crate::passes::Config::none()).unwrap();
+        assert!(before.compare_final(&after).is_empty(), "{text}");
+        assert_eq!(after.emit_ddp_at(DdpStage::Lowered).unwrap().text, text);
     }
 
     /// Inputs print by their labels, and keep them, also when the program reads them in another order.
@@ -619,14 +665,14 @@ mod tests {
         assert!(before.compare_final(&after).is_empty(), "{:?}", before.compare_final(&after));
         assert_eq!(parsed.text, after.emit_ddp_at(DdpStage::Parsed).unwrap().text);
         assert!(parsed.text.contains("input 2 : (int, int)"));
-        assert!(parsed.text.contains("empty: {\n}"));
+        assert!(parsed.text.contains("let empty = loop {\n};"));
         assert!(!parsed.text.contains(" | arrange"));
     }
 
     #[test]
     fn graph_wins_over_stale_source_and_uses_declared_sums() {
         let report = plan("enum Member = User int | Group int; let x = input 0 : (int, Member); output \"out\" = x | map((k, v) -> (k inject Group, v));");
-        let mut printer = Printer { as_of: report.as_of, context: &report.context, types: report.context.types.clone(), counts: LambdaCounts::default() };
+        let mut printer = Printer { params: None, as_of: &report.as_of, context: &report.context, types: report.context.types.clone(), counts: LambdaCounts::default() };
         let mut lambda = Lambda::new("let (k, v) = input in (k inject Group, v)".into(), &report.context.scope);
         lambda.src = "let (k, v) = input in (k, v)".into();
         let text = printer.lambda(&lambda, Some(Shape::Prod(vec![Shape::Int, Shape::Sum(vec![Shape::Int, Shape::Int])]))).unwrap();
@@ -668,7 +714,7 @@ mod tests {
         assert!(output.contains("let rk = reads | map("), "{output}");
         assert!(output.contains("let reads_map = reads | map("), "{output}");
         assert!(output.find("let rk =").unwrap() < output.find("let occupied =").unwrap(), "{output}");
-        let child = output.split("child: {").nth(1).unwrap().split('}').next().unwrap();
+        let child = output.split("let child = loop {").nth(1).unwrap().split('}').next().unwrap();
         assert!(!child.contains("let rk") && !child.contains("let occupied"), "{output}");
     }
 

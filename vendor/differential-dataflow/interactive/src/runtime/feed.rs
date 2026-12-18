@@ -13,8 +13,7 @@
 //! A whole key or value may also be written without its wrapper: `1,2,3` for a tuple of
 //! integers, and nothing or `_` for unit.
 
-use corgi::{Shape, Field, Heap, Handle};
-use super::publication::{Root, build};
+use corgi::{Shape, Field, Heap, Handle, Root, build};
 
 use crate::runtime::container::Updates;
 use crate::ir::Diff;
@@ -28,6 +27,7 @@ impl std::fmt::Debug for Column<'_> {
         let v = self.0;
         let children = |n: usize| (0..n).map(|i| Column(v.child(i).unwrap())).collect::<Vec<_>>();
         match v.shape() {
+            Shape::Opaque(_) => unreachable!("data frames have concrete shapes"),
             Shape::Int => write!(f, "Int({:?})", v.ints()),
             Shape::Float => write!(f, "FloatBits({:?})", v.floats().iter().map(|x| x.to_bits()).collect::<Vec<_>>()),
             Shape::Unit => write!(f, "Unit({})", v.len()),
@@ -118,7 +118,7 @@ impl FeedDecoder {
     }
 
     pub fn finish(self) -> Updates {
-        Updates { keys: build(|h| self.keys.finish(h)), vals: build(|h| self.vals.finish(h)), diffs: self.diffs }
+        Updates { keys: build(|h| self.keys.finish(h)).unwrap(), vals: build(|h| self.vals.finish(h)).unwrap(), diffs: self.diffs }
     }
 }
 
@@ -137,6 +137,7 @@ enum Col {
 impl Col {
     fn new(shape: &Shape) -> Col {
         match shape {
+            Shape::Opaque(_) => panic!("cannot feed data at unresolved shape {shape}"),
             Shape::Int => Col::Int(Vec::new()),
             Shape::Float => Col::Float(Vec::new()),
             Shape::Unit => Col::Unit(0),
@@ -256,6 +257,7 @@ pub(crate) fn print(v: &Root) -> Vec<String> {
     fn column(v: Field, shape: &Shape) -> Vec<String> {
         let child = |i, s| column(v.child(i).unwrap(), s);
         match shape {
+            Shape::Opaque(_) => unreachable!("data frames have concrete shapes"),
             Shape::Int => v.ints().iter().map(ToString::to_string).collect(),
             Shape::Float => v.floats().iter().map(|x| format!("{x:?}")).collect(),
             Shape::Unit => vec!["tuple()".into(); v.len()],
@@ -397,13 +399,13 @@ mod tests {
     /// A narrowed integer leaf (bytes) prints as the integers it holds, as a wide one does.
     #[test]
     fn byte_leaves_print_as_integers() {
-        let bytes = build(|h| h.u8(vec![0, 7, 255]));
+        let bytes = build(|h| h.u8(vec![0, 7, 255])).unwrap();
         assert_eq!(print(&bytes), ["0", "7", "255"]);
         let pair = build(|h| {
             let x = h.u8(vec![0, 7, 255]);
             let y = h.f64(vec![0.5, -2.0, 1e300]);
             h.prod([x, y])
-        });
+        }).unwrap();
         assert_eq!(print(&pair)[1], "tuple(7,-2.0)");
     }
 

@@ -50,7 +50,7 @@
 //!   For positions, write `((0, l len) range, l) zip`; keys are chosen by the lambda.
 //! - `| negate` · `| arrange` · `| inspect(label)`.
 //! - `| lift` — pair each value with its whole time, `(key, (val, time))`, the time a tuple
-//!   of the epoch and every scope coordinate.
+//!   of the root coordinates and every enclosing loop coordinate.
 //! - `| join_function((k, v) -> list)` — replace each row by the lambda's list of
 //!   `((key, val), time, diff)`, at the row's time joined with `time`, diffs multiplied.
 //! - `| half_join(other, strict)` — each update of a lifted stream,
@@ -98,9 +98,12 @@
 //! Tests run at the first checkpoint that has their arguments. Use `!@name(args)` to negate a test.
 //! Even the parsed view shows the expansion.
 //!
-//! Statements: `let x = …;`, `set x = …;` (a feedback variable: in a named
-//! scope it is the previous round's value; at the root, the previous time's), `name: { … }` (a nested scope), `output "name" = …;` (a
-//! program output, root scope only). An optional `var x;` or
+//! Statements include `let x = …;`, `set x = …;` and root-only `output "name" = …;`.
+//! At a program or function root, `output name = …;` also binds `name` as a local let.
+//! Both `let name = region { … };` and `let name = loop { … };` nest scopes.
+//! Only a loop adds a coordinate. The spelling `name: { … }` also means loop.
+//! Feedback reads the previous round of the innermost loop or the previous
+//! root time outside loops. An optional `var x;` or
 //! `var x : (key_shape, val_shape);` declares a feedback variable; the latter
 //! checks the shape inferred for its `set` value. An `output` may also declare
 //! its shape. `enum Name = V0 shape? | V1 shape? …;` declares a sum type, an
@@ -167,7 +170,7 @@ enum Token {
     Lambda { pat: String, body: String },
     Turnstile, Head(String), RelationArgs(Vec<String>),
     LParen, RParen, LBrace, RBrace,
-    Comma, Semi, Colon, ColonColon, Eq,
+    Comma, Semi, Colon, ColonColon, Eq, Lt, Gt,
     Pipe, Plus, Minus, Star, Bang, Question, At, LBracket, RBracket, DotDot, Eof,
 }
 
@@ -352,6 +355,8 @@ fn lex(input: &str) -> Vec<Token> {
             '[' => { chars.next(); tokens.push(Token::LBracket); },
             ']' => { chars.next(); tokens.push(Token::RBracket); },
             '.' if chars.clone().nth(1) == Some('.') => { chars.next(); chars.next(); tokens.push(Token::DotDot); },
+            '<' => { chars.next(); tokens.push(Token::Lt); },
+            '>' => { chars.next(); tokens.push(Token::Gt); },
             '=' => { chars.next(); tokens.push(Token::Eq); },
             '"' => {
                 // String literal: the quoted name in `input "..."` / `output "..." = ...`.
@@ -406,6 +411,7 @@ fn keyword(ident: &str) -> Option<Token> {
 }
 
 struct Parser {
+    params: Option<Vec<String>>,
     tokens: Vec<Token>,
     pos: usize,
     /// Declared sum types: name -> the variants in tag order, each with its payload shape.
@@ -433,7 +439,7 @@ struct Parser {
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
         let written = tokens.iter().filter_map(|t| match t { Token::Ident(name) => Some(name.clone()), _ => None }).collect();
-        Parser { tokens, pos: 0, types: Default::default(), aliases: Default::default(), structs: Default::default(), type_order: Vec::new(), scope: None, hoisted: Vec::new(), fresh: 0, written }
+        Parser { params: None, tokens, pos: 0, types: Default::default(), aliases: Default::default(), structs: Default::default(), type_order: Vec::new(), scope: None, hoisted: Vec::new(), fresh: 0, written }
     }
 
     /// The corgi scope of this program's lambdas: the registered functions and the base words
@@ -601,11 +607,16 @@ impl Parser {
             TypeShape::List(inner) => Shape::List(Box::new(self.resolve_shape(inner))),
             TypeShape::Option(inner) => Shape::Sum(vec![Shape::Unit, self.resolve_shape(inner)]),
             TypeShape::Result(ok, err) => Shape::Sum(vec![self.resolve_shape(ok), self.resolve_shape(err)]),
-            TypeShape::Named(name) => match (self.aliases.get(name), self.structs.get(name)) {
-                (Some(shape), _) => shape.clone(),
-                (None, Some(fields)) => Shape::Prod(fields.iter().map(|(_, shape, _)| shape.clone()).collect()),
-                (None, None) => Shape::Sum(self.type_lanes(name)),
-            },
+            TypeShape::Named(name) => {
+                if let Some(i) = self.params.as_ref().and_then(|ps| ps.iter().position(|p| p == name)) {
+                    return Shape::Opaque(i);
+                }
+                match (self.aliases.get(name), self.structs.get(name)) {
+                    (Some(shape), _) => shape.clone(),
+                    (None, Some(fields)) => Shape::Prod(fields.iter().map(|(_, shape, _)| shape.clone()).collect()),
+                    (None, None) => Shape::Sum(self.type_lanes(name)),
+                }
+            }
         }
     }
 
@@ -619,9 +630,89 @@ impl Parser {
             .collect()
     }
 
+    fn scope(&mut self, name: String, kind: crate::scope_ir::ScopeKind) -> Stmt {
+        self.expect(&Token::LBrace);
+        let body = self.parse_program();
+        self.expect(&Token::RBrace);
+        assert!(!body.iter().any(|s| matches!(s, Stmt::PublicLet(..))),
+            "declare outputs at the program or function root");
+        Stmt::Scope(name, kind, body)
+    }
+
+    fn function(&mut self) -> Stmt {
+        self.next();
+        let name = self.parse_ident();
+        let mut params = Vec::new();
+        if *self.peek() == Token::Lt {
+            self.next();
+            loop {
+                let param = self.parse_ident();
+                assert!(!matches!(param.as_str(), "int" | "float" | "List" | "Option" | "Result" | "u64")
+                    && !self.type_order.contains(&param), "type parameter `{param}` shadows a type");
+                assert!(!params.contains(&param), "duplicate type parameter `{param}` in `{name}`");
+                params.push(param);
+                if *self.peek() != Token::Comma { break; }
+                self.next();
+            }
+            self.expect(&Token::Gt);
+        }
+        self.params = Some(params);
+        self.expect(&Token::LBrace);
+        let mut inputs = Vec::new();
+        while *self.peek() == Token::Input {
+            self.next();
+            let label = self.parse_ident();
+            assert!(!inputs.iter().any(|(n, _)| *n == label), "duplicate input `{label}` in `{name}`");
+            let row = self.declared_shape().unwrap_or_else(|| panic!("input `{label}` in `{name}` needs a shape"));
+            self.expect(&Token::Semi);
+            inputs.push((label, row));
+        }
+        let body = self.parse_program();
+        self.expect(&Token::RBrace);
+        Stmt::Func { name, params: self.params.take().unwrap(), inputs, body }
+    }
+
+    fn call(&mut self, name: String) -> Stmt {
+        let func = self.parse_ident();
+        self.expect(&Token::LBrace);
+        let mut args = Vec::new();
+        while *self.peek() != Token::RBrace {
+            let label = self.parse_ident();
+            assert!(!args.iter().any(|(n, _)| *n == label), "duplicate argument `{label}` to `{func}`");
+            self.expect(&Token::Eq);
+            args.push((label, self.parse_pipe_expr()));
+            if *self.peek() != Token::Comma { break; }
+            self.next();
+        }
+        self.expect(&Token::RBrace);
+        Stmt::Call { name, func, args }
+    }
+
     fn parse_stmt(&mut self) -> Stmt {
+        use crate::scope_ir::ScopeKind;
         match self.peek().clone() {
-            Token::Let => { self.next(); let n = self.parse_ident(); self.expect(&Token::Eq); let e = self.parse_pipe_expr(); self.expect(&Token::Semi); Stmt::Let(n, e) },
+            Token::Let => {
+                self.next();
+                let name = self.parse_ident();
+                self.expect(&Token::Eq);
+                // Contextual keywords keep existing bindings named loop, region or call valid.
+                let stmt = match &self.tokens[self.pos..] {
+                    [Token::Ident(word), Token::LBrace, ..] if word == "region" || word == "loop" => {
+                        let kind = if word == "loop" { ScopeKind::Loop } else { ScopeKind::Region };
+                        self.next();
+                        self.scope(name, kind)
+                    }
+                    [Token::Ident(word), Token::Ident(_), Token::LBrace, ..] if word == "call" => {
+                        self.next();
+                        self.call(name)
+                    }
+                    [Token::Ident(func), Token::LBrace, ..] =>
+                        panic!("use `let {name} = call {func} {{ ... }};` to call a collection function"),
+                    _ => Stmt::Let(name, self.parse_pipe_expr()),
+                };
+                self.expect(&Token::Semi);
+                stmt
+            },
             Token::Var => {
                 self.next();
                 let n = self.parse_ident();
@@ -638,19 +729,25 @@ impl Parser {
             Token::Set => { self.next(); let n = self.parse_ident(); self.expect(&Token::Eq); let e = self.parse_pipe_expr(); self.expect(&Token::Semi); Stmt::Set(n, e) },
             Token::Output => {
                 self.next();
-                let name = match self.next() {
-                    Token::Str(s) => s,
-                    o => panic!("Expected string literal after `output`, got {:?}", o),
+                let (name, public) = match self.next() {
+                    Token::Ident(s) => (s, true),
+                    Token::Str(s) if self.params.is_none() => (s, false),
+                    o if self.params.is_some() => panic!("expected a function output name, got {o:?}"),
+                    o => panic!("expected an identifier or quoted label after `output`, got {o:?}"),
                 };
                 let shape = self.declared_shape();
                 self.expect(&Token::Eq);
                 let e = self.parse_pipe_expr();
                 self.expect(&Token::Semi);
-                Stmt::Output(name, shape, e)
+                if public { Stmt::PublicLet(name, shape, e) } else { Stmt::Output(name, shape, e) }
             },
+            Token::Ident(word) if word == "func" && matches!(self.tokens[self.pos + 1], Token::Ident(_)) => {
+                assert!(self.params.is_none(), "nested function declarations are not supported");
+                self.function()
+            }
             Token::Ident(_) => {
                 let n = self.parse_ident(); self.expect(&Token::Colon);
-                self.expect(&Token::LBrace); let b = self.parse_program(); self.expect(&Token::RBrace); Stmt::Scope(n, b)
+                self.scope(n, ScopeKind::Loop)
             },
             other => panic!("Unexpected token: {:?}", other),
         }
@@ -690,6 +787,7 @@ impl Parser {
         match self.peek().clone() {
             Token::Input => {
                 self.next();
+                assert!(self.params.is_none(), "a function can only read its declared inputs");
                 let input = match self.next() {
                     Token::Int(n) => crate::scope_ir::InputId::Number(n as usize),
                     Token::Str(name) => {
@@ -914,6 +1012,7 @@ fn declare_struct(scope: &mut corgi::Scope, name: &str, fields: &[(String, corgi
 fn render(s: &corgi::Shape, scope: &mut corgi::Scope, types: &std::collections::HashMap<String, Vec<(String, corgi::Shape)>>) -> String {
     use corgi::Shape;
     match s {
+        Shape::Opaque(_) => unreachable!("parsed type declarations are concrete"),
         Shape::Int => "int".into(),
         Shape::Float => "float".into(),
         Shape::Unit => "()".into(),
@@ -980,7 +1079,7 @@ mod tests {
             enum Group = Group Member;
         "#);
         assert_eq!(stmts.len(), 2);
-        assert!(matches!(&stmts[1], Stmt::Scope(_, body) if body.is_empty()));
+        assert!(matches!(&stmts[1], Stmt::Scope(_, _, body) if body.is_empty()));
     }
 
     #[test]
@@ -1038,7 +1137,7 @@ mod tests {
     #[test]
     fn parses_set_and_optional_declarations() {
         let stmts = parse("s: { var x; set x = x; set y = x; var y : ((int), ()); }");
-        let Stmt::Scope(_, body) = &stmts[0] else { panic!("expected a scope") };
+        let Stmt::Scope(_, _, body) = &stmts[0] else { panic!("expected a scope") };
         assert!(matches!(&body[0], Stmt::Var(n, None) if n == "x"));
         assert!(matches!(&body[1], Stmt::Set(n, _) if n == "x"));
         assert!(matches!(&body[2], Stmt::Set(n, _) if n == "y"));
