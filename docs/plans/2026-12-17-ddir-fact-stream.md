@@ -38,7 +38,7 @@ Use explicit variants for missing, blocked, pending, refusal and success. Preser
 
 ### 1b. Build the DDIR intake before switching the worker
 
-- [x] Stage facts by assignment ID and occurrence in a new DDP module ahead of [nodes](../../src/mz_workflows/runtime/nodes.ddp) and [admission](../../src/mz_workflows/runtime/admission.ddp). Use the existing source cuts. Batches need no new Materialize timestamp query. At finish, combine previously staged facts with this cut's facts, including a final batch that arrived with the finish.
+- [x] Stage facts by assignment ID and occurrence in a new DDP module ahead of [nodes](../../src/mz_workflows/runtime/ddp/program/nodes.ddp) and [admission](../../src/mz_workflows/runtime/ddp/program/admission.ddp). Use the existing source cuts. Batches need no new Materialize timestamp query. At finish, combine previously staged facts with this cut's facts, including a final batch that arrived with the finish.
 - [x] Fence only the finish with the existing post-reply Materialize read. Assign its ticket in closed-batch order. Check the exact active assignment, contiguous sequence, one terminal per occurrence and a single root matching the assigned question. Check deadlines against the pin and allow only one suspension reason per occurrence. Include helper and range repair roots. Validate multiplicities before applying distinct.
 - [x] Derive a valid ticket relation. Gate **all** graph replacements, reads, seals, declarations, admissions and allocations on it. An unfinished stream must never influence demand or external authority. A well-formed stale proposal still follows the normal resolver and returns its slot. A malformed stream fails closed with a protocol error. No part of the ticket survives.
 - [x] Retract staging on acceptance, stale rejection or abort. A timeout or disconnect must discard provisional state or terminate the private server, preserve the prior decision and prevent a late frame from settling a successor. Bound queued bytes and in-flight facts per attempt. Apply backpressure and fail explicitly on oversized attempts. Never keep an unbounded Python list until the next progress event.
@@ -61,13 +61,13 @@ Use explicit variants for missing, blocked, pending, refusal and success. Preser
 
 ## 2. Simplify assignment
 
-- [x] Make [assignment](../../src/mz_workflows/runtime/assignment.ddp) emit typed evaluate and service commands keyed by assignment ID. Remove the empty-function sentinel, service-as-owner encoding and offer unpacking in [the pump](../../src/mz_workflows/runtime/engine.py).
+- [x] Make [assignment](../../src/mz_workflows/runtime/ddp/program/assignment.ddp) emit typed evaluate and service commands keyed by assignment ID. Remove the empty-function sentinel, service-as-owner encoding and offer unpacking in [the pump](../../src/mz_workflows/runtime/engine.py).
 - [x] Let DDIR join finishes to its busy assignments and derive owner, question, slot release and uniqueness there. Remove the Python owner set and full-job equality checks only after proving exclusivity. Keep a connection-to-active-ID mapping for response routing, snapshot retention and drains. A mismatched frame cannot release a slot.
 - [x] Replay late connections, duplicate returns, a hot owner, a sparse progress jump and immediate reassignment at the same cut. Retain the minimum active read pin until completion. Check that idle drains cannot overtake partial streams or pending local receipts.
 
 ## 3. Simplify delivery
 
-- [x] Preserve the source fence before send. Turn [delivery](../../src/mz_workflows/runtime/delivery.ddp) into a command tail with one explicit send or no-send disposition per authorization. Route positive changes by assignment ID. Remove the per-check future, delivery peek and inference from an empty lookup.
+- [x] Preserve the source fence before send. Turn [delivery](../../src/mz_workflows/runtime/ddp/program/delivery.ddp) into a command tail with one explicit send or no-send disposition per authorization. Route positive changes by assignment ID. Remove the per-check future, delivery peek and inference from an empty lookup.
 - [x] Send only handler arguments, stable operation identity and the usage bound. DDIR keeps the full reservation, including the offer, promotion clock and prior receipt. Python validates the outcome against the registered handler and forwards one typed reply. Keep the fenced acknowledgment for skips and transfers.
 - [x] Test withdrawal on either side of authorization, stale responses, promotion without a provider call, zero versus absent usage, stock failure and unknown outcomes. Never turn an ambiguous external outcome into a definitive refusal or an automatic retry.
 

@@ -1,6 +1,6 @@
 # Resolve pinned questions in DDIR
 
-The [runtime](../../src/mz_workflows/runtime/engine.py) keeps one scalar workflow program installed. Its indexed outputs answer pinned questions. A short-lived [wait query](../../src/mz_workflows/runtime/waits.ddp) imports the receipt index for multi-member groups. [Intake](../../src/mz_workflows/runtime/intake.ddp) derives dependencies when the existing finish fence closes. Reads require no request clock, workflow reload or extra source fence.
+The [runtime](../../src/mz_workflows/runtime/engine.py) keeps one scalar workflow program installed. Its indexed outputs answer pinned questions. A short-lived [wait query](../../src/mz_workflows/runtime/ddp/waits.ddp) imports the receipt index for multi-member groups. [Intake](../../src/mz_workflows/runtime/ddp/program/intake.ddp) derives dependencies when the existing finish fence closes. Reads require no request clock, workflow reload or extra source fence.
 
 This follows [worker protocol v2](2026-12-17-ddir-fact-stream.md). The worker messages and SDK are unchanged. The private DDP inputs now carry wait group bounds, observations and withheld positions. Deploy the runtime and bundled program together. User values remain JSON.
 
@@ -33,11 +33,11 @@ A pending result at pin 10 stays pending even after a receipt appears at 12. End
 | Range | `range_reuse(owner, descriptor)` returns the transition boundary | Descend or execute under the SDK budget |
 | Receipt | `receipts(resource, target, kind, scope)` returns a result or refusal with operation identity and any compensation grantee | Pending if both private and shared keys are absent |
 
-The [graph](../../src/mz_workflows/runtime/graph.ddp) removes readable values under a blocked source. That means one peek for an existing row. Changing source-wide readiness can retract or restore many indexed values. The fallback handles keys that never existed. An encoded JSON null still has four bytes. A missing payload has none.
+The [graph](../../src/mz_workflows/runtime/ddp/program/graph.ddp) removes readable values under a blocked source. That means one peek for an existing row. Changing source-wide readiness can retract or restore many indexed values. The fallback handles keys that never existed. An encoded JSON null still has four bytes. A missing payload has none.
 
 Only a sealed step lets its caller proceed immediately. An unsealed hit saves an execution but requires the same suspension and validation as an executed step. An ordinary call with the same arguments remains reactive.
 
-[Receipt visibility](../../src/mz_workflows/runtime/receipts.ddp) is shared with invalidation. A successful shared commit carries a compensation grantee only for the acquiring saga and a registered forward action. The relay compares that capability to the active owner before retaining the callback payload. For a single member it issues two exact peeks together. A multi-member query joins both scopes in DDIR. Both paths reject duplicate copies and conflicting scopes. It avoids materializing owner copies of shared receipts.
+[Receipt visibility](../../src/mz_workflows/runtime/ddp/program/receipts.ddp) is shared with invalidation. A successful shared commit carries a compensation grantee only for the acquiring saga and a registered forward action. The relay compares that capability to the active owner before retaining the callback payload. For a single member it issues two exact peeks together. A multi-member query joins both scopes in DDIR. Both paths reject duplicate copies and conflicting scopes. It avoids materializing owner copies of shared receipts.
 
 ## What becomes known during execution
 
@@ -60,6 +60,6 @@ The [width-two experiments](../../research/ddir/test_pinned.py) remain research 
 ## Remaining decisions in the pump
 
 - [ ] Emit quiescence from DDIR after accounting for active jobs, immediate reassignment, runnable demand, pending authorizations, partial streams and next-timestamp feedback. A future timer alone does not prevent a drain. Python waits for the caller's source fence and mirror commit before acknowledging. Remove the allocation-tail heuristic from `pump`.
-- [ ] Check reported usage against the outstanding reservation inside [settlement](../../src/mz_workflows/runtime/delivery.ddp). Gate release, charges, receipts, history and settlement together on a valid reply. Overrun fails closed. An omitted measurement keeps the full charge and explicit zero releases it. Keep unknown external outcomes distinct from definitive refusals.
+- [ ] Check reported usage against the outstanding reservation inside [settlement](../../src/mz_workflows/runtime/ddp/program/delivery.ddp). Gate release, charges, receipts, history and settlement together on a valid reply. Overrun fails closed. An omitted measurement keeps the full charge and explicit zero releases it. Keep unknown external outcomes distinct from definitive refusals.
 - [ ] Have DDIR emit publication-ready changes for replacements, withdrawals, immutable releases, balances and history. Preserve a single version per key and timestamp, including a simultaneous negative and positive change. Python binds columns and commits all tables atomically. Keep retention and database maintenance in the transport layer.
 - [ ] Review `Stream`, `Policy`, `deliver`, `pump` and `publish` against the [runtime boundary](2026-12-17-ddir-runtime-boundary.md). Retain application schema checks, callback execution, capability checks, connection management, source fences, snapshot retention and atomic writes.

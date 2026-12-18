@@ -17,8 +17,9 @@ from .bridge import Cut, cuts, publish
 from .codec import Change, Update
 from .deployment import registration, validate
 from .inputs import AssignmentId, Authorize, Evaluation, Service, Slot, Stage, WorkerEvent, changes
+from .programs import DEFINITIONS, PARTS, source
 from .providers import COMMAND, deliver, history_row
-from .server import ROOT, Server, Tail, server
+from .server import Server, Tail, server
 from .stream import invoke
 
 # The pump is the only writer to the dataflow. Each input must advance even on a turn with no
@@ -67,26 +68,7 @@ INPUTS = (
     "tracked",
     "use",
 )
-PARTS = (
-    "types",
-    "guards",
-    "resolver",
-    "inputs",
-    "samples",
-    "admission",
-    "nodes",
-    "receipts",
-    "graph",
-    "providers",
-    "allocations",
-    "budgets",
-    "assignment",
-    "delivery",
-    "intake",
-    "validation",
-    "dispatch",
-)
-_TEMPLATE = "\n".join((ROOT / f"{part}.ddp").read_text() for part in PARTS)
+_TEMPLATE = source(*DEFINITIONS, *(f"program/{part}" for part in PARTS))
 
 # The pump follows changes to the tails. Workers ask point questions against the lookups,
 # sometimes long after the pump has moved on. That difference determines how much history each

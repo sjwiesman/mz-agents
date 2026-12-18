@@ -6,7 +6,7 @@ Start with [the trading desk](#the-trading-desk). It needs ordered decisions, tw
 
 | Status | What we have evidence for |
 | --- | --- |
-| Installed | [Guarded publication](../../formal/MODEL.md#ddir-assignment-and-guarded-publication), [final decisions and pending holds](../../src/mz_workflows/runtime/admission.ddp), [local allocations](../../src/mz_workflows/runtime/allocations.ddp), graph repair and provider delivery |
+| Installed | [Guarded publication](../../formal/MODEL.md#ddir-assignment-and-guarded-publication), [final decisions and pending holds](../../src/mz_workflows/runtime/ddp/program/admission.ddp), [local allocations](../../src/mz_workflows/runtime/ddp/program/allocations.ddp), graph repair and provider delivery |
 | Standalone experiments | [First eligible row](../../research/ddir/first.ddp), [stable intervals](../../research/ddir/stable.ddp) and [ordered single-resource admission](../../research/ddir/standing.ddp). See the [measurements and limits](../ddir-research.md). |
 | Proposed here | All new Python interfaces below, shared ordering across producers, standing multi-resource requests, promotion into a final decision, and collective assignment |
 | Open research | Incremental optimal matching, general clearing policies and author-defined state transitions |
@@ -599,7 +599,7 @@ If all deadlines and costs are equal, try the shared question first. The highest
 
 A useful framework interface would expose a typed view of questions with the evidence key, scope, affected decisions, deadline, estimated benefit and maximum call cost. Workflows could inspect that view and choose a model or seek a human answer. Only trusted code supplies the scores. Try it as an application view before adding anything to `run_agent`.
 
-- **Model capacity.** Order outstanding questions by trusted urgency, deadline and impact, such as the number of blocked shipments. Deduplicate identical questions within scope. Charge once at actual assignment. The [existing budget checks](../../src/mz_workflows/runtime/budgets.ddp) reserve provider costs and settle usage. Supporting priority would require changing which funded call wins. A dispatch budget and a purchase budget are separate resources.
+- **Model capacity.** Order outstanding questions by trusted urgency, deadline and impact, such as the number of blocked shipments. Deduplicate identical questions within scope. Charge once at actual assignment. The [existing budget checks](../../src/mz_workflows/runtime/ddp/program/budgets.ddp) reserve provider costs and settle usage. Supporting priority would require changing which funded call wins. A dispatch budget and a purchase budget are separate resources.
 - **Human review.** Allocate a small number of reviewer slots across agents. One signed certificate can unblock 40 loads. Present the shared question once with the affected cohort and exact document revision. A reviewer assigned to investigate has no authority to approve by virtue of holding a slot. Keep each approval bound to its stated scope.
 - **Specialist agents.** Publish narrow questions for a tariff specialist and a handling specialist. Join their current answers by shipment and revision. A tariff change can rerun just one specialist. No parent has to await two conversations. A missing answer blocks the dependent option. Bound delegation depth and fan-out, share the case budget and reject dependency cycles.
 
@@ -657,7 +657,7 @@ Index outstanding requests by decision key and by every resource they can use. R
 
 For a single partition, start with an ordered scan of its changed candidates. A changed hot partition may need a full scan. For unit matching, try augmenting paths from affected requests and compare against an exhaustive solver on small graphs. Multi-resource bundles can connect otherwise independent partitions and may require a full solve. Bound batch size and make the fallback policy explicit. Never silently replace an optimality guarantee with greedy admission.
 
-A warehouse reporting current available stock differs from a gross lane ceiling. Preserve the [sample coverage protocol](../../src/mz_workflows/runtime/samples.ddp) so an already reflected purchase is never subtracted twice. Keep permanent business receipts even when a covered debit is retired. No cumulative sales counter is required.
+A warehouse reporting current available stock differs from a gross lane ceiling. Preserve the [sample coverage protocol](../../src/mz_workflows/runtime/ddp/program/samples.ddp) so an already reflected purchase is never subtracted twice. Keep permanent business receipts even when a covered debit is retired. No cumulative sales counter is required.
 
 ## Decisions to validate
 

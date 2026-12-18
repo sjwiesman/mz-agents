@@ -6,11 +6,12 @@ from typing import NamedTuple
 
 from .codec import Update, term
 from .inputs import AssignmentId
+from .programs import source
 from .providers import ANSWER, Answer, receipt
-from .server import ROOT, Server, ServerError
+from .server import Server, ServerError
 
 FEED_BYTES = 1 << 20
-QUERY = (ROOT / "waits.ddp").read_text()
+QUERY = source("waits")
 type Member = tuple[str, str, int]
 type ReceiptKey = tuple[str, str, int, tuple[str, str]]
 

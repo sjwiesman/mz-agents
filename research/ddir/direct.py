@@ -2,8 +2,7 @@
 
 from pathlib import Path
 
-from mz_workflows.runtime.engine import PARTS
-from mz_workflows.runtime.server import ROOT
+from mz_workflows.runtime.programs import DEFINITIONS, PARTS, source
 
 INPUTS = (
     "authorize",
@@ -50,6 +49,6 @@ INPUTS = (
 
 
 def program(workers: int):
-    parts = [(ROOT / f"{part}.ddp").read_text() for part in PARTS if part not in ("intake", "validation", "dispatch")]
-    parts.append(Path(__file__).with_suffix(".ddp").read_text())
-    return "\n".join(parts).replace("limit WORKERS,", f"limit {workers},")
+    core = (f"program/{name}" for name in PARTS if name not in ("intake", "validation", "dispatch"))
+    adapter = Path(__file__).with_suffix(".ddp").read_text()
+    return (source(*DEFINITIONS, *core) + "\n" + adapter).replace("limit WORKERS,", f"limit {workers},")

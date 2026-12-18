@@ -98,6 +98,6 @@ output "current" = closing;
 output "retry" = resolve::retry;
 
 -- Place in the experiment
---   probes.py supplies the shared vocabulary from runtime/types.ddp.
+--   probes.py supplies the shared vocabulary from runtime/ddp/types.ddp.
 --   Each access is a read or proposed write for one ticket.
 --   The comparison oracle observes both current heads and retry tickets.

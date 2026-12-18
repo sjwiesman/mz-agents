@@ -6,14 +6,14 @@ A single member uses two concurrent keyed peeks, one per visibility scope. For l
 
 ## How the query works
 
-1. Give each active slot one reusable program name. Load the same [fixed DDP](../src/mz_workflows/runtime/waits.ddp) with `receipts=mw::receipts`. The [server](../vendor/differential-dataflow/interactive/src/server/install.rs) imports the existing arrangement. Application data only appears in feed rows.
+1. Give each active slot one reusable program name. Load the same [fixed DDP](../src/mz_workflows/runtime/ddp/waits.ddp) with `receipts=mw::receipts`. The [server](../vendor/differential-dataflow/interactive/src/server/install.rs) imports the existing arrangement. Application data only appears in feed rows.
 2. Feed trusted receipt keys by position at the assignment pin. Close the temporary input with `seal … []`. The [query](../src/mz_workflows/runtime/waits.py) peeks the result at that pin, even when the main engine has already advanced.
 3. Join both visibility scopes. Each position must match at most once. A conflicting match fails the request even if another position is missing. Return only missing positions for a partial group. For a complete group return operations, results or refusals and any compensation grantees.
 4. Drop the query before reusing the slot's name. Keep the source pin live through cleanup. A lost pin fails the read. The implementation checks that the same name is usable after an error or cancellation.
 
 The [edge-case tests](../tests/ddir/test_waits.py) exercise private and shared answers, repeated positions, an empty refusal, JSON null, simultaneous pins, concurrent source changes, a lost pin, conflicting receipts and cancellation at load, feed, peek or drop. The [settlement test](../research/ddir/test_pinned.py) also checks the join against an actual hold before and after settlement.
 
-For a group with a successful commit, a refusal and a missing observation, the query returns only the observation position. The worker receives three empty answers. The relay stages two `hidden` positions and the requested observation. [Validation](../src/mz_workflows/runtime/validation.ddp) rejects missing or repeated positions, hidden positions without a wait and terminal answers alongside a wait. Finish, delivery and settlement use their existing fences.
+For a group with a successful commit, a refusal and a missing observation, the query returns only the observation position. The worker receives three empty answers. The relay stages two `hidden` positions and the requested observation. [Validation](../src/mz_workflows/runtime/ddp/program/validation.ddp) rejects missing or repeated positions, hidden positions without a wait and terminal answers alongside a wait. Finish, delivery and settlement use their existing fences.
 
 ## Runtime check
 

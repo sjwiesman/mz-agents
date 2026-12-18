@@ -4,13 +4,13 @@ import math
 from pathlib import Path
 from statistics import median
 
-from mz_workflows.runtime.server import ROOT as DDIR_ROOT
+from mz_workflows.runtime.programs import source
 from research.ddir.direct import program
 
 ROOT = Path(__file__).parent
 
 
-GENERAL = (DDIR_ROOT / "types.ddp").read_text() + (ROOT / "general.ddp").read_text()
+GENERAL = source("types") + (ROOT / "general.ddp").read_text()
 
 
 def recursive(slots: int):
@@ -20,9 +20,7 @@ def recursive(slots: int):
     return before + (ROOT / "recursive.ddp").read_text() + "set queued =" + after
 
 
-GUARDS = (
-    (DDIR_ROOT / "types.ddp").read_text() + (ROOT / "guards.ddp").read_text() + (DDIR_ROOT / "resolver.ddp").read_text()
-)
+GUARDS = source("types") + (ROOT / "guards.ddp").read_text() + source("program/resolver")
 GUARD_INPUTS = ("checks", "edits", "replies")
 
 

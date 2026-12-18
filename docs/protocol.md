@@ -8,7 +8,7 @@ Use a trusted local worker. Application code must be deterministic. The protocol
 
 Run one runtime for the installed manifest. Each worker opens one binary WebSocket at `/connect` and sends a `Hello` containing its manifest and version. The runtime rejects mismatches before assigning a slot. A slot belongs to one connection for the session. Configure the number of slots with `run --workers`.
 
-[Assignment](../src/mz_workflows/runtime/assignment.ddp) pairs waiting jobs with free slots. A job occupies one owner or one service resource. The assignment ID consists of the slot and its starting Materialize timestamp. Every response must echo this ID. That timestamp pins all reads and is the workflow's `ctx.read_at`. Later assignments on the same slot have different IDs.
+[Assignment](../src/mz_workflows/runtime/ddp/program/assignment.ddp) pairs waiting jobs with free slots. A job occupies one owner or one service resource. The assignment ID consists of the slot and its starting Materialize timestamp. Every response must echo this ID. That timestamp pins all reads and is the workflow's `ctx.read_at`. Later assignments on the same slot have different IDs.
 
 The [pump](../src/mz_workflows/runtime/engine.py) forwards source edits at their original timestamps. It seals only complete cuts. A single progress message can close several distinct event times. The pump drains tails in timestamp order, retains the oldest active lookup pin and publishes the changes at each timestamp in one Materialize transaction. Public outputs can lag current application inputs.
 
@@ -37,11 +37,11 @@ The worker flushes before a dependent request, at 64 facts, around 64 KiB or at 
 
 ## Finish and publication
 
-[Staging](../src/mz_workflows/runtime/intake.ddp) holds provisional rows by assignment. Trusted projections can expand one worker fact into several rows. The relay numbers those rows separately and checks the worker's final count. No batch needs a new Materialize timestamp. Only a finish can obtain a ticket for evaluation.
+[Staging](../src/mz_workflows/runtime/ddp/program/intake.ddp) holds provisional rows by assignment. Trusted projections can expand one worker fact into several rows. The relay numbers those rows separately and checks the worker's final count. No batch needs a new Materialize timestamp. Only a finish can obtain a ticket for evaluation.
 
 After finish the pump reads a strict-serializable Materialize timestamp and waits for a new closed cut covering it. Replies receive tickets in arrival order within the cut. DDIR joins the assignment to its original owner, question and pin, including a helper or range selected for repair. It combines earlier batches with any facts arriving at the finish cut.
 
-[Validation](../src/mz_workflows/runtime/validation.ddp) checks sequence coverage, a single assigned root, caller and child links, ordered receipt uses, suspension, ranges and reversal order. Occurrence identity distinguishes repeated executions of the same question. When equivalent occurrences agree, the last completion supplies replacement evidence. DDIR supplies the implicit driver read. The [resolver](../src/mz_workflows/runtime/resolver.ddp) and [graph](../src/mz_workflows/runtime/graph.ddp) determine whether a valid completion still has authority.
+[Validation](../src/mz_workflows/runtime/ddp/program/validation.ddp) checks sequence coverage, a single assigned root, caller and child links, ordered receipt uses, suspension, ranges and reversal order. Occurrence identity distinguishes repeated executions of the same question. When equivalent occurrences agree, the last completion supplies replacement evidence. DDIR supplies the implicit driver read. The [resolver](../src/mz_workflows/runtime/ddp/program/resolver.ddp) and [graph](../src/mz_workflows/runtime/ddp/program/graph.ddp) determine whether a valid completion still has authority.
 
 A stale assignment cannot settle a successor. An invalid stream cannot publish a partial decision. Completion clears staging even when a proposal loses. A protocol error, timeout or disconnection during an exchange stops the private runtime. Use a fresh installation for another experiment. This branch has no crash recovery or worker reconnection protocol.
 
@@ -51,7 +51,7 @@ A final workflow reads only declared sources and returns `ctx.finalize(...)`. Th
 
 ## Final allocations and conditional results
 
-The registered policy computes demand from the pinned driver. The runtime validates all possible result values, including shortage and release alternatives. [Admission](../src/mz_workflows/runtime/admission.ddp) checks credit backing, capacity and conflicting keys. A pending decision binds its review source, acceptance label and release alternatives. Only the first qualifying resolution settles it. A terminal binding survives later edits.
+The registered policy computes demand from the pinned driver. The runtime validates all possible result values, including shortage and release alternatives. [Admission](../src/mz_workflows/runtime/ddp/program/admission.ddp) checks credit backing, capacity and conflicting keys. A pending decision binds its review source, acceptance label and release alternatives. Only the first qualifying resolution settles it. A terminal binding survives later edits.
 
 ## Incremental ranges
 
@@ -63,7 +63,7 @@ The worker's `batch_size` controls transition work per invocation independently 
 
 A blocked row, suspended child, missing wait group, future deadline, step or gap can suspend a call. A deadline must be later than the assignment pin. A group requested with `ctx.all` consumes its replies together. A definitive refusal is a terminal answer.
 
-A single member uses direct peeks for the shared and private receipt keys. For two or more members, a [temporary DDIR program](../src/mz_workflows/runtime/waits.ddp) joins the requested positions to the receipt index at the assignment pin. If any member is missing, DDIR returns only missing positions. The worker receives an empty answer for every member. Otherwise DDIR returns every answer and the relay checks any compensation grant against the active owner.
+A single member uses direct peeks for the shared and private receipt keys. For two or more members, a [temporary DDIR program](../src/mz_workflows/runtime/ddp/waits.ddp) joins the requested positions to the receipt index at the assignment pin. If any member is missing, DDIR returns only missing positions. The worker receives an empty answer for every member. Otherwise DDIR returns every answer and the relay checks any compensation grant against the active owner.
 
 The relay stages the group bounds and one fact per position. A withheld position carries no value, operation, grant or price. At finish DDIR checks coverage, rejects any mix of disclosed and pending members, and records only missing members as waits. An intervening settlement can wake the workflow but cannot change that choice.
 
@@ -77,7 +77,7 @@ A step first checks for a seal at the pin. A sealed result resumes the workflow 
 
 ## Allocation actions
 
-The [allocation rules](../src/mz_workflows/runtime/allocations.ddp) compare requests against current authority and available capacity. A held quantity supports replacement, release or promotion. A local allocation and its balance and history publish together. Its receipt becomes visible at the next timestamp, alongside any source edits there.
+The [allocation rules](../src/mz_workflows/runtime/ddp/program/allocations.ddp) compare requests against current authority and available capacity. A held quantity supports replacement, release or promotion. A local allocation and its balance and history publish together. Its receipt becomes visible at the next timestamp, alongside any source edits there.
 
 ### Sampling remaining capacity
 
@@ -85,7 +85,7 @@ A sampled partition uses a provider count with a pinned start. DDIR discards a c
 
 ## Provider requests and settlement
 
-DDIR reserves the offer and usage bound when assigning service. The runtime requests authorization at a fresh source fence. [Delivery](../src/mz_workflows/runtime/delivery.ddp) compares the reserved offer with current authority and emits one [disposition](../src/mz_workflows/runtime/dispatch.ddp) keyed by assignment.
+DDIR reserves the offer and usage bound when assigning service. The runtime requests authorization at a fresh source fence. [Delivery](../src/mz_workflows/runtime/ddp/program/delivery.ddp) compares the reserved offer with current authority and emits one [disposition](../src/mz_workflows/runtime/ddp/program/dispatch.ddp) keyed by assignment.
 
 | Disposition | Runtime action |
 | --- | --- |
