@@ -141,3 +141,4 @@ set outstanding = open_costs + reservations;
 --   graph, providers and budgets supply demand and requested_costs
 --   intake and delivery retain the question or offer selected here
 --   dispatch routes the two kinds of assignment to the pump
+--   resolver   bounds carried revisions by the oldest pin in running_after

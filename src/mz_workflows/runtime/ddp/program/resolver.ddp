@@ -22,28 +22,38 @@
 -- therefore be scheduled again immediately.
 let replies = wire_replies;
 
--- 2. Remember edits, including deletions.
+-- 2. Remember edits, including deletions, while a running pin needs them.
 --
---   time   edit to West    revisions on entry    latest at this time
---     7    insert $4               absent                  7
---     8    replace by $5              7                    8
---     9    restore $4                 8                    9
---    10    none                       9                    9
+-- Slot 1 pins A17 at 7. Slot 2 pins B9 at 9 and returns at 10. A17 returns
+-- at 11. oldest is the earliest pin among assignments still running after
+-- the cut, and revisions keeps only edits later than it.
+--
+--   time   edit to West    revisions on entry    latest    oldest
+--     7    insert $4               absent             7         7
+--     8    replace by $5           absent             8         7
+--     9    restore $4                 8               9         7
+--    10    none                       9               9         7
+--    11    none                       9               9        11
+--
+-- Pin 7 is not after revision 7, so 7 is never carried. A17 loses at 11
+-- because 9 is after its pin. B9 started later, but it cannot retire
+-- revision 9 while A17 runs. The retry of A17 pins at 11, so the state
+-- entering 12 is empty. With nothing running it is empty as well.
 --
 -- retained removes only guards edited now. Their replacements participate
 -- in this cut before the state passes to the next timestamp. A missing guard
--- has never been edited. A deleted row still has a revision.
+-- has no revision after the oldest running pin. A deleted row still has one.
 var revisions : (Guard, Epoch);
 let retained = revisions(k, stamp) * !edits(k, _) |- (k, stamp);
 let latest = retained + edits;
+
+-- Tickets only come from assignments closing in this cut, and a new
+-- assignment pins at the current epoch. A revision at or before the oldest
+-- pin in running_after can never fail a later check, so the carried state
+-- drops it. This cut still reads the full latest. The join reads the kept
+-- revisions again only when the oldest running job finishes.
 --
--- Only an assignment still running after this cut can be checked later, and
--- a new assignment pins at the current epoch. A revision at or before the
--- oldest pin among running_after can therefore never fail a check, so the
--- carried state drops it. With nothing running it carries nothing. This cut
--- still reads the full latest.
---
---   oldest_pin   () -> earliest epoch among running assignments
+--   oldest_pin   () -> earliest pin among assignments running after this cut
 let oldest_pin = running_after | map((id : AssignmentId, _) -> ((), id.epoch)) | min;
 set revisions = latest | map((k, s) -> ((), (k, s)))
     | join(oldest_pin, (_, ((k, s), o)) -> ((k, s), o))
