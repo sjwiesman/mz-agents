@@ -2,14 +2,16 @@
 \* Compare whole cuts of guarded owner writes with a serial version check.
 \* The serial oracle alone keeps owner heads. Model the source by its last
 \* revision, including changes back to an equal value and readiness edits.
+\* The oracle keeps that revision forever. The resolver carries it only while
+\* some assignment running after the cut has an earlier pin, and 0 otherwise.
 EXTENDS Naturals, FiniteSets
 CONSTANT Off
 Owners == 1..3
 Slots == 1..2
-VARIABLES epoch, revision, head, owner, pin, age, same, ordered
-vars == <<epoch, revision, head, owner, pin, age, same, ordered>>
+VARIABLES epoch, revision, kept, head, owner, pin, age, same, ordered
+vars == <<epoch, revision, kept, head, owner, pin, age, same, ordered>>
 Init ==
-    /\ epoch = 0 /\ revision = 0
+    /\ epoch = 0 /\ revision = 0 /\ kept = 0
     /\ head = [o \in Owners |-> 0]
     /\ owner = [s \in Slots |-> 0] /\ pin = owner
     /\ age = head /\ same = TRUE /\ ordered = TRUE
@@ -33,19 +35,20 @@ Ranked(a,q,f) ==
 Busy == {s \in Slots : owner[s] # 0}
 Close(done,reads,edit,demand) ==
     LET now == epoch + 1
-        latest == IF edit THEN now ELSE revision
-        seen == IF "opening" \in Off THEN revision ELSE latest
+        truth == IF edit THEN now ELSE revision
+        latest == IF edit THEN now ELSE kept
+        seen == IF "opening" \in Off THEN kept ELSE latest
         wins == {s \in done : s \notin reads \/ seen <= pin[s]}
         oracle == {s \in done :
             /\ head[owner[s]] <= pin[s]
-            /\ s \notin reads \/ latest <= pin[s]}
+            /\ s \notin reads \/ truth <= pin[s]}
         held == Busy \ done
         free == Slots \ held
         q == IF "busy" \in Off THEN demand ELSE demand \ {owner[s] : s \in held}
         a == [o \in Owners |-> IF age[o] = 0 THEN now ELSE age[o]]
         pairs == Ranked(a,q,free)
         chosen == {p[1] : p \in pairs}
-    IN /\ epoch' = now /\ revision' = latest
+    IN /\ epoch' = now /\ revision' = truth
        /\ same' = (wins = oracle)
        /\ head' = [o \in Owners |-> IF o \in {owner[s] : s \in oracle} THEN now ELSE head[o]]
        /\ ordered' = (pairs = Pair(a,q,free))
@@ -54,6 +57,12 @@ Close(done,reads,edit,demand) ==
        /\ pin' = [s \in Slots |-> IF s \in held THEN pin[s] ELSE
             IF s \in chosen THEN (IF "reuse" \in Off THEN pin[s] ELSE now) ELSE 0]
        /\ age' = [o \in Owners |-> IF o \in q \ {p[2] : p \in pairs} THEN a[o] ELSE 0]
+       \* Keep the revision while a running pin precedes it. The newest
+       \* mutation compares against the latest pin instead of the oldest.
+       /\ LET pins == {pin'[s] : s \in {x \in Slots : owner'[x] # 0}}
+              pick == IF "newest" \in Off THEN \A x \in pins : x < latest
+                      ELSE \E x \in pins : x < latest
+          IN kept' = IF pins # {} /\ pick THEN latest ELSE 0
 
 \* Dispatch checks the exact assignment before a reply enters done.
 \* Any subset can return. Even a withdrawn owner keeps its slot until then.

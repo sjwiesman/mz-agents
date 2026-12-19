@@ -127,13 +127,13 @@ output "versions" = latest | map((g, e) ->
         async with server(probe, GUARD_INPUTS) as db:
             key = ("北:🌾", "x:y", 0)
             ready = ("北:🌾", "", 1)
-            await db.advance([*pulse("edits", key, 1, 1)])
-            await db.advance([*pulse("edits", key, 2, 2)])
-            await db.advance([*pulse("edits", key, 3, 3)])
+            # Assignments pinned at 1, 2 and 3 stay running until they close at 4.
+            for e in (1, 2, 3):
+                await db.advance([*pulse("edits", key, e, e), ("running", Update((e, e)))])
             await db.request("trim mw::versions 3")
             # One ABA, two failed checks in the same ticket, a read of
             # the newest version and an ordinary unguarded completion.
-            rows = [*pulse("edits", ready, 4, 4)]
+            rows = [*pulse("edits", ready, 4, 4), *(("running", Update((e, e), diff=-1)) for e in (1, 2, 3))]
             for t in range(1, 6):
                 rows.extend(pulse("replies", t, ("job", str(t)), 4))
             for t, k, pin in [
@@ -149,7 +149,9 @@ output "versions" = latest | map((g, e) ->
             assert set(await db.peek("winners", 4)) == {Update(t, ("job", str(t))) for t in (3, 5)}
             await db.advance()
             assert not await db.peek("winners", 5)
-            assert set(await db.peek("versions", 5)) == {Update(key, 3), Update(ready, 4)}
+            assert set(await db.peek("versions", 4)) == {Update(key, 3), Update(ready, 4)}
+            # Nothing runs after 4, so no later pin can fail against these revisions.
+            assert not await db.peek("versions", 5)
 
     asyncio.run(check())
 
@@ -175,7 +177,9 @@ output "source_versions" = latest(Readiness(s), t) |- (s, t);
             assert await db.peek("row_versions", 12) == [Update(key, 12)]
             await db.advance([("rows", Update(key, "b", -1)), ("blocked_sources", Update(key[0], (), -1))], 14)
             await db.advance([], 99)
-            assert await db.peek("row_versions", 99) == [Update(key, 14)]
-            assert await db.peek("source_versions", 99) == [Update(key[0], 14)]
+            assert await db.peek("row_versions", 14) == [Update(key, 14)]
+            assert await db.peek("source_versions", 14) == [Update(key[0], 14)]
+            # No assignment runs, so the carried revisions are dropped.
+            assert not await db.peek("row_versions", 99)
 
     asyncio.run(check())

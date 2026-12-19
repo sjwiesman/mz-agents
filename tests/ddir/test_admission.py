@@ -60,6 +60,47 @@ def test_aba_before_binding(mz, monkeypatch, edit):
     asyncio.run(run())
 
 
+def test_revision_outlives_newer_assignment(mz, monkeypatch):
+    """A newer assignment cannot retire a revision that an older pin still has to check."""
+
+    async def run():
+        app = App("outlive")
+        orders = app.view("app.orders", "id", Order)
+        rates = app.view("app.rates", "zone", Rate, readiness="app.coverage")
+        calls = []
+
+        @app.workflow(over=orders, reads=[rates], final=True)
+        async def issue(ctx: Ctx, order: Order) -> int:
+            rate = ctx.rows(rates)[order.zone]
+            calls.append((order.zone, rate.price))
+            return ctx.finalize(rate.price)
+
+        ready = asyncio.Event()
+        release = asyncio.Event()
+        original = worker.evaluate
+
+        # Hold the first West evaluation at its pin until East has run after the edit.
+        async def delay(*args):
+            value = await original(*args)
+            if calls == [("West", 4)] and not ready.is_set():
+                ready.set()
+                await release.wait()
+            return value
+
+        monkeypatch.setattr(worker, "evaluate", delay)
+        async with running(mz, app, workers=2) as db:
+            await ready.wait()
+            for price in [9, 4]:
+                db.execute("UPDATE app.rates SET price=%s WHERE zone='West'", (price,))
+            db.execute("INSERT INTO app.orders VALUES ('B9',1,'East')")
+            await wait(db, "SELECT row_key, value FROM mw.final_outputs WHERE row_key='B9'", [("B9", 8)])
+            release.set()
+            await wait(db, "SELECT row_key, value FROM mw.final_outputs ORDER BY row_key", [("A17", 4), ("B9", 8)])
+            assert calls == [("West", 4), ("East", 8), ("West", 4)]
+
+    asyncio.run(run())
+
+
 def test_overlapping_pages_are_indivisible(mz):
     def setup(db):
         db.execute("CREATE TABLE app.pages(symbol text, orders jsonb)")

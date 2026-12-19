@@ -37,6 +37,13 @@ let edits = input "edits" : (GuardInput, Epoch)
 let checks = input "checks" : (GuardInput, (Ticket, Epoch))
     | map(((s, k, ready), v) -> ((ready, s inject Readiness, (s, k) inject RowRevision) select, v));
 
+-- 4. Name the assignments still running after each cut.
+--
+--   running   (slot, pin) -> ()
+--
+-- The resolver drops revisions no running pin can fail against.
+let running_after = input "running" : (AssignmentId, ());
+
 -- Place in the experiment
 --   probes.py joins this adapter to types.ddp and resolver.ddp.
 --   The harness supplies edits and checks normally derived by guards.ddp.

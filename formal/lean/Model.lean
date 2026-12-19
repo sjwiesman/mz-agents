@@ -282,6 +282,33 @@ theorem guard_equivalent (prior batch : List Tx) (guesses : List Verdict)
     rounds prior batch batch.length guesses = batch.map (guard (checkpoint prior)) := by
   rw [equivalent prior batch guesses size, guard_serial _ _ valid sep]
 
+/-- The carried revisions after a cut. A revision at or before the oldest
+    pin among assignments still running is replaced by version zero. -/
+def prune (s : Image) (oldest : Nat) : Image :=
+  { s with version := fun k => if oldest < s.version k then s.version k else 0 }
+
+/-- Pruning preserves every guard whose pin is at or after the oldest
+    running pin, which covers every ticket a later cut can close. -/
+theorem pruned (s : Image) (t : Tx) (oldest : Nat) (covered : oldest ≤ t.pin) :
+    guard (prune s oldest) t = guard s t := by
+  unfold guard prune
+  have eq : (∀ k ∈ t.reads, (if oldest < s.version k then s.version k else 0) ≤ t.pin) ↔
+            (∀ k ∈ t.reads, s.version k ≤ t.pin) := by
+    constructor <;> intro h k hk <;> have := h k hk <;> split at * <;> omega
+  simp only [eq]
+
+/-- The bound carries to the next cut. Assignments still running keep their
+    pins, and a new one pins at the closing epoch, which is at least every
+    pruned revision. So the next oldest pin is at least this one. -/
+theorem covered_next (oldest epoch : Nat) (held started : List Nat)
+    (running : ∀ p ∈ held, oldest ≤ p) (closed : oldest ≤ epoch)
+    (fresh : ∀ p ∈ started, p = epoch) :
+    ∀ p ∈ held ++ started, oldest ≤ p := by
+  intro p hp
+  rcases List.mem_append.mp hp with h | h
+  · exact running p h
+  · rw [fresh p h]; exact closed
+
 end MzAgents.Resolver
 
 namespace MzAgents.Timeline
