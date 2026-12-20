@@ -1,0 +1,190 @@
+{
+  "0b73768eeefe75e7b2a12117d60828bfa4408c53e42ff90cc5a0a8488fcfafa9": {
+    "answer": {
+      "decision": {
+        "A": 0,
+        "B": 2,
+        "C": -1,
+        "D": 3,
+        "E": 2,
+        "F": 5,
+        "G": -1,
+        "H": -1,
+        "I": 1,
+        "J": -1
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 2192,
+    "role": "schedule/low/4096"
+  },
+  "3b11efc68c576a8e819f6c22b83e57a0d92ffc1e94445cc03dc9c0eaed0ef7bf": {
+    "answer": {
+      "decision": {
+        "A": 2,
+        "B": 4,
+        "C": -1,
+        "D": -1,
+        "E": -1,
+        "F": -1,
+        "G": 2,
+        "H": 4,
+        "I": 0,
+        "J": 5
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 2126,
+    "role": "schedule/low/4096"
+  },
+  "5c2b1db144591c12334ef10a17dea61fae08f7e9ed44dbbe328914d7663929c2": {
+    "answer": {
+      "decision": {
+        "A": 1,
+        "B": 4,
+        "C": -1,
+        "D": 0,
+        "E": 0,
+        "F": 3,
+        "G": 1,
+        "H": 5,
+        "I": -1,
+        "J": 5
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 2113,
+    "role": "schedule/low/4096"
+  },
+  "70ce8392f2a5351732c740b20b3ab9071f6ecdf4e8876280c044a587cef78f09": {
+    "answer": {
+      "decision": {
+        "A": 1,
+        "B": 3,
+        "C": -1,
+        "D": 2,
+        "E": 3,
+        "F": 4,
+        "G": -1,
+        "H": -1,
+        "I": -1,
+        "J": 0
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 2334,
+    "role": "schedule/low/4096"
+  },
+  "7fd3df43412f2523926d02ff396411045919904ce218f5b8deb0c8dc76bd7f1b": {
+    "answer": {
+      "decision": {
+        "A": 0,
+        "B": 2,
+        "C": -1,
+        "D": -1,
+        "E": -1,
+        "F": -1,
+        "G": 0,
+        "H": 2,
+        "I": -1,
+        "J": 4
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 1041,
+    "role": "schedule/low/4096"
+  },
+  "b6a1db267684408f9a0bf8ec7238a659788b0c2ac521e8917642f549f56cc654": {
+    "answer": {
+      "decision": {
+        "A": 1,
+        "B": 3,
+        "C": -1,
+        "D": 0,
+        "E": 3,
+        "F": 4,
+        "G": -1,
+        "H": -1,
+        "I": -1,
+        "J": -1
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 1996,
+    "role": "schedule/low/4096"
+  },
+  "c29adc2106fad9aca4f0ea4bac6df82a72adc5788e3a4dc4c944bbe7ced2a8c1": {
+    "answer": {
+      "decision": {
+        "A": -1,
+        "B": -1,
+        "C": -1,
+        "D": 0,
+        "E": 2,
+        "F": 4,
+        "G": 2,
+        "H": 5,
+        "I": 2,
+        "J": 5
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 2106,
+    "role": "schedule/low/4096"
+  },
+  "ca14e2eeaabe312d7fd8f6dbad21d73cc9ee4445ef2bd936ea02cffadd847071": {
+    "answer": {
+      "decision": {
+        "A": 0,
+        "B": 2,
+        "C": -1,
+        "D": -1,
+        "E": -1,
+        "F": -1,
+        "G": 0,
+        "H": 2,
+        "I": 4,
+        "J": 3
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 1244,
+    "role": "schedule/low/4096"
+  },
+  "fc6956140a4fbb54c37b0eb46bc80ddb4499505716567298e72f0d94ad85cefe": {
+    "answer": {
+      "decision": {
+        "A": -1,
+        "B": -1,
+        "C": 0,
+        "D": -1,
+        "E": 1,
+        "F": -1,
+        "G": 2,
+        "H": 4,
+        "I": 2,
+        "J": 4
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 3398,
+    "role": "schedule/low/4096"
+  },
+  "ff8fdb7828c9bfd4eef32e7ffa6e6c750517448335246aa217e9a0cd8a360ecf": {
+    "answer": null,
+    "input": null,
+    "model": null,
+    "note": "Observed incomplete structured response at seed 5. Usage unavailable.",
+    "output": null,
+    "role": "schedule/low/4096"
+  }
+}

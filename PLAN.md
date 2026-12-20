@@ -56,6 +56,8 @@ The [implementation plan and replay](docs/plans/2026-12-17-ddir-runtime-boundary
 
 ## Proposed next steps
 
+[Agents under pressure](research/agents/pressure.md) tests changing instructions, four incident teams sharing responders and recovery with two missing receipts. The [interactive replay](research/agents/replay.html) compares schedules and outcomes offline.
+
 [Ambient agents](docs/plans/2026-12-20-ambient-agents.md) compares workloads and design alternatives. The [replay lab](research/agents/README.md) tests model-directed actions, shared specialists, changing intent, live reviews and standing orders. Start here before choosing a [loop API](docs/plans/2026-12-20-loop-api.md).
 
 [Agent harness study](docs/plans/2026-12-20-agent-harness.md) compares agent frameworks and tests what should change when a specialist reaches the same conclusion on new evidence.

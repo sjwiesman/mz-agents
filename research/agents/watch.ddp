@@ -1,0 +1,55 @@
+-- Can an approved watch run without a model on the event path?
+--
+-- One service reports a check every minute. Each distinct watch ID
+-- names one lifetime, one recipient and one immutable rule. The table
+-- of machine transitions comes from trusted code. The model selects
+-- a rule, and a separate positive grant permits that exact binding.
+--
+--   watch     rule                       samples X X . X X
+--   1         two failures, once         page at 2
+--   2         two failures per outage    page at 2 and 5
+--
+-- 1. Which watches can see this sample?
+-- The provider emits one (minute, symbol) pulse per tick. A conflicting
+-- sample or a broken grant closes a live watch. A closed ID cannot be
+-- revived by a late reply. Reinstallation uses a new ID.
+type Key = (int, int, int);          -- rule, old state, symbol
+type Step = (int, int);              -- next state, page flag
+type State = (int, int);             -- bound rule, current state
+let links = input "links" : (int, int);
+let grants = input "grants" : (int, int);
+let ticks = input "ticks" : ((), (int, int));
+let rules = input "rules" : (Key, Step);
+let lc = links | map((k, _) -> (k, ())) | count;
+let gc = grants | map((k, _) -> (k, ())) | count;
+let tc = ticks | map((k, _) -> (k, ())) | count;
+let sample = ticks(k, pair) * tc(k, 1) |- (k, pair);
+let enabled = links(k, r) * grants(k, r) * lc(k, 1) * gc(k, 1) |- (k, r);
+var previous : (int, State);
+var retired : (int, ());
+let fresh = enabled(k, r) * !previous(k, _) * !retired(k, _) |- (k, (r, 0));
+let valid = previous(k, (r, s)) * enabled(k, r) |- (k, (r, s));
+let open_now = valid + fresh;
+
+-- 2. Apply the same finite transition table to every audience.
+-- The join shares the source observation. Each watch preserves its own
+-- state. The sample time makes identical consecutive checks distinct.
+let waiting = open_now | map((k, v) -> ((), (k, v)));
+let requests = waiting | join(sample, (_, ((k, (r, s)), (t, c))) -> ((r, s, c), (k, t)));
+let results = requests | join(rules, ((r, _, _), ((k, t), (s, p))) -> (k, (r, s, p, t)));
+let next = results | map((k, (r, s, _, _)) -> (k, (r, s)));
+let idle = waiting(z, (k, v)) * !ticks(z, _) |- (k, v);
+let active = idle + next;
+let lost = previous(k, _) * !active(k, _) |- (k, ());
+let failed = fresh(k, _) * !active(k, _) |- (k, ());
+let closed = retired + lost + failed;
+set retired = closed;
+set previous = active;
+
+-- 3. Record local page decisions. No outside service is contacted.
+var past : (int, int);
+let sent = results(k, (_, _, 1, t)) |- (k, t);
+let ledger = past + sent;
+set past = ledger;
+output "ledger" = ledger;
+output "closed" = closed;

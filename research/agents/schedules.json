@@ -1,0 +1,382 @@
+{
+  "22c2c45ab34650ace5dcf680507ac5ac9f2b051351dc64088053a9930017c765": {
+    "answer": {
+      "decision": {
+        "A": -1,
+        "B": 0,
+        "C": -1,
+        "D": 0,
+        "E": -1,
+        "F": 2,
+        "G": 0,
+        "H": 2,
+        "I": 0,
+        "J": 4
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 59,
+    "role": "schedule"
+  },
+  "2adc774331086bea7b5c6d722ee119fadb09147232d6a92fe9d7682690d7954c": {
+    "answer": {
+      "decision": {
+        "A": 2,
+        "B": 4,
+        "C": -1,
+        "D": 0,
+        "E": -1,
+        "F": -1,
+        "G": 2,
+        "H": -1,
+        "I": 0,
+        "J": -1
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 55,
+    "role": "schedule"
+  },
+  "36fbd1d2e8b1039ea4fce98feda982c4da78c7cf803378d72601afee296b358e": {
+    "answer": {
+      "decision": {
+        "A": 2,
+        "B": 4,
+        "C": -1,
+        "D": 0,
+        "E": -1,
+        "F": -1,
+        "G": 2,
+        "H": -1,
+        "I": 4,
+        "J": -1
+      }
+    },
+    "input": 842,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 61,
+    "role": "repair"
+  },
+  "41a884d7cfab5664f0c37447eaba97e17bcfdec8ec97db49d4059925afd1be14": {
+    "answer": {
+      "decision": {
+        "A": -1,
+        "B": -1,
+        "C": 2,
+        "D": 1,
+        "E": -1,
+        "F": -1,
+        "G": -1,
+        "H": -1,
+        "I": -1,
+        "J": -1
+      }
+    },
+    "input": 841,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 64,
+    "role": "repair"
+  },
+  "42e7f0dd3596dbc030c97814c2f81981eef17304a0ef888e01667533e0f6000a": {
+    "answer": {
+      "decision": {
+        "A": 0,
+        "B": 2,
+        "C": -1,
+        "D": 0,
+        "E": 2,
+        "F": 3,
+        "G": 0,
+        "H": 4,
+        "I": 2,
+        "J": -1
+      }
+    },
+    "input": 886,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 58,
+    "role": "repair"
+  },
+  "44f10f159a50e233e183aead8d39de4db4c036b8d7a38326d3c9c9356086023b": {
+    "answer": {
+      "decision": {
+        "A": 1,
+        "B": 3,
+        "C": -1,
+        "D": 0,
+        "E": -1,
+        "F": -1,
+        "G": -1,
+        "H": -1,
+        "I": -1,
+        "J": 5
+      }
+    },
+    "input": 849,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 62,
+    "role": "repair"
+  },
+  "4fbdbc2cbf47b2c47cdeee394769e43e57efb674844246a17e3506cbb604b4d3": {
+    "answer": {
+      "decision": {
+        "A": -1,
+        "B": -1,
+        "C": 0,
+        "D": -1,
+        "E": -1,
+        "F": -1,
+        "G": -1,
+        "H": -1,
+        "I": -1,
+        "J": 2
+      }
+    },
+    "input": 836,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 64,
+    "role": "repair"
+  },
+  "5d60b5af0c710544a1a8dc34fe926a5f48244e8455d861458fcd89d2bf95549c": {
+    "answer": {
+      "decision": {
+        "A": -1,
+        "B": -1,
+        "C": 0,
+        "D": -1,
+        "E": -1,
+        "F": -1,
+        "G": 2,
+        "H": -1,
+        "I": 2,
+        "J": -1
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 63,
+    "role": "schedule"
+  },
+  "5ece93bed8458f2c2c50f03e2faf50747cfd829e8087c25c436f45a6bf55ba1c": {
+    "answer": {
+      "decision": {
+        "A": -1,
+        "B": -1,
+        "C": 0,
+        "D": -1,
+        "E": -1,
+        "F": -1,
+        "G": 1,
+        "H": -1,
+        "I": 3,
+        "J": -1
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 63,
+    "role": "schedule"
+  },
+  "8436691a344181ec7c5a1fa84d27e787b291325d26dd89ee12f66426f4ffb5df": {
+    "answer": {
+      "decision": {
+        "A": 0,
+        "B": 2,
+        "C": -1,
+        "D": 0,
+        "E": 2,
+        "F": 3,
+        "G": 0,
+        "H": 2,
+        "I": 0,
+        "J": 2
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 57,
+    "role": "schedule"
+  },
+  "84900ab3e8fd1d338bff6e57f03e0e6e032ba9d762bf9eeefd13c85896f220a3": {
+    "answer": {
+      "decision": {
+        "A": -1,
+        "B": -1,
+        "C": -1,
+        "D": 0,
+        "E": -1,
+        "F": -1,
+        "G": 2,
+        "H": 4,
+        "I": -1,
+        "J": -1
+      }
+    },
+    "input": 836,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 57,
+    "role": "repair"
+  },
+  "9980a8c6a5a9eb7f2443bc4edb8c94dcd3d9881c44cecd49580b8d8738df9d1c": {
+    "answer": {
+      "decision": {
+        "A": 1,
+        "B": -1,
+        "C": -1,
+        "D": 2,
+        "E": -1,
+        "F": -1,
+        "G": 0,
+        "H": -1,
+        "I": 2,
+        "J": -1
+      }
+    },
+    "input": 837,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 62,
+    "role": "repair"
+  },
+  "9abfc496e7f278bdc9fe8328eee5517526689e0aa79173d798e56c149b9d103d": {
+    "answer": {
+      "decision": {
+        "A": 1,
+        "B": 3,
+        "C": -1,
+        "D": 0,
+        "E": 2,
+        "F": 3,
+        "G": -1,
+        "H": -1,
+        "I": -1,
+        "J": -1
+      }
+    },
+    "input": 882,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 55,
+    "role": "repair"
+  },
+  "b26b2881303b5d9e443ae9f792ab888a8b3b25fa0af9b2bebf5763282ce586e4": {
+    "answer": {
+      "decision": {
+        "A": -1,
+        "B": -1,
+        "C": 0,
+        "D": -1,
+        "E": 0,
+        "F": -1,
+        "G": 0,
+        "H": -1,
+        "I": 1,
+        "J": -1
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 56,
+    "role": "schedule"
+  },
+  "b5d92298560b8f35cefd7bcf1d9bbfd92bdf566cfc4f1431c7cc6ac36ce3cc1e": {
+    "answer": {
+      "decision": {
+        "A": 1,
+        "B": -1,
+        "C": -1,
+        "D": 2,
+        "E": -1,
+        "F": -1,
+        "G": -1,
+        "H": -1,
+        "I": 4,
+        "J": 0
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 62,
+    "role": "schedule"
+  },
+  "beb3b223e4ed085673eaf57e5a36e3d1f73023f813a62be6a68ae64feab36f15": {
+    "answer": {
+      "decision": {
+        "A": -1,
+        "B": -1,
+        "C": 0,
+        "D": -1,
+        "E": -1,
+        "F": -1,
+        "G": 2,
+        "H": -1,
+        "I": 0,
+        "J": 4
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 62,
+    "role": "schedule"
+  },
+  "ce6ae1ffd2f062c105843f7ec75e65c9085f5c3762c30bcc54271d8523fb7034": {
+    "answer": {
+      "decision": {
+        "A": -1,
+        "B": 0,
+        "C": -1,
+        "D": 0,
+        "E": 2,
+        "F": 3,
+        "G": -1,
+        "H": -1,
+        "I": 0,
+        "J": 4
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 60,
+    "role": "schedule"
+  },
+  "d464eab668d29e2d91bfda4c6c62fa22e13340bd6f0a52dd6f06dd77895757fc": {
+    "answer": {
+      "decision": {
+        "A": 1,
+        "B": 3,
+        "C": -1,
+        "D": 0,
+        "E": -1,
+        "F": -1,
+        "G": 1,
+        "H": -1,
+        "I": 2,
+        "J": 4
+      }
+    },
+    "input": 797,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 54,
+    "role": "schedule"
+  },
+  "e973df493d68e97e831a607d9489cda52c513a23a40518a2ba9b0ee851a3b09a": {
+    "answer": {
+      "decision": {
+        "A": -1,
+        "B": -1,
+        "C": 0,
+        "D": 2,
+        "E": 0,
+        "F": 4,
+        "G": -1,
+        "H": -1,
+        "I": -1,
+        "J": -1
+      }
+    },
+    "input": 854,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 62,
+    "role": "repair"
+  }
+}

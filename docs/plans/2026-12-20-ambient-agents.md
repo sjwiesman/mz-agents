@@ -2,6 +2,8 @@
 
 Research proposal for the DDIR branch, December 20, 2026. [Runnable experiments and recordings](../../research/agents/README.md) · [Earlier harness comparison](2026-12-20-agent-harness.md) · [Original loop proposal](2026-12-20-loop-api.md)
 
+The [second round of experiments](../../research/agents/pressure.md) tests the limits of these recommendations. It adds behavior-based review of standing instructions, several alternatives per specialist and planning around uncertain receipts.
+
 **Start with a promise to the user.** “Keep working on this until it is resolved. Ask me once when my decision matters. If something changes, show me what changed. If you already acted, tell me what actually happened.”
 
 A concrete test is an assistant handling a delayed shipment. The customer asks to be notified when a replacement is available. An operator authorizes a temporary hold. A specialist checks a waiver for the assigned dock. The customer changes the address, a carrier withdraws an offer, and a second order competes for the same space. Someone clicks an approval in an old tab. The provider takes a booking but the response never arrives.
