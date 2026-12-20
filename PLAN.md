@@ -56,6 +56,10 @@ The [implementation plan and replay](docs/plans/2026-12-17-ddir-runtime-boundary
 
 ## Proposed next steps
 
+[Ambient agents](docs/plans/2026-12-20-ambient-agents.md) compares workloads and design alternatives. The [replay lab](research/agents/README.md) tests model-directed actions, shared specialists, changing intent, live reviews and standing orders. Start here before choosing a [loop API](docs/plans/2026-12-20-loop-api.md).
+
+[Agent harness study](docs/plans/2026-12-20-agent-harness.md) compares agent frameworks and tests what should change when a specialist reaches the same conclusion on new evidence.
+
 [Stream worker facts into DDIR](docs/plans/2026-12-17-ddir-fact-stream.md) starts with a breaking worker protocol, then simplifies assignment and delivery. The goal is to remove the workflow graph from both Python processes while preserving one atomic decision per pinned invocation.
 
 ## DDIR research

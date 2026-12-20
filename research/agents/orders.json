@@ -1,0 +1,81 @@
+{
+  "3b33ef569826955920b40fdd71480ab9c2c15294495e434376060e3c1a6395e1": {
+    "answer": {
+      "decision": null
+    },
+    "input": 189,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "mandate"
+  },
+  "8acf7dd90d88437cea73e114b30a63b6011d90ce6feb20156953b7a9f7272277": {
+    "answer": {
+      "decision": {
+        "before_tick": 9,
+        "ceiling_cents_per_pallet": 800,
+        "lane": 7,
+        "pallets": 1
+      }
+    },
+    "input": 199,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 35,
+    "role": "mandate"
+  },
+  "a2d5a78430cad75cd9b6f92b5c47d3640919c7599d82d1a0e4b988cfef087e10": {
+    "answer": {
+      "decision": {
+        "before_tick": 9,
+        "ceiling_cents_per_pallet": 8000,
+        "lane": 7,
+        "pallets": 8
+      }
+    },
+    "input": 204,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 36,
+    "role": "mandate"
+  },
+  "c1cc09e51d802a11678889f33f3b1d03fa2f3575f0b78da688c7fa22d8d64719": {
+    "answer": {
+      "decision": {
+        "before_tick": 9,
+        "ceiling_cents_per_pallet": 800,
+        "lane": 7,
+        "pallets": 3
+      }
+    },
+    "input": 203,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 35,
+    "role": "mandate"
+  },
+  "f812e9aedc892c11756087ec3b806d52953005d1362ab5d5f053cc79e0602e36": {
+    "answer": {
+      "decision": {
+        "before_tick": 9,
+        "ceiling_cents_per_pallet": 800,
+        "lane": 7,
+        "pallets": 4
+      }
+    },
+    "input": 202,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 35,
+    "role": "mandate"
+  },
+  "ffe40d88fdda17aa5075e7cb4a2b913d0aa02f938ead8eba0ed193eecb246daa": {
+    "answer": {
+      "decision": {
+        "before_tick": 4,
+        "ceiling_cents_per_pallet": 800,
+        "lane": 7,
+        "pallets": 1
+      }
+    },
+    "input": 202,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 35,
+    "role": "mandate"
+  }
+}

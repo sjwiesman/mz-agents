@@ -1,0 +1,596 @@
+{
+  "07d472c0da9948dd51c1277907c8d49449988a8ed5677a800d466dc8c8ea85ac": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 151,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "specialist"
+  },
+  "0c6c8869b303196bc7e27306f21c6d5de1de2cd4777d156043453432775644c2": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 200,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "reviewer"
+  },
+  "13272d682a0495ff64a0ffe5f2fd80069c7e34ab0ceee12b97abba24842f8ba6": {
+    "answer": {
+      "decision": "ready"
+    },
+    "input": 144,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "specialist"
+  },
+  "19516a4c10a2e2098bdb4fad9d3b0d01402ba2af877678a164e2057a7fd64a23": {
+    "answer": {
+      "decision": "ready"
+    },
+    "input": 154,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "specialist"
+  },
+  "1cedd72bf9d4e2366a522b6212283672524a4d33ad99e42615e6ae189e96b762": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 173,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "direct"
+  },
+  "1ec82fb53a417fe9644c0109381386968ac3d93b842675d22eae75669fb77178": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 141,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "specialist"
+  },
+  "1f983c180612995dd5c4c9b72f68e46c976f4653bac995fbba71765af83db7b0": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 153,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "specialist"
+  },
+  "241c17c1103f1ab09e0e77ae747b23511b52760ca24441db98033d3087043bf8": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 201,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "investigator"
+  },
+  "2af2ea0e49342c189b4420a89f463f7cb25a05519a3998b6acec4965be83171f": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 186,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "investigator"
+  },
+  "36299db87f2e31b3f65ed6650b0a7d278a98518defd4054ff84d6cbc926f13f4": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 207,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "reviewer"
+  },
+  "3842ee5190c109d375771df4be76c6aeb5e5115c5a49694b4874bd68f0784948": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 184,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "direct"
+  },
+  "3f2cadcd11bfd64ef648472362df8c4eecd32f480dc95fc4f59d121bfa4eb334": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 140,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "specialist"
+  },
+  "4877b1ce7e266f7e095bd7df935b13f4e1aa70f220145ffdbc428bd9d82617e7": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 192,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "investigator"
+  },
+  "4bea9f03aa7dc1899f9b2096c0997db24a06bc8dfacc9bc48709e9339829c5ad": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 150,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "specialist"
+  },
+  "54920081cf2fa0b57286a68e0cdcd1b45d20e4ba619eef37aefe4c6b4c0ca111": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 197,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "investigator"
+  },
+  "5506cff1ab24bd613b2c152a408a303cf67b38271f2ec6a10cbca9b69873f04b": {
+    "answer": {
+      "decision": "ready"
+    },
+    "input": 145,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "specialist"
+  },
+  "61e3ea894e5deee6869828a070836aac23550eb59b8066050ba178af3d31e745": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 214,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "reviewer"
+  },
+  "647473bc8a4220ba577533f2b004d2215ccd7e5ed60ae1de8f3fd5cac228c1c1": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 149,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "specialist"
+  },
+  "6597637ba37b2d357b02a985f7268cba4bb443ac9b83e8cf895903befe2f48d8": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 181,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "direct"
+  },
+  "6618b848c997326706499e9542d72f5a78047a1104830442630e18d6a3bf3b09": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 146,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "specialist"
+  },
+  "6a01346ce7bf98a641b491302c2200b993194274eedbbb624a5fafb75f0aa1e1": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 199,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "investigator"
+  },
+  "6a5581ed51aa37fc2725293f5b1b1ed68c76f64381bbf36cd9fda973b1b62b55": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 144,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "specialist"
+  },
+  "6df7366e9f987541de0aceebe54c183924b20cfb952bcb564ccd5d47b0eff329": {
+    "answer": {
+      "decision": "ready"
+    },
+    "input": 151,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "specialist"
+  },
+  "7387b6221bbee2589478d3a0d47ee66a14a3d6c5575393a4428e2a97755f5897": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 195,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "investigator"
+  },
+  "7ab164105830f6bab295d8a6cf2beabcd1fc643ded42671690df302088cef7b7": {
+    "answer": {
+      "decision": "read_a"
+    },
+    "input": 183,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "investigator"
+  },
+  "7c885b02648eada1af8e24a32d717c3b08df8b41c38b7221327b1d4748b1269b": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 168,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "direct"
+  },
+  "7fa0b48bc24052174feea514ef796a67d7d90ad8d8ae75a3528df9a7ed9ffeb8": {
+    "answer": {
+      "decision": "read_a"
+    },
+    "input": 183,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "investigator"
+  },
+  "81394cedde65b7beba1eb3eee90914f43ac7cdc2b33aac412be2ac437f370251": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 196,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "investigator"
+  },
+  "864093fa6cda1e0dd6e4704d964247d81a592e9aaf9bdf5edf703f1db04505c0": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 184,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "investigator"
+  },
+  "8f2ef45bd18f66d8c4b20e6758b1a68b2f9a48b11ed85dc5f0debb00f2b4bad8": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 174,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "direct"
+  },
+  "96562ac7115c4278f6a3466795fc4e38b8800f3f1d2f0f5d6e3ece4dd3fe7891": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 193,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "investigator"
+  },
+  "99bb96885a486e07ac55026480046af2757e41860a8188c9a804413c6a85d339": {
+    "answer": {
+      "decision": "ready"
+    },
+    "input": 186,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "direct"
+  },
+  "9d1c9a5f17c08b524c98319cbc3de7ae0211f0622aefdc98695addf0e4cb5f59": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 174,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "direct"
+  },
+  "9d57200ce6dbf1e44235280863d41602d24c931c21219e3a5561c9c7194d053c": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 211,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "reviewer"
+  },
+  "9de837519d1fe9f73a453e64b4663ecd474dccd5813d8f579df9c18a59547ab7": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 187,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "investigator"
+  },
+  "a0758eccffeee933f5598f2aaf59aa2259672dcbf6045b2d6ded56452c2fc362": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 201,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "reviewer"
+  },
+  "a0965d9c17b8f0c66730c3df647dc4fdd33f7914e3ef318bd74c8b82759af4a3": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 155,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "specialist"
+  },
+  "a363b0532b4e4877dba58226e9da3b749035f60bf4cc20288902c016c445a2bc": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 154,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "specialist"
+  },
+  "a4dd7dcb7cc591af0047d765b151756d734414100756bd573dcdc36d15a3498a": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 179,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "direct"
+  },
+  "ae643f843e3f9f32ee1d18baf9bbd1d69212c6f5e7afafa36e9e8ad225d5c32b": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 195,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "reviewer"
+  },
+  "b02b5afcd20ac34d9dc2c6bbb187518acb009909f4a390b4ebf5daac33e31034": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 150,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "specialist"
+  },
+  "b1a50f41bbb19e5e31e9d242722a049411a0cbcc54f2060fb41283966772e1e4": {
+    "answer": {
+      "decision": "read_a"
+    },
+    "input": 175,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "investigator"
+  },
+  "b1d64e4a0992344317c3693d167a3072fa6163a0c1622f4e2a39fc4ddaf12675": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 199,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "investigator"
+  },
+  "b23ebc3ad1734feecd9454c496416c329e76456a8c1de423a231d1e022f83b0e": {
+    "answer": {
+      "decision": "ready"
+    },
+    "input": 171,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "direct"
+  },
+  "b2b012a81db04b32d2420b47f4efc56e293511e97602439596a8f02989827292": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 204,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "investigator"
+  },
+  "b40bfa433f65e99204bc1b2fc44088d039c9190785294d0fb185f94025d9cd08": {
+    "answer": {
+      "decision": "ready"
+    },
+    "input": 141,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "specialist"
+  },
+  "b458888dc97073ac2c5dffad54fcc55ea90217b8c9babb09c4de31d1ca93017d": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 201,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "investigator"
+  },
+  "bf513d77d4a532da422972298a7e7a901e2b8a4490cbe484c1a4c9f709d24557": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 190,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "investigator"
+  },
+  "d0f287fc0415b52a330a77b25c4d657f2ea45e6eebbe7c4d42c31af3d330785f": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 145,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "specialist"
+  },
+  "dfbf2c72467f6f4bb203223894989e16bbe74b43aa8b5eabde80f903a4671003": {
+    "answer": {
+      "decision": "ready"
+    },
+    "input": 150,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "specialist"
+  },
+  "e082eff9bb0a615b33df432374daa6bbd383eb651f88405c3cf02dbd1fe1120d": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 206,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "reviewer"
+  },
+  "e540fd7f535e7d20952317bcdf9ba00edaf6288a687ec24a9a64e888278742a6": {
+    "answer": {
+      "decision": "read_a"
+    },
+    "input": 181,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "investigator"
+  },
+  "e616daed6b0fe0c4126dad358a8f1d8e12a57d226f0aac952c2573b7c584a515": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 181,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "direct"
+  },
+  "e6eab2b4f1df70d4d2e6abcfbbbb48026533e452459f028e4dd58af1b3313be9": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 170,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "direct"
+  },
+  "e7cf7adf610f2e524a778075b15957e2c0a46a62cb8d56a2827a962fa736b7ea": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 144,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "specialist"
+  },
+  "eb48d821019cfef3700b2233c77f8391a9ed06563fb0900bfd18cd73e738bcda": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 187,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "direct"
+  },
+  "ecad69030d1cc2b71752c9d9cbdc73002c34c20077d495ea24e85048551ae110": {
+    "answer": {
+      "decision": "ready"
+    },
+    "input": 148,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "specialist"
+  },
+  "edf06b01ea567e85c6c88e4dafe6362b13a81c853c9762a14801b6afb3bef854": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 196,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "investigator"
+  },
+  "eeb3001a192a2bf078404e58753a3de8828b41af25f0e9d1d797f1fcd0b9a6bd": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 139,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "specialist"
+  },
+  "f00d758283638bd684862aa1e2f3120b36f2f8a2dd331155e422f5057f2b6cec": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 180,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "direct"
+  },
+  "f67801db685b2bd66e6ea1df4d25676a6b914d68c267ad0af3dcc5c68827ec8d": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 186,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "direct"
+  },
+  "f9536540df7645860967bada83a856f1bdc3871e727bd39c73b01451472eaeee": {
+    "answer": {
+      "decision": "ready"
+    },
+    "input": 142,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "specialist"
+  },
+  "fc1344905dc15c1da48a72f31ef191a98f362b05122357b74cd00aa451868de5": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 199,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "investigator"
+  },
+  "fca2932388290fab8d45ff96af5660360e740b258b720c11b27b426b873fd49a": {
+    "answer": {
+      "decision": "unclear"
+    },
+    "input": 173,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "direct"
+  },
+  "fe03bfac5aee9a38b1ad438cf9151e690e7fee4f3837f27c21f2329b943e9133": {
+    "answer": {
+      "decision": "blocked"
+    },
+    "input": 141,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "specialist"
+  },
+  "ff6e8b6bcc4b355c62fe72273050ff4774a5af971c470c55943a7c900b24eb07": {
+    "answer": {
+      "decision": "ready"
+    },
+    "input": 180,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "direct"
+  }
+}

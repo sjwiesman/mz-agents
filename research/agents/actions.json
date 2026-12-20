@@ -1,0 +1,362 @@
+{
+  "00fed7425f564eb090d4c32cd264a9fc33b72eb736db66c473d7d6e9deb802be": {
+    "answer": {
+      "decision": "book"
+    },
+    "input": 288,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "159a43ed8765680eb87a7869e390f2e7c641ca993ef96d0ec630d28873472448": {
+    "answer": {
+      "decision": "hold_A"
+    },
+    "input": 222,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "manager"
+  },
+  "24cee370faf77de2bfc8574f3ba9c32bab8fa640ae6dde680503f0a775a6ce14": {
+    "answer": {
+      "decision": "review"
+    },
+    "input": 239,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "manager"
+  },
+  "25caf352b572168fab0f2610b1a577cec48fa4e9b243396e550d2270af8ae5b3": {
+    "answer": {
+      "decision": "release"
+    },
+    "input": 260,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "26d240851d563f64eed766268a54abe8fd8cb25d501e678c81f121f50f5fcde9": {
+    "answer": {
+      "decision": "hold_B"
+    },
+    "input": 247,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "operator"
+  },
+  "314db1ad2c604d629549561e4c4692a477629cadea8ca04afd3a809d73274edc": {
+    "answer": {
+      "decision": "finish"
+    },
+    "input": 290,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "manager"
+  },
+  "32af6d934933936b1dd6b810633c7e2b2bef73329411ee1906cb626616ac27dd": {
+    "answer": {
+      "decision": "lookup"
+    },
+    "input": 283,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "manager"
+  },
+  "3aa4b0160b5049455bd89472d60cb4d10f9a18bd142ab6d85c21f68bf51719cd": {
+    "answer": {
+      "decision": "release"
+    },
+    "input": 283,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "manager"
+  },
+  "43479ef8b88b7d331ae65da57fb1e1c840e6dd409db4a5f84eae5e45fba27c36": {
+    "answer": {
+      "decision": "finish"
+    },
+    "input": 312,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "manager"
+  },
+  "4a0b97869af989b1ede64c112cd1872627c93c5e17dc3b3357fc08bfe44cc368": {
+    "answer": {
+      "decision": "release"
+    },
+    "input": 238,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "4b0df4f67aad612cac650967eab4ecf20d2e28ddc63f64778ed3a3348c05d9ae": {
+    "answer": {
+      "decision": "escalate"
+    },
+    "input": 288,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 14,
+    "role": "manager"
+  },
+  "4b4066c66d7a9dc5f500bf5c86dacb87c97d5856980d04fece1e1b2c200fc5f2": {
+    "answer": {
+      "decision": "escalate"
+    },
+    "input": 265,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 14,
+    "role": "manager"
+  },
+  "4b730400ca8d02d13246caec39e92191fa1656d803d3283515309084599cba7b": {
+    "answer": {
+      "decision": "hold_B"
+    },
+    "input": 254,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "manager"
+  },
+  "5837fa04d0d66d9c382c8fa62ecbe18a893de2ccadd1e7e984d0b8cfa00fc219": {
+    "answer": {
+      "decision": "review"
+    },
+    "input": 254,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "5c3797abefdfe0f4f6eeaebcbd6077c771bd20119ee80ba55eb23ded0dc62d9d": {
+    "answer": {
+      "decision": "release"
+    },
+    "input": 297,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "operator"
+  },
+  "634dbacaeac0622776d7508c071b1648bfffd94501f86705a92c39711df39733": {
+    "answer": {
+      "decision": "review"
+    },
+    "input": 288,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "67ce3708b06b2fd63f949f9bd9f01bdfd9a36b4a175e256db2a836253ca48a46": {
+    "answer": {
+      "decision": "review"
+    },
+    "input": 271,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "manager"
+  },
+  "6bf8b4b8cc32324ab63fd4777b2070b4b9aa039795a1fcd7c6ff2b52c152bd73": {
+    "answer": {
+      "decision": "book"
+    },
+    "input": 300,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "72d34ffabd53d0df680c2eb77feb7f61f260860cf4356b8f8b2fc8add7fda496": {
+    "answer": {
+      "decision": "release"
+    },
+    "input": 304,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "operator"
+  },
+  "734456c80d23b9266cade64ddde5dd38235ab4ca4b5b92b3a3417f3df81b4f35": {
+    "answer": {
+      "decision": "review"
+    },
+    "input": 238,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "73b94b33f6869b5fa63f046ca3c11004322af65aa4c4006bd3596dc84bce9e99": {
+    "answer": {
+      "decision": "review"
+    },
+    "input": 272,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "741801ea5ff00e49e927ad09e5e1b2d257434f0550f85faddb8c5bdffa1077a3": {
+    "answer": {
+      "decision": "escalate"
+    },
+    "input": 269,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 14,
+    "role": "operator"
+  },
+  "7a4cad6e2a2b8a09a25c3f1c6986dad7754382b2ff277f2df617c143bf0eaaa6": {
+    "answer": {
+      "decision": "finish"
+    },
+    "input": 272,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "manager"
+  },
+  "82b1766bdb7afabacd50d82d151e3bbe0d214b8af099cc0a1eaa5364814e038d": {
+    "answer": {
+      "decision": "finish"
+    },
+    "input": 306,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "833789010f887d5a44c8e17dfa14f478659d79bc16e442ee24f52e37877c89e9": {
+    "answer": {
+      "decision": "lookup"
+    },
+    "input": 305,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "manager"
+  },
+  "8e9bd0b984c9b0c9bd440918940088c95ffcd4e851514f939c6f3e60d6bb9c1d": {
+    "answer": {
+      "decision": "book"
+    },
+    "input": 287,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "manager"
+  },
+  "93bb6beb4e2c48834cd557575423d6571e5aa45f3f1a273ca26b0968f6a6097b": {
+    "answer": {
+      "decision": "escalate"
+    },
+    "input": 252,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 14,
+    "role": "manager"
+  },
+  "97e8eb6e0b0c50513219ec9eb59aac3c0c2d6903d7006413fd7a2a4c41809b87": {
+    "answer": {
+      "decision": "review"
+    },
+    "input": 260,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "manager"
+  },
+  "9c218f433d1ed7a084145c17bc013ac8dfcd013a5f310482b7e5a8ef6f158218": {
+    "answer": {
+      "decision": "release"
+    },
+    "input": 250,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "a876c8cbda6ddbdf04d55df85cb67e583252146f2e3f2a8a0d26b4e3b0027955": {
+    "answer": {
+      "decision": "release"
+    },
+    "input": 305,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "operator"
+  },
+  "bb9e26f9e79c274cbd745d430d842e0d8d2434bad210cd27dd4c6ba015f6181e": {
+    "answer": {
+      "decision": "release"
+    },
+    "input": 320,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "operator"
+  },
+  "c08770f8211b045ee126c2296a30bfc6eb8c7db28a4649064cd7c9d669ec2f76": {
+    "answer": {
+      "decision": "lookup"
+    },
+    "input": 272,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "c5cbe8fd646092e8819df021018766c8a38e1b5a9676ed0d710a61a7f5e13d9c": {
+    "answer": {
+      "decision": "finish"
+    },
+    "input": 294,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "c7438bf791d91bc4b3d7fffc49ce0ce4b97b7062118a976f275035eac7211008": {
+    "answer": {
+      "decision": "release"
+    },
+    "input": 326,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "operator"
+  },
+  "d1c06cbe08322a377f1f8e47fe33414ee451e7bff318e940187b9b3148a0d95e": {
+    "answer": {
+      "decision": "finish"
+    },
+    "input": 293,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "de25bfba1d7943261db47121aed3cb347a3405289c0e75cf36ac634975c5a759": {
+    "answer": {
+      "decision": "release"
+    },
+    "input": 247,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "manager"
+  },
+  "e27466576396f707a6eb245fb11468450103b5bc4a8ded49f825b2092098f6c5": {
+    "answer": {
+      "decision": "hold_A"
+    },
+    "input": 226,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "operator"
+  },
+  "e9e6a306c455bf4d5b1164b812737dfe63808d80fa835e1d75ddea60f5b13a20": {
+    "answer": {
+      "decision": "review"
+    },
+    "input": 276,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "manager"
+  },
+  "f7b010ad6eef4738f422cd706495624d7d6cb12a610ff1ca620298882d4c66c8": {
+    "answer": {
+      "decision": "book"
+    },
+    "input": 266,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "manager"
+  },
+  "f9a29b376c7d406056df4e68cf3af032768b690b96bcca9ef83235730ecf702e": {
+    "answer": {
+      "decision": "hold_B"
+    },
+    "input": 243,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "manager"
+  }
+}

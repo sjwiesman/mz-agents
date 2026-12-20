@@ -1,0 +1,50 @@
+-- Which request should a reviewer see, and which reply can authorize a send?
+--
+-- Suppose shipment 7 proposes carrier 3 under quote revision 8. It becomes
+-- eligible at time 12, loses its permit at 14 and regains it at 15.
+-- Even with the same terms, the new review starts at 15. A vote for the
+-- request opened at 12 cannot authorize it.
+--
+-- One id denotes one lifetime. The evidence revision identifies a complete
+-- immutable basis for review within that lifetime. Upstream supplies the
+-- current proposal and a positive grant for that exact revision. Vote
+-- pulses come from a trusted reviewer service. This program records local
+-- authorization only. It does not perform external delivery.
+type Terms = (int, int);                 -- evidence revision, proposed choice
+type Review = (int, int, int);           -- revision, choice, opened at
+type Decision = (int, int, int, int);    -- review plus authorized at
+let proposals = input "proposals" : (int, Terms);
+let grants = input "grants" : (int, int);
+let votes = input "votes" : (int, Review);
+let clock = input "clock" : ((), int);    -- one pulse per changed source cut
+
+-- 1. Which requests have exactly one proposal and grant?
+-- Ambiguity closes the review. Matching only the id would let a grant
+-- for an older revision authorize a replacement proposal.
+let pcount = proposals | map((k, _) -> (k, ())) | count;
+let gcount = grants | map((k, _) -> (k, ())) | count;
+let vcount = votes | map((k, _) -> (k, ())) | count;
+var prior : (int, Decision);
+var open_before : (int, Review);
+let eligible = proposals(k, (r, v)) * grants(k, r) * pcount(k, 1) * gcount(k, 1)
+    * !prior(k, _) |- (k, (r, v));
+
+-- 2. Preserve the opening time only during continuous eligibility for
+-- these exact terms. Disappearance for a single cut breaks continuity.
+let same = eligible(k, (r, v)) * open_before(k, (r, v, t)) |- (k, (r, v, t));
+let fresh = eligible(k, terms) * !same(k, _) |- ((), (k, terms));
+let opened = fresh | join(clock, (_, ((k, (r, v)), t)) -> (k, (r, v, t)));
+let current = same + opened;
+
+-- 3. A reviewer can have seen only a previously open request.
+-- A vote never waits around for a future proposal. One ambiguous set
+-- of votes authorizes nothing. Feedback preserves an authorization after
+-- withdrawal and suppresses another send under this business id.
+let accepted = same(k, review) * votes(k, review) * vcount(k, 1) |- ((), (k, review));
+let wins = accepted | join(clock, (_, ((k, (r, v, start)), t)) -> (k, (r, v, start, t)));
+let decided = prior + wins;
+let pending = current(k, review) * !decided(k, _) |- (k, review);
+set prior = decided;
+set open_before = pending;
+output "pending" = pending;
+output "authorized" = decided;

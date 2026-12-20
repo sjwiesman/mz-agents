@@ -1,0 +1,182 @@
+{
+  "17e2227b403aba784d3d44180f468941bc5f7ecd7926d3f957e521213141df43": {
+    "answer": {
+      "decision": "cancel"
+    },
+    "input": 154,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "1ba51ff9f93cbbe547af06a59ad8ab9a3ed541a2f8fbe8fb246280db37f7905a": {
+    "answer": {
+      "decision": "stock"
+    },
+    "input": 159,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "watch"
+  },
+  "1da60b7bb10b480bfc6a8f8a2fade2de75a561b739684573d9aab026af2476ca": {
+    "answer": {
+      "decision": "ask"
+    },
+    "input": 156,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "1fbc595cc1504b46de7dcdbe0909ee5f98c3ef6a7bc87eed696738d502f3e816": {
+    "answer": {
+      "decision": "delivery"
+    },
+    "input": 156,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "25f71fbcfe1fafbc0926259a2645c696d30e1c8ef44822e9a052eb2037e001b6": {
+    "answer": {
+      "decision": "refund"
+    },
+    "input": 159,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "2792525c117d5ca0fd1411f6b1acddb45fa9dd5600a840bff8dc993ae797daa6": {
+    "answer": {
+      "decision": "delivery"
+    },
+    "input": 161,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "watch"
+  },
+  "2e9221fd6f7426f1391104049bf64abc3f3f1eda6dcbc2413488326a98dd3723": {
+    "answer": {
+      "decision": "ask"
+    },
+    "input": 158,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "2f1e3c49523d5546b23229af1f39b2a50075aae2a59e93845b575050d4ee3db4": {
+    "answer": {
+      "decision": "cancel"
+    },
+    "input": 157,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "4039281b4422b588ff3f479156764c3ccf719fb8b3b2552161265c3605a30970": {
+    "answer": {
+      "decision": "refund"
+    },
+    "input": 163,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "420a35b2c2352d65a7b6a8b2c07393051f2057f9d55a9b6fff8269b170264f9a": {
+    "answer": {
+      "decision": "delivery"
+    },
+    "input": 160,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "4833cf6ecb17cd42ba5f21f8a88c9a18c2f1802e85f3cf3c82ff38f2f80a31ea": {
+    "answer": {
+      "decision": "cancel"
+    },
+    "input": 156,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "638a728f2307716dbbfb4768fd24f1725c253431edd6928874c4748e3045d8fa": {
+    "answer": {
+      "decision": "refund"
+    },
+    "input": 157,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "8c9b4c6e1fe5df67a62571d10328088671f1d4d05289bdabd12078e4065fb790": {
+    "answer": {
+      "decision": "stock"
+    },
+    "input": 158,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "ac0b8f113e947cf8b01e9d54e38c78dc41e54fd3f353667e47f27322fe70df9e": {
+    "answer": {
+      "decision": "ask"
+    },
+    "input": 158,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "d6cd1cd69f73a60e1a463f3d45421c7830d4757ddab28e50a08776b19d795306": {
+    "answer": {
+      "decision": "stock"
+    },
+    "input": 159,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "e50cef8e07590ff3de9f8ce56b9f94978f44e251e8b7f429d17733f1b1a8f257": {
+    "answer": {
+      "decision": "stock"
+    },
+    "input": 160,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "e5e05c0678d78f31ed83d58d2410b6b3aca664a555af544ddb91d8c4ad0b7801": {
+    "answer": {
+      "decision": "cancel"
+    },
+    "input": 157,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "e8a1cbe8361761c516c9c1f62bc9f655db5b319d66ab45923033a48a023843d5": {
+    "answer": {
+      "decision": "ask"
+    },
+    "input": 159,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  },
+  "f4580ded2119db9246731fb262dd8668d3031cd8d2c56689de0ba34ad1872b6d": {
+    "answer": {
+      "decision": "refund"
+    },
+    "input": 159,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "watch"
+  },
+  "f8eb6cf6df96ee2f101138454aa0bdeb7138ea03890e64f380fa58d14674734f": {
+    "answer": {
+      "decision": "delivery"
+    },
+    "input": 160,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "watch"
+  }
+}
