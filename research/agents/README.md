@@ -2,6 +2,8 @@
 
 December 20, 2026 · Research on the DDIR branch · [Design conclusions and prior art](../../docs/plans/2026-12-20-ambient-agents.md)
 
+**Third study.** [What can an agent still promise?](../responsibilities/README.md) runs five applications through a simulated month. It compares four execution strategies and tests what happens under revocation, lost receipts, competition and upgrades.
+
 **Second study.** [Agents under pressure](pressure.md) and the [interactive schedule replay](replay.html) extend the experiments to temporal policy review, shared recovery capacity and missing acknowledgements across worker crashes. The measurements below cover the first study.
 
 **How much of the job should the model own?** In one experiment a model correctly inferred what to watch in 20 customer messages. In another it asked humans for the same approval seven extra times. Returning an existing approval on identical terms eliminated all seven requests without changing a single model response. This directory lets you change the harness while holding the model answers fixed.

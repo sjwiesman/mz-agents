@@ -1,0 +1,30 @@
+-- Which decisions can proceed with some receipts still missing?
+--
+-- A release requires two successful checks among A, B and C. If A and B
+-- succeed, C cannot change that result. If A fails and B succeeds, C
+-- matters. Silence and ambiguous outcomes count as unknown.
+--
+-- 1. Check the expected number of distinct dependencies before trusting
+-- either bound. The application supplies the complete membership list
+-- and one valid positive threshold per decision.
+let limits = input "limits" : (int, (int, int));   -- decision -> (total, minimum successes)
+let members = input "members" : (int, int) | distinct;   -- operation -> decision
+let answers = input "answers" : (int, int);        -- operation -> definitive 0 or 1
+let counts = members | map((_, k) -> (k, ())) | count;
+let sizes = limits | map((k, _) -> (k, ())) | count;
+let ready = limits(k, (n, m)) * sizes(k, 1) * counts(k, n) * @le(m, n) |- (k, (n, m))
+    | filter((_, (_, m)) -> (m, 0) gt);
+
+-- 2. Count only unambiguous answers of each kind. Zero known answers
+-- cannot satisfy a positive threshold, so absent counts need no defaults.
+let copies = answers | map((op, _) -> (op, ())) | count;
+let positive = answers(op, 1) * copies(op, 1) * members(op, k) |- (k, ()) | count;
+let negative = answers(op, 0) * copies(op, 1) * members(op, k) |- (k, ()) | count;
+
+-- 3. A yes needs at least m known successes. A no needs more than n-m
+-- failures, even if every unresolved operation were to succeed.
+let tolerance = ready | map((k, (n, m)) -> (k, (n, m) sub));
+let yes = ready(k, (_, m)) * positive(k, n) * @le(m, n) |- (k, 1);
+let no = tolerance(k, n) * negative(k, f) * @lt(n, f) |- (k, 0);
+-- Missing decisions carry no authority. Answers are findings, not sends.
+output "certain" = yes + no;

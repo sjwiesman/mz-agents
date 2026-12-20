@@ -56,6 +56,8 @@ The [implementation plan and replay](docs/plans/2026-12-17-ddir-runtime-boundary
 
 ## Proposed next steps
 
+[What should survive an agent run?](docs/plans/2026-12-20-responsibilities.md) proposes separate lifetimes for goals, proposals and operations. The [five-application study](research/responsibilities/README.md) compares four implementations over a simulated month and tests what can still be promised with missing receipts.
+
 [Agents under pressure](research/agents/pressure.md) tests changing instructions, four incident teams sharing responders and recovery with two missing receipts. The [interactive replay](research/agents/replay.html) compares schedules and outcomes offline.
 
 [Ambient agents](docs/plans/2026-12-20-ambient-agents.md) compares workloads and design alternatives. The [replay lab](research/agents/README.md) tests model-directed actions, shared specialists, changing intent, live reviews and standing orders. Start here before choosing a [loop API](docs/plans/2026-12-20-loop-api.md).

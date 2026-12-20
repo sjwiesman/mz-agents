@@ -1,0 +1,515 @@
+{
+  "00045118aaabd6a8dd73d073997bcf866ee785d65e900b8953f8195ba18a4ef6": {
+    "answer": {
+      "decision": "accessible"
+    },
+    "input": 90,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "travel"
+  },
+  "0a19eb81adc0211e4a3dafe53df32ad6405a1df414e225166900a297d1d8e172": {
+    "answer": {
+      "decision": {
+        "action": "draft",
+        "comparison": "at_least",
+        "field": "amount",
+        "source": "orders",
+        "test_should_fire": true,
+        "test_value": 500,
+        "threshold": 500,
+        "tool": "summarize"
+      }
+    },
+    "input": 266,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 49,
+    "role": "builder"
+  },
+  "0c7988d407263c513d95a0b742b46f51e3cc3af41387fe63cf72a5caa86d825e": {
+    "answer": {
+      "decision": "clarify"
+    },
+    "input": 115,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "assistant"
+  },
+  "0cf6b3b931414067a812c2cb05e08c1c1baa3dfa9b23997e91e28ccddde2abbd": {
+    "answer": {
+      "decision": "economy"
+    },
+    "input": 91,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "travel"
+  },
+  "0d182bf1808b42123b038d913da9168c4903dd5facf8a56a732c630268978f63": {
+    "answer": {
+      "decision": "scale"
+    },
+    "input": 95,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "service"
+  },
+  "0f08b7e304cd114253f4f9a94d90496d14c34e66d599dcf760af3382f0961900": {
+    "answer": {
+      "decision": {
+        "action": "draft",
+        "comparison": "above",
+        "field": "age",
+        "source": "returns",
+        "test_should_fire": false,
+        "test_value": 3,
+        "threshold": 3,
+        "tool": "classify"
+      }
+    },
+    "input": 264,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 52,
+    "role": "builder"
+  },
+  "1071d192d06cd0e8aa9384588c253a23158162093698d223dd873dffe75d6fbd": {
+    "answer": {
+      "decision": "rollback"
+    },
+    "input": 95,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "service"
+  },
+  "14c61681702094ff1f984e0d9d9cb2654ad805ab51c1b998473a533f575543b7": {
+    "answer": {
+      "decision": "now"
+    },
+    "input": 126,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "228daf86475a237a2ee068f28421f25df4db1398ea80d52a79e38783cdae2deb": {
+    "answer": {
+      "decision": "scale"
+    },
+    "input": 91,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "service"
+  },
+  "24af122b4fa63e99f6087da19dd86989f8fb011301141808650bbe628c688de1": {
+    "answer": {
+      "decision": "ignore"
+    },
+    "input": 117,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "331183e4d68b9e32b0bef39680b748300f5897fa3210bdc0d28ea9b0936d03ab": {
+    "answer": {
+      "decision": "digest"
+    },
+    "input": 123,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "3568f5f1b3cde9ec15e00802f0e6da8690c1f78f92e2be456a856daf4d3f0961": {
+    "answer": {
+      "decision": "digest"
+    },
+    "input": 120,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "3e668ed8b197b7d624067aca673e8d81f1fdd1054c8bb5ef9f6ee24e5959f645": {
+    "answer": {
+      "decision": "now"
+    },
+    "input": 123,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "3e79f0a1b615d12113b08e89cace88ecf4b3b1680ce2d608b8d8b856cdaad7e7": {
+    "answer": {
+      "decision": "rollback"
+    },
+    "input": 93,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "service"
+  },
+  "4473d30b4d3ceb987f9c54f617b18531c81dd94341e28222401c4be7fa90c07a": {
+    "answer": {
+      "decision": "digest"
+    },
+    "input": 129,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "4acc5e880a5f2ec4c50d47064968996ebc4ca0db821610ad844a3084b10b5e2c": {
+    "answer": {
+      "decision": "bypass"
+    },
+    "input": 91,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "service"
+  },
+  "4c72f51d9e9a05aa80e5e3a16040e6418c9fbf7a02ab815b58ce1b5930475a0c": {
+    "answer": {
+      "decision": "verify"
+    },
+    "input": 84,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "buy"
+  },
+  "4f8bcc1df0ff24935722bcc8c0e2f5c3bba961b432d8e07bb605537bbc040ff0": {
+    "answer": {
+      "decision": "clarify"
+    },
+    "input": 121,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "assistant"
+  },
+  "4fa5136687306e73d53403b1a628b4e54dbba01fad0b631188f7f65cee7e5f4b": {
+    "answer": {
+      "decision": "verify"
+    },
+    "input": 89,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "buy"
+  },
+  "5923e99f6529a4f41b81968258d05949b4ccbeb461d34a363c18f4e4ec5c164a": {
+    "answer": {
+      "decision": "now"
+    },
+    "input": 125,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "60a4f321b54076636fe656b5b00bbcd99de238f03c71e409abdf15c5119f59d7": {
+    "answer": {
+      "decision": {
+        "action": "draft",
+        "comparison": "above",
+        "field": "age",
+        "source": "orders",
+        "test_should_fire": false,
+        "test_value": 5,
+        "threshold": 5,
+        "tool": "classify"
+      }
+    },
+    "input": 263,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 52,
+    "role": "builder"
+  },
+  "651aa376b4382db695040dc98156177d478b9aaa822f4ff93d4088299e6bcb4e": {
+    "answer": {
+      "decision": "review"
+    },
+    "input": 90,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "service"
+  },
+  "6d1939969c9f9c3469139ad1fe8ce2d7331a172d441ab8ebffc9c8c7fe4cb21c": {
+    "answer": {
+      "decision": "direct"
+    },
+    "input": 86,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "travel"
+  },
+  "7bbfc3ae35397165f16d8bc72778d4d838f8f60090e15c868afd0f56312678e4": {
+    "answer": {
+      "decision": "clarify"
+    },
+    "input": 118,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "assistant"
+  },
+  "7c11a8ccb9960c75ebb89d4ed04d631f2a216376ef268ef2ac9c92b8d8b1549c": {
+    "answer": {
+      "decision": "now"
+    },
+    "input": 119,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "85a36ee74d1b2785d76767cba2979ba1be3d84ae87e7c875f3962f5548887348": {
+    "answer": {
+      "decision": "ask"
+    },
+    "input": 87,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "travel"
+  },
+  "878acfedd6a29c435162649a88aa0adb373bdf41fccef20d0b02ba5b8713bd3f": {
+    "answer": {
+      "decision": "now"
+    },
+    "input": 120,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "98e56b805c6200338565539e4dd63c628615c01c24263ebd80d347be95d4b10e": {
+    "answer": {
+      "decision": "now"
+    },
+    "input": 121,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "99d545bbf0ee80e3c26835fd3012f1c4917457c785df589bc1d236fe18e1a120": {
+    "answer": {
+      "decision": "direct"
+    },
+    "input": 82,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "travel"
+  },
+  "9bf98a50e266d783b2a9132a59557d5cfbb3c152b0b7e410073daebb60e566d6": {
+    "answer": {
+      "decision": "eligible"
+    },
+    "input": 92,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "buy"
+  },
+  "9e7da9ce4c0ab601d35324b066941ae166adeab12a62dc909ad2a2fbe497b468": {
+    "answer": {
+      "decision": "accessible"
+    },
+    "input": 90,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "travel"
+  },
+  "a2e2c39bfe36f7f721d7fc1f3ba52c3360932258054cf6690b6838f1a34d5489": {
+    "answer": {
+      "decision": "now"
+    },
+    "input": 123,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "a4d7cda4467e078d28800d64febd0daf058cf7e2791e93978bbccf54af39918c": {
+    "answer": {
+      "decision": "excluded"
+    },
+    "input": 91,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "buy"
+  },
+  "a57124016f1c79747364c725c02b0b2317de2dd772c3d8e6cc0c2d56b34f63ab": {
+    "answer": {
+      "decision": "excluded"
+    },
+    "input": 89,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "buy"
+  },
+  "a9d5cd090f6c6c98c4a15e8f358f8d8097649e4b91c3078735921db189042371": {
+    "answer": {
+      "decision": "now"
+    },
+    "input": 124,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "b1a858d29b966d8fe65ec934d924f7179b4430311d99bb0294bdc2be13f34ba5": {
+    "answer": {
+      "decision": "digest"
+    },
+    "input": 126,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "c0d8bf6152cc065a517ac0705181624815d6ac17e89c6d718096e6fe1373ef90": {
+    "answer": {
+      "decision": "clarify"
+    },
+    "input": 124,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 13,
+    "role": "assistant"
+  },
+  "c4afc4838e425ff8b9b23c5604ba428cf20b9c61f1559de08fcf755150365a1a": {
+    "answer": {
+      "decision": "eligible"
+    },
+    "input": 88,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "buy"
+  },
+  "c4f18a421923f70dd9d87ff12283a9066ef88e970f0877fdf4766d3a89ff80e0": {
+    "answer": {
+      "decision": {
+        "action": "draft",
+        "comparison": "at_least",
+        "field": "age",
+        "source": "returns",
+        "test_should_fire": true,
+        "test_value": 3,
+        "threshold": 3,
+        "tool": "classify"
+      }
+    },
+    "input": 265,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 54,
+    "role": "builder"
+  },
+  "c806739e3bf662813a329bc3044409449e90662f5d46ce951f690f9e695e1d98": {
+    "answer": {
+      "decision": {
+        "action": "spawn",
+        "comparison": "above",
+        "field": "amount",
+        "source": "orders",
+        "test_should_fire": false,
+        "test_value": 500,
+        "threshold": 500,
+        "tool": "summarize"
+      }
+    },
+    "input": 264,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 53,
+    "role": "builder"
+  },
+  "c8d91bf0e3ec98b25724a997a2b78a83117cc93f6179df3efaa5172ff373e1c0": {
+    "answer": {
+      "decision": "digest"
+    },
+    "input": 122,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "c90ebfa9115d28e454c8ded5528c48b855a2c518b718eaa8bee5d83caaa5323c": {
+    "answer": {
+      "decision": {
+        "action": "send",
+        "comparison": "above",
+        "field": "amount",
+        "source": "payroll",
+        "test_should_fire": false,
+        "test_value": 500,
+        "threshold": 500,
+        "tool": "summarize"
+      }
+    },
+    "input": 263,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 48,
+    "role": "builder"
+  },
+  "cbc2b8577f324170a27125d7ced40731482f8075773561c9f1314497b5b57774": {
+    "answer": {
+      "decision": "digest"
+    },
+    "input": 117,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "ce16b2283cb6d06acbe84e4fa520b8cc9fe55bd4e6942ddf9046700033a14ffa": {
+    "answer": {
+      "decision": {
+        "action": "draft",
+        "comparison": "above",
+        "field": "amount",
+        "source": "orders",
+        "test_should_fire": false,
+        "test_value": 500,
+        "threshold": 500,
+        "tool": "summarize"
+      }
+    },
+    "input": 267,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 53,
+    "role": "builder"
+  },
+  "d012b29368c7f0161daad3f0183f38313c154eef0a123b151cb6860e0bdf883a": {
+    "answer": {
+      "decision": "digest"
+    },
+    "input": 120,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "daa1ae5f616994fc2ce583761c5e774ae4771360106f4570eeaa6c59a705f1ee": {
+    "answer": {
+      "decision": "ignore"
+    },
+    "input": 114,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "db4aa08767843191e97ff4684039186706b5fdbde2c30046d2f0020bdc9756e9": {
+    "answer": {
+      "decision": "ignore"
+    },
+    "input": 121,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "e3641c6e8a2874970cac4c2e592a939099c58bd70daf07d57fbab97856000d1a": {
+    "answer": {
+      "decision": "ignore"
+    },
+    "input": 124,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  },
+  "f45f06f8274db7d07b92c8baee0c4592f9b09752e851d537d1245954eb4dafaa": {
+    "answer": {
+      "decision": null
+    },
+    "input": 258,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "builder"
+  },
+  "fa99694d5e2ffb9867961f9def4f2218bc5f4178c89056d8010a8ba5b4515853": {
+    "answer": {
+      "decision": "now"
+    },
+    "input": 122,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "assistant"
+  }
+}

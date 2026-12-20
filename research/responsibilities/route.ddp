@@ -1,0 +1,16 @@
+-- Which responsibilities need another evaluation?
+--
+-- Consider an order that reads the certificate for supplier 1, finds it
+-- expired and never reads that supplier's price. While the certificate is
+-- invalid, editing this price cannot affect that order. A new certificate
+-- causes a new evaluation, which can install the price dependency.
+--
+-- A worker publishes the exact keys read by a complete evaluation. The
+-- harness replaces those edges before applying the next hour's changes.
+-- Keys identify (application, subject, field). A missing key is also a read.
+let edges = input "edges" : (int, int);        -- key -> responsibility
+let changed = input "changed" : (int, int);    -- key -> hour, one pulse
+let touched = edges(k, owner) * changed(k, t) |- (owner, t);
+-- Wake once even when the whole offer and its grant change together.
+-- The driver creates every responsibility once before this rule takes over.
+output "wake" = touched | distinct;
