@@ -2,6 +2,8 @@
 
 December 21, 2026 · Research prototype · [Design questions](../../docs/plans/2026-12-20-responsibilities.md) · [Earlier experiments](../responsibilities/README.md)
 
+**New to the harness?** [Build a notification agent and a release investigator](../../docs/building-agents.md) with two step-by-step Python examples.
+
 **Give the model a question. Give the workflow a responsibility. Give the resource owner the final say.** An incident and a release can each have a good reason to ask for Jo. If the incident can also use Sam, the staffing desk can handle both. The incident investigator should never need to know about the release.
 
 The [core](planning.py) uses normal Python functions and values. Each layer can be used on its own. The same policies run in a plain Python test and in a Materialize workflow. No installed SDK or engine changes are required.

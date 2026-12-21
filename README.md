@@ -2,6 +2,8 @@
 
 > **DDIR research branch.** Keep `ddir-runtime` separate from [`main`](https://github.com/sjwiesman/mz-agents/tree/main). Never merge this branch into `main`. DDIR is the only engine here. Materialize supplies indexed inputs and serves the public output views.
 
+[Build agents that respond to change](docs/building-agents.md). Start with a refund notification, then teach a release agent to investigate and delegate. Both walkthroughs run offline.
+
 Build the [vendored DDIR server](vendor/README.md) with Rust and Cargo. Run `scripts/build_ddir.sh --release` for an optimized build or `scripts/build_ddir.sh` for a debug build, then paste the printed export into your shell. The server builds from this checkout.
 
 [What can a workflow remember?](docs/ddir-research.md) explores capturing a fleeting offer, waiting for stable prices and allocating capacity before a worker is free. It also measures the ranked matcher and source guards used here. The capture examples remain standalone experiments.
