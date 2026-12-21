@@ -65,11 +65,13 @@ async def translate(tape: Tape, instruction: str) -> Route:
 
 @dataclass(frozen=True)
 class Review:
+    """How a review stopped and the specialist plans collected along the way."""
+
     state: Literal["finished", "escalated", "repeated", "exhausted", "out of scope"]
     reports: tuple[tuple[Kind, Recommendation], ...]
 
     def plans(self) -> dict[str, Recommendation]:
-        # An unfinished investigation is inspectable but cannot propose work.
+        """Expose plans by duty ID for staffing only after the review finishes."""
         if self.state != "finished":
             return {}
         return {"checkout" if k == "incident" else "release": p for k, p in self.reports}
@@ -86,6 +88,13 @@ async def lead(
     scope: Route | None,
     limit: int = 3,
 ) -> Review:
+    """Coordinate the release and incident specialists for one review.
+
+    Each step asks choose for the next action using the instruction and verdicts
+    so far. When scope is supplied, the action must match it before inspect can
+    read a specialist's evidence. Finishing or escalating also costs one step.
+    """
+
     async def advance(reports: Reports) -> Continue[Reports] | Stop[Review]:
         findings = tuple((kind, report.status.verdict) for kind, report in reports)
         brief = Brief(instruction, findings)

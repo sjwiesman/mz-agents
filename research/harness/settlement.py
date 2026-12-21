@@ -21,6 +21,8 @@ class Refused:
 
 @dataclass(frozen=True)
 class Attempt[T, R]:
+    """One issued action, numbered within its ledger. Its outcome is None until settlement."""
+
     number: int
     bid: Bid[T]
     outcome: Confirmed[R] | Refused | None = None
@@ -34,17 +36,19 @@ class Dispatch[T, R]:
 
 @dataclass(frozen=True)
 class History[T, R]:
-    """A responsibility sees outcomes without receiving the ability to send."""
+    """Read-only snapshot of a ledger's attempts at the time the planner reads it."""
 
     attempts: tuple[Attempt[T, R], ...]
 
     def current(self, key: str) -> Attempt[T, R] | None:
+        """Find the pending or confirmed attempt for this operation, if any."""
         for attempt in reversed(self.attempts):
             if attempt.bid.proposal.key == key and not isinstance(attempt.outcome, Refused):
                 return attempt
         return None
 
     def check(self, p: Proposal[T]) -> str | None:
+        """Return a reason prior attempts block this proposal, or None if history permits it."""
         if active := self.current(p.key):
             return "pending receipt" if active.outcome is None else "already confirmed"
         if any(a.bid.proposal == p for a in self.attempts):
@@ -53,7 +57,12 @@ class History[T, R]:
 
 
 class Ledger[T, R]:
-    """One serial admission domain. Unknown and confirmed operations both consume capacity."""
+    """In-memory record of issued actions with targets of type T and receipts of type R.
+
+    Keep one ledger across updates for operations that share keys or capacity.
+    A single writer issues attempts and settles replies. Pending and confirmed
+    attempts both consume capacity. Planners read snapshots via history.
+    """
 
     def __init__(self):
         self._history: dict[int, Attempt[T, R]] = {}
@@ -71,8 +80,9 @@ class Ledger[T, R]:
         guards: Iterable[Guard[T]] = (),
         select: Selector[T] = greedy,
     ) -> Dispatch[T, R]:
-        """Dispatch now against current inputs. A preview cannot authorize dispatch.
+        """Run admission and record each accepted proposal as a numbered pending attempt.
 
+        The caller sends the newly issued attempts to the provider.
         The caller supplies gross limits. A credit (such as an actual refund)
         increases a gross limit only when the application observes its receipt.
         """
@@ -91,7 +101,7 @@ class Ledger[T, R]:
         return Dispatch(tuple(issued), result.blocked)
 
     def settle(self, number: int, outcome: Confirmed[R] | Refused) -> None:
-        """The exact attempt owns the reply even after the case disappears."""
+        """Attach a definitive reply to its attempt number, even after the case disappears."""
         attempt = self._history[number]
         if not isinstance(outcome, (Confirmed, Refused)):
             raise TypeError("expected a definitive receipt")

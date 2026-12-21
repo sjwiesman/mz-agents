@@ -32,7 +32,11 @@ async def investigate[S, R](
 
 @dataclass(frozen=True)
 class Proposal[T]:
-    """Alternatives for one business operation share a key."""
+    """One candidate action. The key identifies the operation and the target describes what to do.
+
+    For example, Proposal("checkout", "Jo") and Proposal("checkout", "Sam")
+    are alternatives for the same job. Admission can pick at most one.
+    """
 
     key: str
     target: T
@@ -44,7 +48,11 @@ class Proposal[T]:
 
 @dataclass(frozen=True)
 class Plan[S, T]:
-    """Current public answer for one responsibility, with zero or more proposed operations."""
+    """One evaluation of a responsibility, with status S and proposed targets of type T.
+
+    Plan("waiting for refund") is a complete answer. A later evaluation can
+    propose a notice. Returning a plan neither schedules nor issues its actions.
+    """
 
     status: S
     proposals: tuple[Proposal[T], ...] = ()
