@@ -56,6 +56,8 @@ The [implementation plan and replay](docs/plans/2026-12-17-ddir-runtime-boundary
 
 ## Proposed next steps
 
+[Five layers for agents that act](research/harness/README.md) implements the proposed composition in Python. Run the on-call desk on Materialize, compare model delegation with reviewed rules, or follow a cancelled booking through a refund and replacement.
+
 [What should survive an agent run?](docs/plans/2026-12-20-responsibilities.md) proposes separate lifetimes for goals, proposals and operations. The [five-application study](research/responsibilities/README.md) compares four implementations over a simulated month and tests what can still be promised with missing receipts.
 
 [Agents under pressure](research/agents/pressure.md) tests changing instructions, four incident teams sharing responders and recovery with two missing receipts. The [interactive replay](research/agents/replay.html) compares schedules and outcomes offline.

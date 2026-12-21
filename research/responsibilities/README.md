@@ -2,6 +2,8 @@
 
 December 20, 2026 · [Design and API recommendation](../../docs/plans/2026-12-20-responsibilities.md) · [Previous experiments](../agents/pressure.md) · [Tests](test_responsibilities.py)
 
+The [five-layer prototype](../harness/README.md) turns these results into reusable Python functions and tests them against the installed SDK.
+
 There is one item in the east depot. A transfer to the west may have succeeded. Neither depot can promise pickup. **The supplier can still promise one delivery from either location.** Two agents reading that fact independently can also promise the same item twice.
 
 This is the problem I would build the harness around. A specialist can find alternatives. The owner of the stock, money or attention has to decide which promises can coexist. A receipt can change the answer long after the original agent returns.

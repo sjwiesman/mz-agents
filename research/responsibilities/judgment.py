@@ -50,6 +50,10 @@ class Builder(Choice):
     decision: Program | None
 
 
+TRAVEL_RULE = (
+    "Extract the traveler's binding constraint. Direct requires nonstop, accessible requires "
+    "step-free access, economy minimizes cost, ask if unspecified."
+)
 TRIPS = [
     ("Avoid connections, even if they save money.", "direct"),
     ("No stairs on either leg. Step-free access matters more than fare.", "accessible"),
@@ -108,13 +112,7 @@ MAIL_RULE = (
 async def observe(tape: Tape):
     out = {}
     for name, schema, instruction, examples in (
-        (
-            "travel",
-            Travel,
-            "Extract the traveler's binding constraint. Direct requires nonstop, accessible requires "
-            "step-free access, economy minimizes cost, ask if unspecified.",
-            TRIPS,
-        ),
+        ("travel", Travel, TRAVEL_RULE, TRIPS),
         (
             "service",
             Diagnosis,

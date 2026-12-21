@@ -1,0 +1,176 @@
+{
+  "20a028546c80d9329b10fd703f6971da08eb0354b40c6da552f68242dcd2f724": {
+    "answer": {
+      "decision": "incident"
+    },
+    "input": 177,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "director"
+  },
+  "2248f4997eb732837564ce5824bc978ad948223bab24216f9ccbb6f5b001e2c8": {
+    "answer": {
+      "decision": "incident"
+    },
+    "input": 171,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "director"
+  },
+  "3dcf098d03e17c33f59c37837da60c7ff0cf3e3ee0daf7dda5665124d6ad97c0": {
+    "answer": {
+      "decision": {
+        "first": "incident",
+        "then_on": "ready"
+      }
+    },
+    "input": 215,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "route"
+  },
+  "424ed6f1977b6ff0c3cee8208b2270c9dc78f68053f3549a99061a69c4ea1b5b": {
+    "answer": {
+      "decision": {
+        "first": "release",
+        "then_on": "blocked"
+      }
+    },
+    "input": 209,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "route"
+  },
+  "43ed1c8c64217c14f071f5198d8689cc55a2eaa03871aa12ffb5e05d5ed3cb42": {
+    "answer": {
+      "decision": {
+        "first": "release",
+        "then_on": "never"
+      }
+    },
+    "input": 201,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "route"
+  },
+  "440ee2899e1128a9296f8759e72fbf426e932216bfe94059a44e2559c8552891": {
+    "answer": {
+      "decision": "escalate"
+    },
+    "input": 158,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 14,
+    "role": "director"
+  },
+  "4608b567dbfbc5ca4ea24dc2bcf8ed711274e51a4b6e4d9de76926d79796d3cc": {
+    "answer": {
+      "decision": "finish"
+    },
+    "input": 177,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "director"
+  },
+  "48a9e13ff85a6a30ccc48cf5f106820bb431ce36037567e33e2068cc2dc76898": {
+    "answer": {
+      "decision": "release"
+    },
+    "input": 166,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 18,
+    "role": "director"
+  },
+  "595d67cf5e182eb824ff55e9705ab633c5c900af151dfb73f028c81300db34ff": {
+    "answer": {
+      "decision": "incident"
+    },
+    "input": 163,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "director"
+  },
+  "718346aac99fc9b776a749a0c131a09dbb6fad7c527a3679e49f6cd15dab5b7d": {
+    "answer": {
+      "decision": "incident"
+    },
+    "input": 177,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "director"
+  },
+  "96776abab753baaa664ad62af54e22d86d1044518a90a34c337c1c9386e24441": {
+    "answer": {
+      "decision": {
+        "first": "incident",
+        "then_on": "never"
+      }
+    },
+    "input": 201,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 19,
+    "role": "route"
+  },
+  "9b95b32a053d51937710d60b3a528c980b5fe163f6555aa1ea6276eee59b9d51": {
+    "answer": {
+      "decision": "incident"
+    },
+    "input": 172,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "director"
+  },
+  "a7c6c63d3907253b3eed7aa465d7f76f419f624aaf5bce7155dc87304e1ff015": {
+    "answer": {
+      "decision": "release"
+    },
+    "input": 177,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "director"
+  },
+  "baea2fd7a2029fa8f7d5d2870217f75a88a61e99641297aac55ba2b4648d75e7": {
+    "answer": {
+      "decision": "incident"
+    },
+    "input": 158,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "director"
+  },
+  "c2dfb2ce914d26b8ddb3e092baaa26808427637fc015592641898771ab41f16b": {
+    "answer": {
+      "decision": "release"
+    },
+    "input": 172,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "director"
+  },
+  "d4ba1db2223294b1e233d4eec69db23c634345e2cb7c46df04c15fe8b71a7e14": {
+    "answer": {
+      "decision": "incident"
+    },
+    "input": 178,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "director"
+  },
+  "dcf14c9ff42f15f5def6ebc40d81548e2df0b5ca590fc83fe841a4cbdfa17529": {
+    "answer": {
+      "decision": "finish"
+    },
+    "input": 183,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "director"
+  },
+  "ff632cc80790898b80e7849e99814c3508c98ea64672770e02cdaaafbfbeb6b9": {
+    "answer": {
+      "decision": "incident"
+    },
+    "input": 171,
+    "model": "gpt-5.4-mini-2026-03-17",
+    "output": 12,
+    "role": "director"
+  }
+}

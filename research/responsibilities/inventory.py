@@ -60,9 +60,8 @@ def admit(capacity, requests, *, independent=False):
     return tuple(used)
 
 
-def compare(suppliers=100):
+def scenarios(suppliers=100):
     rng = Random(501)
-    stats = {p: Counter() for p in ("independent", "separate", "shared", "informed")}
     for _ in range(suppliers):
         stock = (20, 20)
         moves = rng.choices(((-1, 1), (1, -1), (0, -1), (-1, 0)), weights=(4, 4, 1, 1), k=16)
@@ -72,6 +71,12 @@ def compare(suppliers=100):
             if rng.randrange(2):
                 actual[0] += x
                 actual[1] += y
+        yield stock, moves, requests, (actual[0], actual[1])
+
+
+def compare(suppliers=100):
+    stats = {p: Counter() for p in ("independent", "separate", "shared", "informed")}
+    for stock, moves, requests, actual in scenarios(suppliers):
         joint = prove(stock, moves)
         # Forgetting the link between the debit and credit is conservative.
         separate = Capacity(joint.east, joint.west, joint.east + joint.west)

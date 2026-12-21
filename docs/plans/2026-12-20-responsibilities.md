@@ -2,6 +2,8 @@
 
 December 20, 2026 · [Experiments, measurements and limitations](../../research/responsibilities/README.md) · [Earlier harness proposal](2026-12-20-ambient-agents.md) · [Loop proposal](2026-12-20-loop-api.md)
 
+The [December 21 implementation](../../research/harness/README.md) exercises the five layers in an on-call desk, a travel manager and a warehouse. It uses in-memory settlement and leaves durable recovery for separate work.
+
 **Build an agent that can answer “what are you still responsible for?”** A travel manager owes the traveler an arrival by a deadline. A booking is one attempt. If the flight disappears, the agent still owes an answer. If the traveler withdraws permission to spend, the agent still owes an account of any outstanding charges.
 
 I would make this a pattern over existing workflows first. Give each responsibility a stable business key, a desired outcome, a scope, a way to tell whether the outcome holds, and explicit conditions for giving up or handing off. Keep the model and the bounded loop replaceable. The most important new runtime capability is durable settlement of operations that outlive their caller.
