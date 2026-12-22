@@ -10,7 +10,7 @@ Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) on `ddir-r
 
 ### Admission over one ledger
 
-[The proposal](docs/plans/2026-12-22-ledger-admission.md) replaces capacity checks, local allocations and budgets with one rule over shared balances. Policies `take` from pools, `add` to counters, and `require` or `wait_for` anything else. The [prototype](research/ddir/ledger.ddp) is not installed. Run `uv run pytest -q research/ddir/test_ledger.py` to compare it with a serial interpreter and with the installed booking and budget rules.
+[The proposal](docs/plans/2026-12-22-ledger-admission.md) replaces capacity checks, local allocations and budgets with one rule over shared balances. Policies `take` from pools, `add` to counters, and `require` or `wait_for` anything else. The [prototype](research/ddir/ledger.ddp) is not installed. Run `uv run pytest -q research/ddir/test_ledger.py` to compare it with a serial interpreter and with the installed booking and budget rules. Run `formal/spec/check.sh --research` and `formal/lean/check.sh --research` for its [formal model](formal/MODEL.md#shared-balances).
 
 ### Worker protocol v2
 

@@ -129,11 +129,12 @@ Pool use is 88% in every row. The worst small calls also improve, because withou
 
 An expired review drops what it held. A provider call may have run, so list `expired` in `settles_on` to keep the charge. An estimate then stands as the usage, and units of a reusable pool still come back. A call can outlive its hold and briefly exceed a concurrency limit, so choose a timeout longer than the action's own.
 
-**What is guaranteed.** With the default reservation, equal deferral and fixed limits, a request is granted at the same time as if nobody had arrived after it. The tests check this on 75 requests across 25 random workloads. It relies on three things.
+**What is guaranteed.** With the default reservation, equal deferral and fixed limits, a request is granted at the same time as if nobody had arrived after it. [Lean](../../formal/lean/Line.lean) proves it for any number of requests that only take from pools, and the tests check 75 requests across 25 random workloads. It relies on four things.
 
 1. Every hold ends. The engine does not enforce this. A hold with no timeout and no settlement can block a pool forever.
 2. Everyone who lowers a pool tests the same limit. A `take` always does. A policy that watches a counter through `require` can still be passed by one that adds without looking.
 3. The request keeps its identity. A proposal that goes stale and is computed again must keep the original arrival, so the place belongs to the business key and not the worker's reply.
+4. Reported usage stays within the estimate. The runtime already [rejects a larger report](../../src/mz_workflows/runtime/providers.py). The prototype does not check it.
 
 ## What it covers
 
@@ -161,6 +162,7 @@ An expired review drops what it held. A provider call may have run, so list `exp
 - **Same bookings as today.** 60 random batches of 12 requests, with conflicting keys, reviews and credits on two partitions, give the same winners and payers as the installed `admit_ordered`.
 - **At least the budget starts of today.** In 60 random cases every call the lane race starts is also granted when reservations are off. The new rule grants more, because the race stops at one call per lane per cut. With the default on, a waiting large call can hold back a small one that the race would start.
 - **Same answers as a serial interpreter.** 150 cuts mix penalties, holds, timeouts, reservations, windows, waits, deadlines, live prices, missing facts and withdrawals. Decisions, reasons and balances match at every cut.
+- **A formal model.** [Lean and TLC](../../formal/MODEL.md#shared-balances) check the hold claim, the rounds, the waiting guarantee, penalties and timeouts. Eleven deliberate faults each break the property they should.
 - **The tests notice broken rules.** Nineteen deliberate faults were each caught, nine in the waiting and timeout rules and four in the penalties. A twentieth, keeping the end time of a settled hold, only wastes memory and changes no answer.
 
 One worker, release build, milliseconds per cut at the median. Run `python -m research.ddir.ledger_latency`.
@@ -193,7 +195,7 @@ Other pools stay cheap. One busy pool costs about 60 microseconds per waiting re
 
 One set of balances serves three stages in each cut: final decisions, local allocations, then provider calls. A single pass is impossible. A local request can read a decision bound in the same cut, so its stage must follow. Call `decide` once per stage and pass the balances along.
 
-1. **Model.** Extend Admission and Capacity in TLA+ and the capacity lemmas in Lean with conditions, high and low balances, and ordered rounds. Prove the hold claim and the waiting guarantee above. The prototype only checks it on small random cases.
+1. **Model.** Done in the research suite for the rule itself. Move it into the main suite with each stage below. Still to model are key conflicts, live prices and passing balances between the three stages of a cut.
 2. **Final decisions.** Replace `price_requests` and `admit_ordered`. Key conflicts already work in `decide`. Send conditions and postings over the wire in place of legs. Let `ctx.finalize` wait, and drop a waiting proposal when its driver changes. Keep its place.
 3. **Budgets.** Treat provider calls as held requests in queue order. Write the hold only when a call gets a slot. That is safe because a call posts nothing else at the grant. Skip, refusal and measured usage become outcomes, and so does expiry if the policy sets a timeout. Expiry settles only the charge. The runtime still records the receipt. Cleanup keeps its own account.
 4. **Local allocations.** A resize takes the increase or adds back the difference. Keep promotion, saga rights and warehouse counts, which this prototype does not model.
