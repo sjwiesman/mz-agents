@@ -51,7 +51,9 @@ func decide<I, O, A, F, K> {
     input balances : ((A, int), int);         -- (account, side) -> amount, zero may be absent
     input fact_terms : (I, (int, int, F, int));     -- condition, firm bit, fact, multiplier
     input account_terms : (I, (int, int, A, int));  -- condition, firm bit, account, multiplier
-    input moves : (I, (int, A, int, int));    -- 0 if granted or 1 if refused, account, side, amount
+    input moves : (I, (int, A, int, int));    -- 0 granted, 1 refused or 2 reserving, account, side, amount
+    input patient : (I, ());                  -- requests that reserve room while they wait
+    input lasting : (A, int);                 -- the part of each balance that waiting cannot reduce
     input claims : (K, I);                    -- keys a decision would bind
     input absence : (K, I);                   -- keys the request read as missing
 
@@ -86,6 +88,7 @@ func decide<I, O, A, F, K> {
     -- could help it went first and nobody else spent anything. If a condition
     -- still fails then the request keeps waiting, and it can sit out the rounds
     -- below. A request with a firm condition stays, because it needs an answer.
+    -- So does one that shares a key, because it may have to start over.
     --
     --   relief   (account, side) -> the most the balance could improve
     let watched = reads | map((lane, _) -> (lane, ())) | distinct;
@@ -100,8 +103,32 @@ func decide<I, O, A, F, K> {
     let firm_asks = (needed | map((i, (_, firm, _, _)) -> (i, firm)))
         + (account_terms | map((i, (_, firm, _, _)) -> (i, firm)))
         | filter((_, firm) -> firm) | map((i, _) -> (i, ())) | distinct;
-    let idle = hopeless(i, _) * !firm_asks(i, _) |- (i, ());
+    let keys = claims + absence | map((k, i) -> (i, k)) | join(known, (i, (k, _)) -> (k, i)) | distinct;
+    let shared = keys | map((k, _) -> (k, ())) | count | filter((_, n) -> (n, 1) gt);
+    let contested = keys(k, i) * shared(k, _) |- (i, ()) | distinct;
+    let idle = hopeless(i, _) * !firm_asks(i, _) * !contested(i, _) |- (i, ());
     let pool = known(i, o) * !idle(i, _) |- (i, o);
+
+    -- 4. Who may hold a place in line?
+    --
+    -- Ann has $100. Calls of 10 come and go all day, so a request for 80 never
+    -- finds 80 free. Let it reserve. Every later request then sees its 80 as
+    -- spent, the calls ahead of it finish, and it fits. Earlier requests ignore
+    -- the reservation, so two requests cannot wait for each other.
+    --
+    -- A request for 150 could never fit. Neither could one that is waiting for a
+    -- better exchange rate, whatever anyone else gives back. Reserving for them
+    -- would stop the account for nothing. Test the conditions once more with only
+    -- the lasting balances, as if all temporary use were over. If that fails, the
+    -- request waits without a reservation.
+    --
+    --   request      now         temporary use gone    reserves
+    --   80 of 100    90+80       0+80 fits             yes
+    --   150 of 100   90+150      0+150 fails           no
+    let floors = lasting | map((a, n) -> ((a, 0), n)) + (lasting | map((a, n) -> ((a, 1), n)));
+    let resting = quoted + (reads | join(floors, (_, ((_, i, c, firm, n), v)) -> ((i, c, firm), (n, v) mul))) | sum;
+    let stuck = resting | filter((_, n) -> (n, 0) gt) | map(((i, _, _), _) -> (i, ())) | distinct;
+    let able = patient(i, _) * ?known(i, _) * !stuck(i, _) |- (i, ());
 
     -- Keep only the lanes and rows that can change an answer below.
     let pool_moves = useful_moves | map((lane, (w, o, i, n)) -> (i, (w, lane, o, n)))
@@ -113,7 +140,11 @@ func decide<I, O, A, F, K> {
     let pool_claims = claims | map((k, i) -> (i, k)) | join(pool, (i, (k, o)) -> (k, (o, i)));
     let pool_absence = absence | map((k, i) -> (i, k)) | join(pool, (i, (k, o)) -> (k, (o, i)));
 
-    -- 4. Settle the rest in order.
+    -- An idle request never enters the rounds, but its reservation still counts.
+    let idle_places = useful_moves | map((lane, (w, o, i, n)) -> ((i, w), (lane, o, n)))
+        | join(able(i, _) * ?idle(i, _) |- (i, ()) | map((i, _) -> ((i, 2), ())), ((i, _), ((lane, o, n), _)) -> ((lane, (o, i)), n));
+
+    -- 5. Settle the rest in order.
     --
     -- Ann has $100. In order, A draws 70, B draws 40 and C draws 20. Anyone
     -- refused also posts a strike.
@@ -131,8 +162,10 @@ func decide<I, O, A, F, K> {
         let going = pool(i, _) * !turned_away(i, _) |- (i, ());
         let denied = refused(i, ()) * !retry(i, _) |- (i, ());
 
-        let fired = pool_moves | join((going | map((i, _) -> ((i, 0), ()))) + (denied | map((i, _) -> ((i, 1), ()))),
-                ((i, _), ((lane, o, n), _)) -> ((lane, (o, i)), n)) | sum;
+        let holding = stalled(i, ()) * !retry(i, _) * ?able(i, _) |- (i, ());
+        let acts = (going | map((i, _) -> ((i, 0), ()))) + (denied | map((i, _) -> ((i, 1), ())))
+            + (holding | map((i, _) -> ((i, 2), ())));
+        let fired = pool_moves | join(acts, ((i, _), ((lane, o, n), _)) -> ((lane, (o, i)), n)) + idle_places | sum;
         let seen = call earlier_moves { reads = pool_reads, fired = fired };
         let failing = pool_opening + seen::shift | sum | filter((_, n) -> (n, 0) gt);
         let firm_failures = failing | filter(((_, _, firm), _) -> firm) | map(((i, _, _), _) -> (i, ())) | distinct;
@@ -153,11 +186,12 @@ func decide<I, O, A, F, K> {
     output refused = rounds::denied;
     output conflicted = rounds::retry;
 
-    -- 5. What is everyone else waiting for?
+    -- 6. What is everyone else waiting for?
     --
     -- Report each failed condition and how far it was from passing when its
     -- turn came. An idle request missed the rounds, so give it the same view.
     output waiting = (rounds::stalled(i, ()) * !conflicted(i, _) |- (i, ())) + idle;
+    output reserving = waiting(i, ()) * ?able(i, _) |- (i, ());
     let idle_reads = reads | map((lane, (o, i, c, firm, n)) -> (i, (lane, o, c, firm, n)))
         | join(idle, (i, ((lane, o, c, firm, n), _)) -> (lane, (o, i, c, firm, n)));
     let idle_seen = call earlier_moves { reads = idle_reads, fired = rounds::fired };

@@ -16,7 +16,7 @@
 
 -- 1. What can a request say?
 --
---   asks      request -> (priority, deadline or zero)
+--   asks      request -> (patience, deadline or zero, reserve delay or -1)
 --   terms     request -> one multiplier in one condition, see decide.ddp
 --   posts     request -> (event, account, units, rate, live bit, lifetime)
 --   facts     fact -> value. The empty name always has the value 1.
@@ -33,7 +33,7 @@ type Id = Text;
 type Account = Text;
 type Fact = Text;
 struct Post = { event: Text, account: Account, units: int, rate: Fact, live: int, lasts: Millis };
-let asks = input "asks" : (Id, (int, Millis));
+let asks = input "asks" : (Id, (Millis, Millis, Millis));
 let fact_terms = input "fact_terms" : (Id, (int, int, Fact, int));
 let account_terms = input "account_terms" : (Id, (int, int, Account, int));
 let posts = input "posts" : (Id, Post);
@@ -103,8 +103,32 @@ let balances = (value | map((a, n) -> ((a, 0), n))) + (value | map((a, n) -> ((a
 -- A request keeps asking until it is decided, withdrawn or out of time. The
 -- same ID never gets a second decision. A deadline wins a tie with a grant.
 let open_asks = asks(i, v) * !decided(i, _) |- (i, v);
-let late = open_asks | filter((_, (_, end)) -> (end, 0) gt) | delay((_, (_, end)) -> (end));
+let late = open_asks | filter((_, (_, end, _)) -> (end, 0) gt) | delay((_, (_, end, _)) -> (end));
 let current = open_asks - late;
+
+-- Its place in line is its arrival plus its patience. An edit keeps the
+-- arrival. Withdrawing the request gives it up.
+--
+--   request   arrives   patience   place
+--   batch        10        50        60
+--   urgent       40         0        40    goes ahead of batch
+--   urgent       70         0        70    waits behind it
+--
+-- Only requests that arrive before 60 can pass the batch, however many
+-- urgent ones there are. A place never changes, so time passing costs nothing.
+var arrivals : (Id, Millis);
+let newcomers = open_asks(i, _) * !arrivals(i, _) |- (i, ());
+let arriving = newcomers | lift;
+let arrived_now = arriving - (arriving | delay((_, (_, (t))) -> ((t, 1) add)))
+    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+let arrived = (arrivals(i, t) * ?open_asks(i, _) |- (i, t))
+    + (newcomers | map((i, _) -> ((), i)) | join(arrived_now, (_, (i, t)) -> (i, t)));
+set arrivals = arrived;
+let places = current | join(arrived, (i, ((patience, _, _), t)) -> (i, (t, patience) add));
+
+--   patient   request -> () once its reserve delay has passed
+let patient = current | join(arrived) | filter((_, ((_, _, after), _)) -> (after, 0) ge)
+    | map((i, ((_, _, after), t)) -> (i, (t, after) add)) | delay((_, at) -> (at)) | map((i, _) -> (i, ()));
 
 -- Fix the terms of each posting at today's rate. A live posting keeps its
 -- rate and so does a measured one. Its price arrives with the settlement.
@@ -129,13 +153,23 @@ let immediate = priced | filter((_, (p : Post, _)) -> ((p.event, "grant") eq, (p
     | map((i, (p : Post, n)) -> (i, ((p.event, "refuse") eq, p.account, n)));
 let reserved = priced | filter((_, (p : Post, _)) -> (p.event, "held") eq)
     | map((i, (p : Post, n)) -> (i, (p.account, n)));
+
+-- A reservation counts like a hold for everyone behind it. It never enters
+-- the stored balances, so it leaves as soon as the request does.
+--
+--   lasting   account -> balance without holds or expiring charges
+let claimed = priced | filter((_, (p : Post, _)) -> ((p.event, "held") eq, (p.event, "grant") eq) any)
+    | map((i, (p : Post, n)) -> (i, (p.account, n)));
+let lasting = booked_open | map(((a, r), n) -> (r, (a, n)))
+    | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
 let verdict = call decide {
-    asks = current | map((i, (priority, _)) -> (i, priority)),
+    asks = places, patient = patient, lasting = lasting,
     blocked = blocked, facts = facts, balances = balances,
     fact_terms = fact_terms, account_terms = tests,
     moves = (immediate | map((i, (w, a, n)) -> (i, (w, a, 0, n))))
         + (immediate | map((i, (w, a, n)) -> (i, (w, a, 1, n))))
-        + (reserved | map((i, (a, n)) -> (i, (0, a, (n, 0) lt, n)))),
+        + (reserved | map((i, (a, n)) -> (i, (0, a, (n, 0) lt, n))))
+        + (claimed | map((i, (a, n)) -> (i, (2, a, (n, 0) lt, n)))),
     claims = asks | filter((_, _) -> 0) | map((i, _) -> (i, i)),
     absence = asks | filter((_, _) -> 0) | map((i, _) -> (i, i))
 };
@@ -180,6 +214,7 @@ let units_after = booked_open + (timed_open | map((_, (a, r, n, _)) -> ((a, r), 
     | map(((a, r), n) -> (r, (a, n)));
 output "decided" = closing;
 output "waiting" = verdict::waiting;
+output "reserving" = verdict::reserving;
 output "unknown" = verdict::unknown;
 output "reasons" = verdict::reasons;
 output "holds" = open_holds + new_holds;

@@ -108,6 +108,7 @@ class Post:
     lasts: int = 0
     live: bool = False
     metered: bool = False
+    temporary: bool = False
 
     def rows(self):
         if self.units.accounts:
@@ -131,7 +132,8 @@ class Account:
     """A family of balances. Limits may be constants, facts or other balances.
 
     A charge lasts for the window, or forever if it is zero. A metered account charges the
-    usage that a settlement reports in place of the amount the request reserved.
+    usage that a settlement reports in place of the amount the request reserved. A temporary
+    account counts only outstanding requests, so every outcome gives the charge back.
     """
 
     name: str
@@ -139,6 +141,7 @@ class Account:
     price: Callable[[str], Amount] | None = None
     window: int = 0
     metered: bool = False
+    temporary: bool = False
 
     def id(self, key: str) -> str:
         return f"{self.name}/{key}"
@@ -167,13 +170,26 @@ class Account:
 type Term = Condition | Draw | Post
 
 
-def compile(name: str, policy: Iterable[Term], *, priority: int = 0, until: int = 0, on: str = "") -> list[Change]:
+def compile(
+    name: str,
+    policy: Iterable[Term],
+    *,
+    patience: int = 0,
+    until: int = 0,
+    on: str | tuple[str, ...] = (),
+    reserve_after: int | None = None,
+) -> list[Change]:
     """Turn one policy result into rows.
 
-    By default the charges land with the grant. Otherwise the grant holds them until the
-    outcome named by on. Any other outcome drops them. A held draw stays at today's price
+    A request goes behind anything that arrives within its patience and is less patient.
+    Once it has waited for reserve_after it holds its place, so requests behind it cannot
+    take the room it needs. None never reserves, which suits standing instructions.
+
+    By default the charges land with the grant. Otherwise the grant holds them until one of
+    the outcomes named by on. Any other outcome drops them. A held draw stays at today's price
     and a held credit gives nobody room.
     """
+    outcomes = (on,) if isinstance(on, str) else on
     posts, conditions = [], []
     draws: dict[tuple[str, bool], tuple[Draw, Amount]] = {}
     for term in policy:
@@ -186,7 +202,11 @@ def compile(name: str, policy: Iterable[Term], *, priority: int = 0, until: int 
                 k = account.id(key), wait
                 draws[k] = term, units + draws[k][1] if k in draws else units
                 live = account.price is not None
-                posts.append(Post(account.id(key), units, "grant", account.window, live, account.metered))
+                if account.temporary and not outcomes:
+                    raise ValueError("a temporary charge needs an outcome to end it")
+                posts.append(
+                    Post(account.id(key), units, "grant", account.window, live, account.metered, account.temporary)
+                )
             case _:
                 raise TypeError("a policy yields conditions, draws and postings")
     for (_, wait), (draw, units) in draws.items():
@@ -195,21 +215,24 @@ def compile(name: str, policy: Iterable[Term], *, priority: int = 0, until: int 
         test = draw.account[draw.key] + units <= draw.account.limit(draw.key)
         conditions.append(test.or_wait() if wait else test)
 
-    rows: list[Change] = [("asks", Update(name, (priority, until)))]
+    rows: list[Change] = [("asks", Update(name, (patience, until, -1 if reserve_after is None else reserve_after)))]
     for c, condition in enumerate(conditions):
         for channel, terms in (("fact_terms", condition.excess.facts), ("account_terms", condition.excess.accounts)):
             rows.extend((channel, Update(name, (c, int(condition.firm), k, n))) for k, n in terms.items())
     usage = set()
     for post in posts:
         for event, account, n, rate, live, lasts in post.rows():
-            if event == "grant" and on:
-                rows.append(("posts", Update(name, ("held", account, n, rate, 0, 0))))
-                event = on
-                if post.metered:
-                    # One report covers every reservation this request made on the account.
-                    if account in usage:
-                        continue
-                    usage.add(account)
-                    n, rate, live = 1, USAGE, 0
-            rows.append(("posts", Update(name, (event, account, n, rate, live, lasts))))
+            if event != "grant" or not outcomes:
+                rows.append(("posts", Update(name, (event, account, n, rate, live, lasts))))
+                continue
+            rows.append(("posts", Update(name, ("held", account, n, rate, 0, 0))))
+            if post.temporary:
+                continue
+            if post.metered:
+                # One report covers every reservation this request made on the account.
+                if account in usage:
+                    continue
+                usage.add(account)
+                n, rate, live = 1, USAGE, 0
+            rows.extend(("posts", Update(name, (outcome, account, n, rate, live, lasts))) for outcome in outcomes)
     return rows

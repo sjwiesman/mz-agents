@@ -31,13 +31,13 @@ async def timed(db, rows, at):
     return (perf_counter() - start) * 1000
 
 
-async def waiting(n):
+async def waiting(n, reserve_after):
     """Leave n requests waiting on one account, then change what they wait for."""
     room = Account("room", limit=lambda k: fact("limit", k))
     async with server(LEDGER, INPUTS) as db:
         rows = [("facts", Update(UNIT, 1)), ("facts", Update("limit/hot", 0)), ("facts", Update("limit/cold", 10**9))]
         for i in range(n):
-            rows.extend(compile(f"w{i:06}", [room.draw("hot", 10, wait=True)], priority=i))
+            rows.extend(compile(f"w{i:06}", [room.draw("hot", 10, wait=True)], patience=i, reserve_after=reserve_after))
         load = await timed(db, rows, 1)
         cold, tick, admit, after = [], [], [], []
         limit = 0
@@ -63,7 +63,7 @@ async def burst(n):
         for t in range(6):
             rows = []
             for i in range(n):
-                rows.extend(compile(f"{t}/{i:06}", [room.draw(f"{t}", 1)], priority=i))
+                rows.extend(compile(f"{t}/{i:06}", [room.draw(f"{t}", 1)], patience=i))
             general.append(await timed(db, rows, db.epoch + 1))
             rows = []
             for i in range(n):
@@ -78,9 +78,10 @@ async def burst(n):
 
 async def main():
     print("Milliseconds per cut, p50 and p95. One worker.")
-    print("waiting  load  other_account  help_nobody  admit_one  cut_after")
+    print("waiting  reserve_after  load  other_account  help_nobody  admit_one  cut_after")
     for n in (100, 1000, 10000):
-        print(n, *await waiting(n), flush=True)
+        for reserve_after in (None, 0):
+            print(n, reserve_after, *await waiting(n, reserve_after), flush=True)
     print("burst  general  installed")
     for n in (10, 100, 400):
         print(n, *await burst(n), flush=True)

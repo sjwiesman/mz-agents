@@ -27,7 +27,7 @@ A failed condition refuses the request or makes it wait, as the policy chooses. 
 
 ```python
 tokens = Account("tokens", limit=lambda team: fact("plan", team), window=60_000, metered=True)
-running = Account("running", limit=lambda team: 2)
+running = Account("running", limit=lambda team: 2, temporary=True)
 failures = Account("failures")
 
 def call(team, estimate):
@@ -37,13 +37,46 @@ def call(team, estimate):
     yield failures.post(team, 1, on="failed", lasts=10_000)
 ```
 
-Policies stay trusted, synchronous functions of the driver. They return expressions, so they never see a live value. Branching on one raises an error. A price tick changes the answer without running Python or invalidating the worker's proof.
+Charges are held while the call runs and land on `done` or `failed`. The `running` account is temporary, so its charge just ends. Policies stay trusted, synchronous functions of the driver. They return expressions, so they never see a live value. Branching on one raises an error. A price tick changes the answer without running Python or invalidating the worker's proof.
 
 ### Outstanding work
 
 A hold might still be dropped. Each account therefore has a high balance that assumes every held charge lands and a low balance that assumes every held credit reverses. A positive multiplier reads the high side and a negative one reads the low side. A condition that passes then stays true however the holds settle, at fixed facts. This is why a pending sale cannot fund a purchase, and why an unconfirmed signature does not count toward a quorum. It also answers the [staffing counterexample](2026-12-15-awaitable-admission.md#which-predicates-are-safe).
 
 Accounts with a live price are the exception. A price move can take an approved position over its limit, as the [trading desk](../../README.md#value-each-unit-at-its-current-price) allows today.
+
+## Waiting without starving
+
+Small calls keep an account nearly full, so a request for 80 of 100 units never finds 80 free. Moving it to the front does not help. It still does not fit, and a small call takes each unit that comes back. Three rules together fix this.
+
+**A place in line.** A request's place is its arrival time plus its `patience` in milliseconds. A batch job with a patience of 60,000 can only be passed by requests that arrive in its first minute. After that everyone is behind it, however urgent. This replaces priority classes, where steady urgent work starves everything else. A place never changes, so nothing needs re-ranking as time passes. An edit keeps the arrival. Withdrawing gives it up.
+
+**A reservation.** After waiting for `reserve_after`, a request counts like a hold to everyone behind it. Running work finishes, nothing new takes its room, and it fits. Requests ahead of it ignore the reservation, so two requests cannot wait for each other. A request reserves on all its accounts, because holding only the short one lets the others fill up while it waits.
+
+**Only when waiting can work.** The engine tests the conditions again without holds or expiring charges. If they still fail, the request waits without a reservation. A request for 150 of 100 units blocks nobody. A standing order waiting for a better price ties up no money until the price is right.
+
+```python
+compile("nightly", call("research", 80_000), patience=60_000, reserve_after=30_000, on=("done", "failed"))
+```
+
+`reserve_after` sets the tradeoff. In a simulation, small calls keep a pool of 100 about 88% busy and a request for 80 arrives every 150 cuts. Each runs for 10 cuts. Run `python -m research.ddir.ledger_fairness`.
+
+| `reserve_after` | Large request waits, median / worst | Small call waits, median / p95 / worst |
+| --- | ---: | ---: |
+| Never | 224 / 999 | 0 / 50 / 61 |
+| 100 | 105 / 108 | 1 / 14 / 25 |
+| 30 | 36 / 38 | 1 / 11 / 17 |
+| Immediately | 8.5 / 13 | 1.5 / 13 / 19 |
+
+Pool use is 88% in every row. The worst small calls also improve, because without reservations several large requests pile up and then run back to back.
+
+**Recommendation.** Reserve immediately by default. Let a policy choose a delay, or never, when throughput matters more than any one request.
+
+**What is guaranteed.** With immediate reservations, equal patience and fixed limits, a request is granted at the same time as if nobody had arrived after it. The tests check this on 75 requests across 25 random workloads. It relies on three things.
+
+1. Every hold ends. A review with no deadline can still block an account forever, so require one.
+2. Everyone who uses an account tests the same limit. A policy that posts to an account without testing it, or tests a higher limit, can still get in the way.
+3. The request keeps its identity. A proposal that goes stale and is computed again must keep the original arrival, so the place belongs to the business key and not the worker's reply.
 
 ## What it covers
 
@@ -70,27 +103,29 @@ Accounts with a live price are the exception. A price move can take an approved 
 - **Same bookings as today.** 60 random batches of 12 requests, with conflicting keys, reviews and credits on two partitions, give the same winners and payers as the installed `admit_ordered`.
 - **At least the budget starts of today.** In 60 random cases every call the lane race starts is also granted. The new rule grants more, because the race stops at one call per lane per cut.
 - **Same answers as a serial interpreter.** 150 cuts mix holds, windows, waits, deadlines, live prices, missing facts and withdrawals. Decisions, reasons and balances match at every cut.
-- **The tests notice broken rules.** Seven deliberate faults were each caught. One of them, letting a request see its own charge, made the rounds run forever.
+- **The tests notice broken rules.** Thirteen deliberate faults were each caught, six of them in the waiting rules.
 
 One worker, release build, milliseconds per cut at the median. Run `python -m research.ddir.ledger_latency`.
 
 | Requests waiting on one account | Unrelated account changes | Limit moves, nobody fits | One is admitted | Cut after that |
 | ---: | ---: | ---: | ---: | ---: |
-| 100 | 5 | 5 | 8 | 8 |
-| 1,000 | 7 | 9 | 34 | 30 |
-| 10,000 | 13 | 51 | 284 | 293 |
+| 100 | 7 | 8 | 9 | 10 |
+| 1,000 | 10 | 13 | 33 | 32 |
+| 10,000 | 23 | 72 | 320 | 296 |
+
+These requests all reserve. Without reservations the times are about the same.
 
 | New requests on one account in one cut | New rule | Installed rule |
 | ---: | ---: | ---: |
-| 10 | 9 | 3 |
-| 100 | 23 | 14 |
-| 400 | 63 | 116 |
+| 10 | 13 | 3 |
+| 100 | 31 | 20 |
+| 400 | 76 | 122 |
 
 Other accounts stay cheap. One busy account costs about 60 microseconds per waiting request for each admission. The burst columns compare the whole prototype ledger with the installed ordering function alone, so they overstate the fixed cost of the new rule.
 
 ## Behavior changes
 
-1. **Order.** Requests go in priority order, then by ID. Budgets and local allocations stop using the smallest resource name. Later requests may pass one that waits, so a large request can starve.
+1. **Order.** Requests go by arrival plus patience, then by ID. Budgets and local allocations stop using the smallest resource name. Later requests may pass one that waits until it reserves.
 2. **Unknown beats refused.** A missing fact leaves the request undecided even if another condition already fails. This matches capacity today and now applies everywhere.
 3. **Refused beats waiting.** If one failed condition refuses and another waits, the request is refused.
 4. **Credits need no backing.** `check_backing` counts units per capacity, which is meaningless across currencies. A policy that needs conservation checks it in Python, as `transfer` does in the tests.
@@ -100,8 +135,8 @@ Other accounts stay cheap. One busy account costs about 60 microseconds per wait
 
 One set of balances serves three stages in each cut: final decisions, local allocations, then provider calls. A single pass is impossible. A local request can read a decision bound in the same cut, so its stage must follow. Call `decide` once per stage and pass the balances along.
 
-1. **Model.** Extend Admission and Capacity in TLA+ and the capacity lemmas in Lean with conditions, high and low balances, and ordered rounds. Prove the hold claim above. The prototype only checks it on small random cases.
-2. **Final decisions.** Replace `price_requests` and `admit_ordered`. Key conflicts already work in `decide`. Send conditions and postings over the wire in place of legs. Let `ctx.finalize` wait, and drop a waiting proposal when its driver changes.
+1. **Model.** Extend Admission and Capacity in TLA+ and the capacity lemmas in Lean with conditions, high and low balances, and ordered rounds. Prove the hold claim and the waiting guarantee above. The prototype only checks it on small random cases.
+2. **Final decisions.** Replace `price_requests` and `admit_ordered`. Key conflicts already work in `decide`. Send conditions and postings over the wire in place of legs. Let `ctx.finalize` wait, and drop a waiting proposal when its driver changes. Keep its place.
 3. **Budgets.** Treat provider calls as held requests in queue order. Write the hold only when a call gets a slot. That is safe because a call posts nothing else at the grant. Skip, refusal and measured usage become outcomes. Cleanup keeps its own account.
 4. **Local allocations.** A resize tests the increase and posts the difference. Keep promotion, saga rights and warehouse counts, which this prototype does not model.
 5. **SDK.** Replace `app.capacity` and `Budget` with `app.account`, and delete the old balances and lanes. Publish balances, postings and waiting reasons as indexed views.
