@@ -11,7 +11,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol.framed import digest, same
 from mz_workflows.sdk.policy import NO_RULES, CallRules, Observable, integer, receipt_type
-from mz_workflows.sdk.rules import ACCOUNT, LIVE_POST, POST, RELEASE, Counter, Pool, Row, Rule, Term
+from mz_workflows.sdk.rules import FACT, RELEASE, CallPolicy, Counter, Pool, Row, Rule
 from mz_workflows.sdk.spans import Transition
 
 DEFAULT_TIMEOUT_MS = 10_000
@@ -340,16 +340,15 @@ class App:
         self.counters[name] = Counter(name, window_ms)
         return self.counters[name]
 
-    def call_terms(self, call: Action | Observable, *args: Any, release: bool = False) -> list[Term]:
+    def call_policy(self, call: Action | Observable, *args: Any, release: bool = False) -> CallPolicy | None:
         """Evaluate the rules of one exact request and check that they use only registered names."""
-        terms = call.rules.terms(*args, release=release)
-        for term in terms:
-            account = term.name if term.part in (ACCOUNT, POST, LIVE_POST) else None
-            if account is not None:
-                name = account.removeprefix(RELEASE).split("/", 1)[0]
+        policy = call.rules.compile(*args, release=release)
+        for term in policy.terms if policy else ():
+            if term.part != FACT:
+                name = term.name.removeprefix(RELEASE).split("/", 1)[0]
                 if name not in self.pools and name not in self.counters:
                     raise ValueError(f"unknown pool or counter: {name}")
-        return terms
+        return policy
 
     def capacity(self, *, over: View | Observable[int], limit: str | None = None, price: str | None = None) -> Capacity:
         if isinstance(over, View):

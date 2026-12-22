@@ -5,10 +5,10 @@ from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 from uuid import uuid4
 
-from mz_workflows.sdk.rules import Term, fact
+from mz_workflows.sdk.rules import CallPolicy, fact
 from mz_workflows.sdk.spans import Boundary
 
-from .codec import Change, Update
+from .codec import Change, Items, Update
 from .server import pulse
 
 # These tags cross the boundary as the Operation enum in receipts.ddp. Undo appears in
@@ -228,4 +228,8 @@ class RuleInput(NamedTuple):
     resource: str
     kind: int
     target: str
-    rule: Term
+    policy: CallPolicy
+
+    @classmethod
+    def of(cls, resource: str, kind: int, target: str, policy: CallPolicy):
+        return cls(resource, kind, target, policy._replace(terms=Items(policy.terms)))

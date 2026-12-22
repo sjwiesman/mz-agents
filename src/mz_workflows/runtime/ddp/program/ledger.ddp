@@ -13,23 +13,23 @@
 
 -- 1. What does a call need?
 --
--- Python evaluates the rules for one exact request and sends them as flat
--- rows. The part says how to read the rest.
+-- Python evaluates the rules for one exact request and sends them as one
+-- policy, a list of flat rules. The part says how to read the rest.
 --
 --   part  condition  name        units        event   rate      lasts
 --    0        c      a fact      multiplier     .       .          .
 --    1        c      an account  multiplier     .       .          .
 --    2        .      an account  amount       when it  price    duration
 --    3        .      an account  amount       when it  price    duration
---    4        .         .        deferral       .       .       reserve delay
 --
 -- Parts 0 and 1 are the terms of condition c, whose sum must be at most
 -- zero. Parts 2 and 3 are postings. The amount is units times a price, which
 -- part 2 fixes when the call starts and part 3 looks up afresh each time. A
--- posting lasts for its duration, or forever at zero. Part 4 gives the place
--- in line. A reserve delay of -1 means never.
+-- posting lasts for its duration, or forever at zero. The policy also gives
+-- the place in line. It defers the arrival, and says how long to wait before
+-- holding a place. A reserve delay of -1 means never.
 --
--- The first call above has these rows.
+-- The first call above has these rules.
 --
 --   (0, 0, "",         -100,  "",       "",       0)
 --   (0, 0, "",           60,  "",       "",       0)     used + 60 - 100 <= 0
@@ -38,13 +38,15 @@
 --   (2, 0, tokens/A,     60,  done,     @usage,  20)     the reported usage
 --   (2, 0, tokens/A,     60,  failed,   @usage,  20)
 struct Rule = { part: int, condition: int, name: Text, units: int, event: Text, rate: Text, lasts: Millis };
-struct RuleInput = { resource: Text, kind: int, target: Json, rule: Rule };
+struct Policy = { defer_ms: Millis, reserve_ms: Millis, terms: List(Rule) };
+struct RuleInput = { resource: Text, kind: int, target: Json, policy: Policy };
 
 --   rules_saved     node -> RuleInput
 --   current_rules   retained and replacement rules on reachable nodes
 --
--- A node holds one saved call of a workflow. A new run replaces every rule
--- of the nodes it touches.
+-- A node holds one saved call of a workflow. A new run replaces every policy
+-- of the nodes it touches. Keep the list packed here. A policy that is not
+-- on offer costs one row however many rules it has.
 var rules_saved : (NodeKey, RuleInput);
 let fresh_rules = owners | join(wire_rules, (_, (o, (q, v))) -> ((o, q), v));
 let active_rules = call current_facts {
@@ -56,11 +58,11 @@ set rules_saved = current_rules;
 -- An offer is an operation the engine proposes to send. Match its owner,
 -- kind and target, so the rules for a different target never apply. Two
 -- calls that make the same request bring the same rules.
-let rule_index = current_rules | map(((o, _), (r, kind, v, rule)) ->
-    ((r, o, ((), kind) branch Operation, v), rule)) | distinct;
+let rule_index = current_rules | map(((o, _), (r, kind, v, policy)) ->
+    ((r, o, ((), kind) branch Operation, v), policy)) | distinct;
 let requested_calls = offers | map((r, offer : Offer) ->
     ((r, offer.owner, offer.request.kind, offer.request.target), ()));
-let quoted = requested_calls | join(rule_index, ((r, _, _, _), (_, rule)) -> (r, rule));
+let quoted = requested_calls | join(rule_index, ((r, _, _, _), (_, policy)) -> (r, policy));
 
 -- 2. Who pays for a future undo?
 --
@@ -77,14 +79,14 @@ let quoted = requested_calls | join(rule_index, ((r, _, _, _), (_, rule)) -> (r,
 -- replacement leaves them alone.
 let undo_quoted = offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq)
     | map((r, offer : Offer) -> ((r, offer.owner, () inject Undo, offer.request.target), ()))
-    | join(rule_index, ((r, _, _, _), (_, rule)) -> (r, rule));
-var undo_started : (AssignmentId, (Text, Rule));
-var undo_rules : (Text, Rule);
-let kept_undo = undo_started | join(done, (_, ((r, rule), _)) -> (r, rule))
-    | join(applied, (r, (rule, record : Record)) -> ((record.request.kind, () inject Maintain) eq, (r, rule)))
+    | join(rule_index, ((r, _, _, _), (_, policy)) -> (r, policy));
+var undo_started : (AssignmentId, (Text, Policy));
+var undo_rules : (Text, Policy);
+let kept_undo = undo_started | join(done, (_, ((r, policy), _)) -> (r, policy))
+    | join(applied, (r, (policy, record : Record)) -> ((record.request.kind, () inject Maintain) eq, (r, policy)))
     | filter((held, _) -> held) | map((_, row) -> row);
 set undo_rules = (undo_rules - (undo_rules(r, v) * applied(r, _) |- (r, v))) + kept_undo;
-let call_rules = quoted + (undo | join(undo_rules, (r, (_, rule)) -> (r, rule)));
+let policies = quoted + (undo | join(undo_rules, (r, (_, policy)) -> (r, policy)));
 
 -- 3. Which numbers can a rule read?
 --
@@ -162,9 +164,10 @@ let balances = (settled_value | map((a, n) -> ((a, 0), n))) + (settled_value | m
 -- A new target for the same resource keeps the place. A started or withdrawn
 -- call gives it up.
 let in_flight_calls = held(_, Service(resource)) |- (resource, ());
-let ruled = call_rules | map((r, _) -> (r, ())) | distinct;
+let ruled = policies | map((r, _) -> (r, ())) | distinct;
 let asking = ruled(r, _) * !in_flight_calls(r, _) |- (r, ());
-let asked_rules = call_rules(r, rule) * asking(r, _) |- (r, rule);
+let asked = policies(r, policy) * asking(r, _) |- (r, policy);
+let asked_rules = asked | flatmap((r, p : Policy) -> (r, p.terms) cap_list);
 var asked_since : (Text, Millis);
 let newcomers = asking - (asking(r, ()) * asked_since(r, _) |- (r, ()));
 let newcomers_at = newcomers | lift;
@@ -173,10 +176,10 @@ let arrival_time = newcomers_at - (newcomers_at | delay((_, (_, (t))) -> ((t, 1)
 let waiting_since = (asked_since(r, t) * asking(r, _) |- (r, t))
     + (newcomers | map((r, _) -> ((), r)) | join(arrival_time, (_, (r, t)) -> (r, t)));
 
--- lines has one row per call, because Python sends one part 4 per policy.
+-- asked_rules unpacks the policies of the calls in line. lines has one row
+-- per call.
 -- reservers lists the calls whose reserve delay has passed.
-let lines = asked_rules | filter((_, rule : Rule) -> (rule.part, 4) eq) | join(waiting_since)
-    | map((r, (rule : Rule, t)) -> (r, (t, rule.units, rule.lasts)));
+let lines = asked | join(waiting_since, (r, (p : Policy, t)) -> (r, (t, p.defer_ms, p.reserve_ms)));
 let place = lines | map((r, (t, defer, _)) -> (r, (t, defer) add));
 let reservers = lines | filter((_, (_, _, after)) -> (after, 0) ge)
     | map((r, (t, _, after)) -> (r, (t, after) add)) | delay((_, at) -> (at)) | map((r, _) -> (r, ()));
@@ -247,7 +250,7 @@ set asked_since = waiting_since - (waiting_since(r, t) * started(r, _) |- (r, t)
 set held_calls = open_held + (starting | join(holding, (_, (id, v)) -> (id, v)));
 set later = (later(id, v) * !done(id, _) |- (id, v)) + (starting | join(ending, (_, (id, v)) -> (id, v)));
 set undo_started = (undo_started(id, v) * !done(id, _) |- (id, v))
-    + (starting | join(undo_quoted, (r, (id, rule)) -> (id, (r, rule))));
+    + (starting | join(undo_quoted, (r, (id, policy)) -> (id, (r, policy))));
 
 -- Place in the program
 --   intake       supplies the rules attached to each declaration

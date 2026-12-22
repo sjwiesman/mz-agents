@@ -7,17 +7,17 @@ from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.app import Action, App, Demand, FinalPage, Function, encode
-from mz_workflows.sdk.rules import Term
+from mz_workflows.sdk.rules import CallPolicy
 
 from .inputs import COMMIT, MAINTAIN, OBSERVE, UNDO, DeclarationInput, Intent
 
-# The operation that each rule applies to.
-type Terms = list[tuple[int, Term]]
+# The operation that each policy applies to.
+type Policies = list[tuple[int, CallPolicy]]
 
 
 class Binding(NamedTuple):
     intent: Intent
-    terms: Terms
+    policies: Policies
     allocation: tuple[Demand, ...] | None = None
     provider_resource: str = ""
 
@@ -26,7 +26,7 @@ class Observation(NamedTuple):
     fingerprint: str
     name: str
     args: str
-    terms: Terms
+    policies: Policies
 
 
 def canonical_result(fn: Function, raw: str):
@@ -89,12 +89,12 @@ class Policy:
         )
         return Binding(
             Intent(pos, resource, request, 0, ""),
-            self.terms(action, value, request.kind),
+            self.policies(action, value, request.kind),
             allocation=self.app.requirements(action, declaration.payload),
             provider_resource=digest("resource", [action.applied_by.name, key]) if action.applied_by else "",
         )
 
-    def terms(self, action: Action, value: Any, kind: int) -> Terms:
+    def policies(self, action: Action, value: Any, kind: int) -> Policies:
         """A hold brings the rules for releasing it, because the release can outlive the workflow.
 
         A saga's inverse follows the rules of the action it undoes. Both draw on balances of
@@ -102,11 +102,12 @@ class Policy:
         """
         if forward := action.inverse_of:
             target = forward.payload.validate_json(value.target, strict=True)
-            return [(kind, term) for term in self.app.call_terms(forward, target, release=True)]
-        terms = [(kind, term) for term in self.app.call_terms(action, value)]
-        if kind == MAINTAIN:
-            terms += [(UNDO, term) for term in self.app.call_terms(action, value, release=True)]
-        return terms
+            found = [(kind, self.app.call_policy(forward, target, release=True))]
+        else:
+            found = [(kind, self.app.call_policy(action, value))]
+            if kind == MAINTAIN:
+                found.append((UNDO, self.app.call_policy(action, value, release=True)))
+        return [(kind, policy) for kind, policy in found if policy]
 
     def question(self, caller: Function, query: pb.Query) -> Observation:
         obs = self.app.observables.get(query.name)
@@ -116,4 +117,5 @@ class Policy:
         if encode(obs.args, args) != query.args:
             raise ProtocolError("noncanonical observation")
         key = digest("observe", [self.app.build, self.owner, obs.name, obs.version, query.args])
-        return Observation(key, obs.name, query.args, [(OBSERVE, term) for term in self.app.call_terms(obs, *args)])
+        policy = self.app.call_policy(obs, *args)
+        return Observation(key, obs.name, query.args, [(OBSERVE, policy)] if policy else [])

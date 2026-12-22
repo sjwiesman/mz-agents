@@ -4,7 +4,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, require, wait_for
-from mz_workflows.sdk.rules import RELEASE, USAGE, call_terms
+from mz_workflows.sdk.rules import RELEASE, USAGE, call_policy
 
 
 class Plan(BaseModel):
@@ -53,16 +53,17 @@ def test_a_call_waits_and_makes_one_estimate(app):
         [sessions.take("a", 1, estimate=True)],
     ):
         with pytest.raises(ValueError):
-            call_terms(rules)
+            call_policy(rules)
     with pytest.raises(TypeError):
-        call_terms(["later"])  # ty: ignore[invalid-argument-type]
-    assert call_terms([]) == []
+        call_policy(["later"])  # ty: ignore[invalid-argument-type]
+    assert call_policy([]) is None
 
 
 def test_equal_moves_add_up(app):
     failures = app.counter("failures", window_ms=10)
-    twice = call_terms([failures.add("a", when="failed"), failures.add("a", when="failed")])
-    assert [(t.event, t.units, t.lasts) for t in twice if t.name] == [("failed", 2, 10)]
+    twice = call_policy([failures.add("a", when="failed"), failures.add("a", when="failed")])
+    assert twice
+    assert [(t.event, t.units, t.lasts) for t in twice.terms if t.event] == [("failed", 2, 10)]
 
 
 def test_a_release_keeps_only_what_comes_back(app):
@@ -75,9 +76,10 @@ def test_a_release_keeps_only_what_comes_back(app):
         wait_for(failures.count("a") <= 1),
         failures.add("a", when="failed"),
     ]
-    release = call_terms(rules, release=True)
-    assert {t.name for t in release if t.name} == {f"{RELEASE}calls/a"}
-    assert {t.event for t in release if t.rate == USAGE} == {"done", "failed"}
+    release = call_policy(rules, release=True)
+    assert release
+    assert {t.name for t in release.terms if t.name} == {f"{RELEASE}calls/a"}
+    assert {t.event for t in release.terms if t.rate == USAGE} == {"done", "failed"}
 
 
 def test_rules_use_only_registered_names(app):
@@ -88,7 +90,7 @@ def test_rules_use_only_registered_names(app):
         return key
 
     with pytest.raises(ValueError, match="unknown pool"):
-        app.call_terms(ask, "a")
+        app.call_policy(ask, "a")
 
 
 def test_a_place_in_line_needs_rules(app):

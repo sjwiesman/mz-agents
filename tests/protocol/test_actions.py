@@ -132,7 +132,7 @@ def test_saga_provenance_and_refusal():
     inverse = relay.values("intent")[-1].request
     assert relay.values("reverse") == [(4, 0)]
     # The inverse is charged for the original target, on a balance the forward actions never touch.
-    held = [v.rule[2:4] for v in relay.values("rule") if v.rule.event == "held"]
+    held = [(t.name, t.units) for v in relay.values("rule") for t in v.policy.terms if t.event == "held"]
     assert held == [("shared/abc", 3), ("shared/3", 1), ("release:shared/abc", 3)]
     request = pb.Act(operation="undo", owner=job.owner, key="a", action=inverse.name, target=inverse.target)
     assert asyncio.run(perform(app, pb.Frame(act=request))).result == "null"

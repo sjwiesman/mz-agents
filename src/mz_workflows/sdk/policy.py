@@ -7,7 +7,7 @@ from typing import Any, get_args, get_origin
 
 from pydantic import TypeAdapter
 
-from mz_workflows.sdk.rules import Rule, Term, call_terms
+from mz_workflows.sdk.rules import CallPolicy, Rule, call_policy
 
 
 class ObservationFailed(Exception):
@@ -52,10 +52,10 @@ class CallRules:
         elif not callable(self.policy) or iscoroutinefunction(self.policy) or isasyncgenfunction(self.policy):
             raise ValueError("rules must be a synchronous function")
 
-    def terms(self, *args: Any, release: bool = False) -> list[Term]:
+    def compile(self, *args: Any, release: bool = False) -> CallPolicy | None:
         if self.policy is None:
-            return []
-        return call_terms(
+            return None
+        return call_policy(
             self.policy(*args), defer_ms=self.defer_ms, reserve_after_ms=self.reserve_after_ms, release=release
         )
 

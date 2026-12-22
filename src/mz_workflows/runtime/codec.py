@@ -10,12 +10,18 @@ from dataclasses import dataclass
 type Term = int | str | tuple[Term, ...]
 
 
+class Items(tuple):
+    """A list of terms with one shape. A plain tuple is a fixed set of fields."""
+
+
 def term(value: Term) -> str:
     match value:
         case int() if type(value) is int and -(2**63) <= value < 2**63:
             return str(value)
         case str():
             return "list(" + ",".join(map(str, value.encode())) + ")"
+        case Items():
+            return "list(" + ",".join(map(term, value)) + ")"
         case tuple():
             return "tuple(" + ",".join(map(term, value)) + ")"
         case _:

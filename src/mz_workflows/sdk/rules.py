@@ -273,7 +273,7 @@ type Rule = Check | Take | Move
 
 # What the engine stores.
 
-FACT, ACCOUNT, POST, LIVE_POST, LINE = range(5)
+FACT, ACCOUNT, POST, LIVE_POST = range(4)
 
 
 class Term(NamedTuple):
@@ -286,6 +286,14 @@ class Term(NamedTuple):
     event: str = ""
     rate: str = ""
     lasts: int = 0
+
+
+class CallPolicy(NamedTuple):
+    """The rules of one exact request. A reserve_ms of -1 never holds a place."""
+
+    defer_ms: int
+    reserve_ms: int
+    terms: tuple[Term, ...]
 
 
 def grouped(rules: Iterable[Rule]) -> tuple[list[Check], dict[tuple[Pool, str], list[Take]], list[Move]]:
@@ -306,10 +314,10 @@ def grouped(rules: Iterable[Rule]) -> tuple[list[Check], dict[tuple[Pool, str], 
     return checks, takes, moves
 
 
-def call_terms(
+def call_policy(
     rules: Iterable[Rule], *, defer_ms: int = 0, reserve_after_ms: int | None = 0, release: bool = False
-) -> list[Term]:
-    """Compile the rules of one provider call.
+) -> CallPolicy | None:
+    """Compile the rules of one provider call, or return nothing if there are none.
 
     A call always waits. It holds what it takes from the moment a worker starts it until the
     provider answers. An estimated take then becomes the usage the provider reports, and any
@@ -376,7 +384,7 @@ def call_terms(
         events = ("held", *CALL) if move.event == "grant" else (move.event,)
         post(move.account, move.units, events, move.lasts, move.live)
     if not terms:
-        return []
+        return None
     # Equal moves add up. Equal rows would collapse in the engine.
-    line = Term(LINE, 0, "", defer_ms, lasts=-1 if reserve_after_ms is None else reserve_after_ms)
-    return [line, *(term._replace(units=term.units * n) for term, n in terms.items())]
+    rows = sorted(term._replace(units=term.units * n) for term, n in terms.items())
+    return CallPolicy(defer_ms, -1 if reserve_after_ms is None else reserve_after_ms, tuple(rows))

@@ -18,12 +18,13 @@ from mz_workflows.runtime.inputs import (
     NodeInput,
     ProviderReply,
     Question,
+    RuleInput,
     Slot,
 )
 from mz_workflows.runtime.providers import History
 from mz_workflows.runtime.server import pulse, server
 from mz_workflows.sdk.app import App
-from mz_workflows.sdk.rules import call_terms
+from mz_workflows.sdk.rules import call_policy
 from research.ddir.direct import INPUTS, program
 
 
@@ -215,7 +216,7 @@ def test_reserved_usage(usage, charged):
         app = App("usage")
         limits = {name: app.pool(name, limit=10, window_ms=20) for name in ("fixed", "metered")}
 
-        terms = call_terms([limits["fixed"].take("A", 5), limits["metered"].take("A", 5, estimate=True)])
+        policy = call_policy([limits["fixed"].take("A", 5), limits["metered"].take("A", 5, estimate=True)])
         spent = (
             '\noutput "spent" = (balances | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n)))'
             "\n    + (starting | join(holding, (_, (_, v)) -> v)) | sum;"
@@ -234,8 +235,8 @@ def test_reserved_usage(usage, charged):
                 *pulse("returns", 1, (q, NodeInput("42", 0, 0)), 1),
                 *pulse("intents", 1, (q, Intent(0, "stock", request, 0, "")), 1),
             ]
-            for term in terms:
-                rows.extend(pulse("rules", 1, (q, ("stock", MAINTAIN, "42", term)), 1))
+            assert policy
+            rows.extend(pulse("rules", 1, (q, RuleInput.of("stock", MAINTAIN, "42", policy)), 1))
             await db.advance(rows)
             await db.advance(pulse("authorize", (1, 1), "send", 2))
             [cmd] = await db.peek("delivery", 2)

@@ -43,9 +43,9 @@ The latency target is not met. The table gives the median time to close a cut in
 
 | New calls per cut | Calls waiting | Budgets | Ledger |
 | --- | --- | --- | --- |
-| 1 | 0 | 7 ms | 10 ms |
-| 100 | 0 | 26 ms | 53 ms |
-| 400 | 0 | 78 ms | 176 ms |
-| 1 | 2,000 | 8 ms | 12 ms |
+| 1 | 0 | 7 ms | 9 ms |
+| 100 | 0 | 26 ms | 39 ms |
+| 400 | 0 | 78 ms | 123 ms |
+| 1 | 2,000 | 8 ms | 11 ms |
 
-The comparison is uneven. Budgets start one call per pool in each cut and the ledger starts as many as fit, up to the free workers.
+The comparison is uneven. Budgets start one call per pool in each cut and the ledger starts as many as fit, up to the free workers. A policy travels and rests as one row. Sending a row per rule cost another 14 ms at 100 calls.

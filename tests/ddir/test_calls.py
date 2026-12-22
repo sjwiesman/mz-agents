@@ -15,10 +15,11 @@ from mz_workflows.runtime.inputs import (
     NodeInput,
     ProviderReply,
     Question,
+    RuleInput,
 )
 from mz_workflows.runtime.server import pulse, server
 from mz_workflows.sdk.app import View
-from mz_workflows.sdk.rules import call_terms, fact
+from mz_workflows.sdk.rules import call_policy, fact
 from research.ddir.direct import INPUTS, program
 
 ROOT = Question("claim", "")
@@ -44,10 +45,9 @@ class Desk:
         self.pulse("replies", ticket, ("claim", name))
         self.pulse("returns", ticket, (ROOT, NodeInput("1", 0, 0)))
         self.pulse("intents", ticket, (ROOT, Intent(0, name, DeclarationInput(MAINTAIN, "hold", name, "1", -1), 0, "")))
-        terms = [(MAINTAIN, term) for term in call_terms(policy(), **line)]
-        terms += [(UNDO, term) for term in call_terms(policy(), **line, release=True)]
-        for kind, term in terms:
-            self.pulse("rules", ticket, (ROOT, (name, kind, "1", term)))
+        for kind, release in (MAINTAIN, False), (UNDO, True):
+            if found := call_policy(policy(), **line, release=release):
+                self.pulse("rules", ticket, (ROOT, RuleInput.of(name, kind, "1", found)))
 
     def withdraw(self, name: str):
         self.pending.append(("rows", Update(("orders", name), "1", -1)))

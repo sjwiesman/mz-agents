@@ -32,7 +32,7 @@ from mz_workflows.runtime.inputs import (
 from mz_workflows.runtime.providers import Answer, History
 from mz_workflows.runtime.server import binary, point, pulse, server
 from mz_workflows.saga import Acquisition
-from mz_workflows.sdk.rules import Term
+from mz_workflows.sdk.rules import CallPolicy, Term
 from mz_workflows.sdk.spans import SPAN, Boundary, Span
 from research.ddir.direct import INPUTS, program
 from research.ddir.probes import GENERAL, GUARDS, recursive
@@ -74,13 +74,14 @@ def test_inputs():
         Intent,
         RuleInput,
         Term,
+        CallPolicy,
         History,
         ProviderReply,
         AssignmentId,
     ],
 )
 def test_field_order(record):
-    name = {Intent: "WireIntent", Term: "Rule"}.get(record, record.__name__)
+    name = {Intent: "WireIntent", Term: "Rule", CallPolicy: "Policy"}.get(record, record.__name__)
     fields = engine.program(1).split(f"struct {name} = {{", 1)[1].split("}", 1)[0]
     assert tuple(re.findall(r"(\w+)\s*:", fields)) == tuple(record.__annotations__)
 
@@ -303,7 +304,9 @@ def test_requests_share_one_ticket_and_preserve_json():
     relay = Relay(app, pb.Invoke(owner="quote:A", fn="quote", args='{"boxes":1,"zone":"西"}'))
     asyncio.run(relay.run())
     rules = [v for v in relay.values("rule") if isinstance(v, RuleInput)]
-    assert Counter((v.kind, v.target, v.rule.name, v.rule.units) for v in rules if v.rule.event == "held") == Counter(
+    assert Counter(
+        (v.kind, v.target, t.name, t.units) for v in rules for t in v.policy.terms if t.event == "held"
+    ) == Counter(
         [
             (inputs.COMMIT, '"null"', "cap/A", 2),
             (inputs.COMMIT, '"null"', "fixed/A", 3),
