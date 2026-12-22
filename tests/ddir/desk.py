@@ -26,7 +26,7 @@ output "balances_now" = opening | filter(((_, side), _) -> (side, 0) eq) | map((
 output "granted_now" = (paid_entries | map((_, e : Entry) -> (e.key.key, ()))) + (local_wins | map((r, _) -> (r, ())));
 output "refused_now" = (entries | join(losses, (_, (e : Entry, _)) -> (e.key.key, ())))
     + (local_losses | map((r, _) -> (r, ())));
-output "unknown_now" = entries | join(unpriced_tickets, (_, (e : Entry, _)) -> (e.key.key, ()));
+output "unknown_now" = entries | join(unpriced_bids, (_, (e : Entry, _)) -> (e.key.key, ()));
 output "refusals" = failures | map((r, record : Record) -> (r, record.request.target));
 """
 
@@ -37,7 +37,9 @@ class Desk:
     def __init__(self, db, workers: int):
         self.db, self.tickets, self.running = db, count(1), {}
         self.refused: list[str] = []
+        self.rerun: list[str] = []
         self.owners: set[str] = set()
+        self.proposed: set[str] = set()
         self.fields: dict[tuple[str, str], dict[str, int]] = {}
         self.pulses: list[tuple] = []
         self.pending = [
@@ -52,19 +54,47 @@ class Desk:
             *(("slots", Update(n)) for n in range(1, workers + 1)),
         ]
 
-    def decide(self, name: str, rules, *, review: tuple[str, ...] = ()):
-        """Propose a final decision. The first review label accepts and the others release."""
+    def decide(
+        self,
+        name: str,
+        rules,
+        *,
+        review: tuple[str, ...] = (),
+        timeout_ms: int = 0,
+        deadline: int = 0,
+        reads: tuple[tuple[str, str], ...] = (),
+        absent: tuple[str, ...] = (),
+        **line,
+    ):
+        """Propose a final decision. The first review label accepts and the others release.
+
+        The worker read the rows in reads, and saw no decision yet for the names in absent.
+        """
         ticket = next(self.tickets)
         accept, *release = review or ("",)
-        self.pending.append(("rows", Update(("requests", name), "1")))
+        if name not in self.proposed:
+            self.appear(name)
+        for key, missing in [*((key, 0) for key in reads), *((("@book", key), 1) for key in absent)]:
+            self.pulse("final_reads", ticket, (key, missing))
         self.pulse("done", (99, ticket), ())
         self.pulse("replies", ticket, ("book", name))
-        self.pulse("proposals", ticket, (name, 1, 1, ("votes", accept, "{}") if review else ("", "", ""), "no"))
+        terms = ("votes", accept, "{}") if review else ("", "", "")
+        self.pulse("proposals", ticket, (name, self.db.epoch, 1, terms, "no", deadline, timeout_ms))
         self.pulse("results", ticket, (1, "yes"))
         for label in release:
             self.pulse("branches", ticket, (label, label))
-        if found := decision_policy(rules, accept=accept, release=release):
+        if found := decision_policy(rules, accept=accept, release=release, **line):
             self.pulse("decision_rules", ticket, found._replace(terms=Items(found.terms)))
+
+    def appear(self, name: str):
+        """Add the row that a decision is about."""
+        self.proposed.add(name)
+        self.pending.append(("rows", Update(("requests", name), "1")))
+
+    def forget(self, name: str):
+        """Remove the row that a decision is about."""
+        self.proposed.remove(name)
+        self.pending.append(("rows", Update(("requests", name), "1", -1)))
 
     def vote(self, name: str, label: str):
         self.pending += [
@@ -130,14 +160,23 @@ class Desk:
         await self.db.advance(rows, t)
         ahead = await self.names("granted_now")
         self.refused = await self.names("refused_now")
+        self.rerun = []
         for row in await self.db.peek("assigned", t):
             (workflow, name), _ = row.value
             if workflow:
+                self.rerun.append(name)
                 continue
             self.running[name] = row.key
             self.pulse("authorize", row.key, f"{name}@{t}")
             ahead.append(name)
         return sorted(ahead)
+
+    async def result(self, name: str) -> tuple[str, str] | None:
+        """The value and status of one decision, or None before it is decided."""
+        for row in await self.db.peek("bindings", self.db.epoch, ("book", name)):
+            _, _, _, value, status, _, _ = row.value
+            return value, status
+        return None
 
     async def balance(self, account: str) -> int:
         """The use counted when the last cut opened, including everything held."""

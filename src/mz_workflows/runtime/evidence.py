@@ -40,10 +40,13 @@ def final_values(fn: Function, final: pb.Final, driver_args: str) -> list[str]:
     fallback = final.otherwise if final.HasField("otherwise") else None
     if (fallback is not None) != (fn.rules.policy is not None):
         raise ProtocolError("missing or unauthorized fallback")
+    if final.HasField("deadline_ms") and (fallback is None or final.deadline_ms < 1):
+        raise ProtocolError("invalid decision deadline")
     pending = final.pending if final.HasField("pending") else None
     alternatives = [] if fallback is None else [fallback]
     if pending is not None:
-        if not fn.allows_pending(pending.source, pending.accept, pending.release):
+        timeout_ms = pending.timeout_ms if pending.HasField("timeout_ms") else None
+        if not fn.allows_pending(pending.source, pending.accept, pending.release, timeout_ms):
             raise ProtocolError("invalid pending contract")
         alternatives.extend(pending.release.values())
     for raw in alternatives:

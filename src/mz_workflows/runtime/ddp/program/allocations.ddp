@@ -91,8 +91,11 @@ let leg_changes = target_legs + (prior_legs | map((r, (a, rate, n)) -> ((r, a, r
 -- Giving units back needs no price. If the price is missing, nobody can read
 -- that account at this cut anyway.
 --
--- Pass only the terms of calls. The DDIR optimizer never finishes when two
--- function calls index the same two outputs of a third.
+-- A decision that waits may have a place too. It was tested in pass 1 and sees
+-- these units at the next cut, but nobody behind it can take them now.
+--
+-- Give the function only the terms of calls and bids. The DDIR optimizer never
+-- finishes when two function calls index the same two outputs of a third.
 let releasing = (allocation_offers | filter((_, offer : Offer) ->
         ((offer.request.kind, () inject Promote) eq, (offer.request.kind, () inject Undo) eq) any)
     | map((r, _) -> (r, ()))) + (reversing | map((r, _) -> (r, ())));
@@ -101,15 +104,18 @@ let given_back = change_by_resource(r, (a, rate, n)) * releasing(r, _) |- (rate,
     | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
 let lasting_now = lasting + given_back | sum;
 let retest = call hold_places {
-    asks = waiting_now, facts = facts, lasting = lasting_now,
-    reservers = waiting_calls(p, _) * !waiting_terms::blocked(p, _) |- (p, ()),
-    fact_terms = waiting_terms::fact_terms
-        | filter((p : Party, _) -> p match (Proposed (_ -> 0), Allocating (_ -> 0), Calling (_ -> 1))),
-    account_terms = waiting_terms::account_terms
-        | filter((p : Party, _) -> p match (Proposed (_ -> 0), Allocating (_ -> 0), Calling (_ -> 1))),
-    moves = waiting_terms::moves
-        | filter((p : Party, _) -> p match (Proposed (_ -> 0), Allocating (_ -> 0), Calling (_ -> 1)))
+    asks = waiting_now + waiting_places, facts = facts, lasting = lasting_now,
+    reservers = (waiting_calls(p, _) * !waiting_terms::blocked(p, _) |- (p, ()))
+        + (waiting_places | map((p, _) -> (p, ()))),
+    fact_terms = decision_terms::fact_terms + (waiting_terms::fact_terms
+        | filter((p : Party, _) -> p match (Proposed (_ -> 0), Allocating (_ -> 0), Calling (_ -> 1)))),
+    account_terms = decision_terms::account_terms + (waiting_terms::account_terms
+        | filter((p : Party, _) -> p match (Proposed (_ -> 0), Allocating (_ -> 0), Calling (_ -> 1)))),
+    moves = decision_terms::moves + (waiting_terms::moves
+        | filter((p : Party, _) -> p match (Proposed (_ -> 0), Allocating (_ -> 0), Calling (_ -> 1))))
 };
+let places_of_decisions = retest::places
+    | filter(((_, (_, p : Party)), _) -> p match (Proposed (_ -> 1), Allocating (_ -> 0), Calling (_ -> 0)));
 
 -- 5. Which rules still apply to a change of target?
 --

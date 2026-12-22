@@ -53,6 +53,8 @@ A final workflow reads only declared sources and returns `ctx.finalize(...)`. Th
 
 The registered policy computes demand from the pinned driver. The runtime validates all possible result values, including shortage and release alternatives. [Admission](../src/mz_workflows/runtime/ddp/program/admission.ddp) checks credit backing, capacity and conflicting keys. A pending decision binds its review source, acceptance label and release alternatives. Only the first qualifying resolution settles it. A terminal binding survives later edits.
 
+`Final.deadline_ms` is the time at which a decision that still waits for its rules settles for `otherwise`. It requires rules. `Until.timeout_ms` counts from the grant and requires a release value for the label `expired`. The engine selects that value when the time comes. Both fields are positive milliseconds, and leaving one out sets no limit.
+
 ## Incremental ranges
 
 A range question identifies a transition, scope, loop name, inputs, state, start and power-of-two width. Only a unit transition executes the body and returns an outgoing state. A structural range uses its left half, then the right half seeded by the left result if execution continues. DDIR validates descent, continuity and stopping and derives the boundary from the last child. Cached boundaries can replace entire subtrees.

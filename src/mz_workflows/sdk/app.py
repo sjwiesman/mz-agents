@@ -11,7 +11,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol.framed import digest, same
 from mz_workflows.sdk.policy import NO_RULES, Observable, RuleSet, integer, receipt_type
-from mz_workflows.sdk.rules import FACT, LIVE_POST, POST, RELEASE, Compiled, Counter, Pool, Row, Rule
+from mz_workflows.sdk.rules import EXPIRED, FACT, LIVE_POST, POST, RELEASE, Compiled, Counter, Pool, Row, Rule
 from mz_workflows.sdk.spans import Transition
 
 DEFAULT_TIMEOUT_MS = 10_000
@@ -203,8 +203,11 @@ class Function:
     def inputs(self) -> dict[str, View | Function]:
         return {v.name if isinstance(v, View) else v.source: v for v in self.reads}
 
-    def allows_pending(self, source: str, accept: str, release: Iterable[str]) -> bool:
-        """Only a single final result can wait on a declared view with a text outcome."""
+    def allows_pending(self, source: str, accept: str, release: Iterable[str], timeout_ms: int | None = None) -> bool:
+        """Only a single final result can wait on a declared view with a text outcome.
+
+        A review that can time out needs a result to release for the label expired.
+        """
         view = self.inputs().get(source)
         return (
             self.final is True
@@ -214,6 +217,7 @@ class Function:
             and isinstance(accept, str)
             and bool(accept.strip())
             and all(isinstance(k, str) and k.strip() and k != accept for k in release)
+            and (timeout_ms is None or (type(timeout_ms) is int and 0 < timeout_ms < 2**63 and EXPIRED in release))
         )
 
     def arguments(self, raw: str) -> tuple:
@@ -514,12 +518,21 @@ class App:
         loops=(),
         final: bool | FinalPage = False,
         rules: Callable[..., Iterable[Rule]] | None = None,
+        wait: bool = False,
+        defer_ms: int = 0,
+        reserve_after_ms: int | None = 0,
     ):
         """Register a workflow with one result for each row of the view.
 
         rules takes the driver of a single final workflow. The engine tests them when it
         decides, and publishes the otherwise result if one fails.
+
+        If a pool is short the decision fails, or waits if wait is set. A failed wait_for
+        always waits. The engine keeps the result while it waits, and the worker runs again
+        only if something it read changes. That does not lose its place in line. defer_ms and
+        reserve_after_ms work as for observable. ctx.finalize can set a deadline.
         """
+        policy = RuleSet(rules, defer_ms, reserve_after_ms, wait)
         maintain, commit = tuple(maintain), tuple(commit)
         if any(a.inverse_of for a in (*maintain, *commit)):
             raise ValueError("compensation requires a saga")
@@ -540,7 +553,7 @@ class App:
                 or get_type_hints(rules).get(params[0].name) is not over.model
             ):
                 raise ValueError("rules must take the declared driver")
-        return self._register(over, reads, calls, observes, loops, maintain, commit, final, RuleSet(rules))
+        return self._register(over, reads, calls, observes, loops, maintain, commit, final, policy)
 
     def saga(self, *, over: View, actions):
         from mz_workflows.saga import register_saga
@@ -733,4 +746,4 @@ class App:
         if contracts := self.finalizers():
             manifest.append(sorted(contracts))
             manifest.append(sorted((fn.name, fn.rules.signature) for fn in self.functions.values() if fn.rules.policy))
-        return digest("json-v9", manifest)
+        return digest("json-v10", manifest)

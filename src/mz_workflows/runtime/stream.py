@@ -356,7 +356,8 @@ class Stream:
     async def final(self, frame: Grant, final: pb.Final):
         values = final_values(frame.fn, final, frame.raw)
         pending = final.pending
-        await self.emit("proposal", (uuid4().hex, len(values), pending.source, pending.accept, final.otherwise))
+        site = (pending.source, pending.accept, final.otherwise, final.deadline_ms, pending.timeout_ms)
+        await self.emit("proposal", (uuid4().hex, len(values), *site))
         for i, value in enumerate(values, 1):
             await self.emit("item", (i, value))
         if policy := self.policy.app.decision_policy(frame.fn, frame.raw, pending.accept, pending.release):

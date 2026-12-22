@@ -427,16 +427,25 @@ def call_policy(
     return terms.finish(defer_ms, reserve_after_ms)
 
 
-def decision_policy(rules: Iterable[Rule], *, accept: str = "", release: Iterable[str] = ()) -> Compiled | None:
+def decision_policy(
+    rules: Iterable[Rule],
+    *,
+    accept: str = "",
+    release: Iterable[str] = (),
+    wait: bool = False,
+    defer_ms: int = 0,
+    reserve_after_ms: int | None = 0,
+) -> Compiled | None:
     """Compile the rules of one final decision, or return nothing if there are none.
 
-    A decision is granted or refused. Without a review its moves land with the grant. With one
-    it holds them until the vote. The accept label then makes them for good and any other label
+    A failed require refuses the decision and a failed wait_for makes it wait. A pool that is short
+    does the first, or the second with wait. Without a review its moves land with the grant. With
+    one it holds them until the vote. The accept label then makes them for good and any other label
     drops them. A counter can also name the label that adds to it.
     """
     checks, takes, moves = grouped(rules)
-    if any(not check.firm for check in checks):
-        raise ValueError("a final decision is granted or refused. Use require in place of wait_for")
+    if wait and any(take.failure for group in takes.values() for take in group):
+        raise ValueError("a take that waits never fails, so it cannot have otherwise")
     if any(pool.sampled for pool, _ in takes):
         raise ValueError("only an allocation can take from a sampled pool")
     labels = {accept, *release} if accept else set()
@@ -445,13 +454,13 @@ def decision_policy(rules: Iterable[Rule], *, accept: str = "", release: Iterabl
     lands = ("held", accept) if accept else ("grant",)
     terms = Terms()
     for i, check in enumerate(checks):
-        terms.test(i, check.test.excess, firm=True)
+        terms.test(i, check.test.excess, firm=check.firm)
     for i, ((pool, key), group) in enumerate(takes.items(), len(checks)):
         if any(take.estimate for take in group):
             raise ValueError("only a provider call reports the usage that replaces an estimate")
         if pool.reusable and not accept:
             raise ValueError("a reusable pool needs a review, so that the units come back when it ends")
-        terms.take(i, pool, key, group, firm=True)
+        terms.take(i, pool, key, group, firm=not wait)
         for take in group:
             events = ("held",) if pool.reusable else lands
             terms.post(pool.id(key), take.units, events, lasts=pool.window_ms, live=pool.price is not None)
@@ -464,7 +473,7 @@ def decision_policy(rules: Iterable[Rule], *, accept: str = "", release: Iterabl
             raise ValueError(f"no review of this decision ends as {move.event}")
         events = lands if move.event == "grant" else (move.event,)
         terms.post(move.account, move.units, events, lasts=move.lasts, live=move.live)
-    return terms.finish()
+    return terms.finish(defer_ms, reserve_after_ms)
 
 
 def allocation_policy(

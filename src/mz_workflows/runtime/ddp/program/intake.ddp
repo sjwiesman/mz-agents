@@ -70,7 +70,9 @@ set evaluating = eval_starts + (evaluating(id, v) * !wire_done(id, _) |- (id, v)
 -- can supply an answer without executing that child. A repeated read points
 -- back to the original site in this call.
 struct CachedSpan = { child: Text, span: Span, boundary: BoundaryInput };
-struct DecisionSite = { id: Text, size: int, source: Text, accept: Text, shortage: Text };
+struct DecisionSite = {
+    id: Text, size: int, source: Text, accept: Text, shortage: Text, deadline: Millis, timeout: Millis
+};
 struct RepeatedRead = { position: int, prior: int };
 
 -- A declaration requests an action on a resource such as a reservation.
@@ -356,9 +358,9 @@ let wire_compensations = reversals((t, h), (p, f)) * acquisitions_at(((t, h), f)
 -- exists. Page results, rules and alternatives keep the same ticket throughout
 -- admission, so one conflicting member can defeat the entire proposal.
 let ticket_pins = closing | map(((_, pin), (t, _, _, (_, args))) -> (t, (pin, args)));
-let wire_proposals = final_sites((t, h), (id, n, source, accept, shortage)) * selected_sites((t, h), _)
-    * ticket_pins(t, (pin, args)) |- (t, (pin, args, id, n, source, accept, shortage))
-    | map((t, (pin, args, id, n, s, a, v)) -> (t, (id, pin, n, (s, a, (s len, args, (0, 0) range) select), v)));
+let wire_proposals = final_sites((t, h), (id, n, source, accept, shortage, deadline, timeout)) * selected_sites((t, h), _)
+    * ticket_pins(t, (pin, args)) |- (t, (pin, args, id, n, source, accept, shortage, deadline, timeout))
+    | map((t, (pin, args, id, n, s, a, v, deadline, timeout)) -> (t, (id, pin, n, (s, a, (s len, args, (0, 0) range) select), v, deadline, timeout)));
 
 --   wire_proposals   3 -> (X, pin 7, size 2, review terms, shortage)
 --   wire_results     3 -> (1, first value), (2, second value)

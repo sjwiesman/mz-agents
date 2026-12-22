@@ -107,7 +107,7 @@ let opening = (value_open | map((a, n) -> ((a, 0), n))) + (value_open | map((a, 
 -- can no longer fit holds nothing. The rules come from the last cut because
 -- this one has yet to learn who withdrew. A withdrawal therefore frees its
 -- place for the earlier passes one cut later.
-enum Party = Proposed Ticket | Allocating Text | Calling Text;
+enum Party = Proposed Bid | Allocating Text | Calling Text;
 var in_waiting : (Party, (Millis, Millis));
 var waiting_rules : (Party, Rule);
 let waiting_terms = call read_rules { asked = waiting_rules, facts = facts, unpriced = unpriced };
@@ -127,9 +127,13 @@ let ahead = queue::places;
 -- only calls are deferred. See formal/spec/Passes.tla. Otherwise an earlier
 -- pass can go first in two cases:
 --
---   a new call             has an earlier place than a deferred allocation
+--   a new request          has an earlier place than a deferred request
+--                          of an earlier pass
 --   a waiter without a     fits at last, and so does a decision that
 --   place of its own       arrived after it
+--
+-- What an allocation gives back also reaches a waiting decision one cut late.
+-- Its place keeps those units from everyone behind it until then.
 --
 -- Pass 2 counts only the calls, because the allocations are its own.
 let waiting_calls = waiting_now(Calling(r), _) |- (r inject Calling, ());
@@ -140,9 +144,9 @@ let waiting_calls = waiting_now(Calling(r), _) |- (r inject Calling, ());
 --   allocation_changes  allocations, ((account, price), units)
 --   decision_holds      reviews that began, call_holds calls that got a worker
 --
--- Postings of a decision carry the time of the replies that brought it.
+-- Postings of a decision carry the time of the decision.
 let stamped_posts = decision_posts | map((k, v) -> ((), (k, v)))
-    | join(reply_time, (_, ((k, (n, lasts)), t)) -> (k, (n, ((lasts, 0) gt, (t, lasts) add, 0) select)));
+    | join(decision_time, (_, ((k, (n, lasts)), t)) -> (k, (n, ((lasts, 0) gt, (t, lasts) add, 0) select)));
 let booked_close = booked_open + allocation_changes
     + (stamped_posts | filter((_, (_, end)) -> (end, 0) eq) | map((k, (n, _)) -> (k, n))) | sum;
 let timed_close = timed_open + (stamped_posts | filter((_, (_, end)) -> (end, 0) gt));

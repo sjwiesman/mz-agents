@@ -119,15 +119,17 @@ Payload retention is a separate obligation. Keep the selected roots and their de
 
 ## Allocations and decisions
 
-[Rules](../src/mz_workflows/sdk/rules.py) · [Decisions](../src/mz_workflows/runtime/ddp/program/admission.ddp) · [Allocations](../src/mz_workflows/runtime/ddp/program/allocations.ddp) · [TLC lifecycle](spec/Hold.tla) · [TLC resolution](spec/Resolution.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_ledger.py)
+[Rules](../src/mz_workflows/sdk/rules.py) · [Decisions](../src/mz_workflows/runtime/ddp/program/admission.ddp) · [Allocations](../src/mz_workflows/runtime/ddp/program/allocations.ddp) · [TLC lifecycle](spec/Hold.tla) · [TLC resolution](spec/Resolution.tla) · [TLC waiting](spec/Waiting.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_ledger.py)
 
 Both follow the rule in [Shared balances](#shared-balances). This section covers what differs.
 
 An allocation exists for as long as its workflow asks for it. A new target is tested as if the old one had first been given back, so a resize moves only the difference. A smaller amount always fits, even after the limit has fallen. A failed resize leaves the old target in place. Making a hold permanent moves nothing, and an undo returns everything. A refused hold is tested again at each cut and keeps no place in line. [Hold](spec/Hold.tla) checks replacement, promotion, refusal and withdrawal for two clients and a changing limit. A waiter that stays feasible is served under weak fairness. That is no promise under churn. An allocation that waits instead of failing keeps its place, which gives the stronger claims below.
 
-A decision runs once for a business key. Its rules read only the pinned driver. With a review, its takes are held at the price of the grant and its additions give nobody room. The accepting label replaces them with the units at today's price. Any other label drops them. Lean `resolve_hold` checks both outcomes for every price. Acceptance honors the grant and can exceed the limit after a price move. The first eligible label wins. Retractions and later labels leave it unchanged. [Resolution](spec/Resolution.tla) varies unknown labels, ties, replacements and prices.
+A decision runs once for a business key. Its rules read only the pinned driver. If its rules make it wait, the engine keeps the proposal and tests it again at each cut. An edit to anything the worker read drops the proposal and runs the worker again, and the workflow keeps its place in line. It gives up the place once its row is confirmed gone. At its deadline it gets the fallback value and adds no penalty. [Waiting](spec/Waiting.tla) checks two workflows that compete for one seat while their rows change, disappear and return.
 
-The application determines which row is eligible at each timestamp. For example, the [trading projection](../examples/workflows/trading/inputs.sql) admits authorized votes strictly before the deadline and emits expiry at equality, so the first eligible vote precedes every timeout.
+With a review, a decision's takes are held at the price of the grant and its additions give nobody room. The accepting label replaces them with the units at today's price. Any other label drops them. Lean `resolve_hold` checks both outcomes for every price. Acceptance honors the grant and can exceed the limit after a price move. The first eligible label wins. Retractions and later labels leave it unchanged. [Resolution](spec/Resolution.tla) varies unknown labels, ties, replacements, prices and timeouts. A timeout wins over a label at the same time.
+
+The application can also decide when a review expires. For example, the [trading projection](../examples/workflows/trading/inputs.sql) admits authorized votes strictly before the deadline and emits expiry at equality, so the first eligible vote precedes every timeout.
 
 ### Fresh remaining quantities
 
@@ -188,7 +190,7 @@ A condition is a signed sum of facts and balances that must be at most zero. A p
 - What a request uses never rises after its grant. A report cannot exceed the estimate.
 - The time from a grant to its settlement does not depend on other requests.
 
-A cut decides in passes, because a provider call can depend on a final decision from the same cut. [Passes](spec/Passes.tla) numbers requests by arrival, then pass, and compares the staged engine with a single queue in that order. They agree if each pass counts the places held by waiting requests of the later passes. Those places must be tested again when the cut opens. Using the test from the last cut blocks a new request behind one that can no longer fit. Units that an allocation gives back count before the places of calls are tested. The model assumes that only calls are deferred and that every waiter holds its place. Otherwise a decision or allocation can go ahead of a new call from the same cut, or of a waiter that has no place yet. No order of grants can exceed a limit. TLC checks three requests over two passes. The [dataflow test](../tests/ddir/functions/ddp/passes.ddp) runs three passes with changing limits. A price move can still put an approved position over its limit, which the witness `NeverOver` shows.
+A cut decides in passes, because a provider call can depend on a final decision from the same cut. [Passes](spec/Passes.tla) numbers requests by arrival, then pass, and compares the staged engine with a single queue in that order. They agree if each pass counts the places held by waiting requests of the later passes. Those places must be tested again when the cut opens. Using the test from the last cut blocks a new request behind one that can no longer fit. Units that an allocation gives back count before the places of calls are tested. A decision that already waits sees those units at the next cut, and its place keeps them until then. The model assumes that only calls are deferred and that every waiter holds its place. Otherwise a decision or allocation can go ahead of a new call from the same cut, or of a waiter that has no place yet. No order of grants can exceed a limit. TLC checks three requests over two passes. The [dataflow test](../tests/ddir/functions/ddp/passes.ddp) runs three passes with changing limits. A price move can still put an approved position over its limit, which the witness `NeverOver` shows.
 
 TLC runs the waiting rule for every mix of five bundles, three durations and three arrival times for three requests over two pools. The rule fails if nobody reserves, if a request reserves only the pool that is short, if an impossible request reserves, if a reservation binds requests ahead of it, or if finished work keeps its units. Neither tool reads the DDIR program. The tests compare it with a serial interpreter.
 
@@ -204,12 +206,13 @@ a newer assignment. The transport admits one definitive reply per exchange.
 ### DDIR admission order
 
 At each closed cut, guarded source changes precede proposals. Eligible
-labels convert or drop prior holds. Fresh final proposals follow in ticket
-order. A page binds all its keys together. A refusal binds its fallback and
-posts only the moves of the rule that failed. A missing price or limit parks
-the request. Allocations follow in order of their place in line, and calls
-follow them. If two owners ask for one resource, only the smallest offer is tested.
-Receipts join any source changes at the next millisecond.
+labels convert or drop prior holds. Final proposals follow in order of their
+place in line, both new ones and those that already wait. A page binds all its
+keys together. A refusal binds its fallback and posts only the moves of the
+rule that failed. A missing price or limit makes the request wait. Allocations
+follow in order of their place in line, and calls follow them. If two owners
+ask for one resource, only the smallest offer is tested. Receipts join any
+source changes at the next millisecond.
 
 For sampled stock the start pin must cover every retiring settlement on
 that lane. A busy purchase or a later settlement invalidates the whole

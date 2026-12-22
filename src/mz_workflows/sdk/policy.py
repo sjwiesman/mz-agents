@@ -48,7 +48,7 @@ class RuleSet:
         if self.reserve_after_ms is not None:
             integer(self.reserve_after_ms)
         if self.policy is None:
-            if self.defer_ms or self.reserve_after_ms != 0:
+            if self.wait or self.defer_ms or self.reserve_after_ms != 0:
                 raise ValueError("a place in line needs rules")
         elif not callable(self.policy) or iscoroutinefunction(self.policy) or isasyncgenfunction(self.policy):
             raise ValueError("rules must be a synchronous function")
@@ -62,7 +62,14 @@ class RuleSet:
 
     def decision(self, driver: Any, accept: str, release: Iterable[str]) -> Compiled | None:
         assert self.policy
-        return decision_policy(self.policy(driver), accept=accept, release=release)
+        return decision_policy(
+            self.policy(driver),
+            accept=accept,
+            release=release,
+            wait=self.wait,
+            defer_ms=self.defer_ms,
+            reserve_after_ms=self.reserve_after_ms,
+        )
 
     def allocation(self, target: Any) -> Compiled:
         assert self.policy

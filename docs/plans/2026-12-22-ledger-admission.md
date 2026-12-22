@@ -67,7 +67,7 @@ def pay(who, cents):
 
 Trying again during the cooldown fails the first rule only, so it adds no strike and the cooldown ends on time. With two payers, only the one who was short gets a strike. If several rules with penalties fail, each penalty applies.
 
-**Options for the whole request.** They sit next to `rules=` on the workflow or observable, not inside the policy. A market order and a limit order can then share one `exposure` function.
+**Options for the whole request.** They sit next to `rules=` on the workflow or observable, not inside the policy. The exception is `deadline`, which depends on the row and is an argument of `ctx.finalize`. A market order and a limit order can then share one `exposure` function.
 
 | Option | Meaning |
 | --- | --- |

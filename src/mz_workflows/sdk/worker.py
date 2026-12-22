@@ -24,14 +24,26 @@ class _Blocked(BaseException):
 
 @dataclass(frozen=True)
 class Until[T]:
-    """The first matching outcome keyed by admission ID accepts or releases the pending result."""
+    """The first matching outcome keyed by admission ID accepts or releases the pending result.
+
+    With timeout_ms the engine gives up that long after it admits the result, and publishes the
+    one released for the label expired. A vote at that same moment comes too late.
+    """
 
     view: View
     accept: str
     release: dict[str, T]
+    timeout_ms: int | None = None
 
 
 _UNSET = object()
+
+
+def epoch_ms(when: datetime) -> int:
+    """Round upward so a sub-millisecond deadline never fires early."""
+    if when.utcoffset() is None:
+        raise ValueError("expected a timezone-aware deadline")
+    return -((datetime(1970, 1, 1, tzinfo=UTC) - when.astimezone(UTC)) // timedelta(milliseconds=1))
 
 
 @dataclass(frozen=True)
@@ -39,6 +51,7 @@ class _Final:
     value: Any
     otherwise: Any
     pending: Until | None
+    deadline_ms: int | None = None
 
 
 class Rows:
@@ -147,32 +160,44 @@ class Ctx:
             raise ProtocolError("final workflows cannot depend on the clock")
         return self._read_at
 
-    def finalize[T](self, value: T, *, otherwise: Any = _UNSET, pending: Until | None = None) -> T:
-        """Return this marker directly from a final workflow. The runtime supplies the keys."""
+    def finalize[T](
+        self,
+        value: T,
+        *,
+        otherwise: Any = _UNSET,
+        pending: Until | None = None,
+        deadline: datetime | None = None,
+    ) -> T:
+        """Return this marker directly from a final workflow. The runtime supplies the keys.
+
+        The engine publishes otherwise if a rule refuses the value. A decision still waiting for
+        its rules at the deadline gets otherwise too.
+        """
         if not self.fn.final:
             raise ProtocolError("finalize requires a final workflow")
         if (otherwise is not _UNSET) != (self.fn.rules.policy is not None):
             raise ProtocolError("otherwise is required exactly when the workflow has rules")
+        if deadline is not None and self.fn.rules.policy is None:
+            raise ProtocolError("a deadline needs rules to wait for")
         if pending is not None and (
             not isinstance(pending, Until)
             or not isinstance(pending.view, View)
             or not isinstance(pending.release, dict)
             or self.fn.inputs().get(pending.view.name) is not pending.view
-            or not self.fn.allows_pending(pending.view.name, pending.accept, pending.release)
+            or not self.fn.allows_pending(pending.view.name, pending.accept, pending.release, pending.timeout_ms)
         ):
             raise ProtocolError(
-                "expected Until with a declared outcome view and distinct labels on a single final decision"
+                "expected Until with a declared outcome view and distinct labels on a single final decision, "
+                "and a result for expired if it has a timeout"
             )
-        return cast(T, _Final(value, otherwise, pending))
+        # Any time in the past means the same thing, and zero on the wire means no deadline.
+        deadline_ms = None if deadline is None else max(epoch_ms(deadline), 1)
+        return cast(T, _Final(value, otherwise, pending, deadline_ms))
 
     async def sleep_until(self, when: datetime) -> None:
         if not self.fn.driver:
             raise ProtocolError("sleep_until requires a workflow")
-        if when.utcoffset() is None:
-            raise ValueError("expected a timezone-aware deadline")
-        # Round upward so a sub-millisecond deadline never fires early.
-        delta = when.astimezone(UTC) - datetime(1970, 1, 1, tzinfo=UTC)
-        deadline = -((-delta) // timedelta(milliseconds=1))
+        deadline = epoch_ms(when)
         if self.read_at < deadline:
             self.end.deadline_ms = deadline
             raise _Blocked()
@@ -335,12 +360,15 @@ class Ctx:
                 terminal = pb.Final(result=raw)
                 if value.otherwise is not _UNSET:
                     terminal.otherwise = encode(self.fn.result, value.otherwise)
+                if value.deadline_ms is not None:
+                    terminal.deadline_ms = value.deadline_ms
                 if pending := value.pending:
                     terminal.pending.CopyFrom(
                         pb.Until(
                             source=pending.view.name,
                             accept=pending.accept,
                             release={k: encode(self.fn.result, v) for k, v in pending.release.items()},
+                            timeout_ms=pending.timeout_ms,
                         )
                     )
                 self.end.final.CopyFrom(terminal)

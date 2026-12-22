@@ -50,7 +50,10 @@ def frames() -> str:
                     final=pb.Final(
                         result="true",
                         otherwise="false",
-                        pending=pb.Until(source="app.results", accept="ok", release={"cancel": "false"}),
+                        pending=pb.Until(
+                            source="app.results", accept="ok", release={"expired": "false"}, timeout_ms=4000
+                        ),
+                        deadline_ms=43,
                     )
                 )
             )

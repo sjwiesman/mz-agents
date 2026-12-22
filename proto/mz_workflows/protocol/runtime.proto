@@ -71,11 +71,13 @@ message Until {
   string source = 1;
   string accept = 2;
   map<string, string> release = 3;
+  optional int64 timeout_ms = 4;
 }
 message Final {
   string result = 1;
   optional string otherwise = 2;
   Until pending = 3;
+  optional int64 deadline_ms = 4;
 }
 message Transition { bool stopped = 1; int64 end = 2; string state = 3; }
 message End {

@@ -57,7 +57,7 @@ What allocation and decision rules may say:
 - An allocation is tested again after a refusal and can be withdrawn. Its rules cannot use `otherwise`, `pool.add`, an estimate, a window or a reusable pool.
 - A resize is tested as if the old target had been given back. A smaller amount always fits.
 - A refusal stands until the same request fits. Before, new stock could clear a refusal before anyone saw it.
-- A decision can use `require` and `otherwise`. `wait_for` is an error until phase 5, and a missing price still parks the owner. `Until(timeout_ms)` from the design also moves to phase 5.
+- A decision can use `require` and `otherwise`. `wait_for`, a missing price and `Until(timeout_ms)` are part of phase 5.
 
 A cut decides in three passes. An earlier pass knows the requests of a later one from the last cut only, because this cut's calls depend on its decisions. The passes match a single queue exactly when every waiter holds its place and only calls are deferred. Otherwise an earlier pass can go first in two cases, which [ledger.ddp](../../src/mz_workflows/runtime/ddp/program/ledger.ddp) lists. No order can exceed a limit.
 
@@ -77,3 +77,22 @@ The latency target is still not met. The table gives the median time to close a 
 | 400 allocations | 107 ms | 165 ms |
 
 Decisions do equal work on both sides. Allocations do not. The old rules granted one allocation per partition in each cut, and the ledger grants every one that fits. Provider calls also got slower, because a cut now has three passes. With 100 new calls a cut takes 44 ms, up from 39 ms in phase 3.
+
+**Phase 5, waiting decisions.** A final decision waits if its workflow sets `wait=True` and a pool is short, if a `wait_for` fails, or if a price or limit is missing. The engine keeps the whole proposal and tests it again at each cut without running the worker. `wait`, `defer_ms` and `reserve_after_ms` sit next to `rules=`, as they do for allocations and calls. `deadline` is an argument of `ctx.finalize`, because it depends on the row.
+
+- An edit to something the worker read drops the proposal and runs the worker again. The workflow keeps its place in line until its key is bound or its row is confirmed gone.
+- At the deadline the workflow publishes `otherwise`. No penalty is added.
+- `Until(timeout_ms=...)` ends a review that long after the grant. It needs a release value for the label `expired`, and it wins a tie with a vote.
+- A waiting decision sees the units an allocation gives back one cut late. Its place keeps them from anyone behind it.
+
+The random comparison with the serial interpreter now includes waiting decisions and deadlines. Fourteen deliberate faults each fail at least one test. [Waiting.tla](../../formal/spec/Waiting.tla) models a kept proposal, and [Resolution.tla](../../formal/spec/Resolution.tla) now covers timeouts.
+
+Decisions got slower, because each proposal now carries what the worker read in case it has to wait. The table uses the same measure as phase 4, with both sides run again on the same day. Allocations did not change.
+
+| New decisions per cut | Decisions waiting | Phase 4 | Phase 5 |
+| --- | --- | --- | --- |
+| 1 | 0 | 18 ms | 22 ms |
+| 100 | 0 | 35 ms | 45 ms |
+| 400 | 0 | 84 ms | 109 ms |
+| 1 | 2,000 | | 22 ms |
+| 100 | 2,000 | | 50 ms |

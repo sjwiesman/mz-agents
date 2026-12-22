@@ -70,7 +70,8 @@ let dependencies = final_reads(t, ((s, k), _)) * tracked(s, _) |- (t, (s, k)) | 
 --   checks   RowRevision(prices, West) -> (3, 7)
 --            Readiness(prices)         -> (3, 7)
 --
--- Several price reads can share the second check.
+-- Several price reads can share the second check. If the proposal has to wait,
+-- admission.ddp keeps these guards with it.
 let pinned = dependencies | join(proposals_in, (t, (key, p : Proposal)) -> (key, (t, p.pin)));
 let checks = (pinned | map((key, v) -> (key inject RowRevision, v)))
     + (pinned | map(((s, _), v) -> (s inject Readiness, v))) | distinct;

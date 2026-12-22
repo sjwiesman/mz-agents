@@ -94,7 +94,7 @@ let holds_line = call_line | filter((_, (_, _, after)) -> (after, 0) ge)
 --
 -- The second call at 8 sees 60 + 50 - 100 = 10 over and waits. At 12 it sees
 -- 35 + 50 - 100 and goes. The balances include what this cut's decisions and
--- allocations took, and allocations that wait keep their places.
+-- allocations took, and those that wait keep their places.
 let call_terms = call read_rules { asked = asked_rules, facts = facts, unpriced = unpriced };
 let nobody_calls = call_places | filter((_, _) -> 0);
 let calling = call decide {
@@ -102,7 +102,7 @@ let calling = call decide {
     balances = opening_allocations + allocation_moves | sum,
     fact_terms = call_terms::fact_terms, account_terms = call_terms::account_terms, moves = call_terms::moves,
     reservers = holds_line | delay((_, (_, at)) -> (at)) | map((p, _) -> (p, ())), lasting = lasting_now,
-    reserved = places_of_allocations,
+    reserved = places_of_decisions + places_of_allocations,
     claims = nobody_calls | map((p, _) -> (p, p)), absence = nobody_calls | map((p, _) -> (p, p))
 };
 let cleared = calling::granted(Calling(r), _) |- (r, ());

@@ -70,8 +70,7 @@ def registration(app: App) -> Iterator[Change]:
     for obs in app.observables.values():
         yield "capabilities", Update((1, obs.name), (0, obs.ttl_ms or -1))
     yield "constants", Update(UNIT, 1)
-    # A decision without a price is tried again when a source of prices changes.
-    for source in app.guarded_sources() | {view.name for view in app.views.values() if view.fields}:
+    for source in app.guarded_sources():
         yield "tracked", Update(source)
     for pool in app.pools.values():
         for measure, field in (("limit", pool.limit), ("price", pool.price)):

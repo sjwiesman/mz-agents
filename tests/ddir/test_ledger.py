@@ -7,6 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, require, wait_for
+from mz_workflows.runtime.codec import Update
 from mz_workflows.sdk.rules import UNIT, Pool
 
 from .desk import drive
@@ -255,6 +256,214 @@ def test_an_allocation_can_wait_for_a_counter():
     drive(scenario)
 
 
+def test_a_decision_can_wait_for_room():
+    pool = seats()
+
+    async def scenario(desk):
+        desk.decide("held", [pool.take("h", 7)], review=("yes", "no"))
+        assert await desk.cut() == ["held"]
+        desk.decide("large", [pool.take("h", 6)], wait=True)
+        assert await desk.cut() == [] and desk.refused == []
+        # Its place keeps every kind of later request out of the three free seats.
+        desk.decide("sale", [pool.take("h", 1)], wait=True)
+        desk.allocate("group", [pool.take("h", 1)], wait=True)
+        desk.ask("call", lambda: [pool.take("h", 1)])
+        for _ in range(3):
+            assert await desk.cut() == [] and desk.rerun == []
+        assert await desk.result("large") is None
+        desk.vote("held", "no")
+        assert await desk.cut() == ["call", "group", "large", "sale"]
+        assert await desk.result("large") == ("yes", "direct")
+        await desk.cut()
+        assert await desk.balance("seats/h") == 9
+
+    drive(scenario)
+
+
+def test_a_decision_without_a_place_can_be_passed():
+    pool = seats()
+
+    async def scenario(desk):
+        desk.decide("held", [pool.take("h", 7)], review=("yes", "no"))
+        await desk.cut(1)
+        desk.decide("large", [pool.take("h", 6)], wait=True, reserve_after_ms=5)
+        assert await desk.cut(2) == []
+        desk.decide("early", [pool.take("h", 1)])
+        assert await desk.cut(6) == ["early"]
+        desk.decide("late", [pool.take("h", 1)])
+        assert await desk.cut(7) == [] and desk.refused == ["late"]
+
+    drive(scenario)
+
+
+def test_a_deferred_decision_lines_up_later():
+    pool = seats()
+
+    async def scenario(desk):
+        desk.decide("held", [pool.take("h", 10)], review=("yes", "no"))
+        await desk.cut(1)
+        desk.decide("batch", [pool.take("h", 6)], wait=True, defer_ms=5)
+        await desk.cut(2)
+        desk.decide("urgent", [pool.take("h", 6)], wait=True)
+        await desk.cut(3)
+        desk.vote("held", "no")
+        assert await desk.cut(4) == ["urgent"]
+
+    drive(scenario)
+
+
+def test_a_waiting_decision_stops_at_its_deadline():
+    app = App("deadline")
+    limits = app.view("limits", "side", Limit, live=["units"])
+    priced, strikes = app.pool("seats", over=limits, limit="units"), app.counter("strikes")
+
+    async def scenario(desk):
+        desk.live(limits, "h", units=1)
+        # One waits for room and one for a limit nobody has set.
+        desk.decide("short", [priced.take("h", 2)], wait=True, deadline=10)
+        desk.decide("unknown", [priced.take("x", 1).otherwise(strikes.add("ann"))], deadline=10)
+        desk.decide("fits", [priced.take("h", 1)], wait=True, deadline=10)
+        assert await desk.cut(5) == ["fits"]
+        assert await desk.cut(9) == [] and desk.refused == []
+        assert await desk.names("unknown_now") == ["unknown"]
+        # Nothing arrives at 10 except the time.
+        assert await desk.cut(10) == [] and desk.refused == ["short", "unknown"]
+        assert await desk.result("short") == ("no", "direct")
+        desk.live(limits, "h", units=9)
+        desk.live(limits, "x", units=9)
+        assert await desk.cut(11) == [] and desk.refused == []
+        assert await desk.balance("strikes/ann") == 0
+        desk.decide("over", [priced.take("h", 1)], wait=True, deadline=10)
+        assert await desk.cut(12) == [] and desk.refused == ["over"]
+
+    drive(scenario)
+
+
+def test_a_price_change_does_not_run_the_worker_again():
+    app = App("market")
+    rates = app.view("rates", "side", Limit, live=["price"])
+
+    async def scenario(desk):
+        desk.live(rates, "eur", price=130)
+        desk.decide("pay", [wait_for(rates.live("eur").price <= 120)])
+        assert await desk.cut() == []
+        desk.live(rates, "eur", price=125)
+        assert await desk.cut() == [] and desk.rerun == []
+        desk.live(rates, "eur", price=119)
+        assert await desk.cut() == ["pay"] and desk.rerun == []
+
+    drive(scenario)
+
+
+def test_a_changed_read_keeps_the_place():
+    pool = seats()
+
+    async def scenario(desk):
+        desk.pending += [("tracked", Update("notes")), ("rows", Update(("notes", "n"), "old"))]
+        desk.decide("held", [pool.take("h", 10)], review=("yes", "no"))
+        await desk.cut()
+        desk.decide("first", [pool.take("h", 6)], wait=True, reads=(("notes", "n"),))
+        await desk.cut()
+        desk.decide("second", [pool.take("h", 6)], wait=True)
+        await desk.cut()
+        # The room appears as the note changes. The old answer must not be used.
+        desk.pending += [("rows", Update(("notes", "n"), "old", -1)), ("rows", Update(("notes", "n"), "new"))]
+        assert await desk.cut() == [] and desk.rerun == ["first"]
+        desk.decide("first", [pool.take("h", 6)], wait=True, reads=(("notes", "n"),))
+        assert await desk.cut() == []
+        desk.vote("held", "no")
+        assert await desk.cut() == ["first"]
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_only_a_confirmed_removal_gives_up_the_place(gone):
+    pool = seats()
+
+    async def scenario(desk):
+        def ask():
+            desk.decide("first", [pool.take("h", 6)], wait=True, reads=(("requests", "first"),))
+
+        desk.pending.append(("tracked", Update("requests")))
+        desk.appear("first")
+        desk.decide("held", [pool.take("h", 10)], review=("yes", "no"))
+        await desk.cut()
+        ask()
+        await desk.cut()
+        desk.decide("second", [pool.take("h", 6)], wait=True)
+        await desk.cut()
+        if not gone:
+            desk.pending.append(("blocked_sources", Update("requests", ())))
+        desk.forget("first")
+        await desk.cut()
+        if not gone:
+            desk.pending.append(("blocked_sources", Update("requests", (), -1)))
+        desk.appear("first")
+        await desk.cut()
+        ask()
+        assert await desk.cut() == []
+        desk.vote("held", "no")
+        assert await desk.cut() == (["second"] if gone else ["first"])
+
+    drive(scenario)
+
+
+def test_a_waiting_decision_runs_again_once_an_absent_key_is_bound():
+    pool = seats()
+
+    async def scenario(desk):
+        desk.decide("held", [pool.take("h", 10)], review=("yes", "no"))
+        await desk.cut()
+        desk.decide("careful", [pool.take("h", 5)], wait=True, absent=("other",))
+        assert await desk.cut() == [] and desk.rerun == []
+        desk.decide("other", [])
+        assert await desk.cut() == ["other"]
+        assert "careful" in desk.rerun or (await desk.cut() == [] and "careful" in desk.rerun)
+
+    drive(scenario)
+
+
+def test_a_review_can_time_out():
+    pool = seats()
+
+    async def scenario(desk):
+        labels = ("yes", "no", "expired")
+        for name in ("tie", "early", "silent"):
+            desk.decide(name, [pool.take("h", 3)], review=labels, timeout_ms=10)
+        assert await desk.cut(5) == ["early", "silent", "tie"]
+        desk.decide("next", [pool.take("h", 4)], wait=True)
+        desk.vote("early", "yes")
+        assert await desk.cut(14) == []
+        desk.vote("tie", "yes")
+        assert await desk.cut(15) == ["next"]
+        assert await desk.result("early") == ("yes", "resolved")
+        for name in ("tie", "silent"):
+            assert await desk.result(name) == ("expired", "resolved")
+        desk.vote("silent", "yes")
+        await desk.cut(16)
+        assert await desk.result("silent") == ("expired", "resolved")
+        assert await desk.balance("seats/h") == 7
+
+    drive(scenario)
+
+
+def test_a_waiting_decision_sees_a_returned_hold_one_cut_later():
+    pool = seats()
+
+    async def scenario(desk):
+        desk.allocate("group", [pool.take("h", 8)])
+        await desk.cut()
+        desk.decide("sale", [pool.take("h", 6)], wait=True)
+        await desk.cut()
+        desk.withdraw("group")
+        desk.allocate("other", [pool.take("h", 6)], wait=True)
+        assert await desk.cut() == ["group"]
+        assert await desk.cut() == ["sale"]
+
+    drive(scenario)
+
+
 @pytest.mark.parametrize("seed", range(12))
 def test_random_cuts_against_one_queue(seed):
     """The three passes grant what one queue ordered by (place, pass, name) would grant.
@@ -273,7 +482,9 @@ def test_random_cuts_against_one_queue(seed):
         takes_of: dict[str, list[tuple[str, int]]] = {}
         allocated: set[str] = set()
         for t in range(1, 60):
-            quiet = random.random() < 0.3
+            # A waiting decision sees what an allocation gives back one cut late.
+            deciding = [n for n in serial.asks if n[0] == "1" and n not in serial.decided]
+            quiet = random.random() < 0.3 and not deciding
             settled = []
             if quiet:
                 # Allocations give their units back in pass 2, after new decisions.
@@ -286,15 +497,16 @@ def test_random_cuts_against_one_queue(seed):
             else:
                 for i in range(random.randrange(4)):
                     kind = random.choice("123")
-                    name, units = f"{kind}{t:02}{i}", [random.randrange(20 if kind > "1" else 2) for _ in pools]
+                    name, units = f"{kind}{t:02}{i}", [random.randrange(20 if kind > "1" else 5) for _ in pools]
                     if not any(units):
                         continue
                     source = calls if kind == "3" else pools
                     takes = [pool.take("k", n) for pool, n in zip(source, units, strict=True) if n]
                     defer = random.choice([0, 0, 4]) if kind == "3" else 0
                     if kind == "1":
-                        desk.decide(name, takes)
-                        rows = request(name, takes)
+                        line: dict = {"wait": random.random() < 0.7, "deadline": random.choice([0, t + 6])}
+                        desk.decide(name, takes, **line)
+                        rows = request(name, takes, **line)
                     elif kind == "2":
                         desk.allocate(name, takes, wait=True, defer_ms=defer)
                         rows = request(name, takes, wait=True, defer_ms=defer)
@@ -336,10 +548,11 @@ def test_no_mix_of_options_exceeds_a_limit(seed):
                 kind = random.choice("123")
                 name = f"{kind}{t:02}{i}"
                 takes = [p.take("k", random.randint(1, 9)) for p in (calls if kind == "3" else pools)]
-                line = {"defer_ms": random.choice([0, 4]), "reserve_after_ms": random.choice([0, 3, None])}
+                line: dict = {"defer_ms": random.choice([0, 4]), "reserve_after_ms": random.choice([0, 3, None])}
                 if kind == "1":
                     # A review that is turned down gives everything back.
-                    desk.decide(name, takes, review=("yes", "no"))
+                    line |= {"wait": random.random() < 0.7, "deadline": random.choice([0, t + 5])}
+                    desk.decide(name, takes, review=("yes", "no"), **line)
                 elif kind == "2":
                     desk.allocate(name, takes, wait=True, **line)
                 else:

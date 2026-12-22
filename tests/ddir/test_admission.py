@@ -1,12 +1,14 @@
 """A permanent result must never depend on an obsolete read or a partial transfer."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from pydantic import BaseModel
 
 from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
-from mz_workflows import App, Ctx
+from mz_workflows import App, Ctx, Until, wait_for
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.server import server
 from mz_workflows.sdk import worker
@@ -56,6 +58,71 @@ def test_aba_before_binding(mz, monkeypatch, edit):
             release.set()
             await wait(db, "SELECT value FROM mw.final_outputs", [(4,)])
             assert calls == [4, 4]
+
+    asyncio.run(run())
+
+
+def test_a_waiting_decision_reruns_only_for_what_it_read(mz):
+    async def run():
+        app = App("limit")
+        orders = app.view("app.orders", "id", Order)
+        rates = app.view("app.rates", "zone", Rate, live=["price"])
+        stop = datetime.now(UTC) + timedelta(seconds=6)
+        calls = []
+
+        def cheap(order: Order):
+            yield wait_for(rates.live(order.zone).price <= 3)
+
+        @app.workflow(over=orders, final=True, rules=cheap)
+        async def buy(ctx: Ctx, order: Order) -> str:
+            calls.append((order.zone, order.boxes))
+            return ctx.finalize(f"bought {order.boxes}", otherwise="late", deadline=stop)
+
+        async with running(mz, app) as db:
+            db.execute("INSERT INTO app.orders VALUES ('B9',1,'East')")
+            while len(calls) < 2:
+                await asyncio.sleep(0.05)
+            db.execute("UPDATE app.rates SET price=5 WHERE zone='West'")
+            db.execute("UPDATE app.orders SET boxes=2 WHERE id='A17'")
+            while len(calls) < 3:
+                await asyncio.sleep(0.05)
+            assert db.execute("SELECT count(*) FROM mw.final_outputs").fetchall() == [(0,)]
+            db.execute("UPDATE app.rates SET price=3 WHERE zone='West'")
+            query = "SELECT row_key,value FROM mw.final_outputs ORDER BY row_key"
+            await wait(db, query, [("A17", "bought 2")])
+            assert datetime.now(UTC) < stop
+            await wait(db, query, [("A17", "bought 2"), ("B9", "late")])
+            assert datetime.now(UTC) >= stop
+            assert sorted(calls) == [("East", 1), ("West", 2), ("West", 3)]
+
+    asyncio.run(run())
+
+
+def test_an_unanswered_review_expires(mz):
+    class Vote(BaseModel):
+        outcome: str
+
+    def tables(db):
+        db.execute("CREATE TABLE app.votes(id text, outcome text)")
+
+    async def run():
+        app = App("review")
+        orders = app.view("app.orders", "id", Order)
+        votes = app.view("app.votes", "id", Vote)
+
+        @app.workflow(over=orders, reads=[votes], final=True)
+        async def ship(ctx: Ctx, order: Order) -> str:
+            review = Until(votes, accept="yes", release={"no": "refused", "expired": "expired"}, timeout_ms=2000)
+            return ctx.finalize("shipped", pending=review)
+
+        async with running(mz, app, extra=tables) as db:
+            await wait(db, "SELECT status FROM mw.final_bindings", [("pending",)])
+            assert db.execute("SELECT count(*) FROM mw.final_outputs").fetchall() == [(0,)]
+            await wait(db, "SELECT value FROM mw.final_outputs", [("expired",)])
+            query = "SELECT status,resolution FROM mw.final_bindings"
+            assert db.execute(query).fetchall() == [("resolved", None)]
+            [(start, end)] = db.execute("SELECT epoch,current_epoch FROM mw.final_bindings").fetchall()
+            assert end - start == 2000
 
     asyncio.run(run())
 
