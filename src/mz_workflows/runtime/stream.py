@@ -17,16 +17,15 @@ from mz_workflows.sdk.spans import SPAN, Boundary, Span, scope
 
 from .codec import Change, Term, Update
 from .inputs import (
+    COMMIT,
     OBSERVE,
     BoundaryInput,
     Completion,
     DeclarationInput,
     Evaluation,
     Intent,
-    LegInput,
     NodeInput,
     Question,
-    QuoteInput,
     ReadInput,
     Reference,
     RowAnswer,
@@ -244,18 +243,8 @@ class Stream:
         intent = frame.declarations[self.sequence] = binding.intent
         await self.emit("intent", intent)
         await self.rules(intent, binding.policies)
-        for i, term in enumerate(binding.allocation or ()):
-            await self.emit(
-                "quote",
-                QuoteInput(
-                    i,
-                    intent.resource,
-                    intent.request.target,
-                    (term.capacity.prefix, term.key),
-                    term.units,
-                    binding.provider_resource,
-                ),
-            )
+        for stock in binding.stock:
+            await self.emit("stock", stock)
 
     async def group(self, frame: Grant, request: pb.Fetch) -> pb.Values:
         if len(set(request.effects)) != len(request.effects) or len(request.effects) + len(request.observations) > 4096:
@@ -370,8 +359,8 @@ class Stream:
         await self.emit("proposal", (uuid4().hex, len(values), pending.source, pending.accept, final.otherwise))
         for i, value in enumerate(values, 1):
             await self.emit("item", (i, value))
-        for i, leg in enumerate(self.policy.app.requirements(frame.fn, frame.raw) or ()):
-            await self.emit("leg", LegInput(i, (leg.capacity.prefix, leg.key), leg.units, int(leg.credit)))
+        if policy := self.policy.app.decision_policy(frame.fn, frame.raw, pending.accept, pending.release):
+            await self.emit("rule", RuleInput.of("", COMMIT, "", policy))
         for branch in pending.release.items():
             await self.emit("branch", branch)
 

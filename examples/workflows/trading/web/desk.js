@@ -158,7 +158,7 @@ function ticket() {
   $("#hint").textContent = !valid
     ? "Enter 1 to 1,000,000 whole shares"
     : over
-      ? "Exceeds available capacity at this price"
+      ? "Exceeds the available room at this price"
       : review
         ? `Approval required · ${p.window / 1000}s to review`
         : `Auto-book up to ${money(p.threshold).slice(0, -3)} within limit`;

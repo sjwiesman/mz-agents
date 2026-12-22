@@ -124,6 +124,11 @@ def fact(view: str, field: str, key: str) -> str:
     return f"{view}.{field}/{key}"
 
 
+def sample(pool: str, key: str) -> str:
+    """The newest count of a pool whose limit a provider reports."""
+    return f"@{pool}/{key}"
+
+
 class Row:
     """One row of a view at the moment of the decision. Each attribute is a declared live field."""
 
@@ -205,6 +210,8 @@ class Pool:
     The limit is a number or a field of the view, read at the pool's key. A pool without one
     starts empty. A price field values every unit at the current price. What a request takes
     comes back after window_ms, or when the request ends if the pool is reusable.
+
+    A sampled pool has no limit of its own. The engine asks a provider for the count.
     """
 
     name: str
@@ -213,6 +220,7 @@ class Pool:
     price: str | None = None
     window_ms: int = 0
     reusable: bool = False
+    sampled: bool = False
 
     def __post_init__(self):
         if self.over is None and (isinstance(self.limit, str) or self.price):
@@ -239,6 +247,8 @@ class Pool:
         return Amount({}, {self.id(key): 1})
 
     def left(self, key: str) -> Amount:
+        if self.sampled:
+            return Amount({sample(self.name, key): 1}, {}) - self.used(key)
         limit = self.field(self.limit, key) if isinstance(self.limit, str) else self.limit
         return limit - self.used(key)
 
@@ -274,10 +284,11 @@ type Rule = Check | Take | Move
 # What the engine stores.
 
 FACT, ACCOUNT, POST, LIVE_POST = range(4)
+REFUSE = "refuse"
 
 
 class Term(NamedTuple):
-    """One flat row of a compiled policy. ledger.ddp explains the parts."""
+    """One flat row of a compiled policy. functions/rules.ddp explains the parts."""
 
     part: int
     condition: int
@@ -288,7 +299,7 @@ class Term(NamedTuple):
     lasts: int = 0
 
 
-class CallPolicy(NamedTuple):
+class Compiled(NamedTuple):
     """The rules of one exact request. A reserve_ms of -1 never holds a place."""
 
     defer_ms: int
@@ -314,9 +325,54 @@ def grouped(rules: Iterable[Rule]) -> tuple[list[Check], dict[tuple[Pool, str], 
     return checks, takes, moves
 
 
+class Terms:
+    """Collect flat rows. Equal moves add up, because equal rows would collapse in the engine."""
+
+    def __init__(self, prefix: str = ""):
+        self.rows: Bag[Term] = Bag()
+        self.prefix = prefix
+
+    def test(self, condition: int, excess: Amount, *, firm: bool, taken: str = ""):
+        event = REFUSE if firm else ""
+        for name, n in excess.facts.items():
+            self.rows[Term(FACT, condition, name, n, event, taken)] += 1
+        for name, n in excess.accounts.items():
+            self.rows[Term(ACCOUNT, condition, self.prefix + name, n, event, taken)] += 1
+
+    def take(self, condition: int, pool: Pool, key: str, group: list[Take], *, firm: bool, taken: str = ""):
+        self.test(condition, sum((take.units for take in group), amount(0)) - pool.left(key), firm=firm, taken=taken)
+
+    def post(
+        self,
+        name: str,
+        units: Amount,
+        events: Iterable[str],
+        *,
+        lasts: int = 0,
+        live: bool = False,
+        condition: int = 0,
+    ):
+        if units.accounts:
+            raise ValueError("a move cannot depend on a balance")
+        for event in events:
+            for rate, n in units.facts.items():
+                # A hold keeps the price it was granted at and lasts until the request ends.
+                held = event == "held"
+                part = LIVE_POST if live and not held else POST
+                self.rows[Term(part, condition, self.prefix + name, n, event, rate, 0 if held else lasts)] += 1
+
+    def finish(self, defer_ms: int = 0, reserve_after_ms: int | None = 0) -> Compiled | None:
+        rows = sorted(term._replace(units=term.units * n) for term, n in self.rows.items())
+        if any(not -(2**63) <= term.units < 2**63 for term in rows):
+            raise ValueError("amounts must fit in a bigint")
+        if not rows:
+            return None
+        return Compiled(defer_ms, -1 if reserve_after_ms is None else reserve_after_ms, tuple(rows))
+
+
 def call_policy(
     rules: Iterable[Rule], *, defer_ms: int = 0, reserve_after_ms: int | None = 0, release: bool = False
-) -> CallPolicy | None:
+) -> Compiled | None:
     """Compile the rules of one provider call, or return nothing if there are none.
 
     A call always waits. It holds what it takes from the moment a worker starts it until the
@@ -330,39 +386,23 @@ def call_policy(
     checks, takes, moves = grouped(rules)
     if any(check.firm for check in checks) or any(take.failure for group in takes.values() for take in group):
         raise ValueError("a provider call waits. Use wait_for in place of require and otherwise")
+    if any(pool.sampled for pool, _ in takes):
+        raise ValueError("only an allocation can take from a sampled pool")
     if release:
         checks, moves = [], []
         takes = {k: group for k, group in takes.items() if k[0].reusable or k[0].window_ms}
-    terms: Bag[Term] = Bag()
-    prefix = RELEASE if release else ""
-
-    def test(condition: int, excess: Amount):
-        for name, n in excess.facts.items():
-            terms[Term(FACT, condition, name, n)] += 1
-        for name, n in excess.accounts.items():
-            terms[Term(ACCOUNT, condition, prefix + name, n)] += 1
-
-    def post(name: str, units: Amount, events: Iterable[str], lasts: int = 0, live: bool = False):
-        if units.accounts:
-            raise ValueError("a move cannot depend on a balance")
-        for event in events:
-            for rate, n in units.facts.items():
-                # A hold keeps the price it was granted at and lasts until the call ends.
-                held = event == "held"
-                part = LIVE_POST if live and not held else POST
-                terms[Term(part, 0, prefix + name, n, event, rate, 0 if held else lasts)] += 1
-
+    terms = Terms(RELEASE if release else "")
     for i, check in enumerate(checks):
-        test(i, check.test.excess)
+        terms.test(i, check.test.excess, firm=False)
     estimates = set()
     for i, ((pool, key), group) in enumerate(takes.items(), len(checks)):
-        test(i, sum((take.units for take in group), amount(0)) - pool.left(key))
+        terms.take(i, pool, key, group, firm=False)
         measured = [take for take in group if take.estimate]
         if pool.reusable:
             if measured:
                 raise ValueError("a reusable pool gets its units back and needs no estimate")
             for take in group:
-                post(pool.id(key), take.units, ("held",))
+                terms.post(pool.id(key), take.units, ("held",))
             continue
         if len(measured) > 1:
             raise ValueError("a call makes at most one estimate for each pool")
@@ -371,20 +411,91 @@ def call_policy(
                 if set(take.units.facts) - {UNIT}:
                     raise ValueError("an estimate is a plain number of units")
                 estimates.add(n := take.units.facts.get(UNIT, 0))
-                post(pool.id(key), take.units, ("held",))
+                terms.post(pool.id(key), take.units, ("held",))
                 for event in CALL:
-                    terms[Term(POST, 0, prefix + pool.id(key), n, event, USAGE, pool.window_ms)] += 1
+                    terms.rows[Term(POST, 0, terms.prefix + pool.id(key), n, event, USAGE, pool.window_ms)] += 1
             else:
-                post(pool.id(key), take.units, ("held", *CALL), pool.window_ms, pool.price is not None)
+                live = pool.price is not None
+                terms.post(pool.id(key), take.units, ("held", *CALL), lasts=pool.window_ms, live=live)
     if len(estimates) > 1:
         raise ValueError("one provider reply reports one usage, so every estimate must be the same number")
     for move in moves:
         if move.event not in ("grant", *CALL):
             raise ValueError("a provider call ends as done or failed")
         events = ("held", *CALL) if move.event == "grant" else (move.event,)
-        post(move.account, move.units, events, move.lasts, move.live)
-    if not terms:
-        return None
-    # Equal moves add up. Equal rows would collapse in the engine.
-    rows = sorted(term._replace(units=term.units * n) for term, n in terms.items())
-    return CallPolicy(defer_ms, -1 if reserve_after_ms is None else reserve_after_ms, tuple(rows))
+        terms.post(move.account, move.units, events, lasts=move.lasts, live=move.live)
+    return terms.finish(defer_ms, reserve_after_ms)
+
+
+def decision_policy(rules: Iterable[Rule], *, accept: str = "", release: Iterable[str] = ()) -> Compiled | None:
+    """Compile the rules of one final decision, or return nothing if there are none.
+
+    A decision is granted or refused. Without a review its moves land with the grant. With one
+    it holds them until the vote. The accept label then makes them for good and any other label
+    drops them. A counter can also name the label that adds to it.
+    """
+    checks, takes, moves = grouped(rules)
+    if any(not check.firm for check in checks):
+        raise ValueError("a final decision is granted or refused. Use require in place of wait_for")
+    if any(pool.sampled for pool, _ in takes):
+        raise ValueError("only an allocation can take from a sampled pool")
+    labels = {accept, *release} if accept else set()
+    if labels & set(BUILT_IN):
+        raise ValueError("a review label cannot be " + ", ".join(BUILT_IN))
+    lands = ("held", accept) if accept else ("grant",)
+    terms = Terms()
+    for i, check in enumerate(checks):
+        terms.test(i, check.test.excess, firm=True)
+    for i, ((pool, key), group) in enumerate(takes.items(), len(checks)):
+        if any(take.estimate for take in group):
+            raise ValueError("only a provider call reports the usage that replaces an estimate")
+        if pool.reusable and not accept:
+            raise ValueError("a reusable pool needs a review, so that the units come back when it ends")
+        terms.take(i, pool, key, group, firm=True)
+        for take in group:
+            events = ("held",) if pool.reusable else lands
+            terms.post(pool.id(key), take.units, events, lasts=pool.window_ms, live=pool.price is not None)
+        checks.append(Check(Test(amount(0)), True, tuple(move for take in group for move in take.failure)))
+    for i, check in enumerate(checks):
+        for move in check.failure:
+            terms.post(move.account, move.units, (REFUSE,), lasts=move.lasts, live=move.live, condition=i)
+    for move in moves:
+        if move.event != "grant" and move.event not in labels:
+            raise ValueError(f"no review of this decision ends as {move.event}")
+        events = lands if move.event == "grant" else (move.event,)
+        terms.post(move.account, move.units, events, lasts=move.lasts, live=move.live)
+    return terms.finish()
+
+
+def allocation_policy(
+    rules: Iterable[Rule], *, wait: bool = False, defer_ms: int = 0, reserve_after_ms: int | None = 0
+) -> Compiled:
+    """Compile the rules of one allocation.
+
+    An allocation keeps what it takes until the workflow changes or withdraws it, so nothing it
+    uses can expire or be handed to others in the meantime. It is tried again whenever the
+    numbers it reads change, so a refusal cannot carry a penalty.
+    """
+    checks, takes, moves = grouped(rules)
+    if any(check.failure for check in checks) or any(take.failure for group in takes.values() for take in group):
+        raise ValueError("an allocation is tried again after a refusal, so otherwise would repeat")
+    terms = Terms()
+    for i, check in enumerate(checks):
+        terms.test(i, check.test.excess, firm=check.firm)
+    for i, ((pool, key), group) in enumerate(takes.items(), len(checks)):
+        if any(take.estimate for take in group):
+            raise ValueError("only a provider call reports the usage that replaces an estimate")
+        if pool.reusable or pool.window_ms:
+            raise ValueError("an allocation keeps what it takes. Use a pool without window_ms or reusable")
+        terms.take(i, pool, key, group, firm=not wait, taken=pool.id(key))
+        for take in group:
+            terms.post(pool.id(key), take.units, ("grant",), live=pool.price is not None)
+    for move in moves:
+        if move.event != "grant" or move.lasts:
+            raise ValueError("an allocation counts for as long as it exists. Use a counter without window_ms or when")
+        if any(n < 0 for n in move.units.facts.values()):
+            raise ValueError("an allocation can be withdrawn, so it cannot add to a pool")
+        terms.post(move.account, move.units, ("grant",), live=move.live)
+    if compiled := terms.finish(defer_ms, reserve_after_ms):
+        return compiled
+    raise ValueError("empty allocation")

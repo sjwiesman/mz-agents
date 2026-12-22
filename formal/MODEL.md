@@ -107,12 +107,6 @@ A span composes two adjacent ranges. Only a completed continuation supplies the 
 3. [Freshness](spec/Freshness.tla) checks a successful observation with a finite TTL. It expires at equality. Only a demanded observation with valid earlier guards may refresh. An equal payload can restore the witness. A local seal copies an authorized answer at delivery.
 4. [Life](spec/Life.tla) covers refusal memory, continuous ownership, promotion and compensation. A maintained resource can be released on a current decision omitting it. Promotion requires the same owner and target, elapsed delay and a fresh authorization. It preserves the receipt as permanent. A [saga](../src/mz_workflows/saga.py) compensates only its own successful operations, in reverse order. Reused foreign receipts add nothing to its stack.
 
-## Quota
-
-[Lean](lean/Quota.lean) · [TLC](spec/Quota.tla) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_quota.py)
-
-At the pin, the ceiling is cumulative admitted units plus remaining active capacity. Each successful reservation charges every lane atomically. Skips, lower actual costs and expiry can reduce active usage. Cumulative debits never decrease. This keeps outstanding quotes conservative after refunds and compaction. `safe` states the bound for one lane. The resolver applies it across the whole proposal. TLC interleaves three requests with overlapping lanes, refunds and compaction.
-
 ## History
 
 [SQL](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/history.sql) · [Lean](lean/History.lean) · [TLC](spec/History.tla) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_history.py)
@@ -123,36 +117,17 @@ The [resolver model](spec/Model.tla) can physically retire any complete losing t
 
 Payload retention is a separate obligation. Keep the selected roots and their descendants, including passive edges, open operations, current receipts and refusals, and active charges. Given a retained set closed under child edges, `reachable` proves pruning preserves exactly the reachable graph. The SQL tests exercise which roots and operations the engine actually retains.
 
-## Local allocations
+## Allocations and decisions
 
-[Admission SQL](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/requests.sql) · [Accounting](lean/Capacity.lean) · [Lifecycle](spec/Hold.tla) · [Engine tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_local_actions.py)
+[Rules](../src/mz_workflows/sdk/rules.py) · [Decisions](../src/mz_workflows/runtime/ddp/program/admission.ddp) · [Allocations](../src/mz_workflows/runtime/ddp/program/allocations.ddp) · [TLC lifecycle](spec/Hold.tla) · [TLC resolution](spec/Resolution.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_ledger.py)
 
-A maintained or committed allocation action supplies positive unit counts. A partition without a configured price values each unit at 1. A configured price must be a positive integer and revalues existing positions. The confirmed target supplies the previous contributions. Per partition adjustment equals target minus previous. A failed replacement changes no contribution. An exact promotion spends zero, and withdrawing a hold applies the negative of the confirmed target. An authorized inverse has a unique commitment identity and a single access to the resource that owns the inverse. The signed prefix counts these contributions alongside final allocations. A later decrease in supply can produce negative availability without revoking any earlier decision.
+Both follow the rule in [Shared balances](#shared-balances). This section covers what differs.
 
-The combined input feed covers direct views, driver absence, readiness and supply changes. Each closed timestamp installs a synthetic revision before same-time proposals. A version read fences an in-flight decision against an intervening change. Reads of final outputs guard the corresponding decision keys. Receipts and observation fingerprints use resource versions. Inputs that can expire independently or depend on transitive producer authority require additional coverage. The [protocol](../docs/protocol.md#allocation-actions) states the registration restrictions and trust boundary.
+An allocation exists for as long as its workflow asks for it. A new target is tested as if the old one had first been given back, so a resize moves only the difference. A smaller amount always fits, even after the limit has fallen. A failed resize leaves the old target in place. Making a hold permanent moves nothing, and an undo returns everything. A refused hold is tested again at each cut and keeps no place in line. [Hold](spec/Hold.tla) checks replacement, promotion, refusal and withdrawal for two clients and a changing limit. A waiter that stays feasible is served under weak fairness. That is no promise under churn. An allocation that waits instead of failing keeps its place, which gives the stronger claims below.
 
-The resolver theorem uses separate outcomes for skip, deny and accept. A denied transaction enters the survivor history with an empty lane set. Only its selected alternative writes remain visible. The signed checkpoint lemma and the replacement identity apply independently per key. [Hold](spec/Hold.tla) checks two clients, dynamic supply, replacement, promotion, denial and withdrawal. Its usage equals the sum of confirmed contributions. A continuously feasible waiter leaves the feasible waiting state under weak fairness. The overtaking test demonstrates why this gives no guarantee against starvation under churn.
+A decision runs once for a business key. Its rules read only the pinned driver. With a review, its takes are held at the price of the grant and its additions give nobody room. The accepting label replaces them with the units at today's price. Any other label drops them. Lean `resolve_hold` checks both outcomes for every price. Acceptance honors the grant and can exceed the limit after a price move. The first eligible label wins. Retractions and later labels leave it unchanged. [Resolution](spec/Resolution.tla) varies unknown labels, ties, replacements and prices.
 
-### Final allocation and conditional publication
-
-[Allocation terms](../src/mz_workflows/sdk/app.py) · [Credit backing](../src/mz_workflows/runtime/ddp/program/admission.ddp) · [TLC accounting](spec/Capacity.tla) · [TLC resolution](spec/Resolution.tla) · [Lean](lean/Model.lean) · [Engine tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_resolution.py)
-
-The policy operates on the authoritative driver of a single final workflow. It groups consumed units N and credited units C by partition. A capacity may credit no more units than it consumes in total. Each partition applies its own price. The registered policy authorizes the transfer. Gross prerequisites exclude the proposal's own credits. Missing supply or an invalid configured price cannot justify a rejection.
-
-For each partition let U be the signed live units, H the fixed value held for pending decisions, P the current price and L the supply. Usage is `U × P + H`. The resolver evaluates a quote `[ΔU, ceiling, ΔH, P]` against earlier surviving contributions. Missing trailing fields default to zero fixed change and unit price one. A null ceiling permits an unconditional signed adjustment.
-
-| Proposal | ΔU | ΔH | Ceiling when N > 0 |
-| --- | ---: | ---: | ---: |
-| Direct decision | N − C | 0 | L − C × P |
-| Admission at price P₀ | 0 | N × P₀ | L |
-| Accept pending decision | N − C | −N × P₀ | None |
-| Release pending decision | 0 | −N × P₀ | None |
-
-For direct decisions the test `(U + N − C) × P + H ≤ L − C × P` is equivalent to `(U + N) × P + H ≤ L`. Credit-only legs have no ceiling. A fresh shortage retains only the typed fallback and spends nothing. Price or supply changes advance the limit version. An intervening conversion or release changes the signed totals tested by the next proposal, including at the same timestamp. The checkpoint stores both sums and the latest decision record.
-
-A conditional admission binds the request, proposed result, authorized view name, acceptance label and typed release alternatives. The [input projection](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/requests.sql) joins pending admissions to unique, ready view rows by admission ID and recognizes only configured text outcomes. For each positive candidate the [relay](../src/mz_workflows/runtime/prefix.py) assigns a separate ticket at the input timestamp. The first winner replaces the pending record and applies the adjustments together. The new record preserves the admission identity, request, projected row and selected answer. Retractions and later candidates leave it unchanged. Only a terminal record appears in final outputs.
-
-The application determines which row is eligible at each timestamp. For example, the [trading projection](../examples/workflows/trading/inputs.sql) admits authorized votes strictly before the deadline and emits expiry at equality. The first eligible vote precedes every timeout even if the relay lags. The hold remains charged until a winner closes. Acceptance honors the original admission and can exceed current room after revaluation. Lean checks valuation in all three states and the ordering inequality. TLC varies unknown labels, ties, replacements, repricing and compaction. [The delayed relay test](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_trading_desk.py) exercises the actual temporal filters.
+The application determines which row is eligible at each timestamp. For example, the [trading projection](../examples/workflows/trading/inputs.sql) admits authorized votes strictly before the deadline and emits expiry at equality, so the first eligible vote precedes every timeout.
 
 ### Fresh remaining quantities
 
@@ -185,7 +160,7 @@ The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) 
 
 [Design](../docs/plans/2026-12-22-ledger-admission.md) · [Rule](../src/mz_workflows/runtime/ddp/functions/decide.ddp) · [Lean rule](lean/Ledger.lean) · [Lean waiting](lean/Line.lean) · [TLC rule](spec/Ledger.tla) · [TLC waiting](spec/Line.tla) · [TLC passes](spec/Passes.tla) · [TLC workers](spec/Slots.tla) · [TLC keys and prices](spec/Book.tla) · [Tests](../tests/ddir/functions/test_ledger.py)
 
-Provider calls use this rule. Final decisions and local allocations still follow the capacity rules.
+Final decisions, allocations and provider calls all follow this rule.
 
 A condition is a signed sum of facts and balances that must be at most zero. A positive multiplier reads the high side of a balance and a negative one reads the low side.
 
@@ -213,7 +188,7 @@ A condition is a signed sum of facts and balances that must be at most zero. A p
 - What a request uses never rises after its grant. A report cannot exceed the estimate.
 - The time from a grant to its settlement does not depend on other requests.
 
-A cut decides in passes, because a provider call can depend on a final decision from the same cut. [Passes](spec/Passes.tla) numbers requests by arrival, then pass, and compares the staged engine with a single queue in that order. They agree if each pass counts the places held by waiting requests of the later passes. Those places must be tested again when the cut opens. Using the test from the last cut blocks a new request behind one that can no longer fit. TLC checks three requests over two passes. The [dataflow test](../tests/ddir/functions/ddp/passes.ddp) runs three passes with changing limits. A price move can still put an approved position over its limit, which the witness `NeverOver` shows.
+A cut decides in passes, because a provider call can depend on a final decision from the same cut. [Passes](spec/Passes.tla) numbers requests by arrival, then pass, and compares the staged engine with a single queue in that order. They agree if each pass counts the places held by waiting requests of the later passes. Those places must be tested again when the cut opens. Using the test from the last cut blocks a new request behind one that can no longer fit. Units that an allocation gives back count before the places of calls are tested. The model assumes that only calls are deferred and that every waiter holds its place. Otherwise a decision or allocation can go ahead of a new call from the same cut, or of a waiter that has no place yet. No order of grants can exceed a limit. TLC checks three requests over two passes. The [dataflow test](../tests/ddir/functions/ddp/passes.ddp) runs three passes with changing limits. A price move can still put an approved position over its limit, which the witness `NeverOver` shows.
 
 TLC runs the waiting rule for every mix of five bundles, three durations and three arrival times for three requests over two pools. The rule fails if nobody reserves, if a request reserves only the pool that is short, if an impossible request reserves, if a reservation binds requests ahead of it, or if finished work keeps its units. Neither tool reads the DDIR program. The tests compare it with a serial interpreter.
 
@@ -229,12 +204,12 @@ a newer assignment. The transport admits one definitive reply per exchange.
 ### DDIR admission order
 
 At each closed cut, guarded source changes precede proposals. Eligible
-outcomes convert or release prior holds. Fresh final proposals follow in
-ticket order. A page binds all its keys together. A permanent denial
-binds its fallback without charging a lane. A missing report parks the
-request. Local changes follow these decisions. Overlapping local requests
-defer to the first resource key on each partition. Disjoint winners
-commute. Their receipts join any source changes at the next millisecond.
+labels convert or drop prior holds. Fresh final proposals follow in ticket
+order. A page binds all its keys together. A refusal binds its fallback and
+posts only the moves of the rule that failed. A missing price or limit parks
+the request. Allocations follow in order of their place in line, and calls
+follow them. If two owners ask for one resource, only the smallest offer is tested.
+Receipts join any source changes at the next millisecond.
 
 For sampled stock the start pin must cover every retiring settlement on
 that lane. A busy purchase or a later settlement invalidates the whole

@@ -15,10 +15,10 @@ Open [127.0.0.1:8088](http://127.0.0.1:8088) after the server prints its address
 1. Select AAPL. Buy 100 shares. The order books automatically if it fits and its value is at most $100,000.
 2. Buy 1,000 shares. Near the starting price of $226, this needs review. Watch **Available to buy** fall while the booked share count stays the same.
 3. Before the minute expires, buy another 1,000 shares. The second order exceeds the $500,000 long limit including the first hold. Open **Trade history** and select the refused order to see the terms at decision time.
-4. Reject the first order. Capacity returns, and the refused order stays refused. A new order needs a new ID.
+4. Reject the first order. The room returns, and the refused order stays refused. A new order needs a new ID.
 5. Use **Load review example** to fill in another ticket. Submit it and approve after a price change. Compare the receipt with the live position. Repeat and let the next review expire.
 
-The capacity declares `price="price"` once. Both `consume` and `credit` take a share count. For example, 100 booked shares at $200 use $20,000 of room. When the price reaches $210, Materialize updates that usage to $21,000. A pending order for those same shares would still hold $20,000 until a decision.
+The pool declares `price="price"` once. Both `take` and `add` accept a share count. For example, 100 booked shares at $200 use $20,000 of room. When the price reaches $210, the engine counts that usage as $21,000. A pending order for those same shares would still hold $20,000 until a decision.
 
 The same limit applies to short positions. A sale can close a long position and open a short one. The table shows booked exposure. The ticket also accounts for pending orders. Prices can move a position over its limit after admission. The desk still allows trades that reduce it.
 
@@ -70,7 +70,7 @@ The [resolution view](inputs.sql) filters out unauthorized votes. Among votes fi
 
 - [app.py](app.py) defines the shared booking workflow. Each order ID drives a single permanent decision. The worker receives a typed row and has no database connection.
 - [inputs.sql](inputs.sql) selects the oldest undecided request per symbol by source timestamp, using the order ID to break ties. This orders the rows currently visible in Materialize. A late arrival cannot retroactively displace a previous admission. It joins the price and rules at that snapshot. Each symbol can progress independently. An admission advances the queue immediately, even during review.
-- Materialize checks both exposure changes together. A pending buy reserves its original value and grants no selling credit. Approval books at the frozen price and converts the hold to shares valued at the current mark. Rejection or expiration releases it.
+- The engine checks both exposure changes together. A pending buy reserves its original value and gives no selling room. Approval books at the frozen price and converts the hold to shares valued at the current mark. Rejection or expiration releases it.
 - [outputs.sql](outputs.sql) derives trade history, open lots, realized and unrealized profit, and gross and net exposure. FIFO uses completion order, so a pending order has no cost basis until approved. Monetary amounts are integer cents. The chart shows indicative ticks and may lead the validated price on the ticket briefly.
 - [server.py](server.py) accepts orders and votes on loopback. HTTP success only acknowledges submission. Each browser subscribes to the indexed `app.feed` view over a WebSocket. A batch includes all replacements at a closed timestamp. Reloading the page takes a fresh snapshot of the same running simulation.
 

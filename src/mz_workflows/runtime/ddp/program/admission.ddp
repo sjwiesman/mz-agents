@@ -3,7 +3,8 @@
 -- A final workflow proposes a permanent answer for a request. Its business
 -- key pairs the workflow name with the request ID. Binding that key gives
 -- one decision the exclusive right to answer for it. Admission decides
--- which keys to bind and how many seats to set aside.
+-- which keys to bind and what each decision takes from shared pools. It is
+-- the first of the three passes in ledger.ddp.
 --
 -- The input row that starts a workflow is its driver. A driver may carry
 -- a page, a bounded list of requests in a fixed order. Each request is a
@@ -19,38 +20,18 @@
 -- its own. The first decision already owns that key.
 -- Keep key ownership and the ability to pay separate throughout this file.
 
--- 1. Which supply can a decision spend?
---
--- A capacity is a limited resource such as seats. Its name is the
--- prefix shared by all flights. Each flight has its own limit and price.
--- Together (seats, 42) identify a partition, also called a lane. A source
--- is authoritative here when it is ready and has just one row for the key.
---
---   capacities      capacity prefix -> source
---   pages           workflow -> maximum number of items
---   limits_in       source key -> (prefix, amount, price)
---   authoritative   unique, ready source key -> ()
---   supply          partition -> (amount, price)
---
--- A parsed numeric limit alone cannot prove uniqueness. A second malformed
--- row may share its key. Join back to the authoritative source index before
--- admitting a price. Sampled stock contributes a physical count at unit price.
-let capacities = input "capacities" : (Text, Text);
-let pages = input "pages" : (Text, int);
-let limits_in = input "limits" : (RowKey, (Text, int, int));
-let authoritative = ready | map((s, (k, _)) -> ((s, k), ()));
-let supply = sampled + (limits_in | join(authoritative, ((_, key), ((prefix, amount, price), _)) -> ((prefix, key), (amount, price))));
-
--- 2. What does this driver own the right to propose?
+-- 1. What does this driver own the right to propose?
 --
 -- An owner pairs the workflow name with its driver key. For a page P
 -- with bookings A and B the owner is (book,P).
 -- The keys are (book,A) and (book,B). labels indexes potential review votes
--- by their source row. final_names separates permanent workflows from the
+-- by their source row. pages gives the maximum number of items for each
+-- workflow that decides a page at a time. final_names separates permanent workflows from the
 -- reactive workflows in graph.ddp, whose answers can keep changing.
 struct PageItem = { key: Text, position: int, size: int };
 let page_items = input "members" : (Owner, PageItem);
 let labels = input "labels" : (RowKey, (Text, Json));
+let pages = input "pages" : (Text, int);
 let final_names = input "final_names" : (Text, ());
 
 -- A single driver supplies its own key. For a page, compare the count of
@@ -79,7 +60,7 @@ let complete_pages = page_keys | map((page, _) -> (page, ())) | count
 let members = single_members + (page_keys(((fn, k), size), id) * complete_pages(((fn, k), size), _)
     |- ((fn, k), (fn, id)));
 
--- 3. How do we keep one reply together?
+-- 2. How do we keep one reply together?
 --
 -- A cut includes every change at one timestamp. The runtime gives each
 -- reply in that batch a number, its ticket. All answers for page P share
@@ -88,33 +69,26 @@ let members = single_members + (page_keys(((fn, k), size), id) * complete_pages(
 --   proposals_in    ticket -> Proposal with pin, size and review terms
 --   results         ticket -> (page position, encoded answer)
 --   Entry           one business key and its alternatives
---   Leg             all units moving in and out of one partition
 --
 -- Ticket 3 can be reused at another cut. A later review cites the
 -- admission ID, a lasting identifier for this proposal. Body preserves
 -- who asked and on what terms even if the driver subsequently changes.
+struct BusinessKey = { workflow: Text, key: Text };
+
+-- A proposal can hold what it takes until a reviewer votes. Its source names
+-- the input where the vote will appear.
+struct Review = { source: Text, accept: Text, request: Text };
+struct Proposal = { id: Text, pin: Epoch, size: int, review: Review, shortage: Text };
 struct Body = { owner: Owner, review: Review };
 struct Entry = { key: BusinessKey, id: Text, body: Body, success: Json, shortage: Text, pending: int };
 let proposals_in = wire_proposals;
 let results = wire_results;
 
--- 4. Can the proposed transfer create capacity?
---
--- A leg totals what one ticket takes from and returns to a partition.
--- A transfer is backed when it returns no more than it takes for each
--- kind of capacity. See functions/admission.ddp for the arithmetic.
--- Guards need every leg to identify prices that could have changed.
--- Only backed legs may compete for capacity.
-let transfer = call check_backing { terms = wire_legs };
-let legs = transfer::legs;
-let unbacked = transfer::unbacked;
-output "policy_errors" = unbacked | map((t, _) -> (t, "unbacked credit"));
-
 -- branches carries the alternatives written by the original workflow.
 -- A later reviewer can select one label but cannot submit a new price.
 let branches = wire_branches;
 
--- 5. Pair the answer with the business key at the same position.
+-- 3. Pair the answer with the business key at the same position.
 --
 --   ordered               ((book,P),2) -> (1,A), (2,B)
 --   accepted_pages        ((book,P),2) -> (ticket, proposal)
@@ -147,17 +121,17 @@ let sizes = matched_results | map((t, _) -> (t, ())) | count;
 let whole = sizes(t, n) * proposals_in(t, Proposal { size = n, .. }) |- (t, ());
 let entries = matched_results(t, entry) * whole(t, _) |- (t, entry);
 
--- 6. Has an earlier pending decision received an answer?
+-- 4. Has an earlier pending decision received an answer?
 --
 -- Suppose admission X reserved a seat subject to a review. choices maps
--- (review source, X, label) to (accept bit, result). A vote must be unique
+-- (review source, X, label) to the result. A vote must be unique
 -- and ready and select a stored label. Keep its entire body as evidence.
 struct ChoiceKey = { source: Text, admission: Text, label: Text };
-var choices : (ChoiceKey, (int, Json));
+var choices : (ChoiceKey, Json);
 let votes = labels | join(authoritative, ((s, id), ((label, body), _)) -> ((s, id, label), body));
-let resolutions = votes | join(choices, ((_, id, _), (body, (ok, result))) -> (id, (ok, result, body)));
+let resolutions = votes | join(choices, ((_, id, label), (body, result)) -> (id, (label, result, body)));
 
---   resolutions   X -> (accept bit, selected result, vote body)
+--   resolutions   X -> (label, selected result, vote body)
 --   resolved      X -> ()
 --
 -- Remove all choices of X together. A later edit to the vote cannot select
@@ -167,46 +141,15 @@ let resolved = resolutions | map((id, _) -> (id, ()));
 -- old_choices groups alternatives by admission ID to consume them all on
 -- a match. remaining_choices preserves unrelated admissions, including
 -- those with the same review source and label.
+--
+-- ledger.ddp settles what X held by the same label. Buying 50 at $1 holds
+-- $50, and a new price of $2 leaves that alone. Approval turns it into 50
+-- live units, now worth $100. Rejection just frees $50. Neither is tested
+-- again.
 let old_choices = choices | map(((s, id, label), v) -> (id, (s, label, v)));
 let remaining_choices = old_choices - (old_choices(id, v) * resolved(id, _) |- (id, v));
 
--- 7. Release the reservation before pricing new work.
---
---   holds_by_id    admission -> (partition, net units, gross amount)
---   released       every leg belonging to a resolved admission
---   converted      approved net units by partition
---   continuing     holds still awaiting review
---
--- Buying 50 at $1 holds $50. A new price of $2 leaves that reservation at
--- $50. Approval converts it to 50 live units, now worth $100. Rejection
--- just frees $50. Neither resolution requires a new admission test.
-var holds_by_id : (Text, (Partition, int, int));
-let released = holds_by_id | join(resolutions, (id, (leg, _)) -> (id, leg));
-let converted = holds_by_id | join(resolutions)
-    | filter((_, (_, (ok, _, _))) -> (ok, 1) eq)
-    | map((_, ((lane, net, _), _)) -> (lane, net));
-let continuing = holds_by_id - released;
-
--- units is the opening quantity inherited from allocations. Add approved
--- units and reconcile purchases already reflected in warehouse counts.
--- Continuing reservations retain their original cost.
-var units : (Partition, int);
-let capacity_at_open = call opening_capacity {
-    supply = supply, prior = units, converted = converted,
-    corrections = reconcile, holds = continuing
-};
-
--- 8. What does this ticket require at current prices?
---
--- One missing price makes the whole ticket wait. Known zero room
--- still lets us decide, even if the answer will be a shortage.
-let pricing = call price_requests {
-    legs = transfer::backed, proposals = proposals_in, room = capacity_at_open::room
-};
-let waiting = pricing::waiting;
-let priced = pricing::priced;
-
--- 9. Is the key already taken? Can another worker read its value?
+-- 5. Is the key already taken? Can another worker read its value?
 --
 --   decision on entry        taken_keys      published this cut
 --   Pending, no vote             yes                 no
@@ -232,53 +175,81 @@ let published = (decisions | filter((_, d : Decision) -> (d.status, () inject Pe
 --   absence   business key -> ticket that read it as missing
 --
 -- A taken key defeats a claim. A published key defeats a read of absence.
--- Add pricing and backing failures. One conflict removes the candidate
+-- One conflict removes the candidate
 -- ticket, including any otherwise independent page members.
 let claims = entries | map((t, p : Entry) -> (p.key, t));
 let absence = negatives | map((t, k) -> (k, t));
 let conflicts = (claims | join(taken_keys, (_, (t, _)) -> (t, ())))
-    + (absence | join(published, (_, (t, _)) -> (t, ()))) + waiting + unbacked | distinct;
+    + (absence | join(published, (_, (t, _)) -> (t, ()))) | distinct;
 
 -- contenders projects each complete page down to one ticket. possible
 -- removes failures already known before competing with other tickets in
--- this cut. The nested loop can therefore focus on conflicts between them.
+-- this cut.
 let contenders = entries | map((t, _) -> (t, ())) | distinct;
 let possible = contenders(t, ()) * !conflicts(t, _) |- (t, ());
 
--- 10. How can parallel rules agree with ticket order?
+-- 6. Which proposals go ahead?
 --
--- A winner gets the key even when it cannot afford the booking.
--- Only paying winners change balances. See functions/admission.ddp
--- for the rounds that settle these two decisions in ticket order.
-let admit = call admit_ordered {
-    possible = possible, claims = claims, absence = absence,
-    needs = pricing::needs, priced = priced
+-- The rules arrive with the proposal. functions/decide.ddp takes tickets in
+-- order, and tests each against the balances its predecessors leave. Room is
+-- one seat. Tickets 1 and 2 both claim key A. Ticket 1 needs two seats and
+-- the others one.
+--
+--   ticket   claims   seats   verdict
+--     1        A        2     refused, and binds A to its shortage answer
+--     2        A        1     conflicted, leaves no trace and runs again
+--     3        B        1     granted
+--
+-- A missing price leaves the whole ticket unknown, even if another of its
+-- rules already fails. The refusal would be permanent.
+--
+--   decision_line    request -> time of the reply
+--   decision_terms   what its rules test and move, see functions/rules.ddp
+let decision_rules = wire_decision_rules(t, policy) * possible(t, _) |- (t, policy)
+    | flatmap((t, p : Policy) -> (t, p.terms) cap_list) | map((t, rule) -> (t inject Proposed, rule));
+let decision_terms = call read_rules { asked = decision_rules, facts = facts, unpriced = unpriced };
+let decision_line = possible | map((t, _) -> ((), t)) | join(reply_time, (_, (t, now)) -> (t inject Proposed, now));
+let deciding_now = call decide {
+    asks = decision_line, blocked = decision_terms::blocked, facts = facts, balances = opening,
+    fact_terms = decision_terms::fact_terms, account_terms = decision_terms::account_terms,
+    moves = decision_terms::moves,
+    reservers = decision_line | filter((_, _) -> 0) | map((p, _) -> (p, ())), lasting = lasting,
+    reserved = ahead,
+    claims = claims(k, t) * possible(t, _) |- (k, t inject Proposed),
+    absence = absence(k, t) * possible(t, _) |- (k, t inject Proposed)
 };
+let unpriced_tickets = deciding_now::unknown(Proposed(t), _) |- (t, ());
+let paying = deciding_now::granted(Proposed(t), _) |- (t, ());
+let losses = deciding_now::refused(Proposed(t), _) |- (t, ());
 
--- 11. What survives the cut?
+-- 7. What survives the cut?
 --
---   booked_units   immediate net units by partition
---   paid_entries   winning business keys whose success path fits
---   pending_ids    ticket -> admission awaiting review
---   locked         admission -> (lane, net units, fixed gross)
+--   paid_entries       winning business keys whose rules pass
+--   pending_ids        request -> admission awaiting review
+--   decision_moves     ((account, side), amount) for the later passes
+--   decision_posts     ((account, price), (units, duration)) that count now
+--   decision_holds     admission -> (account, amount) held until the vote
+--   decision_endings   admission -> postings for the ways it can end
 --
--- A pending leg must be reserved once. This join relies on one pending ID
--- row per ticket. pending_ids projects paid entries without deduplication.
--- Multiple pending members sharing an ID would repeat the reservation.
-let booked_units = priced | filter((_, leg : PricedLeg) -> (leg.pending, 0) eq)
-    | join(admit::paying, (_, (leg : PricedLeg, _)) -> (leg.lane, leg.net));
-let paid_entries = entries(t, proposal) * admit::paying(t, _) |- (t, proposal);
+-- A refused ticket can post too. Its penalty names the condition that failed,
+-- so a request refused only for its earlier strikes adds no strike.
+let paid_entries = entries(t, proposal) * paying(t, _) |- (t, proposal);
 let pending_ids = paid_entries | filter((_, p : Entry) -> (p.pending, 1) eq)
-    | map((t, p : Entry) -> (t, p.id));
-let locked = priced | join(pending_ids, (_, (leg : PricedLeg, id)) -> (id, (leg.lane, leg.net, leg.gross)));
-
---   closing_holds   old outstanding holds plus newly locked amounts
---   closing_units   opening units plus immediate net changes
---
--- These are different dimensions. A price change revalues closing_units
--- but leaves the gross amount of a continuing reservation untouched.
-let closing_holds = continuing + locked;
-set holds_by_id = closing_holds;
+    | map((t, p : Entry) -> (t inject Proposed, p.id inject Review));
+let happened = (deciding_now::granted | map((p, _) -> ((p, (0, 0)), ())))
+    + (deciding_now::failed | map((p, c) -> ((p, (2, c)), ())));
+let decision_moves = decision_terms::moves | map((p, (cause, a, side, n)) -> ((p, cause), ((a, side), n)))
+    | join(happened, (_, (move, _)) -> move);
+let decision_posts = decision_terms::postings
+    | filter((_, (rule : Rule, _)) -> ((rule.event, "grant") eq, (rule.event, "refuse") eq) any)
+    | map((p, (rule : Rule, _)) -> ((p, ((rule.event, "grant") eq, (0, 0), (2, rule.condition)) select),
+        ((rule.name, rule.rate), (rule.units, rule.lasts))))
+    | join(happened, (_, (post, _)) -> post);
+let decision_holds = decision_terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") eq)
+    | join(pending_ids, (_, ((rule : Rule, n), h)) -> (h, (rule.name, n)));
+let decision_endings = decision_terms::postings
+    | filter((_, (rule : Rule, _)) -> ((rule.event, "held") ne, (rule.event, "grant") ne, (rule.event, "refuse") ne) all)
+    | join(pending_ids, (_, ((rule, _), h)) -> (h, rule));
 
 -- An acceptance chooses the stored success. Each release label has its
 -- own stored alternative. The releases output stream (a tail) preserves
@@ -289,17 +260,16 @@ let pending_entries = paid_entries | filter((_, p : Entry) -> p.pending);
 -- pending_entries gives each acceptance its proposed value. Both kinds of
 -- choice need a unique (source, ID, label) so one vote yields one outcome.
 let accept = pending_entries | map((_, p : Entry) ->
-    ((p.body.review.source, p.id, p.body.review.accept), (1, p.success)));
+    ((p.body.review.source, p.id, p.body.review.accept), p.success));
 let releases = branches | join(pending_entries, (_, ((label, v), p : Entry)) ->
-    ((p.body.review.source, p.id, label), (0, v)));
-output "releases" = releases | map(((_, id, label), (_, v)) -> ((id, label), v));
+    ((p.body.review.source, p.id, label), v));
+output "releases" = releases | map(((_, id, label), v) -> ((id, label), v));
 set choices = (remaining_choices | map((id, (s, label, v)) -> ((s, id, label), v)))
     + releases + accept;
 
--- losses are winners that could not pay. They bind the shortage immediately,
+-- losses are proposals that a rule refused. They bind the shortage immediately,
 -- even when success would have required review. Stamp new admissions with
 -- reply_time, including both members of a page in the same cut.
-let losses = admit::winners - admit::paying;
 let denied_entries = entries | join(losses, (_, (p : Entry, _)) ->
     ((), (p.key, p.id, (p.body.owner, ("", "", "")), p.shortage, 0)));
 let successful = paid_entries | map((_, p : Entry) ->
@@ -312,7 +282,7 @@ let admitted = successful + denied_entries | join(reply_time, (_, ((k, id, body,
     (k, Decision { id, start = now, body, value,
         status = (pending, () inject Pending, () inject Final) select, end = now }));
 
--- 12. Which time belongs on a resolved decision?
+-- 8. Which time belongs on a resolved decision?
 --
 -- A vote can already exist when a choice first enters feedback. Derive the
 -- time from the resolution itself. There need be no worker return or new
@@ -352,18 +322,7 @@ output "bindings" = bindings_now | map((key, d : Decision) ->
 let terminal = bindings_now | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
     | map((k, Decision { value, .. }) -> (k, value));
 
--- 13. What can local allocations still spend?
---
--- Combine the purchased units with the holds still under review.
--- Allocations applies local changes before feeding units back.
-let balances_after_booking = call after_bookings {
-    supply = supply, opening = capacity_at_open::opening,
-    booked = booked_units, holds = closing_holds
-};
-let closing_units = balances_after_booking::closing_units;
-let preliminary = balances_after_booking::preliminary;
-
--- 14. Which owners should the scheduler leave alone?
+-- 9. Which owners should the scheduler leave alone?
 --
 -- A single bound member suppresses its entire page without waiting for a
 -- mirror round trip. An unsupported page with no valid members is malformed
@@ -389,7 +348,7 @@ let still_parked = parked(unit, owner) * !revision(unit, _) |- (unit, owner);
 -- still_parked preserves earlier owners while the tracked sources are
 -- quiet. asleep_final adds owners that learned of an unavailable price in
 -- this very cut. A parked owner need not have a binding yet.
-let asleep_final = still_parked + (waiting | join(owners, (_, (_, o)) -> ((), o))) | distinct;
+let asleep_final = still_parked + (unpriced_tickets | join(owners, (_, (_, o)) -> ((), o))) | distinct;
 set parked = asleep_final;
 
 -- eligible subtracts malformed and suppressed rows from usable drivers.
@@ -401,10 +360,10 @@ let eligible = driving - malformed - (driving | join(suppressed, (o, (v, _)) -> 
 let blocked_workflows = blocked_drivers - (blocked_drivers(fn, ()) * final_names(fn, _) |- (fn, ()));
 
 -- Place in the program
---   deployment and sources   capacities, pages, limits, members and labels
---   intake and resolver      proposals, results, terms and surviving owners
---   samples                  physical supply and reconciled charges
---   guards                   uses the legs here and supplies negative reads
---   allocations              takes preliminary room and finishes the balances
+--   deployment and sources   pages, members and labels
+--   intake and resolver      proposals, results, rules and surviving owners
+--   ledger                   supplies balances and settles each review
+--   guards                   supplies negative reads
+--   allocations and calls    decide after this pass
 --   nodes and graph          use bound drivers, eligible work and final values
---   pump                     follows policy_errors, releases and bindings
+--   pump                     follows releases and bindings

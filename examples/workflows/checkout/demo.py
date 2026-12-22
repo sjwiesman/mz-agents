@@ -34,7 +34,7 @@ async def main():
             )
 
         def room():
-            return dict(demo.rows("SELECT partition_key, available FROM capacity_usage"))
+            return dict(demo.rows("SELECT pool_key, available FROM pool_balances"))
 
         async def expect(key, status):
             async with asyncio.timeout(45):

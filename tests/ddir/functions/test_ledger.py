@@ -865,39 +865,3 @@ def test_rules_that_make_no_sense():
         wallet.add("ann", -3)
     with pytest.raises(ValueError, match="needs a view"):
         Pool("room", limit="ceiling")
-
-
-# The installed functions, reproduced by the new one.
-
-BOTH = source("types", "functions/totals", "functions/admission")
-
-
-def test_contains_installed_booking_order():
-    """The same winners and payers as admit_ordered, including conflicting keys and reviews."""
-    program = BOTH + source("functions/decide") + (CALLERS / "parity_order.ddp").read_text()
-
-    async def main():
-        rng = Random(42)
-        async with server(program, ("possible", "claims", "absence", "priced", "room")) as db:
-            before = []
-            for _ in range(60):
-                rooms = {("seats", k): rng.randrange(-2, 10) for k in "xy"}
-                prices = {k: rng.randint(1, 3) for k in rooms}
-                rows = [("room", Update(k, v)) for k, v in rooms.items()]
-                for ticket in range(1, 13):
-                    rows.append(("possible", Update(ticket)))
-                    rows.extend(("claims", Update(("book", k), ticket)) for k in rng.sample("ABCDEFGHIJKLMN", 2))
-                    if rng.random() < 0.3:
-                        rows.append(("absence", Update(("book", rng.choice("AB")), ticket)))
-                    pending = rng.randrange(2)
-                    for lane in rng.sample(list(rooms), rng.randint(1, 2)):
-                        debit, credit, price = rng.randrange(4), rng.randrange(3), prices[lane]
-                        row = (lane, debit * price, debit - credit, pending, price, rooms[lane])
-                        rows.append(("priced", Update(ticket, row)))
-                await db.advance([(c, Update(u.key, u.value, -1)) for c, u in before] + rows)
-                before = rows
-                for old, new in (("winners", "decided"), ("paying", "granted")):
-                    a, b = await db.peek(old, db.epoch), await db.peek(new, db.epoch)
-                    assert set(a) == set(b)
-
-    asyncio.run(main())

@@ -4,26 +4,11 @@ import asyncio
 from time import perf_counter
 
 from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.programs import source
-from mz_workflows.runtime.server import pulse, server
+from mz_workflows.runtime.server import server
 from mz_workflows.sdk.rules import UNIT, Pool
 from tests.ddir.functions.serial import INPUTS, LEDGER, View, request
 
 from .probes import summary
-
-INSTALLED = (
-    source("types", "functions/totals", "functions/admission")
-    + """
-let possible = input "possible" : (Ticket, ());
-let priced = input "priced" : (Ticket, PricedLeg);
-let admit = call admit_ordered {
-    possible = possible, claims = possible | filter((_, _) -> 0) | map((t, _) -> (("", ""), t)),
-    absence = possible | filter((_, _) -> 0) | map((t, _) -> (("", ""), t)),
-    needs = priced | map((t, leg : PricedLeg) -> (leg.lane, t)), priced = priced
-};
-output "paying" = admit::paying;
-"""
-)
 
 
 async def timed(db, rows, at):
@@ -60,23 +45,17 @@ async def waiting(n, reserve_after_ms):
 async def burst(n):
     """Decide n new requests on one pool in one cut. Half fit."""
     room = Pool("room", limit=n // 2)
-    general, installed = [], []
-    async with server(LEDGER, INPUTS) as db, server(INSTALLED, ("possible", "priced")) as old:
+    samples = []
+    async with server(LEDGER, INPUTS) as db:
         await db.advance([("facts", Update(UNIT, 1))])
         for t in range(6):
             rows = []
             for i in range(n):
                 rows.extend(request(f"{t}/{i:06}", [room.take(f"{t}", 1)], defer_ms=i))
-            general.append(await timed(db, rows, db.epoch + 1))
-            rows = []
-            for i in range(n):
-                rows.extend(pulse("possible", i, (), old.epoch + 1))
-                rows.extend(pulse("priced", i, (("room", f"{t}"), 1, 1, 0, 1, n // 2), old.epoch + 1))
-            installed.append(await timed(old, rows, old.epoch + 1))
-            assert len(await old.peek("paying", old.epoch)) == n // 2
+            samples.append(await timed(db, rows, db.epoch + 1))
         balances = {r.key: r.value for r in await db.peek("balances", db.epoch)}
         assert balances == {f"room/{t}": n // 2 for t in range(6)}
-    return summary(general[1:]), summary(installed[1:])
+    return summary(samples[1:])
 
 
 async def main():
@@ -85,9 +64,9 @@ async def main():
     for n in (100, 1000, 10000):
         for reserve_after_ms in (None, 0):
             print(n, reserve_after_ms, *await waiting(n, reserve_after_ms), flush=True)
-    print("burst  general  installed")
+    print("burst  cut")
     for n in (10, 100, 400):
-        print(n, *await burst(n), flush=True)
+        print(n, await burst(n), flush=True)
 
 
 if __name__ == "__main__":

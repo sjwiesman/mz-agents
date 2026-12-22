@@ -98,9 +98,9 @@ struct BranchValue = { label: Text, value: Json };
 -- outer shape, AssignmentId -> (ordinal, handle, payload). Tagging before
 -- union means an end and a read claiming the same ordinal remain detectable.
 enum Fact = EndFact EndSite | SpanFact SpanSite | LinkFact LinkSite | HitFact HitSite
-    | ReadFact ReadInput | IntentFact WireIntent | RuleFact RuleInput | QuoteFact QuoteInput
+    | ReadFact ReadInput | IntentFact WireIntent | RuleFact RuleInput | StockFact StockInput
     | HiddenFact (WaitGroup, int) | UseFact (WaitGroup, UseSite) | ObservationFact (WaitGroup, WireIntent) | ReverseFact Reversal | FinalFact DecisionSite | CachedFact CachedSpan | RepeatedFact RepeatedRead | ItemFact ItemValue
-    | LegFact LegInput | BranchFact BranchValue;
+    | BranchFact BranchValue;
 
 -- Call structure. A fresh child brings its own end. A hit carries a reference
 -- on the caller. A cached range also supplies the boundary used in validation.
@@ -143,8 +143,8 @@ let declaring = input "intent" : (AssignmentId, (int, Text, WireIntent))
 -- the same call handle, even though their ordinals must differ.
 let rules_in = input "rule" : (AssignmentId, (int, Text, RuleInput))
     | map((id, (i, h, v)) -> (id, (i, h, v inject RuleFact)));
-let amounts_in = input "quote" : (AssignmentId, (int, Text, QuoteInput))
-    | map((id, (i, h, v)) -> (id, (i, h, v inject QuoteFact)));
+let stock_in = input "stock" : (AssignmentId, (int, Text, StockInput))
+    | map((id, (i, h, v)) -> (id, (i, h, v inject StockFact)));
 
 -- Group evidence. For a pending pair with the effect already complete and
 -- the observation missing, the two rows are HiddenFact and ObservationFact.
@@ -168,14 +168,11 @@ let inverse_sites = input "reverse" : (AssignmentId, (int, Text, Reversal))
 --
 --   deciding     one proposal and its review terms
 --   items_in     a result per business position
---   legs_in      a debit or credit against a partition
 --   choices_in   alternatives a later reviewer may select
 let deciding = input "proposal" : (AssignmentId, (int, Text, DecisionSite))
     | map((id, (i, h, v)) -> (id, (i, h, v inject FinalFact)));
 let items_in = input "item" : (AssignmentId, (int, Text, ItemValue))
     | map((id, (i, h, v)) -> (id, (i, h, v inject ItemFact)));
-let legs_in = input "leg" : (AssignmentId, (int, Text, LegInput))
-    | map((id, (i, h, v)) -> (id, (i, h, v inject LegFact)));
 let choices_in = input "branch" : (AssignmentId, (int, Text, BranchValue))
     | map((id, (i, h, v)) -> (id, (i, h, v inject BranchFact)));
 
@@ -191,7 +188,7 @@ let choices_in = input "branch" : (AssignmentId, (int, Text, BranchValue))
 -- would lose everything. Reading only the old one would drop ordinal 4.
 var inbox : (AssignmentId, (int, Text, Fact));
 let arrived = repeated_reads + cached_spans + endings + intervals_in + linking + hits_in + reading + declaring
-    + rules_in + amounts_in + withholding + observing + using_receipt + inverse_sites + deciding + items_in + legs_in + choices_in;
+    + rules_in + stock_in + withholding + observing + using_receipt + inverse_sites + deciding + items_in + choices_in;
 let staged = inbox + (arrived(id, v) * evaluating(id, _) |- (id, v));
 set inbox = staged(id, v) * !wire_done(id, _) |- (id, v);
 
@@ -336,15 +333,15 @@ let wire_receipt_uses = consumed_sites((t, h), (p, d, op, status, _)) * live_sit
     |- ((t, q, d), (p, op, status)) | filter((_, (_, _, s)) -> (s, 0) ne)
     | map((k, (p, op, _)) -> (k, (p, op)));
 
--- Rules and quantities travel with the selected question. For an inverse,
+-- Rules and stock purchases travel with the selected question. For an inverse,
 -- recover the acquisition from the earned forward site and pair it with
 -- the inverse's own resource and target. No worker-supplied receipt can
 -- stand in for that acquisition.
 let wire_rules = completed_stream((t, h), (_, RuleFact(v))) * live_sites((t, h), q) |- (t, (q, v));
-let wire_quotes = completed_stream((t, h), (_, QuoteFact(v))) * live_sites((t, h), q) |- (t, (q, v));
+let wire_stock = completed_stream((t, h), (_, StockFact(v))) * live_sites((t, h), q) |- (t, (q, v));
 
 --   wire_rules          ticket -> (question, RuleInput)
---   wire_quotes         ticket -> (question, QuoteInput)
+--   wire_stock          ticket -> (question, StockInput)
 --   acquisitions_at     (call, forward site) -> Acquisition
 --   wire_compensations  ticket -> (question, resource, target, acquisition)
 let acquisitions_at = saga_earned((k, _), (f, a)) |- ((k, f), a);
@@ -356,7 +353,7 @@ let wire_compensations = reversals((t, h), (p, f)) * acquisitions_at(((t, h), f)
 --
 -- ticket_pins recovers (7, driver arguments) from closing. The proposal uses
 -- the driver arguments as the request for review only when a review source
--- exists. Page results, legs and alternatives keep the same ticket throughout
+-- exists. Page results, rules and alternatives keep the same ticket throughout
 -- admission, so one conflicting member can defeat the entire proposal.
 let ticket_pins = closing | map(((_, pin), (t, _, _, (_, args))) -> (t, (pin, args)));
 let wire_proposals = final_sites((t, h), (id, n, source, accept, shortage)) * selected_sites((t, h), _)
@@ -365,13 +362,14 @@ let wire_proposals = final_sites((t, h), (id, n, source, accept, shortage)) * se
 
 --   wire_proposals   3 -> (X, pin 7, size 2, review terms, shortage)
 --   wire_results     3 -> (1, first value), (2, second value)
---   wire_legs        3 -> position and signed policy terms
+--   wire_decision_rules   3 -> Policy
 --   wire_branches    3 -> (release label, alternative value)
 --
 -- Only the result position identifies which page member gets the value.
 -- The order of arrival across the input channels has no such meaning.
 let wire_results = completed_stream((t, h), (_, ItemFact(v))) * selected_sites((t, h), _) |- (t, v);
-let wire_legs = completed_stream((t, h), (_, LegFact(v))) * selected_sites((t, h), _) |- (t, v);
+let wire_decision_rules = completed_stream((t, h), (_, RuleFact((_, _, _, policy)))) * selected_sites((t, h), _)
+    * final_tickets(t, _) |- (t, policy);
 let wire_branches = completed_stream((t, h), (_, BranchFact(v))) * selected_sites((t, h), _) |- (t, v);
 
 -- Place in the program

@@ -51,12 +51,12 @@ app = App("trading")
 # inputs.sql exposes the oldest undecided order per symbol. An admission
 # advances the queue even if a reviewer still needs to answer.
 requests = app.view("app.next_requests", "id", Trade)
-limits = app.view("app.limits", "side", Limit)
+limits = app.view("app.limits", "side", Limit, live=["price", "ceiling"])
 resolutions = app.view("app.trade_resolutions", "admission_id", Resolution)
 
 # Each side has a monetary ceiling and a price per share. Materialize
 # reprices the booked shares as the price changes, even when no trade runs.
-room = app.capacity(over=limits, limit="ceiling", price="price")
+room = app.pool("room", over=limits, limit="ceiling", price="price")
 
 
 def exposure(trade: Trade):
@@ -65,17 +65,17 @@ def exposure(trade: Trade):
     # With a limit of 100 in each direction, buying 20 shares at 1 leaves
     # 80 on ABC/buy and 120 on ABC/sell. A sale reverses the two roles.
     side, opposite = ("/buy", "/sell") if trade.quantity > 0 else ("/sell", "/buy")
-    # Both legs count shares. The capacity's price field converts them to
+    # Both rules count shares. The pool's price field converts them to
     # cents, so the policy never has to multiply by the current price.
     shares = abs(trade.quantity)
-    yield room.consume(trade.symbol + side, shares)
-    yield room.credit(trade.symbol + opposite, shares)
+    yield room.take(trade.symbol + side, shares)
+    yield room.add(trade.symbol + opposite, shares)
 
 
-# Each order ID gets one binding. Materialize checks the allocation against
+# Each order ID gets one binding. The engine checks the rules against
 # competing orders at admission. Python never reads a balance and writes
 # back a new one, which would let two buyers spend the same room.
-@app.workflow(over=requests, reads=[resolutions], final=True, allocation=exposure)
+@app.workflow(over=requests, reads=[resolutions], final=True, rules=exposure)
 async def book(ctx: Ctx, trade: Trade) -> Receipt:
     review = None
     if trade.review_ms:
@@ -90,6 +90,6 @@ async def book(ctx: Ctx, trade: Trade) -> Receipt:
             accept="approved",
             release={"rejected": trade.receipt("rejected"), "expired": trade.receipt("expired")},
         )
-    # A refusal is final for this ID even if capacity opens up later.
+    # A refusal is final for this ID even if room opens up later.
     # A pending review publishes its result only when answered or expired.
     return ctx.finalize(trade.receipt("booked"), otherwise=trade.receipt("insufficient"), pending=review)

@@ -51,24 +51,18 @@ let edits = row_edits + readiness_edits | distinct;
 
 -- 2. What did this proposal depend on?
 --
---   explicit_reads  ticket -> (source, key)
---   implicit_reads  ticket -> (capacity source, partition key)
+--   dependencies  ticket -> (source, key)
 --
--- A ticket is the position of a reply in this batch. A booking may
--- spend several kinds of capacity. Each part of the request that uses
--- one partition, such as seats on flight 42, is a leg.
---
--- A worker may never ask for a price itself. Charging a leg against a limit
--- still relies on that partition. Include it once even for several legs.
+-- A ticket is the position of a reply in this batch. Only what the worker
+-- read counts. The engine looks up the prices and limits in a rule itself, at
+-- the moment it decides, so a change there never makes a proposal stale.
 let final_reads = wire_final_reads;
-let explicit_reads = final_reads(t, ((s, k), _)) * tracked(s, _) |- (t, (s, k));
-let implicit_reads = legs(t, ((prefix, key), _, _)) * capacities(prefix, s) |- (t, (s, key));
 
 -- A negative read records that a lookup found no row. final_reads keeps
 -- the missing bit so we can check that absence again below.
 -- dependencies ignores it. An insertion can invalidate absence just as
 -- a deletion can invalidate a value.
-let dependencies = explicit_reads + implicit_reads | distinct;
+let dependencies = final_reads(t, ((s, k), _)) * tracked(s, _) |- (t, (s, k)) | distinct;
 
 -- Reverse the index so one edit meets every interested ticket.
 --
@@ -97,6 +91,5 @@ let negatives = final_reads(t, ((s, k), 1)) * by_name(s, fn) |- (t, (fn, k)) | d
 -- Place in the program
 --   inputs       rows, blocked_sources and workflow output names
 --   intake       reads and the assignment pin of each final proposal
---   admission    policy legs and the sources behind their capacities
 --   resolver     consumes edits and checks
 --   admission    also tests negatives against business keys

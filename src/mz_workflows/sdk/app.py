@@ -10,8 +10,8 @@ from typing import Any, get_args, get_origin, get_type_hints
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol.framed import digest, same
-from mz_workflows.sdk.policy import NO_RULES, CallRules, Observable, integer, receipt_type
-from mz_workflows.sdk.rules import FACT, RELEASE, CallPolicy, Counter, Pool, Row, Rule
+from mz_workflows.sdk.policy import NO_RULES, Observable, RuleSet, integer, receipt_type
+from mz_workflows.sdk.rules import FACT, LIVE_POST, POST, RELEASE, Compiled, Counter, Pool, Row, Rule
 from mz_workflows.sdk.spans import Transition
 
 DEFAULT_TIMEOUT_MS = 10_000
@@ -38,38 +38,6 @@ class View:
     def live(self, key: str) -> Row:
         """The row's live fields when the engine decides, which may differ from what the worker read."""
         return Row(self.name, key, self.fields)
-
-
-@dataclass(frozen=True)
-class Capacity:
-    """Each unit costs the current partition price, or one if no price field is declared."""
-
-    over: View | Observable[int]
-    limit: str | None
-    price: str | None = None
-
-    @property
-    def prefix(self) -> str:
-        return "capacity/" + digest("capacity", [self.over.name, self.limit, self.price]) + "/"
-
-    def consume(self, key: str, units: int) -> Demand:
-        return Demand(self, key, units)
-
-    def credit(self, key: str, units: int) -> Demand:
-        return Demand(self, key, units, credit=True)
-
-
-@dataclass(frozen=True)
-class Demand:
-    capacity: Capacity
-    key: str
-    units: int
-    credit: bool = False
-
-    def __post_init__(self):
-        if not isinstance(self.key, str) or not self.key:
-            raise ValueError("expected a nonempty capacity key")
-        integer(self.units, minimum=1)
 
 
 class EffectFailed(Exception):
@@ -113,22 +81,22 @@ class Action[T, R]:
     result: TypeAdapter[R]
 
     timeout_ms: int
-    rules: CallRules = NO_RULES
+    rules: RuleSet = NO_RULES
     types: tuple[Any, Any] | None = None
     updater: Callable | None = None
     remover: Callable | None = None
     compensator: Callable | None = None
     inverse_of: Action | None = None
-    allocation: Callable[[T], Iterable[Demand]] | None = None
     applied_by: Action | None = None
 
     @property
     def local(self) -> bool:
-        return self.allocation is not None or (self.inverse_of is not None and self.inverse_of.allocation is not None)
+        """The engine carries out an allocation itself, so it has no handler. Neither does its inverse."""
+        return self.inverse_of.local if self.inverse_of else self.body is None
 
     async def invoke(self, ctx: ActionCtx, target: T | None, previous: T | None, receipt: R | None):
         if self.local or self.body is None:
-            raise ValueError("allocations execute in Materialize")
+            raise ValueError("the engine carries out allocations")
         if target is None:
             if not self.remover:
                 raise ValueError("missing undo handler")
@@ -217,7 +185,7 @@ class Function:
     committed: tuple[Action, ...] = ()
     final: bool | FinalPage = False
     element: TypeAdapter[Any] | None = None
-    allocation: Callable[..., Iterable[Demand]] | None = None
+    rules: RuleSet = NO_RULES
 
     @property
     def compensating(self) -> bool:
@@ -260,8 +228,8 @@ class App:
             raise ValueError("a build is required")
         self.build = build
         self.views: dict[str, View] = {}
-        self.capacities: dict[str, Capacity] = {}
         self.pools: dict[str, Pool] = {}
+        self.samplers: dict[str, Observable[int]] = {}
         self.counters: dict[str, Counter] = {}
         self.functions: dict[str, Function] = {}
         self.actions: dict[str, Action] = {}
@@ -300,7 +268,7 @@ class App:
         self,
         name: str,
         *,
-        over: View | None = None,
+        over: View | Observable[int] | None = None,
         limit: str | int = 0,
         price: str | None = None,
         window_ms: int = 0,
@@ -311,8 +279,18 @@ class App:
         The limit is a number, or a field of the view in over that is read at the pool's key.
         A pool without a limit starts empty. What a request takes comes back after window_ms,
         or as soon as the request ends if the pool is reusable.
+
+        If over is an observable, the engine calls it with the pool's key to learn how much
+        there is, and counts again after each purchase. Such a pool takes no other options.
         """
         self._name(name)
+        if isinstance(over, Observable):
+            self._sampled(over)
+            if limit or price or window_ms or reusable:
+                raise ValueError("a sampled pool takes no other options")
+            self.pools[name] = Pool(name, sampled=True)
+            self.samplers[name] = over
+            return self.pools[name]
         integer(window_ms)
         if reusable and window_ms:
             raise ValueError("a pool is reusable or has a window")
@@ -340,43 +318,67 @@ class App:
         self.counters[name] = Counter(name, window_ms)
         return self.counters[name]
 
-    def call_policy(self, call: Action | Observable, *args: Any, release: bool = False) -> CallPolicy | None:
-        """Evaluate the rules of one exact request and check that they use only registered names."""
-        policy = call.rules.compile(*args, release=release)
+    def _sampled(self, over: Observable):
+        if self.observables.get(over.name) is not over:
+            raise ValueError("expected a registered observable")
+        if over.ttl_ms is None or over.rules.policy is not None:
+            raise ValueError("a sampled pool needs an observable with a TTL and no rules")
+        hints = get_type_hints(over.body)
+        args = tuple(hints[k] for k in inspect.signature(over.body).parameters)
+        if args != (str,) or hints["return"] is not int:
+            raise ValueError("a sampled pool needs an observable that maps (key: str) to int")
+
+    def call_policy(self, call: Action | Observable, *args: Any, release: bool = False) -> Compiled | None:
+        """Evaluate the rules of one exact provider call."""
+        policy = call.rules.call(*args, release=release)
+        self._registered(policy)
+        return policy
+
+    def decision_policy(self, fn: Function, raw: str, accept: str = "", release: Iterable[str] = ()) -> Compiled | None:
+        """Evaluate the rules of one final decision. The labels name the ways a review can end."""
+        if fn.rules.policy is None:
+            return None
+        (driver,) = fn.arguments(raw)
+        policy = fn.rules.decision(driver, accept, release)
+        self._registered(policy)
+        return policy
+
+    def allocation_policy(self, action: Action, target: Any) -> Compiled:
+        """Evaluate the rules of one exact allocation."""
+        policy = action.rules.allocation(target)
+        self._registered(policy)
+        pools = {t.name.split("/", 1)[0] for t in policy.terms if t.part in (POST, LIVE_POST)} & set(self.pools)
+        sampled = {name in self.samplers for name in pools}
+        if sampled and sampled != {action.applied_by is not None}:
+            raise ValueError("sampled pools require applied_by and cannot mix with other pools")
+        counted = {t.name for t in policy.terms if t.part == FACT and t.name.startswith("@")}
+        if counted - {"@" + t.name for t in policy.terms if t.part == POST}:
+            raise ValueError("take from a sampled pool to learn its count")
+        return policy
+
+    def _registered(self, policy: Compiled | None):
         for term in policy.terms if policy else ():
             if term.part != FACT:
                 name = term.name.removeprefix(RELEASE).split("/", 1)[0]
                 if name not in self.pools and name not in self.counters:
                     raise ValueError(f"unknown pool or counter: {name}")
-        return policy
 
-    def capacity(self, *, over: View | Observable[int], limit: str | None = None, price: str | None = None) -> Capacity:
-        if isinstance(over, View):
-            if self.views.get(over.name) is not over:
-                raise ValueError("unknown capacity view")
-            field = over.model.model_fields.get(limit) if limit else None
-            if field is None or field.annotation is not int:
-                raise ValueError("capacity requires an integer limit field")
-        else:
-            if self.observables.get(over.name) is not over or limit is not None:
-                raise ValueError("expected a registered quantity observable without a limit field")
-            if over.ttl_ms is None or over.rules.policy is not None:
-                raise ValueError("quantity reads require a TTL and cannot have rules")
-            hints = get_type_hints(over.body)
-            args = tuple(hints[k] for k in inspect.signature(over.body).parameters)
-            if args != (str,) or hints["return"] is not int:
-                raise ValueError("quantity reads require (key: str) -> int")
-        if price is not None:
-            field = over.model.model_fields.get(price) if isinstance(over, View) else None
-            if not field or field.annotation is not int:
-                raise ValueError("capacity requires an integer price field on a view")
-        if any(c.over is over and c.limit == limit and c.price != price for c in self.capacities.values()):
-            raise ValueError("a capacity field must have one valuation policy")
-        capacity = Capacity(over, limit, price)
-        return self.capacities.setdefault(capacity.prefix, capacity)
+    def allocation(
+        self,
+        *,
+        key: Callable[[Any], str] | None = None,
+        applied_by: Action | None = None,
+        wait: bool = False,
+        defer_ms: int = 0,
+        reserve_after_ms: int | None = 0,
+    ):
+        """Register the rules of something the engine sets aside itself.
 
-    def allocation(self, *, key: Callable[[Any], str] | None = None, applied_by: Action | None = None):
-        """An applied allocation inherits the identity of its one definitive provider action."""
+        If a pool is short the allocation fails, or waits if wait is set. A failed hold is
+        tried again when the numbers it reads change. defer_ms and reserve_after_ms work as
+        for observable and apply while it waits. An allocation with applied_by takes its key
+        from the provider action that will use what was set aside.
+        """
         if applied_by is not None:
             if (
                 key is not None
@@ -411,45 +413,12 @@ class App:
             if applied_by and (not applied_by.types or applied_by.types[0] != payload):
                 raise ValueError("allocation and provider must take the same target")
             target = TypeAdapter(payload)
-            action = Action(name, key, None, target, target, 0, allocation=body, applied_by=applied_by)
+            rules = RuleSet(body, defer_ms, reserve_after_ms, wait)
+            action = Action(name, key, None, target, target, 0, rules, applied_by=applied_by)
             self.actions[name] = action
             return action
 
         return register
-
-    def demands(self, action: Action, raw: str) -> dict[tuple[str, str], int] | None:
-        """Return the totals of a registered action policy for inspection."""
-        terms = self.requirements(action, raw)
-        if terms is None:
-            return None
-        totals = {}
-        for need in terms:
-            k = need.capacity.prefix, need.key
-            totals[k] = totals.get(k, 0) + need.units
-        return totals
-
-    def requirements(self, policy: Action | Function, raw: str) -> tuple[Demand, ...] | None:
-        """Validate registered callback terms and bigint bounds before DDIR sums them."""
-        if not policy.allocation:
-            return () if isinstance(policy, Action) and policy.local else None
-        sampled = isinstance(policy, Action) and policy.applied_by is not None
-        if isinstance(policy, Action):
-            terms = tuple(policy.allocation(policy.payload.validate_json(raw, strict=True)))
-        else:
-            terms = tuple(policy.allocation(*policy.arguments(raw)))
-        if not terms:
-            raise ValueError("empty allocation")
-        units: dict[tuple[str, str, bool], int] = {}
-        for need in terms:
-            if not isinstance(need, Demand) or self.capacities.get(need.capacity.prefix) is not need.capacity:
-                raise ValueError("expected a registered capacity demand")
-            if need.credit and isinstance(policy, Action):
-                raise ValueError("credits require final allocation")
-            if isinstance(need.capacity.over, Observable) != sampled:
-                raise ValueError("sampled capacities require applied_by and cannot mix with view limits")
-            k = need.capacity.prefix, need.key, need.credit
-            units[k] = integer(units.get(k, 0) + need.units, minimum=1)
-        return terms
 
     def observable(
         self,
@@ -467,7 +436,7 @@ class App:
         lines up as if it arrived defer_ms later, and holds its place against later calls
         once it has waited reserve_after_ms. None never holds a place.
         """
-        policy = CallRules(rules, defer_ms, reserve_after_ms)
+        policy = RuleSet(rules, defer_ms, reserve_after_ms)
         if ttl_ms is not None:
             integer(ttl_ms, minimum=1)
         integer(timeout_ms, minimum=1)
@@ -509,7 +478,7 @@ class App:
         reserve_after_ms: int | None = 0,
     ):
         """Register an external write. rules, defer_ms and reserve_after_ms work as for observable."""
-        policy = CallRules(rules, defer_ms, reserve_after_ms)
+        policy = RuleSet(rules, defer_ms, reserve_after_ms)
         integer(timeout_ms, minimum=1)
 
         def register(body) -> Action:
@@ -544,29 +513,34 @@ class App:
         observes=(),
         loops=(),
         final: bool | FinalPage = False,
-        allocation: Callable[..., Iterable[Demand]] | None = None,
+        rules: Callable[..., Iterable[Rule]] | None = None,
     ):
+        """Register a workflow with one result for each row of the view.
+
+        rules takes the driver of a single final workflow. The engine tests them when it
+        decides, and publishes the otherwise result if one fails.
+        """
         maintain, commit = tuple(maintain), tuple(commit)
         if any(a.inverse_of for a in (*maintain, *commit)):
             raise ValueError("compensation requires a saga")
         if not isinstance(final, (bool, FinalPage)):
             raise ValueError("expected a boolean or FinalPage")
-        if allocation is not None:
+        if rules is not None:
             if (
                 final is not True
-                or not inspect.isfunction(allocation)
-                or inspect.iscoroutinefunction(allocation)
-                or inspect.isasyncgenfunction(allocation)
+                or not inspect.isfunction(rules)
+                or inspect.iscoroutinefunction(rules)
+                or inspect.isasyncgenfunction(rules)
             ):
-                raise ValueError("allocation requires a synchronous policy on a single final workflow")
-            params = list(inspect.signature(allocation).parameters.values())
+                raise ValueError("rules require a synchronous function on a single final workflow")
+            params = list(inspect.signature(rules).parameters.values())
             if (
                 len(params) != 1
                 or params[0].kind != inspect.Parameter.POSITIONAL_OR_KEYWORD
-                or get_type_hints(allocation).get(params[0].name) is not over.model
+                or get_type_hints(rules).get(params[0].name) is not over.model
             ):
-                raise ValueError("allocation policy must take the declared driver")
-        return self._register(over, reads, calls, observes, loops, maintain, commit, final, allocation)
+                raise ValueError("rules must take the declared driver")
+        return self._register(over, reads, calls, observes, loops, maintain, commit, final, RuleSet(rules))
 
     def saga(self, *, over: View, actions):
         from mz_workflows.saga import register_saga
@@ -576,7 +550,7 @@ class App:
     def compute(self, *, reads=(), calls=(), observes=(), loops=()):
         return self._register(None, reads, calls, observes, loops)
 
-    def _register(self, driver, reads, calls, observes, loops, maintain=(), commit=(), final=False, allocation=None):
+    def _register(self, driver, reads, calls, observes, loops, maintain=(), commit=(), final=False, rules=NO_RULES):
         reads, calls, observes, loops = tuple(reads), tuple(calls), tuple(observes), tuple(loops)
         if final and (
             calls
@@ -600,7 +574,7 @@ class App:
             allowed = tuple(dict.fromkeys((*observes, *models)))
             if any(self.observables.get(o.name) is not o for o in allowed):
                 raise ValueError("unregistered observation")
-            if any(a.remover is None and a.allocation is None for a in maintain):
+            if any(a.remover is None and not a.local for a in maintain):
                 raise ValueError("maintain requires an undo handler")
             for action in (*maintain, *commit):
                 if self.actions.get(action.name) is not action:
@@ -646,7 +620,7 @@ class App:
                 tuple(commit),
                 final,
                 final.element(driver, hints["return"]) if isinstance(final, FinalPage) else None,
-                allocation,
+                rules,
             )
             if any(a.local for a in (*maintain, *commit)):
                 self.guard_sources(fn)
@@ -748,20 +722,15 @@ class App:
             [p.name, p.over.name if p.over else None, p.limit, p.price, p.window_ms, p.reusable]
             for _, p in sorted(self.pools.items())
         ]
+        samplers = sorted((name, o.name) for name, o in self.samplers.items())
         counters = [[c.name, c.window_ms] for _, c in sorted(self.counters.items())]
-        manifest = [self.build, views, functions, actions, observables, pools, counters]
+        manifest = [self.build, views, functions, actions, observables, pools, samplers, counters]
         local = sorted(a.name for a in self.actions.values() if a.local)
-        if self.capacities or local:
-            manifest.extend([sorted(self.capacities), local])
+        if local:
+            manifest.append(local)
         if pairs := self.applications():
             manifest.append(pairs)
         if contracts := self.finalizers():
             manifest.append(sorted(contracts))
-            manifest.append(
-                sorted(
-                    (fn.name, fn.allocation.__name__)
-                    for fn in self.functions.values()
-                    if inspect.isfunction(fn.allocation)
-                )
-            )
-        return digest("json-v8", manifest)
+            manifest.append(sorted((fn.name, fn.rules.signature) for fn in self.functions.values() if fn.rules.policy))
+        return digest("json-v9", manifest)

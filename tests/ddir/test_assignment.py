@@ -218,8 +218,8 @@ def test_reserved_usage(usage, charged):
 
         policy = call_policy([limits["fixed"].take("A", 5), limits["metered"].take("A", 5, estimate=True)])
         spent = (
-            '\noutput "spent" = (balances | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n)))'
-            "\n    + (starting | join(holding, (_, (_, v)) -> v)) | sum;"
+            '\noutput "spent" = (opening | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n)))'
+            "\n    + (call_holds | map((_, v) -> v)) | sum;"
         )
         async with server(program(1) + spent, INPUTS) as db:
             q = Question("quote", "")

@@ -90,7 +90,7 @@ let clean = valid_reports(k, v) * !unsafe_sample(k, _) |- (k, v)
 -- 4. Reconcile once.
 --
 -- A reliable eight covers the two units. covered removes their pending row.
--- reconcile contributes -2 to usage while supply becomes eight. Available
+-- reconcile contributes -2 to usage while the count becomes eight. Available
 -- room stays eight. A failed count covers no debit and releases nothing.
 --
 --   good             partition -> () on a successful count
@@ -102,7 +102,7 @@ let good = clean(k, (Counted(_), _)) |- (k, ());
 let covered = awaiting | join(good, (k, (v, _)) -> (k, v));
 let remaining_stock = awaiting - covered;
 set unsettled = remaining_stock;
-let reconcile = covered | map((k, (n, _, _, _, _)) -> (k, (0, n) sub));
+let reconcile = covered | map(((pool, key), (n, _, _, _, _)) -> ((((pool, "/") append, key) append, ""), (0, n) sub));
 
 -- 5. How long can another purchase rely on this count?
 --
@@ -124,13 +124,17 @@ let current_counts = counts_now - (counts_now | delay((_, (_, end)) -> (end)));
 set samples = current_counts;
 
 -- usable_counts temporarily hides even an unexpired count during a purchase.
--- Only Counted reaches sampled. Its second field gives the unit price of one.
--- A FailedCount cannot become an offer of zero supply.
+-- Only Counted reaches sampled, keyed by account. A FailedCount cannot become
+-- an offer of zero supply.
+--
+--   sampled     drives/West -> 8
+--   reconcile   (drives/West, price) -> -2, for the units the count covers
 let usable_counts = current_counts(k, v) * !in_flight(k, _) |- (k, v);
-let sampled = usable_counts(k, (Counted(n), _)) |- (k, (n, 1));
+let sampled = usable_counts((pool, key), (Counted(n), _)) |- ((pool, key), n)
+    | map(((pool, key), n) -> (((pool, "/") append, key) append, n));
 
 -- Place in the program
 --   allocations  links purchases to local debits and asks for new counts
 --   delivery     supplies definitive commits, count reports and their times
---   ledger       sends eligible count requests into the service queue
---   admission    uses sampled supply and reconciles covered debits
+--   calls        sends eligible count requests into the service queue
+--   ledger       reads the counts and takes back covered debits

@@ -240,6 +240,7 @@ let undo = removed | map(((owner, r), (Request { name, key, target, .. }, prior,
 -- Index create, update, promotion and undo the same way as definitive
 -- failures. A refusal rules out that owner, kind and target. In particular,
 -- a refused undo has the empty target. Time alone cannot make it eligible.
+-- Refused local holds come back below.
 let proposals_for_service = create + replace_hold + promote + undo;
 let denied = failures | map((r, record : Record) ->
     ((r, record.owner, record.request.kind, record.request.target), ())) | distinct;
@@ -266,21 +267,25 @@ let options = permitted
             old, receipt, prior, since
         })) | min;
 
--- Local action names come from deployment. Select by name then put the
--- resource back in key position. allocations.ddp can now subtract precisely
--- these offers from the provider path and settle them inside DDIR.
+-- Local action names come from deployment. allocations.ddp settles those
+-- inside DDIR and subtracts precisely these offers from the provider path.
 --
--- local_names contains the actions settled by allocations.ddp. An
--- external request otherwise has the same shape all the way to this join.
+--   local_offers   the options that allocations.ddp settles
+--   backorders     resource -> a hold it has refused and the owner still wants
+--
+-- Refusing a hold is not final. Its owner wants the hold whenever it fits, so
+-- allocations.ddp keeps testing it without a new decision from the workflow.
 let local_names = input "local_names" : (Text, ());
-let local_offers = options | map((r, Offer {
-        owner, request = Request { kind, name, key, target, update, delay }, old, receipt, prior, since
-    }) -> (name, (r, owner, kind, key, target, update, delay, old, receipt, prior, since)))
-    | join(local_names, (name, ((r, owner, kind, key, target, update, delay, old, receipt, prior, since), _)) ->
-        (r, Offer {
+let local_offers = options | map((r, offer : Offer) -> (offer.request.name, (r, offer)))
+    | join(local_names, (_, (row, _)) -> row);
+let backorders = indexed | filter(((_, _, kind, _), _) -> (kind, () inject Maintain) eq)
+    | join(denied, (key, (v, _)) -> (key, v))
+    | map(((r, owner, kind, target), (name, key, update, delay, old, receipt, prior, since)) ->
+        (name, (r, Offer {
             owner, request = Request { kind, name, key, target, update, delay },
             old, receipt, prior, since
-        }));
+        })))
+    | join(local_names, (_, (row, _)) -> row) | min;
 
 -- Place in the program
 --   graph and nodes   tell us which owners decided and which sites can act

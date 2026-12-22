@@ -1,260 +1,190 @@
--- Can we afford to start another external call?
+-- Who has used what, and who was here first?
 --
--- An account is a named running balance. A pool such as tokens keeps one
--- account per team and counts what the team has used. A rule compares
--- balances with limits before a call starts. A posting changes a balance.
--- functions/decide.ddp picks the winners at one cut, the state after all
--- the changes at a timestamp. This file remembers the balances between cuts
--- and decides which provider calls may enter the assignment queue.
+-- Final decisions, local allocations and provider calls all draw on the same
+-- pools. A final decision answers a request for good. A local allocation sets
+-- something aside until a workflow gives it back. A provider call runs
+-- outside the engine. This file keeps one balance for each account across all
+-- three. functions/rules.ddp explains the rules that move them.
 --
--- Team A may use 100 tokens in any 20 milliseconds. A call takes an estimate
--- of 60 at 7, reports 35 at 12, and the 35 leave the window at 32. A second
--- call needs 50. Can it start at 8? At 12?
+-- A desk has 100 seats. At 7 a decision sells 20 and an allocation sets
+-- aside 30. A call then needs 60. Each cut, the state after all changes at a
+-- timestamp, decides in three passes.
+--
+--   pass   file          reads the balances after
+--    1     admission     everything that ended or expired
+--    2     allocations   pass 1
+--    3     calls         pass 2
+--
+-- The order follows the data. An allocation can depend on a decision made in
+-- the same cut, and a call can depend on both.
 
--- 1. What does a call need?
---
--- Python evaluates the rules for one exact request and sends them as one
--- policy, a list of flat rules. The part says how to read the rest.
---
---   part  condition  name        units        event   rate      lasts
---    0        c      a fact      multiplier     .       .          .
---    1        c      an account  multiplier     .       .          .
---    2        .      an account  amount       when it  price    duration
---    3        .      an account  amount       when it  price    duration
---
--- Parts 0 and 1 are the terms of condition c, whose sum must be at most
--- zero. Parts 2 and 3 are postings. The amount is units times a price, which
--- part 2 fixes when the call starts and part 3 looks up afresh each time. A
--- posting lasts for its duration, or forever at zero. The policy also gives
--- the place in line. It defers the arrival, and says how long to wait before
--- holding a place. A reserve delay of -1 means never.
---
--- The first call above has these rules.
---
---   (0, 0, "",         -100,  "",       "",       0)
---   (0, 0, "",           60,  "",       "",       0)     used + 60 - 100 <= 0
---   (1, 0, tokens/A,      1,  "",       "",       0)
---   (2, 0, tokens/A,     60,  held,     "",       0)     while it runs
---   (2, 0, tokens/A,     60,  done,     @usage,  20)     the reported usage
---   (2, 0, tokens/A,     60,  failed,   @usage,  20)
-struct Rule = { part: int, condition: int, name: Text, units: int, event: Text, rate: Text, lasts: Millis };
-struct Policy = { defer_ms: Millis, reserve_ms: Millis, terms: List(Rule) };
-struct RuleInput = { resource: Text, kind: int, target: Json, policy: Policy };
-
---   rules_saved     node -> RuleInput
---   current_rules   retained and replacement rules on reachable nodes
---
--- A node holds one saved call of a workflow. A new run replaces every policy
--- of the nodes it touches. Keep the list packed here. A policy that is not
--- on offer costs one row however many rules it has.
-var rules_saved : (NodeKey, RuleInput);
-let fresh_rules = owners | join(wire_rules, (_, (o, (q, v))) -> ((o, q), v));
-let active_rules = call current_facts {
-    prior = rules_saved, touched = touched, fresh = fresh_rules, keep = reachable
-};
-let current_rules = active_rules::rows;
-set rules_saved = current_rules;
-
--- An offer is an operation the engine proposes to send. Match its owner,
--- kind and target, so the rules for a different target never apply. Two
--- calls that make the same request bring the same rules.
-let rule_index = current_rules | map(((o, _), (r, kind, v, policy)) ->
-    ((r, o, ((), kind) branch Operation, v), policy)) | distinct;
-let requested_calls = offers | map((r, offer : Offer) ->
-    ((r, offer.owner, offer.request.kind, offer.request.target), ()));
-let quoted = requested_calls | join(rule_index, ((r, _, _, _), (_, policy)) -> (r, policy));
-
--- 2. Who pays for a future undo?
---
--- A hold keeps something until the workflow withdraws it. The withdrawal can
--- come after the rows above are gone. A maintain therefore also brings the
--- rules for undoing it, under kind Undo. They read accounts of their own, so
--- a pool that is used up never prevents giving something back.
---
---   undo_quoted    resource -> rules for undoing what is offered now
---   undo_started   assignment -> the same, once the call has a worker
---   undo_rules     resource -> rules of the hold that exists
---
--- Only a call that changed the hold replaces its undo rules. A refused
--- replacement leaves them alone.
-let undo_quoted = offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq)
-    | map((r, offer : Offer) -> ((r, offer.owner, () inject Undo, offer.request.target), ()))
-    | join(rule_index, ((r, _, _, _), (_, policy)) -> (r, policy));
-var undo_started : (AssignmentId, (Text, Policy));
-var undo_rules : (Text, Policy);
-let kept_undo = undo_started | join(done, (_, ((r, policy), _)) -> (r, policy))
-    | join(applied, (r, (policy, record : Record)) -> ((record.request.kind, () inject Maintain) eq, (r, policy)))
-    | filter((held, _) -> held) | map((_, row) -> row);
-set undo_rules = (undo_rules - (undo_rules(r, v) * applied(r, _) |- (r, v))) + kept_undo;
-let policies = quoted + (undo | join(undo_rules, (r, (_, policy)) -> (r, policy)));
-
--- 3. Which numbers can a rule read?
+-- 1. Which numbers can a rule read?
 --
 -- A fact is a live field of a view, such as plans.tokens/A. Its row must be
 -- unique and its source ready. Otherwise nobody knows the value and every
--- call that needs it waits. The empty name always has the value 1, which
--- turns a constant into one more term.
+-- request that needs it waits. A sampled count is a fact too. The count of
+-- drives/West has the name @drives/West.
 let facts_in = input "facts" : (RowKey, (Text, int));
 let constants = input "constants" : (Text, int);
-let facts = constants + (facts_in | join(authoritative, (_, (row, _)) -> row));
+let authoritative = ready | map((s, (k, _)) -> ((s, k), ()));
+let facts = constants + (sampled | map((a, n) -> (("@", a) append, n))) + (facts_in | join(authoritative, (_, (row, _)) -> row));
 
--- 4. Finish the calls that have returned.
+-- 2. Finish the work that already had permission.
 --
---   held      assignment -> (account, amount) while the call runs
---   later     assignment -> postings for the ways it can end
---   landed    assignment -> (account, price, units, duration, time)
+-- A reviewed decision holds its seats until the vote. A call holds them until
+-- the provider answers.
 --
--- At 12 the 60 leaves held and 35 lands. Nothing is tested again. The hold
--- already paid for the right to finish. A skipped call never reached the
--- provider. It has no settlement, so nothing lands.
+--   held_amounts   holder -> (account, amount)
+--   later          holder -> postings for the ways it can end
+--   outcomes_now   holder -> (how it ended, reported usage, time)
+--   landed         (account, price) -> (units, expiry or zero)
+--
+-- At 12 a call that held 60 reports 35. The 60 leaves and the 35 lands.
+-- Nothing is tested again, because the hold already paid for the right to
+-- finish. A call that never reached the provider has no ending, so nothing
+-- lands. A review that ends as rejected drops everything it held.
 --
 -- At the rate @usage the settlement supplies the amount. A reply without a
 -- report leaves the estimate standing. A reported zero costs nothing.
-var held_calls : (AssignmentId, (Text, int));
-var later : (AssignmentId, Rule);
-let open_held = held_calls(id, v) * !done(id, _) |- (id, v);
-let landed = later | join(settled_calls)
+enum Holder = Review Text | Running AssignmentId;
+var held_amounts : (Holder, (Text, int));
+var later : (Holder, Rule);
+let outcomes_now = (settled_calls | map((id, v) -> (id inject Running, v)))
+    + (resolutions | map((id, (label, _, _)) -> ((), (id, label)))
+        | join(resolution_time, (_, ((id, label), t)) -> (id inject Review, (label, -1, t))));
+let released = (done | map((id, _) -> (id inject Running, ()))) + (resolved | map((id, _) -> (id inject Review, ())));
+let open_amounts = held_amounts(h, v) * !released(h, _) |- (h, v);
+let open_later = later(h, v) * !released(h, _) |- (h, v);
+let landed = later | join(outcomes_now)
     | filter((_, (rule : Rule, (event, _, _))) -> (rule.event, event) eq)
-    | map((id, (rule : Rule, (_, usage, t))) ->
+    | map((_, (rule : Rule, (_, usage, t))) ->
         let metered = (rule.rate, "@usage") eq in
         let units = ((metered, (usage, 0) ge) all, usage, rule.units) select in
-        (id, (rule.name, (metered, "", rule.rate) select, units, rule.lasts, t)));
+        ((rule.name, (metered, "", rule.rate) select),
+         (units, ((rule.lasts, 0) gt, (t, rule.lasts) add, 0) select)));
 
--- 5. What are the balances now?
+-- 3. What are the balances when the cut opens?
 --
 --   booked   (account, price) -> units that stay
---   timed    assignment -> (account, price, units, expiry)
+--   timed    (account, price) -> (units, expiry)
 --
 -- The delayed copy removes a posting when its time is up, without a timer in
--- Python. The 35 that landed at 12 are present at 31 and gone at 32.
+-- Python. If the 35 above last 20 milliseconds they are present at 31 and
+-- gone at 32. reconcile takes back units that a new count already reflects.
 var booked : ((Text, Text), int);
-var timed : (AssignmentId, (Text, Text, int, Millis));
-let timed_all = timed + (landed | filter((_, (_, _, _, lasts, _)) -> (lasts, 0) gt)
-    | map((id, (a, rate, n, lasts, t)) -> (id, (a, rate, n, (t, lasts) add))));
-let timed_open = timed_all - (timed_all | delay((_, (_, _, _, end)) -> (end)));
-let booked_now = booked + (landed | filter((_, (_, _, _, lasts, _)) -> (lasts, 0) eq)
-    | map((_, (a, rate, n, _, _)) -> ((a, rate), n))) | sum;
-set timed = timed_open;
-set booked = booked_now;
+var timed : ((Text, Text), (int, Millis));
+let timed_all = timed + (landed | filter((_, (_, end)) -> (end, 0) gt));
+let timed_open = timed_all - (timed_all | delay((_, (_, end)) -> (end)));
+let booked_open = booked + reconcile
+    + (landed | filter((_, (_, end)) -> (end, 0) eq) | map((k, (n, _)) -> (k, n))) | sum;
 
 --   unpriced   accounts with a unit whose price is unknown
 --   lasting    account -> balance if every hold and window were over
+--   opening    (account, 0) -> high side, every held charge counted
+--              (account, 1) -> low side, only held reductions counted
 --
 -- Without a price the account has no known balance, so its readers wait.
-let units_by_price = booked_now + (timed_open | map((_, (a, rate, n, _)) -> ((a, rate), n))) | sum
-    | map(((a, rate), n) -> (rate, (a, n)));
-let unpriced = (units_by_price - (units_by_price(p, v) * facts(p, _) |- (p, v))) | map((_, (a, _)) -> (a, ())) | distinct;
-let settled_value = units_by_price | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
-let lasting = booked_now | map(((a, rate), n) -> (rate, (a, n)))
+-- Allocations can last for months, so lasting includes them.
+let units_open = booked_open + (timed_open | map((k, (n, _)) -> (k, n))) | sum | map(((a, rate), n) -> (rate, (a, n)));
+let unpriced = (units_open - (units_open(p, v) * facts(p, _) |- (p, v))) | map((_, (a, _)) -> (a, ())) | distinct;
+let value_open = units_open | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+let lasting = booked_open | map(((a, rate), n) -> (rate, (a, n)))
     | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+let opening = (value_open | map((a, n) -> ((a, 0), n))) + (value_open | map((a, n) -> ((a, 1), n)))
+    + (open_amounts | map((_, (a, n)) -> ((a, (n, 0) lt), n))) | sum;
 
---   balances   (account, 0) -> high side, every held amount counted
---              (account, 1) -> low side, only held reductions counted
-let balances = (settled_value | map((a, n) -> ((a, 0), n))) + (settled_value | map((a, n) -> ((a, 1), n)))
-    + (open_held | map((_, (a, n)) -> ((a, (n, 0) lt), n))) | sum;
-
--- 6. Who is in line?
+-- 4. Who was already waiting?
 --
--- in_flight_calls already have a worker and hold their amounts. Every other
--- offer with rules asks again at each cut until it gets a worker.
+-- The place of a request is its arrival plus the deferral it chose. A call
+-- for 60 has waited since 5 with 50 seats free. At 9 a decision wants 20, and
+-- its pass runs first. It must still see the 60 as spoken for.
 --
---   place       resource -> arrival plus deferral
---   asked_since resource -> time it first asked, kept while it asks
+--   in_waiting      request -> (place, time from which it holds the place)
+--   waiting_rules   request -> its rules, as of the last cut
+--   ahead            (account side, (place, request)) -> amount spoken for
 --
--- A new target for the same resource keeps the place. A started or withdrawn
--- call gives it up.
-let in_flight_calls = held(_, Service(resource)) |- (resource, ());
-let ruled = policies | map((r, _) -> (r, ())) | distinct;
-let asking = ruled(r, _) * !in_flight_calls(r, _) |- (r, ());
-let asked = policies(r, policy) * asking(r, _) |- (r, policy);
-let asked_rules = asked | flatmap((r, p : Policy) -> (r, p.terms) cap_list);
-var asked_since : (Text, Millis);
-let newcomers = asking - (asking(r, ()) * asked_since(r, _) |- (r, ()));
-let newcomers_at = newcomers | lift;
-let arrival_time = newcomers_at - (newcomers_at | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
-let waiting_since = (asked_since(r, t) * asking(r, _) |- (r, t))
-    + (newcomers | map((r, _) -> ((), r)) | join(arrival_time, (_, (r, t)) -> (r, t)));
-
--- asked_rules unpacks the policies of the calls in line. lines has one row
--- per call.
--- reservers lists the calls whose reserve delay has passed.
-let lines = asked | join(waiting_since, (r, (p : Policy, t)) -> (r, (t, p.defer_ms, p.reserve_ms)));
-let place = lines | map((r, (t, defer, _)) -> (r, (t, defer) add));
-let reservers = lines | filter((_, (_, _, after)) -> (after, 0) ge)
-    | map((r, (t, _, after)) -> (r, (t, after) add)) | delay((_, at) -> (at)) | map((r, _) -> (r, ()));
-
--- 7. What would each call hold?
---
--- Fix the amounts at today's prices. A missing price blocks the call.
---
---   holding   resource -> (account, amount)
-let fact_terms = asked_rules | filter((_, rule : Rule) -> (rule.part, 0) eq)
-    | map((r, rule : Rule) -> (r, (rule.condition, 0, rule.name, rule.units)));
-let account_terms = asked_rules | filter((_, rule : Rule) -> (rule.part, 1) eq)
-    | map((r, rule : Rule) -> (r, (rule.condition, 0, rule.name, rule.units)));
-let postings = asked_rules | filter((_, rule : Rule) -> ((rule.part, 2) eq, (rule.part, 3) eq) any);
-let metered = postings | filter((_, rule : Rule) -> (rule.rate, "@usage") eq);
-let rated = postings - metered | map((r, rule : Rule) -> (rule.rate, (r, rule)));
-let unrated = (rated - (rated(p, v) * facts(p, _) |- (p, v))) | map((_, (r, _)) -> (r, ()));
-let priced_postings = rated | join(facts, (_, ((r, rule), v)) -> (r, (rule, v)));
-let holding = priced_postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") eq)
-    | map((r, (rule : Rule, v)) -> (r, (rule.name, (rule.units, v) mul)));
-
--- A posting for the end of the call keeps its price name only if it is live.
-let ending = metered + (priced_postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") ne)
-    | map((r, (rule : Rule, v)) ->
-        let live = (rule.part, 3) eq in
-        (r, Rule { part = rule.part, condition = 0, name = rule.name,
-            units = (live, rule.units, (rule.units, v) mul) select, event = rule.event,
-            rate = (live, rule.rate, "") select, lasts = rule.lasts })));
-let unreadable = account_terms | map((r, (_, _, a, _)) -> (a, r)) | join(unpriced, (_, (r, _)) -> (r, ()));
-
--- 8. Who goes ahead?
---
--- A cause of (0, 0) moves the balance when the call is granted and (1, 0)
--- while it waits in line. The second call at 8 sees 60 + 50 - 100 = 10 over
--- and waits. At 12 it sees 35 + 50 - 100 and goes.
---
--- Calls bind no business keys. No other pass uses these balances.
-let nobody = asking | filter((_, _) -> 0);
-let verdict = call decide {
-    asks = place, blocked = unrated + unreadable | distinct, facts = facts, balances = balances,
-    fact_terms = fact_terms, account_terms = account_terms,
-    moves = (holding | map((r, (a, n)) -> (r, ((0, 0), a, (n, 0) lt, n))))
-        + (holding | map((r, (a, n)) -> (r, ((1, 0), a, (n, 0) lt, n)))),
-    reservers = reservers, lasting = lasting,
-    reserved = nobody | map((r, _) -> (((r, 0), (0, r)), 0)),
-    claims = nobody | map((r, _) -> (r, r)), absence = nobody | map((r, _) -> (r, r))
+-- Test each of them again with the balances at the opening. A request that
+-- can no longer fit holds nothing. The rules come from the last cut because
+-- this one has yet to learn who withdrew. A withdrawal therefore frees its
+-- place for the earlier passes one cut later.
+enum Party = Proposed Ticket | Allocating Text | Calling Text;
+var in_waiting : (Party, (Millis, Millis));
+var waiting_rules : (Party, Rule);
+let waiting_terms = call read_rules { asked = waiting_rules, facts = facts, unpriced = unpriced };
+let waiting_now = in_waiting | delay((_, (_, at)) -> (at)) | map((p, (at, _)) -> (p, at));
+let queue = call hold_places {
+    asks = waiting_now, facts = facts, lasting = lasting,
+    reservers = waiting_now(p, _) * !waiting_terms::blocked(p, _) |- (p, ()),
+    fact_terms = waiting_terms::fact_terms, account_terms = waiting_terms::account_terms,
+    moves = waiting_terms::moves
 };
+let ahead = queue::places;
 
---   demand   Job -> payload
+-- Each pass sees the places held in the passes after it, and those left in
+-- the passes before it. It learns of later passes from the last cut, because
+-- this cut's calls depend on its decisions. A single queue ordered by (place,
+-- pass, name) grants the same requests when every waiter holds its place and
+-- only calls are deferred. See formal/spec/Passes.tla. Otherwise an earlier
+-- pass can go first in two cases:
 --
--- A call without rules goes straight to the queue. A granted call without a
--- free worker holds nothing yet. It asks again at the next cut, still ahead
--- of everyone who arrived after it. The services payload has an empty
--- function name in place of a question.
-let unruled = offers(r, _) * !ruled(r, _) |- (r, ());
-let services = (unruled(r, _) * !in_flight_calls(r, _) |- (r, ())) + verdict::granted
-    | map((r, _) -> (r inject Service, ("", r)));
-let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call))) + services;
+--   a new call             has an earlier place than a deferred allocation
+--   a waiter without a     fits at last, and so does a decision that
+--   place of its own       arrived after it
+--
+-- Pass 2 counts only the calls, because the allocations are its own.
+let waiting_calls = waiting_now(Calling(r), _) |- (r inject Calling, ());
 
--- 9. What does a started call remember?
+-- 5. What does the next cut start from?
 --
--- assigned pairs a job with a worker at this cut. Write the hold only then.
--- The amounts for the end of the call travel with it, because the workflow
--- can disappear before the provider answers.
-let starting = assigned(id, (Service(r), _)) |- (r, id);
-let started = starting | map((r, _) -> (r, ())) | distinct;
-set asked_since = waiting_since - (waiting_since(r, t) * started(r, _) |- (r, t));
-set held_calls = open_held + (starting | join(holding, (_, (id, v)) -> (id, v)));
-set later = (later(id, v) * !done(id, _) |- (id, v)) + (starting | join(ending, (_, (id, v)) -> (id, v)));
-set undo_started = (undo_started(id, v) * !done(id, _) |- (id, v))
-    + (starting | join(undo_quoted, (r, (id, policy)) -> (id, (r, policy))));
+--   decision_posts      admission, ((account, price), (units, duration))
+--   allocation_changes  allocations, ((account, price), units)
+--   decision_holds      reviews that began, call_holds calls that got a worker
+--
+-- Postings of a decision carry the time of the replies that brought it.
+let stamped_posts = decision_posts | map((k, v) -> ((), (k, v)))
+    | join(reply_time, (_, ((k, (n, lasts)), t)) -> (k, (n, ((lasts, 0) gt, (t, lasts) add, 0) select)));
+let booked_close = booked_open + allocation_changes
+    + (stamped_posts | filter((_, (_, end)) -> (end, 0) eq) | map((k, (n, _)) -> (k, n))) | sum;
+let timed_close = timed_open + (stamped_posts | filter((_, (_, end)) -> (end, 0) gt));
+let amounts_close = open_amounts + decision_holds + call_holds;
+set booked = booked_close;
+set timed = timed_close;
+set held_amounts = amounts_close;
+set later = open_later + decision_endings + call_endings;
+set in_waiting = left_allocations + left_calls;
+set waiting_rules = left_allocation_rules + left_call_rules;
+
+-- 6. What can everyone else see?
+--
+--   pools      source -> (measure, account prefix, field prefix)
+--   balances   (measure, account) -> amount
+--
+-- This is the state after the cut, so a reader never sees a decision without
+-- its charge. The limit and price come from the view. used is the high side and includes held. A zero has no row.
+--
+--   account     limit   used   held   unpriced
+--   seats/42     100     110    60       .       the limit just fell
+--   seats/43     100      .      .       .       nobody has asked yet
+--   strikes/A     .       2      .       .       a counter has no limit
+--   euros/B       50      .      .       1       the used amount is unknown
+let pools = input "pools" : (Text, (Text, Text, Text));
+let from_views = ready
+    | join(pools, (_, ((k, _), (measure, account, field))) -> ((field, k) append, (measure, (account, k) append)))
+    | join(facts, (_, (key, n)) -> (key, n));
+let units_close = booked_close + (timed_close | map((k, (n, _)) -> (k, n))) | sum
+    | map(((a, rate), n) -> (rate, (a, n)));
+let unknown_close = (units_close - (units_close(p, v) * facts(p, _) |- (p, v))) | map((_, (a, _)) -> (a, ())) | distinct;
+let held_close = amounts_close | map((_, (a, n)) -> (a, n)) | filter((_, n) -> (n, 0) gt) | sum;
+let used_close = held_close + (units_close | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul))) | sum;
+let known_used = used_close(a, n) * !unknown_close(a, _) |- (a, n);
+output "balances" = from_views + (sampled | map((a, n) -> (("limit", a), n))) + (known_used | map((a, n) -> (("used", a), n)))
+    + (held_close | map((a, n) -> (("held", a), n))) + (unknown_close | map((a, _) -> (("unpriced", a), 1)));
 
 -- Place in the program
---   intake       supplies the rules attached to each declaration
---   allocations  offers the operations that need a provider
---   assignment   consumes demand and returns the calls that got a worker
---   delivery     bounds the usage a provider may report and settles the call
---   admission    lists the rows that are unique and ready
+--   inputs        ready rows and the time of each reply
+--   samples       counts of physical stock and the units they cover
+--   admission     pass 1, and the reviews that end
+--   allocations   pass 2
+--   calls         pass 3
+--   delivery      settles calls and bounds the usage they may report
+--   pump          publishes balances with the decisions that changed them

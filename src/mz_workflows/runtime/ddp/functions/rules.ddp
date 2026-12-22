@@ -1,0 +1,98 @@
+-- What does a policy written in Python look like inside the engine?
+--
+-- A pool such as tokens can run out. A policy says what a request takes from
+-- it, and what else must be true. Python evaluates the policy for one exact
+-- request and sends a list of flat rules. An account is a named running
+-- balance, such as tokens/A for what team A has used. A fact is a number
+-- some source maintains, such as plans.tokens/A for the limit.
+--
+--   part  condition  name        units        event        rate       lasts
+--    0        c      a fact      multiplier   on failure   taken      .
+--    1        c      an account  multiplier   on failure   taken      .
+--    2        c      an account  amount       when it      price      duration
+--    3        c      an account  amount       when it      price      duration
+--
+-- Parts 0 and 1 are the terms of condition c, whose sum must be at most
+-- zero. The event refuse makes a failure final. An empty event makes the
+-- request wait. An allocation that takes from a pool names the pool's
+-- account under rate, so that a smaller target can skip the test.
+--
+-- Parts 2 and 3 are postings, which change a balance at an event. The amount
+-- is units times a price. Part 2 fixes the price when the request goes ahead
+-- and part 3 looks it up afresh each time. A posting lasts for its duration,
+-- or forever at zero.
+--
+--   event       the posting counts
+--   grant       from the moment the request goes ahead
+--   held        from then until the request ends
+--   refuse      from the moment condition c refuses the request
+--   any other   once the request ends that way, such as done or approved
+--
+-- Team A may use 100 tokens in any 20 milliseconds. A call that expects to
+-- use 60 has these rules.
+--
+--   (0, 0, "",         -100,  "",       "",       0)
+--   (0, 0, "",           60,  "",       "",       0)     used + 60 - 100 <= 0
+--   (1, 0, tokens/A,      1,  "",       "",       0)
+--   (2, 0, tokens/A,     60,  held,     "",       0)     while it runs
+--   (2, 0, tokens/A,     60,  done,     @usage,  20)     the reported usage
+--   (2, 0, tokens/A,     60,  failed,   @usage,  20)
+--
+-- The empty name is a fact that is always 1, which turns a constant into one
+-- more term. The policy also gives the place in line. It defers the arrival,
+-- and says how long to wait before holding a place. A reserve delay of -1
+-- means never.
+struct Rule = { part: int, condition: int, name: Text, units: int, event: Text, rate: Text, lasts: Millis };
+struct Policy = { defer_ms: Millis, reserve_ms: Millis, terms: List(Rule) };
+struct RuleInput = { resource: Text, kind: int, target: Json, policy: Policy };
+
+-- Turn the rules into the inputs of decide.
+--
+--   postings   request -> (rule, amount at today's price)
+--   moves      request -> (cause, account, side, amount), see decide.ddp
+--   blocked    requests that cannot be priced
+--
+-- The rule in postings has its price multiplied in unless the price is
+-- live. The amount of a posting at the rate @usage arrives with the reply.
+--
+-- A balance has a high side that counts every held charge and a low side that
+-- counts every held reduction. A grant or a penalty is certain and moves both
+-- sides. A hold moves only the side it could hurt, and so does a place in
+-- line.
+func read_rules<I> {
+    input asked : (I, Rule);
+    input facts : (Text, int);
+    input unpriced : (Text, ());
+
+    output fact_terms = asked | filter((_, rule : Rule) -> (rule.part, 0) eq)
+        | map((i, rule : Rule) -> (i, (rule.condition, (rule.event, "refuse") eq, rule.name, rule.units)));
+    output account_terms = asked | filter((_, rule : Rule) -> (rule.part, 1) eq)
+        | map((i, rule : Rule) -> (i, (rule.condition, (rule.event, "refuse") eq, rule.name, rule.units)));
+
+    let posts = asked | filter((_, rule : Rule) -> (rule.part, 1) gt);
+    let metered = posts | filter((_, rule : Rule) -> (rule.rate, "@usage") eq);
+    let rated = posts - metered | map((i, rule : Rule) -> (rule.rate, (i, rule)));
+    output postings = (metered | map((i, rule) -> (i, (rule, 0)))) + (rated | join(facts, (_, ((i, rule : Rule), v)) ->
+        let live = (rule.part, 3) eq in
+        let amount = (rule.units, v) mul in
+        (i, (Rule { part = rule.part, condition = rule.condition, name = rule.name,
+            units = (live, rule.units, amount) select, event = rule.event,
+            rate = (live, rule.rate, "") select, lasts = rule.lasts }, amount))));
+
+    let causes = postings | map((i, (rule : Rule, n)) -> (rule.event, (i, rule.condition, rule.name, n)));
+    let certain = causes | filter((event, _) -> ((event, "grant") eq, (event, "refuse") eq) any)
+        | map((event, (i, c, a, n)) -> (i, (((event, "grant") eq, (0, 0), (2, c)) select, a, n)));
+    let taken = causes | filter((event, _) -> ((event, "grant") eq, (event, "held") eq) any)
+        | map((event, (i, _, a, n)) -> (i, (event, a, n)));
+    output moves = (certain | map((i, (cause, a, n)) -> (i, (cause, a, 0, n))))
+        + (certain | map((i, (cause, a, n)) -> (i, (cause, a, 1, n))))
+        + (taken | filter((_, (event, _, _)) -> (event, "held") eq)
+            | map((i, (_, a, n)) -> (i, ((0, 0), a, (n, 0) lt, n))))
+        + (taken | map((i, (_, a, n)) -> (i, ((1, 0), a, (n, 0) lt, n))));
+
+    -- A missing price blocks the request that needs it. So does an account
+    -- with units nobody can price, because its balance is unknown.
+    let unrated = (rated - (rated(p, v) * facts(p, _) |- (p, v))) | map((_, (i, _)) -> (i, ()));
+    let unreadable = account_terms | map((i, (_, _, a, _)) -> (a, i)) | join(unpriced, (_, (i, _)) -> (i, ()));
+    output blocked = unrated + unreadable | distinct;
+}

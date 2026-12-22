@@ -67,7 +67,7 @@ class Binding(NamedTuple):
 
 
 BINDING = TypeAdapter(Binding)
-BALANCE = TypeAdapter(tuple[int, int, int, int])
+BALANCE = TypeAdapter(int)
 
 
 async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Update]]):
@@ -92,7 +92,7 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
     records = []
     for (kind, workflow, key), row_value in batch.items():
         binding: tuple = (None,) * 9
-        balance: tuple = (None,) * 4
+        balance = None
         encoded = None
         if row_value is not None:
             if kind == "bindings":
@@ -104,8 +104,8 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
                 balance = BALANCE.validate_python(row_value)
             else:
                 encoded = row_value
-        records.append((kind, workflow, key, epoch, encoded, *binding, *balance))
+        records.append((kind, workflow, key, epoch, encoded, *binding, balance))
     # Keep large pages below the PostgreSQL parameter count limit.
     for chunk in batched(records, 3000, strict=False):
-        values = sql.SQL(",").join([sql.SQL("({})").format(sql.SQL(",").join([sql.Placeholder()] * 18))] * len(chunk))
+        values = sql.SQL(",").join([sql.SQL("({})").format(sql.SQL(",").join([sql.Placeholder()] * 15))] * len(chunk))
         await db.execute(sql.SQL("INSERT INTO mirror VALUES ") + values, [v for row in chunk for v in row])

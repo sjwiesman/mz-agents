@@ -340,8 +340,8 @@ output "supply" = sampled;
             await db.advance(pulse("due", ("cap", "stock"), (2, 5, "count", "x", 10), 5), 5)
             for t, start, n in [(6, 4, 8), (7, 5, -1), (8, 5, 0)]:
                 await db.advance(pulse("counts", ("cap", "stock"), (start, n, t + 10), t), t)
-                assert await db.peek("corrections", t) == ([Update(("cap", "stock"), -2)] if t == 8 else [])
-                assert await db.peek("supply", t) == ([Update(("cap", "stock"), (0, 1))] if t == 8 else [])
+                assert await db.peek("corrections", t) == ([Update(("cap/stock", ""), -2)] if t == 8 else [])
+                assert await db.peek("supply", t) == ([Update("cap/stock", 0)] if t == 8 else [])
 
     asyncio.run(run())
 

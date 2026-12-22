@@ -167,7 +167,7 @@ def test_closed_source_cuts():
         yield 10, False, 1, "rows", "limit", "x", "4", None, None, None
         yield 10, True, None, None, None, None, None, None, None, None
         yield 10, False, -1, "rows", "limit", "x", "8", None, None, None
-        yield 11, False, -1, "limits", "limit", "x", "cap", None, 8, 1
+        yield 11, False, -1, "facts", "limit", "x", "", "units", 8, None
         yield 11, False, 2, "labels", "votes", "x", "{}", "yes", None, None
         yield 11, False, 1, "members", "page", "a", "x", None, 1, 1
         yield 11, False, -1, "rows", "input", None, "blocked", None, None, None
@@ -189,7 +189,7 @@ def test_closed_source_cuts():
         second = await anext(stream)
         assert second.time == 11
         assert second.rows == [
-            ("limits", Update(("limit", "x"), ("cap", 8, 1), -1)),
+            ("facts", Update(("limit", "x"), ("limit.units/x", 8), -1)),
             ("labels", Update(("votes", "x"), ("yes", "{}"), 2)),
             ("members", Update(("page", "a"), ("x", 1, 1))),
             ("blocked_sources", Update("input", (), -1)),

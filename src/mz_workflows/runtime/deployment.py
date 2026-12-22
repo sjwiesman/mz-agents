@@ -8,7 +8,7 @@ import psycopg
 
 from mz_workflows.runtime.install import adapter
 from mz_workflows.sdk.app import App
-from mz_workflows.sdk.rules import UNIT
+from mz_workflows.sdk.rules import UNIT, fact
 
 from .codec import Change, Update
 from .server import ROOT
@@ -28,8 +28,11 @@ def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Conn
     for statement in (ROOT / "bridge.sql").read_text().split(";"):
         if statement.strip():
             conn.execute(cast(LiteralString, statement))
-    for c in app.capacities.values():
-        conn.execute("INSERT INTO registrations VALUES (%s,%s,%s,%s)", (c.prefix, c.over.name, c.limit, c.price))
+    for pool in app.pools.values():
+        limit = pool.limit if isinstance(pool.limit, int) and not pool.sampled else None
+        conn.execute("INSERT INTO pools VALUES (%s,%s)", (pool.name, limit))
+    for counter in app.counters.values():
+        conn.execute("INSERT INTO counters VALUES (%s)", (counter.name,))
     for view in app.views.values():
         for field in view.fields:
             conn.execute("INSERT INTO live_fields VALUES (%s,%s)", (view.name, field))
@@ -67,15 +70,18 @@ def registration(app: App) -> Iterator[Change]:
     for obs in app.observables.values():
         yield "capabilities", Update((1, obs.name), (0, obs.ttl_ms or -1))
     yield "constants", Update(UNIT, 1)
-    for source in app.guarded_sources() | {c.over.name for c in app.capacities.values()}:
+    # A decision without a price is tried again when a source of prices changes.
+    for source in app.guarded_sources() | {view.name for view in app.views.values() if view.fields}:
         yield "tracked", Update(source)
-    for prefix, capacity in app.capacities.items():
-        yield "capacities", Update(prefix, capacity.over.name)
-        if capacity.limit is None:
-            yield "sample_sources", Update(prefix, capacity.over.name)
+    for pool in app.pools.values():
+        for measure, field in (("limit", pool.limit), ("price", pool.price)):
+            if pool.over and isinstance(field, str):
+                yield "pools", Update(pool.over.name, (measure, pool.id(""), fact(pool.over.name, field, "")))
+    for name, count in app.samplers.items():
+        yield "sample_sources", Update(name, count.name)
     for name, items, _, limit in app.finalizers():
         yield "final_names", Update(name)
         if items is not None:
             yield "pages", Update(name, limit)
-    if app.capacities:
-        yield "nonce", Update((), (uuid4().hex, "insufficient capacity"))
+    if any(action.local for action in app.actions.values()):
+        yield "nonce", Update((), (uuid4().hex, "a rule failed"))

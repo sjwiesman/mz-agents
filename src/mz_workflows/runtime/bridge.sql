@@ -9,7 +9,7 @@ CREATE TABLE mirror (
     kind text, workflow text, row_key text, epoch bigint, encoded text,
     admission text, admitted_at bigint, driver_key text, review_source text,
     accept_label text, request text, status text, proof text, finished_at bigint,
-    supply bigint, price bigint, total bigint, held bigint
+    amount bigint
 );
 
 -- Select the newest version before removing tombstones. Otherwise an old
@@ -112,29 +112,39 @@ SELECT workflow, row_key, body->>'encoded' AS encoded, (body->>'encoded')::jsonb
 FROM final_bindings WHERE status <> 'pending';
 CREATE INDEX final_key ON final_outputs (workflow, row_key);
 
--- The balance and the decision that changed it share one mirror commit.
-CREATE TABLE registrations (prefix text, source text, field text, price_field text);
-CREATE VIEW capacities AS SELECT * FROM registrations;
-CREATE INDEX capacity_key ON capacities (prefix);
-
 -- Rules read these fields when the engine decides.
 CREATE TABLE live_fields (source text, field text);
 
--- Only live units reprice. A pending reservation keeps its original cost
--- until the reviewer accepts or releases it.
-CREATE VIEW partition_balances AS
-SELECT *, total * price + held AS used, supply - (total * price + held) AS available
+-- The deployment lists its pools. A pool whose limit is a field of a view, or
+-- comes from a provider, has no fixed limit here.
+CREATE TABLE pools (pool text, fixed_limit bigint);
+CREATE TABLE counters (counter text);
+
+-- The balance and the decision that changed it share one mirror commit.
+CREATE VIEW balances AS
+SELECT workflow AS measure, split_part(row_key, '/', 1) AS name,
+       substr(row_key, position('/' IN row_key) + 1) AS k, amount
+FROM mirror_heads WHERE kind = 'balances' AND amount IS NOT NULL;
+
+-- used includes held, which is what reviews and running calls might still
+-- take. A pool with a price shows its value now. It has no row while any
+-- price it needs is missing. A key of a pool with a fixed limit appears once
+-- something uses it.
+CREATE VIEW pool_balances AS
+SELECT pool, pool_key, pool_limit, price, used, held, pool_limit - used AS available
 FROM (
-    SELECT workflow AS prefix, row_key AS partition_key, supply::numeric, price::numeric, total::numeric, held::numeric
-    FROM mirror_heads WHERE kind = 'balances' AND supply IS NOT NULL
-) balances;
+    SELECT name AS pool, k AS pool_key,
+           coalesce(fixed_limit, max(amount) FILTER (WHERE measure = 'limit'))::numeric AS pool_limit,
+           max(amount) FILTER (WHERE measure = 'price') AS price,
+           coalesce(max(amount) FILTER (WHERE measure = 'used'), 0)::numeric AS used,
+           coalesce(max(amount) FILTER (WHERE measure = 'held'), 0)::numeric AS held,
+           count(*) FILTER (WHERE measure = 'unpriced') AS unpriced
+    FROM balances JOIN pools ON pool = name GROUP BY name, k, fixed_limit
+) totals
+WHERE unpriced = 0 AND pool_limit IS NOT NULL;
+CREATE INDEX pool_key_idx ON pool_balances (pool, pool_key);
 
-CREATE VIEW capacity_balances AS
-SELECT prefix || partition_key AS k, supply, price, total, held, used, available
-FROM partition_balances;
-CREATE INDEX balance_key ON capacity_balances (k);
-
-CREATE VIEW capacity_usage AS
-SELECT c.source, c.field, b.partition_key, b.supply, b.used, b.available
-FROM partition_balances b JOIN capacities c USING (prefix);
-CREATE INDEX usage_key ON capacity_usage (source, field, partition_key);
+CREATE VIEW counter_values AS
+SELECT counter, k AS counter_key, amount AS n
+FROM balances JOIN counters ON counter = name WHERE measure = 'used';
+CREATE INDEX counter_key_idx ON counter_values (counter, counter_key);

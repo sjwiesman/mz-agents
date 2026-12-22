@@ -1,179 +1,231 @@
 -- Can we change a reservation in two places at once?
 --
--- A local allocation sets aside units in the engine itself. Each pool
--- of units with its own limit, such as West seats, is a partition or lane.
--- A reservation is a resource. Its owner is the workflow and input key
--- asking for it. A hold is an allocation that can later be released.
--- The target describes the whole reservation the owner now wants. An offer
--- is a proposed operation to get there.
+-- A local allocation sets units aside in the engine itself. The reservation
+-- is a resource. Its owner is the workflow and input key asking for it. A
+-- hold is an allocation that can later be released. The target describes the
+-- whole reservation the owner now wants. An offer is a proposed operation to
+-- get there.
 --
 -- A17 holds two West seats and wants three West plus one East. West has
 -- room for one more. East may be unknown, full or available. Only one of
 -- these cases lets us change West. Follow resource R through each branch.
 
--- 1. What is the full target?
+-- 1. What does each allocation ask for?
 --
--- A quote links one resource and exact target to a partition, an amount
--- and, for sampled stock, an external provider resource. The callback may
--- mention West twice. Add the quantities before comparing with the hold.
-let quantities = call quote_quantities { terms = wire_quotes };
-let quotes_in = quantities::quotes;
+-- calls.ddp saves the rules of each declaration and indexes them by the exact
+-- request. A different owner's rules for the same resource never apply.
+--
+--   local_offers       resource -> an operation with no definitive answer yet
+--   backorders         resource -> a refused hold its owner still wants
+--   allocation_rules   resource -> Policy
+--
+-- A refused hold asks again at every cut. Nothing is recomputed while the
+-- numbers it reads stay the same. Once it fits, the grant replaces the
+-- refusal. Two owners can want one resource. The smallest offer asks for it.
+let asking_again = backorders(r, v) * !local_offers(r, _) |- (r, v);
+let allocation_offers = local_offers + asking_again;
+let allocation_rules = allocation_offers | map((r, offer : Offer) ->
+        ((r, offer.owner, offer.request.kind, offer.request.target), ()))
+    | join(rule_index, ((r, _, _, _), (_, policy)) -> (r, policy));
 
--- The top-level call is the root. A node holds one saved call result.
--- A new run touches a node when it replaces facts for that call.
+-- 2. What does the owner already have?
 --
---   quotes_saved      node -> Quote
---   proposed_quotes   winning replacements
---   quotes_now        surviving quotes on nodes reachable from the root
+--   allocated    resource -> (account, price, units) of a live hold
+--   reversible   (owner, operation, forward action) -> the same for a commit
 --
--- The demand for an old target disappears when its node is replaced. The
--- units already held for it live independently in allocated.
-var quotes_saved : (NodeKey, Quote);
-let proposed_quotes = quotes_in | join(owners, (_, ((q, v), o)) -> ((o, q), v));
-
--- Replace all quotes for each touched node. requests_local below
--- matches the replacement by owner, resource and target together.
-let active_quotes = call current_facts {
-    prior = quotes_saved, touched = touched, fresh = proposed_quotes, keep = reachable
-};
-let quotes_now = active_quotes::rows;
-set quotes_saved = quotes_now;
-
---   demand_index   (owner, resource, target) -> (partition, units)
---   target         R -> (West,3), (East,1)
---
--- Recover the legs for the exact selected offer. A different owner's quote
--- on the same resource must never alter these quantities.
-let demand_index = quotes_now | map(((o, _), q : Quote) ->
-    ((o, q.resource, q.target), (q.lane, q.units))) | distinct;
-let requests_local = local_offers | map((r, offer : Offer) -> ((offer.owner, r, offer.request.target), ()));
-let target = requests_local | join(demand_index, ((_, r, _), (_, leg)) -> (r, leg));
-
--- 2. What can we subtract?
---
---   allocated    resource -> legs of a live hold
---   reversible   (owner, operation, forward action) -> committed legs
---
--- A saga can compensate for an earlier purchase if a later action
--- fails. The purchase is the acquisition. Its registered undo action
--- is the inverse.
+-- A hold becomes permanent by promotion, which changes no balance. A saga can
+-- compensate for an earlier purchase if a later action fails. The purchase
+-- is the acquisition. Its registered undo action is the inverse.
 --
 -- An undo of a hold can look up R directly. A saga inverse has its own
 -- resource. Use the registered forward name and original operation to find
--- the exact legs that acquisition earned.
-var allocated : (Text, (Partition, int));
+-- the exact units that acquisition earned.
+var allocated : (Text, (Text, Text, int));
 let inverses = input "inverses" : (Text, (Text, Text));
-var reversible : ((Owner, Text, Text), (Partition, int));
+var reversible : ((Owner, Text, Text), (Text, Text, int));
 
 --   inverses    cancel -> (book, encoded inverse result)
 --   reversing   inverse resource -> ((A17, operation X, book), result)
---   undo_legs   inverse resource -> original legs of X
+--   undo_legs   inverse resource -> original units of X
 --
 -- The original cart may have changed. Recomputing its quantity from today's
 -- cart could return units that were never acquired.
-let reversing = local_offers | map((r, offer : Offer) ->
+let reversing = allocation_offers | map((r, offer : Offer) ->
     (offer.request.name, (r, offer.owner, offer.request.key)))
     | join(inverses, (_, ((r, o, op), (forward, answer))) -> (r, ((o, op, forward), answer)));
 let undo_legs = reversing | map((r, (key, _)) -> (key, r)) | join(reversible, (_, (r, leg)) -> (r, leg));
 
---   prior_units   R -> (West,2)
---   differences   (R,West) -> +1, (R,East) -> +1
---   increases     West -> (R,1), East -> (R,1)
+-- 3. What would change?
 --
--- A reduction contributes a negative difference. Returning everything needs
--- no new room. Making a hold permanent is called promotion. If
--- its target stays the same, the net change is zero.
-let prior_units = (allocated | join(local_offers, (r, (leg, _)) -> (r, leg))) + undo_legs;
-let delta = call allocation_delta { target = target, prior = prior_units };
-let differences = delta::differences;
-let increases = delta::increases;
+--   target_legs   (R, seats/West, price) -> 3, (R, seats/East, price) -> 1
+--   prior_legs    (R, seats/West, price) -> 2
+--   leg_changes   (R, seats/West, price) -> 1, (R, seats/East, price) -> 1
+--
+-- A policy may mention West twice. Add the amounts before comparing. Units
+-- with a live price keep its name. Any other price is multiplied in now, and
+-- the request waits if it is missing. A promotion changes nothing. An undo
+-- has no rules, so everything it had goes back.
+let moving = allocation_offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Promote) ne);
+let wanted_units = allocation_rules | flatmap((r, p : Policy) -> (r, p.terms) cap_list)
+    | filter((_, rule : Rule) -> (rule.part, 1) gt);
+let fixed_units = wanted_units | filter((_, rule : Rule) -> (rule.part, 2) eq)
+    | map((r, rule : Rule) -> (rule.rate, (r, rule.name, rule.units)));
+let unpriced_units = (fixed_units - (fixed_units(p, v) * facts(p, _) |- (p, v))) | map((_, (r, _, _)) -> (r, ()));
+let target_legs = (wanted_units | filter((_, rule : Rule) -> (rule.part, 3) eq)
+        | map((r, rule : Rule) -> ((r, rule.name, rule.rate), rule.units)))
+    + (fixed_units | join(facts, (_, ((r, a, n), v)) -> ((r, a, ""), (n, v) mul))) | sum;
+let prior_legs = undo_legs + (allocated | join(moving, (r, (leg, _)) -> (r, leg)));
+let leg_changes = target_legs + (prior_legs | map((r, (a, rate, n)) -> ((r, a, rate), (0, n) sub))) | sum;
 
--- 3. Does the offer have enough information to compete?
+-- 4. What comes back first?
 --
--- If East has no supply row, lacking contains East and suspended removes R
--- as a whole. Keep the two West seats. No definitive refusal is justified
--- until we know the price and limit for each increase.
+-- An undo, a compensation and a promotion always succeed. Apply them before
+-- anyone competes, so that everyone in this pass and the next sees the units.
 --
---   available_now      partition -> (amount, price, live units, holds)
---   contenders_local   resources with a price for every increase
-let available_now = preliminary;
-let lacking = increases - (increases(k, v) * available_now(k, _) |- (k, v));
-let suspended = lacking | map((_, (r, _)) -> (r, ())) | distinct;
-let contenders_local = local_offers(r, v) * !suspended(r, _) |- (r, v);
-
---   competing   partition -> resource changing its balance
+--   releasing    resources of those operations
+--   given_back   account -> amount, at today's price
 --
--- Pick the smallest resource on every affected lane, including decreases.
--- R must win both West and East. Losing either leaves the entire request
--- for a later timestamp. Selected changes have disjoint partitions, so each can
--- test the same preliminary balance independently.
-let competing = differences | map(((r, k), _) -> (r, k))
-    | join(contenders_local, (r, (k, _)) -> (k, r));
-
---   lane    competing resources    minimum
---   West           R, S               R
---   East           Q, R               Q
+-- A call may have waited only because of this hold. Test its place again with
+-- the hold gone. Otherwise a new allocation could take the seats first.
 --
--- With Q < R < S only Q wins all its lanes. A multi-lane request never keeps a partial win across timestamps.
-let local_race = call choose_by_lane { eligible = contenders_local, races = competing };
-let selected_local = local_race::selected;
-
--- 4. Does the complete change fit?
+-- Giving units back needs no price. If the price is missing, nobody can read
+-- that account at this cut anyway.
 --
---   preliminary   lane -> (amount a, price p, current units n, fixed holds h)
---   test          (n + increase) * p <= a - h
---
--- A known zero on East gives a definitive failure. over needs just one
--- witness. local_losses and local_wins divide the selected offers without
--- letting the West increment through on its own.
-let over = increases | join(available_now)
-    | filter((_, ((_, add), (a, p, n, h))) -> (((n, add) add, p) mul, (a, h) sub) gt)
-    | map((_, ((r, _), _)) -> (r, ())) | distinct;
-let local_losses = selected_local(r, offer) * ?over(r, _) |- (r, offer);
-let local_wins = selected_local - local_losses;
-
--- A maintain asks for a replaceable hold. A commit spends units
--- permanently. On success erase the old allocation and install a new
--- hold only for a maintain. Failure leaves the old allocation unchanged.
--- We call the record of the outcome a receipt.
---
--- new_holds is the subset of winning offers whose quantities may be
--- replaced later. An undo has no new hold to install.
-let new_holds = local_wins | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq);
-set allocated = allocated - (allocated(r, leg) * local_wins(r, _) |- (r, leg))
-    + (target | join(new_holds, (r, (leg, _)) -> (r, leg)));
-
--- A failed maintain watches the current balances for its target partitions.
--- A restock can then invalidate the refusal in receipts.ddp. A refused
--- permanent purchase gets no such retry merely because supply changed.
-let backorders = local_losses | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq);
-
---   backorders   R -> refused maintain offer
---   watch_new    R -> (East, amount, price, units, holds)
---                R -> (West, amount, price, units, holds)
---
--- Watch the quoted partitions together. Stable old witnesses survive only
--- while their refusal still exists.
-let watch_new = target | join(backorders, (r, ((k, _), _)) -> (k, r))
-    | join(available_now, (k, (r, (a, p, n, h))) -> (r, (k, a, p, n, h)));
-set watched = (stable | join(failures, (r, (v, _)) -> (r, v))) + watch_new;
-
--- 5. Close the balances.
---
---   adjustments   partition -> total signed change from winners
---   units         closing permanent units plus those changes
---
--- If East fits, both balances rise by one. The balances output stream reports
--- (amount, price, new units, fixed holds) for every supplied lane, including
--- ones with no adjustment. A release can update units even without a price.
-let applied_local = call apply_allocations {
-    closing_units = closing_units, preliminary = preliminary,
-    differences = differences, wins = local_wins
+-- Pass only the terms of calls. The DDIR optimizer never finishes when two
+-- function calls index the same two outputs of a third.
+let releasing = (allocation_offers | filter((_, offer : Offer) ->
+        ((offer.request.kind, () inject Promote) eq, (offer.request.kind, () inject Undo) eq) any)
+    | map((r, _) -> (r, ()))) + (reversing | map((r, _) -> (r, ())));
+let change_by_resource = leg_changes | map(((r, a, rate), n) -> (r, (a, rate, n)));
+let given_back = change_by_resource(r, (a, rate, n)) * releasing(r, _) |- (rate, (a, n))
+    | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+let lasting_now = lasting + given_back | sum;
+let retest = call hold_places {
+    asks = waiting_now, facts = facts, lasting = lasting_now,
+    reservers = waiting_calls(p, _) * !waiting_terms::blocked(p, _) |- (p, ()),
+    fact_terms = waiting_terms::fact_terms
+        | filter((p : Party, _) -> p match (Proposed (_ -> 0), Allocating (_ -> 0), Calling (_ -> 1))),
+    account_terms = waiting_terms::account_terms
+        | filter((p : Party, _) -> p match (Proposed (_ -> 0), Allocating (_ -> 0), Calling (_ -> 1))),
+    moves = waiting_terms::moves
+        | filter((p : Party, _) -> p match (Proposed (_ -> 0), Allocating (_ -> 0), Calling (_ -> 1)))
 };
-set units = applied_local::next_units;
-output "balances" = applied_local::balances;
 
--- 6. Which operation supplied this receipt?
+-- 5. Which rules still apply to a change of target?
+--
+-- Test the new target as if the old one had first been given back. West has
+-- a limit of 10 and 9 seats in use, two of them held by R.
+--
+--   target   the test                 passes
+--      3     9 - 2 + 3 - 10 =  0      yes
+--      4     9 - 2 + 4 - 10 =  1      no
+--      1     skipped                  a smaller amount always fits
+--
+-- The last line matters after the limit has fallen to 5. R can still go from
+-- two seats to one. Every other condition applies to any new target.
+--
+--   growing      (resource, account) pairs that need more
+--   conditions   resource -> terms of the conditions to test
+--   credits      the same conditions, less what R already has
+let growing = leg_changes | filter((_, n) -> (n, 0) gt) | map(((r, a, _), _) -> ((r, a), ())) | distinct;
+let all_conditions = allocation_rules | flatmap((r, p : Policy) -> (r, p.terms) cap_list)
+    | filter((_, rule : Rule) -> (rule.part, 1) le);
+let of_pools = all_conditions | filter((_, rule : Rule) -> (rule.rate len, 0) gt)
+    | map((r, rule : Rule) -> ((r, rule.rate), rule));
+let conditions = (all_conditions | filter((_, rule : Rule) -> (rule.rate len, 0) eq))
+    + (of_pools((r, a), rule) * growing((r, a), _) |- (r, rule));
+let credits = conditions | filter((_, rule : Rule) -> (rule.part, 1) eq)
+    | map((r, rule : Rule) -> ((r, rule.name), (rule.condition, rule.event, rule.units)))
+    | join(prior_legs | map((r, (a, rate, n)) -> ((r, a), (rate, n))), ((r, _), ((c, event, m), (rate, n))) ->
+        (r, Rule { part = 0, condition = c, name = rate, units = (0, (m, n) mul) sub, event, rate = "", lasts = 0 }));
+
+-- The change itself is a live posting. A smaller amount needs no price.
+let by_price = change_by_resource(r, v) * !releasing(r, _) |- (r, v) | map((r, (a, rate, n)) -> (rate, (r, a, n)));
+let returned_unpriced = by_price(p, v) * !facts(p, _) |- (p, v) | filter((_, (_, _, n)) -> (n, 0) lt);
+let change_rules = by_price - returned_unpriced | map((rate, (r, a, n)) ->
+    (r, Rule { part = 3, condition = 0, name = a, units = n, event = "grant", rate, lasts = 0 }));
+let party_rules = conditions + credits + change_rules | map((r, rule) -> (r inject Allocating, rule));
+let allocation_terms = call read_rules { asked = party_rules, facts = facts, unpriced = unpriced };
+
+-- 6. Where does each one stand in line?
+--
+--   allocation_line     resource -> (arrival, deferral, reserve delay)
+--   allocation_places   resource -> arrival plus deferral
+--
+-- A refused hold keeps its arrival while the refusal stands, even if its
+-- owner is busy running again. It holds no place against anyone, because
+-- only a request that waits instead of failing gets one in section 8.
+var allocation_since : (Text, Millis);
+let in_line = (allocation_rules | map((r, _) -> (r, ()))) + (allocation_since(r, _) * ?failures(r, _) |- (r, ())) | distinct;
+let new_allocations = in_line - (in_line(r, ()) * allocation_since(r, _) |- (r, ()));
+let allocations_entering = new_allocations | lift;
+let allocation_time = allocations_entering - (allocations_entering | delay((_, (_, (t))) -> ((t, 1) add)))
+    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+let allocation_times = (allocation_since(r, t) * in_line(r, _) |- (r, t))
+    + (new_allocations | map((r, _) -> ((), r)) | join(allocation_time, (_, (r, t)) -> (r, t)));
+let allocation_line = allocation_rules | join(allocation_times, (r, (p : Policy, t)) -> (r, (t, p.defer_ms, p.reserve_ms)));
+let allocation_places = allocation_line | map((r, (t, defer, _)) -> (r, (t, defer) add));
+let holds_place = allocation_line | filter((_, (_, _, after)) -> (after, 0) ge)
+    | map((r, (t, defer, after)) -> (r, ((t, defer) add, (t, after) add)));
+let place_due = holds_place | delay((_, (_, at)) -> (at));
+
+-- 7. Does the complete change fit?
+--
+--   East       conditions    unknown pool   verdict
+--   available  all pass           no        granted, West and East together
+--   full       East fails         no        refused, West keeps its two seats
+--   unknown    West passes        yes       neither, R waits
+--
+-- A policy that waits has no refusals. If its pool is short it keeps its
+-- place, and later requests cannot take the room it needs.
+let nobody_allocates = allocation_places | filter((_, _) -> 0) | map((r, place) -> (r inject Allocating, place));
+let opening_allocations = opening + decision_moves + (given_back | map((a, n) -> ((a, 0), n)))
+    + (given_back | map((a, n) -> ((a, 1), n))) | sum;
+let allocating = call decide {
+    asks = allocation_places | map((r, place) -> (r inject Allocating, place)),
+    blocked = allocation_terms::blocked + (unpriced_units | map((r, _) -> (r inject Allocating, ()))) | distinct,
+    facts = facts, balances = opening_allocations,
+    fact_terms = allocation_terms::fact_terms, account_terms = allocation_terms::account_terms,
+    moves = allocation_terms::moves,
+    reservers = place_due | map((r, _) -> (r inject Allocating, ())), lasting = lasting_now,
+    reserved = retest::places,
+    claims = nobody_allocates | map((p, _) -> (p, p)), absence = nobody_allocates | map((p, _) -> (p, p))
+};
+let fits = (allocating::granted(Allocating(r), _) |- (r, ())) + releasing;
+let short = allocating::refused(Allocating(r), _) |- (r, ());
+
+-- A refusal that repeats an earlier one is not news.
+let local_wins = allocation_offers(r, offer) * fits(r, _) |- (r, offer);
+let local_losses = local_offers(r, offer) * short(r, _) |- (r, offer);
+let selected_local = local_wins + local_losses;
+
+-- 8. What happens to the balances and the line?
+--
+-- A maintain asks for a replaceable hold. A commit spends units permanently.
+-- On success forget the old allocation and remember a new one only for a
+-- maintain. Failure leaves the old allocation unchanged.
+--
+--   allocation_changes   ((account, price), units) for ledger.ddp
+--   allocation_moves     ((account, side), amount) for the calls in this cut
+--   left_allocations     who holds a place when the next cut opens
+let new_holds = local_wins | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq);
+let legs_by_resource = target_legs | map(((r, a, rate), n) -> (r, (a, rate, n)));
+set allocated = allocated - (allocated(r, leg) * local_wins(r, _) |- (r, leg))
+    + (legs_by_resource(r, leg) * new_holds(r, _) |- (r, leg));
+let allocation_changes = change_by_resource(r, (a, rate, n)) * local_wins(r, _) |- ((a, rate), n);
+let allocation_moves = allocation_terms::moves | join(allocating::granted)
+    | filter((_, ((cause, _, _, _), _)) -> (cause, (0, 0)) eq) | map((_, ((_, a, side, n), _)) -> ((a, side), n));
+set allocation_since = allocation_times(r, t) * !local_wins(r, _) |- (r, t);
+
+let left_waiting = allocating::waiting(Allocating(r), _) |- (r, ());
+let left_allocations = holds_place(r, v) * left_waiting(r, _) |- (r inject Allocating, v);
+let left_allocation_rules = party_rules(p, rule) * left_allocations(p, _) |- (p, rule);
+let places_of_allocations = allocation_terms::moves | join(allocating::reserving)
+    | filter((_, ((cause, _, _, _), _)) -> (cause, (1, 0)) eq)
+    | join(allocation_places | map((r, place) -> (r inject Allocating, place)),
+        (p, (((_, a, side, n), _), place)) -> (((a, side), (place, p)), n));
+
+-- 9. Which operation supplied this receipt?
 --
 -- nonce gives the deployment prefix and refusal text. Each selected resource
 -- needs a time even when the same resource is selected again at the next
@@ -235,7 +287,7 @@ let inversions = verdicts | join(reversing, (r,
         outcome = (ok, answer inject Success, answer inject Refusal) select, since, expires }, old)));
 let results_local = regular + inversions;
 
--- 7. What right to compensate remains?
+-- 10. What right to compensate remains?
 --
 -- Only successful forward commits with a registered inverse earn rights.
 -- Store exactly their target legs. A completed inverse spends the matching
@@ -245,7 +297,7 @@ let rights = regular | filter((_, (record : Record, _)) ->
         ((record.request.kind, () inject Commit) eq, record.outcome match (Success (_ -> 1), Refusal (_ -> 0))) all)
     | map((r, (record : Record, _)) -> (record.request.name, (r, record.owner, record.operation)))
     | join(forward_names, (name, ((r, o, op), _)) -> (r, (o, op, name)));
-let earned = rights | join(target, (_, (key, leg)) -> (key, leg));
+let earned = rights | join(legs_by_resource, (_, (key, leg)) -> (key, leg));
 
 -- forward_names identifies actions with an inverse. spent_rights removes
 -- the precise (owner, operation, forward name) whose inverse settled. The
@@ -259,27 +311,36 @@ set reversible = reversible - (reversible(k, leg) * spent_rights(k, _) |- (k, le
 set local_records = results_local | map((r, (record, _)) -> (r, record));
 output "allocations" = results_local | map((r, (v : Record, _)) -> (r, v.operation));
 
--- 8. Does a physical count need to follow?
+-- 11. Does a physical count need to follow?
 --
---   counters      capacity -> (observable, lifetime)
+--   counters      pool -> (observable, lifetime)
 --   stock_index   (owner, resource, target) -> quantity and provider details
---   buying        local resource -> matching sampled legs
+--   buying        local resource -> what it takes from sampled pools
 --
 -- Suppose the warehouse reported ten and we commit two. We immediately
 -- deduct two. Eventually a physical count of eight should replace the old
 -- ten AND retire that deduction.
+struct StockInput = { resource: Text, target: Json, pool: Text, key: Text, units: int, provider: Text };
 struct SampleRequest = { lane: Partition, units: int, name: Text, partition: Text, ttl: Millis };
+var stock_saved : (NodeKey, StockInput);
+let fresh_stock = owners | join(wire_stock, (_, (o, (q, v))) -> ((o, q), v));
+let active_stock = call current_facts {
+    prior = stock_saved, touched = touched, fresh = fresh_stock, keep = reachable
+};
+let stock_now = active_stock::rows;
+set stock_saved = stock_now;
 
---   sample_sources   inventory -> count
---   counters         inventory -> (count, lifetime from registration)
+--   sample_sources   drives -> count
+--   counters         drives -> (count, lifetime from registration)
 let sample_sources = input "sample_sources" : (Text, Text);
-let counters = sample_sources | map((prefix, name) -> ((1, name), prefix))
-    | join(capabilities, ((_, name), (prefix, (_, ttl))) -> (prefix, (name, ttl)));
-let stock_index = quotes_now | map(((o, _), q : Quote) ->
-    (q.lane.capacity, (o, q.resource, q.target, q.lane.key, q.units, q.provider)))
-    | join(counters, (prefix, ((o, r, v, key, n, provider), (name, ttl))) ->
-        ((o, r, v), ((prefix, key), n, (provider, name, key, ttl)))) | distinct;
-let buying = requests_local | join(stock_index, ((_, r, v), (_, (k, n, info))) -> (r, (v, k, n, info)));
+let counters = sample_sources | map((pool, name) -> ((1, name), pool))
+    | join(capabilities, ((_, name), (pool, (_, ttl))) -> (pool, (name, ttl)));
+let stock_index = stock_now | map(((o, _), (r, target, pool, key, n, provider)) ->
+    (pool, (o, r, target, key, n, provider)))
+    | join(counters, (pool, ((o, r, v, key, n, provider), (name, ttl))) ->
+        ((o, r, v), ((pool, key), n, (provider, name, key, ttl)))) | distinct;
+let buying = allocation_offers | map((r, offer : Offer) -> ((offer.owner, r, offer.request.target), ()))
+    | join(stock_index, ((_, r, v), (_, (k, n, info))) -> (r, (v, k, n, info)));
 
 --   acquired   (provider resource, target) -> SampleRequest
 --
@@ -307,13 +368,13 @@ let ask = needed_counts(k, v) * !unavailable_counts(k, _) |- (k, v);
 
 --   sampling   synthetic resource -> Offer
 --
--- The offer preserves the capacity prefix, key, observable and lifetime.
+-- The offer preserves the pool, key, observable and lifetime.
 -- A synthetic owner lets the count travel through the normal service path.
-let sampling = ask | map(((prefix, key), (name, args, ttl)) ->
-    let resource = (prefix, key) append in
+let sampling = ask | map(((pool, key), (name, args, ttl)) ->
+    let resource = ((pool, "/") append, key) append in
     (resource, Offer {
     owner = ((0, 0) range, resource),
-    request = Request { kind = () inject Sample, name, key = prefix, target = args, update = 0, delay = ttl },
+    request = Request { kind = () inject Sample, name, key = pool, target = args, update = 0, delay = ttl },
     old = (0, 0) range, receipt = (0, 0) range, prior = (0, 0) range, since = 0
 }));
 
@@ -322,10 +383,10 @@ let sampling = ask | map(((prefix, key), (name, args, ttl)) ->
 let offers = options - local_offers + sampling;
 
 -- Place in the program
---   providers     selects local_offers among the permitted requests
---   intake        supplies quantities for each declaration
---   admission     supplies preliminary balances after permanent decisions
---   receipts      reads the next local record and checks watched refusals
+--   providers     selects local_offers and backorders among the requests
+--   calls         indexes the rules of each declaration, and receives offers
+--   ledger        supplies the balances and applies the changes
+--   admission     pass 1, whose moves this pass already counts
+--   receipts      reads the next local record
 --   samples       tracks purchases that can change physical inventory
---   ledger        receives the remaining external offers
---   pump          follows balances, allocations and the history in delivery
+--   pump          follows allocations and the history in delivery

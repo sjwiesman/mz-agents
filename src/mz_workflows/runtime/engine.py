@@ -32,7 +32,6 @@ INPUTS = (
     "branch",
     "cached_span",
     "capabilities",
-    "capacities",
     "constants",
     "end",
     "facts",
@@ -44,16 +43,14 @@ INPUTS = (
     "inverses",
     "item",
     "labels",
-    "leg",
-    "limits",
     "link",
     "local_names",
     "members",
     "nonce",
     "observation",
     "pages",
+    "pools",
     "proposal",
-    "quote",
     "read",
     "reports",
     "reread",
@@ -66,6 +63,7 @@ INPUTS = (
     "settlements",
     "slots",
     "span",
+    "stock",
     "tracked",
     "use",
 )
@@ -87,7 +85,6 @@ TAILS = (
     "allocations",
     "releases",
     "history",
-    "policy_errors",
     "invalid",
 )
 LOOKUPS = ("blocked", "rows", "reuse", "steps", "receipts", "range_reuse")
@@ -193,9 +190,6 @@ def output_batches(tails: dict[str, Tail], epoch: int):
         for error in delta.pop("invalid", []):
             if error.diff > 0:
                 raise ProtocolError(f"invalid invocation facts for ticket {error.key} at {stamp}")
-        for error in delta.pop("policy_errors", []):
-            if error.diff > 0:
-                raise ValueError(f"ticket {error.key} at {stamp}: {error.value}")
         yield stamp, delta
 
 

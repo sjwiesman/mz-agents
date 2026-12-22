@@ -38,7 +38,7 @@ async def main():
                 ('c', 'show-19/42', 'red')
         """)
         assert await decisions(3) == {**first, "c": "lost"}
-        assert demo.rows("SELECT available FROM capacity_usage") == [(0,)]
+        assert demo.rows("SELECT available FROM pool_balances") == [(0,)]
         print("Both retries retain their answers. A third customer loses.")
 
 

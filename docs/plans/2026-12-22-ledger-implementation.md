@@ -49,3 +49,31 @@ The latency target is not met. The table gives the median time to close a cut in
 | 1 | 2,000 | 8 ms | 11 ms |
 
 The comparison is uneven. Budgets start one call per pool in each cut and the ledger starts as many as fit, up to the free workers. A policy travels and rests as one row. Sending a row per rule cost another 14 ms at 100 calls.
+
+**Phase 4, decisions and allocations.** All three kinds of request share one ledger. `Capacity`, `Demand`, credit backing and the race for each partition are gone. The old booking order and the new one agreed on 60 random cuts before the old functions were deleted.
+
+What allocation and decision rules may say:
+
+- An allocation is tested again after a refusal and can be withdrawn. Its rules cannot use `otherwise`, `pool.add`, an estimate, a window or a reusable pool.
+- A resize is tested as if the old target had been given back. A smaller amount always fits.
+- A refusal stands until the same request fits. Before, new stock could clear a refusal before anyone saw it.
+- A decision can use `require` and `otherwise`. `wait_for` is an error until phase 5, and a missing price still parks the owner. `Until(timeout_ms)` from the design also moves to phase 5.
+
+A cut decides in three passes. An earlier pass knows the requests of a later one from the last cut only, because this cut's calls depend on its decisions. The passes match a single queue exactly when every waiter holds its place and only calls are deferred. Otherwise an earlier pass can go first in two cases, which [ledger.ddp](../../src/mz_workflows/runtime/ddp/program/ledger.ddp) lists. No order can exceed a limit.
+
+The tests compare 12 random runs with the serial interpreter. Ten deliberate faults in the pass rules each fail at least one test.
+
+The DDIR optimizer never finishes when two function calls index the same two outputs of a third. The program avoids that shape in [allocations.ddp](../../src/mz_workflows/runtime/ddp/program/allocations.ddp).
+
+The latency target is still not met. The table gives the median time to close a cut and the one after it, with one shared pool.
+
+| New requests per cut | Before | Ledger |
+| --- | --- | --- |
+| 1 decision | 14 ms | 18 ms |
+| 100 decisions | 27 ms | 37 ms |
+| 400 decisions | 82 ms | 85 ms |
+| 1 allocation | 18 ms | 27 ms |
+| 100 allocations | 44 ms | 67 ms |
+| 400 allocations | 107 ms | 165 ms |
+
+Decisions do equal work on both sides. Allocations do not. The old rules granted one allocation per partition in each cut, and the ledger grants every one that fits. Provider calls also got slower, because a cut now has three passes. With 100 new calls a cut takes 44 ms, up from 39 ms in phase 3.

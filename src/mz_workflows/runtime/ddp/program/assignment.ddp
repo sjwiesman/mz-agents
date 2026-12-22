@@ -109,7 +109,7 @@ set queued = line - (line(job, age) * matched(job, _) |- (job, age));
 --
 -- A question pairs the function with its current arguments. Read both
 -- when the job gets a slot. A provider job is called a service. It acts
--- on a resource such as a shipment. ledger.ddp records what it holds.
+-- on a resource such as a shipment. calls.ddp records what it holds.
 --
 --   selected    Evaluate(A17) -> (2, 9)
 --   assigned    (2, 9) -> (Evaluate(A17), current question)
@@ -124,6 +124,6 @@ set busy = held + (assigned | map((id, (job, _)) -> (id, job)));
 
 -- Place in the program
 --   inputs      slots, held and reply_time describe the worker pool
---   graph, providers and ledger supply demand
+--   graph, providers and calls supply demand
 --   intake and delivery retain the question or offer selected here
 --   dispatch routes the two kinds of assignment to the pump

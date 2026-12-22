@@ -192,31 +192,27 @@ set records = active;
 --
 -- Suppose a local hold needs three units with two available. The failed
 -- target must be visible without destroying an earlier successful hold.
+--
+--   rejected      refusals recorded in this cut
+--   refused       (resource, refusal) from earlier cuts
+--   outdated      refused local holds that no longer matter
+--   failures      what remains, plus the new ones
+--
+-- allocations.ddp keeps testing a refused hold for as long as its owner wants
+-- it, so the refusal stands until the hold succeeds. It also goes once the
+-- owner asks for something else and is refused again, or leaves. A
+-- successful application clears every saved failure of the resource. Any
+-- other refusal is definitive and stays.
 var refused : (Text, Record);
 let rejected = settled - applied;
-
---   watched     resource -> (partition, supply, price, used, held)
---   snapshots   same tuple -> ()
---   stable      exactly matching snapshots by resource
---
--- A change to any watched partition refreshes the resource. A successful
--- application also clears the saved failure. An external refusal with no
--- watched partition cannot expire through this comparison alone.
-var watched : (Text, (Partition, int, int, int, int));
-let snapshots = preliminary | map((k, (a, p, n, h)) -> ((k, a, p, n, h), ()));
-let stable = watched | map((r, snap) -> (snap, r)) | join(snapshots, (snap, (r, _)) -> (r, snap));
-
---   rejected      action refusals in this cut
---   refresh       resources whose saved snapshot no longer matches
---   forgotten     refreshed resources and successful applications
---   refused_now   prior refusals plus new ones before forgetting
---
--- Filtering the combined set lets a restock invalidate a refusal in the
--- very cut that its local record first becomes visible.
-let refresh = watched - stable | map((r, _) -> (r, ())) | distinct;
-let forgotten = refresh + (applied | map((r, _) -> (r, ()))) | distinct;
-let refused_now = refused + rejected;
-let failures = refused_now(r, v) * !forgotten(r, _) |- (r, v);
+let refused_locally = refused | filter((_, r : Record) -> (r.request.kind, () inject Maintain) eq)
+    | map((r, v : Record) -> (v.request.name, (r, v)))
+    | join(local_names, (_, ((r, v : Record), _)) -> (v.owner, (r, v)));
+let asked_anew = rejected | map((r, v : Record) -> ((r, v.owner), ())) | distinct;
+let outdated = (refused_locally(o, v) * !present(o, _) |- (o, v) | map((_, row) -> row))
+    + (refused_locally | map((o, (r, v)) -> ((r, o), v)) | join(asked_anew, ((r, _), (v, _)) -> (r, v))) | distinct;
+let refused_now = refused - outdated + rejected;
+let failures = refused_now(r, v) * !applied(r, _) |- (r, v);
 set refused = failures;
 
 -- 6. Which audience can see the result?

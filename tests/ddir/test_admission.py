@@ -8,10 +8,10 @@ from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
 from mz_workflows import App, Ctx
 from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.engine import output_batches
-from mz_workflows.runtime.server import pulse, server
+from mz_workflows.runtime.server import server
 from mz_workflows.sdk import worker
 from research.ddir.direct import INPUTS, program
+from tests.ddir.desk import drive
 from tests.ddir.test_quote import Order, Rate, running, wait
 from tests.sdk.test_finalize import application, contract
 
@@ -80,47 +80,34 @@ def test_overlapping_pages_are_indivisible(mz):
     asyncio.run(run())
 
 
-def test_ordered_admission_and_fleeting_vote():
-    async def run():
-        async with server(program(1), INPUTS) as db:
-            rows = [("rows", Update(("cap", "x"), "value")), ("limits", Update(("cap", "x"), ("", 10, 1)))]
-            rows.extend([("final_names", Update("claim")), ("bindings", Update("driver", ("claim", "@claim")))])
-            rows.extend(("rows", Update(("driver", str(i)), "driver")) for i in range(1, 4))
-            await db.advance(rows)
-            edits = list(pulse("done", (1, 1), (), 2))
-            # First ticket cannot fund its own gross debit with its credit.
-            # Its denial leaves enough for a hold but not for the last request.
-            for t, units, credit, pending in [(1, 11, 6, 0), (2, 6, 0, 1), (3, 5, 0, 0)]:
-                key = ("claim", str(t))
-                edits.extend(pulse("replies", t, key, 2))
-                review = ("vote", "approve", "{}") if pending else ("", "", "")
-                edits.extend(pulse("proposals", t, (str(t), 1, 1, review, "no"), 2))
-                edits.extend(pulse("results", t, (1, "yes"), 2))
-                for i, amount in enumerate([units // 2, units - units // 2]):
-                    edits.extend(pulse("legs", t, (i, ("", "x"), amount, 0), 2))
-                if credit:
-                    edits.extend(pulse("legs", t, (2, ("", "x"), credit, 1), 2))
-            edits.extend(pulse("branches", 2, ("deny", "no"), 2))
-            await db.advance(edits)
-            assert [r.value for r in await db.peek("balances", 2)] == [(10, 1, 0, 6)]
-            assert sorted(
-                (r.key, r.value[3], r.value[4]) for r in await db.peek("bindings", 2) if isinstance(r.value, tuple)
-            ) == [
-                (("claim", "1"), "no", "direct"),
-                (("claim", "2"), "yes", "pending"),
-                (("claim", "3"), "no", "direct"),
-            ]
-            # There are no worker slots. The row lives for exactly one epoch.
-            await db.advance(
-                [*pulse("rows", ("vote", "2"), "ok", 3), *pulse("labels", ("vote", "2"), ("approve", "ok"), 3)]
-            )
-            await db.advance()
-            assert [r.value for r in await db.peek("balances", 4)] == [(10, 1, 6, 0)]
-            [binding] = await db.peek("bindings", 4, ("claim", "2"))
-            assert isinstance(binding.value, tuple)
-            assert (binding.value[1], binding.value[5], binding.value[6]) == (2, "ok", 3)
+def test_a_vote_can_last_one_cut():
+    """A decision binds in ticket order, and a label that disappears again still settles the review."""
+    pool = App("vote").pool("cap", limit=10)
 
-    asyncio.run(run())
+    async def scenario(desk):
+        # A large addition cannot pay for the same decision's take. Its refusal
+        # leaves enough for a hold, but not for the last request.
+        desk.decide("1", [pool.take("x", 11), pool.add("x", 6)])
+        desk.decide("2", [pool.take("x", 6)], review=("approve", "deny"))
+        desk.decide("3", [pool.take("x", 5)])
+        assert await desk.cut() == ["2"] and desk.refused == ["1", "3"]
+        rows = await desk.db.peek("bindings", desk.db.epoch)
+        assert sorted((r.key, r.value[3], r.value[4]) for r in rows if isinstance(r.value, tuple)) == [
+            (("book", "1"), "no", "direct"),
+            (("book", "2"), "yes", "pending"),
+            (("book", "3"), "no", "direct"),
+        ]
+        desk.pulse("rows", ("votes", "2"), "ok")
+        desk.pulse("labels", ("votes", "2"), ("approve", "ok"))
+        await desk.cut()
+        voted = desk.db.epoch
+        await desk.cut()
+        assert await desk.balance("cap/x") == 6
+        [binding] = await desk.db.peek("bindings", desk.db.epoch, ("book", "2"))
+        assert isinstance(binding.value, tuple)
+        assert (binding.value[1], binding.value[5], binding.value[6]) == (voted - 1, "ok", voted)
+
+    drive(scenario, workers=1)
 
 
 def test_desk_withdrawal_and_vote_tie(mz):
@@ -167,21 +154,21 @@ def test_local_saga_returns_only_its_own_units(mz):
         async with sandbox(app, setup) as demo, asyncio.timeout(40):
             demo.db.execute("""INSERT INTO app.shipments VALUES ('bad-1','{"a":3}')""")
             await wait(demo.db, "SELECT value->>'status' FROM workflow_outputs", [("compensated",)])
-            assert demo.rows("SELECT available FROM capacity_usage") == [(10,)]
+            assert demo.rows("SELECT available FROM pool_balances") == [(10,)]
             assert demo.rows("SELECT count(*) FROM operation_history") == [(3,)]
 
     asyncio.run(run())
 
 
 def test_source_projections(mz):
-    """Only integer JSON numbers in range can supply a capacity."""
+    """A live field is a fact only while it holds an integer JSON number in range."""
     from mz_workflows.runtime.deployment import install
     from tests.reference.db import scratch
     from tests.sdk.test_resolution import Item
 
     app, _ = application(contract)
-    inventory = app.view("app.inventory", "id", Item)
-    app.capacity(over=inventory, limit="units", price="price")
+    inventory = app.view("app.inventory", "id", Item, live=["units", "price"])
+    app.pool("stock", over=inventory, limit="units", price="price")
     with scratch(mz) as db:
         db.execute("CREATE SCHEMA app")
         db.execute("CREATE TABLE app.pages(symbol text, orders jsonb)")
@@ -194,42 +181,22 @@ def test_source_projections(mz):
         db.execute("""INSERT INTO app.pages VALUES
             ('a','[{"id":"x"}, {}, {"id":2}]'), ('b','{}'), ('c',NULL)""")
         install(db, app)
-        assert db.execute("SELECT k,n,p FROM source_events WHERE channel='limits' ORDER BY k").fetchall() == [
-            ("max", 2**63 - 1, 1),
-            ("zero", 0, 2),
-        ]
+        facts = db.execute("SELECT label,k,n FROM source_events WHERE channel='facts'").fetchall()
+        assert {key: n for field, key, n in facts if field == "units"} == {
+            "max": 2**63 - 1,
+            "zero": 0,
+            "negative": -1,
+            "bad price": 1,
+            "absent": 1,
+            "large": 1,
+        }
+        prices = {key: n for field, key, n in facts if field == "price"}
+        assert prices["bad price"] == 0 and prices["zero"] == 2 and not {"absent", "large"} & prices.keys()
         assert db.execute("SELECT k,n,p,payload FROM source_events WHERE channel='members' ORDER BY n").fetchall() == [
             ("a", 1, 3, "x"),
             ("a", 2, 3, ""),
             ("a", 3, 3, ""),
         ]
-
-
-def test_credit_backing_per_ticket_and_capacity():
-    """Equal legs retain multiplicity, including totals larger than one bigint."""
-
-    async def run():
-        probe = program(1) + '\n\noutput "totals" = legs;'
-        async with server(probe, INPUTS) as db:
-            errors = await db.tail("policy_errors")
-            rows = []
-            large = 2**62
-            for ticket, entries in [
-                (1, [("a", "x", 2, 0), ("a", "x", 2, 0), ("a", "y", 4, 1)]),
-                (2, [("a", "x", 5, 0), ("b", "x", 5, 1)]),
-                (3, [("a", "x", large, 0), ("a", "y", large, 0), ("a", "z", 1, 1)]),
-                (4, [("a", "x", large, 1), ("a", "y", large, 1), ("a", "z", 1, 0)]),
-                (5, [("a", "x", 2**32, 0), ("a", "y", 2**32 - 1, 1), ("a", "z", 2, 1)]),
-            ]:
-                for i, (prefix, key, n, credit) in enumerate(entries):
-                    rows.extend(pulse("legs", ticket, (i, (prefix, key), n, credit), 1))
-            await db.advance(rows)
-            assert set(await db.peek("policy_errors", 1)) == {Update(i, "unbacked credit") for i in (2, 4, 5)}
-            with pytest.raises(ValueError, match="unbacked credit"):
-                list(output_batches({"policy_errors": errors}, 1))
-            assert set(await db.peek("totals", 1, 1)) == {Update(1, (("a", "x"), 4, 0)), Update(1, (("a", "y"), 0, 4))}
-
-    asyncio.run(run())
 
 
 @pytest.mark.parametrize("keys", [[], ["x", "y", "z"], ["x", "x"], [""], ["x", ""], ["x", "y"]])
@@ -251,57 +218,5 @@ def test_page_eligibility(keys):
             )
             expected = [Update((1, 1), (owner, ("review", "payload")))] if keys == ["x", "y"] else []
             assert await db.peek("assigned", 1) == expected
-
-    asyncio.run(run())
-
-
-def test_unbacked_policy_cannot_bind():
-    """Even a priced, uncontested ticket cannot create units by crediting a different capacity."""
-    from mz_workflows.protocol import runtime_pb2 as pb
-    from mz_workflows.runtime import engine
-    from mz_workflows.runtime.deployment import registration
-    from mz_workflows.runtime.inputs import changes
-    from tests.protocol.relay import Relay
-    from tests.sdk.test_resolution import Item
-
-    app = App("transfer")
-    view = app.view("app.items", "id", Item)
-    source = app.capacity(over=view, limit="units")
-    other = app.capacity(over=view, limit="price")
-    calls = []
-
-    def allocation(row: Item):
-        calls.append(row.units)
-        yield source.consume("A", row.units)
-        yield other.credit("A", row.units)
-
-    @app.workflow(over=view, final=True, allocation=allocation)
-    async def transfer(ctx: Ctx, row: Item) -> str:
-        return ctx.finalize("ok", otherwise="short")
-
-    async def run():
-        async with server(engine.program(1), engine.INPUTS) as db:
-            errors = await db.tail("policy_errors")
-            raw = Item(units=4, price=5).model_dump_json()
-            key = (view.name, "A")
-            await db.advance(
-                [
-                    *registration(app),
-                    ("rows", Update(key, raw)),
-                    ("slots", Update(1)),
-                    ("limits", Update(key, (source.prefix, 4, 1))),
-                    ("limits", Update(key, (other.prefix, 5, 1))),
-                ]
-            )
-            relay = Relay(app, pb.Invoke(fn="transfer", owner="transfer:A", args=raw), db=db)
-            complete = await relay.run()
-            assert calls == [4]
-            await db.stage(relay.rows)
-            await db.advance(changes(complete, 1, 2))
-            assert calls == [4]
-            assert not await db.peek("bindings", 2)
-            assert set(await db.peek("balances", 2)) == set(await db.peek("balances", 1))
-            with pytest.raises(ValueError, match="unbacked credit"):
-                list(output_batches({"policy_errors": errors}, 2))
 
     asyncio.run(run())

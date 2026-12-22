@@ -7,7 +7,7 @@ from typing import Any, get_args, get_origin
 
 from pydantic import TypeAdapter
 
-from mz_workflows.sdk.rules import CallPolicy, Rule, call_policy
+from mz_workflows.sdk.rules import Compiled, Rule, allocation_policy, call_policy, decision_policy
 
 
 class ObservationFailed(Exception):
@@ -35,12 +35,13 @@ def integer(value: int, *, minimum: int = 0) -> int:
 
 
 @dataclass(frozen=True)
-class CallRules:
-    """What a provider call needs before it can start, and its place in line."""
+class RuleSet:
+    """What a request needs before it can go ahead, and its place in line."""
 
     policy: Callable[..., Iterable[Rule]] | None = None
     defer_ms: int = 0
     reserve_after_ms: int | None = 0
+    wait: bool = False
 
     def __post_init__(self):
         integer(self.defer_ms)
@@ -52,20 +53,30 @@ class CallRules:
         elif not callable(self.policy) or iscoroutinefunction(self.policy) or isasyncgenfunction(self.policy):
             raise ValueError("rules must be a synchronous function")
 
-    def compile(self, *args: Any, release: bool = False) -> CallPolicy | None:
+    def call(self, *args: Any, release: bool = False) -> Compiled | None:
         if self.policy is None:
             return None
         return call_policy(
             self.policy(*args), defer_ms=self.defer_ms, reserve_after_ms=self.reserve_after_ms, release=release
         )
 
+    def decision(self, driver: Any, accept: str, release: Iterable[str]) -> Compiled | None:
+        assert self.policy
+        return decision_policy(self.policy(driver), accept=accept, release=release)
+
+    def allocation(self, target: Any) -> Compiled:
+        assert self.policy
+        return allocation_policy(
+            self.policy(target), wait=self.wait, defer_ms=self.defer_ms, reserve_after_ms=self.reserve_after_ms
+        )
+
     @property
     def signature(self) -> list:
         """Changing these needs a new deployment, like any other registered contract."""
-        return [getattr(self.policy, "__qualname__", None), self.defer_ms, self.reserve_after_ms]
+        return [getattr(self.policy, "__qualname__", None), self.defer_ms, self.reserve_after_ms, self.wait]
 
 
-NO_RULES = CallRules()
+NO_RULES = RuleSet()
 
 
 @dataclass(eq=False)
@@ -77,4 +88,4 @@ class Observable[R]:
     result: TypeAdapter[R]
     ttl_ms: int | None
     timeout_ms: int
-    rules: CallRules = NO_RULES
+    rules: RuleSet = NO_RULES

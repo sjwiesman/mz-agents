@@ -1,96 +1,11 @@
 """Provider calls start only when their rules pass, and hold what they take until they settle."""
 
-import asyncio
-from itertools import count
-
 from pydantic import BaseModel
 
 from mz_workflows import App, wait_for
 from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.inputs import (
-    MAINTAIN,
-    UNDO,
-    DeclarationInput,
-    Intent,
-    NodeInput,
-    ProviderReply,
-    Question,
-    RuleInput,
-)
-from mz_workflows.runtime.server import pulse, server
-from mz_workflows.sdk.app import View
-from mz_workflows.sdk.rules import call_policy, fact
-from research.ddir.direct import INPUTS, program
 
-ROOT = Question("claim", "")
-BALANCES = '\noutput "balances_now" = balances | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n));'
-
-
-class Desk:
-    """Each order asks for one hold. A cut returns the names of the calls that got a worker."""
-
-    def __init__(self, db, workers: int):
-        self.db, self.tickets, self.running = db, count(1), {}
-        self.pulses: list[tuple] = []
-        self.pending = [
-            ("constants", Update("", 1)),
-            ("bindings", Update("orders", ("claim", "@claim"))),
-            ("capabilities", Update((0, "hold"), (0, -1))),
-            *(("slots", Update(n)) for n in range(1, workers + 1)),
-        ]
-
-    def ask(self, name: str, policy, **line):
-        ticket = next(self.tickets)
-        self.pending.append(("rows", Update(("orders", name), "1")))
-        self.pulse("replies", ticket, ("claim", name))
-        self.pulse("returns", ticket, (ROOT, NodeInput("1", 0, 0)))
-        self.pulse("intents", ticket, (ROOT, Intent(0, name, DeclarationInput(MAINTAIN, "hold", name, "1", -1), 0, "")))
-        for kind, release in (MAINTAIN, False), (UNDO, True):
-            if found := call_policy(policy(), **line, release=release):
-                self.pulse("rules", ticket, (ROOT, RuleInput.of(name, kind, "1", found)))
-
-    def withdraw(self, name: str):
-        self.pending.append(("rows", Update(("orders", name), "1", -1)))
-
-    def live(self, view: View, key: str, field: str, value: int, diff: int = 1):
-        self.pending += [
-            ("rows", Update((view.name, key), f'{{"{field}":{value}}}', diff)),
-            ("facts", Update((view.name, key), (fact(view.name, field, key), value), diff)),
-        ]
-
-    def settle(self, name: str, success: int = 1, usage: int = -1):
-        slot = self.running.pop(name)
-        assert not any(event[:2] == ("authorize", slot) for event in self.pulses), "a call settles after it is sent"
-        self.pulse("done", slot, ())
-        self.pulse("settlements", slot, ProviderReply(success, "null", usage))
-
-    def pulse(self, *event):
-        self.pulses.append(event)
-
-    async def cut(self, at: int | None = None) -> list[str]:
-        t = at or self.db.epoch + 1
-        rows = self.pending + [row for event in self.pulses for row in pulse(*event, t)]
-        self.pending, self.pulses = [], []
-        await self.db.advance(rows, t)
-        started = []
-        for row in await self.db.peek("assigned", t):
-            (workflow, name), _ = row.value
-            assert not workflow, row
-            self.running[name] = row.key
-            self.pulse("authorize", row.key, f"{name}@{t}")
-            started.append(name)
-        return sorted(started)
-
-    async def balance(self, account: str) -> int:
-        return sum(row.value for row in await self.db.peek("balances_now", self.db.epoch, account))
-
-
-def drive(scenario, workers: int = 4):
-    async def run():
-        async with server(program(workers) + BALANCES, INPUTS) as db:
-            await scenario(Desk(db, workers))
-
-    asyncio.run(run())
+from .desk import drive
 
 
 def test_a_waiting_call_keeps_later_calls_behind_it():
@@ -183,10 +98,9 @@ def test_a_live_limit_applies_when_the_call_starts():
         desk.ask("A", lambda: [tokens.take("t", 6)])
         # Nobody knows the limit yet.
         assert await desk.cut() == []
-        desk.live(plans, "t", "tokens", 5)
+        desk.live(plans, "t", tokens=5)
         assert await desk.cut() == []
-        desk.live(plans, "t", "tokens", 5, -1)
-        desk.live(plans, "t", "tokens", 6)
+        desk.live(plans, "t", tokens=6)
         assert await desk.cut() == ["A"]
 
     drive(scenario)

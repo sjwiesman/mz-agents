@@ -15,11 +15,9 @@ from mz_workflows.runtime.inputs import (
     Command,
     DeclarationInput,
     Intent,
-    LegInput,
     NodeInput,
     ProviderReply,
     Question,
-    QuoteInput,
     ReadInput,
     Reference,
     Review,
@@ -32,7 +30,7 @@ from mz_workflows.runtime.inputs import (
 from mz_workflows.runtime.providers import Answer, History
 from mz_workflows.runtime.server import binary, point, pulse, server
 from mz_workflows.saga import Acquisition
-from mz_workflows.sdk.rules import CallPolicy, Term
+from mz_workflows.sdk.rules import Compiled, Term
 from mz_workflows.sdk.spans import SPAN, Boundary, Span
 from research.ddir.direct import INPUTS, program
 from research.ddir.probes import GENERAL, GUARDS, recursive
@@ -66,22 +64,20 @@ def test_inputs():
         UseSite,
         WaitGroup,
         BoundaryInput,
-        LegInput,
-        QuoteInput,
         Review,
         Answer,
         DeclarationInput,
         Intent,
         RuleInput,
         Term,
-        CallPolicy,
+        Compiled,
         History,
         ProviderReply,
         AssignmentId,
     ],
 )
 def test_field_order(record):
-    name = {Intent: "WireIntent", Term: "Rule", CallPolicy: "Policy"}.get(record, record.__name__)
+    name = {Intent: "WireIntent", Term: "Rule", Compiled: "Policy"}.get(record, record.__name__)
     fields = engine.program(1).split(f"struct {name} = {{", 1)[1].split("}", 1)[0]
     assert tuple(re.findall(r"(\w+)\s*:", fields)) == tuple(record.__annotations__)
 

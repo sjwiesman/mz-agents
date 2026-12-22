@@ -1,0 +1,152 @@
+"""Drive decisions, allocations and provider calls against one ledger, without a worker or Materialize."""
+
+import asyncio
+from itertools import count
+
+from mz_workflows.runtime.codec import Items, Update
+from mz_workflows.runtime.inputs import (
+    COMMIT,
+    MAINTAIN,
+    UNDO,
+    DeclarationInput,
+    Intent,
+    NodeInput,
+    ProviderReply,
+    Question,
+    RuleInput,
+)
+from mz_workflows.runtime.server import pulse, server
+from mz_workflows.sdk.app import View
+from mz_workflows.sdk.rules import allocation_policy, call_policy, decision_policy, fact
+from research.ddir.direct import INPUTS, program
+
+ROOT = Question("claim", "")
+PROBES = """
+output "balances_now" = opening | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n));
+output "granted_now" = (paid_entries | map((_, e : Entry) -> (e.key.key, ()))) + (local_wins | map((r, _) -> (r, ())));
+output "refused_now" = (entries | join(losses, (_, (e : Entry, _)) -> (e.key.key, ())))
+    + (local_losses | map((r, _) -> (r, ())));
+output "unknown_now" = entries | join(unpriced_tickets, (_, (e : Entry, _)) -> (e.key.key, ()));
+output "refusals" = failures | map((r, record : Record) -> (r, record.request.target));
+"""
+
+
+class Desk:
+    """A cut returns the names that went ahead. A call goes ahead when it gets a worker."""
+
+    def __init__(self, db, workers: int):
+        self.db, self.tickets, self.running = db, count(1), {}
+        self.refused: list[str] = []
+        self.owners: set[str] = set()
+        self.fields: dict[tuple[str, str], dict[str, int]] = {}
+        self.pulses: list[tuple] = []
+        self.pending = [
+            ("constants", Update("", 1)),
+            ("nonce", Update((), ("run", "short"))),
+            ("bindings", Update("orders", ("claim", "@claim"))),
+            ("bindings", Update("requests", ("book", "@book"))),
+            ("final_names", Update("book")),
+            ("local_names", Update("seat")),
+            ("capabilities", Update((0, "hold"), (0, -1))),
+            ("capabilities", Update((0, "seat"), (1, -1))),
+            *(("slots", Update(n)) for n in range(1, workers + 1)),
+        ]
+
+    def decide(self, name: str, rules, *, review: tuple[str, ...] = ()):
+        """Propose a final decision. The first review label accepts and the others release."""
+        ticket = next(self.tickets)
+        accept, *release = review or ("",)
+        self.pending.append(("rows", Update(("requests", name), "1")))
+        self.pulse("done", (99, ticket), ())
+        self.pulse("replies", ticket, ("book", name))
+        self.pulse("proposals", ticket, (name, 1, 1, ("votes", accept, "{}") if review else ("", "", ""), "no"))
+        self.pulse("results", ticket, (1, "yes"))
+        for label in release:
+            self.pulse("branches", ticket, (label, label))
+        if found := decision_policy(rules, accept=accept, release=release):
+            self.pulse("decision_rules", ticket, found._replace(terms=Items(found.terms)))
+
+    def vote(self, name: str, label: str):
+        self.pending += [
+            ("rows", Update(("votes", name), label)),
+            ("labels", Update(("votes", name), (label, label))),
+        ]
+
+    def allocate(self, name: str, rules, *, target: str = "1", commit: bool = False, **line):
+        kind = COMMIT if commit else MAINTAIN
+        ticket = self.declare(name, "seat", kind, target)
+        self.pulse("rules", ticket, (ROOT, RuleInput.of(name, kind, target, allocation_policy(rules, **line))))
+
+    def ask(self, name: str, policy, **line):
+        """Declare a provider call. Withdrawing it later runs its undo."""
+        ticket = self.declare(name, "hold", MAINTAIN, "1")
+        for kind, release in (MAINTAIN, False), (UNDO, True):
+            if found := call_policy(policy(), **line, release=release):
+                self.pulse("rules", ticket, (ROOT, RuleInput.of(name, kind, "1", found)))
+
+    def declare(self, name: str, action: str, kind: int, target: str) -> int:
+        ticket = next(self.tickets)
+        if name not in self.owners:
+            self.owners.add(name)
+            self.pending.append(("rows", Update(("orders", name), "1")))
+        self.pulse("replies", ticket, ("claim", name))
+        self.pulse("returns", ticket, (ROOT, NodeInput("1", 0, 0)))
+        self.pulse("intents", ticket, (ROOT, Intent(0, name, DeclarationInput(kind, action, name, target, -1), 0, "")))
+        return ticket
+
+    def withdraw(self, name: str):
+        self.owners.remove(name)
+        self.pending.append(("rows", Update(("orders", name), "1", -1)))
+
+    def live(self, view: View, key: str, **fields: int):
+        """Set live fields of one row. The others keep their values."""
+        old = self.fields.get((view.name, key), {})
+        new = self.fields[view.name, key] = old | fields
+        for values, diff in ((old, -1), (new, 1)):
+            if values:
+                self.pending.append(("rows", Update((view.name, key), str(values), diff)))
+            self.pending += [
+                ("facts", Update((view.name, key), (fact(view.name, field, key), value), diff))
+                for field, value in values.items()
+            ]
+
+    def settle(self, name: str, success: int = 1, usage: int = -1):
+        slot = self.running.pop(name)
+        assert not any(event[:2] == ("authorize", slot) for event in self.pulses), "a call settles after it is sent"
+        self.pulse("done", slot, ())
+        self.pulse("settlements", slot, ProviderReply(success, "null", usage))
+
+    def pulse(self, *event):
+        self.pulses.append(event)
+
+    async def names(self, probe: str) -> list[str]:
+        return sorted({str(row.key) for row in await self.db.peek(probe, self.db.epoch)})
+
+    async def cut(self, at: int | None = None) -> list[str]:
+        t = at or self.db.epoch + 1
+        unique = list(dict.fromkeys(self.pulses))
+        rows = self.pending + [row for event in unique for row in pulse(*event, t)]
+        self.pending, self.pulses = [], []
+        await self.db.advance(rows, t)
+        ahead = await self.names("granted_now")
+        self.refused = await self.names("refused_now")
+        for row in await self.db.peek("assigned", t):
+            (workflow, name), _ = row.value
+            if workflow:
+                continue
+            self.running[name] = row.key
+            self.pulse("authorize", row.key, f"{name}@{t}")
+            ahead.append(name)
+        return sorted(ahead)
+
+    async def balance(self, account: str) -> int:
+        """The use counted when the last cut opened, including everything held."""
+        return sum(row.value for row in await self.db.peek("balances_now", self.db.epoch, account))
+
+
+def drive(scenario, workers: int = 4):
+    async def run():
+        async with server(program(workers) + PROBES, INPUTS) as db:
+            await scenario(Desk(db, workers))
+
+    asyncio.run(run())

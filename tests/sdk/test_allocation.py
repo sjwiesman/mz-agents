@@ -1,45 +1,191 @@
-"""Try the proposed surface using pure business functions."""
+"""Which allocation rules does the SDK accept, and what does it store for them?"""
 
 import pytest
+from pydantic import BaseModel
 
-from tests.reference.allocation import Change, Ctx
-from tests.reference.capacity_examples import (
-    Order,
-    Trade,
-    Transfer,
-    admit,
-    buy,
-    credit,
-    fulfill,
-    sell,
-    stock,
-    transfer,
-)
+from mz_workflows import App, Ctx, Saga
+from mz_workflows.protocol import runtime_pb2 as pb
+from mz_workflows.protocol.session import ProtocolError
+from mz_workflows.runtime.evidence import Policy
+from mz_workflows.runtime.inputs import MAINTAIN, StockInput
+from mz_workflows.sdk.app import encode
+from mz_workflows.sdk.rules import POST, Compiled
 
 
-def test_checkout_groups_duplicate_skus_and_requires_credit():
-    result = fulfill(Ctx(), Order("A", "client", (("x", 2), ("y", 1), ("x", 3)), 90))
-    assert result.value == "allocated" and result.otherwise == "review"
-    assert {key: c.value(1) for key, c in result.allocation.changes.items()} == {
-        stock.key("x"): (5, 5),
-        stock.key("y"): (1, 1),
-        credit.key("client"): (90, 90),
-    }
-    for invalid in [-5, 0, True]:
-        with pytest.raises(ValueError):
-            stock.consume("x", invalid)
+class Limit(BaseModel):
+    units: int
+    label: str
 
 
-def test_transfer_cannot_fund_itself():
-    move = transfer(Transfer("M", "x", "x", 3))
-    assert move.changes == {stock.key("x"): Change(3, 0)}
+def taken(policy: Compiled) -> dict[str, int]:
+    return {t.name: t.units for t in policy.terms if t.part == POST}
 
 
-def test_price_changes_affect_booked_positions_only():
-    held = admit(Ctx(), Trade("T", "X", 5, 10))
-    booked = admit(Ctx(), Trade("T", "X", 5))
-    assert held.allocation.key == booked.allocation.key
-    assert held.allocation.changes[buy.key("X")].value(12) == (50, 50)
-    assert sell.key("X") not in held.allocation.changes
-    assert booked.allocation.changes[buy.key("X")].value(12) == (60, 60)
-    assert booked.allocation.changes[sell.key("X")].value(12) == (0, -60)
+def test_allocation_rules():
+    app = App("shop")
+    inventory = app.view("app.items", "sku", Limit, live=["units"])
+    stock = app.pool("stock", over=inventory, limit="units")
+    drawers = app.pool("drawers", limit=3, reusable=True)
+    seen = app.counter("seen", window_ms=10)
+    foreign = App("other").pool("foreign", limit=1)
+    with pytest.raises(ValueError):
+        stock.take("a", -1)
+    with pytest.raises(TypeError):
+        stock.take("a", True)
+    rules: list = []
+
+    @app.allocation(key=str)
+    def request(n: int):
+        yield from rules
+
+    for invalid, message in (
+        ([], "empty"),
+        ([foreign.take("a", 1)], "unknown pool"),
+        ([stock.take("a", 2**63)], "bigint"),
+        ([stock.take("a", 2**62), stock.take("a", 2**62)], "bigint"),
+        ([stock.add("a", 1)], None),
+        ([drawers.take("a", 1)], None),
+        ([seen.add("a")], None),
+        ([stock.take("a", 1, estimate=True)], None),
+        ([stock.take("a", 1).otherwise(stock.add("a", 1))], None),
+    ):
+        rules[:] = invalid
+        with pytest.raises(ValueError, match=message):
+            app.allocation_policy(request, 1)
+    rules[:] = [stock.take("a", 2), stock.take("a", 2)]
+    assert taken(app.allocation_policy(request, 1)) == {"stock/a": 4}
+    with pytest.raises(ValueError):
+        request.undo(lambda _: None)
+
+
+def test_local_grants_and_guard_coverage():
+    app = App("guards")
+    source = app.view("app.inventory", "id", Limit, live=["units"])
+    stock = app.pool("stock", over=source, limit="units")
+
+    quoted = []
+
+    @app.allocation(key=lambda item: item.label)
+    def hold(item: Limit):
+        quoted.append(item.units)
+        yield stock.take("warehouse", item.units)
+
+    @app.workflow(over=source, maintain=[hold])
+    async def take(ctx: Ctx, row: Limit) -> Limit:
+        return await ctx.maintain(hold, row)
+
+    @app.observable(ttl_ms=100)
+    async def quote(item: str) -> int:
+        return 1
+
+    @app.compute(observes=[quote])
+    async def cost(ctx: Ctx, key: str) -> int:
+        return await ctx.observe(quote, key)
+
+    async def decide(ctx: Ctx, row: Limit) -> Limit:
+        return await ctx.commit(hold, row)
+
+    with pytest.raises(ValueError, match="direct view"):
+        app.workflow(over=source, commit=[hold], reads=[take])(decide)
+    with pytest.raises(ValueError, match="expiring"):
+        app.workflow(over=source, commit=[hold], calls=[cost])(decide)
+
+    policy = Policy(app, "take:A")
+    target = encode(hold.payload, Limit(label="A", units=4))
+    req = pb.Declaration(action="hold", kind="maintain", payload=target)
+    [(kind, rules)] = policy.bind(take, req).policies
+    assert (kind, taken(rules)) == (MAINTAIN, {"stock/warehouse": 4})
+    same = pb.Declaration.FromString(req.SerializeToString())
+    assert quoted == [4]
+    other = Policy(app, "take:A")
+    other.bind(take, same)
+    same.payload = encode(hold.payload, Limit(label="A", units=3))
+    [(_, rules)] = policy.bind(take, same).policies
+    assert taken(rules) == {"stock/warehouse": 3}
+    assert quoted == [4, 4, 3]
+    req.kind = "commit"
+    with pytest.raises(ProtocolError, match="lifecycle"):
+        policy.bind(take, req)
+
+
+def test_inverse_cannot_be_granted_as_an_allocation():
+    app = App("inverse")
+    source = app.view("app.quota", "id", Limit, live=["units"])
+    quota = app.pool("quota", over=source, limit="units")
+
+    @app.allocation(key=str)
+    def take(key: str):
+        yield quota.take(key, 1)
+
+    @app.saga(over=source, actions=[take])
+    async def command(saga: Saga, row: Limit) -> str:
+        return await saga.commit(take, row.label)
+
+    inverse = next(a for a in command.committed if a.inverse_of)
+    with pytest.raises(ValueError, match="requires a saga"):
+        app.workflow(over=source, maintain=[inverse])
+    with pytest.raises(ValueError, match="requires a saga"):
+        app.workflow(over=source, commit=[inverse])
+    with pytest.raises(ValueError, match="compensation or undo"):
+        app.saga(over=source, actions=[inverse])
+
+
+def test_sample_contracts():
+    app = App("store")
+
+    @app.observable(ttl_ms=1000)
+    async def balance(key: str) -> int:
+        return 3
+
+    @app.observable()
+    async def cached(key: str) -> int:
+        return 3
+
+    @app.observable(ttl_ms=1000)
+    async def wrong(key: int) -> int:
+        return 3
+
+    cap = app.pool("cap", over=balance)
+    with pytest.raises(ValueError, match="TTL"):
+        app.pool("a", over=cached)
+    with pytest.raises(ValueError, match="str"):
+        app.pool("b", over=wrong)
+    with pytest.raises(ValueError, match="no other options"):
+        app.pool("c", over=balance, limit="units")
+
+    @app.action(key=lambda item: item.label)
+    async def apply(item: Limit) -> str:
+        return item.label
+
+    @app.allocation(applied_by=apply)
+    def reserve(item: Limit):
+        yield cap.take(item.label, item.units)
+
+    assert reserve.key is apply.key
+    assert app.applications() == [("reserve", "apply")]
+    assert taken(app.allocation_policy(reserve, Limit(units=2, label="a"))) == {"cap/a": 2}
+    assert StockInput._fields == ("resource", "target", "pool", "key", "units", "provider")
+
+    @app.allocation(key=str)
+    def unpaired(item: str):
+        yield cap.take(item, 1)
+
+    with pytest.raises(ValueError, match="require applied_by"):
+        app.allocation_policy(unpaired, "a")
+    with pytest.raises(ValueError, match="no separate key"):
+        app.allocation(key=str, applied_by=apply)
+
+    def duplicate(item: Limit):
+        yield cap.take(item.label, item.units)
+
+    with pytest.raises(ValueError, match="only one"):
+        app.allocation(applied_by=apply)(duplicate)
+    with pytest.raises(ValueError, match="compensated"):
+        app.saga(over=app.view("app.orders", "id", Limit), actions=[reserve])
+
+    @apply.undo
+    async def undo(receipt: str) -> None:
+        pass
+
+    with pytest.raises(ValueError, match="commit-only"):
+        _ = app.manifest
