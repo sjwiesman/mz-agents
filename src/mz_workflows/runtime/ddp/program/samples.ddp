@@ -1,9 +1,9 @@
 -- When is it safe to believe a warehouse count?
 --
 -- The warehouse is the provider that fulfills our purchases. A sample is
--- its count of stock in one partition, such as the West warehouse. We
--- call that partition a lane in the rules below. A local debit sets units
--- aside here while we wait for a count that reflects the purchase.
+-- its count of stock in one partition, such as the West warehouse. A local
+-- debit sets units aside here while we wait for a count that reflects the
+-- purchase.
 --
 -- We sell two of ten. The warehouse may already show eight while the
 -- provider reply is still in transit. Subtracting our two from that eight
@@ -45,7 +45,7 @@ let busy_resources = provider_slots | map((_, r) -> (r, ()));
 --   in_flight   partition -> ()
 --
 -- Any busy resource with a pending acquisition can be changing the physical
--- count. Collapse witnesses so several purchases block the lane only once.
+-- count. Collapse witnesses so several purchases block the partition only once.
 let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
     | join(busy_resources, (_, (k, _)) -> (k, ())) | distinct;
 

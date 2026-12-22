@@ -12,10 +12,10 @@ import pytest
 
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.programs import source
-from mz_workflows.runtime.server import pulse, server
+from mz_workflows.runtime.server import server
 from mz_workflows.sdk.rules import Check, Counter, Pool, Test, require, wait_for
 
-from .serial import CALLERS, INPUTS, LEDGER, Desk, Serial, View, request, run
+from .serial import INPUTS, LEDGER, Desk, Serial, View, request, run
 
 # The four programs in Beyond IVM.
 
@@ -143,7 +143,7 @@ def test_standing_instruction_catches_one_good_quote():
 # Rules the engine has today, as policies over the same balances.
 
 
-def test_rolling_budget():
+def test_rolling_window():
     """The walkthrough in ledger.ddp. Reserve 60, report 35, expire 20 later."""
     tokens = Pool("tokens", limit=100, window_ms=20)
 
@@ -166,7 +166,7 @@ def test_rolling_budget():
 
 
 def test_limits_can_be_combined():
-    """A call needs a token budget, a slot and an open circuit breaker in one decision."""
+    """A call needs tokens, a slot and an open circuit breaker in one decision."""
     tokens = Pool("tokens", over=View("plans"), limit="tokens", window_ms=50)
     running = Pool("running", limit=2, reusable=True)
     failures = Counter("failures", window_ms=10)
@@ -528,7 +528,6 @@ def test_conflicted_request_moves_nothing(firm):
         account_terms = needs | map((i, _) -> (i, (0, {firm}, 0, 1))),
         moves = (needs | map((i, n) -> (i, ((0, 0), 0, 0, n)))) + (needs | map((i, n) -> (i, ({cause}, 0, 0, n)))),
         claims = claims, absence = claims | filter((_, _) -> 0),
-        reserved = asks | filter((_, _) -> 0) | map((i, _) -> (((0, 0), (0, i)), 0)),
         reservers = asks | map((i, _) -> (i, ())), lasting = asks | filter((_, _) -> 0)
     }};
     output "granted" = answer::granted;
@@ -680,76 +679,6 @@ def test_later_requests_never_delay_an_earlier_one():
 
 
 # General claims.
-
-
-def queue(asks, limits, now, workers):
-    """Decide one cut in arrival order, ignoring passes. asks maps a request to its row."""
-    use = defaultdict(int)
-    kept = defaultdict(int)
-    for row in asks.values():
-        if row["at"] is not None and now < row["at"] + row["lasts"]:
-            for pool, n in row["takes"].items():
-                use[pool] += n
-                kept[pool] += n if row["lasts"] == float("inf") else 0
-    granted = set()
-    for i in sorted((i for i in asks if asks[i]["at"] is None), key=lambda i: (asks[i]["order"], i)):
-        takes = asks[i]["takes"]
-        fits = all(use[p] + n <= limits[p] for p, n in takes.items())
-        if fits and (asks[i]["pass"] < 3 or workers):
-            granted.add(i)
-        if fits or all(kept[p] + n <= limits[p] for p, n in takes.items()):
-            for p, n in takes.items():
-                use[p] += n
-    for i in granted:
-        asks[i]["at"] = now
-    return granted
-
-
-@pytest.mark.parametrize("seed", range(4))
-def test_three_passes_agree_with_one_queue(seed):
-    """A request left over from an earlier cut keeps its place, whichever pass decides it."""
-    channels = ("asks", "takes", "limits", "kept", "ended", "workers")
-
-    async def main():
-        rng = Random(seed)
-        program = source("functions/decide") + (CALLERS / "passes.ddp").read_text()
-        async with server(program, channels) as db:
-            asks, limits, workers, seen = {}, {0: 10, 1: 10}, True, Bag()
-            batch = [("limits", Update(p, n)) for p, n in limits.items()] + [("workers", Update((), ()))]
-            for now in range(1, 90):
-                for i, row in asks.items():
-                    if row["at"] is not None and now == row["at"] + row["lasts"]:
-                        batch.extend(pulse("ended", i, (), now))
-                if rng.random() < 0.1:
-                    batch.append(("workers", Update((), (), -1 if workers else 1)))
-                    workers = not workers
-                if rng.random() < 0.1:
-                    p, n = rng.randrange(2), rng.randint(8, 14)
-                    batch += [("limits", Update(p, limits[p], -1)), ("limits", Update(p, n))]
-                    limits[p] = n
-                for _ in range(rng.choice([0, 0, 1, 1, 2])):
-                    i, stage = len(asks), rng.randint(1, 3)
-                    takes = {p: rng.choice([1, 2, 3, 8]) for p in rng.choice([(0,), (1,), (0, 1)])}
-                    lasts = float("inf") if rng.random() < 0.03 else rng.randint(1, 6)
-                    asks[i] = {"pass": stage, "order": now * 4 + stage, "takes": takes, "lasts": lasts, "at": None}
-                    batch.append(("asks", Update(i, (stage, now * 4 + stage))))
-                    batch.extend(("takes", Update(i, (p, n))) for p, n in takes.items())
-                    if lasts == float("inf"):
-                        batch.append(("kept", Update(i)))
-                await db.advance(batch, now)
-                batch = []
-                expected = queue(asks, limits, now, workers)
-                assert {r.key for r in await db.peek("granted", now)} == expected, now
-                seen["waited"] += sum(asks[i]["order"] < now * 4 for i in expected)
-                seen["later pass"] += any(
-                    asks[i]["at"] is None and asks[i]["pass"] > asks[j]["pass"] and asks[i]["order"] < asks[j]["order"]
-                    for i in asks
-                    for j in asks
-                    if asks[j]["at"] is None
-                )
-            assert seen["waited"] > 10 and seen["later pass"] > 10
-
-    asyncio.run(main())
 
 
 def test_random_policies_against_serial_execution():

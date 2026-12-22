@@ -6,7 +6,7 @@ The rule, its API and its evidence are in the [design](2026-12-22-ledger-admissi
 
 ## Constraints from the installed code
 - **Capacity can't be replaced in halves.** Final decisions and local allocations share the same `units`, so they switch together. Budgets keep their own state, so they go first.
-- **One cut needs three passes:** final decisions, local allocations, then provider calls. Each pass can depend on the one before it.
+- **One cut needs three passes:** final decisions, local allocations, then provider calls. Each pass can depend on the one before it. *Replaced after phase 6 by a single pass.*
 - **Three passes can break the waiting guarantee.** A waiting call could be passed by a later final decision, because decisions run first. Each pass therefore counts the places held in the passes after it.
 - **The worker protocol should not need to change.** The runtime already evaluates policies itself. Only the rows it sends to DDIR change.
 
@@ -113,3 +113,25 @@ The view adds 1 to 5 ms to a cut. The table gives the mean of two runs on each s
 | 400 allocations | 0 | 166 ms | 171 ms |
 | 1 decision | 2,000 | 22 ms | 24 ms |
 | 100 decisions | 2,000 | 51 ms | 53 ms |
+
+**After phase 6, one pass.** The three passes are gone. Decisions, allocations and calls stand in one line, and [ledger.ddp](../../src/mz_workflows/runtime/ddp/program/ledger.ddp) decides it once per cut. The passes existed because a call can depend on a final decision from the same cut. The workflow graph now learns of a final decision at the next cut, as it already did for allocations.
+
+- The ordering exceptions of phase 4 are gone. The random comparison mixes all kinds of requests with deferrals, late reservations and withdrawals, and matches the serial interpreter at every cut.
+- A waiting decision sees returned units in the same cut.
+- A workflow that reads a final result sees it one cut later. The runtime counts a new decision as unfinished work until then.
+- A call that goes ahead without a free worker counts as spent for the requests behind it in that cut. Before, a decision or allocation from the same cut could still take those units.
+
+The model of the passes, their test and the places carried between cuts are deleted. The table gives the mean of two runs on each side, taken in turn on the same day.
+
+| New requests per cut | Waiting | Three passes | One pass |
+| --- | --- | --- | --- |
+| 1 decision | 0 | 22 ms | 17 ms |
+| 100 decisions | 0 | 46 ms | 39 ms |
+| 400 decisions | 0 | 111 ms | 104 ms |
+| 1 allocation | 0 | 28 ms | 22 ms |
+| 100 allocations | 0 | 65 ms | 59 ms |
+| 400 allocations | 0 | 171 ms | 164 ms |
+| 1 decision | 2,000 | 23 ms | 18 ms |
+| 100 decisions | 2,000 | 51 ms | 44 ms |
+
+The latency target is still not met.

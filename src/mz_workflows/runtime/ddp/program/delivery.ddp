@@ -89,7 +89,7 @@ let replies_in = input "settlements" : (AssignmentId, ProviderReply);
 
 --   replies_in         assignment -> (success bit, bytes, usage)
 --   returned_answers   assignment -> (operation, resource, offer, reply)
---   definitive         action or observation replies eligible for billing
+--   definitive         action or observation replies that settle their holds
 let returned_answers = replies_in(id, result) * authorized(id, (op, (r, offer))) * done(id, _)
     |- (id, (op, r, offer, result));
 let definitive = returned_answers | filter((_, (_, _, a : Offer, _)) ->
@@ -99,7 +99,7 @@ let definitive = returned_answers | filter((_, (_, _, a : Offer, _)) ->
 --   delivered   (2, 7) -> (operation, resource, offer, outcome, operation)
 --
 -- A negative usage field means no report. A refusal is still definitive.
--- It reaches both the receipt and billing paths.
+-- It reaches both the receipt and the balances.
 let settled_calls = definitive | map((id, (_, _, _, v : ProviderReply)) ->
         ((), (id, (v.success, "done", "failed") select, v.usage)))
     | join(reply_time, (_, ((id, event, usage), t)) -> (id, (event, usage, t)));
@@ -163,7 +163,7 @@ output "history" = completed_orders + local_log | map((r, (record : Record, old,
         target = record.request.target, old, answer, status, start }));
 
 -- Place in the program
---   assignment  selects a resource and reserves costs against a slot
+--   assignment  selects a resource and gives it a slot
 --   providers   supplies its current offer, including earlier applied state
 --   dispatch    routes a send, skip or transfer after the fresh check
 --   receipts, ledger and samples consume the eventual settlement

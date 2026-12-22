@@ -44,54 +44,6 @@ func earlier_moves<I, O, L> {
         | map((_, row) -> row);
 }
 
--- Next, who may hold a place in line while it waits?
---
--- Ann has $100. Calls of 10 come and go all day, so a request for 80 never
--- finds 80 free. Let it reserve. Every later request then sees its 80 as
--- spent, the calls ahead of it finish, and it fits. Earlier requests ignore
--- the reservation, so two requests cannot wait for each other.
---
--- A request for 150 could never fit. Neither could one that is waiting for a
--- better exchange rate, whatever anyone else gives back. Reserving for them
--- would stop the account for nothing. Test the conditions with only the
--- lasting balances, as if all temporary use were over. If that fails, the
--- request waits without a reservation. So does one with a missing fact.
---
---   request      now         temporary use gone    reserves
---   80 of 100    90+80       0+80 fits             yes
---   150 of 100   90+150      0+150 fails           no
---
--- A cut can decide in several passes, because a provider call may depend on
--- a final decision from the same cut. A call that has waited since an earlier
--- cut must still come before a new decision. When the cut opens, the caller
--- runs this function on every request left over and gives each pass the
--- places held in the passes after it. See formal/spec/Passes.tla.
---
---   able     request -> ()
---   places   ((account, side), (order, request)) -> amount it reserves
-func hold_places<I, O, A, F> {
-    input asks : (I, O);
-    input reservers : (I, ());
-    input facts : (F, int);
-    input lasting : (A, int);
-    input fact_terms : (I, (int, int, F, int));
-    input account_terms : (I, (int, int, A, int));
-    input moves : (I, ((int, int), A, int, int));
-
-    let asking = asks(i, o) * ?reservers(i, _) |- (i, o);
-    let needed = fact_terms | join(asking, (i, ((c, _, f, n), _)) -> (f, (i, c, n)));
-    let missing = (needed - (needed(f, v) * facts(f, _) |- (f, v))) | map((_, (i, _, _)) -> (i, ())) | distinct;
-    let quoted = needed | join(facts, (_, ((i, c, n), v)) -> ((i, c), (n, v) mul));
-    let carried = account_terms | join(asking, (i, ((c, _, a, n), _)) -> (a, (i, c, n)))
-        | join(lasting, (_, ((i, c, n), v)) -> ((i, c), (n, v) mul));
-    let stuck = quoted + carried | sum | filter((_, n) -> (n, 0) gt) | map(((i, _), _) -> (i, ()));
-    let excluded = stuck + missing | distinct;
-    let holders = asking(i, o) * !excluded(i, _) |- (i, o);
-    output able = holders | map((i, _) -> (i, ()));
-    output places = moves | filter((_, (cause, _, _, _)) -> (cause, (1, 0)) eq)
-        | join(holders, (i, ((_, a, side, n), o)) -> (((a, side), (o, i)), n)) | sum;
-}
-
 func decide<I, O, A, F, K> {
     input asks : (I, O);                      -- request -> order
     input blocked : (I, ());                  -- requests the caller cannot price
@@ -102,7 +54,6 @@ func decide<I, O, A, F, K> {
     input moves : (I, ((int, int), A, int, int));   -- cause, account, side, amount
     input reservers : (I, ());                -- requests that reserve room while they wait
     input lasting : (A, int);                 -- the part of each balance that waiting cannot reduce
-    input reserved : (((A, int), (O, I)), int);   -- places held by requests of other passes
     input claims : (K, I);                    -- keys a decision would bind
     input absence : (K, I);                   -- keys the request read as missing
 
@@ -164,12 +115,27 @@ func decide<I, O, A, F, K> {
     let idle = hopeless(i, _) * !firm_asks(i, _) * !contested(i, _) |- (i, ());
     let pool = known(i, o) * !idle(i, _) |- (i, o);
 
-    -- 4. Who may hold a place in line? See hold_places above.
-    let places = call hold_places {
-        asks = asks, reservers = reservers, facts = facts, lasting = lasting,
-        fact_terms = fact_terms, account_terms = account_terms, moves = moves
-    };
-    let able = places::able(i, _) * ?known(i, _) |- (i, ());
+    -- 4. Who may hold a place in line while it waits?
+    --
+    -- Ann has $100. Calls of 10 come and go all day, so a request for 80 never
+    -- finds 80 free. Let it reserve. Every later request then sees its 80 as
+    -- spent, the calls ahead of it finish, and it fits. Earlier requests ignore
+    -- the reservation, so two requests cannot wait for each other.
+    --
+    -- A request for 150 could never fit. Neither could one that is waiting for a
+    -- better exchange rate, whatever anyone else gives back. Reserving for them
+    -- would stop the account for nothing. Test the conditions with only the
+    -- lasting balances, as if all temporary use were over. If that fails, the
+    -- request waits without a reservation. A request with a missing fact is not
+    -- in the line at all.
+    --
+    --   request      now         temporary use gone    reserves
+    --   80 of 100    90+80       0+80 fits             yes
+    --   150 of 100   90+150      0+150 fails           no
+    let at_rest = account_terms | join(reservers, (i, ((c, firm, a, n), _)) -> (a, (i, c, firm, n)))
+        | join(lasting, (_, ((i, c, firm, n), v)) -> ((i, c, firm), (n, v) mul));
+    let stuck = quoted + at_rest | sum | filter((_, n) -> (n, 0) gt) | map(((i, _, _), _) -> (i, ())) | distinct;
+    let able = reservers(i, _) * !stuck(i, _) |- (i, ());
 
     -- Keep only the lanes and rows that can change an answer below.
     let pool_moves = useful_moves | map((lane, (w, o, i, n)) -> (i, (w, lane, o, n)))
@@ -209,7 +175,7 @@ func decide<I, O, A, F, K> {
         let holding = stalled(i, ()) * !retry(i, _) * ?able(i, _) |- (i, ());
         let acts = (going | map((i, _) -> ((i, (0, 0)), ()))) + (holding | map((i, _) -> ((i, (1, 0)), ())))
             + (broken | join(denied, (i, (c, _)) -> ((i, (2, c)), ())));
-        let fired = pool_moves | join(acts, ((i, _), ((lane, o, n), _)) -> ((lane, (o, i)), n)) + idle_places + reserved | sum;
+        let fired = pool_moves | join(acts, ((i, _), ((lane, o, n), _)) -> ((lane, (o, i)), n)) + idle_places | sum;
         let seen = call earlier_moves { reads = pool_reads, fired = fired };
         let failing = pool_opening + seen::shift | sum | filter((_, n) -> (n, 0) gt);
         let firm_rules = failing | filter(((_, _, firm), _) -> firm) | map(((i, c, _), _) -> (i, c));

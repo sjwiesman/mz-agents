@@ -307,7 +307,7 @@ let wanted = invalid + resume | distinct;
 let stop_here = wanted - (wanted(n, ()) * waits(n, _) |- (n, ()))
     - (wanted(n, ()) * descend(n, _) |- (n, ()));
 
--- Start at attached roots with eligible drivers. For our example the walk
+-- Start at attached roots with usable drivers. For our example the walk
 -- follows the call within A17 and stops shipping at the output dependency.
 --
 --   round    newly visited              action
@@ -317,7 +317,7 @@ let stop_here = wanted - (wanted(n, ()) * waits(n, _) |- (n, ()))
 --
 -- Each successor is an existing child. distinct limits the walk to one row
 -- per node, so repeated paths cannot keep the iteration alive.
-let starts = attached | join(eligible, (_, (n, _)) -> (n, ()));
+let starts = attached | join(driving, (_, (n, _)) -> (n, ()));
 -- Follow the selected repair edge within its owner. Crossing into
 -- shipping's producer would assign another owner's work to this worker.
 let walk = call propagate { seeds = starts, edges = descend };
@@ -334,7 +334,7 @@ let actions = walk::reached | join(stop_here, (n, _) -> (n, ()));
 --   roots_due   new drivers and known drivers selected for re-execution
 --   evaluations owner -> (function, encoded arguments)
 let nonroots = invocations | filter((_, v) -> (v, () inject Root) ne);
-let helpers = actions((o, q), _) * nonroots((o, q), _) |- (o, q);
+let helpers = actions((o, q), _) * nonroots((o, q), _) * ?eligible(o, _) |- (o, q);
 let rerun = actions | join(anchors, ((o, _), _) -> (o, ()));
 let fresh = eligible - (eligible(o, v) * known(o, _) |- (o, v));
 let roots_due = fresh + (eligible | join(rerun, (o, (v, _)) -> (o, v)));

@@ -1,17 +1,17 @@
 # One admission rule for capacity, budgets and state machines
 
-**Design with a working prototype.** Replace capacity admission, local allocations and budgets with one set of balances and one rule that decides who may move them. A policy yields what must be true and what changes. The engine tests it against current facts and balances at the cut where it decides. Nothing in the installed runtime changes yet.
+**Design. The runtime installs it, as the [implementation plan](2026-12-22-ledger-implementation.md) records.** Replace capacity admission, local allocations and budgets with one set of balances and one rule that decides who may move them. A policy yields what must be true and what changes. The engine tests it against current facts and balances at the cut where it decides.
 
 The prototype is [decide.ddp](https://github.com/sjwiesman/mz-agents/blob/b4ea5cc0dc041628feed38f22f2259fc6d049eab/research/ddir/decide.ddp), [ledger.ddp](https://github.com/sjwiesman/mz-agents/blob/b4ea5cc0dc041628feed38f22f2259fc6d049eab/research/ddir/ledger.ddp) and a [Python API](https://github.com/sjwiesman/mz-agents/blob/b4ea5cc0dc041628feed38f22f2259fc6d049eab/research/ddir/ledger.py). The [tests](https://github.com/sjwiesman/mz-agents/blob/b4ea5cc0dc041628feed38f22f2259fc6d049eab/research/ddir/test_ledger.py) restate the examples in [Beyond IVM](https://github.com/frankmcsherry/blog/blob/master/posts/2026-11-20.md) as policies. Most of the blog's programs decline every request on an account when together they cost too much. This rule takes them in order, like the blog's `foldscan` variant.
 
-## Why today's rule is narrow
+## Why the earlier rule is narrow
 
 Three mechanisms spend limited resources, each with its own balances, competition rule and lifetime.
 
 | Mechanism | Test | Who goes first | How long a charge lasts |
 | --- | --- | --- | --- |
-| [Final decisions](../../src/mz_workflows/runtime/ddp/program/admission.ddp) | `gross * price <= room` | Ticket order | Forever, or until a review ends |
-| [Local allocations](../../src/mz_workflows/runtime/ddp/program/allocations.ddp) | `(used + increase) * price <= limit - holds` | Smallest resource per partition, one per cut | Until released |
+| [Final decisions](https://github.com/sjwiesman/mz-agents/blob/0022a185cf19cf12fbbce8d821c3c2c289c6ee22/src/mz_workflows/runtime/ddp/program/admission.ddp) | `gross * price <= room` | Ticket order | Forever, or until a review ends |
+| [Local allocations](https://github.com/sjwiesman/mz-agents/blob/0022a185cf19cf12fbbce8d821c3c2c289c6ee22/src/mz_workflows/runtime/ddp/program/allocations.ddp) | `(used + increase) * price <= limit - holds` | Smallest resource per partition, one per cut | Until released |
 | [Budgets](https://github.com/sjwiesman/mz-agents/blob/0022a185cf19cf12fbbce8d821c3c2c289c6ee22/src/mz_workflows/runtime/ddp/program/budgets.ddp) | `spent + units <= limit` | Smallest resource per lane, one per cut | Until settled, then for a window |
 
 They all test one balance against one limit, and `Demand` joins the test to the charge. A policy cannot test an account it does not charge, compare two accounts, convert at a live rate, wait for a price, or post something when it is refused. The blog needs all of these.

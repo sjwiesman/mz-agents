@@ -6,7 +6,7 @@ Both count what is used. A pool shows what is left.
 import asyncio
 from collections import Counter as Bag, defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from mz_workflows.runtime.codec import Change, Update
@@ -87,21 +87,24 @@ def request(
         checks.append(Check(total <= pool.left(key), not wait, failure))
 
     reserve = -1 if reserve_after_ms is None else reserve_after_ms
+    penalties: list[tuple[int, Move]] = []
     rows: list[Change] = [("asks", Update(name, (defer_ms, deadline, reserve, timeout_ms or 0)))]
     for c, check in enumerate(checks):
         for channel, terms in (("fact_terms", check.test.excess.facts), ("account_terms", check.test.excess.accounts)):
             rows.extend((channel, Update(name, (c, int(check.firm), k, n))) for k, n in terms.items())
-        moves.extend(replace(move, condition=c) for move in check.failure)
+        penalties.extend((c, move) for move in check.failure)
 
-    def post(move: Move, *events: str):
+    def post(move: Move, *events: str, condition: int = 0):
         if move.units.accounts:
             raise ValueError("a move cannot depend on a balance")
         for event in events:
             for rate, n in move.units.facts.items():
                 # A hold keeps the price it was granted at and lasts until it settles.
                 live, lasts = (0, 0) if event == "held" else (int(move.live), move.lasts)
-                rows.append(("posts", Update(name, (event, move.account, n, rate, live, lasts, move.condition))))
+                rows.append(("posts", Update(name, (event, move.account, n, rate, live, lasts, condition))))
 
+    for condition, move in penalties:
+        post(move, move.event, condition=condition)
     for move in moves:
         if move.event == "grant" and outcomes:
             post(move, "held", *outcomes)

@@ -24,7 +24,7 @@ def seats(limit: int = 10):
     return App("hall").pool("seats", limit=limit)
 
 
-def test_each_pass_counts_the_one_before_it():
+def test_every_kind_of_request_shares_one_pool():
     pool = seats()
 
     async def scenario(desk):
@@ -448,7 +448,7 @@ def test_a_review_can_time_out():
     drive(scenario)
 
 
-def test_a_waiting_decision_sees_a_returned_hold_one_cut_later():
+def test_a_waiting_decision_sees_a_returned_hold():
     pool = seats()
 
     async def scenario(desk):
@@ -458,10 +458,25 @@ def test_a_waiting_decision_sees_a_returned_hold_one_cut_later():
         await desk.cut()
         desk.withdraw("group")
         desk.allocate("other", [pool.take("h", 6)], wait=True)
-        assert await desk.cut() == ["group"]
-        assert await desk.cut() == ["sale"]
+        assert await desk.cut() == ["group", "sale"]
 
     drive(scenario)
+
+
+def test_a_call_that_goes_ahead_without_a_worker_counts_for_that_cut():
+    pool = seats()
+
+    async def scenario(desk):
+        desk.ask("busy", lambda: [])
+        assert await desk.cut() == ["busy"]
+        desk.ask("call", lambda: [pool.take("h", 8)], reserve_after_ms=None)
+        assert await desk.cut() == []
+        desk.decide("sale", [pool.take("h", 6)], wait=True)
+        assert await desk.cut() == []
+        assert await desk.why() == {"call": [("worker", "", 0)], "sale": [("balance", "seats/h", 6)]}
+        assert await desk.balance("seats/h") == 0
+
+    drive(scenario, workers=1)
 
 
 def test_every_waiting_request_says_why():
@@ -529,10 +544,7 @@ def test_a_call_can_wait_for_a_worker():
 
 @pytest.mark.parametrize("seed", range(12))
 def test_random_cuts_against_one_queue(seed):
-    """The three passes grant what one queue ordered by (place, pass, name) would grant.
-
-    Every waiter holds its place and only calls are deferred. ledger.ddp explains why.
-    """
+    """Decisions, allocations and calls go in one line ordered by place, whatever options they mix."""
     random = Random(seed)
     pools = [Pool(name, limit=30) for name in ("x", "y")]
     # Calls share the balances but give the units back, so the pools do not fill up for good.
@@ -545,39 +557,33 @@ def test_random_cuts_against_one_queue(seed):
         takes_of: dict[str, list[tuple[str, int]]] = {}
         allocated: set[str] = set()
         for t in range(1, 60):
-            # A waiting decision sees what an allocation gives back one cut late.
-            deciding = [n for n in serial.asks if n[0] == "1" and n not in serial.decided]
-            quiet = random.random() < 0.3 and not deciding
             settled = []
-            if quiet:
-                # Allocations give their units back in pass 2, after new decisions.
-                for name in sorted(allocated):
-                    if random.random() < 0.6:
-                        allocated.remove(name)
-                        desk.withdraw(name)
-                        for account, n in takes_of[name]:
-                            serial.post(account, UNIT, -n, 0, t)
-            else:
-                for i in range(random.randrange(4)):
-                    kind = random.choice("123")
-                    name, units = f"{kind}{t:02}{i}", [random.randrange(20 if kind > "1" else 5) for _ in pools]
-                    if not any(units):
-                        continue
-                    source = calls if kind == "3" else pools
-                    takes = [pool.take("k", n) for pool, n in zip(source, units, strict=True) if n]
-                    defer = random.choice([0, 0, 4]) if kind == "3" else 0
-                    if kind == "1":
-                        line: dict = {"wait": random.random() < 0.7, "deadline": random.choice([0, t + 6])}
-                        desk.decide(name, takes, **line)
-                        rows = request(name, takes, **line)
-                    elif kind == "2":
-                        desk.allocate(name, takes, wait=True, defer_ms=defer)
-                        rows = request(name, takes, wait=True, defer_ms=defer)
-                    else:
-                        desk.ask(name, lambda takes=takes: takes, defer_ms=defer)
-                        rows = request(name, takes, wait=True, settles_on="done", defer_ms=defer)
-                    load(serial, name, rows)
-                    takes_of[name] = [(pool.id("k"), n) for pool, n in zip(pools, units, strict=True) if n]
+            for name in sorted(allocated):
+                if random.random() < 0.2:
+                    allocated.remove(name)
+                    desk.withdraw(name)
+                    for account, n in takes_of[name]:
+                        serial.post(account, UNIT, -n, 0, t)
+            for i in range(random.randrange(4)):
+                kind = random.choice("123")
+                name, units = f"{kind}{t:02}{i}", [random.randrange(20 if kind > "1" else 5) for _ in pools]
+                if not any(units):
+                    continue
+                source = calls if kind == "3" else pools
+                takes = [pool.take("k", n) for pool, n in zip(source, units, strict=True) if n]
+                line: dict = {"defer_ms": random.choice([0, 0, 4]), "reserve_after_ms": random.choice([0, 3, None])}
+                if kind == "1":
+                    line |= {"wait": random.random() < 0.7, "deadline": random.choice([0, t + 6])}
+                    desk.decide(name, takes, **line)
+                    rows = request(name, takes, **line)
+                elif kind == "2":
+                    desk.allocate(name, takes, wait=True, **line)
+                    rows = request(name, takes, wait=True, **line)
+                else:
+                    desk.ask(name, lambda takes=takes: takes, **line)
+                    rows = request(name, takes, wait=True, settles_on="done", **line)
+                load(serial, name, rows)
+                takes_of[name] = [(pool.id("k"), n) for pool, n in zip(pools, units, strict=True) if n]
             for name in sorted(held - fresh):
                 if random.random() < 0.4:
                     held.remove(name)

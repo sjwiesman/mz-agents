@@ -1,8 +1,7 @@
 -- Why is this request still waiting?
 --
--- Someone looks at an order that has not moved for an hour. The three passes
--- know why, but their verdicts disappear with the cut. This file turns them
--- into rows that an application can query. Nothing here affects a decision.
+-- Someone looks at an order that has not moved for an hour. ledger.ddp knows
+-- why, but its verdicts disappear with the cut. This file turns them into rows that an application can query. Nothing here affects a decision.
 --
 -- West has 10 seats and 8 are in use. Four requests are left over.
 --
@@ -14,19 +13,16 @@
 
 -- 1. Who was left over?
 --
--- Every pass names its requests with the same Party type, so one set of rules
--- covers all three. A refused hold is not in the list. It has its answer.
+-- A refused hold is not in the list. It has its answer.
 --
 --   left_over     request -> ()
 --   their_rules   request -> one of its rules
-let left_over = left_bids | map((b, _) -> (b inject Proposed, ()));
-let left_behind = left_over + allocating::waiting + allocating::unknown + calling::waiting + calling::unknown;
-let every_rule = decision_rules + party_rules + asked_rules;
-let their_rules = every_rule(p, rule) * left_behind(p, _) |- (p, rule);
+let left_behind = ruling::waiting + ruling::unknown;
+let their_rules = rules_now(p, rule) * left_behind(p, _) |- (p, rule);
 
 -- 2. Which balance or field stopped it?
 --
--- The passes report how far each condition was from passing. Drop the number.
+-- The verdicts say how far each condition was from passing. Drop the number.
 -- It moves whenever anyone else is served, and each change would rewrite the
 -- row of every request in line. A condition that reads a balance is about
 -- that balance, and any other is about the fields it reads.
@@ -34,8 +30,7 @@ let their_rules = every_rule(p, rule) * left_behind(p, _) |- (p, rule);
 --   terms_failing    (request, condition) -> (part, name)
 --   short_balances   (request, account) -> ()
 --   short_fields     (request, field) -> ()
-let failing_now = deciding_now::reasons + allocating::reasons + calling::reasons
-    | map((p, (c, _)) -> ((p, c), ())) | distinct;
+let failing_now = ruling::reasons | map((p, (c, _)) -> ((p, c), ())) | distinct;
 let terms_by_condition = their_rules | filter((_, rule : Rule) -> (rule.part, 1) le)
     | map((p, rule : Rule) -> ((p, rule.condition), (rule.part, rule.name)));
 let terms_failing = terms_by_condition(k, v) * failing_now(k, _) |- (k, v);
@@ -49,8 +44,7 @@ let short_fields = terms_failing(k, (0, name)) * !about_balances(k, _) |- (k, na
 -- A request that only reads a counter takes nothing from it and needs 0. The
 -- amount depends on its own rules and prices, so it stays put while others
 -- come and go.
-let wanted_moves = decision_terms::moves + allocation_terms::moves + call_terms::moves
-    | filter((_, (cause, _, side, _)) -> ((cause, (1, 0)) eq, (side, 0) eq) all)
+let wanted_moves = terms::moves | filter((_, (cause, _, side, _)) -> ((cause, (1, 0)) eq, (side, 0) eq) all)
     | map((p, (_, a, _, n)) -> ((p, a), n));
 let units_wanted = wanted_moves(k, n) * short_balances(k, _) |- (k, n) | sum;
 let why_balance = units_wanted + (short_balances(k, _) * !units_wanted(k, _) |- (k, 0));
@@ -79,7 +73,7 @@ let unstaffed = services(Service(r), _) * !started(r, _) |- (r inject Calling, (
 -- 5. Whose request is it?
 --
 --   request_names   request -> (lasting name, owner, action, action key)
---   request_places  request -> time that decides its place, 0 without rules
+--   request_places  request -> its place, 0 without rules
 --
 -- A bid is named by its proposal and the others by their resource. All members
 -- of a page wait together under one name.
@@ -88,8 +82,7 @@ let request_names = (entries(b, v) * left_bids(b, _) |- (b, v)
     + (allocation_offers | map((r, offer : Offer) ->
         (r inject Allocating, (r, offer.owner, offer.request.name, offer.request.key))))
     + (offers | map((r, offer : Offer) -> (r inject Calling, (r, offer.owner, offer.request.name, offer.request.key))));
-let request_places = decision_line + (allocation_places | map((r, at) -> (r inject Allocating, at))) + call_places
-    + (unruled | map((r, _) -> (r inject Calling, 0)));
+let request_places = places + (unruled | map((r, _) -> (r inject Calling, 0)));
 
 --   why_waiting   request -> (reason, name, units needed)
 --   waiting       (lasting name, name) -> what the mirror publishes
@@ -105,6 +98,7 @@ output "waiting" = why_waiting | join(request_names, (p, (why, who)) -> (p, (why
         ((id, name), (owner, action, key, reason, n, at)));
 
 -- Place in the program
---   admission, allocations, calls   supply the verdicts, rules and places
+--   ledger                          supplies the verdicts, rules and places
+--   admission, allocations, calls   name each request and its owner
 --   pump                            publishes the rows with the balances
 --   bridge.sql                      serves them as waiting_requests

@@ -93,8 +93,7 @@ async def deliver(socket: ServerConnection, app: App, events: asyncio.Queue, job
     frame.assignment.CopyFrom(pb.AssignmentId(slot=job.id.slot, epoch=job.id.epoch))
     await socket.send(frame.SerializeToString())
     outcome = decode(await socket.recv(), "outcome", pin=frame).outcome
-    # No usage figure leaves the maximum charge in place. An explicit zero releases all of
-    # the provider reservation.
+    # No usage figure leaves the estimate in place. An explicit zero gives all of it back.
     if outcome.HasField("usage"):
         usage = outcome.usage
         if usage < 0 or (limit >= 0 and usage > limit):

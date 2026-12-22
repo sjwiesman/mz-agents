@@ -7,16 +7,13 @@
 -- three. functions/rules.ddp explains the rules that move them.
 --
 -- A desk has 100 seats. At 7 a decision sells 20 and an allocation sets
--- aside 30. A call then needs 60. Each cut, the state after all changes at a
--- timestamp, decides in three passes.
+-- aside 30. A call then needs 60. All three stand in one line, and each cut,
+-- the state after all changes at a timestamp, goes through it once.
 --
---   pass   file          reads the balances after
---    1     admission     everything that ended or expired
---    2     allocations   pass 1
---    3     calls         pass 2
---
--- The order follows the data. An allocation can depend on a decision made in
--- the same cut, and a call can depend on both.
+--   request      place   asks for   seats in use before   verdict
+--   decision       7        20               0            goes ahead
+--   allocation     7        30              20            goes ahead
+--   call           8        60              50            waits for 10 more
 
 -- 1. Which numbers can a rule read?
 --
@@ -93,50 +90,36 @@ let lasting = booked_open | map(((a, rate), n) -> (rate, (a, n)))
 let opening = (value_open | map((a, n) -> ((a, 0), n))) + (value_open | map((a, n) -> ((a, 1), n)))
     + (open_amounts | map((_, (a, n)) -> ((a, (n, 0) lt), n))) | sum;
 
--- 4. Who was already waiting?
+-- 4. Who goes ahead?
 --
--- The place of a request is its arrival plus the deferral it chose. A call
--- for 60 has waited since 5 with 50 seats free. At 9 a decision wants 20, and
--- its pass runs first. It must still see the 60 as spoken for.
+-- The place of a request is its arrival plus the deferral it chose. Requests
+-- with the same place go in the order decision, allocation, call. A request
+-- that has to wait asks again at the next cut and keeps its place.
 --
---   in_waiting      request -> (place, time from which it holds the place)
---   waiting_rules   request -> its rules, as of the last cut
---   ahead            (account side, (place, request)) -> amount spoken for
+--   places       request -> place
+--   rules_now    request -> one of its rules
+--   terms        what those rules test and move, see functions/rules.ddp
+--   ruling       the answers, see functions/decide.ddp
 --
--- Test each of them again with the balances at the opening. A request that
--- can no longer fit holds nothing. The rules come from the last cut because
--- this one has yet to learn who withdrew. A withdrawal therefore frees its
--- place for the earlier passes one cut later.
+-- A call goes ahead before it has a worker. If none is free it takes nothing
+-- and asks again, but requests behind it have already seen its units as spent
+-- in this cut.
+--
+-- What an allocation gives back counts from the start of the cut. A workflow
+-- that reads a final decision learns of it at the next cut. Its own requests
+-- would otherwise have to join a line that is already being decided.
 enum Party = Proposed Bid | Allocating Text | Calling Text;
-var in_waiting : (Party, (Millis, Millis));
-var waiting_rules : (Party, Rule);
-let waiting_terms = call read_rules { asked = waiting_rules, facts = facts, unpriced = unpriced };
-let waiting_now = in_waiting | delay((_, (_, at)) -> (at)) | map((p, (at, _)) -> (p, at));
-let queue = call hold_places {
-    asks = waiting_now, facts = facts, lasting = lasting,
-    reservers = waiting_now(p, _) * !waiting_terms::blocked(p, _) |- (p, ()),
-    fact_terms = waiting_terms::fact_terms, account_terms = waiting_terms::account_terms,
-    moves = waiting_terms::moves
+let places = decision_line + allocation_places + call_places;
+let rules_now = decision_rules + resize_rules + call_rules;
+let terms = call read_rules { asked = rules_now, facts = facts, unpriced = unpriced };
+let ruling = call decide {
+    asks = places, blocked = terms::blocked + unpriced_changes | distinct, facts = facts,
+    balances = opening + (given_back | map((a, n) -> ((a, 0), n))) + (given_back | map((a, n) -> ((a, 1), n))) | sum,
+    fact_terms = terms::fact_terms, account_terms = terms::account_terms, moves = terms::moves,
+    reservers = bids_due + allocations_due + calls_due, lasting = lasting + given_back | sum,
+    claims = claims(k, b) * possible(b, _) |- (k, b inject Proposed),
+    absence = absence(k, b) * possible(b, _) |- (k, b inject Proposed)
 };
-let ahead = queue::places;
-
--- Each pass sees the places held in the passes after it, and those left in
--- the passes before it. It learns of later passes from the last cut, because
--- this cut's calls depend on its decisions. A single queue ordered by (place,
--- pass, name) grants the same requests when every waiter holds its place and
--- only calls are deferred. See formal/spec/Passes.tla. Otherwise an earlier
--- pass can go first in two cases:
---
---   a new request          has an earlier place than a deferred request
---                          of an earlier pass
---   a waiter without a     fits at last, and so does a decision that
---   place of its own       arrived after it
---
--- What an allocation gives back also reaches a waiting decision one cut late.
--- Its place keeps those units from everyone behind it until then.
---
--- Pass 2 counts only the calls, because the allocations are its own.
-let waiting_calls = waiting_now(Calling(r), _) |- (r inject Calling, ());
 
 -- 5. What does the next cut start from?
 --
@@ -155,8 +138,6 @@ set booked = booked_close;
 set timed = timed_close;
 set held_amounts = amounts_close;
 set later = open_later + decision_endings + call_endings;
-set in_waiting = left_allocations + left_calls;
-set waiting_rules = left_allocation_rules + left_call_rules;
 
 -- 6. What can everyone else see?
 --
@@ -187,8 +168,9 @@ output "balances" = from_views + (sampled | map((a, n) -> (("limit", a), n))) + 
 -- Place in the program
 --   inputs        ready rows and the time of each reply
 --   samples       counts of physical stock and the units they cover
---   admission     pass 1, and the reviews that end
---   allocations   pass 2
---   calls         pass 3
+--   admission     bids, the keys they claim and the reviews that end
+--   allocations   changes to what is set aside, and what comes back
+--   calls         calls that ask to start, and the ones that got a worker
+--   waiting       reads the verdicts to say why a request waits
 --   delivery      settles calls and bounds the usage they may report
 --   pump          publishes balances with the decisions that changed them

@@ -200,7 +200,7 @@ let next_links = updated_links::rows;
 --   roots        owner -> root node key
 --   absent       known owner -> () when no driver row is present
 --   withdrawn    workflow -> driver key after checking readiness
---   gone         owner -> () on withdrawal or permanent binding
+--   gone         owner -> () on withdrawal, or the cut after a binding
 --
 -- A source that is still loading cannot establish withdrawal. Keep its
 -- attached roots so a temporary outage cannot discard a held effect.
@@ -210,7 +210,7 @@ let known = roots | map((o, _) -> (o, ()));
 let absent = known - (known(o, ()) * present(o, _) |- (o, ()));
 let missing_drivers = absent | map(((fn, k), _) -> (fn, k));
 let withdrawn = missing_drivers - (missing_drivers(fn, k) * blocked_workflows(fn, _) |- (fn, k));
-let gone = (withdrawn | map((fn, k) -> ((fn, k), ()))) + bound_drivers | distinct;
+let gone = (withdrawn | map((fn, k) -> ((fn, k), ()))) + bound_before | distinct;
 let attached = roots(o, n) * !gone(o, _) |- (o, n);
 
 -- missing_drivers re-keys absent owners by workflow to check readiness.

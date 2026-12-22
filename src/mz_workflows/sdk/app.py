@@ -11,7 +11,21 @@ from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol.framed import digest, same
 from mz_workflows.sdk.policy import NO_RULES, Observable, RuleSet, integer, receipt_type
-from mz_workflows.sdk.rules import EXPIRED, FACT, LIVE_POST, POST, RELEASE, Compiled, Counter, Pool, Row, Rule
+from mz_workflows.sdk.rules import (
+    EXPIRED,
+    FACT,
+    LIVE_POST,
+    POST,
+    RELEASE,
+    Compiled,
+    Counter,
+    Pool,
+    Row,
+    Rule,
+    allocation_policy,
+    call_policy,
+    decision_policy,
+)
 from mz_workflows.sdk.spans import Transition
 
 DEFAULT_TIMEOUT_MS = 10_000
@@ -301,8 +315,6 @@ class App:
         if over is not None and self.views.get(over.name) is not over:
             raise ValueError("unknown view")
         fields = [f for f in (limit, price) if isinstance(f, str)]
-        if fields and over is None:
-            raise ValueError("a limit or price field needs a view")
         if over is not None:
             if not fields:
                 raise ValueError("a pool over a view needs a limit or price field")
@@ -334,22 +346,28 @@ class App:
 
     def call_policy(self, call: Action | Observable, *args: Any, release: bool = False) -> Compiled | None:
         """Evaluate the rules of one exact provider call."""
-        policy = call.rules.call(*args, release=release)
+        rules = call.rules
+        if rules.policy is None:
+            return None
+        policy = call_policy(rules.policy(*args), **rules.line, release=release)
         self._registered(policy)
         return policy
 
     def decision_policy(self, fn: Function, raw: str, accept: str = "", release: Iterable[str] = ()) -> Compiled | None:
         """Evaluate the rules of one final decision. The labels name the ways a review can end."""
-        if fn.rules.policy is None:
+        rules = fn.rules
+        if rules.policy is None:
             return None
         (driver,) = fn.arguments(raw)
-        policy = fn.rules.decision(driver, accept, release)
+        policy = decision_policy(rules.policy(driver), accept=accept, release=release, wait=rules.wait, **rules.line)
         self._registered(policy)
         return policy
 
     def allocation_policy(self, action: Action, target: Any) -> Compiled:
         """Evaluate the rules of one exact allocation."""
-        policy = action.rules.allocation(target)
+        rules = action.rules
+        assert rules.policy
+        policy = allocation_policy(rules.policy(target), wait=rules.wait, **rules.line)
         self._registered(policy)
         pools = {t.name.split("/", 1)[0] for t in policy.terms if t.part in (POST, LIVE_POST)} & set(self.pools)
         sampled = {name in self.samplers for name in pools}
@@ -403,8 +421,6 @@ class App:
                 not name.isidentifier()
                 or name in self.actions
                 or not callable(key)
-                or inspect.iscoroutinefunction(body)
-                or inspect.isasyncgenfunction(body)
                 or len(params) != 1
                 or params[0].kind != inspect.Parameter.POSITIONAL_OR_KEYWORD
                 or params[0].default is not inspect.Parameter.empty
@@ -539,13 +555,8 @@ class App:
         if not isinstance(final, (bool, FinalPage)):
             raise ValueError("expected a boolean or FinalPage")
         if rules is not None:
-            if (
-                final is not True
-                or not inspect.isfunction(rules)
-                or inspect.iscoroutinefunction(rules)
-                or inspect.isasyncgenfunction(rules)
-            ):
-                raise ValueError("rules require a synchronous function on a single final workflow")
+            if final is not True or not inspect.isfunction(rules):
+                raise ValueError("rules require a function on a single final workflow")
             params = list(inspect.signature(rules).parameters.values())
             if (
                 len(params) != 1

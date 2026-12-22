@@ -160,7 +160,7 @@ The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) 
 
 ### Shared balances
 
-[Design](../docs/plans/2026-12-22-ledger-admission.md) · [Rule](../src/mz_workflows/runtime/ddp/functions/decide.ddp) · [Lean rule](lean/Ledger.lean) · [Lean waiting](lean/Line.lean) · [TLC rule](spec/Ledger.tla) · [TLC waiting](spec/Line.tla) · [TLC passes](spec/Passes.tla) · [TLC workers](spec/Slots.tla) · [TLC keys and prices](spec/Book.tla) · [Tests](../tests/ddir/functions/test_ledger.py)
+[Design](../docs/plans/2026-12-22-ledger-admission.md) · [Rule](../src/mz_workflows/runtime/ddp/functions/decide.ddp) · [Lean rule](lean/Ledger.lean) · [Lean waiting](lean/Line.lean) · [TLC rule](spec/Ledger.tla) · [TLC waiting](spec/Line.tla) · [TLC workers](spec/Slots.tla) · [TLC keys and prices](spec/Book.tla) · [Tests](../tests/ddir/functions/test_ledger.py)
 
 Final decisions, allocations and provider calls all follow this rule.
 
@@ -176,7 +176,6 @@ A condition is a signed sum of facts and balances that must be at most zero. A p
 | When all use ends, everything that can fit is granted | TLC `Served` |
 | Only the rule that failed adds its penalty, and the first settlement wins | TLC `Blame`, `Accounting` |
 | A hold with a timeout ends even if its reply is lost | TLC `Drains` |
-| Deciding in passes grants every request at the same cut as one queue | TLC `Same`, Lean `carried` |
 | One decision binds a business key, and a later proposal for it leaves no trace | TLC `OneAnswer`, `Quiet` |
 | A missing price decides nothing, and a hold keeps the price it was granted at | TLC `Known`, `Accounting` |
 | A call that is cleared but finds no worker holds nothing and stays cleared, even if a worker takes a later call first | TLC `StaysClear` |
@@ -190,7 +189,7 @@ A condition is a signed sum of facts and balances that must be at most zero. A p
 - What a request uses never rises after its grant. A report cannot exceed the estimate.
 - The time from a grant to its settlement does not depend on other requests.
 
-A cut decides in passes, because a provider call can depend on a final decision from the same cut. [Passes](spec/Passes.tla) numbers requests by arrival, then pass, and compares the staged engine with a single queue in that order. They agree if each pass counts the places held by waiting requests of the later passes. Those places must be tested again when the cut opens. Using the test from the last cut blocks a new request behind one that can no longer fit. Units that an allocation gives back count before the places of calls are tested. A decision that already waits sees those units at the next cut, and its place keeps them until then. The model assumes that only calls are deferred and that every waiter holds its place. Otherwise a decision or allocation can go ahead of a new call from the same cut, or of a waiter that has no place yet. No order of grants can exceed a limit. TLC checks three requests over two passes. The [dataflow test](../tests/ddir/functions/ddp/passes.ddp) runs three passes with changing limits. A price move can still put an approved position over its limit, which the witness `NeverOver` shows.
+Every cut goes through the line once, whatever the kind of request. Units that an allocation gives back count before anyone is tested. A call needs a worker as well. If it goes ahead and finds none, it takes nothing, but requests behind it have already been tested as if it did. A workflow that reads a final decision learns of it at the next cut, so its own requests join a later line. The [random comparison](../tests/ddir/test_ledger.py) mixes all three kinds with deferrals, late reservations and withdrawals, and matches a serial interpreter at every cut. A price move can still put an approved position over its limit.
 
 TLC runs the waiting rule for every mix of five bundles, three durations and three arrival times for three requests over two pools. The rule fails if nobody reserves, if a request reserves only the pool that is short, if an impossible request reserves, if a reservation binds requests ahead of it, or if finished work keeps its units. Neither tool reads the DDIR program. The tests compare it with a serial interpreter.
 
@@ -208,13 +207,14 @@ a newer assignment. The transport admits one definitive reply per exchange.
 ### DDIR admission order
 
 At each closed cut, guarded source changes precede proposals. Eligible
-labels convert or drop prior holds. Final proposals follow in order of their
+labels convert or drop prior holds. Requests then go in order of their
 place in line, both new ones and those that already wait. A page binds all its
 keys together. A refusal binds its fallback and posts only the moves of the
 rule that failed. A missing price or limit makes the request wait. Allocations
-follow in order of their place in line, and calls follow them. If two owners
-ask for one resource, only the smallest offer is tested. Receipts join any
-source changes at the next millisecond.
+and calls stand in the same line. If two owners
+ask for one resource, only the smallest offer is tested. Receipts and
+final results reach other workflows with the source changes of the next
+millisecond.
 
 For sampled stock the start pin must cover every retiring settlement on
 that lane. A busy purchase or a later settlement invalidates the whole

@@ -126,23 +126,21 @@ let repeated_reads = input "reread" : (AssignmentId, (int, Text, RepeatedRead))
 let cached_spans = input "cached_span" : (AssignmentId, (int, Text, CachedSpan))
     | map((id, (i, h, v)) -> (id, (i, h, v inject CachedFact)));
 
--- Data and declarations. One action declaration can produce several rules
--- or allocation terms. These extra rows have their own ordinals even though
--- they came from one worker fact.
+-- Data and declarations. One action declaration can bring its rules and a
+-- count to follow. These extra rows have their own ordinals even though they
+-- came from one worker fact.
 let reading = input "read" : (AssignmentId, (int, Text, ReadInput))
     | map((id, (i, h, v)) -> (id, (i, h, v inject ReadFact)));
 let declaring = input "intent" : (AssignmentId, (int, Text, WireIntent))
     | map((id, (i, h, v)) -> (id, (i, h, v inject IntentFact)));
 
--- A partition is a pool with its own limit, such as seats on one flight.
---
 --   reading      actual read or a record of a blocked lookup
 --   declaring    one complete request at the declaration position
---   rules_in     what an external call needs and uses
---   amounts_in   units per partition for a local operation
+--   rules_in     what a call or an allocation needs and takes
+--   stock_in     what an allocation takes from a pool that a provider counts
 --
--- A single cart can consume seats in two partitions. Both quantities need
--- the same call handle, even though their ordinals must differ.
+-- One purchase can take units from two such pools. Both rows need the same
+-- call handle, even though their ordinals must differ.
 let rules_in = input "rule" : (AssignmentId, (int, Text, RuleInput))
     | map((id, (i, h, v)) -> (id, (i, h, v inject RuleFact)));
 let stock_in = input "stock" : (AssignmentId, (int, Text, StockInput))

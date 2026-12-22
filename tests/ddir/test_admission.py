@@ -179,6 +179,52 @@ def test_overlapping_pages_are_indivisible(mz):
     asyncio.run(run())
 
 
+def test_a_drain_waits_for_readers_of_a_decision(mz):
+    """A reader learns of a decision one cut later. The runtime is not idle in between."""
+
+    class Step(BaseModel):
+        id: str
+
+    class Gate(BaseModel):
+        open: int
+
+    app = App("chain")
+    steps = app.view("app.steps", "id", Step)
+    gates = app.view("app.gates", "id", Gate, live=["open"])
+
+    def opened(step: Step):
+        yield wait_for(gates.live(step.id).open >= 1)
+
+    @app.workflow(over=steps, final=True, rules=opened)
+    async def first(ctx: Ctx, step: Step) -> int:
+        return ctx.finalize(1, otherwise=0)
+
+    @app.workflow(over=steps, reads=[first])
+    async def second(ctx: Ctx, step: Step) -> int:
+        return ctx.rows(first).get(step.id, 0) + 1
+
+    def setup(db):
+        db.execute("CREATE TABLE app.steps(id text)")
+        db.execute("CREATE TABLE app.gates(id text, open int)")
+        db.execute("INSERT INTO app.steps VALUES ('a'), ('b'), ('c')")
+        db.execute("INSERT INTO app.gates VALUES ('a', 0), ('b', 0), ('c', 0)")
+
+    async def run():
+        async with sandbox(app, setup) as demo, asyncio.timeout(30):
+            expected = {"a": 1, "b": 1, "c": 1}
+            for name in ("", *expected):
+                if name:
+                    # No worker is busy when this decision goes ahead.
+                    demo.db.execute("UPDATE app.gates SET open = 1 WHERE id = %s", (name,))
+                    expected[name] = 2
+                await demo.drain.wait()
+                assert (
+                    dict(demo.rows("SELECT row_key, value FROM workflow_outputs WHERE workflow = 'second'")) == expected
+                )
+
+    asyncio.run(run())
+
+
 def test_a_vote_can_last_one_cut():
     """A decision binds in ticket order, and a label that disappears again still settles the review."""
     pool = App("vote").pool("cap", limit=10)

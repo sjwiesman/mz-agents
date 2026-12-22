@@ -177,7 +177,7 @@ type Epoch = Millis;
 --
 -- The runtime groups replies processed at the same cut into a batch.
 -- A ticket is a reply's place in that batch. When two proposals ask for
--- the last seat, the lower ticket number gets the first chance to book it.
+-- the last seat at the same time, the lower ticket number gets the first chance.
 --
 -- One driver row can contain a bounded, ordered list of requests. We
 -- call that list a page and each request a member. Suppose the workflow
@@ -274,10 +274,10 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --                            |
 --             +--------------+-------------+
 --             v                            v
---     admit final decisions        save calls and receipts
+--     decide who goes ahead        save calls and receipts
 --             |                            |
 --             v                            v
---     update available space       find answers to recompute
+--     update the balances          find answers to recompute
 --             |                            |
 --             +----> work ready to run <---+
 --                            |
@@ -288,7 +288,7 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 -- programs.py lists the shared definitions and the files under program/.
 -- The latter form one program and share the root scope. Each call to a
 -- collection function in functions/ takes named inputs and returns named
--- outputs. For example allocating::granted selects one result of decide.
+-- outputs. For example ruling::granted selects one result of decide.
 -- The call runs at the same timestamp as the surrounding rules.
 --
 --   types        Which identities survive a change of data?
@@ -296,14 +296,15 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --   resolver     Have any of those edits occurred since the worker read?
 --   inputs       Which rows and worker slots are usable?
 --   samples      Can a warehouse count have overlapped a purchase?
---   ledger       What has everyone used, and who is waiting?
+--   ledger       What has everyone used, and who goes ahead?
 --   admission    Which decisions can bind, and how does review work?
 --   nodes        Which calls, reads and values belong to this owner now?
 --   receipts     What did a call wait for, read or simply declare?
 --   graph        Which answers can we reuse and which need new work?
 --   providers    What action would bring a resource into agreement?
---   allocations  Which local changes fit, and who can reverse them?
---   calls        Which external calls can start, and what do they use?
+--   allocations  What would a local change move, and who can reverse it?
+--   calls        What does an external call need, and what does it use?
+--   waiting      Why is a request still in line?
 --   assignment   Who has waited longest for a free slot?
 --   delivery     Does an offer still hold when the worker can send it?
 --   intake       What facts did the assigned worker finish sending?

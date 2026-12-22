@@ -80,42 +80,19 @@ let leg_changes = target_legs + (prior_legs | map((r, (a, rate, n)) -> ((r, a, r
 -- 4. What comes back first?
 --
 -- An undo, a compensation and a promotion always succeed. Apply them before
--- anyone competes, so that everyone in this pass and the next sees the units.
+-- anyone competes, so that every request in the line sees the units.
 --
 --   releasing    resources of those operations
 --   given_back   account -> amount, at today's price
 --
--- A call may have waited only because of this hold. Test its place again with
--- the hold gone. Otherwise a new allocation could take the seats first.
---
 -- Giving units back needs no price. If the price is missing, nobody can read
 -- that account at this cut anyway.
---
--- A decision that waits may have a place too. It was tested in pass 1 and sees
--- these units at the next cut, but nobody behind it can take them now.
---
--- Give the function only the terms of calls and bids. The DDIR optimizer never
--- finishes when two function calls index the same two outputs of a third.
 let releasing = (allocation_offers | filter((_, offer : Offer) ->
         ((offer.request.kind, () inject Promote) eq, (offer.request.kind, () inject Undo) eq) any)
     | map((r, _) -> (r, ()))) + (reversing | map((r, _) -> (r, ())));
 let change_by_resource = leg_changes | map(((r, a, rate), n) -> (r, (a, rate, n)));
 let given_back = change_by_resource(r, (a, rate, n)) * releasing(r, _) |- (rate, (a, n))
     | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
-let lasting_now = lasting + given_back | sum;
-let retest = call hold_places {
-    asks = waiting_now + waiting_places, facts = facts, lasting = lasting_now,
-    reservers = (waiting_calls(p, _) * !waiting_terms::blocked(p, _) |- (p, ()))
-        + (waiting_places | map((p, _) -> (p, ()))),
-    fact_terms = decision_terms::fact_terms + (waiting_terms::fact_terms
-        | filter((p : Party, _) -> p match (Proposed (_ -> 0), Allocating (_ -> 0), Calling (_ -> 1)))),
-    account_terms = decision_terms::account_terms + (waiting_terms::account_terms
-        | filter((p : Party, _) -> p match (Proposed (_ -> 0), Allocating (_ -> 0), Calling (_ -> 1)))),
-    moves = decision_terms::moves + (waiting_terms::moves
-        | filter((p : Party, _) -> p match (Proposed (_ -> 0), Allocating (_ -> 0), Calling (_ -> 1))))
-};
-let places_of_decisions = retest::places
-    | filter(((_, (_, p : Party)), _) -> p match (Proposed (_ -> 1), Allocating (_ -> 0), Calling (_ -> 0)));
 
 -- 5. Which rules still apply to a change of target?
 --
@@ -150,17 +127,17 @@ let by_price = change_by_resource(r, v) * !releasing(r, _) |- (r, v) | map((r, (
 let returned_unpriced = by_price(p, v) * !facts(p, _) |- (p, v) | filter((_, (_, _, n)) -> (n, 0) lt);
 let change_rules = by_price - returned_unpriced | map((rate, (r, a, n)) ->
     (r, Rule { part = 3, condition = 0, name = a, units = n, event = "grant", rate, lasts = 0 }));
-let party_rules = conditions + credits + change_rules | map((r, rule) -> (r inject Allocating, rule));
-let allocation_terms = call read_rules { asked = party_rules, facts = facts, unpriced = unpriced };
+let resize_rules = conditions + credits + change_rules | map((r, rule) -> (r inject Allocating, rule));
 
 -- 6. Where does each one stand in line?
 --
 --   allocation_line     resource -> (arrival, deferral, reserve delay)
---   allocation_places   resource -> arrival plus deferral
+--   allocation_places   request -> arrival plus deferral
+--   allocations_due     requests that hold their place by now
 --
 -- A refused hold keeps its arrival while the refusal stands, even if its
 -- owner is busy running again. It holds no place against anyone, because
--- only a request that waits instead of failing gets one in section 8.
+-- only a request that waits instead of failing gets one.
 var allocation_since : (Text, Millis);
 let in_line = (allocation_rules | map((r, _) -> (r, ()))) + (allocation_since(r, _) * ?failures(r, _) |- (r, ())) | distinct;
 let new_allocations = in_line - (in_line(r, ()) * allocation_since(r, _) |- (r, ()));
@@ -170,10 +147,9 @@ let allocation_time = allocations_entering - (allocations_entering | delay((_, (
 let allocation_times = (allocation_since(r, t) * in_line(r, _) |- (r, t))
     + (new_allocations | map((r, _) -> ((), r)) | join(allocation_time, (_, (r, t)) -> (r, t)));
 let allocation_line = allocation_rules | join(allocation_times, (r, (p : Policy, t)) -> (r, (t, p.defer_ms, p.reserve_ms)));
-let allocation_places = allocation_line | map((r, (t, defer, _)) -> (r, (t, defer) add));
-let holds_place = allocation_line | filter((_, (_, _, after)) -> (after, 0) ge)
-    | map((r, (t, defer, after)) -> (r, ((t, defer) add, (t, after) add)));
-let place_due = holds_place | delay((_, (_, at)) -> (at));
+let allocation_places = allocation_line | map((r, (t, defer, _)) -> (r inject Allocating, (t, defer) add));
+let allocations_due = allocation_line | filter((_, (_, _, after)) -> (after, 0) ge)
+    | delay((_, (t, _, after)) -> ((t, after) add)) | map((r, _) -> (r inject Allocating, ()));
 
 -- 7. Does the complete change fit?
 --
@@ -184,52 +160,29 @@ let place_due = holds_place | delay((_, (_, at)) -> (at));
 --
 -- A policy that waits has no refusals. If its pool is short it keeps its
 -- place, and later requests cannot take the room it needs.
-let nobody_allocates = allocation_places | filter((_, _) -> 0) | map((r, place) -> (r inject Allocating, place));
-let opening_allocations = opening + decision_moves + (given_back | map((a, n) -> ((a, 0), n)))
-    + (given_back | map((a, n) -> ((a, 1), n))) | sum;
-let allocating = call decide {
-    asks = allocation_places | map((r, place) -> (r inject Allocating, place)),
-    blocked = allocation_terms::blocked + (unpriced_units | map((r, _) -> (r inject Allocating, ()))) | distinct,
-    facts = facts, balances = opening_allocations,
-    fact_terms = allocation_terms::fact_terms, account_terms = allocation_terms::account_terms,
-    moves = allocation_terms::moves,
-    reservers = place_due | map((r, _) -> (r inject Allocating, ())), lasting = lasting_now,
-    reserved = retest::places,
-    claims = nobody_allocates | map((p, _) -> (p, p)), absence = nobody_allocates | map((p, _) -> (p, p))
-};
-let fits = (allocating::granted(Allocating(r), _) |- (r, ())) + releasing;
-let short = allocating::refused(Allocating(r), _) |- (r, ());
+--   unpriced_changes   requests whose amount depends on a missing field
+let unpriced_changes = unpriced_units | map((r, _) -> (r inject Allocating, ()));
+let fits = (ruling::granted(Allocating(r), _) |- (r, ())) + releasing;
+let short = ruling::refused(Allocating(r), _) |- (r, ());
 
 -- A refusal that repeats an earlier one is not news.
 let local_wins = allocation_offers(r, offer) * fits(r, _) |- (r, offer);
 let local_losses = local_offers(r, offer) * short(r, _) |- (r, offer);
 let selected_local = local_wins + local_losses;
 
--- 8. What happens to the balances and the line?
+-- 8. What happens to the balances?
 --
 -- A maintain asks for a replaceable hold. A commit spends units permanently.
 -- On success forget the old allocation and remember a new one only for a
 -- maintain. Failure leaves the old allocation unchanged.
 --
 --   allocation_changes   ((account, price), units) for ledger.ddp
---   allocation_moves     ((account, side), amount) for the calls in this cut
---   left_allocations     who holds a place when the next cut opens
 let new_holds = local_wins | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq);
 let legs_by_resource = target_legs | map(((r, a, rate), n) -> (r, (a, rate, n)));
 set allocated = allocated - (allocated(r, leg) * local_wins(r, _) |- (r, leg))
     + (legs_by_resource(r, leg) * new_holds(r, _) |- (r, leg));
 let allocation_changes = change_by_resource(r, (a, rate, n)) * local_wins(r, _) |- ((a, rate), n);
-let allocation_moves = allocation_terms::moves | join(allocating::granted)
-    | filter((_, ((cause, _, _, _), _)) -> (cause, (0, 0)) eq) | map((_, ((_, a, side, n), _)) -> ((a, side), n));
 set allocation_since = allocation_times(r, t) * !local_wins(r, _) |- (r, t);
-
-let left_waiting = allocating::waiting(Allocating(r), _) |- (r, ());
-let left_allocations = holds_place(r, v) * left_waiting(r, _) |- (r inject Allocating, v);
-let left_allocation_rules = party_rules(p, rule) * left_allocations(p, _) |- (p, rule);
-let places_of_allocations = allocation_terms::moves | join(allocating::reserving)
-    | filter((_, ((cause, _, _, _), _)) -> (cause, (1, 0)) eq)
-    | join(allocation_places | map((r, place) -> (r inject Allocating, place)),
-        (p, (((_, a, side, n), _), place)) -> (((a, side), (place, p)), n));
 
 -- 9. Which operation supplied this receipt?
 --
@@ -319,7 +272,7 @@ output "allocations" = results_local | map((r, (v : Record, _)) -> (r, v.operati
 
 -- 11. Does a physical count need to follow?
 --
---   counters      pool -> (observable, lifetime)
+--   samplers      pool -> (observable, lifetime)
 --   stock_index   (owner, resource, target) -> quantity and provider details
 --   buying        local resource -> what it takes from sampled pools
 --
@@ -327,7 +280,7 @@ output "allocations" = results_local | map((r, (v : Record, _)) -> (r, v.operati
 -- deduct two. Eventually a physical count of eight should replace the old
 -- ten AND retire that deduction.
 struct StockInput = { resource: Text, target: Json, pool: Text, key: Text, units: int, provider: Text };
-struct SampleRequest = { lane: Partition, units: int, name: Text, partition: Text, ttl: Millis };
+struct SampleRequest = { partition: Partition, units: int, name: Text, args: Text, ttl: Millis };
 var stock_saved : (NodeKey, StockInput);
 let fresh_stock = owners | join(wire_stock, (_, (o, (q, v))) -> ((o, q), v));
 let active_stock = call current_facts {
@@ -337,13 +290,13 @@ let stock_now = active_stock::rows;
 set stock_saved = stock_now;
 
 --   sample_sources   drives -> count
---   counters         drives -> (count, lifetime from registration)
+--   samplers         drives -> (count, lifetime from registration)
 let sample_sources = input "sample_sources" : (Text, Text);
-let counters = sample_sources | map((pool, name) -> ((1, name), pool))
+let samplers = sample_sources | map((pool, name) -> ((1, name), pool))
     | join(capabilities, ((_, name), (pool, (_, ttl))) -> (pool, (name, ttl)));
 let stock_index = stock_now | map(((o, _), (r, target, pool, key, n, provider)) ->
     (pool, (o, r, target, key, n, provider)))
-    | join(counters, (pool, ((o, r, v, key, n, provider), (name, ttl))) ->
+    | join(samplers, (pool, ((o, r, v, key, n, provider), (name, ttl))) ->
         ((o, r, v), ((pool, key), n, (provider, name, key, ttl)))) | distinct;
 let buying = allocation_offers | map((r, offer : Offer) -> ((offer.owner, r, offer.request.target), ()))
     | join(stock_index, ((_, r, v), (_, (k, n, info))) -> (r, (v, k, n, info)));
@@ -391,8 +344,7 @@ let offers = options - local_offers + sampling;
 -- Place in the program
 --   providers     selects local_offers and backorders among the requests
 --   calls         indexes the rules of each declaration, and receives offers
---   ledger        supplies the balances and applies the changes
---   admission     pass 1, whose moves this pass already counts
+--   ledger        decides the changes and applies them to the balances
 --   receipts      reads the next local record
 --   samples       tracks purchases that can change physical inventory
 --   pump          follows allocations and the history in delivery

@@ -61,7 +61,7 @@ def test_withdrawal_during_delivery(mz, monkeypatch, sent):
     asyncio.run(run())
 
 
-def test_budget_window(mz):
+def test_pool_window(mz):
     async def run():
         app = App("meter")
         source = app.view("app.orders", "id", Order)

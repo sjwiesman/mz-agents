@@ -157,7 +157,6 @@ class Move:
     event: str = "grant"
     lasts: int = 0
     live: bool = False
-    condition: int = 0
 
 
 def penalties(moves: tuple[Move, ...]) -> tuple[Move, ...]:

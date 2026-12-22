@@ -3,8 +3,8 @@
 -- A final workflow proposes a permanent answer for a request. Its business
 -- key pairs the workflow name with the request ID. Binding that key gives
 -- one decision the exclusive right to answer for it. Admission decides
--- which keys to bind and what each decision takes from shared pools. It is
--- the first of the three passes in ledger.ddp.
+-- which keys to bind and what each decision takes from shared pools.
+-- ledger.ddp puts its bids in one line with every other request.
 --
 -- The input row that starts a workflow is its driver. A driver may carry
 -- a page, a bounded list of requests in a fixed order. Each request is a
@@ -279,7 +279,7 @@ let possible = contenders(b, ()) * !conflicts(b, _) |- (b, ());
 --
 --   overdue          bids whose deadline has come
 --   decision_line    request -> arrival plus deferral
---   decision_terms   what its rules test and move, see functions/rules.ddp
+--   decision_rules   request -> one of its rules
 --   left_bids        bids that wait for a rule or a price
 --
 -- At its deadline a bid trades its rules for one that always fails. It is
@@ -289,40 +289,28 @@ let decision_rules = (policies_asked(b, policy) * possible(b, _) * !overdue(b, _
         | flatmap((b, p : Policy) -> (b, p.terms) cap_list) | map((b, rule) -> (b inject Proposed, rule)))
     + (possible(b, _) * overdue(b, _) |- (b, ()) | map((b, _) -> (b inject Proposed,
         Rule { part = 0, condition = 0, name = "", units = 1, event = "refuse", rate = "", lasts = 0 })));
-let decision_terms = call read_rules { asked = decision_rules, facts = facts, unpriced = unpriced };
 let possible_line = bid_line(b, v) * possible(b, _) |- (b, v);
 let decision_line = possible_line | map((b, (t, defer, _)) -> (b inject Proposed, (t, defer) add));
 let bids_due = possible_line | filter((_, (_, _, after)) -> (after, 0) ge)
     | delay((_, (t, _, after)) -> ((t, after) add)) | map((b, _) -> (b inject Proposed, ()));
-let deciding_now = call decide {
-    asks = decision_line, blocked = decision_terms::blocked, facts = facts, balances = opening,
-    fact_terms = decision_terms::fact_terms, account_terms = decision_terms::account_terms,
-    moves = decision_terms::moves,
-    reservers = bids_due, lasting = lasting, reserved = ahead,
-    claims = claims(k, b) * possible(b, _) |- (k, b inject Proposed),
-    absence = absence(k, b) * possible(b, _) |- (k, b inject Proposed)
-};
-let paying = deciding_now::granted(Proposed(b), _) |- (b, ());
-let losses = deciding_now::refused(Proposed(b), _) |- (b, ());
-let unpriced_bids = deciding_now::unknown(Proposed(b), _) |- (b, ());
-let left_bids = (deciding_now::waiting(Proposed(b), _) |- (b, ())) + unpriced_bids;
+let paying = ruling::granted(Proposed(b), _) |- (b, ());
+let losses = ruling::refused(Proposed(b), _) |- (b, ());
+let unpriced_bids = ruling::unknown(Proposed(b), _) |- (b, ());
+let left_bids = (ruling::waiting(Proposed(b), _) |- (b, ())) + unpriced_bids;
 set waiting_parts = parts(b, v) * left_bids(b, _) |- (b, v);
 
 --   decision_time    () -> the time of this cut if it decides anything
---   waiting_places   request -> place, for the later passes to respect
 --
 -- A decision can follow a deadline or a price change with no reply in the same
 -- cut, so its time comes from the bid itself.
 let decided_at = paying + losses | lift;
 let decision_time = decided_at - (decided_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
-let waiting_places = decision_line(p, at) * bids_due(p, _) * ?deciding_now::waiting(p, _) |- (p, at);
 
 -- 8. What survives the cut?
 --
 --   paid_entries       winning business keys whose rules pass
 --   pending_ids        request -> admission awaiting review
---   decision_moves     ((account, side), amount) for the later passes
 --   decision_posts     ((account, price), (units, duration)) that count now
 --   decision_holds     admission -> (account, amount) held until the vote
 --   decision_endings   admission -> postings for the ways it can end
@@ -332,18 +320,16 @@ let waiting_places = decision_line(p, at) * bids_due(p, _) * ?deciding_now::wait
 let paid_entries = entries(b, proposal) * paying(b, _) |- (b, proposal);
 let pending_ids = paid_entries | filter((_, p : Entry) -> (p.pending, 1) eq)
     | map((b, p : Entry) -> (b inject Proposed, p.id inject Review));
-let happened = (deciding_now::granted | map((p, _) -> ((p, (0, 0)), ())))
-    + (deciding_now::failed | map((p, c) -> ((p, (2, c)), ())));
-let decision_moves = decision_terms::moves | map((p, (cause, a, side, n)) -> ((p, cause), ((a, side), n)))
-    | join(happened, (_, (move, _)) -> move);
-let decision_posts = decision_terms::postings
+let happened = (paying | map((b, _) -> ((b inject Proposed, (0, 0)), ())))
+    + (ruling::failed | map((p, c) -> ((p, (2, c)), ())));
+let decision_posts = terms::postings
     | filter((_, (rule : Rule, _)) -> ((rule.event, "grant") eq, (rule.event, "refuse") eq) any)
     | map((p, (rule : Rule, _)) -> ((p, ((rule.event, "grant") eq, (0, 0), (2, rule.condition)) select),
         ((rule.name, rule.rate), (rule.units, rule.lasts))))
     | join(happened, (_, (post, _)) -> post);
-let decision_holds = decision_terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") eq)
+let decision_holds = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") eq)
     | join(pending_ids, (_, ((rule : Rule, n), h)) -> (h, (rule.name, n)));
-let decision_endings = decision_terms::postings
+let decision_endings = terms::postings
     | filter((_, (rule : Rule, _)) -> ((rule.event, "held") ne, (rule.event, "grant") ne, (rule.event, "refuse") ne) all)
     | join(pending_ids, (_, ((rule, _), h)) -> (h, rule));
 
@@ -421,7 +407,10 @@ output "bindings" = bindings_now | map((key, d : Decision) ->
 -- The application may inspect pending rows in the mirror, the copy of
 -- the engine's results in Materialize. Workflow reads see only answers
 -- that can no longer change.
-let terminal = bindings_now | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
+--
+-- Readers see the decisions of the cut before. A reader can ask for a call
+-- as soon as it learns an answer, and this cut's line is already decided.
+let terminal = decisions | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
     | map((k, Decision { value, .. }) -> (k, value));
 
 -- 10. Which owners should the scheduler leave alone?
@@ -429,12 +418,14 @@ let terminal = bindings_now | filter((_, d : Decision) -> (d.status, () inject P
 -- A single bound member suppresses its entire page without waiting for a
 -- mirror round trip. An unsupported page with no valid members is malformed
 -- and must never reach a worker.
-let bound_drivers = members | map((o, k) -> (k, o))
-    | join(bindings_now, (_, (o, _)) -> (o, ())) | distinct;
+let owners_by_key = members | map((o, k) -> (k, o));
+let bound_drivers = owners_by_key | join(bindings_now, (_, (o, _)) -> (o, ())) | distinct;
+let bound_before = owners_by_key | join(taken_keys, (_, (o, _)) -> (o, ())) | distinct;
 let final_drivers = driving | map(((fn, k), v) -> (fn, (k, v)))
     | join(final_names, (fn, ((k, v), _)) -> ((fn, k), v));
 
 --   bound_drivers  owners with at least one taken key
+--   bound_before   the same as of the cut before, for the graph
 --   final_drivers  ready permanent drivers, including malformed pages
 --   valid_members  owners with a complete key set
 let valid_members = members | map((o, _) -> (o, ())) | distinct;
@@ -455,8 +446,7 @@ let blocked_workflows = blocked_drivers - (blocked_drivers(fn, ()) * final_names
 -- Place in the program
 --   deployment and sources   pages, members and labels
 --   intake and resolver      proposals, results, rules and surviving owners
---   ledger                   supplies balances and settles each review
+--   ledger                   decides the bids and settles each review
 --   guards                   supplies negative reads and the guards of each bid
---   allocations and calls    decide after this pass
 --   nodes and graph          use bound drivers, eligible work and final values
 --   pump                     follows releases and bindings

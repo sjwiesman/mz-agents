@@ -7,7 +7,7 @@ from typing import Any, get_args, get_origin
 
 from pydantic import TypeAdapter
 
-from mz_workflows.sdk.rules import Compiled, Rule, allocation_policy, call_policy, decision_policy
+from mz_workflows.sdk.rules import Rule
 
 
 class ObservationFailed(Exception):
@@ -53,29 +53,10 @@ class RuleSet:
         elif not callable(self.policy) or iscoroutinefunction(self.policy) or isasyncgenfunction(self.policy):
             raise ValueError("rules must be a synchronous function")
 
-    def call(self, *args: Any, release: bool = False) -> Compiled | None:
-        if self.policy is None:
-            return None
-        return call_policy(
-            self.policy(*args), defer_ms=self.defer_ms, reserve_after_ms=self.reserve_after_ms, release=release
-        )
-
-    def decision(self, driver: Any, accept: str, release: Iterable[str]) -> Compiled | None:
-        assert self.policy
-        return decision_policy(
-            self.policy(driver),
-            accept=accept,
-            release=release,
-            wait=self.wait,
-            defer_ms=self.defer_ms,
-            reserve_after_ms=self.reserve_after_ms,
-        )
-
-    def allocation(self, target: Any) -> Compiled:
-        assert self.policy
-        return allocation_policy(
-            self.policy(target), wait=self.wait, defer_ms=self.defer_ms, reserve_after_ms=self.reserve_after_ms
-        )
+    @property
+    def line(self) -> dict[str, Any]:
+        """Where a request with these rules stands in line."""
+        return {"defer_ms": self.defer_ms, "reserve_after_ms": self.reserve_after_ms}
 
     @property
     def signature(self) -> list:
