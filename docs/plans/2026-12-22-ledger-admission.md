@@ -114,7 +114,7 @@ Small calls keep a pool nearly used up, so a request for 80 of 100 units never f
 request("nightly", call_rules("research", 80_000), wait=True, defer_ms=60_000, settles_on=("done", "failed"))
 ```
 
-`reserve_after_ms` sets the tradeoff. In a simulation, small calls keep a pool of 100 about 88% busy and a request for 80 arrives every 150 cuts. Each runs for 10 cuts. Run `python -m research.ddir.ledger_fairness`.
+`reserve_after_ms` sets the tradeoff. In a simulation, small calls keep a pool of 100 about 88% busy and a request for 80 arrives every 150 cuts. Each runs for 10 cuts. The simulation is on the [research branch](https://github.com/sjwiesman/mz-agents/blob/b4ea5cc0dc041628feed38f22f2259fc6d049eab/research/ddir/ledger_fairness.py).
 
 | `reserve_after_ms` | Large request waits, median / worst | Small call waits, median / p95 / worst |
 | --- | ---: | ---: |
@@ -162,7 +162,7 @@ An expired review drops what it held. A provider call may have run, so list `exp
 - **Same bookings as today.** 60 random batches of 12 requests, with conflicting keys, reviews and credits on two partitions, give the same winners and payers as the installed `admit_ordered`.
 - **At least the budget starts of today.** In 60 random cases every call the lane race starts is also granted when reservations are off. The new rule grants more, because the race stops at one call per lane per cut. With the default on, a waiting large call can hold back a small one that the race would start.
 - **Same answers as a serial interpreter.** 150 cuts mix penalties, holds, timeouts, reservations, windows, waits, deadlines, live prices, missing facts and withdrawals. Decisions, reasons and balances match at every cut.
-- **A formal model.** [Lean and TLC](../../formal/MODEL.md#shared-balances) check the hold claim, the rounds, the waiting guarantee, penalties and timeouts. Eleven deliberate faults each break the property they should.
+- **A formal model.** [Lean and TLC](../../formal/MODEL.md#shared-balances) check the hold claim, the rounds, the waiting guarantee, penalties and timeouts. Each deliberate fault breaks the property it should.
 - **The tests notice broken rules.** Nineteen deliberate faults were each caught, nine in the waiting and timeout rules and four in the penalties. A twentieth, keeping the end time of a settled hold, only wastes memory and changes no answer.
 
 One worker, release build, milliseconds per cut at the median. Run `python -m research.ddir.ledger_latency`.
@@ -193,4 +193,4 @@ Other pools stay cheap. One busy pool costs about 60 microseconds per waiting re
 
 ## Installing it
 
-The [implementation plan](2026-12-22-ledger-implementation.md) gives the order of work. The benchmarks and the fairness simulation stay on the [research branch](https://github.com/sjwiesman/mz-agents/tree/b4ea5cc0dc041628feed38f22f2259fc6d049eab/research/ddir).
+The [implementation plan](2026-12-22-ledger-implementation.md) gives the order of work. The fairness simulation stays on the [research branch](https://github.com/sjwiesman/mz-agents/tree/b4ea5cc0dc041628feed38f22f2259fc6d049eab/research/ddir).

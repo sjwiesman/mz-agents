@@ -38,6 +38,7 @@ let new = call decide {
     moves = priced | map((t, leg : PricedLeg) ->
         (t, ((0, 0), leg.lane, 0, (leg.pending, leg.gross, (leg.net, leg.price) mul) select))),
     claims = claims, absence = absence,
+    reserved = room | filter((_, _) -> 0) | map((lane, n) -> (((lane, 0), (0, 0)), n)),
     reservers = candidates | filter((_, _) -> 0), lasting = room | filter((_, _) -> 0)
 };
 output "decided" = new::granted + new::refused;

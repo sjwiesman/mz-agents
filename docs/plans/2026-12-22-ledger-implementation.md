@@ -7,12 +7,12 @@ The rule, its API and its evidence are in the [design](2026-12-22-ledger-admissi
 ## Constraints from the installed code
 - **Capacity can't be replaced in halves.** Final decisions and local allocations share the same `units`, so they switch together. Budgets keep their own state, so they go first.
 - **One cut needs three passes:** final decisions, local allocations, then provider calls. Each pass can depend on the one before it.
-- **The waiting guarantee doesn't yet cover three passes.** A waiting call could be passed by a later final decision, because decisions run first. Fix: feed the previous cut's reservations into every pass.
+- **Three passes can break the waiting guarantee.** A waiting call could be passed by a later final decision, because decisions run first. Each pass therefore counts the places held in the passes after it.
 - **The worker protocol should not need to change.** The runtime already evaluates policies itself. Only the rows it sends to DDIR change.
 
 ## Phases (each ends with tests passing, a commit and a push)
 1. **Branch.** Done. Copy over the rule, design doc, formal model and serial interpreter. Leave the prototype on the research branch.
-2. **Rule and model.** Add `functions/decide.ddp` and `program/ledger.ddp`, unused by the runtime at first. Move the Lean and TLC models into the main suite. Add key conflicts, live prices, resizing a hold, and reservations across the three passes. Fix the design here if a proof fails.
+2. **Rule and model.** Done. `hold_places` tests the requests left over from the last cut once, when a cut opens. `decide` takes the places held by other passes. The models are in the main suite and cover key conflicts, live prices, resizing and passes. The state program moves into the runtime with phase 3, because the wheel holds only installed programs.
 3. **Provider calls.** Add `app.pool`, `app.counter`, `require`, `wait_for`, `otherwise` and `rules=` on actions and observables. A call takes its hold when it gets a worker slot, but keeps its place until then. Delete `Budget`, `budget=`, `calls=` and both `budgets.ddp` files.
 4. **Decisions and allocations together.** Move `rules=` onto final workflows and `@app.allocation`. Keep reviews, pages, promotion, saga undo and warehouse counts. Delete `Capacity`, `Demand`, credit backing, the lane race, and the old functions and models.
 5. **Waiting decisions.** Let `ctx.finalize` wait, with `deadline`, `defer_ms` and `reserve_after_ms`. The engine stores the proposal, drops it if something the worker read changes, and keeps its place. This replaces parking owners on a missing price.
@@ -25,8 +25,8 @@ The rule, its API and its evidence are in the [design](2026-12-22-ledger-admissi
 
 ## Checks
 - Every pass is compared with the serial interpreter on random cuts. Each new rule gets a deliberate fault that must be caught.
-- Before deleting old code, compare bookings and budget starts with it, and record its latency. Target: no slower at 100 requests per cut. Known cost: about 300 ms per admission with 10,000 waiting on one pool.
-- Materialize-backed tests run one file at a time in phases 3 to 6. They have never been run against this design.
+- Before deleting old code, compare bookings and budget starts with it, and record its latency. Target: no slower at 100 requests per cut. The rule with all its state takes 15 ms, and the installed ordering function alone takes 8 ms. Known cost: about 150 ms per admission on an M-series laptop with 10,000 waiting on one pool.
+- Materialize-backed tests run one file at a time in phases 3 to 6. They have not been run against this design yet.
 
 ## Decisions
 1. **Live fields are declared on the view**, as in `app.view(..., live=["ask"])`. The bridge must know which fields to send before any policy runs.

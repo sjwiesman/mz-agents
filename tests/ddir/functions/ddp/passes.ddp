@@ -1,0 +1,105 @@
+-- Can a new decision overtake a call that has waited for an hour?
+--
+-- A cut decides in three passes. Final decisions go first, then local
+-- allocations, then provider calls. Each can depend on the ones before it.
+-- A pool of 10 has 3 free. A call for 8 has waited since 5. At 9 a final
+-- decision asks for 3 and its pass runs first. It must see the 8 the call
+-- has reserved and wait behind it.
+--
+--   asks      request -> (pass, place in line)
+--   takes     request -> (pool, units), one row for each pool
+--   kept      requests whose units never come back
+--   ended     requests whose units come back at this cut
+--   workers   () -> () while a provider call can start
+let asks = input "asks" : (int, (int, int));
+let takes = input "takes" : (int, (int, int));
+let limits = input "limits" : (int, int);
+let kept = input "kept" : (int, ());
+let ended = input "ended" : (int, ());
+let workers = input "workers" : ((), ());
+
+-- The fact -1 always has the value 1.
+let facts = limits + (takes | map((_, _) -> (-1, 1)) | distinct);
+
+--   held      request -> units that will come back
+--   booked    request -> units that will not
+--   started   every request granted so far
+var held : (int, (int, int));
+var booked : (int, (int, int));
+var started : (int, ());
+var left_over : (int, ());
+let open_held = held(i, v) * !ended(i, _) |- (i, v);
+let used = open_held + booked | map((_, (a, n)) -> ((a, 0), n)) | sum;
+let lasting = booked | map((_, (a, n)) -> (a, n)) | sum;
+let asking = asks(i, v) * !started(i, _) |- (i, v);
+
+-- Taking n from pool a tests used + n - limit. The condition is named a.
+let fact_terms = (takes | map((i, (a, _)) -> (i, (a, 0, a, -1))))
+    + (takes | map((i, (a, n)) -> (i, (a, 0, -1, n))));
+let account_terms = takes | map((i, (a, _)) -> (i, (a, 0, a, 1)));
+let moves = (takes | map((i, (a, n)) -> (i, ((0, 0), a, 0, n)))) + (takes | map((i, (a, n)) -> (i, ((1, 0), a, 0, n))));
+
+func one_pass {
+    input asks : (int, int);
+    input reserved : (((int, int), (int, int)), int);
+    input balances : ((int, int), int);
+    input facts : (int, int);
+    input lasting : (int, int);
+    input fact_terms : (int, (int, int, int, int));
+    input account_terms : (int, (int, int, int, int));
+    input moves : (int, ((int, int), int, int, int));
+
+    let verdict = call decide {
+        asks = asks, blocked = asks | filter((_, _) -> 0) | map((i, _) -> (i, ())), facts = facts,
+        balances = balances, fact_terms = fact_terms, account_terms = account_terms, moves = moves,
+        reservers = asks | map((i, _) -> (i, ())), lasting = lasting, reserved = reserved,
+        claims = asks | filter((_, _) -> 0), absence = asks | filter((_, _) -> 0)
+    };
+    output granted = verdict::granted;
+    output spent = moves | join(verdict::granted) | filter((_, ((w, _, _, _), _)) -> (w, (0, 0)) eq)
+        | map((_, ((_, a, side, n), _)) -> ((a, side), n));
+    output places = moves | join(verdict::reserving) | filter((_, ((w, _, _, _), _)) -> (w, (1, 0)) eq)
+        | join(asks, (i, (((_, a, side, n), _), o)) -> (((a, side), (o, i)), n));
+}
+
+-- Test every request left over from the last cut once, when this cut opens.
+-- A pass uses the places of the passes after it. Its own requests take part
+-- in the pass itself, and the passes before it have already run.
+let waiting = asking | join(left_over, (i, ((_, o), _)) -> (i, o));
+let carried = call hold_places {
+    asks = waiting, reservers = left_over, facts = facts, lasting = lasting,
+    fact_terms = fact_terms, account_terms = account_terms, moves = moves
+};
+let after = carried::places | map(((lane, (o, i)), n) -> (i, (lane, o, n)))
+    | join(asks, (i, ((lane, o, n), (pass, _))) -> (pass, (lane, o, i, n)));
+
+let first = call one_pass {
+    asks = asking | filter((_, (p, _)) -> (p, 1) eq) | map((i, (_, o)) -> (i, o)),
+    reserved = after | filter((p, _) -> (p, 1) gt) | map((_, (lane, o, i, n)) -> ((lane, (o, i)), n)),
+    balances = used, facts = facts, lasting = lasting,
+    fact_terms = fact_terms, account_terms = account_terms, moves = moves
+};
+let used_second = used + first::spent | sum;
+let second = call one_pass {
+    asks = asking | filter((_, (p, _)) -> (p, 2) eq) | map((i, (_, o)) -> (i, o)),
+    reserved = (after | filter((p, _) -> (p, 2) gt) | map((_, (lane, o, i, n)) -> ((lane, (o, i)), n))) + first::places,
+    balances = used_second, facts = facts, lasting = lasting,
+    fact_terms = fact_terms, account_terms = account_terms, moves = moves
+};
+let third = call one_pass {
+    asks = asking | filter((_, (p, _)) -> (p, 3) eq) | map((i, (_, o)) -> (i, o)),
+    reserved = first::places + second::places,
+    balances = used_second + second::spent | sum, facts = facts, lasting = lasting,
+    fact_terms = fact_terms, account_terms = account_terms, moves = moves
+};
+
+-- A call that passes its test but finds no worker takes nothing. It stays in
+-- left_over, so it keeps its place like any other waiting request.
+let calls = third::granted | map((i, _) -> ((), i)) | join(workers, (_, (i, _)) -> (i, ()));
+let granted = first::granted + second::granted + calls;
+let taken = takes(i, v) * granted(i, _) |- (i, v);
+set held = open_held + (taken - (taken(i, v) * kept(i, _) |- (i, v)));
+set booked = booked + (taken(i, v) * kept(i, _) |- (i, v));
+set started = started + granted;
+set left_over = (asking | map((i, _) -> (i, ()))) - granted;
+output "granted" = granted;

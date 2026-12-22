@@ -103,4 +103,23 @@ theorem take (used earlier units limit : Int) (passes : used + earlier + units -
     used + earlier + units ≤ limit := by
   omega
 
+/-- A later pass can see grants made behind it. Each was tested with this
+    request already counted, so the last of them leaves enough room. -/
+theorem carried (used ahead need between last limit : Int)
+    (passed : used + ahead + need + between + last ≤ limit) :
+    used + (between + last) + ahead + need ≤ limit := by
+  omega
+
+/-- A resize moves the difference and tests only that. An increase that fits
+    leaves the whole target within the limit. A decrease never tests. -/
+theorem resize (others old target price limit : Int)
+    (passes : (others + old) * price + (target - old) * price ≤ limit) :
+    (others + target) * price ≤ limit := by
+  have same : (others + old) * price + (target - old) * price = (others + target) * price := by
+    rw [← Int.add_mul]; congr 1; omega
+  omega
+
+/-- Making a hold permanent with the same target moves nothing. -/
+theorem promote (target : Int) : target - target = 0 := Int.sub_self target
+
 end MzAgents.Ledger

@@ -179,11 +179,13 @@ Set `TLA2TOOLS` to an existing jar's absolute path, `JAVA` to a Java executable,
 
 Lean compiles each imported proof module with warnings treated as errors. [Audit](lean/Audit.lean) checks elaborated declarations and rejects added axioms or theorem dependencies beyond `propext`, `Classical.choice` and `Quot.sound`.
 
-The research suite covers designs that are not installed. Run it with `formal/spec/check.sh --research` and `formal/lean/check.sh --research`. It has the [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md), whose [witness](spec/Freeze.tla) demonstrates why checking before closure can disagree with a later delivery check, and the shared balances below.
+The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) has a separate suite. Its [witness](spec/Freeze.tla) demonstrates why checking before closure can disagree with a later delivery check. Run `formal/spec/check.sh --research` and `formal/lean/check.sh --research` to check the freeze experiment.
 
 ### Shared balances
 
-[Design](../docs/plans/2026-12-22-ledger-admission.md) · [Prototype](https://github.com/sjwiesman/mz-agents/blob/b4ea5cc0dc041628feed38f22f2259fc6d049eab/research/ddir/decide.ddp) · [Lean rule](lean/Ledger.lean) · [Lean waiting](lean/Line.lean) · [TLC rule](spec/Ledger.tla) · [TLC waiting](spec/Line.tla)
+[Design](../docs/plans/2026-12-22-ledger-admission.md) · [Rule](../src/mz_workflows/runtime/ddp/functions/decide.ddp) · [Lean rule](lean/Ledger.lean) · [Lean waiting](lean/Line.lean) · [TLC rule](spec/Ledger.tla) · [TLC waiting](spec/Line.tla) · [TLC passes](spec/Passes.tla) · [TLC keys and prices](spec/Book.tla) · [Tests](../tests/ddir/functions/test_ledger.py)
+
+The runtime does not call this rule yet.
 
 A condition is a signed sum of facts and balances that must be at most zero. A positive multiplier reads the high side of a balance and a negative one reads the low side.
 
@@ -197,6 +199,10 @@ A condition is a signed sum of facts and balances that must be at most zero. A p
 | When all use ends, everything that can fit is granted | TLC `Served` |
 | Only the rule that failed adds its penalty, and the first settlement wins | TLC `Blame`, `Accounting` |
 | A hold with a timeout ends even if its reply is lost | TLC `Drains` |
+| Deciding in passes grants every request at the same cut as one queue | TLC `Same`, Lean `carried` |
+| One decision binds a business key, and a later proposal for it leaves no trace | TLC `OneAnswer`, `Quiet` |
+| A missing price decides nothing, and a hold keeps the price it was granted at | TLC `Known`, `Accounting` |
+| A resize that moves only the difference leaves the whole target within the limit | Lean `resize` |
 
 `no_delay` holds for any number of requests and pools. It numbers requests by their place in line and compares two complete schedules, one of which stops after request m. The key lemma, `beside`, looks at the last request behind a waiting one that still uses the pool. The waiting request already had its reservation when that one was granted, so the two fit together. The theorem assumes the following.
 
@@ -206,7 +212,9 @@ A condition is a signed sum of facts and balances that must be at most zero. A p
 - What a request uses never rises after its grant. A report cannot exceed the estimate.
 - The time from a grant to its settlement does not depend on other requests.
 
-TLC runs the waiting rule for every mix of five bundles, three durations and three arrival times for three requests over two pools. The rule fails if nobody reserves, if a request reserves only the pool that is short, if an impossible request reserves, if a reservation binds requests ahead of it, or if finished work keeps its units. Neither tool reads the DDIR program. The [prototype tests](https://github.com/sjwiesman/mz-agents/blob/b4ea5cc0dc041628feed38f22f2259fc6d049eab/research/ddir/test_ledger.py) compare it with a serial interpreter.
+A cut decides in passes, because a provider call can depend on a final decision from the same cut. [Passes](spec/Passes.tla) numbers requests by arrival, then pass, and compares the staged engine with a single queue in that order. They agree if each pass counts the places held by waiting requests of the later passes. Those places must be tested again when the cut opens. Using the test from the last cut blocks a new request behind one that can no longer fit. TLC checks three requests over two passes. The [dataflow test](../tests/ddir/functions/ddp/passes.ddp) runs three passes with changing limits. A price move can still put an approved position over its limit, which the witness `NeverOver` shows.
+
+TLC runs the waiting rule for every mix of five bundles, three durations and three arrival times for three requests over two pools. The rule fails if nobody reserves, if a request reserves only the pool that is short, if an impossible request reserves, if a reservation binds requests ahead of it, or if finished work keeps its units. Neither tool reads the DDIR program. The tests compare it with a serial interpreter.
 
 ### DDIR provider assignments
 
