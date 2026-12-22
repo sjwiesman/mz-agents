@@ -1,5 +1,6 @@
 """Synthetic model answers. Every SQL projection, lookup and action runs on the real engine."""
 
+import asyncio
 import json
 
 from mz_workflows.agents import Call, Final, Reply, Request
@@ -41,3 +42,40 @@ async def quality(req: Request):
     if evidence["signed_findings"]:
         return finish(team="supplier_quality", rationale="Defect confirmed on incoming stock")
     return finish(team="inspection", rationale="No signed findings")
+
+
+async def fraud_ring(req: Request):
+    if req.scope == "matcher":
+        evidence = json.loads(req.prompt)
+        assert set(evidence) == {"first_statement", "second_statement", "shared"}
+        if "???" in evidence["shared"]:
+            return finish(related="perhaps")
+        private = "one owner" in evidence["shared"]
+        return finish(related=private, reason="Shared private contact" if private else "No private contact")
+    assert req.scope == "profiler"
+    ring = json.loads(req.prompt)
+    assert set(ring) == {"claims", "total_cents"}
+    if not req.history:
+        return Reply(answer=Call(tool="statement", arguments={"claim": ring["claims"][0]}))
+    row = req.history[0].result
+    assert isinstance(row, dict) and "Rear-ended" in str(row["statement"])
+    return finish(pattern="staged_collision")
+
+
+async def drug_safety(req: Request):
+    text = json.loads(req.prompt)["narrative"].lower()
+    if "illegible" in text:
+        return finish(event="unknown")
+    if "enhancement" in text:
+        await asyncio.sleep(8)
+        return finish(serious=True, unexpected=True, related=True, event="cardiac_arrest")
+    event = "anaphylaxis" if "anaphylaxis" in text else "liver_failure"
+    return finish(serious=True, unexpected=True, related="viral hepatitis" not in text, event=event)
+
+
+async def storm(req: Request):
+    assert set(json.loads(req.prompt)) == {"note"}
+    note = req.prompt
+    if "???" in note:
+        return finish(max_connections=-1, overnight_ok="maybe")
+    return finish(max_connections=0 if "wheelchair" in note else 1, overnight_ok=False)

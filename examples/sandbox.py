@@ -54,6 +54,16 @@ class Demo:
         assert {key for key, _, valid in actual if not valid} == set(invalid), actual
         return values
 
+    async def until(self, query: LiteralString, expected: list[tuple]):
+        """Poll a result that depends on published outputs flowing back through application views."""
+        actual = None
+        try:
+            async with asyncio.timeout(60):
+                while (actual := self.rows(query)) != expected:
+                    await asyncio.sleep(0.1)
+        except TimeoutError:
+            raise AssertionError((actual, expected)) from None
+
     async def expect(self, outputs: dict, *, invalid: tuple[str, ...] = ()):
         actual = await self.outputs(invalid=invalid)
         assert actual == outputs, (actual, outputs)

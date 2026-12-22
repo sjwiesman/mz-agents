@@ -6,8 +6,11 @@ import pytest
 
 from examples.agents import provider
 from examples.agents.cash_application import demo as cash_application
+from examples.agents.drug_safety import demo as drug_safety
+from examples.agents.fraud_ring import demo as fraud_ring
 from examples.agents.freight import demo as freight
 from examples.agents.quality import demo as quality
+from examples.agents.storm import demo as storm
 from examples.workflows.checkout import demo as checkout
 from examples.workflows.dunning import demo as dunning
 from examples.workflows.inspection import demo as inspection
@@ -30,8 +33,15 @@ def test_workflow(mz, demo):
 
 @pytest.mark.parametrize(
     "demo, answer",
-    [(quality, answers.quality), (freight, answers.freight), (cash_application, answers.cash_application)],
-    ids=["quality", "freight", "cash_application"],
+    [
+        (quality, answers.quality),
+        (freight, answers.freight),
+        (cash_application, answers.cash_application),
+        (fraud_ring, answers.fraud_ring),
+        (drug_safety, answers.drug_safety),
+        (storm, answers.storm),
+    ],
+    ids=["quality", "freight", "cash_application", "fraud_ring", "drug_safety", "storm"],
 )
 def test_agent(mz, monkeypatch, demo, answer):
     monkeypatch.setattr(provider, "complete", answer)

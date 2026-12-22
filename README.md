@@ -126,6 +126,9 @@ The [example guide](examples/README.md) includes workflows and three OpenAI agen
 | Which load gets the last trailer when a train connection fails? | [Freight recovery](examples/agents/freight/app.py) |
 | Does an approval survive a change to the invoice split? | [Cash application](examples/agents/cash_application/app.py) |
 | Which outbound shipments contain material from a defective lot? | [Quality containment](examples/agents/quality/app.py) |
+| Which claims belong to the same fraud ring? | [Fraud ring](examples/agents/fraud_ring/app.py) |
+| What corrects a filing that cannot be undone? | [Drug safety filing](examples/agents/drug_safety/app.py) |
+| Who moves up when a stranded party gives back its seats? | [Storm rebooking](examples/agents/storm/app.py) |
 
 ## Coordinate durable work
 

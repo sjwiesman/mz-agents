@@ -130,6 +130,51 @@ The [gallery tests](../tests/examples/test_gallery.py) substitute [model answers
 MZ_REQUIRED=1 uv run pytest -q tests/examples/test_gallery.py::test_agent tests/examples/test_cash_application.py
 ```
 
+## Ambient agent experiments
+
+These three examples try an [experimental agent interface](agents/ambient.py) against cases chosen to break it. The model reads through lookups and answers with a typed value. It has no action grants. A malformed answer, an unknown lookup or a turn limit comes back as `Undecided`, and the workflow chooses what that means. The [findings](../docs/ambient-agent-findings.md) list what the current engine cannot express.
+
+The scenarios include unusable and late model answers, so they run on [scripted replies](../tests/examples/answers.py).
+
+```sh
+MZ_REQUIRED=1 uv run pytest -q tests/examples/test_gallery.py -k "fraud_ring or drug_safety or storm"
+```
+
+### Fraud ring
+
+[Workflow](agents/fraud_ring/app.py) · [SQL and scenario](agents/fraud_ring/demo.py)
+
+No input says which claims belong together. An agent judges one pair of claims at a time. Recursive SQL joins related pairs into rings, and a second agent profiles each ring by asking for a statement it chooses. Any claim in a ring of three or more is held.
+
+| Event | Held claims | Cases |
+| --- | --- | --- |
+| Two separate groups of claims arrive | C1 to C6 | C1, C4 |
+| C8 shares contacts with both groups | C1 to C6, C8 | C1 |
+| The phone linking C8 to C4 changed hands | C1 to C6, C8 | C1, C4 |
+| The model cannot judge a revised link | C1 to C6, C8 | C1, C4 |
+| That phone also changed hands | C4 to C6 | C4 |
+
+Holds follow the last known finding, so reconsidering a link never releases them. Payments use a stricter rule. A pair blocks payment until a valid finding on its current evidence rules it out.
+
+### Drug safety filing
+
+[Workflow](agents/drug_safety/app.py) · [SQL and scenario](agents/drug_safety/demo.py)
+
+A filing cannot be undone. Each data lock freezes one version of the narrative. A final workflow binds one conclusion to the lock, and a loop over the locks submits a numbered correction when a conclusion differs from what the regulator holds.
+
+| Case | Events | Submissions |
+| --- | --- | --- |
+| A | Reportable, then more detail, then another cause | Initial, nullification |
+| B | Unusable answer at the deadline, then a better narrative | Initial, amendment |
+| C | Reportable, then found to duplicate A | Initial, nullification |
+| D | The model answers after the deadline | Initial, amendment |
+
+### Storm rebooking
+
+[Workflow](agents/storm/app.py) · [SQL and scenario](agents/storm/demo.py)
+
+The agent turns a stranded party's note into what the party can accept. It never sees seats or rivals. The workflow walks the feasible itineraries in order and reserves every seat on every leg together. A refused option stays requested, so a party moves up when seats return. Five model calls cover five notes, and every later seat change needs none.
+
 ## How the examples compare
 
 These are comparisons of application contracts. The linked projects supply the reference examples. Only the examples in this checkout were executed. All measurements here exclude the cost of getting source data into Materialize. If a system of record cannot expose the inputs, building and maintaining that feed is part of the solution.
