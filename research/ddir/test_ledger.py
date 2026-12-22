@@ -21,7 +21,7 @@ class Serial:
     def __init__(self):
         self.facts, self.asks = {UNIT: 1}, {}
         self.booked, self.timed, self.held, self.later = Counter(), [], {}, {}
-        self.places = {}
+        self.places, self.ends = {}, {}
         self.decided, self.arrived, self.reserving = {}, {}, set()
 
     def balance(self, account, side, lasting=False):
@@ -48,7 +48,10 @@ class Serial:
             self.booked[account, rate] += n
 
     def step(self, now, settled=()):
-        for name, event, usage in settled:
+        expired = [(name, "expired", 0) for name, end in self.ends.items() if end <= now]
+        late = {name for name, _, _ in expired}
+        for name, event, usage in (*expired, *(row for row in settled if row[0] not in late)):
+            self.ends.pop(name, None)
             self.held.pop(name, None)
             for e, account, n, rate, _, lasts in self.later.pop(name, ()):
                 if e == event:
@@ -58,10 +61,10 @@ class Serial:
         waiting, unknown = {}, set()
         self.arrived = {k: self.arrived.get(k, now) for k in self.asks if k not in self.decided}
         settled_by_waiting = {
-            name: self.resting(self.asks[name][2]) for name in self.arrived if self.asks[name][-1] is not None
+            name: self.resting(self.asks[name][2]) for name in self.arrived if self.asks[name][4] is not None
         }
         for name in sorted(self.arrived, key=lambda k: (self.arrived[k] + self.asks[k][0], k)):
-            _, until, terms, posts, reserve = self.asks[name]
+            _, until, terms, posts, reserve, timeout = self.asks[name]
             if until and now >= until:
                 self.decided[name] = "expired", now
                 continue
@@ -90,6 +93,8 @@ class Serial:
                     self.post(account, rate if live else UNIT, fixed, lasts, now)
                 elif not failed and e == "held":
                     self.held.setdefault(name, []).append((account, fixed))
+                    if timeout:
+                        self.ends[name] = now + timeout
                 elif not failed and e not in ("grant", "refuse"):
                     kept = rate if live or rate == USAGE else UNIT
                     self.later.setdefault(name, []).append((e, account, fixed, kept, live, lasts))
@@ -129,9 +134,9 @@ class Desk:
         for channel, row in rows:
             assert isinstance(row.value, tuple)
             values[channel].append(row.value)
-        [(patience, until, reserve)] = values["asks"]
+        [(patience, until, reserve, timeout)] = values["asks"]
         terms = [(kind, *v) for kind in ("fact", "account") for v in values[f"{kind}_terms"]]
-        self.serial.asks[name] = patience, until, terms, values["posts"], None if reserve < 0 else reserve
+        self.serial.asks[name] = patience, until, terms, values["posts"], None if reserve < 0 else reserve, timeout
 
     def withdraw(self, name):
         self.pending.extend((ch, Update(u.key, u.value, -1)) for ch, u in self.rows.pop(name))
@@ -202,6 +207,16 @@ def test_waiting_request_uses_a_credit_from_the_same_cut():
 
 wallet = Account("wallet", limit=lambda who: 0)
 strikes = Account("strikes")
+
+
+def test_refusal_counts_for_the_next_request_in_the_same_cut():
+    async def scenario(desk):
+        guarded = [strikes["ann"] <= 0, strikes.post("ann", 1, on="refuse", lasts=10)]
+        desk.ask("bounces", [wallet.draw("ann", 7), *guarded])
+        desk.ask("next", guarded, patience=1)
+        assert (await desk.close())[0] == {"bounces": "refused", "next": "refused"}
+
+    run(scenario)
 
 
 def transfer(legs, currency, *, ceiling=None, wait=False):
@@ -509,7 +524,7 @@ def test_impossible_request_blocks_nobody():
         desk.fact("limit/A", 200)
         desk.ask("next", [account.draw("A", 20, wait=True)], on="done")
         _, waiting = await desk.close()
-        assert set(waiting) == {"huge", "next"} and desk.serial.reserving == {"huge"}
+        assert set(waiting) == {"huge", "next"} and desk.serial.reserving == {"huge", "next"}
         desk.settle("first", "done")
         assert (await desk.close())[0]["huge"] == "granted"
 
@@ -531,7 +546,7 @@ def test_standing_order_reserves_only_at_its_price():
         desk.fact("price/x", 5)
         desk.ask("other", [pool.draw("me", 10, wait=True)], on="done")
         await desk.close()
-        assert desk.serial.reserving == {"order"} and "other" not in desk.serial.decided
+        assert desk.serial.reserving == {"order", "other"} and "other" not in desk.serial.decided
 
     run(scenario)
 
@@ -639,6 +654,63 @@ def test_conflicted_request_holds_no_place():
     asyncio.run(main())
 
 
+def test_lost_reply_gives_the_room_back():
+    """A hold with a timeout ends without any message, and the next request goes. Others stay."""
+
+    async def scenario(desk):
+        draw = [pool.draw("A", 80, wait=True)]
+        desk.ask("lost", draw, on="done", timeout=30)
+        await desk.close(at=5)
+        desk.ask("next", draw, on="done")
+        assert set((await desk.close(at=6))[1]) == {"next"}
+        await desk.db.advance([], 50)
+        assert (await desk.db.peek("decided", 50, "next"))[0].value == ("granted", 35)
+        # Next has no timeout, so only a reply can free its room.
+        await desk.db.advance([], 10_000)
+        assert await desk.db.peek("holds", 10_000, "next")
+
+    run(scenario)
+
+
+def test_timed_out_call_is_billed_its_estimate():
+    """The call may have run, so its tokens stay spent. A reply at or after the timeout changes nothing."""
+    tokens = Account("tokens", limit=lambda k: 100, window=50, metered=True)
+    running = Account("running", limit=lambda k: 1, temporary=True)
+
+    async def scenario(desk):
+        def used():
+            return tuple(desk.serial.balance(f"{k}/A", 0) for k in ("tokens", "running"))
+
+        for name in ("tie", "late", "early"):
+            start = desk.db.epoch + 1
+            desk.ask(name, [tokens.draw("A", 20), running.draw("A", 1)], on=("done", "expired"), timeout=4)
+            assert (await desk.close(at=start))[0][name] == "granted"
+            before = used()[0] - 20
+            assert used()[1] == 1
+            if name == "early":
+                desk.settle(name, "done", 3)
+                await desk.close(at=start + 3)
+                assert used() == (before + 3, 0)
+                continue
+            if name == "tie":
+                desk.settle(name, "done", 3)
+            await desk.close(at=start + 4)
+            assert used() == (before + 20, 0)
+            desk.settle(name, "done", 3)
+            await desk.close(at=start + 5)
+            assert used() == (before + 20, 0)
+
+    run(scenario)
+
+
+def test_timeout_needs_a_hold():
+    draw = [pool.draw("A", 1)]
+    with pytest.raises(ValueError, match="only a hold"):
+        compile("r", [Account("a").post("A", 1)], timeout=5)
+    with pytest.raises(ValueError, match="positive"):
+        compile("r", draw, on="done", timeout=0)
+
+
 def test_patience_bounds_how_many_can_pass():
     """Urgent work goes first, but only if it arrives within the batch job's patience."""
 
@@ -672,9 +744,9 @@ def drive(serial, work, until):
             terms = [pool.draw(k, n, wait=True) for k, n in draws.items()]
             for channel, row in compile(name, terms, on="done", **options):
                 values[channel].append(row.value)
-            patience, _, reserve = values["asks"][0]
+            patience, _, reserve, timeout = values["asks"][0]
             tests = [(kind, *v) for kind in ("fact", "account") for v in values[f"{kind}_terms"]]
-            serial.asks[name] = patience, 0, tests, values["posts"], None if reserve < 0 else reserve
+            serial.asks[name] = patience, 0, tests, values["posts"], None if reserve < 0 else reserve, timeout
             ends[name] = duration
         done = [(k, "done", 0) for k, (_, at) in serial.decided.items() if at + ends[k] == t]
         serial.step(t, done)
@@ -689,7 +761,7 @@ def test_later_requests_never_delay_an_earlier_one():
         for i in range(30):
             draws = {k: rng.choice([5, 10, 60, 90]) for k in rng.sample("XYZ", rng.randint(1, 2))}
             work.append((1 + i // 2, f"{i:02}", draws, rng.randint(1, 6)))
-        for options, exact in (({"reserve_after": 0}, True), ({}, False)):
+        for options, exact in (({}, True), ({"reserve_after": None}, False)):
             rows = [(*w, options) for w in work]
             full = drive(Serial(), rows, 200)
             assert not exact or len(full) == 30
@@ -738,12 +810,20 @@ def test_random_policies_against_serial_execution():
                         case _:
                             terms.append(account.draw(who, size, wait=rng.random() < 0.5))
                 until = t + rng.randint(0, 9) if rng.random() < 0.7 else 0
-                on = rng.choice([(), "yes", ("yes", "no")])
+                on = rng.choice([(), "yes", ("yes", "no"), ("yes", "expired")])
                 if on and rng.random() < 0.6:
                     slots = Account("slots", limit=lambda k: 8, temporary=True)
                     terms = [slots.draw(k, rng.randint(1, 7), wait=True) for k in rng.sample("mn", rng.randint(1, 2))]
                 reserve = rng.choice([None, 0, 3])
-                desk.ask(f"r{n}", terms, patience=rng.randrange(6), on=on, until=until, reserve_after=reserve)
+                desk.ask(
+                    f"r{n}",
+                    terms,
+                    patience=rng.randrange(6),
+                    on=on,
+                    until=until,
+                    reserve_after=reserve,
+                    timeout=rng.choice([None, rng.randint(1, 12)]) if on else None,
+                )
             for name in [k for k in desk.serial.held if rng.random() < 0.3]:
                 desk.settle(name, rng.choice(["yes", "no"]))
             for name in [k for k in desk.serial.asks if k not in desk.serial.decided and rng.random() < 0.05]:
@@ -821,7 +901,7 @@ def test_contains_installed_booking_order():
 
 
 def test_starts_every_call_the_budget_race_starts():
-    """Ordered grants include each winner of the lane race and fill the room it leaves."""
+    """Without reservations, ordered grants include each winner of the lane race and fill the room it leaves."""
     tokens = [Account(f"b{i}", limit=lambda k: 100, window=20) for i in range(3)]
     program = BOTH + (ROOT / "parity_budget.ddp").read_text()
 
@@ -839,7 +919,7 @@ def test_starts_every_call_the_budget_race_starts():
                     lanes = {i: rng.randint(1, 70) for i in rng.sample(range(3), rng.randint(1, 2))}
                     rows_old.extend(("requested", Update(f"{t}/r{r}", (i, n))) for i, n in lanes.items())
                     draws = [tokens[i].draw("k", n, wait=True) for i, n in lanes.items()]
-                    rows_new.extend(compile(f"{t}/r{r}", draws, patience=1, on="done"))
+                    rows_new.extend(compile(f"{t}/r{r}", draws, patience=1, on="done", reserve_after=None))
                 at = t * 100
                 await old.advance([(c, Update(u.key, u.value, -1)) for c, u in before] + rows_old, at)
                 await new.advance(rows_new, at)

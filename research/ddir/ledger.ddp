@@ -16,7 +16,7 @@
 
 -- 1. What can a request say?
 --
---   asks      request -> (patience, deadline or zero, reserve delay or -1)
+--   asks      request -> (patience, deadline or zero, reserve delay or -1, hold timeout or zero)
 --   terms     request -> one multiplier in one condition, see decide.ddp
 --   posts     request -> (event, account, units, rate, live bit, lifetime)
 --   facts     fact -> value. The empty name always has the value 1.
@@ -24,7 +24,8 @@
 --
 -- Four events are built in. held lasts from the grant to the settlement.
 -- grant and refuse happen at the decision. Any other name is an outcome
--- that a later settlement can choose, such as approved or rejected.
+-- that a later settlement can choose, such as approved or rejected. The
+-- engine chooses expired itself when a hold reaches its timeout.
 --
 -- A posting is units times a rate. A live posting is priced again whenever
 -- the rate changes. Otherwise the rate is fixed at the decision. The rate
@@ -33,12 +34,12 @@ type Id = Text;
 type Account = Text;
 type Fact = Text;
 struct Post = { event: Text, account: Account, units: int, rate: Fact, live: int, lasts: Millis };
-let asks = input "asks" : (Id, (Millis, Millis, Millis));
+let asks = input "asks" : (Id, (Millis, Millis, Millis, Millis));
 let fact_terms = input "fact_terms" : (Id, (int, int, Fact, int));
 let account_terms = input "account_terms" : (Id, (int, int, Account, int));
 let posts = input "posts" : (Id, Post);
 let facts_in = input "facts" : (Fact, int);
-let settled = input "settled" : (Id, (Text, int));
+let settled_in = input "settled" : (Id, (Text, int));
 
 -- Two rows for one fact give no answer. Requests that need it wait.
 let fact_counts = facts_in | map((f, _) -> (f, ())) | count;
@@ -52,8 +53,17 @@ let facts = facts_in(f, v) * fact_counts(f, 1) |- (f, v);
 --
 -- At 12 the 60 leaves held and 35 lands. Nothing is tested again. The hold
 -- already paid for the right to finish.
+--
+-- A hold lasts until its settlement unless the request gives a timeout. Then
+-- its end is stored, and a delayed copy arrives as an ordinary settlement. It
+-- wins a tie with a reply, and a later reply finds nothing left to settle.
+--
+--   hold_ends   request -> time at which the hold expires, if it has a timeout
 var held : (Id, (Account, int));
 var later : (Id, Post);
+var hold_ends : (Id, Millis);
+let timed_out = hold_ends | delay((_, end) -> (end)) | map((i, _) -> (i, ("expired", 0)));
+let settled = timed_out + (settled_in(i, v) * !timed_out(i, _) |- (i, v));
 let ended = settled | map((i, _) -> (i, ())) | distinct;
 let open_holds = held(i, h) * !ended(i, _) |- (i, h);
 let open_later = later(i, p) * !ended(i, _) |- (i, p);
@@ -103,7 +113,7 @@ let balances = (value | map((a, n) -> ((a, 0), n))) + (value | map((a, n) -> ((a
 -- A request keeps asking until it is decided, withdrawn or out of time. The
 -- same ID never gets a second decision. A deadline wins a tie with a grant.
 let open_asks = asks(i, v) * !decided(i, _) |- (i, v);
-let late = open_asks | filter((_, (_, end, _)) -> (end, 0) gt) | delay((_, (_, end, _)) -> (end));
+let late = open_asks | filter((_, (_, end, _, _)) -> (end, 0) gt) | delay((_, (_, end, _, _)) -> (end));
 let current = open_asks - late;
 
 -- Its place in line is its arrival plus its patience. An edit keeps the
@@ -124,11 +134,11 @@ let arrived_now = arriving - (arriving | delay((_, (_, (t))) -> ((t, 1) add)))
 let arrived = (arrivals(i, t) * ?open_asks(i, _) |- (i, t))
     + (newcomers | map((i, _) -> ((), i)) | join(arrived_now, (_, (i, t)) -> (i, t)));
 set arrivals = arrived;
-let places = current | join(arrived, (i, ((patience, _, _), t)) -> (i, (t, patience) add));
+let places = current | join(arrived, (i, ((patience, _, _, _), t)) -> (i, (t, patience) add));
 
 --   patient   request -> () once its reserve delay has passed
-let patient = current | join(arrived) | filter((_, ((_, _, after), _)) -> (after, 0) ge)
-    | map((i, ((_, _, after), t)) -> (i, (t, after) add)) | delay((_, at) -> (at)) | map((i, _) -> (i, ()));
+let patient = current | join(arrived) | filter((_, ((_, _, after, _), _)) -> (after, 0) ge)
+    | map((i, ((_, _, after, _), t)) -> (i, (t, after) add)) | delay((_, at) -> (at)) | map((i, _) -> (i, ()));
 
 -- Fix the terms of each posting at today's rate. A live posting keeps its
 -- rate and so does a measured one. Its price arrives with the settlement.
@@ -201,6 +211,10 @@ set timed = timed_open + (posted | filter((_, (_, _, _, lasts, _)) -> (lasts, 0)
 -- A grant with a reservation also remembers what each outcome would post.
 let new_holds = reserved(i, h) * verdict::granted(i, _) |- (i, h);
 set held = open_holds + new_holds;
+let holders = new_holds | map((i, _) -> (i, ())) | distinct;
+let new_ends = current | filter((_, (_, _, _, timeout)) -> (timeout, 0) gt) | join(holders, (i, ((_, _, _, timeout), _)) -> ((), (i, timeout)))
+    | join(now, (_, ((i, timeout), t)) -> (i, (t, timeout) add));
+set hold_ends = (hold_ends(i, end) * !ended(i, _) |- (i, end)) + new_ends;
 let outcomes_later = priced | filter((_, (p : Post, _)) ->
         ((p.event, "held") ne, (p.event, "grant") ne, (p.event, "refuse") ne) all) | map((i, (p, _)) -> (i, p));
 set later = open_later + (outcomes_later | join(verdict::granted, (i, (p, _)) -> (i, p)));

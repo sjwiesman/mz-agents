@@ -17,6 +17,7 @@ INPUTS = ("asks", "fact_terms", "account_terms", "posts", "facts", "settled")
 # The unit fact makes a constant one more term in the sum.
 UNIT = ""
 USAGE = "@usage"
+EXPIRED = "expired"
 
 
 @dataclass(frozen=True, eq=False)
@@ -177,19 +178,26 @@ def compile(
     patience: int = 0,
     until: int = 0,
     on: str | tuple[str, ...] = (),
-    reserve_after: int | None = None,
+    timeout: int | None = None,
+    reserve_after: int | None = 0,
 ) -> list[Change]:
     """Turn one policy result into rows.
 
     A request goes behind anything that arrives within its patience and is less patient.
     Once it has waited for reserve_after it holds its place, so requests behind it cannot
-    take the room it needs. None never reserves, which suits standing instructions.
+    take the room it needs. None never reserves, so others may pass it indefinitely.
 
     By default the charges land with the grant. Otherwise the grant holds them until one of
     the outcomes named by on. Any other outcome drops them. A held draw stays at today's price
     and a held credit gives nobody room.
+
+    A hold lasts until it is settled. With a timeout the engine settles it as expired that
+    long after the grant. That drops the charges unless on includes "expired", which suits a
+    call that may have run. A metered charge then keeps its estimate.
     """
     outcomes = (on,) if isinstance(on, str) else on
+    if timeout is not None and timeout < 1:
+        raise ValueError("a timeout must be positive")
     posts, conditions = [], []
     draws: dict[tuple[str, bool], tuple[Draw, Amount]] = {}
     for term in policy:
@@ -215,7 +223,10 @@ def compile(
         test = draw.account[draw.key] + units <= draw.account.limit(draw.key)
         conditions.append(test.or_wait() if wait else test)
 
-    rows: list[Change] = [("asks", Update(name, (patience, until, -1 if reserve_after is None else reserve_after)))]
+    if timeout is not None and not outcomes and all(post.event != "held" for post in posts):
+        raise ValueError("only a hold can have a timeout")
+    reserve = -1 if reserve_after is None else reserve_after
+    rows: list[Change] = [("asks", Update(name, (patience, until, reserve, timeout or 0)))]
     for c, condition in enumerate(conditions):
         for channel, terms in (("fact_terms", condition.excess.facts), ("account_terms", condition.excess.accounts)):
             rows.extend((channel, Update(name, (c, int(condition.firm), k, n))) for k, n in terms.items())
@@ -230,9 +241,16 @@ def compile(
                 continue
             if post.metered:
                 # One report covers every reservation this request made on the account.
-                if account in usage:
-                    continue
-                usage.add(account)
-                n, rate, live = 1, USAGE, 0
+                if account not in usage:
+                    usage.add(account)
+                    rows.extend(
+                        ("posts", Update(name, (outcome, account, 1, USAGE, 0, lasts)))
+                        for outcome in outcomes
+                        if outcome != EXPIRED
+                    )
+                # Nothing reports usage for a hold that timed out. Bill what it reserved.
+                if EXPIRED in outcomes:
+                    rows.append(("posts", Update(name, (EXPIRED, account, n, rate, live, lasts))))
+                continue
             rows.extend(("posts", Update(name, (outcome, account, n, rate, live, lasts))) for outcome in outcomes)
     return rows
