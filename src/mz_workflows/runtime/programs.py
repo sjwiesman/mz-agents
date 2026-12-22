@@ -6,6 +6,7 @@ DDP_ROOT = Path(__file__).with_name("ddp")
 DEFINITIONS = (
     "types",
     "functions/totals",
+    "functions/decide",
     "functions/admission",
     "functions/competition",
     "functions/allocations",

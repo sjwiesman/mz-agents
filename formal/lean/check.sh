@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 case "$*" in
     "") targets=Model ;;
-    --research) targets=Freeze ;;
+    --research) targets="Freeze Ledger Line" ;;
     *) echo "usage: $0 [--research]" >&2; exit 2 ;;
 esac
 

@@ -16,7 +16,7 @@ JAR = Path(os.environ.get("TLA2TOOLS", "../.tools/tla2tools.jar")).resolve()
 
 def cases(research):
     for path in sorted(Path.cwd().glob("*.cfg")):
-        if (path.stem in {"Freeze"}) != research:
+        if (path.stem in {"Freeze", "Ledger", "Line"}) != research:
             continue
         config = path.read_text()
         source = path.with_suffix(".tla")

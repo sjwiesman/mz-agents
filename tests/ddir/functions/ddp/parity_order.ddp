@@ -1,0 +1,44 @@
+-- Does the general rule reproduce the installed booking order?
+--
+-- Load admission.ddp and decide.ddp first. Both calls read the same rows.
+-- The installed rule knows one test, gross cost against room. Restate it
+-- as conditions and moves for the general rule.
+--
+--   possible   ticket -> ()
+--   priced     ticket -> (partition, gross, net units, pending, price, room)
+--   room       partition -> amount available
+let candidates = input "possible" : (Ticket, ());
+let claims = input "claims" : (BusinessKey, Ticket);
+let absence = input "absence" : (BusinessKey, Ticket);
+let priced = input "priced" : (Ticket, PricedLeg);
+let room = input "room" : (Partition, int);
+let old = call admit_ordered {
+    possible = candidates, claims = claims, absence = absence,
+    needs = priced | map((t, leg : PricedLeg) -> (leg.lane, t)), priced = priced
+};
+output "winners" = old::winners;
+output "paying" = old::paying;
+
+-- A leg that takes nothing has no test, since a credit can always proceed.
+-- Every other leg requires used + gross - room <= 0. Room is already net of
+-- use, so the opening balances are empty. The hash numbers the conditions.
+--
+--   facts    partition -> room, and the empty partition -> 1
+--   moves    a review charges gross, an immediate booking charges net
+let debits = priced | filter((_, leg : PricedLeg) -> (leg.gross, 0) gt);
+let unit = candidates | map((_, _) -> (("", ""), 1)) | distinct;
+let new = call decide {
+    asks = candidates | map((t, _) -> (t, 0)),
+    blocked = candidates | filter((_, _) -> 0),
+    facts = room + unit,
+    balances = room | filter((_, _) -> 0) | map((lane, n) -> ((lane, 0), n)),
+    fact_terms = (debits | map((t, leg : PricedLeg) -> (t, (leg.lane hash, 1, leg.lane, -1))))
+        + (debits | map((t, leg : PricedLeg) -> (t, (leg.lane hash, 1, ("", ""), leg.gross)))),
+    account_terms = debits | map((t, leg : PricedLeg) -> (t, (leg.lane hash, 1, leg.lane, 1))),
+    moves = priced | map((t, leg : PricedLeg) ->
+        (t, ((0, 0), leg.lane, 0, (leg.pending, leg.gross, (leg.net, leg.price) mul) select))),
+    claims = claims, absence = absence,
+    reservers = candidates | filter((_, _) -> 0), lasting = room | filter((_, _) -> 0)
+};
+output "decided" = new::granted + new::refused;
+output "granted" = new::granted;

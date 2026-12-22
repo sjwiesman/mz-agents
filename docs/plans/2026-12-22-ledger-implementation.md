@@ -1,0 +1,36 @@
+# Replace admission, allocations and budgets with one ledger
+
+The rule, its API and its evidence are in the [design](2026-12-22-ledger-admission.md). This is the order of work.
+
+**Goal.** One set of balances and one rule decide every final decision, local allocation and provider call. `Capacity`, `Demand`, `Budget` and the code behind them are deleted, with no compatibility layer. Work happens on a new branch, `ledger-admission`, cut from `ddir-runtime` at `0022a185`. It never merges into `main`.
+
+## Constraints from the installed code
+- **Capacity can't be replaced in halves.** Final decisions and local allocations share the same `units`, so they switch together. Budgets keep their own state, so they go first.
+- **One cut needs three passes:** final decisions, local allocations, then provider calls. Each pass can depend on the one before it.
+- **The waiting guarantee doesn't yet cover three passes.** A waiting call could be passed by a later final decision, because decisions run first. Fix: feed the previous cut's reservations into every pass.
+- **The worker protocol should not need to change.** The runtime already evaluates policies itself. Only the rows it sends to DDIR change.
+
+## Phases (each ends with tests passing, a commit and a push)
+1. **Branch.** Done. Copy over the rule, design doc, formal model and serial interpreter. Leave the prototype on the research branch.
+2. **Rule and model.** Add `functions/decide.ddp` and `program/ledger.ddp`, unused by the runtime at first. Move the Lean and TLC models into the main suite. Add key conflicts, live prices, resizing a hold, and reservations across the three passes. Fix the design here if a proof fails.
+3. **Provider calls.** Add `app.pool`, `app.counter`, `require`, `wait_for`, `otherwise` and `rules=` on actions and observables. A call takes its hold when it gets a worker slot, but keeps its place until then. Delete `Budget`, `budget=`, `calls=` and both `budgets.ddp` files.
+4. **Decisions and allocations together.** Move `rules=` onto final workflows and `@app.allocation`. Keep reviews, pages, promotion, saga undo and warehouse counts. Delete `Capacity`, `Demand`, credit backing, the lane race, and the old functions and models.
+5. **Waiting decisions.** Let `ctx.finalize` wait, with `deadline`, `defer_ms` and `reserve_after_ms`. The engine stores the proposal, drops it if something the worker read changes, and keeps its place. This replaces parking owners on a missing price.
+6. **Finish.** Publish views for pool balances, counters and why each request waits. Port the six examples that use capacity and the three agents that use budgets. Rewrite the README, `docs/workflows.html` and `formal/MODEL.md`. Search for leftover old names.
+
+## Behavior that changes
+- A price or limit change no longer reruns the worker. The engine tests the current value when it decides.
+- Requests go in arrival order. A waiting request reserves by default, so room can sit idle.
+- `add` no longer needs a matching `take`. A policy that must conserve units checks that in Python.
+
+## Checks
+- Every pass is compared with the serial interpreter on random cuts. Each new rule gets a deliberate fault that must be caught.
+- Before deleting old code, compare bookings and budget starts with it, and record its latency. Target: no slower at 100 requests per cut. Known cost: about 300 ms per admission with 10,000 waiting on one pool.
+- Materialize-backed tests run one file at a time in phases 3 to 6. They have never been run against this design.
+
+## Decisions
+1. **Live fields are declared on the view**, as in `app.view(..., live=["ask"])`. The bridge must know which fields to send before any policy runs.
+2. **Long-lived allocations count as permanent use** when deciding whether a waiter may reserve. Otherwise one waiter could idle a pool for months. The cost: a large waiter can still be passed as small allocations are released.
+3. **Undo keeps its own balance with the same limit**, as today, so a full pool can't block releasing a hold.
+4. **Rules don't receive the workflow owner.** `Budget.partition` does today, but no example uses it.
+5. **All estimated takes in one policy use the same number**, because a provider reply reports a single usage figure.

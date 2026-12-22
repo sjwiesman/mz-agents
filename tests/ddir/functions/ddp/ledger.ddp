@@ -1,0 +1,241 @@
+-- Can one set of balances run a bank, a freight desk and a rate limit?
+--
+-- Load decide.ddp first. That function picks winners at one cut, the state
+-- after all changes at a timestamp. This file remembers the balances from
+-- one cut to the next. A posting moves an account. What differs between a
+-- purchase, a reservation and a rate limit is how long the posting lasts.
+--
+--   a purchase          posts when granted and stays
+--   a rate limit        posts the measured usage, then expires
+--   a reservation       posts when granted and leaves when it settles
+--   a cooldown          posts when one condition fails, then expires
+--
+-- Follow Ann, whose requests can each draw at most $100 in total. At 7 she
+-- reserves 60 for a call. At 12 the call reports 35, which counts for 20
+-- milliseconds. At 8 a second call asks for 50 and waits.
+
+-- 1. What can a request say?
+--
+--   asks      request -> (defer, deadline or zero, reserve delay or -1, hold timeout or zero)
+--   terms     request -> one multiplier in one condition, see decide.ddp
+--   posts     request -> (event, account, units, rate, live bit, lifetime, condition)
+--   facts     fact -> value. The empty name always has the value 1.
+--   settled   request -> (event, measured usage), for a single cut
+--
+-- Four events are built in. held lasts from the grant to the settlement.
+-- grant and refuse happen at the decision. A refuse posting names the
+-- condition whose failure causes it. Any other name is an outcome
+-- that a later settlement can choose, such as approved or rejected. The
+-- engine chooses expired itself when a hold reaches its timeout.
+--
+-- A posting is units times a rate. A live posting is priced again whenever
+-- the rate changes. Otherwise the rate is fixed at the decision. The rate
+-- @usage stands for the amount measured by the settlement.
+type Id = Text;
+type Account = Text;
+type Fact = Text;
+struct Post = { event: Text, account: Account, units: int, rate: Fact, live: int, lasts: Millis, cond: int };
+let asks = input "asks" : (Id, (Millis, Millis, Millis, Millis));
+let fact_terms = input "fact_terms" : (Id, (int, int, Fact, int));
+let account_terms = input "account_terms" : (Id, (int, int, Account, int));
+let posts = input "posts" : (Id, Post);
+let facts_in = input "facts" : (Fact, int);
+let settled_in = input "settled" : (Id, (Text, int));
+
+-- Two rows for one fact give no answer. Requests that need it wait.
+let fact_counts = facts_in | map((f, _) -> (f, ())) | count;
+let facts = facts_in(f, v) * fact_counts(f, 1) |- (f, v);
+
+-- 2. Finish the work that already had permission.
+--
+--   held      request -> (account, amount), fixed at the grant
+--   later     request -> postings for the outcomes it might reach
+--   landed    the postings for the outcome it did reach
+--
+-- At 12 the 60 leaves held and 35 lands. Nothing is tested again. The hold
+-- already paid for the right to finish.
+--
+-- A hold lasts until its settlement unless the request gives a timeout. Then
+-- its end is stored, and a delayed copy arrives as an ordinary settlement. It
+-- wins a tie with a reply, and a later reply finds nothing left to settle.
+--
+--   hold_ends   request -> time at which the hold expires, if it has a timeout
+var held : (Id, (Account, int));
+var later : (Id, Post);
+var hold_ends : (Id, Millis);
+let timed_out = hold_ends | delay((_, end) -> (end)) | map((i, _) -> (i, ("expired", 0)));
+let settled = timed_out + (settled_in(i, v) * !timed_out(i, _) |- (i, v));
+let ended = settled | map((i, _) -> (i, ())) | distinct;
+let open_holds = held(i, h) * !ended(i, _) |- (i, h);
+let open_later = later(i, p) * !ended(i, _) |- (i, p);
+let landed = later | join(settled) | filter((_, (p : Post, (event, _))) -> (p.event, event) eq)
+    | map((i, (p : Post, (_, usage))) ->
+        let metered = (p.rate, "@usage") eq in
+        (i, (p.account, (metered, "", p.rate) select, (metered, (p.units, usage) mul, p.units) select, p.lasts)));
+
+-- 3. What are the balances now?
+--
+--   booked    (account, rate) -> units that stay
+--   timed     request -> (account, rate, units, expiry)
+--
+-- The delayed copy removes a posting at its expiry without a timer in
+-- Python. Ann's 35 lands at 12 and is gone at 32. The time of a cut comes
+-- from the changes that made it. A row that appears at 12 carries the time
+-- 12. Subtract the copy from one cut earlier and one time remains.
+var decided : (Id, (Text, Millis));
+var booked : ((Account, Fact), int);
+var timed : (Id, (Account, Fact, int, Millis));
+let settlements = settled | map((i, _) -> (i, ())) | lift;
+let settled_now = settlements - (settlements | delay((_, (_, (t))) -> ((t, 1) add)))
+    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+let landed_at = landed | map((i, v) -> ((), (i, v))) | join(settled_now, (_, ((i, (a, r, n, lasts)), t)) -> (i, (a, r, n, lasts, t)));
+let timed_all = timed + (landed_at | filter((_, (_, _, _, lasts, _)) -> (lasts, 0) gt)
+    | map((i, (a, r, n, lasts, t)) -> (i, (a, r, n, (t, lasts) add))));
+let timed_open = timed_all - (timed_all | delay((_, (_, _, _, end)) -> (end)));
+let booked_open = booked + (landed | filter((_, (_, _, _, lasts)) -> (lasts, 0) eq)
+    | map((_, (a, r, n, _)) -> ((a, r), n))) | sum;
+
+-- A live posting needs today's rate. Without it the account has no known
+-- balance and every request that reads the account waits.
+let units = booked_open + (timed_open | map((_, (a, r, n, _)) -> ((a, r), n))) | sum
+    | map(((a, r), n) -> (r, (a, n)));
+let unpriced = (units - (units(r, v) * facts(r, _) |- (r, v))) | map((_, (a, _)) -> (a, ())) | distinct;
+let value = units | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+
+--   balances   (account, 0) -> high side, (account, 1) -> low side
+--
+-- A charge that may still be dropped counts on the high side only. A credit
+-- that may still be dropped counts on the low side only.
+let balances = (value | map((a, n) -> ((a, 0), n))) + (value | map((a, n) -> ((a, 1), n)))
+    + (open_holds | map((_, (a, n)) -> ((a, (n, 0) lt), n))) | sum;
+
+-- 4. Who is asking?
+--
+-- A request keeps asking until it is decided, withdrawn or out of time. The
+-- same ID never gets a second decision. A deadline wins a tie with a grant.
+let open_asks = asks(i, v) * !decided(i, _) |- (i, v);
+let late = open_asks | filter((_, (_, end, _, _)) -> (end, 0) gt) | delay((_, (_, end, _, _)) -> (end));
+let current = open_asks - late;
+
+-- Its place in line is its arrival plus its deferral. An edit keeps the
+-- arrival. Withdrawing the request gives it up.
+--
+--   request   arrives   defer      place
+--   batch        10        50        60
+--   urgent       40         0        40    goes ahead of batch
+--   urgent       70         0        70    waits behind it
+--
+-- Only requests that arrive before 60 can pass the batch, however many
+-- urgent ones there are. A place never changes, so time passing costs nothing.
+var arrivals : (Id, Millis);
+let newcomers = open_asks(i, _) * !arrivals(i, _) |- (i, ());
+let arriving = newcomers | lift;
+let arrived_now = arriving - (arriving | delay((_, (_, (t))) -> ((t, 1) add)))
+    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+let arrived = (arrivals(i, t) * ?open_asks(i, _) |- (i, t))
+    + (newcomers | map((i, _) -> ((), i)) | join(arrived_now, (_, (i, t)) -> (i, t)));
+set arrivals = arrived;
+let places = current | join(arrived, (i, ((defer, _, _, _), t)) -> (i, (t, defer) add));
+
+--   reservers   request -> () once its reserve delay has passed
+let reservers = current | join(arrived) | filter((_, ((_, _, after, _), _)) -> (after, 0) ge)
+    | map((i, ((_, _, after, _), t)) -> (i, (t, after) add)) | delay((_, at) -> (at)) | map((i, _) -> (i, ()));
+
+-- Fix the terms of each posting at today's rate. A live posting keeps its
+-- rate and so does a measured one. Its price arrives with the settlement.
+--
+--   priced      request -> (posting, amount at today's rate)
+let wanted = posts(i, p) * ?current(i, _) |- (i, p);
+let metered = wanted | filter((_, p : Post) -> (p.rate, "@usage") eq);
+let rated = (wanted - metered) | map((i, p : Post) -> (p.rate, (i, p)));
+let unrated = (rated - (rated(r, v) * facts(r, _) |- (r, v))) | map((_, (i, _)) -> (i, ())) | distinct;
+let priced = (metered | map((i, p) -> (i, (p, 0))))
+    + (rated | join(facts, (_, ((i, p : Post), v)) ->
+        let amount = (p.units, v) mul in
+        (i, ((p.event, p.account, (p.live, p.units, amount) select, (p.live, p.rate, "") select, p.live, p.lasts, p.cond), amount))));
+
+-- 5. Decide.
+--
+--   moves   request -> (cause, account, side, amount), see decide.ddp
+let tests = account_terms(i, v) * ?current(i, _) |- (i, v);
+let blocked = (tests | map((i, (_, _, a, _)) -> (a, i)) | join(unpriced, (_, (i, _)) -> (i, ()))) + unrated
+    | distinct;
+let immediate = priced | filter((_, (p : Post, _)) -> ((p.event, "grant") eq, (p.event, "refuse") eq) any)
+    | map((i, (p : Post, n)) -> (i, (((p.event, "refuse") eq, (2, p.cond), (0, 0)) select, p.account, n)));
+let reserved = priced | filter((_, (p : Post, _)) -> (p.event, "held") eq)
+    | map((i, (p : Post, n)) -> (i, (p.account, n)));
+
+-- A reservation counts like a hold for everyone behind it. It never enters
+-- the stored balances, so it leaves as soon as the request does.
+--
+--   lasting   account -> balance without holds or expiring charges
+let claimed = priced | filter((_, (p : Post, _)) -> ((p.event, "held") eq, (p.event, "grant") eq) any)
+    | map((i, (p : Post, n)) -> (i, (p.account, n)));
+let lasting = booked_open | map(((a, r), n) -> (r, (a, n)))
+    | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+let verdict = call decide {
+    asks = places, reservers = reservers, lasting = lasting,
+    blocked = blocked, facts = facts, balances = balances,
+    fact_terms = fact_terms, account_terms = tests,
+    moves = (immediate | map((i, (w, a, n)) -> (i, (w, a, 0, n))))
+        + (immediate | map((i, (w, a, n)) -> (i, (w, a, 1, n))))
+        + (reserved | map((i, (a, n)) -> (i, ((0, 0), a, (n, 0) lt, n))))
+        + (claimed | map((i, (a, n)) -> (i, ((1, 0), a, (n, 0) lt, n)))),
+    claims = asks | filter((_, _) -> 0) | map((i, _) -> (i, i)),
+    absence = asks | filter((_, _) -> 0) | map((i, _) -> (i, i))
+};
+
+-- 6. What does the next cut need to remember?
+--
+-- Stamp decisions the same way as settlements. The two times stay separate
+-- because a settlement decides what these requests can afford.
+let events = (verdict::granted | map((i, _) -> (i, "granted"))) + (verdict::refused | map((i, _) -> (i, "refused")))
+    + (late | map((i, _) -> (i, "expired")));
+let stamps = events | lift;
+let now = stamps - (stamps | delay((_, (_, (t))) -> ((t, 1) add)))
+    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+let fresh = events | map((i, v) -> ((), (i, v))) | join(now, (_, ((i, v), t)) -> (i, (v, t)));
+let closing = decided + fresh;
+set decided = closing;
+
+-- Post what happened. A failed condition can post too, which is how an
+-- overdraft starts a cooldown.
+let outcomes = (verdict::granted | map((i, _) -> ((i, "grant", 0), ())))
+    + (verdict::failed | map((i, c) -> ((i, "refuse", c), ())));
+let posted = priced | map((i, (p : Post, _)) -> ((i, p.event, p.cond), (p.account, p.rate, p.units, p.lasts)))
+    | join(outcomes, ((i, _, _), (v, _)) -> ((), (i, v)))
+    | join(now, (_, ((i, (a, r, n, lasts)), t)) -> (i, (a, r, n, lasts, t)));
+set booked = booked_open + (posted | filter((_, (_, _, _, lasts, _)) -> (lasts, 0) eq)
+    | map((_, (a, r, n, _, _)) -> ((a, r), n)));
+set timed = timed_open + (posted | filter((_, (_, _, _, lasts, _)) -> (lasts, 0) gt)
+    | map((i, (a, r, n, lasts, t)) -> (i, (a, r, n, (t, lasts) add))));
+
+-- A grant with a reservation also remembers what each outcome would post.
+let new_holds = reserved(i, h) * verdict::granted(i, _) |- (i, h);
+set held = open_holds + new_holds;
+let holders = new_holds | map((i, _) -> (i, ())) | distinct;
+let new_ends = current | filter((_, (_, _, _, timeout)) -> (timeout, 0) gt) | join(holders, (i, ((_, _, _, timeout), _)) -> ((), (i, timeout)))
+    | join(now, (_, ((i, timeout), t)) -> (i, (t, timeout) add));
+set hold_ends = (hold_ends(i, end) * !ended(i, _) |- (i, end)) + new_ends;
+let outcomes_later = priced | filter((_, (p : Post, _)) ->
+        ((p.event, "held") ne, (p.event, "grant") ne, (p.event, "refuse") ne) all) | map((i, (p, _)) -> (i, p));
+set later = open_later + (outcomes_later | join(verdict::granted, (i, (p, _)) -> (i, p)));
+
+-- 7. What can everyone else see?
+--
+-- balances is the state after this cut, so a reader never sees a grant
+-- without its charge. reasons gives the failed condition and its shortfall.
+let units_after = booked_open + (timed_open | map((_, (a, r, n, _)) -> ((a, r), n)))
+    + (posted | map((_, (a, r, n, _, _)) -> ((a, r), n))) | sum
+    | map(((a, r), n) -> (r, (a, n)));
+output "decided" = closing;
+output "waiting" = verdict::waiting;
+output "reserving" = verdict::reserving;
+output "unknown" = verdict::unknown;
+output "reasons" = verdict::reasons;
+output "holds" = open_holds + new_holds;
+output "balances" = units_after | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+
+-- Place in the experiment
+--   sdk/rules.py turns the rules a Python policy yields into terms and posts.
+--   ../test_ledger.py compares every cut with a serial interpreter.
