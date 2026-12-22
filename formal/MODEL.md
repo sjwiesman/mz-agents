@@ -169,7 +169,6 @@ A condition is a signed sum of facts and balances that must be at most zero. A p
 | Claim | Checked by |
 | --- | --- |
 | A condition that passes stays true if each hold then settles for all, part or none of its amount | Lean `promise` |
-| A request that fails with every possible relief can sit out the rounds | Lean `idle` |
 | A cut with n requests settles within n rounds from any first guess, and its answers are unique | Lean `converges`, `unique` |
 | Dropping everyone behind a request leaves its grant time alone | Lean `no_delay`, TLC `NoDelay` |
 | A request too large for its pool delays nobody | TLC `Harmless` |

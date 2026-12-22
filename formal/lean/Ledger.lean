@@ -45,29 +45,6 @@ theorem promise (weight : Nat → Int) (fixed : Int) (holds : List (Nat × Int �
       exact Int.add_le_add one more
   omega
 
-/-- The best the other candidates can do for one condition. -/
-def relief : List Int → Int
-  | [] => 0
-  | n :: rest => min n 0 + relief rest
-
-/-- The moves that really happen, one bit for each candidate. -/
-def moved : List (Int × Bool) → Int
-  | [] => 0
-  | (n, fires) :: rest => (if fires then n else 0) + moved rest
-
-/-- A request that fails with every possible relief also fails in its turn.
-    It can sit out the rounds. -/
-theorem idle (opening : Int) (moves : List (Int × Bool))
-    (hopeless : 0 < opening + relief (moves.map Prod.fst)) : 0 < opening + moved moves := by
-  have bound : relief (moves.map Prod.fst) ≤ moved moves := by
-    clear hopeless
-    induction moves with
-    | nil => simp [relief, moved]
-    | cons m rest ih =>
-      obtain ⟨n, fires⟩ := m
-      cases fires <;> simp only [relief, moved, List.map_cons] <;> simp <;> omega
-  omega
-
 /-- One round answers every request from the previous round's answers. -/
 def rounds {α : Type} (answer : (Nat → α) → Nat → α) (guess : Nat → α) : Nat → Nat → α
   | 0 => guess

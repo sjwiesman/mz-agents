@@ -25,6 +25,9 @@ uv run python -m examples.workflows.parcels.demo
 uv run python -m examples.workflows.invoices.demo
 uv run python -m examples.workflows.dunning.demo
 uv run python -m examples.workflows.claims.demo
+uv run python -m examples.workflows.payments.demo
+uv run python -m examples.workflows.renders.demo
+uv run python -m examples.workflows.trailers.demo
 uv run python -m examples.workflows.ordered.demo
 uv run python -m examples.workflows.batch.demo
 uv run python -m examples.workflows.saga.demo
@@ -43,6 +46,9 @@ uv run python -m examples.workflows.reviews.demo
 | [Invoices](workflows/invoices/app.py) · [scenario](workflows/invoices/demo.py) | Quantities, deadlines and permission change. | Reuse an equal finding, withdraw a hold and reuse a permanent receipt. |
 | [Dunning](workflows/dunning/app.py) · [scenario](workflows/dunning/demo.py) | One customer pays early. Finance moves a reminder and extends the grace period on an overdue invoice. | Each reminder goes out once. A longer grace period or a payment lifts an active hold. |
 | [Claims](workflows/claims/app.py) · [scenario](workflows/claims/demo.py) | Two requests compete for one seat, which is a pool of one. | Each caller gets a durable result. Retrying the winning ID recovers the original win. |
+| [Payments](workflows/payments/app.py) · [scenario](workflows/payments/demo.py) | The exchange rate improves. An account overdraws and tries again too soon. | A payment waits for its rate without tying up money. Only the overdraft adds a strike, and a missed deadline ends the wait. |
+| [Render farm](workflows/renders/app.py) · [scenario](workflows/renders/demo.py) | A job needs all four GPUs while small ones run. Two jobs crash. | The large job keeps its place in line. New work pauses after two crashes and resumes by itself. |
+| [Trailers](workflows/trailers/app.py) · [scenario](workflows/trailers/demo.py) | Food and chemicals arrive for one trailer at once. | Exactly one goes aboard. The same cargo can still join it. |
 | [Ordered archive](workflows/ordered/app.py) · [scenario](workflows/ordered/demo.py) | The locker scan arrives before the van scan. The van scan arrives twice. | Each export waits for the preceding position and its receipt. The duplicate has no effect. |
 | [Batch](workflows/batch/app.py) · [scenario](workflows/batch/demo.py) | Two workers inspect four document pages. One page changes and another is withdrawn. | Five checks. Even a late edit to the withdrawn page leaves three valid reports. |
 | [Reviews](workflows/reviews/app.py) · [scenario](workflows/reviews/demo.py) | A task moves to another reviewer. Each reviewer votes. | Only the current reviewer gets a reminder. Only the first authorized vote on the active assignment closes the task. |

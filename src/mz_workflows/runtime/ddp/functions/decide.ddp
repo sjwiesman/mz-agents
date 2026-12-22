@@ -88,34 +88,7 @@ func decide<I, O, A, F, K> {
     let carried = reads | join(balances, (_, ((_, i, c, firm, n), v)) -> ((i, c, firm), (n, v) mul));
     let opening = quoted + carried | sum;
 
-    -- 3. Who cannot be helped by anyone else in this cut?
-    --
-    -- A standing request may wait for days. Suppose every other candidate that
-    -- could help it went first and nobody else spent anything. If a condition
-    -- still fails then the request keeps waiting, and it can sit out the rounds
-    -- below. A request with a firm condition stays, because it needs an answer.
-    -- So does one that shares a key, because it may have to start over.
-    --
-    --   relief   (account, side) -> the most the balance could improve
-    let watched = reads | map((lane, _) -> (lane, ())) | distinct;
-    let live_moves = moves | join(known, (i, ((w, a, side, n), o)) -> ((a, side), (w, o, i, n)));
-    let useful_moves = live_moves(lane, m) * watched(lane, _) |- (lane, m);
-    let relief = useful_moves | filter(((_, side), (_, _, _, n)) ->
-            ((side, (n, 0) gt) all, ((side, 0) eq, (n, 0) lt) all) any)
-        | map((lane, (_, _, _, n)) -> (lane, n)) | sum;
-    let best = opening + (reads | join(relief, (_, ((_, i, c, firm, n), r)) -> ((i, c, firm), (n, r) mul)))
-        | sum;
-    let hopeless = best | filter((_, n) -> (n, 0) gt) | map(((i, _, _), _) -> (i, ())) | distinct;
-    let firm_asks = (needed | map((i, (_, firm, _, _)) -> (i, firm)))
-        + (account_terms | map((i, (_, firm, _, _)) -> (i, firm)))
-        | filter((_, firm) -> firm) | map((i, _) -> (i, ())) | distinct;
-    let keys = claims + absence | map((k, i) -> (i, k)) | join(known, (i, (k, _)) -> (k, i)) | distinct;
-    let shared = keys | map((k, _) -> (k, ())) | count | filter((_, n) -> (n, 1) gt);
-    let contested = keys(k, i) * shared(k, _) |- (i, ()) | distinct;
-    let idle = hopeless(i, _) * !firm_asks(i, _) * !contested(i, _) |- (i, ());
-    let pool = known(i, o) * !idle(i, _) |- (i, o);
-
-    -- 4. Who may hold a place in line while it waits?
+    -- 3. Who may hold a place in line while it waits?
     --
     -- Ann has $100. Calls of 10 come and go all day, so a request for 80 never
     -- finds 80 free. Let it reserve. Every later request then sees its 80 as
@@ -137,21 +110,15 @@ func decide<I, O, A, F, K> {
     let stuck = quoted + at_rest | sum | filter((_, n) -> (n, 0) gt) | map(((i, _, _), _) -> (i, ())) | distinct;
     let able = reservers(i, _) * !stuck(i, _) |- (i, ());
 
-    -- Keep only the lanes and rows that can change an answer below.
-    let pool_moves = useful_moves | map((lane, (w, o, i, n)) -> (i, (w, lane, o, n)))
-        | join(pool, (i, ((w, lane, o, n), _)) -> ((i, w), (lane, o, n)));
-    let pool_reads = reads | map((lane, (o, i, c, firm, n)) -> (i, (lane, o, c, firm, n)))
-        | join(pool, (i, ((lane, o, c, firm, n), _)) -> (lane, (o, i, c, firm, n)));
-    let pool_opening = opening | map(((i, c, firm), n) -> (i, (c, firm, n)))
-        | join(pool, (i, ((c, firm, n), _)) -> ((i, c, firm), n));
-    let pool_claims = claims | map((k, i) -> (i, k)) | join(pool, (i, (k, o)) -> (k, (o, i)));
-    let pool_absence = absence | map((k, i) -> (i, k)) | join(pool, (i, (k, o)) -> (k, (o, i)));
+    -- A move matters below only if some condition reads its lane.
+    let watched = reads | map((lane, _) -> (lane, ())) | distinct;
+    let live_moves = moves | join(known, (i, ((w, a, side, n), o)) -> ((a, side), (w, o, i, n)));
+    let useful_moves = live_moves(lane, m) * watched(lane, _) |- (lane, m)
+        | map((lane, (w, o, i, n)) -> ((i, w), (lane, o, n)));
+    let own_claims = claims | map((k, i) -> (i, k)) | join(known, (i, (k, o)) -> (k, (o, i)));
+    let own_absence = absence | map((k, i) -> (i, k)) | join(known, (i, (k, o)) -> (k, (o, i)));
 
-    -- An idle request never enters the rounds, but its reservation still counts.
-    let idle_places = useful_moves | map((lane, (w, o, i, n)) -> ((i, w), (lane, o, n)))
-        | join(able(i, _) * ?idle(i, _) |- (i, ()) | map((i, _) -> ((i, (1, 0)), ())), ((i, _), ((lane, o, n), _)) -> ((lane, (o, i)), n));
-
-    -- 5. Settle the rest in order.
+    -- 4. Settle everyone in order.
     --
     -- Ann has $100. In order, A draws 70, B draws 40 and C draws 20. Drawing
     -- too much also adds a strike.
@@ -169,15 +136,15 @@ func decide<I, O, A, F, K> {
     -- changing the next request does too, so the rounds end.
     let rounds = loop {
         let turned_away = refused + stalled + retry | distinct;
-        let going = pool(i, _) * !turned_away(i, _) |- (i, ());
+        let going = known(i, _) * !turned_away(i, _) |- (i, ());
         let denied = refused(i, ()) * !retry(i, _) |- (i, ());
 
         let holding = stalled(i, ()) * !retry(i, _) * ?able(i, _) |- (i, ());
         let acts = (going | map((i, _) -> ((i, (0, 0)), ()))) + (holding | map((i, _) -> ((i, (1, 0)), ())))
             + (broken | join(denied, (i, (c, _)) -> ((i, (2, c)), ())));
-        let fired = pool_moves | join(acts, ((i, _), ((lane, o, n), _)) -> ((lane, (o, i)), n)) + idle_places | sum;
-        let seen = call earlier_moves { reads = pool_reads, fired = fired };
-        let failing = pool_opening + seen::shift | sum | filter((_, n) -> (n, 0) gt);
+        let fired = useful_moves | join(acts, ((i, _), ((lane, o, n), _)) -> ((lane, (o, i)), n)) | sum;
+        let seen = call earlier_moves { reads = reads, fired = fired };
+        let failing = opening + seen::shift | sum | filter((_, n) -> (n, 0) gt);
         let firm_rules = failing | filter(((_, _, firm), _) -> firm) | map(((i, c, _), _) -> (i, c));
         let firm_failures = firm_rules | map((i, _) -> (i, ())) | distinct;
         let other_failures = failing | filter(((_, _, firm), _) -> (firm, 0) eq) | map(((i, _, _), _) -> (i, ())) | distinct;
@@ -188,9 +155,9 @@ func decide<I, O, A, F, K> {
         -- A grant and a refusal both bind their keys. A waiting request binds
         -- nothing. The later of two decisions about one key starts over.
         let silent = stalled + retry | distinct;
-        let writes = pool_claims | map((k, (o, i)) -> (i, (k, o)));
+        let writes = own_claims | map((k, (o, i)) -> (i, (k, o)));
         let bound = writes(i, (k, o)) * !silent(i, _) |- (k, (o, i));
-        set retry = pool_claims + pool_absence | join(bound, (_, ((o, i), earlier)) -> (i, ((o, i), earlier)))
+        set retry = own_claims + own_absence | join(bound, (_, ((o, i), earlier)) -> (i, ((o, i), earlier)))
             | filter((_, (mine, earlier)) -> (earlier, mine) lt) | map((i, _) -> (i, ())) | distinct;
     };
 
@@ -199,17 +166,11 @@ func decide<I, O, A, F, K> {
     output failed = rounds::broken | join(refused, (i, (c, _)) -> (i, c));
     output conflicted = rounds::retry;
 
-    -- 6. What is everyone else waiting for?
+    -- 5. What is everyone else waiting for?
     --
     -- Report each failed condition and how far it was from passing when its
-    -- turn came. An idle request missed the rounds, so give it the same view.
-    output waiting = (rounds::stalled(i, ()) * !conflicted(i, _) |- (i, ())) + idle;
+    -- turn came.
+    output waiting = rounds::stalled(i, ()) * !conflicted(i, _) |- (i, ());
     output reserving = waiting(i, ()) * ?able(i, _) |- (i, ());
-    let idle_reads = reads | map((lane, (o, i, c, firm, n)) -> (i, (lane, o, c, firm, n)))
-        | join(idle, (i, ((lane, o, c, firm, n), _)) -> (lane, (o, i, c, firm, n)));
-    let idle_seen = call earlier_moves { reads = idle_reads, fired = rounds::fired };
-    let idle_opening = opening | map(((i, c, firm), n) -> (i, (c, firm, n)))
-        | join(idle, (i, ((c, firm, n), _)) -> ((i, c, firm), n));
-    let idle_gaps = idle_opening + idle_seen::shift | sum | filter((_, n) -> (n, 0) gt);
-    output reasons = rounds::failing + idle_gaps | map(((i, c, _), n) -> (i, (c, n)));
+    output reasons = rounds::failing | map(((i, c, _), n) -> (i, (c, n)));
 }

@@ -130,6 +130,38 @@ def test_a_waiting_request_can_be_queried(mz):
     asyncio.run(run())
 
 
+def test_a_waiting_undo_names_its_pool(mz):
+    async def run():
+        app = App("undo")
+        orders = app.view("app.orders", "id", Order)
+        calls = app.pool("calls", limit=1, window_ms=3000)
+
+        @app.action(key=lambda zone: zone, rules=lambda zone: [calls.take("p", 1)])
+        async def hold(zone: str) -> str:
+            return zone
+
+        @hold.undo
+        async def remove(receipt: str) -> None:
+            pass
+
+        @app.workflow(over=orders, maintain=[hold])
+        async def claim(ctx: Ctx, order: Order) -> str:
+            return await ctx.maintain(hold, order.zone)
+
+        async with running(mz, app) as db:
+            await wait(db, "SELECT row_key FROM mw.workflow_outputs", [("A17",)])
+            db.execute("INSERT INTO app.orders VALUES ('B9',2,'East')")
+            await wait(db, "SELECT row_key FROM mw.workflow_outputs ORDER BY row_key", [("A17",), ("B9",)])
+            # Both undo calls ask at once, and the pool admits one in three seconds.
+            db.execute("DELETE FROM app.orders")
+            query = "SELECT action,undo,reason,name,needs,available FROM mw.waiting_requests"
+            await wait(db, query, [("hold", True, "balance", "calls/p", 1, 0)])
+            assert db.execute("SELECT pool_key,undo_used FROM mw.pool_balances").fetchall() == [("p", 1)]
+            await wait(db, query, [])
+
+    asyncio.run(run())
+
+
 def test_an_unanswered_review_expires(mz):
     class Vote(BaseModel):
         outcome: str

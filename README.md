@@ -119,6 +119,9 @@ The [example guide](examples/README.md) includes workflows and three OpenAI agen
 | Can I hold exposure while a trade awaits approval? | [Trade booking](examples/workflows/trading/app.py) · [Interactive desk](examples/workflows/trading/README.md) |
 | Can I reserve inventory and credit atomically? | [Checkout](examples/workflows/checkout/app.py) |
 | Can I correct one sample without replaying the batch? | [Inspection](examples/workflows/inspection/app.py) |
+| Can a payment wait for a better rate, and an overdraft start a cooldown? | [Payments](examples/workflows/payments/app.py) |
+| Can a large job get its turn while small ones keep arriving? | [Render farm](examples/workflows/renders/app.py) |
+| Can food and chemicals stay off the same trailer? | [Trailers](examples/workflows/trailers/app.py) |
 | Can two teams share one reservation? | [Studios](examples/workflows/studios/app.py) |
 | What happens when an invoice is paid or its grace period changes? | [Dunning](examples/workflows/dunning/app.py) |
 | Can a trial become permanent without another provider call? | [Workspaces](examples/workflows/workspaces/app.py) |
@@ -452,7 +455,7 @@ async def pay(ctx: Ctx, payment: Payment) -> str:
 To see what holds a request up, query `mw.waiting_requests`. It has one row per reason.
 
 ```sql
-SELECT workflow, row_key, action, reason, name, needs, available, place
+SELECT workflow, row_key, action, undo, reason, name, needs, available, place
 FROM mw.waiting_requests
 ORDER BY place;
 ```
@@ -464,7 +467,7 @@ ORDER BY place;
 | `missing` | A price or limit with no value. |
 | `worker` | Empty. The call only needs a free worker. |
 
-`place` is a time in milliseconds, and a lower one goes first. A refused hold has its answer, so it is not listed. `mw.pool_balances` gives the limit, use and availability of each pool key, and `mw.counter_values` gives each counter.
+`place` is a time in milliseconds, and a lower one goes first. A refused hold has its answer, so it is not listed. `undo` marks a row about the [separate balance for undoing](#limit-provider-calls), and `available` then says what is left there. `mw.pool_balances` gives the limit, use and availability of each pool key, with `undo_used` for that separate balance, and `mw.counter_values` gives each counter.
 
 ### Value each unit at its current price
 

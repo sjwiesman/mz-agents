@@ -120,24 +120,28 @@ CREATE TABLE live_fields (source text, field text);
 CREATE TABLE pools (pool text, fixed_limit bigint);
 CREATE TABLE counters (counter text);
 
--- The balance and the decision that changed it share one mirror commit.
+-- The balance and the decision that changed it share one mirror commit. Undoing
+-- a hold draws on a balance of its own, which the engine names release:pool/key.
 CREATE VIEW balances AS
-SELECT workflow AS measure, split_part(row_key, '/', 1) AS name,
+SELECT workflow AS measure, row_key LIKE 'release:%' AS undo,
+       regexp_replace(split_part(row_key, '/', 1), '^release:', '') AS name,
        substr(row_key, position('/' IN row_key) + 1) AS k, amount
 FROM mirror_heads WHERE kind = 'balances' AND amount IS NOT NULL;
 
 -- used includes held, which is what reviews and running calls might still
 -- take. A pool with a price shows its value now. It has no row while any
 -- price it needs is missing. A key of a pool with a fixed limit appears once
--- something uses it.
+-- something uses it. undo_used is what undoing holds takes. It has the same
+-- limit and does not lower available.
 CREATE VIEW pool_balances AS
-SELECT pool, pool_key, pool_limit, price, used, held, pool_limit - used AS available
+SELECT pool, pool_key, pool_limit, price, used, held, pool_limit - used AS available, undo_used
 FROM (
     SELECT name AS pool, k AS pool_key,
            coalesce(fixed_limit, max(amount) FILTER (WHERE measure = 'limit'))::numeric AS pool_limit,
            max(amount) FILTER (WHERE measure = 'price') AS price,
-           coalesce(max(amount) FILTER (WHERE measure = 'used'), 0)::numeric AS used,
-           coalesce(max(amount) FILTER (WHERE measure = 'held'), 0)::numeric AS held,
+           coalesce(max(amount) FILTER (WHERE measure = 'used' AND NOT undo), 0)::numeric AS used,
+           coalesce(max(amount) FILTER (WHERE measure = 'held' AND NOT undo), 0)::numeric AS held,
+           coalesce(max(amount) FILTER (WHERE measure = 'used' AND undo), 0)::numeric AS undo_used,
            count(*) FILTER (WHERE measure = 'unpriced') AS unpriced
     FROM balances JOIN pools ON pool = name GROUP BY name, k, fixed_limit
 ) totals
@@ -158,13 +162,16 @@ CREATE INDEX counter_key_idx ON counter_values (counter, counter_key);
 --   worker    nothing but a free worker
 --
 -- place orders the line. If available covers needs, a request with an earlier
--- place holds the difference. A decision has no action.
+-- place holds the difference. A decision has no action. undo marks what
+-- undoing a hold or a booking draws on. Its available is what is left for that.
 CREATE VIEW waiting_requests AS
-SELECT request, workflow, row_key, action, action_key, reason, name, needs, available, place
+SELECT request, workflow, row_key, action, action_key, undo, reason, name, needs,
+       CASE WHEN undo THEN pool_limit - undo_used ELSE available END AS available, place
 FROM (
     SELECT workflow AS request, encoded::jsonb->'owner'->>0 AS workflow, encoded::jsonb->'owner'->>1 AS row_key,
            nullif(encoded::jsonb->>'action', '') AS action, nullif(encoded::jsonb->>'action_key', '') AS action_key,
-           encoded::jsonb->>'reason' AS reason, nullif(row_key, '') AS name,
+           encoded::jsonb->>'reason' AS reason, nullif(regexp_replace(row_key, '^release:', ''), '') AS name,
+           row_key LIKE 'release:%' AS undo,
            nullif((encoded::jsonb->>'needs')::bigint, 0) AS needs,
            nullif((encoded::jsonb->>'place')::bigint, 0) AS place
     FROM mirror_heads WHERE kind = 'waiting' AND encoded IS NOT NULL

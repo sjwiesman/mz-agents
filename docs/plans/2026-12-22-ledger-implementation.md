@@ -135,3 +135,18 @@ The model of the passes, their test and the places carried between cuts are dele
 | 100 decisions | 2,000 | 51 ms | 44 ms |
 
 The latency target is still not met.
+
+**After phase 6, no shortcut.** `decide` used to set aside requests that nobody else in the cut could help, so they skipped the rounds. Every request now goes through the rounds, and the Lean theorem `idle` is gone. The shortcut saved little and cost more than that whenever somebody was admitted. The table gives the mean of two runs on each side, with 2,000 requests waiting on what changes.
+
+| What happens in the cut | With the shortcut | Without |
+| --- | ---: | ---: |
+| The limit moves and nobody fits | 20 ms | 22 ms |
+| The limit moves and one request fits | 96 ms | 66 ms |
+| A rate moves and stays too high | 20 ms | 17 ms |
+| The limit moves and no request can ever fit | 20 ms | 22 ms |
+
+A cut of 100 new decisions takes 38 ms instead of 40, and 100 allocations take 58 ms instead of 60.
+
+**Undo balances.** `mw.waiting_requests` names the pool and sets `undo` when a request waits for the balance that undoing draws on. `mw.pool_balances` has its use in `undo_used`. Before, the views showed an internal name and no availability.
+
+**Examples.** [Payments](../../examples/workflows/payments/app.py) waits for a rate, starts a cooldown after an overdraft and has a deadline. [Render farm](../../examples/workflows/renders/app.py) shows a place in line and a pause after failures. [Trailers](../../examples/workflows/trailers/app.py) keeps incompatible loads apart.
