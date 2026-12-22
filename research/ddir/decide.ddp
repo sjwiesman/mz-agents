@@ -1,0 +1,168 @@
+-- Which requests can go ahead when they all want the same money?
+--
+-- An account is a named running balance. A fact is a number some source
+-- maintains, such as an exchange rate. A request brings two lists. Its
+-- conditions say what must be true before it goes ahead. Its moves say
+-- what happens to the balances if it does, or if it is turned away.
+--
+-- Every condition is one inequality. Multiply facts and balances by whole
+-- numbers, add them up and compare the total with zero.
+--
+--   the rule                          the same rule as a sum
+--   Ann has drawn at most $100        drawn(Ann) + 30 - 100     <= 0
+--   the euro costs at most 120        fx(EUR) - 120             <= 0
+--   the trailer holds no chemicals    load(T, chemicals)        <= 0
+--   two people have signed            2 - signed(contract)      <= 0
+--
+-- The last line reads a balance with a minus sign. More signatures help it
+-- and fewer hurt it. Requests that await an outcome make that matter. A
+-- balance has a high side, which assumes every outstanding charge lands,
+-- and a low side, which assumes every outstanding credit reverses. A plus
+-- sign reads the high side and a minus sign reads the low side. The test
+-- is then safe however the outstanding work turns out.
+--
+-- I, O, A, F and K are the caller's identities for requests, their order,
+-- accounts, facts and business keys. Smaller (O, I) pairs go first.
+--
+-- First, how much has each lane moved by the time a request reads it?
+--
+-- One pass along a lane gives every reader the sum of earlier moves. At
+-- equal rank the reader's tag sorts first, so it never sees itself.
+--
+--   lane (drawn,Ann)   (1,A) +70    (2,B) reads    (2,B) +40    (3,C) reads
+--   running total         70           70            110           110
+func earlier_moves<I, O, L> {
+    input reads : (L, (O, I, int, int, int));   -- order, request, condition, firm bit, multiplier
+    input fired : ((L, (O, I)), int);           -- total move per request
+    let line = (reads | map((lane, (o, i, c, firm, n)) -> (lane, ((o, i), 0, (c, firm, n), 0))))
+        + (fired | map(((lane, who), n) -> (lane, (who, 1, (0, 0, 0), n))));
+    output shift = line | reduce((_, xs) ->
+            let (_, seen) = (0, xs) foldscan ((total, (((_, i), tag, (c, firm, n), amount), _)) ->
+                ((total, amount) add,
+                 (((tag, 0) eq, (total, 0) ne) all, (((i, c, firm), (n, total) mul), 1)))) in
+            seen filter)
+        | map((_, row) -> row);
+}
+
+func decide<I, O, A, F, K> {
+    input asks : (I, O);                      -- request -> order
+    input blocked : (I, ());                  -- requests the caller cannot price
+    input facts : (F, int);                   -- fact -> value, one row each
+    input balances : ((A, int), int);         -- (account, side) -> amount, zero may be absent
+    input fact_terms : (I, (int, int, F, int));     -- condition, firm bit, fact, multiplier
+    input account_terms : (I, (int, int, A, int));  -- condition, firm bit, account, multiplier
+    input moves : (I, (int, A, int, int));    -- 0 if granted or 1 if refused, account, side, amount
+    input claims : (K, I);                    -- keys a decision would bind
+    input absence : (K, I);                   -- keys the request read as missing
+
+    -- 1. What is still unknown?
+    --
+    -- A missing rate is neither good nor bad news. The request waits even if
+    -- another of its conditions already fails. A refusal could be permanent.
+    -- Only current requests count. Their terms can outlive the decision.
+    let needed = fact_terms(i, v) * asks(i, _) |- (i, v);
+    let missing = needed | map((i, (_, _, f, _)) -> (f, i));
+    let unquoted = missing - (missing(f, i) * facts(f, _) |- (f, i));
+    output unknown = (unquoted | map((_, i) -> (i, ()))) + blocked | distinct;
+    let known = asks(i, o) * !unknown(i, _) |- (i, o);
+
+    -- 2. How far is each condition from passing before anyone moves?
+    --
+    -- A firm condition refuses the request. Any other condition makes it wait.
+    --
+    --   reads    (account, side) -> (order, request, condition, firm, multiplier)
+    --   opening  (request, condition, firm) -> the sum above, absent at zero
+    let reads = account_terms | join(known, (i, ((c, firm, a, n), o)) ->
+            (((a, (n, 0) lt), (o, i, c, firm)), n))
+        | sum | map(((lane, (o, i, c, firm)), n) -> (lane, (o, i, c, firm, n)));
+    let quoted = needed | join(known, (i, ((c, firm, f, n), _)) -> (f, (i, c, firm, n)))
+        | join(facts, (_, ((i, c, firm, n), v)) -> ((i, c, firm), (n, v) mul));
+    let carried = reads | join(balances, (_, ((_, i, c, firm, n), v)) -> ((i, c, firm), (n, v) mul));
+    let opening = quoted + carried | sum;
+
+    -- 3. Who cannot be helped by anyone else in this cut?
+    --
+    -- A standing request may wait for days. Suppose every other candidate that
+    -- could help it went first and nobody else spent anything. If a condition
+    -- still fails then the request keeps waiting, and it can sit out the rounds
+    -- below. A request with a firm condition stays, because it needs an answer.
+    --
+    --   relief   (account, side) -> the most the balance could improve
+    let watched = reads | map((lane, _) -> (lane, ())) | distinct;
+    let live_moves = moves | join(known, (i, ((w, a, side, n), o)) -> ((a, side), (w, o, i, n)));
+    let useful_moves = live_moves(lane, m) * watched(lane, _) |- (lane, m);
+    let relief = useful_moves | filter(((_, side), (_, _, _, n)) ->
+            ((side, (n, 0) gt) all, ((side, 0) eq, (n, 0) lt) all) any)
+        | map((lane, (_, _, _, n)) -> (lane, n)) | sum;
+    let best = opening + (reads | join(relief, (_, ((_, i, c, firm, n), r)) -> ((i, c, firm), (n, r) mul)))
+        | sum;
+    let hopeless = best | filter((_, n) -> (n, 0) gt) | map(((i, _, _), _) -> (i, ())) | distinct;
+    let firm_asks = (needed | map((i, (_, firm, _, _)) -> (i, firm)))
+        + (account_terms | map((i, (_, firm, _, _)) -> (i, firm)))
+        | filter((_, firm) -> firm) | map((i, _) -> (i, ())) | distinct;
+    let idle = hopeless(i, _) * !firm_asks(i, _) |- (i, ());
+    let pool = known(i, o) * !idle(i, _) |- (i, o);
+
+    -- Keep only the lanes and rows that can change an answer below.
+    let pool_moves = useful_moves | map((lane, (w, o, i, n)) -> (i, (w, lane, o, n)))
+        | join(pool, (i, ((w, lane, o, n), _)) -> ((i, w), (lane, o, n)));
+    let pool_reads = reads | map((lane, (o, i, c, firm, n)) -> (i, (lane, o, c, firm, n)))
+        | join(pool, (i, ((lane, o, c, firm, n), _)) -> (lane, (o, i, c, firm, n)));
+    let pool_opening = opening | map(((i, c, firm), n) -> (i, (c, firm, n)))
+        | join(pool, (i, ((c, firm, n), _)) -> ((i, c, firm), n));
+    let pool_claims = claims | map((k, i) -> (i, k)) | join(pool, (i, (k, o)) -> (k, (o, i)));
+    let pool_absence = absence | map((k, i) -> (i, k)) | join(pool, (i, (k, o)) -> (k, (o, i)));
+
+    -- 4. Settle the rest in order.
+    --
+    -- Ann has $100. In order, A draws 70, B draws 40 and C draws 20. Anyone
+    -- refused also posts a strike.
+    --
+    --   round   refused next    why
+    --     1        none         nobody has an earlier charge yet
+    --     2        B, C         B sees 70. C sees 110.
+    --     3        B            C sees only 70 once B is out
+    --     4        B            nothing changed
+    --
+    -- An answer depends only on strictly earlier requests. Once a prefix stops
+    -- changing the next request does too, so the rounds end.
+    let rounds = loop {
+        let turned_away = refused + stalled + retry | distinct;
+        let going = pool(i, _) * !turned_away(i, _) |- (i, ());
+        let denied = refused(i, ()) * !retry(i, _) |- (i, ());
+
+        let fired = pool_moves | join((going | map((i, _) -> ((i, 0), ()))) + (denied | map((i, _) -> ((i, 1), ()))),
+                ((i, _), ((lane, o, n), _)) -> ((lane, (o, i)), n)) | sum;
+        let seen = call earlier_moves { reads = pool_reads, fired = fired };
+        let failing = pool_opening + seen::shift | sum | filter((_, n) -> (n, 0) gt);
+        let firm_failures = failing | filter(((_, _, firm), _) -> firm) | map(((i, _, _), _) -> (i, ())) | distinct;
+        let other_failures = failing | filter(((_, _, firm), _) -> (firm, 0) eq) | map(((i, _, _), _) -> (i, ())) | distinct;
+        set refused = firm_failures;
+        set stalled = other_failures(i, ()) * !firm_failures(i, _) |- (i, ());
+
+        -- A grant and a refusal both bind their keys. A waiting request binds
+        -- nothing. The later of two decisions about one key starts over.
+        let silent = stalled + retry | distinct;
+        let writes = pool_claims | map((k, (o, i)) -> (i, (k, o)));
+        let bound = writes(i, (k, o)) * !silent(i, _) |- (k, (o, i));
+        set retry = pool_claims + pool_absence | join(bound, (_, ((o, i), earlier)) -> (i, ((o, i), earlier)))
+            | filter((_, (mine, earlier)) -> (earlier, mine) lt) | map((i, _) -> (i, ())) | distinct;
+    };
+
+    output granted = rounds::going;
+    output refused = rounds::denied;
+    output conflicted = rounds::retry;
+
+    -- 5. What is everyone else waiting for?
+    --
+    -- Report each failed condition and how far it was from passing when its
+    -- turn came. An idle request missed the rounds, so give it the same view.
+    output waiting = (rounds::stalled(i, ()) * !conflicted(i, _) |- (i, ())) + idle;
+    let idle_reads = reads | map((lane, (o, i, c, firm, n)) -> (i, (lane, o, c, firm, n)))
+        | join(idle, (i, ((lane, o, c, firm, n), _)) -> (lane, (o, i, c, firm, n)));
+    let idle_seen = call earlier_moves { reads = idle_reads, fired = rounds::fired };
+    let idle_opening = opening | map(((i, c, firm), n) -> (i, (c, firm, n)))
+        | join(idle, (i, ((c, firm, n), _)) -> ((i, c, firm), n));
+    let idle_gaps = idle_opening + idle_seen::shift | sum | filter((_, n) -> (n, 0) gt);
+    output reasons = rounds::failing + idle_gaps | map(((i, c, _), n) -> (i, (c, n)));
+}

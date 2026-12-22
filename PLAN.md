@@ -8,6 +8,10 @@ Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) on `ddir-r
 
 [Resolve pinned questions in DDIR](docs/plans/2026-12-17-ddir-pinned-queries.md) separates the indexed answers needed by the worker from the dependency decisions at finish. The [tests](tests/ddir/test_pinned.py) exercise the same scalar program at interleaved assignment pins. The [wait query](src/mz_workflows/runtime/ddp/waits.ddp) imports receipts for two or more members. One member still uses direct peeks. [Measurements](docs/ddir-ephemeral-queries.md) and [lifecycle tests](tests/ddir/test_waits.py) cover the tradeoff and slot reuse. The remaining pump work includes quiescence, usage enforcement and publication.
 
+### Admission over one ledger
+
+[The proposal](docs/plans/2026-12-22-ledger-admission.md) replaces capacity checks, local allocations and budgets with one rule over shared balances. The [prototype](research/ddir/ledger.ddp) is not installed. Run `uv run pytest -q research/ddir/test_ledger.py` to compare it with a serial interpreter and with the installed booking and budget rules.
+
 ### Worker protocol v2
 
 [Implementation and measurements](docs/plans/2026-12-17-ddir-fact-stream.md) cover the breaking [worker protocol](docs/protocol.md), staged facts, assignment identity and delivery dispositions. The Python runtime and DDIR program share [one package](src/mz_workflows/runtime/). The synchronous read API is unchanged.
