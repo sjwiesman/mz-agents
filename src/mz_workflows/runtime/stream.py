@@ -9,11 +9,10 @@ from websockets.asyncio.server import ServerConnection
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import MAX_BATCH, MAX_FACTS, ProtocolError, decode, reply
-from mz_workflows.runtime.evidence import Policy, canonical_result, final_values
+from mz_workflows.runtime.evidence import Policy, Terms, canonical_result, final_values
 from mz_workflows.runtime.spans import check_question
 from mz_workflows.saga import Acquisition
 from mz_workflows.sdk.app import App, Function, encode
-from mz_workflows.sdk.policy import Quotes
 from mz_workflows.sdk.spans import SPAN, Boundary, Span, scope
 
 from .codec import Change, Term, Update
@@ -26,12 +25,12 @@ from .inputs import (
     Intent,
     LegInput,
     NodeInput,
-    Price,
     Question,
     QuoteInput,
     ReadInput,
     Reference,
     RowAnswer,
+    RuleInput,
     Stage,
     StepAnswer,
     UseSite,
@@ -236,18 +235,15 @@ class Stream:
         await self.emit("read", ReadInput(pos, request.source, request.key, row.value, row.blocked))
         return pb.Values(read_id=pos + 1, payload=row.value or None, blocked=bool(row.blocked))
 
-    async def prices(self, intent: Intent, quotes: Quotes):
-        for lane, (budget, bucket, units) in quotes.items():
-            req = intent.request
-            await self.emit(
-                "price", Price(intent.resource, req.kind, req.target, (int(lane == "provider"), budget, bucket), units)
-            )
+    async def rules(self, intent: Intent, terms: Terms):
+        for kind, term in terms:
+            await self.emit("rule", RuleInput(intent.resource, kind, intent.request.target, term))
 
     async def declare(self, frame: Grant, declaration: pb.Declaration):
         binding = self.policy.bind(frame.fn, declaration, frame.site())
         intent = frame.declarations[self.sequence] = binding.intent
         await self.emit("intent", intent)
-        await self.prices(intent, binding.quotes)
+        await self.rules(intent, binding.terms)
         for i, term in enumerate(binding.allocation or ()):
             await self.emit(
                 "quote",
@@ -317,7 +313,7 @@ class Stream:
                 0 if not record else 1 if record.success else 2,
             )
             await self.emit("observation", (group, intent))
-            await self.prices(intent, q.quotes)
+            await self.rules(intent, q.terms)
         return values
 
     @staticmethod

@@ -8,6 +8,7 @@ import psycopg
 
 from mz_workflows.runtime.install import adapter
 from mz_workflows.sdk.app import App
+from mz_workflows.sdk.rules import UNIT
 
 from .codec import Change, Update
 from .server import ROOT
@@ -29,6 +30,9 @@ def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Conn
             conn.execute(cast(LiteralString, statement))
     for c in app.capacities.values():
         conn.execute("INSERT INTO registrations VALUES (%s,%s,%s,%s)", (c.prefix, c.over.name, c.limit, c.price))
+    for view in app.views.values():
+        for field in view.fields:
+            conn.execute("INSERT INTO live_fields VALUES (%s,%s)", (view.name, field))
     if setup:
         setup(conn)
         conn.execute("SET search_path=mw")
@@ -62,8 +66,7 @@ def registration(app: App) -> Iterator[Change]:
         yield "capabilities", Update((0, action.name), (int(action.local or action.updater is not None), -1))
     for obs in app.observables.values():
         yield "capabilities", Update((1, obs.name), (0, obs.ttl_ms or -1))
-    for name, cap, window in app.limits():
-        yield "budget_policy", Update(name, (cap, window))
+    yield "constants", Update(UNIT, 1)
     for source in app.guarded_sources() | {c.over.name for c in app.capacities.values()}:
         yield "tracked", Update(source)
     for prefix, capacity in app.capacities.items():

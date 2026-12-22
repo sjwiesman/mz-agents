@@ -6,8 +6,8 @@ from time import perf_counter
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.programs import source
 from mz_workflows.runtime.server import pulse, server
-from mz_workflows.sdk.rules import UNIT, Pool, View, request
-from tests.ddir.functions.serial import INPUTS, LEDGER
+from mz_workflows.sdk.rules import UNIT, Pool
+from tests.ddir.functions.serial import INPUTS, LEDGER, View, request
 
 from .probes import summary
 

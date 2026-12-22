@@ -10,7 +10,8 @@ from typing import Any, get_args, get_origin, get_type_hints
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol.framed import digest, same
-from mz_workflows.sdk.policy import Budget, Observable, Quotes, integer, quotes, receipt_type
+from mz_workflows.sdk.policy import NO_RULES, CallRules, Observable, integer, receipt_type
+from mz_workflows.sdk.rules import ACCOUNT, LIVE_POST, POST, RELEASE, Counter, Pool, Row, Rule, Term
 from mz_workflows.sdk.spans import Transition
 
 DEFAULT_TIMEOUT_MS = 10_000
@@ -32,6 +33,11 @@ class View:
     key: str
     model: type[BaseModel]
     readiness: str | None = None
+    fields: tuple[str, ...] = ()
+
+    def live(self, key: str) -> Row:
+        """The row's live fields when the engine decides, which may differ from what the worker read."""
+        return Row(self.name, key, self.fields)
 
 
 @dataclass(frozen=True)
@@ -106,9 +112,8 @@ class Action[T, R]:
     payload: TypeAdapter[T]
     result: TypeAdapter[R]
 
-    budget: Budget | None
-    calls: Budget | None
     timeout_ms: int
+    rules: CallRules = NO_RULES
     types: tuple[Any, Any] | None = None
     updater: Callable | None = None
     remover: Callable | None = None
@@ -163,12 +168,9 @@ class Action[T, R]:
             raise ValueError("action keys must be nonempty text")
         return value, key
 
-    def bind(self, owner: str, raw: str) -> tuple[str, str, Quotes]:
+    def bind(self, raw: str) -> tuple[str, str, T]:
         value, key = self.identify(raw)
-        return digest("resource", [self.name, key]), key, self.charges(owner, value)
-
-    def charges(self, owner: str, value: T) -> Quotes:
-        return quotes(owner, value, budget=self.budget, calls=self.calls)
+        return digest("resource", [self.name, key]), key, value
 
     def outcome(self, clearing: bool) -> TypeAdapter:
         return TypeAdapter(type(None)) if clearing else self.result
@@ -259,16 +261,95 @@ class App:
         self.build = build
         self.views: dict[str, View] = {}
         self.capacities: dict[str, Capacity] = {}
+        self.pools: dict[str, Pool] = {}
+        self.counters: dict[str, Counter] = {}
         self.functions: dict[str, Function] = {}
         self.actions: dict[str, Action] = {}
         self.observables: dict[str, Observable] = {}
 
-    def view(self, name: str, key: str, model: type[BaseModel], *, readiness: str | None = None) -> View:
+    def view(
+        self,
+        name: str,
+        key: str,
+        model: type[BaseModel],
+        *,
+        readiness: str | None = None,
+        live: Iterable[str] = (),
+    ) -> View:
+        """Declare a view. A rule can use its live fields at the moment the engine decides."""
         if name.startswith("@") or name in self.views or not name or not model.model_fields:
             raise ValueError(f"invalid or duplicate input: {name}")
-        view = View(name, key, model, readiness)
+        fields = tuple(live)
+        for field in fields:
+            self._whole(model, field)
+        view = View(name, key, model, readiness, fields)
         self.views[name] = view
         return view
+
+    @staticmethod
+    def _whole(model: type[BaseModel], field: str):
+        info = model.model_fields.get(field)
+        if field.startswith("_") or info is None or info.annotation is not int:
+            raise ValueError(f"{field} must be an integer field of the view")
+
+    def _name(self, name: str):
+        if not name or "/" in name or ":" in name or name in self.pools or name in self.counters:
+            raise ValueError(f"invalid or duplicate pool or counter: {name}")
+
+    def pool(
+        self,
+        name: str,
+        *,
+        over: View | None = None,
+        limit: str | int = 0,
+        price: str | None = None,
+        window_ms: int = 0,
+        reusable: bool = False,
+    ) -> Pool:
+        """Declare something that can run out.
+
+        The limit is a number, or a field of the view in over that is read at the pool's key.
+        A pool without a limit starts empty. What a request takes comes back after window_ms,
+        or as soon as the request ends if the pool is reusable.
+        """
+        self._name(name)
+        integer(window_ms)
+        if reusable and window_ms:
+            raise ValueError("a pool is reusable or has a window")
+        if over is not None and self.views.get(over.name) is not over:
+            raise ValueError("unknown view")
+        fields = [f for f in (limit, price) if isinstance(f, str)]
+        if fields and over is None:
+            raise ValueError("a limit or price field needs a view")
+        if over is not None:
+            if not fields:
+                raise ValueError("a pool over a view needs a limit or price field")
+            for field in fields:
+                self._whole(over.model, field)
+                if field not in over.fields:
+                    raise ValueError(f"declare {field} in the live= fields of {over.name}")
+        if isinstance(limit, int):
+            integer(limit)
+        self.pools[name] = Pool(name, over, limit, price, window_ms, reusable)
+        return self.pools[name]
+
+    def counter(self, name: str, *, window_ms: int = 0) -> Counter:
+        """Declare something to count. Each addition lasts for window_ms, or forever."""
+        self._name(name)
+        integer(window_ms)
+        self.counters[name] = Counter(name, window_ms)
+        return self.counters[name]
+
+    def call_terms(self, call: Action | Observable, *args: Any, release: bool = False) -> list[Term]:
+        """Evaluate the rules of one exact request and check that they use only registered names."""
+        terms = call.rules.terms(*args, release=release)
+        for term in terms:
+            account = term.name if term.part in (ACCOUNT, POST, LIVE_POST) else None
+            if account is not None:
+                name = account.removeprefix(RELEASE).split("/", 1)[0]
+                if name not in self.pools and name not in self.counters:
+                    raise ValueError(f"unknown pool or counter: {name}")
+        return terms
 
     def capacity(self, *, over: View | Observable[int], limit: str | None = None, price: str | None = None) -> Capacity:
         if isinstance(over, View):
@@ -280,8 +361,8 @@ class App:
         else:
             if self.observables.get(over.name) is not over or limit is not None:
                 raise ValueError("expected a registered quantity observable without a limit field")
-            if over.ttl_ms is None or over.calls is not None:
-                raise ValueError("quantity reads require a TTL and cannot use a call budget")
+            if over.ttl_ms is None or over.rules.policy is not None:
+                raise ValueError("quantity reads require a TTL and cannot have rules")
             hints = get_type_hints(over.body)
             args = tuple(hints[k] for k in inspect.signature(over.body).parameters)
             if args != (str,) or hints["return"] is not int:
@@ -331,7 +412,7 @@ class App:
             if applied_by and (not applied_by.types or applied_by.types[0] != payload):
                 raise ValueError("allocation and provider must take the same target")
             target = TypeAdapter(payload)
-            action = Action(name, key, None, target, target, None, None, 0, allocation=body, applied_by=applied_by)
+            action = Action(name, key, None, target, target, 0, allocation=body, applied_by=applied_by)
             self.actions[name] = action
             return action
 
@@ -377,8 +458,17 @@ class App:
         version: str = "1",
         ttl_ms: int | None = None,
         timeout_ms: int = DEFAULT_TIMEOUT_MS,
-        calls: Budget | None = None,
+        rules: Callable[..., Iterable[Rule]] | None = None,
+        defer_ms: int = 0,
+        reserve_after_ms: int | None = 0,
     ):
+        """Register a read-only provider call.
+
+        rules takes the same arguments as the call. The call waits until they all pass. It
+        lines up as if it arrived defer_ms later, and holds its place against later calls
+        once it has waited reserve_after_ms. None never holds a place.
+        """
+        policy = CallRules(rules, defer_ms, reserve_after_ms)
         if ttl_ms is not None:
             integer(ttl_ms, minimum=1)
         integer(timeout_ms, minimum=1)
@@ -403,7 +493,7 @@ class App:
                 TypeAdapter(receipt_type(hints["return"])),
                 ttl_ms,
                 timeout_ms,
-                calls,
+                policy,
             )
             self.observables[name] = obs
             return obs
@@ -414,10 +504,13 @@ class App:
         self,
         *,
         key: Callable[[Any], str],
-        budget: Budget | None = None,
-        calls: Budget | None = None,
         timeout_ms: int = DEFAULT_TIMEOUT_MS,
+        rules: Callable[..., Iterable[Rule]] | None = None,
+        defer_ms: int = 0,
+        reserve_after_ms: int | None = 0,
     ):
+        """Register an external write. rules, defer_ms and reserve_after_ms work as for observable."""
+        policy = CallRules(rules, defer_ms, reserve_after_ms)
         integer(timeout_ms, minimum=1)
 
         def register(body) -> Action:
@@ -432,9 +525,8 @@ class App:
                 create,
                 TypeAdapter(args[0]),
                 TypeAdapter(result),
-                budget,
-                calls,
                 timeout_ms,
+                policy,
                 (args[0], result),
             )
             self.actions[name] = action
@@ -599,15 +691,6 @@ class App:
                 sources.update(self.guard_sources(fn))
         return sources
 
-    def limits(self):
-        limits = {}
-        for b in [a.budget for a in self.actions.values()] + [
-            f.calls for f in (*self.actions.values(), *self.observables.values())
-        ]:
-            if b and limits.setdefault(b.name, (b.limit, b.window_ms)) != (b.limit, b.window_ms):
-                raise ValueError("inconsistent limits for shared budget")
-        return [(name, *values) for name, values in sorted(limits.items())]
-
     def applications(self) -> list[tuple[str, str]]:
         pairs = []
         for allocation in self.actions.values():
@@ -620,7 +703,9 @@ class App:
 
     @property
     def manifest(self) -> str:
-        views = [[v.name, v.key, v.model.model_json_schema(), v.readiness] for _, v in sorted(self.views.items())]
+        views = [
+            [v.name, v.key, v.model.model_json_schema(), v.readiness, v.fields] for _, v in sorted(self.views.items())
+        ]
         functions = [
             [
                 f.name,
@@ -644,8 +729,7 @@ class App:
                 a.payload.json_schema(),
                 a.result.json_schema(),
                 a.timeout_ms,
-                a.budget and a.budget.name,
-                a.calls and a.calls.name,
+                a.rules.signature,
             ]
             for _, a in sorted(self.actions.items())
         ]
@@ -657,11 +741,16 @@ class App:
                 o.timeout_ms,
                 o.args.json_schema(),
                 o.result.json_schema(),
-                o.calls and o.calls.name,
+                o.rules.signature,
             ]
             for _, o in sorted(self.observables.items())
         ]
-        manifest = [self.build, views, functions, actions, observables, self.limits()]
+        pools = [
+            [p.name, p.over.name if p.over else None, p.limit, p.price, p.window_ms, p.reusable]
+            for _, p in sorted(self.pools.items())
+        ]
+        counters = [[c.name, c.window_ms] for _, c in sorted(self.counters.items())]
+        manifest = [self.build, views, functions, actions, observables, pools, counters]
         local = sorted(a.name for a in self.actions.values() if a.local)
         if self.capacities or local:
             manifest.extend([sorted(self.capacities), local])
@@ -676,4 +765,4 @@ class App:
                     if inspect.isfunction(fn.allocation)
                 )
             )
-        return digest("json-v7", manifest)
+        return digest("json-v8", manifest)

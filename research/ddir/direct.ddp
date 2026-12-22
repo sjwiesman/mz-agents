@@ -53,13 +53,13 @@ let wire_ranges = input "ranges" : (Ticket, (Question, Span, BoundaryInput, int)
     | map((t, (q, s, b, gap)) -> (t, (q, s, b, gap, 0)));
 
 -- A declaration and a use have different positions. Keep operation IDs on
--- the uses. Attach acquisition evidence, quantity quotes and prices to the
+-- the uses. Attach acquisition evidence, quantity quotes and rules to the
 -- question whose proof will replace them.
 let wire_receipt_uses = input "receipt_uses" : ((Ticket, Question, int), (int, Text));
 let wire_intents = input "intents" : (Ticket, (Question, WireIntent));
 let wire_compensations = input "compensations" : (Ticket, (Question, Text, Json, Acquisition));
 let wire_quotes = input "quotes" : (Ticket, (Question, QuoteInput));
-let wire_costs = input "costs" : (Ticket, (Question, Price));
+let wire_rules = input "rules" : (Ticket, (Question, RuleInput));
 
 -- 3. What does the harness observe?
 --

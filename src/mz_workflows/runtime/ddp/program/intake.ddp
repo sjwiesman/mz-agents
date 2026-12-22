@@ -98,7 +98,7 @@ struct BranchValue = { label: Text, value: Json };
 -- outer shape, AssignmentId -> (ordinal, handle, payload). Tagging before
 -- union means an end and a read claiming the same ordinal remain detectable.
 enum Fact = EndFact EndSite | SpanFact SpanSite | LinkFact LinkSite | HitFact HitSite
-    | ReadFact ReadInput | IntentFact WireIntent | PriceFact Price | QuoteFact QuoteInput
+    | ReadFact ReadInput | IntentFact WireIntent | RuleFact RuleInput | QuoteFact QuoteInput
     | HiddenFact (WaitGroup, int) | UseFact (WaitGroup, UseSite) | ObservationFact (WaitGroup, WireIntent) | ReverseFact Reversal | FinalFact DecisionSite | CachedFact CachedSpan | RepeatedFact RepeatedRead | ItemFact ItemValue
     | LegFact LegInput | BranchFact BranchValue;
 
@@ -124,7 +124,7 @@ let repeated_reads = input "reread" : (AssignmentId, (int, Text, RepeatedRead))
 let cached_spans = input "cached_span" : (AssignmentId, (int, Text, CachedSpan))
     | map((id, (i, h, v)) -> (id, (i, h, v inject CachedFact)));
 
--- Data and declarations. One action declaration can produce several prices
+-- Data and declarations. One action declaration can produce several rules
 -- or allocation terms. These extra rows have their own ordinals even though
 -- they came from one worker fact.
 let reading = input "read" : (AssignmentId, (int, Text, ReadInput))
@@ -136,13 +136,13 @@ let declaring = input "intent" : (AssignmentId, (int, Text, WireIntent))
 --
 --   reading      actual read or a record of a blocked lookup
 --   declaring    one complete request at the declaration position
---   charges_in   budget prices for an external service
+--   rules_in     what an external call needs and uses
 --   amounts_in   units per partition for a local operation
 --
 -- A single cart can consume seats in two partitions. Both quantities need
 -- the same call handle, even though their ordinals must differ.
-let charges_in = input "price" : (AssignmentId, (int, Text, Price))
-    | map((id, (i, h, v)) -> (id, (i, h, v inject PriceFact)));
+let rules_in = input "rule" : (AssignmentId, (int, Text, RuleInput))
+    | map((id, (i, h, v)) -> (id, (i, h, v inject RuleFact)));
 let amounts_in = input "quote" : (AssignmentId, (int, Text, QuoteInput))
     | map((id, (i, h, v)) -> (id, (i, h, v inject QuoteFact)));
 
@@ -191,7 +191,7 @@ let choices_in = input "branch" : (AssignmentId, (int, Text, BranchValue))
 -- would lose everything. Reading only the old one would drop ordinal 4.
 var inbox : (AssignmentId, (int, Text, Fact));
 let arrived = repeated_reads + cached_spans + endings + intervals_in + linking + hits_in + reading + declaring
-    + charges_in + amounts_in + withholding + observing + using_receipt + inverse_sites + deciding + items_in + legs_in + choices_in;
+    + rules_in + amounts_in + withholding + observing + using_receipt + inverse_sites + deciding + items_in + legs_in + choices_in;
 let staged = inbox + (arrived(id, v) * evaluating(id, _) |- (id, v));
 set inbox = staged(id, v) * !wire_done(id, _) |- (id, v);
 
@@ -336,14 +336,14 @@ let wire_receipt_uses = consumed_sites((t, h), (p, d, op, status, _)) * live_sit
     |- ((t, q, d), (p, op, status)) | filter((_, (_, _, s)) -> (s, 0) ne)
     | map((k, (p, op, _)) -> (k, (p, op)));
 
--- Prices and quantities travel with the selected question. For an inverse,
+-- Rules and quantities travel with the selected question. For an inverse,
 -- recover the acquisition from the earned forward site and pair it with
 -- the inverse's own resource and target. No worker-supplied receipt can
 -- stand in for that acquisition.
-let wire_costs = completed_stream((t, h), (_, PriceFact(v))) * live_sites((t, h), q) |- (t, (q, v));
+let wire_rules = completed_stream((t, h), (_, RuleFact(v))) * live_sites((t, h), q) |- (t, (q, v));
 let wire_quotes = completed_stream((t, h), (_, QuoteFact(v))) * live_sites((t, h), q) |- (t, (q, v));
 
---   wire_costs          ticket -> (question, Price)
+--   wire_rules          ticket -> (question, RuleInput)
 --   wire_quotes         ticket -> (question, QuoteInput)
 --   acquisitions_at     (call, forward site) -> Acquisition
 --   wire_compensations  ticket -> (question, resource, target, acquisition)
@@ -379,4 +379,4 @@ let wire_branches = completed_stream((t, h), (_, BranchFact(v))) * selected_site
 --   stream.py     stages typed facts under that ID, then supplies a finish
 --   validation    checks the completed stream and returns accepted_stream
 --   resolver      receives tickets and their assigned owners
---   nodes, receipts, budgets, allocations and admission consume wire_* rows
+--   nodes, receipts, ledger, allocations and admission consume wire_* rows

@@ -10,7 +10,7 @@ Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) on `ddir-r
 
 ### Admission over one ledger
 
-The [implementation plan](docs/plans/2026-12-22-ledger-implementation.md) replaces capacity checks, local allocations and budgets with one rule over shared balances. The [design](docs/plans/2026-12-22-ledger-admission.md) gives the API. [decide](src/mz_workflows/runtime/ddp/functions/decide.ddp) and the [policy compiler](src/mz_workflows/sdk/rules.py) are not wired into the runtime yet. Run `uv run pytest -q tests/ddir/functions/test_ledger.py` to compare the rule with a serial interpreter.
+The [implementation plan](docs/plans/2026-12-22-ledger-implementation.md) replaces capacity checks, local allocations and budgets with one rule over shared balances. The [design](docs/plans/2026-12-22-ledger-admission.md) gives the API. Provider calls use it through [ledger.ddp](src/mz_workflows/runtime/ddp/program/ledger.ddp). Final decisions and local allocations still use the capacity rules. Run `uv run pytest -q tests/ddir/test_calls.py` for the runtime behavior. Run `uv run pytest -q tests/ddir/functions/test_ledger.py` to compare the rule with a serial interpreter.
 
 ### Worker protocol v2
 
@@ -36,7 +36,7 @@ The [CLI test](tests/ddir/test_cli.py) runs install, run, serve and maintain in 
 
 ### Stage 4
 
-[Receipts](src/mz_workflows/runtime/ddp/program/receipts.ddp) attach observations and actions to the graph. [Offers](src/mz_workflows/runtime/ddp/program/providers.ddp) require current authority at dispatch and a second check before send. [Delivery tests](tests/ddir/test_providers.py) withdraw an owner on both sides of that check, share a rolling budget across two workers and expire a cached observation on an idle source. Run the [invoices demo](examples/workflows/invoices/demo.py) to exercise timer moves and receipt reuse. The [README](README.md#where-ddir-differs-from-sql) describes conservative budget arbitration and the remaining gaps.
+[Receipts](src/mz_workflows/runtime/ddp/program/receipts.ddp) attach observations and actions to the graph. [Offers](src/mz_workflows/runtime/ddp/program/providers.ddp) require current authority at dispatch and a second check before send. [Delivery tests](tests/ddir/test_providers.py) withdraw an owner on both sides of that check, share a pool across two workers, raise a live limit under a waiting call and expire a cached observation on an idle source. Run the [invoices demo](examples/workflows/invoices/demo.py) to exercise timer moves and receipt reuse. The [README](README.md#where-ddir-differs-from-sql) describes the order in which calls start and the remaining gaps.
 
 ### Stage 5
 

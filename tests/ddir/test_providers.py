@@ -3,9 +3,10 @@
 import asyncio
 
 import pytest
+from pydantic import BaseModel
 
 from examples.sandbox import sandbox
-from mz_workflows import App, Budget, Ctx
+from mz_workflows import App, Ctx
 from mz_workflows.runtime import engine
 from research.ddir import direct
 from tests.ddir.test_quote import Order
@@ -66,7 +67,9 @@ def test_budget_window(mz):
         source = app.view("app.orders", "id", Order)
         calls = []
 
-        @app.observable(calls=Budget("requests", 1, 800))
+        requests = app.pool("requests", limit=1, window_ms=800)
+
+        @app.observable(rules=lambda zone: [requests.take("all", 1)])
         async def ask(zone: str) -> str:
             calls.append(zone)
             return zone
@@ -82,6 +85,50 @@ def test_budget_window(mz):
             assert rows[1][0] >= rows[0][1] + 800
             await demo.expect({"choose:A": "West", "choose:B": "East"})
             assert sorted(calls) == ["East", "West"]
+
+    asyncio.run(run())
+
+
+def test_raising_a_live_limit_starts_a_waiting_call(mz):
+    """The limit is read at the decision. Changing it never reruns the workflow."""
+
+    class Plan(BaseModel):
+        id: str
+        tokens: int
+
+    def seed(db):
+        setup(db)
+        db.execute("CREATE TABLE app.plans(id text,tokens int)")
+        db.execute("INSERT INTO app.plans VALUES ('free',5)")
+
+    async def run():
+        app = App("live")
+        source = app.view("app.orders", "id", Order)
+        plans = app.view("app.plans", "id", Plan, live=["tokens"])
+        tokens = app.pool("tokens", over=plans, limit="tokens", window_ms=60_000)
+        calls, runs = [], []
+
+        @app.observable(rules=lambda zone: [tokens.take("free", 6)])
+        async def ask(zone: str) -> str:
+            calls.append(zone)
+            return zone
+
+        @app.workflow(over=source, observes=[ask])
+        async def choose(ctx: Ctx, order: Order) -> str:
+            runs.append(order.zone)
+            return await ctx.observe(ask, order.zone)
+
+        async with sandbox(app, seed) as demo, asyncio.timeout(20):
+            while not runs:
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(1)
+            assert not calls
+            before = len(runs)
+            demo.db.execute("UPDATE app.plans SET tokens = 6")
+            await demo.expect({"choose:A": "West"})
+            assert calls == ["West"]
+            # One more run consumes the answer.
+            assert len(runs) == before + 1
 
     asyncio.run(run())
 

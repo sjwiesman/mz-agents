@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import ActionCtx, App, Budget, Ctx, EffectFailed, Saga
+from mz_workflows import ActionCtx, App, Ctx, EffectFailed, Saga
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.codec import Update
@@ -100,9 +100,9 @@ def test_saga_provenance_and_refusal():
     app = App("commands")
     commands = app.view("app.commands", "id", Command)
     calls = []
-    capacity = Budget("shared", 10, 1000, partition=lambda owner, target: f"{owner}/{target}", units=len)
+    shared = app.pool("shared", limit=10, window_ms=1000)
 
-    @app.action(key=str, calls=capacity, budget=capacity)
+    @app.action(key=str, rules=lambda name: [shared.take(name, len(name))])
     async def provision(name: str) -> int:
         return len(name)
 
@@ -131,7 +131,9 @@ def test_saga_provenance_and_refusal():
     assert [f.compensate for f in relay.facts if f.HasField("compensate")] == [1]
     inverse = relay.values("intent")[-1].request
     assert relay.values("reverse") == [(4, 0)]
-    assert [price[3][0] for price in relay.values("price")] == [0, 1, 0, 1, 1]
+    # The inverse is charged for the original target, on a balance the forward actions never touch.
+    held = [v.rule[2:4] for v in relay.values("rule") if v.rule.event == "held"]
+    assert held == [("shared/abc", 3), ("shared/3", 1), ("release:shared/abc", 3)]
     request = pb.Act(operation="undo", owner=job.owner, key="a", action=inverse.name, target=inverse.target)
     assert asyncio.run(perform(app, pb.Frame(act=request))).result == "null"
     assert calls == [(ActionCtx("undo", job.owner, "abc"), 3)]

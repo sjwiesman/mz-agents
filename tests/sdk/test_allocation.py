@@ -1,8 +1,7 @@
-"""Try the proposed surface using pure business functions and the existing provider quote contract."""
+"""Try the proposed surface using pure business functions."""
 
 import pytest
 
-from mz_workflows.sdk.policy import quotes
 from tests.reference.allocation import Change, Ctx
 from tests.reference.capacity_examples import (
     Order,
@@ -14,7 +13,6 @@ from tests.reference.capacity_examples import (
     fulfill,
     sell,
     stock,
-    tokens,
     transfer,
 )
 
@@ -45,7 +43,3 @@ def test_price_changes_affect_booked_positions_only():
     assert sell.key("X") not in held.allocation.changes
     assert booked.allocation.changes[buy.key("X")].value(12) == (60, 60)
     assert booked.allocation.changes[sell.key("X")].value(12) == (0, -60)
-
-
-def test_token_estimates_use_existing_provider_quotes():
-    assert quotes("worker", "tenant", 60, calls=tokens) == {"provider": ("tokens", "tenant", 60)}

@@ -327,5 +327,5 @@ let offers = options - local_offers + sampling;
 --   admission     supplies preliminary balances after permanent decisions
 --   receipts      reads the next local record and checks watched refusals
 --   samples       tracks purchases that can change physical inventory
---   budgets       receives the remaining external offers
+--   ledger        receives the remaining external offers
 --   pump          follows balances, allocations and the history in delivery

@@ -23,10 +23,10 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | How a caller follows a repair | A repair writes new parent proofs with new child IDs. | An edge holds the scoped question and the exact answer consumed. When a child returns the same answer, DDIR revalidates the edge directly. |
 | How state expires | Maintenance deletes obsolete engine records in Materialize. | [Proofs and witnesses](src/mz_workflows/runtime/ddp/program/nodes.ddp) are replaced in the dataflow. The runtime trims lookup history through the oldest outstanding pin. |
 | What survives suspension | A prior complete graph can keep a disconnected loop suffix available for reuse. | DDIR keeps reachable nodes and the last complete value. A detached suffix may need to run again. The SDK discovers the children of a changed range. [DDIR](src/mz_workflows/runtime/ddp/program/nodes.ddp) composes their verified boundaries. |
-| What reserves an operation | A winning proposal creates an open operation in SQL. | A [worker assignment](src/mz_workflows/runtime/ddp/program/assignment.ddp) holds the resource and its budget. [DDIR](src/mz_workflows/runtime/ddp/program/delivery.ddp) rechecks the exact offer at a fresh source cut. Only the original slot and epoch can settle it. A skipped offer leaves no delivery log entry. |
+| What reserves an operation | A winning proposal creates an open operation in SQL. | A [worker assignment](src/mz_workflows/runtime/ddp/program/assignment.ddp) holds the resource and what the call takes from each pool. [DDIR](src/mz_workflows/runtime/ddp/program/delivery.ddp) rechecks the exact offer at a fresh source cut. Only the original slot and epoch can settle it. A skipped offer leaves no delivery log entry. |
 | When a step seals | A separate dispatch checks authority and copies the step result. | The [graph](src/mz_workflows/runtime/ddp/program/graph.ddp) seals a valid step in the cut that accepts its proof. There is no additional dispatch window for cancellation. |
 | How local receipts arrive | A reservation and settlement pass through the SQL prefix. | An allocation changes balances and publishes history at the closing cut. Its receipt becomes visible one millisecond later, alongside any source changes at that time. |
-| How many calls can start | Multiple calls can win against the same budget in one batch. | [Budget checks](src/mz_workflows/runtime/ddp/program/budgets.ddp) admit at most one new call per shared lane per epoch. Independent lanes can start together. A promotion occupies a slot without contacting a provider. |
+| How many calls can start | Multiple calls can win against the same budget in one batch. | [The ledger](src/mz_workflows/runtime/ddp/program/ledger.ddp) starts every call whose rules pass, in order of arrival. A call that must wait keeps its place against later calls. A promotion occupies a slot without contacting a provider. |
 | How admission is ordered | One SQL prefix orders protected inputs, settlements and capacity tickets. | [Admission](src/mz_workflows/runtime/ddp/program/admission.ddp) applies source revisions and prior review outcomes first. It then resolves final tickets in arrival order. [Local allocations](src/mz_workflows/runtime/ddp/program/allocations.ddp) follow in resource order, one winner per partition per cut. Disjoint requests can win together. |
 | When a decision can retry | Missing supply installs a witness on that partition. | An unpriced final request parks until a guarded source changes. An unrelated edit can cause an extra evaluation. A declined hold watches its quoted partitions. A declined commit stays final. |
 | How a stock sample retires purchases | A sample may retire a covered prefix and stay unavailable until a later clean read. | [Sampling](src/mz_workflows/runtime/ddp/program/samples.ddp) discards the entire count if a purchase overlaps. A new count must start after every settlement it retires. The balance disappears while a purchase is in flight. |
@@ -41,7 +41,7 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 
 **Example.** A quote waits for a worker at epoch 10. West costs $4 when a worker takes it at 12. West rises to $5 at 13. Even a fetch sent after that change reads $4 at 12. The $12 quote for three boxes can win its write but fails the live evidence check. The next invocation publishes $15. [Run this scenario](tests/ddir/test_quote.py) with `MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_quote.py`.
 
-**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal, timers, `compute`, `step`, incremental loops and workflow output dependencies. It also runs `observe`, TTLs, rolling budgets, `maintain`, `commit`, promotion, undo and SDK sagas. It supports final decisions, atomic pages, review outcomes, capacity and sampled stock. These [admission tests](tests/ddir/test_admission.py) cover competing tickets, a one-epoch vote, a withdrawn order and an input that changes and changes back. The examples run with scripted model replies in CI. Use a fresh installation for each run. The public projections cover these examples. Internal SQL tables and diagnostic columns from the reference engine are unavailable.
+**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal, timers, `compute`, `step`, incremental loops and workflow output dependencies. It also runs `observe`, TTLs, call rules, `maintain`, `commit`, promotion, undo and SDK sagas. It supports final decisions, atomic pages, review outcomes, capacity and sampled stock. These [admission tests](tests/ddir/test_admission.py) cover competing tickets, a one-epoch vote, a withdrawn order and an input that changes and changes back. The examples run with scripted model replies in CI. Use a fresh installation for each run. The public projections cover these examples. Internal SQL tables and diagnostic columns from the reference engine are unavailable.
 
 ## Run the first workflow
 
@@ -70,7 +70,7 @@ Start with the [shared types](src/mz_workflows/runtime/ddp/types.ddp). An `Owner
 1. [Check source revisions](src/mz_workflows/runtime/ddp/program/resolver.ddp) and [identify ready rows](src/mz_workflows/runtime/ddp/program/inputs.ddp).
 2. [Reconcile stock](src/mz_workflows/runtime/ddp/program/samples.ddp) and [bind permanent decisions](src/mz_workflows/runtime/ddp/program/admission.ddp).
 3. [Attach nodes](src/mz_workflows/runtime/ddp/program/nodes.ddp), [compare receipts](src/mz_workflows/runtime/ddp/program/receipts.ddp) and [find the first stale read](src/mz_workflows/runtime/ddp/program/graph.ddp).
-4. [Find authorized operations](src/mz_workflows/runtime/ddp/program/providers.ddp), [apply local changes](src/mz_workflows/runtime/ddp/program/allocations.ddp) and [check rolling budgets](src/mz_workflows/runtime/ddp/program/budgets.ddp).
+4. [Find authorized operations](src/mz_workflows/runtime/ddp/program/providers.ddp), [apply local changes](src/mz_workflows/runtime/ddp/program/allocations.ddp) and [decide which calls can start](src/mz_workflows/runtime/ddp/program/ledger.ddp).
 5. [Assign free workers](src/mz_workflows/runtime/ddp/program/assignment.ddp). The [intake](src/mz_workflows/runtime/ddp/program/intake.ddp) stages facts until a fenced finish. [Dispatch](src/mz_workflows/runtime/ddp/program/dispatch.ddp) emits evaluation, service and delivery commands.
 
 To trace a read, follow the `read` input from [the worker relay](src/mz_workflows/runtime/stream.py) through `intake.ddp`. The relay sends a tuple in `ReadInput` field order. Once [validation](src/mz_workflows/runtime/ddp/program/validation.ddp) accepts the reply, `wire_evidence` carries the read into `nodes.ddp`. The dataflow turns it into `Present`, `Missing` or `Blocked`. In `graph.ddp`, `same_absence` matches only a saved `Missing` read whose key remains unoccupied. A JSON `null` is a present value.
@@ -212,12 +212,14 @@ Use `await ctx.compute(fn, *args)` to track a helper independently. Use `await c
 Register a read-only provider with `@app.observable`. The worker calls it separately from the pure workflow. A miss suspends the caller. For example, an app with a registered `invoices` view and an async `lookup_rate` provider can use the same helper for a current quote and a frozen quote.
 
 ```python
-from mz_workflows import Budget
-
-rates = Budget("rates", limit=100, window_ms=60_000)
+rates = app.pool("rates", limit=100, window_ms=60_000)
 
 
-@app.observable(version="1", ttl_ms=60_000, calls=rates, timeout_ms=5000)
+def one_call(po: str):
+    yield rates.take("all", 1)
+
+
+@app.observable(version="1", ttl_ms=60_000, rules=one_call, timeout_ms=5000)
 async def rate(po: str) -> int:
     return await lookup_rate(po)
 
@@ -488,7 +490,32 @@ Run `uv run python -m examples.workflows.warehouse.demo` to buy two items, then 
 
 ## Bound provider work
 
-Use `budget=` on an action for a rolling business limit and `calls=` on an action or observation to meter provider attempts. The same budget name shares capacity within its lane. By default one request costs one unit in a common partition. Supply `partition=lambda owner, request: request.vendor` and `units=lambda request: request.cents` to limit business value per vendor. For observations the functions receive the observation arguments, with the owner prepended only for partitioning. Use exact nonnegative integers.
+### Limit provider calls
+
+Give an action or observation `rules=` to say what must be true before a call starts and what it uses. The function takes the same arguments as the call. It yields rules and never sees a live value, because the engine fills those in when it decides.
+
+```python
+plans = app.view("app.plans", "team", Plan, live=["tokens"])
+tokens = app.pool("tokens", over=plans, limit="tokens", window_ms=60_000)
+sessions = app.pool("sessions", limit=8, reusable=True)
+failures = app.counter("failures", window_ms=10_000)
+
+
+def call_rules(team: str, prompt: str):
+    yield tokens.take(team, 2_000, estimate=True)
+    yield sessions.take("model", 1)
+    yield wait_for(failures.count("model") <= 3)
+    yield failures.add("model", when="failed")
+```
+
+A pool is something that can run out. Its limit is a number, or a field of a view that you list in `live=`. What a call takes comes back after `window_ms`, or when the call ends if the pool is `reusable`. A pool with neither never gives anything back. A counter adds up events such as failures.
+
+- All rules must pass together, and then the call takes everything at once. It holds that amount from the moment a worker starts it.
+- `estimate=True` reserves an upper bound. The usage the provider reports with `Measured` replaces it, and a missing report bills the whole estimate. All estimates of one call must be equal, because a reply reports one number. Any other take stands even if the call fails.
+- Calls line up in order of arrival. A waiting call keeps its place, so later calls cannot starve it. A call that could never fit holds no place. Use `defer_ms` to line up as if the call arrived later, and `reserve_after_ms` to hold a place only after a wait. `None` never holds one.
+- A provider call waits until its rules pass. It cannot be refused, so `require` and `otherwise` are errors here. Use `wait_for`.
+- Raising a limit starts waiting calls without running the workflow again. A missing or malformed limit makes calls wait.
+- Releasing a hold must work even if the pool is used up. An undo draws on a separate balance with the same limit and window. It takes nothing from a pool that never gives anything back.
 
 Same-pin requests can share the remaining capacity. A winning reservation charges all applicable lanes at once. Cache hits and skipped deliveries cost nothing. Return `Measured(value, units)` with annotation `Measured[T]` to settle actual usage. A provider must stay within its reservation. Completed charges expire from settlement time. Clearing a maintained resource uses separate provider capacity.
 
@@ -553,7 +580,7 @@ A tool without a handler stages a proposal. Validate the decision and proposal s
 
 `Limits` bounds turns, calls, proposals and the serialized request size. A final answer on the last turn succeeds. A tool request there fails before the tool runs. History defaults to all exchanges. Choose `history=4` for just the four most recent completed tool exchanges, or zero for none. Omitted exchanges remain dependencies of the reached prefix. Full history increases both prompt and storage costs. See the [scaling results](docs/plans/2026-12-13-scaling.md) for the measured costs and remaining SQL overhead.
 
-`decision.units` sums the usage in the selected answers. Enforce spending across runs and specialists with a shared `Budget` on the model observables. The default charge counts attempts. For token accounting, reserve an upper bound with `units=` on the budget and return `Measured(reply, reply.units)` from a provider annotated `Measured[Reply]`. A cache hit adds no provider charge. A per-run turn limit alone cannot bound repeated decisions.
+`decision.units` sums the usage in the selected answers. Enforce spending across runs and specialists with a shared pool in the `rules=` of the model observables. For token accounting, take an upper bound with `estimate=True` and return `Measured(reply, reply.units)` from a provider annotated `Measured[Reply]`. A cache hit adds no provider charge. A per-run turn limit alone cannot bound repeated decisions.
 
 ## Run an application
 

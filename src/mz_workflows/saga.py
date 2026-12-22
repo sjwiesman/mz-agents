@@ -8,7 +8,6 @@ from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, View
-from mz_workflows.sdk.policy import Quotes, quotes
 from mz_workflows.sdk.worker import Ctx, EffectHandle
 
 
@@ -36,14 +35,6 @@ class Acquisition(BaseModel):
     receipt: str
 
 
-class Compensation(Action[Acquisition, None]):
-    def charges(self, owner: str, value: Acquisition) -> Quotes:
-        """Meter the original target without repeating the business charge."""
-        assert self.inverse_of
-        target = self.inverse_of.payload.validate_json(value.target, strict=True)
-        return quotes(owner, target, calls=self.calls)
-
-
 def inverse(action: Action) -> Action:
     async def perform(ctx: ActionCtx, acquired: Acquisition):
         _, key = action.identify(acquired.target)
@@ -51,14 +42,12 @@ def inverse(action: Action) -> Action:
         assert undo
         return await undo(ActionCtx(ctx.id, ctx.owner, key), action.result.validate_json(acquired.receipt, strict=True))
 
-    return Compensation(
+    return Action(
         action.name + "$compensate",
         lambda a: a.operation,
         perform,
         TypeAdapter(Acquisition),
         TypeAdapter(type(None)),
-        None,
-        action.calls,
         action.timeout_ms,
         inverse_of=action,
     )

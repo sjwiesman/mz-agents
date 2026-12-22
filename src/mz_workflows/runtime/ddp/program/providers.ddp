@@ -286,5 +286,5 @@ let local_offers = options | map((r, Offer {
 --   graph and nodes   tell us which owners decided and which sites can act
 --   receipts          indexes declarations, active state and refusals
 --   intake            cites the acquisitions used by a saga
---   allocations       handles local_offers and routes the rest to budgets
+--   allocations       handles local_offers and routes the rest to ledger
 --   delivery          compares an assigned offer with the current one

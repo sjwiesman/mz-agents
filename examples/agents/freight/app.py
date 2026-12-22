@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from examples.agents import provider
-from mz_workflows import App, Budget, Continue, Ctx, Stop
+from mz_workflows import App, Continue, Ctx, Stop
 from mz_workflows.agents import Agent, Limits, Reply, Request, run_agent
 
 
@@ -51,7 +51,14 @@ lanes = app.view("app.lanes", "lane", Lane)
 queue = app.view("app.ranked_loads", "position_key", Candidate)
 
 
-@app.observable(version=provider.VERSION, calls=Budget("carrier_terms", 8, 600_000), timeout_ms=provider.TIMEOUT_MS)
+requests = app.pool("requests", limit=8, window_ms=600_000)
+
+
+def one_request(request: Request):
+    yield requests.take("carrier_terms", 1)
+
+
+@app.observable(version=provider.VERSION, rules=one_request, timeout_ms=provider.TIMEOUT_MS)
 async def model(request: Request) -> Reply:
     return await provider.complete(request)
 

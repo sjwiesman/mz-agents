@@ -63,19 +63,19 @@ let copies = transfers_due | filter((_, (_, _, a : Offer)) -> (a.request.kind, (
     | map((id, (op, r, a : Offer)) -> (id, (op, r, a, a.receipt inject Success, a.prior)));
 
 --   sends      new grants other than promotion
---   bounds     assignment -> reserved non-business units
+--   bounds     assignment -> estimate the reported usage must not exceed
 --   commands   assignment -> ((operation, reservation), usage limit)
 --
--- An unmetered send has limit -1. One command per assignment depends on at
--- most one applicable non-business bound. Business quota stays internal.
+-- A send without an estimate has limit -1. One command per assignment depends
+-- on a single bound. Python requires all estimates of a call to be equal.
 let sends = granted | filter((_, (_, v : Reservation)) -> (v.offer.request.kind, () inject Promote) ne);
-let bounds = outstanding | filter((_, (_, c : Cost)) -> (c.lane.kind, () inject Business) ne)
-    | map((id, (_, c : Cost)) -> (id, c.units));
+let bounds = later | filter((_, rule : Rule) -> (rule.rate, "@usage") eq)
+    | map((id, rule : Rule) -> (id, rule.units)) | distinct;
 
 --   unbounded   assignment -> (authorized operation and terms, -1)
 --
--- This branch lets an unpriced send survive a join that would otherwise
--- require a matching budget row.
+-- This branch lets a send without an estimate survive a join that would
+-- otherwise require one.
 let unbounded = sends(id, v) * !bounds(id, _) |- (id, (v, -1));
 let commands = unbounded + (sends | join(bounds));
 
@@ -95,14 +95,14 @@ let returned_answers = replies_in(id, result) * authorized(id, (op, (r, offer)))
 let definitive = returned_answers | filter((_, (_, _, a : Offer, _)) ->
     ((a.request.kind, () inject Promote) ne, (a.request.kind, () inject Sample) ne) all);
 
---   measured    (2, 7) -> (Measured units or Unreported, 12)
+--   settled_calls   (2, 7) -> (done or failed, usage or -1, 12)
 --   delivered   (2, 7) -> (operation, resource, offer, outcome, operation)
 --
 -- A negative usage field means no report. A refusal is still definitive.
 -- It reaches both the receipt and billing paths.
-let measured = definitive | map((id, (_, _, _, v : ProviderReply)) ->
-        ((), (id, ((v.usage, 0) lt, () inject Unreported, v.usage inject Measured) select)))
-    | join(reply_time, (_, ((id, usage), t)) -> (id, (usage, t)));
+let settled_calls = definitive | map((id, (_, _, _, v : ProviderReply)) ->
+        ((), (id, (v.success, "done", "failed") select, v.usage)))
+    | join(reply_time, (_, ((id, event, usage), t)) -> (id, (event, usage, t)));
 let delivered = definitive | map((id, (op, r, a, v : ProviderReply)) ->
     (id, (op, r, a, (v.success, v.value inject Success, v.value inject Refusal) select, op)));
 
@@ -166,5 +166,5 @@ output "history" = completed_orders + local_log | map((r, (record : Record, old,
 --   assignment  selects a resource and reserves costs against a slot
 --   providers   supplies its current offer, including earlier applied state
 --   dispatch    routes a send, skip or transfer after the fresh check
---   receipts, budgets and samples consume the eventual settlement
+--   receipts, ledger and samples consume the eventual settlement
 --   history     publishes external and local operations for the mirror

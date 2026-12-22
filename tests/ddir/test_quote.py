@@ -177,7 +177,7 @@ def test_closed_source_cuts():
 
     async def run():
         initial = tuple(registration(quotes([])))
-        assert initial == (("bindings", Update("app.orders", ("quote", "@quote"))),)
+        assert initial == (("bindings", Update("app.orders", ("quote", "@quote"))), ("constants", Update("", 1)))
         stream = cuts(events(), initial)
         first = await anext(stream)
         assert first.time == 10

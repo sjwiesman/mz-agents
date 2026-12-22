@@ -5,16 +5,127 @@ Both count what is used. A pool shows what is left.
 
 import asyncio
 from collections import Counter as Bag, defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.codec import Change, Update
 from mz_workflows.runtime.programs import source
 from mz_workflows.runtime.server import pulse, server
-from mz_workflows.sdk.rules import UNIT, USAGE, request
+from mz_workflows.sdk.rules import (
+    BUILT_IN,
+    EXPIRED,
+    UNIT,
+    USAGE,
+    Amount,
+    Check,
+    Move,
+    Row,
+    Rule,
+    amount,
+    grouped,
+)
 
 CALLERS = Path(__file__).with_name("ddp")
 LEDGER = source("types", "functions/decide") + (CALLERS / "ledger.ddp").read_text()
 INPUTS = ("asks", "fact_terms", "account_terms", "posts", "facts", "settled")
+
+
+@dataclass(frozen=True)
+class View:
+    """A view whose fields are all live."""
+
+    name: str
+
+    def live(self, key: str) -> Row:
+        return Row(self.name, key)
+
+
+def request(
+    name: str,
+    rules: Iterable[Rule],
+    *,
+    wait: bool = False,
+    deadline: int = 0,
+    defer_ms: int = 0,
+    reserve_after_ms: int | None = 0,
+    settles_on: str | tuple[str, ...] = (),
+    timeout_ms: int | None = None,
+) -> list[Change]:
+    """Turn the rules of one request into rows.
+
+    If a pool is short, the request is refused, or waits if wait is set. It stops waiting at
+    the deadline. It lines up as if it arrived defer_ms later, so only requests that arrive in
+    that time can pass it. Once it has waited for reserve_after_ms it holds its place, and
+    requests behind it cannot take the room it needs. None never reserves, so others may pass
+    it indefinitely.
+
+    By default the moves land with the grant. Otherwise the grant holds them until one of the
+    outcomes in settles_on. Any other outcome drops them. A held take stays at today's price
+    and a held addition gives nobody room.
+
+    A hold lasts until it is settled. With a timeout the engine settles it as expired that long
+    after the grant. That drops the moves unless settles_on includes "expired", which suits a
+    call that may have run. An estimate then stands as the usage.
+    """
+    outcomes = (settles_on,) if isinstance(settles_on, str) else settles_on
+    if timeout_ms is not None and timeout_ms < 1:
+        raise ValueError("a timeout must be positive")
+    if timeout_ms is not None and not outcomes:
+        raise ValueError("only a held request can time out")
+    if set(outcomes) & set(BUILT_IN):
+        raise ValueError("settles_on names outcomes such as approved")
+
+    checks, takes, moves = grouped(rules)
+    for (pool, key), group in takes.items():
+        failure = tuple(move for take in group for move in take.failure)
+        if wait and failure:
+            raise ValueError("a take that waits never fails")
+        if pool.reusable and not outcomes:
+            raise ValueError("a reusable pool needs settles_on to know when the units come back")
+        total = sum((take.units for take in group), amount(0))
+        checks.append(Check(total <= pool.left(key), not wait, failure))
+
+    reserve = -1 if reserve_after_ms is None else reserve_after_ms
+    rows: list[Change] = [("asks", Update(name, (defer_ms, deadline, reserve, timeout_ms or 0)))]
+    for c, check in enumerate(checks):
+        for channel, terms in (("fact_terms", check.test.excess.facts), ("account_terms", check.test.excess.accounts)):
+            rows.extend((channel, Update(name, (c, int(check.firm), k, n))) for k, n in terms.items())
+        moves.extend(replace(move, condition=c) for move in check.failure)
+
+    def post(move: Move, *events: str):
+        if move.units.accounts:
+            raise ValueError("a move cannot depend on a balance")
+        for event in events:
+            for rate, n in move.units.facts.items():
+                # A hold keeps the price it was granted at and lasts until it settles.
+                live, lasts = (0, 0) if event == "held" else (int(move.live), move.lasts)
+                rows.append(("posts", Update(name, (event, move.account, n, rate, live, lasts, move.condition))))
+
+    for move in moves:
+        if move.event == "grant" and outcomes:
+            post(move, "held", *outcomes)
+        else:
+            post(move, move.event)
+    for (pool, key), group in takes.items():
+        metered = False
+        for take in group:
+            move = Move(pool.id(key), take.units, lasts=pool.window_ms, live=pool.price is not None)
+            if not outcomes:
+                post(move, "grant")
+            elif pool.reusable:
+                post(move, "held")
+            elif take.estimate:
+                # Nothing reports usage for a hold that timed out, so its estimate stands.
+                post(move, "held", *(event for event in outcomes if event == EXPIRED))
+                metered = True
+            else:
+                post(move, "held", *outcomes)
+        if metered:
+            # One report covers every estimate this request made on the pool.
+            usage = Move(pool.id(key), Amount({USAGE: 1}, {}), lasts=pool.window_ms)
+            post(usage, *(event for event in outcomes if event != EXPIRED))
+    return rows
 
 
 class Serial:

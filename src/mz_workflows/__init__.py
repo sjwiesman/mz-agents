@@ -10,7 +10,8 @@ from mz_workflows.sdk.app import (
     Function,
     View,
 )
-from mz_workflows.sdk.policy import Budget, Measured, Observable, ObservationFailed
+from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed
+from mz_workflows.sdk.rules import Counter, Pool, require, wait_for
 from mz_workflows.sdk.spans import Continue, Stop
 from mz_workflows.sdk.worker import Ctx, EffectHandle, Until
 
@@ -19,10 +20,10 @@ __all__ = [
     "ActionCtx",
     "App",
     "Blocked",
-    "Budget",
     "Capacity",
     "Compensated",
     "Continue",
+    "Counter",
     "Ctx",
     "Demand",
     "EffectFailed",
@@ -32,9 +33,12 @@ __all__ = [
     "Measured",
     "Observable",
     "ObservationFailed",
+    "Pool",
     "Saga",
     "Stop",
     "Succeeded",
     "Until",
     "View",
+    "require",
+    "wait_for",
 ]

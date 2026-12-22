@@ -34,3 +34,18 @@ The rule, its API and its evidence are in the [design](2026-12-22-ledger-admissi
 3. **Undo keeps its own balance with the same limit**, as today, so a full pool can't block releasing a hold.
 4. **Rules don't receive the workflow owner.** `Budget.partition` does today, but no example uses it.
 5. **All estimated takes in one policy use the same number**, because a provider reply reports a single usage figure.
+
+## Results by phase
+
+**Phase 3, provider calls.** Provider calls follow the ledger and the budget code is gone. A call cannot be refused, so `require` and `otherwise` are errors in call rules. They arrive with decisions in phase 4. An undo takes only from pools that give units back.
+
+The latency target is not met. The table gives the median time to close a cut in the whole direct program, with 8 workers and one shared pool.
+
+| New calls per cut | Calls waiting | Budgets | Ledger |
+| --- | --- | --- | --- |
+| 1 | 0 | 7 ms | 10 ms |
+| 100 | 0 | 26 ms | 53 ms |
+| 400 | 0 | 78 ms | 176 ms |
+| 1 | 2,000 | 8 ms | 12 ms |
+
+The comparison is uneven. Budgets start one call per pool in each cut and the ledger starts as many as fit, up to the free workers.

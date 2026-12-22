@@ -1,20 +1,23 @@
 """Validate application values and compute trusted terms for one authorized site."""
 
 import json
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.sdk.app import App, Demand, FinalPage, Function, encode
-from mz_workflows.sdk.policy import Quotes, quotes
+from mz_workflows.sdk.app import Action, App, Demand, FinalPage, Function, encode
+from mz_workflows.sdk.rules import Term
 
-from .inputs import COMMIT, MAINTAIN, DeclarationInput, Intent
+from .inputs import COMMIT, MAINTAIN, OBSERVE, UNDO, DeclarationInput, Intent
+
+# The operation that each rule applies to.
+type Terms = list[tuple[int, Term]]
 
 
 class Binding(NamedTuple):
     intent: Intent
-    quotes: Quotes
+    terms: Terms
     allocation: tuple[Demand, ...] | None = None
     provider_resource: str = ""
 
@@ -23,7 +26,7 @@ class Observation(NamedTuple):
     fingerprint: str
     name: str
     args: str
-    quotes: Quotes
+    terms: Terms
 
 
 def canonical_result(fn: Function, raw: str):
@@ -80,16 +83,30 @@ class Policy:
         ):
             raise ProtocolError("unauthorized promotion")
         delay = declaration.promote_after_ms if declaration.HasField("promote_after_ms") else -1
-        resource, key, costs = action.bind(self.owner, declaration.payload)
+        resource, key, value = action.bind(declaration.payload)
         request = DeclarationInput(
             MAINTAIN if kind == "maintain" else COMMIT, action.name, key, declaration.payload, delay
         )
         return Binding(
             Intent(pos, resource, request, 0, ""),
-            costs,
+            self.terms(action, value, request.kind),
             allocation=self.app.requirements(action, declaration.payload),
             provider_resource=digest("resource", [action.applied_by.name, key]) if action.applied_by else "",
         )
+
+    def terms(self, action: Action, value: Any, kind: int) -> Terms:
+        """A hold brings the rules for releasing it, because the release can outlive the workflow.
+
+        A saga's inverse follows the rules of the action it undoes. Both draw on balances of
+        their own, so a pool that is used up cannot block them.
+        """
+        if forward := action.inverse_of:
+            target = forward.payload.validate_json(value.target, strict=True)
+            return [(kind, term) for term in self.app.call_terms(forward, target, release=True)]
+        terms = [(kind, term) for term in self.app.call_terms(action, value)]
+        if kind == MAINTAIN:
+            terms += [(UNDO, term) for term in self.app.call_terms(action, value, release=True)]
+        return terms
 
     def question(self, caller: Function, query: pb.Query) -> Observation:
         obs = self.app.observables.get(query.name)
@@ -99,4 +116,4 @@ class Policy:
         if encode(obs.args, args) != query.args:
             raise ProtocolError("noncanonical observation")
         key = digest("observe", [self.app.build, self.owner, obs.name, obs.version, query.args])
-        return Observation(key, obs.name, query.args, quotes(self.owner, *args, calls=obs.calls))
+        return Observation(key, obs.name, query.args, [(OBSERVE, term) for term in self.app.call_terms(obs, *args)])

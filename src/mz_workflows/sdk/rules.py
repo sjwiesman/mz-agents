@@ -1,31 +1,36 @@
-"""Compile Python admission rules to the rows the engine decides on.
+"""Say what must be true before a request goes ahead, and what it uses.
 
-A policy yields rules. Each one tests something, moves a number, or does both. The engine
-fills in every live value when it decides, so a policy never sees one.
+A policy is a function that yields rules. Each rule tests something, moves a number, or does
+both. The engine fills in every live value when it decides, so a policy never sees one.
 
-    wallet = Pool("wallet")
-    strikes = Counter("strikes", window_ms=60_000)
+    tokens = app.pool("tokens", limit=100_000, window_ms=60_000)
+    failures = app.counter("failures", window_ms=10_000)
 
-    def pay(who, cents):
-        yield require(strikes.count(who) <= 0)
-        yield wallet.take(who, cents).otherwise(strikes.add(who))
+    def call_rules(team, prompt):
+        yield tokens.take(team, 2_000, estimate=True)
+        yield wait_for(failures.count(team) <= 1)
+        yield failures.add(team, when="failed")
 
 All tests must pass together, and then all the moves happen together.
 """
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter as Bag, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-
-from mz_workflows.runtime.codec import Change, Update
+from typing import NamedTuple, Protocol
 
 # The unit fact makes a constant one more term in the sum.
 UNIT = ""
+# The usage a settlement reports. A posting at this rate carries the estimate.
 USAGE = "@usage"
 EXPIRED = "expired"
 BUILT_IN = ("held", "grant", "refuse")
+CALL = ("done", "failed")
+# Releasing a hold must work even if the pool it came from is used up. The release
+# therefore tests a balance of its own with the same limit.
+RELEASE = "release:"
 
 
 # Numbers the engine fills in.
@@ -100,24 +105,39 @@ def amount(value: Amount | int) -> Amount:
     return Amount({UNIT: value} if value else {}, {})
 
 
-@dataclass(frozen=True)
-class View:
-    """An indexed view of whole numbers. live(key).field is the value when the engine decides."""
+def account(name: str, key: str) -> str:
+    if not isinstance(key, str):
+        raise ValueError("pool and counter keys must be text")
+    return f"{name}/{key}"
 
-    name: str
 
-    def live(self, key: str) -> Row:
-        return Row(self.name, key)
+class Source(Protocol):
+    """A view whose fields the engine can read when it decides."""
+
+    @property
+    def name(self) -> str: ...
+
+    def live(self, key: str) -> Row: ...
+
+
+def fact(view: str, field: str, key: str) -> str:
+    return f"{view}.{field}/{key}"
 
 
 class Row:
-    def __init__(self, view: str, key: str):
-        self._view, self._key = view, key
+    """One row of a view at the moment of the decision. Each attribute is a declared live field."""
+
+    def __init__(self, view: str, key: str, fields: Iterable[str] | None = None):
+        if not isinstance(key, str) or not key:
+            raise ValueError("expected a nonempty key")
+        self._view, self._key, self._fields = view, key, fields
 
     def __getattr__(self, field: str) -> Amount:
         if field.startswith("_"):
             raise AttributeError(field)
-        return Amount({f"{self._view}.{field}/{self._key}": 1}, {})
+        if self._fields is not None and field not in self._fields:
+            raise ValueError(f"{self._view}.{field} is not declared in live=")
+        return Amount({fact(self._view, field, self._key): 1}, {})
 
 
 # Rules a policy can yield.
@@ -188,7 +208,7 @@ class Pool:
     """
 
     name: str
-    over: View | None = None
+    over: Source | None = None
     limit: str | int = 0
     price: str | None = None
     window_ms: int = 0
@@ -199,7 +219,7 @@ class Pool:
             raise ValueError("a limit or price field needs a view")
 
     def id(self, key: str) -> str:
-        return f"{self.name}/{key}"
+        return account(self.name, key)
 
     def field(self, name: str, key: str) -> Amount:
         assert self.over is not None
@@ -239,54 +259,37 @@ class Counter:
 
     def count(self, key: str) -> Amount:
         """The count before this request adds anything."""
-        return Amount({}, {f"{self.name}/{key}": 1})
+        return Amount({}, {account(self.name, key): 1})
 
     def add(self, key: str, n: int = 1, *, when: str | None = None) -> Move:
         """Count now, or when a held request reaches the named outcome."""
         if when in BUILT_IN:
             raise ValueError("when names an outcome such as failed")
-        return Move(f"{self.name}/{key}", amount(n), when or "grant", self.window_ms)
+        return Move(account(self.name, key), amount(n), when or "grant", self.window_ms)
 
 
 type Rule = Check | Take | Move
 
 
-def request(
-    name: str,
-    rules: Iterable[Rule],
-    *,
-    wait: bool = False,
-    deadline: int = 0,
-    defer_ms: int = 0,
-    reserve_after_ms: int | None = 0,
-    settles_on: str | tuple[str, ...] = (),
-    timeout_ms: int | None = None,
-) -> list[Change]:
-    """Turn the rules of one request into rows.
+# What the engine stores.
 
-    If a pool is short, the request is refused, or waits if wait is set. It stops waiting at
-    the deadline. It lines up as if it arrived defer_ms later, so only requests that arrive in
-    that time can pass it. Once it has waited for reserve_after_ms it holds its place, and
-    requests behind it cannot take the room it needs. None never reserves, so others may pass
-    it indefinitely.
+FACT, ACCOUNT, POST, LIVE_POST, LINE = range(5)
 
-    By default the moves land with the grant. Otherwise the grant holds them until one of the
-    outcomes in settles_on. Any other outcome drops them. A held take stays at today's price
-    and a held addition gives nobody room.
 
-    A hold lasts until it is settled. With a timeout the engine settles it as expired that long
-    after the grant. That drops the moves unless settles_on includes "expired", which suits a
-    call that may have run. An estimate then stands as the usage.
-    """
-    outcomes = (settles_on,) if isinstance(settles_on, str) else settles_on
-    if timeout_ms is not None and timeout_ms < 1:
-        raise ValueError("a timeout must be positive")
-    if timeout_ms is not None and not outcomes:
-        raise ValueError("only a held request can time out")
-    if set(outcomes) & set(BUILT_IN):
-        raise ValueError("settles_on names outcomes such as approved")
+class Term(NamedTuple):
+    """One flat row of a compiled policy. ledger.ddp explains the parts."""
 
-    # Takes from one pool are tested together, after the other rules.
+    part: int
+    condition: int
+    name: str
+    units: int
+    event: str = ""
+    rate: str = ""
+    lasts: int = 0
+
+
+def grouped(rules: Iterable[Rule]) -> tuple[list[Check], dict[tuple[Pool, str], list[Take]], list[Move]]:
+    """Takes from one pool are tested together."""
     checks: list[Check] = []
     takes: dict[tuple[Pool, str], list[Take]] = defaultdict(list)
     moves: list[Move] = []
@@ -300,52 +303,80 @@ def request(
                 moves.append(rule)
             case _:
                 raise TypeError("yield require(...), wait_for(...), or a pool or counter change")
-    for (pool, key), group in takes.items():
-        failure = tuple(move for take in group for move in take.failure)
-        if wait and failure:
-            raise ValueError("a take that waits never fails")
-        if pool.reusable and not outcomes:
-            raise ValueError("a reusable pool needs settles_on to know when the units come back")
-        total = sum((take.units for take in group), amount(0))
-        checks.append(Check(total <= pool.left(key), not wait, failure))
+    return checks, takes, moves
 
-    reserve = -1 if reserve_after_ms is None else reserve_after_ms
-    rows: list[Change] = [("asks", Update(name, (defer_ms, deadline, reserve, timeout_ms or 0)))]
-    for c, check in enumerate(checks):
-        for channel, terms in (("fact_terms", check.test.excess.facts), ("account_terms", check.test.excess.accounts)):
-            rows.extend((channel, Update(name, (c, int(check.firm), k, n))) for k, n in terms.items())
-        moves.extend(replace(move, condition=c) for move in check.failure)
 
-    def post(move: Move, *events: str):
-        if move.units.accounts:
+def call_terms(
+    rules: Iterable[Rule], *, defer_ms: int = 0, reserve_after_ms: int | None = 0, release: bool = False
+) -> list[Term]:
+    """Compile the rules of one provider call.
+
+    A call always waits. It holds what it takes from the moment a worker starts it until the
+    provider answers. An estimated take then becomes the usage the provider reports, and any
+    other take stands.
+
+    With release, keep only the takes that come back and charge them to the balances set aside
+    for undoing a hold. A pool without a window would fill up for good and block every later
+    release.
+    """
+    checks, takes, moves = grouped(rules)
+    if any(check.firm for check in checks) or any(take.failure for group in takes.values() for take in group):
+        raise ValueError("a provider call waits. Use wait_for in place of require and otherwise")
+    if release:
+        checks, moves = [], []
+        takes = {k: group for k, group in takes.items() if k[0].reusable or k[0].window_ms}
+    terms: Bag[Term] = Bag()
+    prefix = RELEASE if release else ""
+
+    def test(condition: int, excess: Amount):
+        for name, n in excess.facts.items():
+            terms[Term(FACT, condition, name, n)] += 1
+        for name, n in excess.accounts.items():
+            terms[Term(ACCOUNT, condition, prefix + name, n)] += 1
+
+    def post(name: str, units: Amount, events: Iterable[str], lasts: int = 0, live: bool = False):
+        if units.accounts:
             raise ValueError("a move cannot depend on a balance")
         for event in events:
-            for rate, n in move.units.facts.items():
-                # A hold keeps the price it was granted at and lasts until it settles.
-                live, lasts = (0, 0) if event == "held" else (int(move.live), move.lasts)
-                rows.append(("posts", Update(name, (event, move.account, n, rate, live, lasts, move.condition))))
+            for rate, n in units.facts.items():
+                # A hold keeps the price it was granted at and lasts until the call ends.
+                held = event == "held"
+                part = LIVE_POST if live and not held else POST
+                terms[Term(part, 0, prefix + name, n, event, rate, 0 if held else lasts)] += 1
 
-    for move in moves:
-        if move.event == "grant" and outcomes:
-            post(move, "held", *outcomes)
-        else:
-            post(move, move.event)
-    for (pool, key), group in takes.items():
-        metered = False
+    for i, check in enumerate(checks):
+        test(i, check.test.excess)
+    estimates = set()
+    for i, ((pool, key), group) in enumerate(takes.items(), len(checks)):
+        test(i, sum((take.units for take in group), amount(0)) - pool.left(key))
+        measured = [take for take in group if take.estimate]
+        if pool.reusable:
+            if measured:
+                raise ValueError("a reusable pool gets its units back and needs no estimate")
+            for take in group:
+                post(pool.id(key), take.units, ("held",))
+            continue
+        if len(measured) > 1:
+            raise ValueError("a call makes at most one estimate for each pool")
         for take in group:
-            move = Move(pool.id(key), take.units, lasts=pool.window_ms, live=pool.price is not None)
-            if not outcomes:
-                post(move, "grant")
-            elif pool.reusable:
-                post(move, "held")
-            elif take.estimate:
-                # Nothing reports usage for a hold that timed out, so its estimate stands.
-                post(move, "held", *(event for event in outcomes if event == EXPIRED))
-                metered = True
+            if take.estimate:
+                if set(take.units.facts) - {UNIT}:
+                    raise ValueError("an estimate is a plain number of units")
+                estimates.add(n := take.units.facts.get(UNIT, 0))
+                post(pool.id(key), take.units, ("held",))
+                for event in CALL:
+                    terms[Term(POST, 0, prefix + pool.id(key), n, event, USAGE, pool.window_ms)] += 1
             else:
-                post(move, "held", *outcomes)
-        if metered:
-            # One report covers every estimate this request made on the pool.
-            usage = Move(pool.id(key), Amount({USAGE: 1}, {}), lasts=pool.window_ms)
-            post(usage, *(event for event in outcomes if event != EXPIRED))
-    return rows
+                post(pool.id(key), take.units, ("held", *CALL), pool.window_ms, pool.price is not None)
+    if len(estimates) > 1:
+        raise ValueError("one provider reply reports one usage, so every estimate must be the same number")
+    for move in moves:
+        if move.event not in ("grant", *CALL):
+            raise ValueError("a provider call ends as done or failed")
+        events = ("held", *CALL) if move.event == "grant" else (move.event,)
+        post(move.account, move.units, events, move.lasts, move.live)
+    if not terms:
+        return []
+    # Equal moves add up. Equal rows would collapse in the engine.
+    line = Term(LINE, 0, "", defer_ms, lasts=-1 if reserve_after_ms is None else reserve_after_ms)
+    return [line, *(term._replace(units=term.units * n) for term, n in terms.items())]

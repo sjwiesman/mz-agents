@@ -23,6 +23,17 @@ FROM (
     FROM policy_rows JOIN registrations USING (source) WHERE field IS NOT NULL
 ) candidates;
 
+-- One row for each live field that holds a whole number in range. A value
+-- that is missing or malformed leaves the requests that need it waiting.
+CREATE VIEW live_facts AS
+SELECT source, k, field,
+       CASE WHEN CASE WHEN v::text ~ '^-?[0-9]{1,19}$'
+                      THEN v::text::numeric BETWEEN -9223372036854775808 AND 9223372036854775807 END
+            THEN v::text::bigint END AS n
+FROM (
+    SELECT source, k, field, fields -> field AS v FROM policy_rows JOIN live_fields USING (source)
+) candidates;
+
 -- Keep every position, including malformed members. DDIR checks the
 -- distinct nonempty keys against the original length and the page bound.
 CREATE VIEW page_items AS
@@ -40,6 +51,8 @@ SELECT 'rows'::text AS channel, source, k, payload, NULL::text AS label,
 UNION ALL
 SELECT 'limits', source, k, prefix, NULL, amount, price
 FROM capacity_fields WHERE amount IS NOT NULL AND price IS NOT NULL
+UNION ALL
+SELECT 'facts', source, k, '', field, n, NULL::bigint FROM live_facts WHERE n IS NOT NULL
 UNION ALL
 SELECT 'labels', source, k, payload, fields ->> 'outcome', NULL::bigint, NULL::bigint
 FROM policy_rows WHERE jsonb_typeof(fields -> 'outcome') = 'string'

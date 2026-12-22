@@ -274,5 +274,5 @@ output "witnesses" = current_reads | join(recorded, (n, (read : Read, e)) -> (re
 --   intake and resolver   selected facts and the owners allowed to write
 --   inputs and admission  driver presence and permanently bound owners
 --   graph                 reads the saved nodes, reads and child edges
---   receipts, allocations and budgets replace evidence on touched nodes
+--   receipts, allocations and ledger replace evidence on touched nodes
 --   witnesses             diagnostic index from a source back to its readers

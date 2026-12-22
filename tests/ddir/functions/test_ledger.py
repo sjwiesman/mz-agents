@@ -13,9 +13,9 @@ import pytest
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.programs import source
 from mz_workflows.runtime.server import pulse, server
-from mz_workflows.sdk.rules import UNIT, Check, Counter, Pool, Test, View, request, require, wait_for
+from mz_workflows.sdk.rules import Check, Counter, Pool, Test, require, wait_for
 
-from .serial import CALLERS, INPUTS, LEDGER, Desk, Serial, run
+from .serial import CALLERS, INPUTS, LEDGER, Desk, Serial, View, request, run
 
 # The four programs in Beyond IVM.
 
@@ -144,7 +144,7 @@ def test_standing_instruction_catches_one_good_quote():
 
 
 def test_rolling_budget():
-    """The walkthrough in budgets.ddp. Reserve 60, report 35, expire 20 later."""
+    """The walkthrough in ledger.ddp. Reserve 60, report 35, expire 20 later."""
     tokens = Pool("tokens", limit=100, window_ms=20)
 
     async def scenario(desk):
@@ -869,7 +869,7 @@ def test_rules_that_make_no_sense():
 
 # The installed functions, reproduced by the new one.
 
-BOTH = source("types", "functions/totals", "functions/admission", "functions/budgets", "functions/competition")
+BOTH = source("types", "functions/totals", "functions/admission")
 
 
 def test_contains_installed_booking_order():
@@ -899,45 +899,5 @@ def test_contains_installed_booking_order():
                 for old, new in (("winners", "decided"), ("paying", "granted")):
                     a, b = await db.peek(old, db.epoch), await db.peek(new, db.epoch)
                     assert set(a) == set(b)
-
-    asyncio.run(main())
-
-
-def test_starts_every_call_the_budget_race_starts():
-    """Without reservations, ordered grants include each winner of the lane race and fill the room it leaves."""
-    tokens = [Pool(f"b{i}", limit=100, window_ms=20) for i in range(3)]
-    # A counter with the same name fills the pool without a test, even past its limit.
-    fill = [Counter(f"b{i}", window_ms=1) for i in range(3)]
-    program = BOTH + (CALLERS / "parity_budget.ddp").read_text()
-
-    async def main():
-        rng, extra = Random(8), 0
-        async with server(program, ("requested", "charged")) as old, server(LEDGER, INPUTS) as new:
-            before = []
-            for t in range(1, 61):
-                used = {i: rng.randrange(0, 110) for i in range(3)}
-                rows_old = [("charged", Update((i, t), (i, n))) for i, n in used.items() if n]
-                rows_new = [("facts", Update(UNIT, 1))]
-                for i, n in used.items():
-                    rows_new.extend(request(f"{t}/used{i}", [fill[i].add("k", n)]))
-                for r in range(6):
-                    lanes = {i: rng.randint(1, 70) for i in rng.sample(range(3), rng.randint(1, 2))}
-                    rows_old.extend(("requested", Update(f"{t}/r{r}", (i, n))) for i, n in lanes.items())
-                    rules = [tokens[i].take("k", n) for i, n in lanes.items()]
-                    rows_new.extend(
-                        request(f"{t}/r{r}", rules, wait=True, defer_ms=1, settles_on="done", reserve_after_ms=None)
-                    )
-                at = t * 100
-                await old.advance([(c, Update(u.key, u.value, -1)) for c, u in before] + rows_old, at)
-                await new.advance(rows_new, at)
-                before = rows_old
-                # Clear this case so the next one starts with only its own charges.
-                granted = {u.key for u in await new.peek("decided", at) if str(u.key).startswith(f"{t}/r")}
-                clear = [r for k in granted for r in pulse("settled", k, ("skip", 0), at + 1)]
-                await new.advance(clear + [(c, Update(u.key, u.value, -1)) for c, u in rows_new], at + 1)
-                started = {u.key for u in await old.peek("selected", at)}
-                assert started <= granted
-                extra += len(granted - started)
-        assert extra > 20
 
     asyncio.run(main())

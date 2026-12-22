@@ -1,10 +1,13 @@
 """Provider contracts shared by registration, evidence verification and dispatch."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from inspect import isasyncgenfunction, iscoroutinefunction
 from typing import Any, get_args, get_origin
 
 from pydantic import TypeAdapter
+
+from mz_workflows.sdk.rules import Rule, Term, call_terms
 
 
 class ObservationFailed(Exception):
@@ -32,37 +35,37 @@ def integer(value: int, *, minimum: int = 0) -> int:
 
 
 @dataclass(frozen=True)
-class Budget:
-    """Names share rolling capacity. Partition and units are pure functions of the request."""
+class CallRules:
+    """What a provider call needs before it can start, and its place in line."""
 
-    name: str
-    limit: int
-    window_ms: int
-    partition: Callable[..., str] = lambda owner, *args: ""
-    units: Callable[..., int] = lambda *args: 1
+    policy: Callable[..., Iterable[Rule]] | None = None
+    defer_ms: int = 0
+    reserve_after_ms: int | None = 0
 
     def __post_init__(self):
-        if not self.name:
-            raise ValueError("a budget name is required")
-        integer(self.limit, minimum=1)
-        integer(self.window_ms, minimum=1)
+        integer(self.defer_ms)
+        if self.reserve_after_ms is not None:
+            integer(self.reserve_after_ms)
+        if self.policy is None:
+            if self.defer_ms or self.reserve_after_ms != 0:
+                raise ValueError("a place in line needs rules")
+        elif not callable(self.policy) or iscoroutinefunction(self.policy) or isasyncgenfunction(self.policy):
+            raise ValueError("rules must be a synchronous function")
+
+    def terms(self, *args: Any, release: bool = False) -> list[Term]:
+        if self.policy is None:
+            return []
+        return call_terms(
+            self.policy(*args), defer_ms=self.defer_ms, reserve_after_ms=self.reserve_after_ms, release=release
+        )
+
+    @property
+    def signature(self) -> list:
+        """Changing these needs a new deployment, like any other registered contract."""
+        return [getattr(self.policy, "__qualname__", None), self.defer_ms, self.reserve_after_ms]
 
 
-# A provider quote and a business charge can share a budget name. Each
-# lane has its own capacity and occurs at most once in a single request.
-type Quotes = dict[str, tuple[str, str, int]]
-
-
-def quotes(owner: str, *args: Any, budget: Budget | None = None, calls: Budget | None = None) -> Quotes:
-    charges = {}
-    for lane, limit in (("business", budget), ("provider", calls)):
-        if limit is None:
-            continue
-        bucket = limit.partition(owner, *args)
-        if not isinstance(bucket, str):
-            raise ValueError("budget partitions must be text")
-        charges[lane] = (limit.name, bucket, integer(limit.units(*args)))
-    return charges
+NO_RULES = CallRules()
 
 
 @dataclass(eq=False)
@@ -74,4 +77,4 @@ class Observable[R]:
     result: TypeAdapter[R]
     ttl_ms: int | None
     timeout_ms: int
-    calls: Budget | None
+    rules: CallRules = NO_RULES

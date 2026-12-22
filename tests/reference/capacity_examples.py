@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 
-from mz_workflows import Budget
 from tests.reference.allocation import Allocation, App, Change, Ctx, Final
 
 app = App()
@@ -68,13 +67,3 @@ def admit(ctx: Ctx, trade: Trade) -> Final:
         return ctx.finalize("booked", subject_to=allocation, otherwise="rejected")
     holds = {k: Change(held=c.required * trade.hold_price) for k, c in allocation.changes.items() if c.required}
     return ctx.finalize("pending", subject_to=Allocation(allocation.key, holds), otherwise="rejected")
-
-
-# An LLM call waits when the quote cannot fit. It has no terminal fallback.
-tokens = Budget(
-    "tokens",
-    limit=100,
-    window_ms=60_000,
-    partition=lambda owner, tenant, quote: tenant,
-    units=lambda tenant, quote: quote,
-)

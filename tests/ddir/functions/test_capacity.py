@@ -6,7 +6,7 @@ from .harness import check
 
 
 def test_winner_must_win_every_lane():
-    # 2 loses to 1 but still blocks 3. Resource 4 needs no budget.
+    # 2 loses to 1 but still blocks 3. Resource 4 needs no lane.
     offers = [("eligible", Update(i)) for i in range(1, 5)]
     races = [("races", Update(k, r)) for k, r in [(1, 1), (1, 2), (2, 2), (2, 3)]]
     asyncio.run(
@@ -41,26 +41,5 @@ def test_reservation_changes_only_on_success():
                 [("wins", Update("R"))],
                 {**changes, "balances": [Update(east, (10, 2, 2, 0))], "next": [Update(east, 2)]},
             ),
-        )
-    )
-
-
-def test_reservation_gives_way_to_charge():
-    slot = (2, 7)
-    large = Update("oversize")
-    asyncio.run(
-        check(
-            "budget",
-            ("budgets",),
-            (
-                [("requested", Update("oversize", 101)), ("requested", Update("next", 50))],
-                {"spent": [], "over": [large]},
-            ),
-            ([("open", Update(slot, 60))], {"spent": [Update("tokens", 60)], "over": [large, Update("next")]}),
-            (
-                [("open", Update(slot, 60, -1)), ("charged", Update(slot, 35))],
-                {"spent": [Update("tokens", 35)], "over": [large]},
-            ),
-            ([("charged", Update(slot, 35, -1))], {"spent": [], "over": [large]}),
         )
     )

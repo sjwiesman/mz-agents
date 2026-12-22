@@ -87,7 +87,7 @@ async def book(saga: Saga, order: Order) -> list[str]:
 
 The [orders view](../examples/workflows/saga/demo.py) exposes one immutable row per trip. The application must keep it present and unchanged through resolution and use a fresh trip ID for each new command. Scope each action key by command and stage, especially when another consumer would be harmed by cancellation. The saga context exposes only sequential `commit`. Use ordinary workflows for mutable reads, parallel awaits and reversible state.
 
-An action must supply `compensate(receipt)` or `undo(receipt)`. A custom compensation takes precedence during saga reversal. For example, cancelling a purchase can require a refund even when releasing a temporary hold is free. The inverse receives the original receipt and may take an `ActionCtx` with a fresh operation ID and the original business key. It uses the provider call budget for the original target and incurs no second business charge.
+An action must supply `compensate(receipt)` or `undo(receipt)`. A custom compensation takes precedence during saga reversal. For example, cancelling a purchase can require a refund even when releasing a temporary hold is free. The inverse receives the original receipt and may take an `ActionCtx` with a fresh operation ID and the original business key. It follows the `rules=` of the original target, but draws on a separate balance so that a used-up pool cannot block it.
 
 | Typed output | Meaning |
 | --- | --- |

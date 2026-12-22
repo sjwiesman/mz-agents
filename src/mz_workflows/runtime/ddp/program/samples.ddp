@@ -132,5 +132,5 @@ let sampled = usable_counts(k, (Counted(n), _)) |- (k, (n, 1));
 -- Place in the program
 --   allocations  links purchases to local debits and asks for new counts
 --   delivery     supplies definitive commits, count reports and their times
---   budgets      sends eligible count requests into the service queue
+--   ledger       sends eligible count requests into the service queue
 --   admission    uses sampled supply and reconciles covered debits

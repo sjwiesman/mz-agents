@@ -17,7 +17,6 @@ from mz_workflows.runtime.inputs import (
     Intent,
     LegInput,
     NodeInput,
-    Price,
     ProviderReply,
     Question,
     QuoteInput,
@@ -25,6 +24,7 @@ from mz_workflows.runtime.inputs import (
     Reference,
     Review,
     RowAnswer,
+    RuleInput,
     StepAnswer,
     UseSite,
     WaitGroup,
@@ -32,6 +32,7 @@ from mz_workflows.runtime.inputs import (
 from mz_workflows.runtime.providers import Answer, History
 from mz_workflows.runtime.server import binary, point, pulse, server
 from mz_workflows.saga import Acquisition
+from mz_workflows.sdk.rules import Term
 from mz_workflows.sdk.spans import SPAN, Boundary, Span
 from research.ddir.direct import INPUTS, program
 from research.ddir.probes import GENERAL, GUARDS, recursive
@@ -71,15 +72,16 @@ def test_inputs():
         Answer,
         DeclarationInput,
         Intent,
-        Price,
+        RuleInput,
+        Term,
         History,
         ProviderReply,
         AssignmentId,
     ],
 )
 def test_field_order(record):
-    prefix = "Wire" if record is Intent else ""
-    fields = engine.program(1).split(f"struct {prefix}{record.__name__} = {{", 1)[1].split("}", 1)[0]
+    name = {Intent: "WireIntent", Term: "Rule"}.get(record, record.__name__)
+    fields = engine.program(1).split(f"struct {name} = {{", 1)[1].split("}", 1)[0]
     assert tuple(re.findall(r"(\w+)\s*:", fields)) == tuple(record.__annotations__)
 
 
@@ -275,20 +277,21 @@ def test_provider_events_release_the_original_slot():
 
 
 def test_requests_share_one_ticket_and_preserve_json():
-    from mz_workflows import App, Budget, Ctx
+    from mz_workflows import App, Ctx
     from mz_workflows.protocol import runtime_pb2 as pb
     from tests.ddir.test_quote import Order
     from tests.protocol.relay import Relay
 
     app = App("quotes")
     driver = app.view("orders", "id", Order)
-    cap = Budget("cap", 10, 500, partition=lambda *_: "A", units=lambda *_: 2)
+    cap = app.pool("cap", limit=10, window_ms=500)
+    fixed = app.pool("fixed", limit=10, window_ms=500)
 
-    @app.action(key=lambda _: "k", budget=cap, calls=cap)
+    @app.action(key=lambda _: "k", rules=lambda value: [cap.take("A", 2, estimate=True), fixed.take("A", 3)])
     async def hold(value: str) -> str:
         return "ok"
 
-    @app.observable(calls=cap)
+    @app.observable(rules=lambda zone: [cap.take("A", 2, estimate=True)])
     async def ask(zone: str) -> str:
         return zone
 
@@ -299,11 +302,11 @@ def test_requests_share_one_ticket_and_preserve_json():
 
     relay = Relay(app, pb.Invoke(owner="quote:A", fn="quote", args='{"boxes":1,"zone":"西"}'))
     asyncio.run(relay.run())
-    prices = [v for v in relay.values("price") if isinstance(v, Price)]
-    assert Counter((v.kind, v.target, v.lane) for v in prices) == Counter(
+    rules = [v for v in relay.values("rule") if isinstance(v, RuleInput)]
+    assert Counter((v.kind, v.target, v.rule.name, v.rule.units) for v in rules if v.rule.event == "held") == Counter(
         [
-            (inputs.COMMIT, '"null"', (0, "cap", "A")),
-            (inputs.COMMIT, '"null"', (1, "cap", "A")),
-            (inputs.OBSERVE, '["西"]', (1, "cap", "A")),
+            (inputs.COMMIT, '"null"', "cap/A", 2),
+            (inputs.COMMIT, '"null"', "fixed/A", 3),
+            (inputs.OBSERVE, '["西"]', "cap/A", 2),
         ]
     )

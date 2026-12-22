@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 from uuid import uuid4
 
+from mz_workflows.sdk.rules import Term, fact
 from mz_workflows.sdk.spans import Boundary
 
 from .codec import Change, Update
@@ -104,6 +105,8 @@ def source_change(
             value = payload
         case "limits" | "members" if n is not None and p is not None:
             value = (payload, n, p)
+        case "facts" if label is not None and n is not None:
+            value = (fact(source, label, key), n)
         case "labels" if label is not None:
             value = (label, payload)
         case _:
@@ -221,9 +224,8 @@ class Intent(NamedTuple):
     observed: int = 0
 
 
-class Price(NamedTuple):
+class RuleInput(NamedTuple):
     resource: str
     kind: int
     target: str
-    lane: tuple[int, str, str]
-    units: int
+    rule: Term

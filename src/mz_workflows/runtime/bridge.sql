@@ -117,6 +117,9 @@ CREATE TABLE registrations (prefix text, source text, field text, price_field te
 CREATE VIEW capacities AS SELECT * FROM registrations;
 CREATE INDEX capacity_key ON capacities (prefix);
 
+-- Rules read these fields when the engine decides.
+CREATE TABLE live_fields (source text, field text);
+
 -- Only live units reprice. A pending reservation keeps its original cost
 -- until the reviewer accepts or releases it.
 CREATE VIEW partition_balances AS

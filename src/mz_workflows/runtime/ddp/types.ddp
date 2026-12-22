@@ -301,7 +301,7 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --   graph        Which answers can we reuse and which need new work?
 --   providers    What action would bring a resource into agreement?
 --   allocations  Which local changes fit, and who can reverse them?
---   budgets      How many external calls can start in a given period?
+--   ledger       Which external calls can start, and what do they use?
 --   assignment   Who has waited longest for a free slot?
 --   delivery     Does an offer still hold when the worker can send it?
 --   intake       What facts did the assigned worker finish sending?
@@ -316,7 +316,7 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 -- Three routes through the program
 --
 -- For a shipping quote, follow driving in inputs to evaluations in graph,
--- demand in budgets and assigned in assignment. The evaluate tail starts
+-- demand in ledger and assigned in assignment. The evaluate tail starts
 -- the worker. Its reply enters intake and validation. Follow owners through
 -- nodes, then compare completed, standing and live in graph.
 --

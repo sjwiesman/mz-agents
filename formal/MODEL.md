@@ -183,9 +183,9 @@ The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) 
 
 ### Shared balances
 
-[Design](../docs/plans/2026-12-22-ledger-admission.md) · [Rule](../src/mz_workflows/runtime/ddp/functions/decide.ddp) · [Lean rule](lean/Ledger.lean) · [Lean waiting](lean/Line.lean) · [TLC rule](spec/Ledger.tla) · [TLC waiting](spec/Line.tla) · [TLC passes](spec/Passes.tla) · [TLC keys and prices](spec/Book.tla) · [Tests](../tests/ddir/functions/test_ledger.py)
+[Design](../docs/plans/2026-12-22-ledger-admission.md) · [Rule](../src/mz_workflows/runtime/ddp/functions/decide.ddp) · [Lean rule](lean/Ledger.lean) · [Lean waiting](lean/Line.lean) · [TLC rule](spec/Ledger.tla) · [TLC waiting](spec/Line.tla) · [TLC passes](spec/Passes.tla) · [TLC workers](spec/Slots.tla) · [TLC keys and prices](spec/Book.tla) · [Tests](../tests/ddir/functions/test_ledger.py)
 
-The runtime does not call this rule yet.
+Provider calls use this rule. Final decisions and local allocations still follow the capacity rules.
 
 A condition is a signed sum of facts and balances that must be at most zero. A positive multiplier reads the high side of a balance and a negative one reads the low side.
 
@@ -202,6 +202,7 @@ A condition is a signed sum of facts and balances that must be at most zero. A p
 | Deciding in passes grants every request at the same cut as one queue | TLC `Same`, Lean `carried` |
 | One decision binds a business key, and a later proposal for it leaves no trace | TLC `OneAnswer`, `Quiet` |
 | A missing price decides nothing, and a hold keeps the price it was granted at | TLC `Known`, `Accounting` |
+| A call that is cleared but finds no worker holds nothing and stays cleared, even if a worker takes a later call first | TLC `StaysClear` |
 | A resize that moves only the difference leaves the whole target within the limit | Lean `resize` |
 
 `no_delay` holds for any number of requests and pools. It numbers requests by their place in line and compares two complete schedules, one of which stops after request m. The key lemma, `beside`, looks at the last request behind a waiting one that still uses the pool. The waiting request already had its reservation when that one was granted, so the two fit together. The theorem assumes the following.
@@ -218,9 +219,9 @@ TLC runs the waiting rule for every mix of five bundles, three durations and thr
 
 ### DDIR provider assignments
 
-A resource reservation holds a worker slot and the quoted budget until its
-exact (slot, assignment epoch) completes. A fresh cut checks authority before
-delivery. A skip releases the reservation. Once sent, the actual reply
+A resource reservation holds a worker slot and what the call takes from
+each pool until its exact (slot, assignment epoch) completes. A fresh cut
+checks authority before delivery. A skip releases the reservation. Once sent, the actual reply
 settles even if the owner has left. The resulting hold can then need undo.
 [Dispatch](spec/Dispatch.tla) checks that delayed duplicates cannot free
 a newer assignment. The transport admits one definitive reply per exchange.

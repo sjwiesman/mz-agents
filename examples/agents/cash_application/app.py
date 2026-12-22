@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from examples.agents import provider
-from mz_workflows import ActionCtx, App, Budget, Ctx
+from mz_workflows import ActionCtx, App, Ctx
 from mz_workflows.agents import Agent, Limits, Reply, Request, run_agent
 
 
@@ -69,7 +69,14 @@ balances = app.view("app.open_items", "document", Balance)
 approvals = app.view("app.approvals", "payment", Approval)
 
 
-@app.observable(version=provider.VERSION, calls=Budget("remittances", 5, 600_000), timeout_ms=provider.TIMEOUT_MS)
+requests = app.pool("requests", limit=5, window_ms=600_000)
+
+
+def one_request(request: Request):
+    yield requests.take("remittances", 1)
+
+
+@app.observable(version=provider.VERSION, rules=one_request, timeout_ms=provider.TIMEOUT_MS)
 async def model(request: Request) -> Reply:
     return await provider.complete(request)
 
