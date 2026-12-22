@@ -1,7 +1,10 @@
-"""Policies the installed admission rules cannot state, and proofs that they contain the old ones."""
+"""Policies the installed admission rules cannot state, and proofs that they contain the old ones.
+
+The engine and the interpreter count what is used. A pool shows what is left.
+"""
 
 import asyncio
-from collections import Counter, defaultdict
+from collections import Counter as Bag, defaultdict
 from itertools import product
 from random import Random
 
@@ -11,7 +14,7 @@ from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.programs import source
 from mz_workflows.runtime.server import pulse, server
 
-from .ledger import INPUTS, LEDGER, UNIT, USAGE, Account, Condition, compile, fact
+from .ledger import INPUTS, LEDGER, UNIT, USAGE, Check, Counter, Pool, Test, View, request, require, wait_for
 from .probes import ROOT
 
 
@@ -20,14 +23,14 @@ class Serial:
 
     def __init__(self):
         self.facts, self.asks = {UNIT: 1}, {}
-        self.booked, self.timed, self.held, self.later = Counter(), [], {}, {}
+        self.booked, self.timed, self.held, self.later = Bag(), [], {}, {}
         self.places, self.ends = {}, {}
         self.decided, self.arrived, self.reserving = {}, {}, set()
 
     def balance(self, account, side, lasting=False):
         """The high side is 0 and the low side is 1. Lasting ignores all temporary use."""
         total = 0
-        units = Counter(self.booked)
+        units = Bag(self.booked)
         for a, rate, n, _ in () if lasting else self.timed:
             units[a, rate] += n
         for (a, rate), n in units.items():
@@ -53,7 +56,7 @@ class Serial:
         for name, event, usage in (*expired, *(row for row in settled if row[0] not in late)):
             self.ends.pop(name, None)
             self.held.pop(name, None)
-            for e, account, n, rate, _, lasts in self.later.pop(name, ()):
+            for e, account, n, rate, lasts in self.later.pop(name, ()):
                 if e == event:
                     metered = rate == USAGE
                     self.post(account, UNIT if metered else rate, n * usage if metered else n, lasts, now)
@@ -64,8 +67,8 @@ class Serial:
             name: self.resting(self.asks[name][2]) for name in self.arrived if self.asks[name][4] is not None
         }
         for name in sorted(self.arrived, key=lambda k: (self.arrived[k] + self.asks[k][0], k)):
-            _, until, terms, posts, reserve, timeout = self.asks[name]
-            if until and now >= until:
+            _, deadline, terms, posts, reserve, timeout = self.asks[name]
+            if deadline and now >= deadline:
                 self.decided[name] = "expired", now
                 continue
             totals, firm = defaultdict(int), {}
@@ -82,14 +85,14 @@ class Serial:
             if failed and not any(firm[c] for c in failed):
                 waiting[name] = failed
                 if reserve is not None and now >= self.arrived[name] + reserve and settled_by_waiting[name]:
-                    legs = [(a, n * self.facts[rate]) for e, a, n, rate, _, _ in posts if e in ("held", "grant")]
+                    legs = [(a, n * self.facts[rate]) for e, a, n, rate, *_ in posts if e in ("held", "grant")]
                     self.places[name] = legs
                 continue
-            event = "refuse" if failed else "grant"
+            due = {("refuse", c) for c in failed if firm[c]} or {("grant", 0)}
             self.decided[name] = "refused" if failed else "granted", now
-            for e, account, n, rate, live, lasts in posts:
+            for e, account, n, rate, live, lasts, c in posts:
                 fixed = n if live or rate == USAGE else n * self.facts[rate]
-                if e == event:
+                if (e, c) in due:
                     self.post(account, rate if live else UNIT, fixed, lasts, now)
                 elif not failed and e == "held":
                     self.held.setdefault(name, []).append((account, fixed))
@@ -97,7 +100,7 @@ class Serial:
                         self.ends[name] = now + timeout
                 elif not failed and e not in ("grant", "refuse"):
                     kept = rate if live or rate == USAGE else UNIT
-                    self.later.setdefault(name, []).append((e, account, fixed, kept, live, lasts))
+                    self.later.setdefault(name, []).append((e, account, fixed, kept, lasts))
         self.reserving, self.places = set(self.places), {}
         return waiting, unknown
 
@@ -126,17 +129,21 @@ class Desk:
             self.pending.append(("facts", Update(name, value)))
             self.facts[name] = self.serial.facts[name] = value
 
-    def ask(self, name, policy, **options):
-        rows = compile(name, policy, **options)
+    def row(self, view, key, **fields):
+        for field, value in fields.items():
+            self.fact(f"{view}.{field}/{key}", value)
+
+    def ask(self, name, rules, **options):
+        rows = request(name, rules, **options)
         self.rows[name] = rows
         self.pending.extend(rows)
         values = defaultdict(list)
         for channel, row in rows:
             assert isinstance(row.value, tuple)
             values[channel].append(row.value)
-        [(patience, until, reserve, timeout)] = values["asks"]
+        [(defer, deadline, reserve, timeout)] = values["asks"]
         terms = [(kind, *v) for kind in ("fact", "account") for v in values[f"{kind}_terms"]]
-        self.serial.asks[name] = patience, until, terms, values["posts"], None if reserve < 0 else reserve, timeout
+        self.serial.asks[name] = defer, deadline, terms, values["posts"], None if reserve < 0 else reserve, timeout
 
     def withdraw(self, name):
         self.pending.extend((ch, Update(u.key, u.value, -1)) for ch, u in self.rows.pop(name))
@@ -144,6 +151,11 @@ class Desk:
 
     def settle(self, name, event, usage=0):
         self.settlements.append((name, event, usage))
+
+    def left(self, pool, key):
+        """What the next request would find, with every held take counted."""
+        limit = self.facts[f"{pool.over.name}.{pool.limit}/{key}"] if isinstance(pool.limit, str) else pool.limit
+        return limit - self.serial.balance(pool.id(key), 0)
 
     async def close(self, at=None):
         t = at or self.db.epoch + 1
@@ -179,62 +191,47 @@ def run(scenario):
 # The four programs in Beyond IVM.
 
 
+wallet = Pool("wallet")
+strikes = Counter("strikes", window_ms=10)
+rates = View("rates")
+
+
 def test_debits_and_deposits():
     """A debit bounces if it arrives before the deposit that covers it."""
-    funds = Account("funds", limit=lambda who: fact("deposits", who))
 
     async def scenario(desk):
-        desk.fact("deposits/ann", 5)
-        desk.ask("early", [funds.draw("ann", 7)])
+        desk.ask("early", [wallet.take("ann", 7)])
         assert (await desk.close())[0] == {"early": "refused"}
-        desk.fact("deposits/ann", 15)
-        desk.ask("later", [funds.draw("ann", 7)])
+        desk.ask("deposit", [wallet.add("ann", 10)])
+        desk.ask("later", [wallet.take("ann", 7)], defer_ms=1)
         assert (await desk.close())[0]["later"] == "granted"
+        assert desk.left(wallet, "ann") == 3
 
     run(scenario)
 
 
-def test_waiting_request_uses_a_credit_from_the_same_cut():
-    funds = Account("funds", limit=lambda who: 0)
-
+def test_waiting_request_uses_a_deposit_from_the_same_cut():
     async def scenario(desk):
-        desk.ask("deposit", [funds.credit("ann", 7)])
-        desk.ask("pay", [funds.draw("ann", 7, wait=True)], patience=1)
+        desk.ask("deposit", [wallet.add("ann", 7)])
+        desk.ask("pay", [wallet.take("ann", 7)], wait=True, defer_ms=1)
         assert (await desk.close())[0] == {"deposit": "granted", "pay": "granted"}
 
     run(scenario)
 
 
-wallet = Account("wallet", limit=lambda who: 0)
-strikes = Account("strikes")
-
-
-def test_refusal_counts_for_the_next_request_in_the_same_cut():
-    async def scenario(desk):
-        guarded = [strikes["ann"] <= 0, strikes.post("ann", 1, on="refuse", lasts=10)]
-        desk.ask("bounces", [wallet.draw("ann", 7), *guarded])
-        desk.ask("next", guarded, patience=1)
-        assert (await desk.close())[0] == {"bounces": "refused", "next": "refused"}
-
-    run(scenario)
-
-
-def transfer(legs, currency, *, ceiling=None, wait=False):
-    """Legs are whole units of the transaction currency. Negative legs draw."""
-    if sum(n for _, _, n in legs):
-        raise ValueError("a transfer must sum to zero in its own currency")
-    for who, native, n in legs:
-        cents = fact("fx", f"{currency}/{native}") * abs(n)
-        yield wallet.draw(who, cents, wait=wait) if n < 0 else wallet.credit(who, cents)
-        if n < 0:
-            yield strikes[who] <= 0
-            yield strikes.post(who, 1, on="refuse", lasts=10)
-            if ceiling is not None:
-                yield (cents <= ceiling).or_wait()
-
-
-def deposit(who, cents):
-    yield wallet.credit(who, cents)
+def transaction(currency, legs, *, cooldown=False):
+    """Legs are whole units of the transaction currency. Negative legs pay."""
+    if sum(units for _, _, units in legs):
+        raise ValueError("a transaction must sum to zero in its own currency")
+    for who, native, units in legs:
+        cents = rates.live(f"{currency}/{native}").rate * abs(units)
+        if units > 0:
+            yield wallet.add(who, cents)
+        elif cooldown:
+            yield require(strikes.count(who) <= 0)
+            yield wallet.take(who, cents).otherwise(strikes.add(who))
+        else:
+            yield wallet.take(who, cents)
 
 
 def test_transaction_across_currencies():
@@ -242,29 +239,51 @@ def test_transaction_across_currencies():
 
     async def scenario(desk):
         for pair, rate in (("USD/USD", 100), ("USD/EUR", 90), ("USD/GBP", 80)):
-            desk.fact(f"fx/{pair}", rate)
-        desk.ask("d1", deposit("ann", 1000), patience=0)
-        desk.ask("d2", deposit("bob", 300), patience=0)
+            desk.row("rates", pair, rate=rate)
+        desk.ask("d1", [wallet.add("ann", 1000)])
+        desk.ask("d2", [wallet.add("bob", 300)])
         legs = [("ann", "USD", -5), ("bob", "EUR", -4), ("cat", "GBP", 9)]
-        desk.ask("t1", transfer(legs, "USD"), patience=1)
-        decided, _ = await desk.close()
-        assert decided["t1"] == "refused"
-        assert desk.serial.balance("wallet/ann", 0) == -1000
+        desk.ask("t1", transaction("USD", legs), defer_ms=1)
+        assert (await desk.close())[0]["t1"] == "refused"
+        assert (desk.left(wallet, "ann"), desk.left(wallet, "cat")) == (1000, 0)
 
-        # A smaller split fits. A missing quote leaves the last transfer undecided.
-        legs = [("ann", "USD", -6), ("cat", "GBP", 6)]
-        desk.ask("t2", transfer(legs, "USD"), patience=1)
-        desk.ask("t3", transfer([("dan", "JPY", -1), ("cat", "GBP", 1)], "USD"), patience=1)
-        # The refusal at the previous cut gave Ann a strike, so t2 is refused too.
+        # A smaller split fits. A missing quote leaves the last transaction undecided.
+        legs = [("ann", "USD", -6), ("bob", "EUR", -3), ("cat", "GBP", 9)]
+        desk.ask("t2", transaction("USD", legs))
+        desk.ask("t3", transaction("USD", [("dan", "JPY", -1), ("cat", "GBP", 1)]))
         decided, _ = await desk.close()
-        assert decided["t2"] == "refused" and "t3" not in decided
+        assert decided["t2"] == "granted" and "t3" not in decided
+        assert [desk.left(wallet, who) for who in ("ann", "bob", "cat")] == [400, 30, 720]
 
-        # The cooldown ends by itself.
-        desk.ask("t4", transfer(legs, "USD"), patience=1)
-        decided, _ = await desk.close(at=30)
-        assert decided["t4"] == "granted"
-        assert desk.serial.balance("wallet/ann", 0) == -400
-        assert desk.serial.balance("wallet/cat", 0) == -480
+    run(scenario)
+
+
+def test_cooldown_after_an_overdraft():
+    """Only the wallet that was short gets a strike. Trying again does not extend it."""
+
+    async def scenario(desk):
+        desk.row("rates", "USD/USD", rate=1)
+        desk.ask("d1", [wallet.add("ann", 10)])
+        desk.ask("d2", [wallet.add("bob", 5)])
+        await desk.close(at=1)
+
+        def pay(name, *legs, **options):
+            rows = [(who, "USD", -n) for who, n in legs]
+            total = sum(n for _, n in legs)
+            desk.ask(name, transaction("USD", [*rows, ("cat", "USD", total)], cooldown=True), **options)
+
+        # Bob is short. A request behind this one in the same cut already sees his strike.
+        pay("both", ("ann", 5), ("bob", 9))
+        pay("bob1", ("bob", 1), defer_ms=1)
+        pay("ann1", ("ann", 1), defer_ms=1)
+        decided, _ = await desk.close(at=2)
+        assert (decided["both"], decided["bob1"], decided["ann1"]) == ("refused", "refused", "granted")
+        assert desk.serial.balance("strikes/bob", 0) == 1 and not desk.serial.balance("strikes/ann", 0)
+
+        pay("bob2", ("bob", 1))
+        assert (await desk.close(at=11))[0]["bob2"] == "refused"
+        pay("bob3", ("bob", 1))
+        assert (await desk.close(at=12))[0]["bob3"] == "granted"
 
     run(scenario)
 
@@ -272,20 +291,22 @@ def test_transaction_across_currencies():
 def test_standing_instruction_catches_one_good_quote():
     """Pay Carol 100 pounds when it costs me at most 120 euros."""
 
+    def pay_carol():
+        yield from transaction("GBP", [("me", "EUR", -100), ("carol", "GBP", 100)])
+        yield wait_for(rates.live("GBP/EUR").rate * 100 <= 12_000)
+
     async def scenario(desk):
-        desk.fact("fx/GBP/GBP", 100)
-        desk.fact("fx/GBP/EUR", 125)
-        desk.ask("seed", deposit("me", 20000))
-        pay = transfer([("me", "EUR", -100), ("carol", "GBP", 100)], "GBP", ceiling=12000, wait=True)
-        desk.ask("pay", pay, patience=1, until=50)
-        _, waiting = await desk.close()
-        assert list(waiting["pay"].values()) == [500]
-        desk.fact("fx/GBP/EUR", 119)
+        desk.row("rates", "GBP/GBP", rate=100)
+        desk.row("rates", "GBP/EUR", rate=125)
+        desk.ask("seed", [wallet.add("me", 20_000)])
+        desk.ask("pay", pay_carol(), defer_ms=1, deadline=50)
+        assert (await desk.close())[1] == {"pay": {0: 500}}
+        desk.row("rates", "GBP/EUR", rate=119)
         assert (await desk.close())[0]["pay"] == "granted"
-        desk.fact("fx/GBP/EUR", 130)
+        desk.row("rates", "GBP/EUR", rate=130)
         await desk.close()
         # The wallet keeps the rate of the cut that paid.
-        assert desk.serial.balance("wallet/me", 0) == -20000 + 11900
+        assert desk.left(wallet, "me") == 20_000 - 11_900
 
     run(scenario)
 
@@ -295,18 +316,18 @@ def test_standing_instruction_catches_one_good_quote():
 
 def test_rolling_budget():
     """The walkthrough in budgets.ddp. Reserve 60, report 35, expire 20 later."""
-    tokens = Account("tokens", limit=lambda who: 100, window=20, metered=True)
+    tokens = Pool("tokens", limit=100, window_ms=20)
 
     async def scenario(desk):
-        desk.ask("first", [tokens.draw("A", 60, wait=True)], on="done")
+        desk.ask("first", [tokens.take("A", 60, estimate=True)], wait=True, settles_on="done")
         await desk.close(at=7)
-        desk.ask("second", [tokens.draw("A", 50, wait=True)], patience=1, on="done")
+        desk.ask("second", [tokens.take("A", 50, estimate=True)], wait=True, defer_ms=1, settles_on="done")
         assert (await desk.close(at=8))[1] == {"second": {0: 10}}
         desk.settle("first", "done", 35)
         assert (await desk.close(at=12))[0]["second"] == "granted"
         # A skipped call pays nothing. The charge from 12 is still there at 31.
         desk.settle("second", "skip")
-        desk.ask("third", [tokens.draw("A", 70, wait=True)], on="done")
+        desk.ask("third", [tokens.take("A", 70, estimate=True)], wait=True, settles_on="done")
         assert (await desk.close(at=31))[1] == {"third": {0: 5}}
         # No message arrives at 32. Closing 40 still decides at 32.
         await desk.db.advance([], 40)
@@ -317,20 +338,20 @@ def test_rolling_budget():
 
 def test_limits_can_be_combined():
     """A call needs a token budget, a slot and an open circuit breaker in one decision."""
-    tokens = Account("tokens", limit=lambda who: fact("plan", who), window=50, metered=True)
-    running = Account("running", limit=lambda who: 2, temporary=True)
-    failures = Account("failures")
+    tokens = Pool("tokens", over=View("plans"), limit="tokens", window_ms=50)
+    running = Pool("running", limit=2, reusable=True)
+    failures = Counter("failures", window_ms=10)
 
     def call(who, n):
-        yield tokens.draw(who, n, wait=True)
-        yield running.draw(who, 1, wait=True)
-        yield (failures[who] <= 1).or_wait()
-        yield failures.post(who, 1, on="failed", lasts=10)
+        yield tokens.take(who, n, estimate=True)
+        yield running.take(who, 1)
+        yield wait_for(failures.count(who) <= 1)
+        yield failures.add(who, when="failed")
 
     async def scenario(desk):
-        desk.fact("plan/A", 100)
+        desk.row("plans", "A", tokens=100)
         for i in range(3):
-            desk.ask(f"c{i}", call("A", 10), patience=i, on=("done", "failed"))
+            desk.ask(f"c{i}", call("A", 10), wait=True, defer_ms=i, settles_on=("done", "failed"))
         assert (await desk.close(at=1))[1] == {"c2": {2: 1}}
         # A slot returns with either outcome. Two failures open the breaker.
         desk.settle("c0", "failed", 4)
@@ -340,46 +361,89 @@ def test_limits_can_be_combined():
         # A successful call also returns its slot. All reported tokens stay on the bill.
         desk.settle("c2", "done", 9)
         await desk.close(at=13)
-        assert desk.serial.balance("running/A", 0) == 0
-        assert desk.serial.balance("tokens/A", 0) == 20
+        assert (desk.left(running, "A"), desk.left(tokens, "A")) == (2, 80)
 
     run(scenario)
 
 
+room = Pool("room", over=View("limits"), limit="ceiling", price="price")
+market, desks = View("market"), View("desks")
+
+
+def exposure(symbol, quantity):
+    """The allocation policy in examples/workflows/trading, with the new names."""
+    side, other = ("buy", "sell") if quantity > 0 else ("sell", "buy")
+    yield room.take(f"{symbol}/{side}", abs(quantity))
+    yield room.add(f"{symbol}/{other}", abs(quantity))
+
+
+def quote(desk, symbol, price, ceiling=100):
+    desk.row("market", symbol, price=price)
+    for side in ("buy", "sell"):
+        desk.row("limits", f"{symbol}/{side}", price=price, ceiling=ceiling)
+
+
 def test_trading_desk():
     """The exposure table in the standing decisions study, with a review hold and a price move."""
-    room = Account("room", limit=lambda side: 100, price=lambda side: fact("price", "ABC"))
-
-    def order(shares, side="buy"):
-        other = "sell" if side == "buy" else "buy"
-        yield room.draw(side, shares)
-        yield room.credit(other, shares)
 
     async def scenario(desk):
-        def available():
-            return tuple(100 - desk.serial.balance(f"room/{side}", 0) for side in ("buy", "sell"))
+        def left():
+            return tuple(desk.left(room, f"ABC/{side}") for side in ("buy", "sell"))
 
-        desk.fact("price/ABC", 1)
-        desk.ask("A", order(20))
+        quote(desk, "ABC", 1)
+        desk.ask("A", exposure("ABC", 20))
         await desk.close()
-        assert available() == (80, 120)
-        desk.ask("B", order(50), on="approved")
+        assert left() == (80, 120)
+        desk.ask("B", exposure("ABC", 50), settles_on="approved")
         await desk.close()
-        assert available() == (30, 120)
-        desk.fact("price/ABC", 2)
+        assert left() == (30, 120)
+        quote(desk, "ABC", 2)
         await desk.close()
-        assert available() == (10, 140)
+        assert left() == (10, 140)
         desk.settle("B", "approved")
         await desk.close()
-        assert available() == (-40, 240)
-        desk.ask("C", order(1))
+        assert left() == (-40, 240)
+        desk.ask("C", exposure("ABC", 1))
         assert (await desk.close())[0]["C"] == "refused"
-        desk.ask("D", order(25, "sell"), on="approved")
-        await desk.close()
-        assert available() == (-40, 190)
-        desk.settle("D", "expired")
-        await desk.close()
-        assert available() == (-40, 240)
+        desk.ask("D", exposure("ABC", -25), settles_on="approved", timeout_ms=5)
+        await desk.close(at=20)
+        assert left() == (-40, 190)
+        # Nobody answers. The review ends by itself.
+        await desk.close(at=25)
+        assert left() == (-40, 240)
+
+    run(scenario)
+
+
+def test_limit_order_and_desk_wide_cap():
+    """Wait for a price without tying up room, and cap the value of all long positions together."""
+
+    def limit_buy(symbol, shares, at_most):
+        yield from exposure(symbol, shares)
+        yield wait_for(market.live(symbol).price <= at_most)
+
+    def capped_buy(symbol, shares):
+        yield from exposure(symbol, shares)
+        long = room.used("ABC/buy") + room.used("XYZ/buy")
+        yield require(long + market.live(symbol).price * shares <= desks.live("main").max_long)
+
+    async def scenario(desk):
+        desk.row("desks", "main", max_long=90)
+        quote(desk, "ABC", 5)
+        quote(desk, "XYZ", 5)
+        desk.ask("limit", limit_buy("ABC", 10, 4))
+        assert (await desk.close())[1] == {"limit": {0: 1}}
+        assert not desk.serial.reserving
+        quote(desk, "ABC", 4)
+        assert (await desk.close())[0]["limit"] == "granted"
+        # 40 + 50 reaches the cap. One more share does not fit until ABC falls to 3.
+        desk.ask("c1", capped_buy("XYZ", 10))
+        desk.ask("c2", capped_buy("ABC", 1), defer_ms=1)
+        decided, _ = await desk.close()
+        assert (decided["c1"], decided["c2"]) == ("granted", "refused")
+        quote(desk, "ABC", 3)
+        desk.ask("c3", capped_buy("ABC", 1))
+        assert (await desk.close())[0]["c3"] == "granted"
 
     run(scenario)
 
@@ -389,16 +453,16 @@ def test_trading_desk():
 
 def test_incompatible_cargo():
     """Food and chemicals never share a trailer, even when both arrive in one cut."""
-    aboard = Account("aboard")
+    aboard = Counter("aboard")
 
     def load(trailer, kind):
         other = {"food": "chemical", "chemical": "food"}[kind]
-        yield aboard[f"{trailer}/{other}"] <= 0
-        yield aboard.post(f"{trailer}/{kind}", 1)
+        yield require(aboard.count(f"{trailer}/{other}") <= 0)
+        yield aboard.add(f"{trailer}/{kind}")
 
     async def scenario(desk):
         for i, kind in enumerate(("food", "chemical", "food")):
-            desk.ask(f"l{i}", load("T", kind), patience=i, on="departed" if i == 0 else ())
+            desk.ask(f"l{i}", load("T", kind), defer_ms=i, settles_on="departed" if i == 0 else ())
         assert (await desk.close())[0] == {"l0": "granted", "l1": "refused", "l2": "granted"}
 
     run(scenario)
@@ -406,12 +470,12 @@ def test_incompatible_cargo():
 
 def test_quorum_counts_only_final_signatures():
     """A signature that could still be withdrawn does not authorize anyone else."""
-    signed = Account("signed")
+    signed = Counter("signed")
 
     async def scenario(desk):
-        desk.ask("s1", [signed.post("contract", 1)])
-        desk.ask("s2", [signed.post("contract", 1)], on="confirmed")
-        desk.ask("pay", [(signed["contract"] >= 2).or_wait()], patience=1)
+        desk.ask("s1", [signed.add("contract")])
+        desk.ask("s2", [signed.add("contract")], settles_on="confirmed")
+        desk.ask("pay", [wait_for(signed.count("contract") >= 2)], defer_ms=1)
         assert (await desk.close())[1] == {"pay": {0: 1}}
         desk.settle("s2", "confirmed")
         assert (await desk.close())[0]["pay"] == "granted"
@@ -419,21 +483,21 @@ def test_quorum_counts_only_final_signatures():
     run(scenario)
 
 
-def test_ratio_between_accounts():
+def test_ratio_between_balances():
     """Lend at most ten times the reserves, and never let one borrower pass a fifth of the book."""
-    loans, reserves = Account("loans"), Account("reserves")
+    loans, reserves = Counter("loans"), Counter("reserves")
 
     def lend(who, n):
-        yield loans["all"] + n <= reserves["all"] * 10
-        yield (loans[who] + n) * 5 <= loans["all"] + n
-        yield loans.post("all", n)
-        yield loans.post(who, n)
+        yield require(loans.count("all") + n <= reserves.count("all") * 10)
+        yield require((loans.count(who) + n) * 5 <= loans.count("all") + n)
+        yield loans.add("all", n)
+        yield loans.add(who, n)
 
     async def scenario(desk):
-        desk.ask("r", [reserves.post("all", 10), loans.post("all", 50)])
-        desk.ask("big", lend("ann", 20), patience=1)
-        desk.ask("fits", lend("ann", 10), patience=2)
-        desk.ask("over", lend("bob", 45), patience=3)
+        desk.ask("r", [reserves.add("all", 10), loans.add("all", 50)])
+        desk.ask("big", lend("ann", 20), defer_ms=1)
+        desk.ask("fits", lend("ann", 10), defer_ms=2)
+        desk.ask("over", lend("bob", 45), defer_ms=3)
         decided, _ = await desk.close()
         assert (decided["big"], decided["fits"], decided["over"]) == ("refused", "granted", "refused")
 
@@ -449,20 +513,20 @@ def spans(start, end, size=1 << 10):
 
 
 def test_calendar_without_overlap():
-    """Aligned blocks turn interval overlap into a few balances."""
-    own, inside = Account("own"), Account("inside")
+    """Aligned blocks turn interval overlap into a few counters."""
+    own, inside = Counter("own"), Counter("inside")
 
     def book(room, start, end, size=1 << 10):
         for at, width in spans(start, end, size):
             block = f"{room}/{width}/{at}"
-            yield own[block] + inside[block] <= 0
-            yield own.post(block, 1)
+            yield require(own.count(block) + inside.count(block) <= 0)
+            yield own.add(block)
             while width < size:
                 width *= 2
                 at -= at % width
                 parent = f"{room}/{width}/{at}"
-                yield own[parent] <= 0
-                yield inside.post(parent, 1)
+                yield require(own.count(parent) <= 0)
+                yield inside.add(parent)
 
     async def scenario(desk):
         rng, booked = Random(5), []
@@ -470,7 +534,7 @@ def test_calendar_without_overlap():
         for cut in range(0, len(asks), 9):
             batch = list(enumerate(asks))[cut : cut + 9]
             for i, (start, end) in batch:
-                desk.ask(f"m{i:03}", book("dock", start, end), patience=i)
+                desk.ask(f"m{i:03}", book("dock", start, end), defer_ms=i)
             decided, _ = await desk.close()
             for i, (start, end) in batch:
                 free = all(end <= s or e <= start for s, e in booked)
@@ -483,19 +547,20 @@ def test_calendar_without_overlap():
 
 # Waiting without starving.
 
-pool = Account("pool", limit=lambda k: 100, temporary=True)
+pool = Pool("pool", limit=100, reusable=True)
 
 
 def test_large_request_is_not_starved():
     """Calls of 10 always overlap. Eighty units only come free if the large request reserves them."""
 
     async def attempt(reserve_after):
+        options = {"wait": True, "settles_on": "done", "reserve_after_ms": reserve_after}
         async with server(LEDGER, INPUTS) as db:
             desk = Desk(db)
             for t in range(1, 61):
-                desk.ask(f"s{t}", [pool.draw("A", 10, wait=True)], on="done", reserve_after=reserve_after)
+                desk.ask(f"s{t}", [pool.take("A", 10)], **options)
                 if t == 11:
-                    desk.ask("large", [pool.draw("A", 80, wait=True)], on="done", reserve_after=reserve_after)
+                    desk.ask("large", [pool.take("A", 80)], **options)
                 for name, (_, at) in list(desk.serial.decided.items()):
                     if at == t - 9:
                         desk.settle(name, "done")
@@ -511,18 +576,18 @@ def test_large_request_is_not_starved():
 
 def test_impossible_request_blocks_nobody():
     """A request over the limit waits without a place, until the limit makes it possible."""
-    account = Account("pool", limit=lambda k: fact("limit", k), temporary=True)
+    seats = Pool("seats", over=View("limits"), limit="units", reusable=True)
 
     async def scenario(desk):
-        desk.fact("limit/A", 100)
-        desk.ask("first", [account.draw("A", 60, wait=True)], on="done")
+        desk.row("limits", "A", units=100)
+        desk.ask("first", [seats.take("A", 60)], wait=True, settles_on="done")
         await desk.close()
-        desk.ask("huge", [account.draw("A", 150, wait=True)], on="done", reserve_after=0)
-        desk.ask("small", [account.draw("A", 10, wait=True)], on="done", patience=1)
+        desk.ask("huge", [seats.take("A", 150)], wait=True, settles_on="done")
+        desk.ask("small", [seats.take("A", 10)], wait=True, settles_on="done", defer_ms=1)
         decided, _ = await desk.close()
         assert decided["small"] == "granted" and not desk.serial.reserving
-        desk.fact("limit/A", 200)
-        desk.ask("next", [account.draw("A", 20, wait=True)], on="done")
+        desk.row("limits", "A", units=200)
+        desk.ask("next", [seats.take("A", 20)], wait=True, settles_on="done")
         _, waiting = await desk.close()
         assert set(waiting) == {"huge", "next"} and desk.serial.reserving == {"huge", "next"}
         desk.settle("first", "done")
@@ -535,16 +600,16 @@ def test_standing_order_reserves_only_at_its_price():
     """Waiting for a better price is not a reason to hold money. Waiting for money is."""
 
     async def scenario(desk):
-        desk.ask("busy", [pool.draw("me", 50, wait=True)], on="done")
+        desk.ask("busy", [pool.take("me", 50)], wait=True, settles_on="done")
         await desk.close()
-        order = [(fact("price", "x") <= 5).or_wait(), pool.draw("me", 80, wait=True)]
-        desk.fact("price/x", 9)
-        desk.ask("order", order, on="done", reserve_after=0)
-        desk.ask("small", [pool.draw("me", 10, wait=True)], on="done", patience=1)
+        order = [wait_for(market.live("x").price <= 5), pool.take("me", 80)]
+        desk.row("market", "x", price=9)
+        desk.ask("order", order, wait=True, settles_on="done")
+        desk.ask("small", [pool.take("me", 10)], wait=True, settles_on="done", defer_ms=1)
         assert (await desk.close())[0]["small"] == "granted"
         assert not desk.serial.reserving
-        desk.fact("price/x", 5)
-        desk.ask("other", [pool.draw("me", 10, wait=True)], on="done")
+        desk.row("market", "x", price=5)
+        desk.ask("other", [pool.take("me", 10)], wait=True, settles_on="done")
         await desk.close()
         assert desk.serial.reserving == {"order", "other"} and "other" not in desk.serial.decided
 
@@ -552,14 +617,14 @@ def test_standing_order_reserves_only_at_its_price():
 
 
 def test_opposite_reservations_do_not_deadlock():
-    """Two requests want both accounts. Only the later one yields."""
+    """Two requests want both pools. Only the later one yields."""
 
     async def scenario(desk):
-        desk.ask("x", [pool.draw("X", 100, wait=True)], on="done")
-        desk.ask("y", [pool.draw("Y", 100, wait=True)], on="done")
+        desk.ask("x", [pool.take("X", 100)], wait=True, settles_on="done")
+        desk.ask("y", [pool.take("Y", 100)], wait=True, settles_on="done")
         await desk.close()
         for name, order in (("a", "XY"), ("b", "YX")):
-            desk.ask(name, [pool.draw(k, 60, wait=True) for k in order], on="done", reserve_after=0)
+            desk.ask(name, [pool.take(k, 60) for k in order], wait=True, settles_on="done")
         await desk.close()
         assert desk.serial.reserving == {"a", "b"}
         desk.settle("y", "done")
@@ -575,13 +640,13 @@ def test_opposite_reservations_do_not_deadlock():
 
 def test_large_call_waits_out_a_rolling_window():
     """Usage that will expire is a reason to reserve. The window drains and nothing new enters."""
-    tokens = Account("tokens", limit=lambda k: 100, window=20, metered=True)
+    tokens = Pool("tokens", limit=100, window_ms=20)
 
     async def scenario(desk):
         for t in range(1, 40):
-            desk.ask(f"s{t:02}", [tokens.draw("A", 10, wait=True)], on="done", reserve_after=0)
+            desk.ask(f"s{t:02}", [tokens.take("A", 10, estimate=True)], wait=True, settles_on="done")
             if t == 10:
-                desk.ask("large", [tokens.draw("A", 90, wait=True)], on="done", reserve_after=0)
+                desk.ask("large", [tokens.take("A", 90, estimate=True)], wait=True, settles_on="done")
             for name, (_, at) in list(desk.serial.decided.items()):
                 if at == t - 1 and name != "large":
                     desk.settle(name, "done", 10)
@@ -597,17 +662,17 @@ def test_withdrawing_gives_up_the_place():
     """An edit keeps the arrival time. Leaving and coming back does not."""
 
     async def scenario(desk):
-        draw = [pool.draw("A", 60, wait=True)]
-        desk.ask("busy", draw, on="done")
+        draw = [pool.take("A", 60)]
+        desk.ask("busy", draw, wait=True, settles_on="done")
         await desk.close()
-        desk.ask("a", draw, on="done")
-        desk.ask("b", draw, on="done")
+        desk.ask("a", draw, wait=True, settles_on="done")
+        desk.ask("b", draw, wait=True, settles_on="done")
         await desk.close()
         desk.withdraw("b")
-        desk.ask("b", [pool.draw("A", 70, wait=True)], on="done")
+        desk.ask("b", [pool.take("A", 70)], wait=True, settles_on="done")
         desk.withdraw("a")
         await desk.close()
-        desk.ask("a", draw, on="done")
+        desk.ask("a", draw, wait=True, settles_on="done")
         await desk.close()
         assert desk.serial.arrived["b"] < desk.serial.arrived["a"]
         desk.settle("busy", "done")
@@ -617,39 +682,46 @@ def test_withdrawing_gives_up_the_place():
     run(scenario)
 
 
-def test_conflicted_request_holds_no_place():
-    """A request that must start over cannot keep others out. One unit is free and one is lent."""
-    program = """
+@pytest.mark.parametrize("firm", [0, 1])
+def test_conflicted_request_moves_nothing(firm):
+    """A request that must start over neither holds a place nor pays a penalty. One unit is free."""
+    # A request that waits reserves its units. One that is refused loses them as a penalty.
+    cause = "(2, 0)" if firm else "(1, 0)"
+    program = f"""
     let asks = input "asks" : (int, int);
     let claims = input "claims" : (int, int);
     let needs = input "needs" : (int, int);
-    let answer = call decide {
+    let answer = call decide {{
         asks = asks, blocked = asks | filter((_, _) -> 0) | map((i, _) -> (i, ())),
         facts = asks | map((_, _) -> (0, 1)) | distinct,
         balances = asks | map((_, _) -> ((0, 0), 1)) | distinct,
-        fact_terms = needs | map((i, _) -> (i, (0, 0, 0, -2))) + (needs | map((i, n) -> (i, (0, 0, 0, n)))),
-        account_terms = needs | map((i, _) -> (i, (0, 0, 0, 1))),
-        moves = (needs | map((i, n) -> (i, (0, 0, 0, n)))) + (needs | map((i, n) -> (i, (2, 0, 0, n)))),
+        fact_terms = needs | map((i, _) -> (i, (0, {firm}, 0, -2))) + (needs | map((i, n) -> (i, (0, {firm}, 0, n)))),
+        account_terms = needs | map((i, _) -> (i, (0, {firm}, 0, 1))),
+        moves = (needs | map((i, n) -> (i, ((0, 0), 0, 0, n)))) + (needs | map((i, n) -> (i, ({cause}, 0, 0, n)))),
         claims = claims, absence = claims | filter((_, _) -> 0),
-        patient = asks | map((i, _) -> (i, ())), lasting = asks | filter((_, _) -> 0)
-    };
+        reservers = asks | map((i, _) -> (i, ())), lasting = asks | filter((_, _) -> 0)
+    }};
     output "granted" = answer::granted;
     output "conflicted" = answer::conflicted;
     output "reserving" = answer::reserving;
+    output "failed" = answer::failed;
     """
 
     async def main():
         async with server((ROOT / "decide.ddp").read_text() + program, ("asks", "claims", "needs")) as db:
+
+            async def keys(name):
+                return {r.key for r in await db.peek(name, db.epoch)}
+
             # 1 binds key 7. 2 wants two units and the same key. 3 wants the free unit.
             rows = [("asks", Update(i, i)) for i in (1, 2, 3)] + [("needs", Update(i, n)) for i, n in ((2, 2), (3, 1))]
             await db.advance([*rows, ("claims", Update(7, 1)), ("claims", Update(7, 2))])
-            assert {r.key for r in await db.peek("granted", 1)} == {1, 3}
-            assert {r.key for r in await db.peek("conflicted", 1)} == {2}
-            assert not await db.peek("reserving", 1)
-            # Without the conflict its reservation keeps 3 out.
+            assert await keys("granted") == {1, 3} and await keys("conflicted") == {2}
+            assert not await keys("reserving") and not await keys("failed")
+            # Without the conflict it keeps 3 out.
             await db.advance([("claims", Update(7, 2, -1))])
-            assert {r.key for r in await db.peek("granted", 2)} == {1}
-            assert {r.key for r in await db.peek("reserving", 2)} == {2, 3}
+            assert await keys("granted") == {1}
+            assert await keys("failed" if firm else "reserving") == {2, 3}
 
     asyncio.run(main())
 
@@ -658,10 +730,10 @@ def test_lost_reply_gives_the_room_back():
     """A hold with a timeout ends without any message, and the next request goes. Others stay."""
 
     async def scenario(desk):
-        draw = [pool.draw("A", 80, wait=True)]
-        desk.ask("lost", draw, on="done", timeout=30)
+        draw = [pool.take("A", 80)]
+        desk.ask("lost", draw, wait=True, settles_on="done", timeout_ms=30)
         await desk.close(at=5)
-        desk.ask("next", draw, on="done")
+        desk.ask("next", draw, wait=True, settles_on="done")
         assert set((await desk.close(at=6))[1]) == {"next"}
         await desk.db.advance([], 50)
         assert (await desk.db.peek("decided", 50, "next"))[0].value == ("granted", 35)
@@ -674,8 +746,8 @@ def test_lost_reply_gives_the_room_back():
 
 def test_timed_out_call_is_billed_its_estimate():
     """The call may have run, so its tokens stay spent. A reply at or after the timeout changes nothing."""
-    tokens = Account("tokens", limit=lambda k: 100, window=50, metered=True)
-    running = Account("running", limit=lambda k: 1, temporary=True)
+    tokens = Pool("tokens", limit=100, window_ms=50)
+    running = Pool("running", limit=1, reusable=True)
 
     async def scenario(desk):
         def used():
@@ -683,7 +755,8 @@ def test_timed_out_call_is_billed_its_estimate():
 
         for name in ("tie", "late", "early"):
             start = desk.db.epoch + 1
-            desk.ask(name, [tokens.draw("A", 20), running.draw("A", 1)], on=("done", "expired"), timeout=4)
+            rules = [tokens.take("A", 20, estimate=True), running.take("A", 1)]
+            desk.ask(name, rules, settles_on=("done", "expired"), timeout_ms=4)
             assert (await desk.close(at=start))[0][name] == "granted"
             before = used()[0] - 20
             assert used()[1] == 1
@@ -704,22 +777,22 @@ def test_timed_out_call_is_billed_its_estimate():
 
 
 def test_timeout_needs_a_hold():
-    draw = [pool.draw("A", 1)]
-    with pytest.raises(ValueError, match="only a hold"):
-        compile("r", [Account("a").post("A", 1)], timeout=5)
+    draw = [pool.take("A", 1)]
+    with pytest.raises(ValueError, match="only a held"):
+        request("r", [strikes.add("A")], timeout_ms=5)
     with pytest.raises(ValueError, match="positive"):
-        compile("r", draw, on="done", timeout=0)
+        request("r", draw, settles_on="done", timeout_ms=0)
 
 
-def test_patience_bounds_how_many_can_pass():
-    """Urgent work goes first, but only if it arrives within the batch job's patience."""
+def test_deferral_bounds_how_many_can_pass():
+    """Urgent work goes first, but only if it arrives before the time the batch job gives way to."""
 
     async def scenario(desk):
         for t in range(1, 41):
             for i in range(2):
-                desk.ask(f"u{t}/{i}", [pool.draw("A", 50, wait=True)], on="done", reserve_after=0)
+                desk.ask(f"u{t}/{i}", [pool.take("A", 50)], wait=True, settles_on="done")
             if t == 5:
-                desk.ask("batch", [pool.draw("A", 50, wait=True)], patience=10, on="done", reserve_after=0)
+                desk.ask("batch", [pool.take("A", 50)], wait=True, defer_ms=10, settles_on="done")
             for name, (_, at) in list(desk.serial.decided.items()):
                 if at == t - 2:
                     desk.settle(name, "done")
@@ -734,19 +807,19 @@ def test_patience_bounds_how_many_can_pass():
 
 
 def drive(serial, work, until):
-    """Run requests of (arrival, name, draws, duration) through the interpreter alone."""
+    """Run requests of (arrival, name, takes, duration) through the interpreter alone."""
     ends = defaultdict(list)
     work = sorted(work)
     for t in range(1, until):
         while work and work[0][0] == t:
-            _, name, draws, duration, options = work.pop(0)
+            _, name, takes, duration, options = work.pop(0)
             values = defaultdict(list)
-            terms = [pool.draw(k, n, wait=True) for k, n in draws.items()]
-            for channel, row in compile(name, terms, on="done", **options):
+            rules = [pool.take(k, n) for k, n in takes.items()]
+            for channel, row in request(name, rules, wait=True, settles_on="done", **options):
                 values[channel].append(row.value)
-            patience, _, reserve, timeout = values["asks"][0]
+            defer, _, reserve, timeout = values["asks"][0]
             tests = [(kind, *v) for kind in ("fact", "account") for v in values[f"{kind}_terms"]]
-            serial.asks[name] = patience, 0, tests, values["posts"], None if reserve < 0 else reserve, timeout
+            serial.asks[name] = defer, 0, tests, values["posts"], None if reserve < 0 else reserve, timeout
             ends[name] = duration
         done = [(k, "done", 0) for k, (_, at) in serial.decided.items() if at + ends[k] == t]
         serial.step(t, done)
@@ -759,9 +832,9 @@ def test_later_requests_never_delay_an_earlier_one():
     for _ in range(25):
         work = []
         for i in range(30):
-            draws = {k: rng.choice([5, 10, 60, 90]) for k in rng.sample("XYZ", rng.randint(1, 2))}
-            work.append((1 + i // 2, f"{i:02}", draws, rng.randint(1, 6)))
-        for options, exact in (({}, True), ({"reserve_after": None}, False)):
+            takes = {k: rng.choice([5, 10, 60, 90]) for k in rng.sample("XYZ", rng.randint(1, 2))}
+            work.append((1 + i // 2, f"{i:02}", takes, rng.randint(1, 6)))
+        for options, exact in (({}, True), ({"reserve_after_ms": None}, False)):
             rows = [(*w, options) for w in work]
             full = drive(Serial(), rows, 200)
             assert not exact or len(full) == 30
@@ -781,57 +854,69 @@ def test_later_requests_never_delay_an_earlier_one():
 
 def test_random_policies_against_serial_execution():
     """Shared balances, holds, windows, waits, live prices and missing facts, over 150 cuts."""
-    rng = Random(20)
+    rng, view = Random(20), View("f")
+
+    def pick(who, wait):
+        """One rule. A failed test may count against somebody."""
+        size, other = rng.randint(1, 4), rng.choice("xyz")
+        # z is priced. A counter with the pool's name moves the same balance without a test.
+        limit = rng.choice([4, "limit"])
+        account = Pool("a", over=view, limit=limit, price="price" if who == "z" else None)
+        match rng.randrange(5):
+            case 0:
+                return account.add(who, size)
+            case 1:
+                test = account.used(who) * rng.choice([1, 2]) >= account.used("x") + rng.randint(-5, 2)
+                if rng.random() < 0.5:
+                    return wait_for(test)
+                rule = require(test)
+            case 2 if who != "z":
+                rule = account.take(who, view.live(who).size * size)
+            case _:
+                rule = account.take(who, size)
+        if (wait and not isinstance(rule, Check)) or rng.random() < 0.5:
+            return rule
+        return rule.otherwise(Counter("a", window_ms=rng.randrange(4)).add(other, rng.randint(-2, 2)))
 
     async def scenario(desk):
-        n = reserved = 0
+        n = reserved = penalties = 0
         for t in range(1, 151):
-            for f in ("p", "q", "r"):
-                if rng.random() < 0.2:
-                    desk.fact(f"f/{f}", rng.choice([None, 0, 1, 2, 3, 5]))
+            for field, values in (("price", (0, 1, 2, 3, 5)), ("size", (0, 1, 2, 3)), ("limit", (0, 3, 6, 9, 15))):
+                for who in "xyz":
+                    if rng.random() < 0.15:
+                        desk.fact(f"f.{field}/{who}", rng.choice([None, *values, *values]))
             for _ in range(rng.randrange(6)):
                 n += 1
-                terms = []
-                for _ in range(rng.randint(1, 3)):
-                    who = rng.choice("xyz")
-                    price = (lambda k: fact("f", "p")) if who == "z" else None
-                    account = Account("a", limit=lambda k: rng.choice([4, fact("f", "q") * 3]), price=price)
-                    size = rng.randint(1, 4)
-                    match rng.randrange(6):
-                        case 0:
-                            terms.append(account.credit(who, size))
-                        case 1:
-                            test = account[who] * rng.choice([1, 2]) >= account["x"] + rng.randint(-5, 2)
-                            terms.append(rng.choice([test, test.or_wait()]))
-                        case 2:
-                            terms.append(account.post(who, rng.randint(-2, 2), on="refuse", lasts=rng.randrange(4)))
-                        case 3 if who != "z":
-                            terms.append(account.draw(who, fact("f", "r") * size, wait=rng.random() < 0.5))
-                        case _:
-                            terms.append(account.draw(who, size, wait=rng.random() < 0.5))
-                until = t + rng.randint(0, 9) if rng.random() < 0.7 else 0
-                on = rng.choice([(), "yes", ("yes", "no"), ("yes", "expired")])
-                if on and rng.random() < 0.6:
-                    slots = Account("slots", limit=lambda k: 8, temporary=True)
-                    terms = [slots.draw(k, rng.randint(1, 7), wait=True) for k in rng.sample("mn", rng.randint(1, 2))]
-                reserve = rng.choice([None, 0, 3])
+                wait = rng.random() < 0.5
+                rules = [pick(rng.choice("xyz"), wait) for _ in range(rng.randint(1, 3))]
+                settles_on = rng.choice([(), "yes", ("yes", "no"), ("yes", "expired")])
+                if settles_on and rng.random() < 0.6:
+                    slots, wait = Pool("slots", limit=8, reusable=True), True
+                    rules = [slots.take(k, rng.randint(1, 7)) for k in rng.sample("mn", rng.randint(1, 2))]
                 desk.ask(
                     f"r{n}",
-                    terms,
-                    patience=rng.randrange(6),
-                    on=on,
-                    until=until,
-                    reserve_after=reserve,
-                    timeout=rng.choice([None, rng.randint(1, 12)]) if on else None,
+                    rules,
+                    wait=wait,
+                    deadline=t + rng.randint(0, 9) if rng.random() < 0.7 else 0,
+                    defer_ms=rng.randrange(6),
+                    reserve_after_ms=rng.choice([None, 0, 3]),
+                    settles_on=settles_on,
+                    timeout_ms=rng.choice([None, rng.randint(1, 12)]) if settles_on else None,
                 )
             for name in [k for k in desk.serial.held if rng.random() < 0.3]:
                 desk.settle(name, rng.choice(["yes", "no"]))
             for name in [k for k in desk.serial.asks if k not in desk.serial.decided and rng.random() < 0.05]:
                 desk.withdraw(name)
+            before = set(desk.serial.decided)
             await desk.close()
             reserved += len(desk.serial.reserving)
-        assert reserved > 50
-        kinds = Counter(v for v, _ in desk.serial.decided.values())
+            penalties += sum(
+                any(row.value[0] == "refuse" for channel, row in desk.rows[name] if channel == "posts")
+                for name, (verdict, _) in desk.serial.decided.items()
+                if verdict == "refused" and name not in before
+            )
+        assert reserved > 50 and penalties > 20
+        kinds = Bag(v for v, _ in desk.serial.decided.values())
         assert min(kinds["granted"], kinds["refused"], kinds["expired"]) > 20, kinds
 
     run(scenario)
@@ -856,12 +941,30 @@ def test_every_outcome_keeps_the_promise():
     assert checked > 500
 
 
-def test_policy_cannot_branch_on_a_live_value():
-    with pytest.raises(TypeError):
-        assert wallet["ann"] <= 3
-    with pytest.raises(TypeError):
-        fact("fx", "a") * fact("fx", "b")  # ty: ignore[unsupported-operator]
-    assert isinstance(fact("fx", "a") <= 3, Condition)
+def test_policy_cannot_use_a_live_value():
+    rate = rates.live("USD/EUR").rate
+    with pytest.raises(TypeError, match="wait_for"):
+        assert wallet.left("ann") >= 3
+    with pytest.raises(TypeError, match="whole number"):
+        rate * rate  # ty: ignore[unsupported-operator]
+    assert isinstance(rate <= 3, Test)
+
+
+def test_rules_that_make_no_sense():
+    with pytest.raises(TypeError, match="yield require"):
+        request("r", [wallet.left("ann") >= 3])  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="never fails"):
+        wait_for(wallet.left("ann") >= 3).otherwise(strikes.add("ann"))
+    with pytest.raises(ValueError, match="never fails"):
+        request("r", [wallet.take("ann", 3).otherwise(strikes.add("ann"))], wait=True)
+    with pytest.raises(ValueError, match="otherwise"):
+        wallet.take("ann", 3).otherwise(wallet.take("bob", 3))  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="come back"):
+        request("r", [pool.take("A", 1)])
+    with pytest.raises(ValueError, match="positive"):
+        wallet.add("ann", -3)
+    with pytest.raises(ValueError, match="needs a view"):
+        Pool("room", limit="ceiling")
 
 
 # The installed functions, reproduced by the new one.
@@ -902,7 +1005,9 @@ def test_contains_installed_booking_order():
 
 def test_starts_every_call_the_budget_race_starts():
     """Without reservations, ordered grants include each winner of the lane race and fill the room it leaves."""
-    tokens = [Account(f"b{i}", limit=lambda k: 100, window=20) for i in range(3)]
+    tokens = [Pool(f"b{i}", limit=100, window_ms=20) for i in range(3)]
+    # A counter with the same name fills the pool without a test, even past its limit.
+    fill = [Counter(f"b{i}", window_ms=1) for i in range(3)]
     program = BOTH + (ROOT / "parity_budget.ddp").read_text()
 
     async def main():
@@ -914,12 +1019,14 @@ def test_starts_every_call_the_budget_race_starts():
                 rows_old = [("charged", Update((i, t), (i, n))) for i, n in used.items() if n]
                 rows_new = [("facts", Update(UNIT, 1))]
                 for i, n in used.items():
-                    rows_new.extend(compile(f"{t}/used{i}", [tokens[i].post("k", n, lasts=1)], patience=0))
+                    rows_new.extend(request(f"{t}/used{i}", [fill[i].add("k", n)]))
                 for r in range(6):
                     lanes = {i: rng.randint(1, 70) for i in rng.sample(range(3), rng.randint(1, 2))}
                     rows_old.extend(("requested", Update(f"{t}/r{r}", (i, n))) for i, n in lanes.items())
-                    draws = [tokens[i].draw("k", n, wait=True) for i, n in lanes.items()]
-                    rows_new.extend(compile(f"{t}/r{r}", draws, patience=1, on="done", reserve_after=None))
+                    rules = [tokens[i].take("k", n) for i, n in lanes.items()]
+                    rows_new.extend(
+                        request(f"{t}/r{r}", rules, wait=True, defer_ms=1, settles_on="done", reserve_after_ms=None)
+                    )
                 at = t * 100
                 await old.advance([(c, Update(u.key, u.value, -1)) for c, u in before] + rows_old, at)
                 await new.advance(rows_new, at)

@@ -3,7 +3,7 @@
 -- An account is a named running balance. A fact is a number some source
 -- maintains, such as an exchange rate. A request brings two lists. Its
 -- conditions say what must be true before it goes ahead. Its moves say
--- what happens to the balances if it does, or if it is turned away.
+-- what happens to the balances if it does, or if one condition fails.
 --
 -- Every condition is one inequality. Multiply facts and balances by whole
 -- numbers, add them up and compare the total with zero.
@@ -51,11 +51,17 @@ func decide<I, O, A, F, K> {
     input balances : ((A, int), int);         -- (account, side) -> amount, zero may be absent
     input fact_terms : (I, (int, int, F, int));     -- condition, firm bit, fact, multiplier
     input account_terms : (I, (int, int, A, int));  -- condition, firm bit, account, multiplier
-    input moves : (I, (int, A, int, int));    -- 0 granted, 1 refused or 2 reserving, account, side, amount
-    input patient : (I, ());                  -- requests that reserve room while they wait
+    input moves : (I, ((int, int), A, int, int));   -- cause, account, side, amount
+    input reservers : (I, ());                -- requests that reserve room while they wait
     input lasting : (A, int);                 -- the part of each balance that waiting cannot reduce
     input claims : (K, I);                    -- keys a decision would bind
     input absence : (K, I);                   -- keys the request read as missing
+
+    -- A move has one of three causes.
+    --
+    --   (0, 0)   the request is granted
+    --   (1, 0)   it waits and holds its place in line
+    --   (2, c)   it is refused and condition c is one of the reasons
 
     -- 1. What is still unknown?
     --
@@ -128,7 +134,7 @@ func decide<I, O, A, F, K> {
     let floors = lasting | map((a, n) -> ((a, 0), n)) + (lasting | map((a, n) -> ((a, 1), n)));
     let resting = quoted + (reads | join(floors, (_, ((_, i, c, firm, n), v)) -> ((i, c, firm), (n, v) mul))) | sum;
     let stuck = resting | filter((_, n) -> (n, 0) gt) | map(((i, _, _), _) -> (i, ())) | distinct;
-    let able = patient(i, _) * ?known(i, _) * !stuck(i, _) |- (i, ());
+    let able = reservers(i, _) * ?known(i, _) * !stuck(i, _) |- (i, ());
 
     -- Keep only the lanes and rows that can change an answer below.
     let pool_moves = useful_moves | map((lane, (w, o, i, n)) -> (i, (w, lane, o, n)))
@@ -142,18 +148,21 @@ func decide<I, O, A, F, K> {
 
     -- An idle request never enters the rounds, but its reservation still counts.
     let idle_places = useful_moves | map((lane, (w, o, i, n)) -> ((i, w), (lane, o, n)))
-        | join(able(i, _) * ?idle(i, _) |- (i, ()) | map((i, _) -> ((i, 2), ())), ((i, _), ((lane, o, n), _)) -> ((lane, (o, i)), n));
+        | join(able(i, _) * ?idle(i, _) |- (i, ()) | map((i, _) -> ((i, (1, 0)), ())), ((i, _), ((lane, o, n), _)) -> ((lane, (o, i)), n));
 
     -- 5. Settle the rest in order.
     --
-    -- Ann has $100. In order, A draws 70, B draws 40 and C draws 20. Anyone
-    -- refused also posts a strike.
+    -- Ann has $100. In order, A draws 70, B draws 40 and C draws 20. Drawing
+    -- too much also adds a strike.
     --
     --   round   refused next    why
     --     1        none         nobody has an earlier charge yet
     --     2        B, C         B sees 70. C sees 110.
     --     3        B            C sees only 70 once B is out
     --     4        B            nothing changed
+    --
+    -- The strike belongs to the condition that failed. A request refused only
+    -- for its earlier strikes adds none, so trying again cannot extend them.
     --
     -- An answer depends only on strictly earlier requests. Once a prefix stops
     -- changing the next request does too, so the rounds end.
@@ -163,14 +172,16 @@ func decide<I, O, A, F, K> {
         let denied = refused(i, ()) * !retry(i, _) |- (i, ());
 
         let holding = stalled(i, ()) * !retry(i, _) * ?able(i, _) |- (i, ());
-        let acts = (going | map((i, _) -> ((i, 0), ()))) + (denied | map((i, _) -> ((i, 1), ())))
-            + (holding | map((i, _) -> ((i, 2), ())));
+        let acts = (going | map((i, _) -> ((i, (0, 0)), ()))) + (holding | map((i, _) -> ((i, (1, 0)), ())))
+            + (broken | join(denied, (i, (c, _)) -> ((i, (2, c)), ())));
         let fired = pool_moves | join(acts, ((i, _), ((lane, o, n), _)) -> ((lane, (o, i)), n)) + idle_places | sum;
         let seen = call earlier_moves { reads = pool_reads, fired = fired };
         let failing = pool_opening + seen::shift | sum | filter((_, n) -> (n, 0) gt);
-        let firm_failures = failing | filter(((_, _, firm), _) -> firm) | map(((i, _, _), _) -> (i, ())) | distinct;
+        let firm_rules = failing | filter(((_, _, firm), _) -> firm) | map(((i, c, _), _) -> (i, c));
+        let firm_failures = firm_rules | map((i, _) -> (i, ())) | distinct;
         let other_failures = failing | filter(((_, _, firm), _) -> (firm, 0) eq) | map(((i, _, _), _) -> (i, ())) | distinct;
         set refused = firm_failures;
+        set broken = firm_rules;
         set stalled = other_failures(i, ()) * !firm_failures(i, _) |- (i, ());
 
         -- A grant and a refusal both bind their keys. A waiting request binds
@@ -184,6 +195,7 @@ func decide<I, O, A, F, K> {
 
     output granted = rounds::going;
     output refused = rounds::denied;
+    output failed = rounds::broken | join(refused, (i, (c, _)) -> (i, c));
     output conflicted = rounds::retry;
 
     -- 6. What is everyone else waiting for?

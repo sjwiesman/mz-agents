@@ -8,7 +8,7 @@
 --   a purchase          posts when granted and stays
 --   a rate limit        posts the measured usage, then expires
 --   a reservation       posts when granted and leaves when it settles
---   a cooldown          posts when refused, then expires
+--   a cooldown          posts when one condition fails, then expires
 --
 -- Follow Ann, whose requests can each draw at most $100 in total. At 7 she
 -- reserves 60 for a call. At 12 the call reports 35, which counts for 20
@@ -16,14 +16,15 @@
 
 -- 1. What can a request say?
 --
---   asks      request -> (patience, deadline or zero, reserve delay or -1, hold timeout or zero)
+--   asks      request -> (defer, deadline or zero, reserve delay or -1, hold timeout or zero)
 --   terms     request -> one multiplier in one condition, see decide.ddp
---   posts     request -> (event, account, units, rate, live bit, lifetime)
+--   posts     request -> (event, account, units, rate, live bit, lifetime, condition)
 --   facts     fact -> value. The empty name always has the value 1.
 --   settled   request -> (event, measured usage), for a single cut
 --
 -- Four events are built in. held lasts from the grant to the settlement.
--- grant and refuse happen at the decision. Any other name is an outcome
+-- grant and refuse happen at the decision. A refuse posting names the
+-- condition whose failure causes it. Any other name is an outcome
 -- that a later settlement can choose, such as approved or rejected. The
 -- engine chooses expired itself when a hold reaches its timeout.
 --
@@ -33,7 +34,7 @@
 type Id = Text;
 type Account = Text;
 type Fact = Text;
-struct Post = { event: Text, account: Account, units: int, rate: Fact, live: int, lasts: Millis };
+struct Post = { event: Text, account: Account, units: int, rate: Fact, live: int, lasts: Millis, cond: int };
 let asks = input "asks" : (Id, (Millis, Millis, Millis, Millis));
 let fact_terms = input "fact_terms" : (Id, (int, int, Fact, int));
 let account_terms = input "account_terms" : (Id, (int, int, Account, int));
@@ -116,10 +117,10 @@ let open_asks = asks(i, v) * !decided(i, _) |- (i, v);
 let late = open_asks | filter((_, (_, end, _, _)) -> (end, 0) gt) | delay((_, (_, end, _, _)) -> (end));
 let current = open_asks - late;
 
--- Its place in line is its arrival plus its patience. An edit keeps the
+-- Its place in line is its arrival plus its deferral. An edit keeps the
 -- arrival. Withdrawing the request gives it up.
 --
---   request   arrives   patience   place
+--   request   arrives   defer      place
 --   batch        10        50        60
 --   urgent       40         0        40    goes ahead of batch
 --   urgent       70         0        70    waits behind it
@@ -134,10 +135,10 @@ let arrived_now = arriving - (arriving | delay((_, (_, (t))) -> ((t, 1) add)))
 let arrived = (arrivals(i, t) * ?open_asks(i, _) |- (i, t))
     + (newcomers | map((i, _) -> ((), i)) | join(arrived_now, (_, (i, t)) -> (i, t)));
 set arrivals = arrived;
-let places = current | join(arrived, (i, ((patience, _, _, _), t)) -> (i, (t, patience) add));
+let places = current | join(arrived, (i, ((defer, _, _, _), t)) -> (i, (t, defer) add));
 
---   patient   request -> () once its reserve delay has passed
-let patient = current | join(arrived) | filter((_, ((_, _, after, _), _)) -> (after, 0) ge)
+--   reservers   request -> () once its reserve delay has passed
+let reservers = current | join(arrived) | filter((_, ((_, _, after, _), _)) -> (after, 0) ge)
     | map((i, ((_, _, after, _), t)) -> (i, (t, after) add)) | delay((_, at) -> (at)) | map((i, _) -> (i, ()));
 
 -- Fix the terms of each posting at today's rate. A live posting keeps its
@@ -151,16 +152,16 @@ let unrated = (rated - (rated(r, v) * facts(r, _) |- (r, v))) | map((_, (i, _)) 
 let priced = (metered | map((i, p) -> (i, (p, 0))))
     + (rated | join(facts, (_, ((i, p : Post), v)) ->
         let amount = (p.units, v) mul in
-        (i, ((p.event, p.account, (p.live, p.units, amount) select, (p.live, p.rate, "") select, p.live, p.lasts), amount))));
+        (i, ((p.event, p.account, (p.live, p.units, amount) select, (p.live, p.rate, "") select, p.live, p.lasts, p.cond), amount))));
 
 -- 5. Decide.
 --
---   moves   request -> (0 if granted or 1 if refused, account, side, amount)
+--   moves   request -> (cause, account, side, amount), see decide.ddp
 let tests = account_terms(i, v) * ?current(i, _) |- (i, v);
 let blocked = (tests | map((i, (_, _, a, _)) -> (a, i)) | join(unpriced, (_, (i, _)) -> (i, ()))) + unrated
     | distinct;
 let immediate = priced | filter((_, (p : Post, _)) -> ((p.event, "grant") eq, (p.event, "refuse") eq) any)
-    | map((i, (p : Post, n)) -> (i, ((p.event, "refuse") eq, p.account, n)));
+    | map((i, (p : Post, n)) -> (i, (((p.event, "refuse") eq, (2, p.cond), (0, 0)) select, p.account, n)));
 let reserved = priced | filter((_, (p : Post, _)) -> (p.event, "held") eq)
     | map((i, (p : Post, n)) -> (i, (p.account, n)));
 
@@ -173,13 +174,13 @@ let claimed = priced | filter((_, (p : Post, _)) -> ((p.event, "held") eq, (p.ev
 let lasting = booked_open | map(((a, r), n) -> (r, (a, n)))
     | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
 let verdict = call decide {
-    asks = places, patient = patient, lasting = lasting,
+    asks = places, reservers = reservers, lasting = lasting,
     blocked = blocked, facts = facts, balances = balances,
     fact_terms = fact_terms, account_terms = tests,
     moves = (immediate | map((i, (w, a, n)) -> (i, (w, a, 0, n))))
         + (immediate | map((i, (w, a, n)) -> (i, (w, a, 1, n))))
-        + (reserved | map((i, (a, n)) -> (i, (0, a, (n, 0) lt, n))))
-        + (claimed | map((i, (a, n)) -> (i, (2, a, (n, 0) lt, n)))),
+        + (reserved | map((i, (a, n)) -> (i, ((0, 0), a, (n, 0) lt, n))))
+        + (claimed | map((i, (a, n)) -> (i, ((1, 0), a, (n, 0) lt, n)))),
     claims = asks | filter((_, _) -> 0) | map((i, _) -> (i, i)),
     absence = asks | filter((_, _) -> 0) | map((i, _) -> (i, i))
 };
@@ -197,11 +198,12 @@ let fresh = events | map((i, v) -> ((), (i, v))) | join(now, (_, ((i, v), t)) ->
 let closing = decided + fresh;
 set decided = closing;
 
--- Post the outcome that happened. A refusal can post too, which is how a
--- failed payment starts a cooldown.
-let outcomes = (verdict::granted | map((i, _) -> ((i, "grant"), ()))) + (verdict::refused | map((i, _) -> ((i, "refuse"), ())));
-let posted = priced | map((i, (p : Post, _)) -> ((i, p.event), (p.account, p.rate, p.units, p.lasts)))
-    | join(outcomes, ((i, _), (v, _)) -> ((), (i, v)))
+-- Post what happened. A failed condition can post too, which is how an
+-- overdraft starts a cooldown.
+let outcomes = (verdict::granted | map((i, _) -> ((i, "grant", 0), ())))
+    + (verdict::failed | map((i, c) -> ((i, "refuse", c), ())));
+let posted = priced | map((i, (p : Post, _)) -> ((i, p.event, p.cond), (p.account, p.rate, p.units, p.lasts)))
+    | join(outcomes, ((i, _, _), (v, _)) -> ((), (i, v)))
     | join(now, (_, ((i, (a, r, n, lasts)), t)) -> (i, (a, r, n, lasts, t)));
 set booked = booked_open + (posted | filter((_, (_, _, _, lasts, _)) -> (lasts, 0) eq)
     | map((_, (a, r, n, _, _)) -> ((a, r), n)));
@@ -235,5 +237,5 @@ output "holds" = open_holds + new_holds;
 output "balances" = units_after | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
 
 -- Place in the experiment
---   ledger.py turns a Python policy into terms and posts.
+--   ledger.py turns the rules a Python policy yields into terms and posts.
 --   test_ledger.py compares every cut with a serial interpreter.

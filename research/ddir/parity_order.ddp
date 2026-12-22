@@ -36,9 +36,9 @@ let new = call decide {
         + (debits | map((t, leg : PricedLeg) -> (t, (leg.lane hash, 1, ("", ""), leg.gross)))),
     account_terms = debits | map((t, leg : PricedLeg) -> (t, (leg.lane hash, 1, leg.lane, 1))),
     moves = priced | map((t, leg : PricedLeg) ->
-        (t, (0, leg.lane, 0, (leg.pending, leg.gross, (leg.net, leg.price) mul) select))),
+        (t, ((0, 0), leg.lane, 0, (leg.pending, leg.gross, (leg.net, leg.price) mul) select))),
     claims = claims, absence = absence,
-    patient = candidates | filter((_, _) -> 0), lasting = room | filter((_, _) -> 0)
+    reservers = candidates | filter((_, _) -> 0), lasting = room | filter((_, _) -> 0)
 };
 output "decided" = new::granted + new::refused;
 output "granted" = new::granted;

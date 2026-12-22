@@ -24,9 +24,9 @@ def workload(options):
 
 def main():
     print("Cuts waited, as p50, p95 and max. Each request runs for 10 cuts.")
-    print("reserve_after  large_wait  small_wait  pool_in_use")
+    print("reserve_after_ms  large_wait  small_wait  pool_in_use")
     for after in (None, 100, 30, 0):
-        work, sizes = workload({"reserve_after": after})
+        work, sizes = workload({"reserve_after_ms": after})
         granted = drive(Serial(), work, CUTS + 1000)
         # The pool stays busy past the last request measured, so every wait is complete.
         columns = []
