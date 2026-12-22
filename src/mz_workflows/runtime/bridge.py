@@ -1,5 +1,6 @@
 """Closed application inputs in, append-only public answers out."""
 
+import json
 from collections import defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
@@ -70,6 +71,20 @@ BINDING = TypeAdapter(Binding)
 BALANCE = TypeAdapter(int)
 
 
+class Waiting(NamedTuple):
+    """One reason why one request is still waiting. waiting.ddp explains the reasons."""
+
+    owner: tuple[str, str]
+    action: str
+    action_key: str
+    reason: str
+    needs: int
+    place: int
+
+
+WAITING = TypeAdapter(Waiting)
+
+
 async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Update]]):
     """Coalesce a replacement and its retraction into one version per key."""
     batch = {}
@@ -102,6 +117,8 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
                 binding = (admission, start, driver, source, accept, request, status, proof, end)
             elif kind == "balances":
                 balance = BALANCE.validate_python(row_value)
+            elif kind == "waiting":
+                encoded = json.dumps(WAITING.validate_python(row_value)._asdict())
             else:
                 encoded = row_value
         records.append((kind, workflow, key, epoch, encoded, *binding, balance))

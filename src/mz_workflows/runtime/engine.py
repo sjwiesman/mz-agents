@@ -85,6 +85,7 @@ TAILS = (
     "allocations",
     "releases",
     "history",
+    "waiting",
     "invalid",
 )
 LOOKUPS = ("blocked", "rows", "reuse", "steps", "receipts", "range_reuse")

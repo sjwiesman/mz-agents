@@ -96,3 +96,20 @@ Decisions got slower, because each proposal now carries what the worker read in 
 | 400 | 0 | 84 ms | 109 ms |
 | 1 | 2,000 | | 22 ms |
 | 100 | 2,000 | | 50 ms |
+
+**Phase 6, finish.** `mw.waiting_requests` has one row for each reason a request still waits: a balance, a field, a missing number or a free worker. It leaves out how far each rule is from passing, because that number changes for everyone in line whenever anyone is served. Nine deliberate faults in the view each fail at least one test.
+
+The README, the coordination and protocol guides and the Python lessons of the interactive guide now teach pools, counters and rules. The runtime lessons of that guide still explain the SQL engine and say so.
+
+The view adds 1 to 5 ms to a cut. The table gives the mean of two runs on each side, taken in turn on the same day. The latency target from before this work, no slower at 100 requests per cut, is still not met.
+
+| New requests per cut | Waiting | Phase 5 | Phase 6 |
+| --- | --- | --- | --- |
+| 1 decision | 0 | 21 ms | 22 ms |
+| 100 decisions | 0 | 44 ms | 47 ms |
+| 400 decisions | 0 | 109 ms | 111 ms |
+| 1 allocation | 0 | 26 ms | 28 ms |
+| 100 allocations | 0 | 64 ms | 68 ms |
+| 400 allocations | 0 | 166 ms | 171 ms |
+| 1 decision | 2,000 | 22 ms | 24 ms |
+| 100 decisions | 2,000 | 51 ms | 53 ms |

@@ -464,6 +464,69 @@ def test_a_waiting_decision_sees_a_returned_hold_one_cut_later():
     drive(scenario)
 
 
+def test_every_waiting_request_says_why():
+    app = App("why")
+    limits = app.view("limits", "side", Limit, live=["units", "price"])
+    room = app.pool("seats", over=limits, limit="units", price="price")
+    fixed, errors = app.pool("desks", limit=4), app.counter("errors")
+
+    async def scenario(desk):
+        desk.live(limits, "h", units=10, price=2)
+        desk.decide("held", [room.take("h", 4), errors.add("h")], review=("yes", "no"))
+        await desk.cut()
+        desk.decide("sale", [room.take("h", 3), room.add("h", 1)], wait=True)
+        desk.decide("cheap", [wait_for(limits.live("h").price <= 1)])
+        desk.allocate("group", [room.take("x", 1), fixed.take("h", 1)], wait=True)
+        desk.allocate("calm", [wait_for(errors.count("h") <= 0), fixed.take("h", 1)], wait=True)
+        desk.allocate("refused", [fixed.take("h", 5)])
+        # Nothing supplies row y, whatever a rule needs it for.
+        desk.decide("blind", [require(limits.live("y").price <= 1)])
+        desk.allocate("sized", [fixed.take("h", limits.live("y").units)], wait=True)
+        desk.ask("lost", lambda: [fixed.take("h", limits.live("y").units)])
+        desk.ask("call", lambda: [fixed.take("h", 5), fixed.take("i", 1)])
+        assert await desk.cut() == []
+        why = {
+            "sale": [("balance", "seats/h", 6)],
+            "cheap": [("field", "limits.price/h", 0)],
+            "group": [("missing", "limits.price/x", 0), ("missing", "limits.units/x", 0)],
+            "calm": [("balance", "errors/h", 0)],
+            "call": [("balance", "desks/h", 5)],
+            "blind": [("missing", "limits.price/y", 0)],
+            "sized": [("missing", "limits.units/y", 0)],
+            "lost": [("missing", "limits.units/y", 0)],
+        }
+        assert await desk.why() == why
+        # The rows stay the same while other requests come and go.
+        desk.decide("small", [fixed.take("h", 1)])
+        assert await desk.cut() == ["small"]
+        assert await desk.why() == why
+        desk.live(limits, "h", units=11, price=1)
+        desk.live(limits, "x", units=1, price=1)
+        assert await desk.cut() == ["cheap", "group", "sale"]
+        left = {"calm", "call", "blind", "sized", "lost"}
+        assert set(await desk.why()) == left
+        for name in left - {"blind"}:
+            desk.withdraw(name)
+        desk.live(limits, "y", price=1)
+        await desk.cut()
+        assert await desk.why() == {}
+
+    drive(scenario)
+
+
+def test_a_call_can_wait_for_a_worker():
+    pool = seats()
+
+    async def scenario(desk):
+        for name in ("a", "b", "c"):
+            desk.ask(name, (lambda: [pool.take("h", 1)]) if name != "c" else (lambda: []))
+        [first] = await desk.cut()
+        waiting = {"a", "b", "c"} - {first}
+        assert await desk.why() == {name: [("worker", "", 0)] for name in waiting}
+
+    drive(scenario, workers=1)
+
+
 @pytest.mark.parametrize("seed", range(12))
 def test_random_cuts_against_one_queue(seed):
     """The three passes grant what one queue ordered by (place, pass, name) would grant.

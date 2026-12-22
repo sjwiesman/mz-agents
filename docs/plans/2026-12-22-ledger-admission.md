@@ -12,7 +12,7 @@ Three mechanisms spend limited resources, each with its own balances, competitio
 | --- | --- | --- | --- |
 | [Final decisions](../../src/mz_workflows/runtime/ddp/program/admission.ddp) | `gross * price <= room` | Ticket order | Forever, or until a review ends |
 | [Local allocations](../../src/mz_workflows/runtime/ddp/program/allocations.ddp) | `(used + increase) * price <= limit - holds` | Smallest resource per partition, one per cut | Until released |
-| [Budgets](../../src/mz_workflows/runtime/ddp/program/budgets.ddp) | `spent + units <= limit` | Smallest resource per lane, one per cut | Until settled, then for a window |
+| [Budgets](https://github.com/sjwiesman/mz-agents/blob/0022a185cf19cf12fbbce8d821c3c2c289c6ee22/src/mz_workflows/runtime/ddp/program/budgets.ddp) | `spent + units <= limit` | Smallest resource per lane, one per cut | Until settled, then for a window |
 
 They all test one balance against one limit, and `Demand` joins the test to the charge. A policy cannot test an account it does not charge, compare two accounts, convert at a live rate, wait for a price, or post something when it is refused. The blog needs all of these.
 

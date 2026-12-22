@@ -5,6 +5,6 @@
 # defined in another file. File order is no guarantee of execution order.
 #
 # To trace a changing answer, follow a driver from inputs through nodes and graph to assignment.
-# For an external action, follow its declaration through receipts, providers and budgets. For a
+# For an external action, follow its declaration through receipts, providers and calls. For a
 # permanent decision, start at admission. The bridge publishes the resulting changes back to
 # Materialize.

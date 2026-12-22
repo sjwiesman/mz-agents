@@ -148,3 +148,26 @@ CREATE VIEW counter_values AS
 SELECT counter, k AS counter_key, amount AS n
 FROM balances JOIN counters ON counter = name WHERE measure = 'used';
 CREATE INDEX counter_key_idx ON counter_values (counter, counter_key);
+
+-- One row for each reason a request is still waiting.
+--
+--   balance   a pool is short, or a counter is too high. needs is what the
+--             request would take
+--   field     a live field of a view does not satisfy a rule
+--   missing   a price or limit has no value
+--   worker    nothing but a free worker
+--
+-- place orders the line. If available covers needs, a request with an earlier
+-- place holds the difference. A decision has no action.
+CREATE VIEW waiting_requests AS
+SELECT request, workflow, row_key, action, action_key, reason, name, needs, available, place
+FROM (
+    SELECT workflow AS request, encoded::jsonb->'owner'->>0 AS workflow, encoded::jsonb->'owner'->>1 AS row_key,
+           nullif(encoded::jsonb->>'action', '') AS action, nullif(encoded::jsonb->>'action_key', '') AS action_key,
+           encoded::jsonb->>'reason' AS reason, nullif(row_key, '') AS name,
+           nullif((encoded::jsonb->>'needs')::bigint, 0) AS needs,
+           nullif((encoded::jsonb->>'place')::bigint, 0) AS place
+    FROM mirror_heads WHERE kind = 'waiting' AND encoded IS NOT NULL
+) waits
+LEFT JOIN pool_balances ON name = pool || '/' || pool_key AND reason = 'balance';
+CREATE INDEX waiting_idx ON waiting_requests (workflow, row_key);

@@ -42,7 +42,7 @@ uv run python -m examples.workflows.reviews.demo
 | [Parcels](workflows/parcels/app.py) · [scenario](workflows/parcels/demo.py) | Two scans arrive together, followed by a late scan and a duplicate. | One display update and three distinct archive requests. The archive has no ordering guarantee. |
 | [Invoices](workflows/invoices/app.py) · [scenario](workflows/invoices/demo.py) | Quantities, deadlines and permission change. | Reuse an equal finding, withdraw a hold and reuse a permanent receipt. |
 | [Dunning](workflows/dunning/app.py) · [scenario](workflows/dunning/demo.py) | One customer pays early. Finance moves a reminder and extends the grace period on an overdue invoice. | Each reminder goes out once. A longer grace period or a payment lifts an active hold. |
-| [Claims](workflows/claims/app.py) · [scenario](workflows/claims/demo.py) | Two requests compete for one seat using a capacity of one. | Each caller gets a durable result. Retrying the winning ID recovers the original win. |
+| [Claims](workflows/claims/app.py) · [scenario](workflows/claims/demo.py) | Two requests compete for one seat, which is a pool of one. | Each caller gets a durable result. Retrying the winning ID recovers the original win. |
 | [Ordered archive](workflows/ordered/app.py) · [scenario](workflows/ordered/demo.py) | The locker scan arrives before the van scan. The van scan arrives twice. | Each export waits for the preceding position and its receipt. The duplicate has no effect. |
 | [Batch](workflows/batch/app.py) · [scenario](workflows/batch/demo.py) | Two workers inspect four document pages. One page changes and another is withdrawn. | Five checks. Even a late edit to the withdrawn page leaves three valid reports. |
 | [Reviews](workflows/reviews/app.py) · [scenario](workflows/reviews/demo.py) | A task moves to another reviewer. Each reviewer votes. | Only the current reviewer gets a reminder. Only the first authorized vote on the active assignment closes the task. |
@@ -74,7 +74,7 @@ uv run --extra openai --env-file .env python -m examples.agents.quality.demo
 
 [Workflow](agents/freight/app.py) · [SQL and scenario](agents/freight/demo.py) · Limit of 8 requests
 
-One standby trailer serves the Chicago to Memphis lane. Rail closes at minute 120 of the shift. The truck departs at minute 180, has an 18,000 kg limit and costs an extra $800. Materialize selects the latest tracking and capacity records, eliminates infeasible loads and ranks the rest by net avoided penalty. The model sees only the shipping instructions and the carrier’s service description.
+One standby trailer serves the Chicago to Memphis lane. Rail closes at minute 120 of the shift. The truck departs at minute 180, has an 18,000 kg limit and costs an extra $800. Materialize selects the latest tracking and carrier records, eliminates infeasible loads and ranks the rest by net avoided penalty. The model sees only the shipping instructions and the carrier’s service description.
 
 | Load | First ETA | Net avoided penalty | Initial disposition |
 | --- | ---: | ---: | --- |
@@ -166,4 +166,4 @@ Change sample 2 from failing to passing. Both flags at 2 and 3 disappear. After 
 
 ### Which findings can other agents reuse?
 
-[LittleHorse’s orchestrator and workers](https://github.com/littlehorse-enterprises/lh-examples/tree/main/agentic-patterns/orchestrator-workers) generate content with parallel workers. [Quality containment](agents/quality/app.py) separates a private defect assessment from a signed lab result published by a workflow. Multiple investigations can read the same result. The [engine test](../tests/engine/test_agents.py) checks exactly which model calls run after a correction and verifies that closing a case cancels a pending request.
+[LittleHorse’s orchestrator and workers](https://github.com/littlehorse-enterprises/lh-examples/tree/main/agentic-patterns/orchestrator-workers) generate content with parallel workers. [Quality containment](agents/quality/app.py) separates a private defect assessment from a signed lab result published by a workflow. Multiple investigations can read the same result. The [engine test](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_agents.py) checks exactly which model calls run after a correction and verifies that closing a case cancels a pending request.

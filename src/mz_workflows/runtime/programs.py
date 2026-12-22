@@ -24,6 +24,7 @@ PARTS = (
     "providers",
     "allocations",
     "calls",
+    "waiting",
     "assignment",
     "delivery",
     "intake",

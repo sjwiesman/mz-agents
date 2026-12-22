@@ -86,6 +86,11 @@ def test_a_waiting_decision_reruns_only_for_what_it_read(mz):
             db.execute("UPDATE app.orders SET boxes=2 WHERE id='A17'")
             while len(calls) < 3:
                 await asyncio.sleep(0.05)
+            why = "SELECT workflow,row_key,action,reason,name FROM mw.waiting_requests ORDER BY row_key"
+            both = [
+                ("buy", k, None, "field", f"app.rates.price/{zone}") for k, zone in (("A17", "West"), ("B9", "East"))
+            ]
+            await wait(db, why, both)
             assert db.execute("SELECT count(*) FROM mw.final_outputs").fetchall() == [(0,)]
             db.execute("UPDATE app.rates SET price=3 WHERE zone='West'")
             query = "SELECT row_key,value FROM mw.final_outputs ORDER BY row_key"
@@ -93,7 +98,34 @@ def test_a_waiting_decision_reruns_only_for_what_it_read(mz):
             assert datetime.now(UTC) < stop
             await wait(db, query, [("A17", "bought 2"), ("B9", "late")])
             assert datetime.now(UTC) >= stop
+            assert db.execute(why).fetchall() == []
             assert sorted(calls) == [("East", 1), ("West", 2), ("West", 3)]
+
+    asyncio.run(run())
+
+
+def test_a_waiting_request_can_be_queried(mz):
+    async def run():
+        app = App("seats")
+        orders = app.view("app.orders", "id", Order)
+        seats = app.pool("seats", limit=4)
+
+        def take(order: Order):
+            yield seats.take(order.zone, order.boxes)
+
+        @app.workflow(over=orders, final=True, rules=take, wait=True)
+        async def sell(ctx: Ctx, order: Order) -> str:
+            return ctx.finalize("sold", otherwise="late")
+
+        async with running(mz, app) as db:
+            await wait(db, "SELECT row_key FROM mw.final_outputs", [("A17",)])
+            db.execute("INSERT INTO app.orders VALUES ('B9',2,'West')")
+            query = "SELECT row_key,reason,name,needs,available FROM mw.waiting_requests"
+            await wait(db, query, [("B9", "balance", "seats/West", 2, 1)])
+            [(place, now)] = db.execute("SELECT place, mz_now()::text::bigint FROM mw.waiting_requests").fetchall()
+            assert 0 < now - place < 60_000
+            db.execute("DELETE FROM app.orders WHERE id='B9'")
+            await wait(db, query, [])
 
     asyncio.run(run())
 

@@ -194,6 +194,8 @@ A cut decides in passes, because a provider call can depend on a final decision 
 
 TLC runs the waiting rule for every mix of five bundles, three durations and three arrival times for three requests over two pools. The rule fails if nobody reserves, if a request reserves only the pool that is short, if an impossible request reserves, if a reservation binds requests ahead of it, or if finished work keeps its units. Neither tool reads the DDIR program. The tests compare it with a serial interpreter.
 
+The view `mw.waiting_requests` reports these answers and takes no part in them. [waiting.ddp](../src/mz_workflows/runtime/ddp/program/waiting.ddp) reads the verdicts after they are made, and nothing in a decision reads it back.
+
 ### DDIR provider assignments
 
 A resource reservation holds a worker slot and what the call takes from

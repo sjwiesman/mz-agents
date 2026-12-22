@@ -178,6 +178,14 @@ class Desk:
             return value, status
         return None
 
+    async def why(self) -> dict[str, list[tuple[str, str, int]]]:
+        """The reasons each request is still waiting, by the name of its owner."""
+        found: dict[str, list[tuple[str, str, int]]] = {}
+        for row in await self.db.peek("waiting", self.db.epoch):
+            (_, name), ((_, owner), _, _, reason, needs, _) = row.key, row.value
+            found.setdefault(owner, []).append((reason, name, needs))
+        return {owner: sorted(rows) for owner, rows in found.items()}
+
     async def balance(self, account: str) -> int:
         """The use counted when the last cut opened, including everything held."""
         return sum(row.value for row in await self.db.peek("balances_now", self.db.epoch, account))

@@ -51,7 +51,7 @@ A final workflow reads only declared sources and returns `ctx.finalize(...)`. Th
 
 ## Final allocations and conditional results
 
-The registered policy computes demand from the pinned driver. The runtime validates all possible result values, including shortage and release alternatives. [Admission](../src/mz_workflows/runtime/ddp/program/admission.ddp) checks credit backing, capacity and conflicting keys. A pending decision binds its review source, acceptance label and release alternatives. Only the first qualifying resolution settles it. A terminal binding survives later edits.
+The runtime evaluates the registered policy on the pinned driver and sends its rules with the proposal. It validates all possible result values, including the fallback and release alternatives. [Admission](../src/mz_workflows/runtime/ddp/program/admission.ddp) tests the rules and the business keys. A proposal that has to wait stays in the engine, and the worker hears nothing more about it. A pending decision binds its review source, acceptance label and release alternatives. Only the first qualifying resolution settles it. A terminal binding survives later edits.
 
 `Final.deadline_ms` is the time at which a decision that still waits for its rules settles for `otherwise`. It requires rules. `Until.timeout_ms` counts from the grant and requires a release value for the label `expired`. The engine selects that value when the time comes. Both fields are positive milliseconds, and leaving one out sets no limit.
 
@@ -59,7 +59,7 @@ The registered policy computes demand from the pinned driver. The runtime valida
 
 A range question identifies a transition, scope, loop name, inputs, state, start and power-of-two width. Only a unit transition executes the body and returns an outgoing state. A structural range uses its left half, then the right half seeded by the left result if execution continues. DDIR validates descent, continuity and stopping and derives the boundary from the last child. Cached boundaries can replace entire subtrees.
 
-The worker's `batch_size` controls transition work per invocation independently of the transport batch size. The default is 128 and the maximum is 1,024. Exhaustion produces a gap that DDIR can assign for repair. A unit repair executes even with a budget of zero.
+The worker's `batch_size` controls transition work per invocation independently of the transport batch size. The default is 128 and the maximum is 1,024. Exhaustion produces a gap that DDIR can assign for repair. A unit repair executes even with a `batch_size` of zero.
 
 ## Suspensions
 
@@ -79,11 +79,11 @@ A step first checks for a seal at the pin. A sealed result resumes the workflow 
 
 ## Allocation actions
 
-The [allocation rules](../src/mz_workflows/runtime/ddp/program/allocations.ddp) compare requests against current authority and available capacity. A held quantity supports replacement, release or promotion. A local allocation and its balance and history publish together. Its receipt becomes visible at the next timestamp, alongside any source edits there.
+The [allocation rules](../src/mz_workflows/runtime/ddp/program/allocations.ddp) compare requests against current authority and the shared [balances](../src/mz_workflows/runtime/ddp/program/ledger.ddp). A held amount supports replacement, release or promotion. A local allocation and its balance and history publish together. Its receipt becomes visible at the next timestamp, alongside any source edits there.
 
-### Sampling remaining capacity
+### Sampling what is left
 
-A sampled partition uses a provider count with a pinned start. DDIR discards a count that overlaps an application and waits for a clean sample. A failed count cannot establish availability.
+A sampled pool uses a provider count with a pinned start. DDIR discards a count that overlaps an application and waits for a clean sample. A failed count cannot establish availability.
 
 ## Provider requests and settlement
 
@@ -95,7 +95,7 @@ DDIR reserves the offer and usage bound when assigning service. The runtime requ
 | `skip` | Acknowledge the withdrawn request without a provider call or delivery record. |
 | `transfer` | Acknowledge promotion without a provider call. DDIR carries forward the original receipt and operation identity. |
 
-All three require a separately fenced settlement. Withdrawal after a send cannot erase the obligation to settle it. For external calls the worker echoes the operation ID and assignment. The runtime validates the receipt or definitive refusal and any reported usage. Omitted usage retains the maximum charge. Explicit zero releases the reservation. An ambiguous or retryable outcome stops the experiment. There is no automatic resend.
+All three require a separately fenced settlement. Withdrawal after a send cannot erase the obligation to settle it. For external calls the worker echoes the operation ID and assignment. The runtime validates the receipt or definitive refusal and any reported usage. Omitted usage keeps the estimate. Explicit zero releases the reservation. An ambiguous or retryable outcome stops the experiment. There is no automatic resend.
 
 ## Maintenance
 
