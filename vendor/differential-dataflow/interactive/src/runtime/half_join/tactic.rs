@@ -29,7 +29,8 @@
 //!        NET the rows: for a key with several, [call: sort by (key, value, s, t)], sum the
 //!          diffs of equal rows, and drop zeros     -- of value and s, only what is read
 //!        per key: its row at the least time, and the least of its rows' s, per coordinate
-//!     2. for each arrangement chunk, in order:
+//!     Repeat steps 2 and 3 for disjoint ranges of the pass's distinct identifiers.
+//!     2. for each arrangement chunk covering keys in the range:
 //!          SKIP the chunk unless a key of the pass is within the chunk's least and greatest keys
 //!            -- decided from the chunk's two bounds, and a search of the pass's sorted keys
 //!          FIND: search the chunk for the pass's distinct keys in that range, all together,
@@ -75,16 +76,15 @@
 //!
 //! # What it costs, and what bounds it
 //!
-//! * A chunk is opened by a pass only if one of the pass's keys lies within the chunk's bounds,
-//!   and then it is searched once, for all of the pass's keys in order.
-//! * One call opens a chunk at most once per pass, so at most (released rows / [`PASS`]) times,
-//!   rounded up. [`PASS`] is the control: larger passes open chunks fewer times, and sort more
-//!   rows at once. One pass for everything is a full sort; a pass of one row is a search per row.
-//! * A pass holds 16 bytes for each of its rows, for the sorted list.
+//! * Each request opens at most one chunk per batch plus continuations of its final
+//!   identifier. A chunk that spans several ranges can be opened several times in
+//!   one pass. Each released row participates in only one range of the pass.
+//! * A pass holds 16 bytes for each of its rows, for the sorted list, and 8 for each coordinate
+//!   of their times.
 //! * A key costs one output row for each pair that meets, and time comparisons in proportion to
 //!   its rows: with fewer than [`LONG`] rows on either side every pair is compared, at most
-//!   [`LONG`] comparisons for each row of the other side; otherwise the key's rows in the pass
-//!   and in the chunk are each sorted by time, once for the pass and once for each chunk opened.
+//!   [`LONG`] comparisons for each row of the other side; otherwise the key's rows in the chunk
+//!   are sorted by time as well, once for each chunk opened. A pass is sorted by time in any case.
 //! * Under hashed identifiers each pair's real keys are compared, all of a container's at once.
 //!   An identifier that holds several real keys forms pairs that this drops, which is work
 //!   with no output.
@@ -99,8 +99,6 @@
 //!   between two of the key's times is paired as stored.
 //! * A key's early rows are sorted by value whenever it has several, though rows of one chunk
 //!   are stored in that order already.
-//! * A chunk carries no key bounds of its own: the test for skipping it reads the first and last
-//!   rows of its key column.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -112,17 +110,18 @@ use corgi::{publish, Demand, Graph, NumOp, Shape, Field, Handle, Heap};
 
 use crate::ir::{Diff, Lambda, Time};
 use crate::lambda::compile_projection;
-use crate::runtime::chunk::{CorgiChunk};
-use crate::runtime::col_times::{ColTimes, Lanes};
+use crate::runtime::chunk::{CorgiChunk, Pinned};
 use crate::runtime::container::CorgiContainer;
+use crate::runtime::diffs::pick;
 use crate::runtime::join::{gathered, Reads};
-use crate::runtime::search::matching_ranges;
+use crate::runtime::search::{append_run, endpoints, matching_ranges};
+use crate::runtime::times::{self, Times};
 use crate::shapes::time_shape;
 
 use super::{NativeBatch, Run, CC};
 
-/// Released rows per pass. One call opens a chunk at most once for each pass. Small under test,
-/// so that small inputs take many passes; likewise the bound on pairs.
+/// Released rows per pass. Tests use small limits on rows and pairs to
+/// exercise both starting a new pass and resuming within a pass.
 const PASS: usize = if cfg!(test) { 5 } else { 1 << 20 };
 
 /// A key with at least this many rows in the pass, and in a chunk, is paired in time order.
@@ -138,7 +137,7 @@ pub(crate) struct CorgiHalfJoinTactic {
     /// Equal times do not meet.
     strict: bool,
     /// The arrangement is read as of this time.
-    since: Vec<u64>,
+    since: Vec<i64>,
 }
 
 impl CorgiHalfJoinTactic {
@@ -153,12 +152,15 @@ impl CorgiHalfJoinTactic {
         let narrowed = corgi::narrow(compiled, &Demand::All)
             .unwrap_or_else(|e| panic!("half_join: narrowing a compiled projection at {input}: {e}"));
         let projection = Rc::new((narrowed.graph, Reads::new(narrowed.input, &input), width));
-        CorgiHalfJoinTactic { projection, strict, since: since.coordinates().collect() }
+        CorgiHalfJoinTactic { projection, strict, since: times::coordinates(since) }
     }
 }
 
 impl HalfJoinTactic<Time, NativeBatch, Run, CC> for CorgiHalfJoinTactic {
     fn prep(&mut self, runs: Vec<Run>, batches: Vec<NativeBatch>, _lower: Antichain<Time>) -> Box<dyn Iterator<Item = CC>> {
+        if batches.iter().all(|batch| batch.chunks.is_empty()) {
+            return Box::new(std::iter::empty());
+        }
         Box::new(Unit { projection: Rc::clone(&self.projection), strict: self.strict, since: self.since.clone(), runs, batches, next: (0, 0), pass: None })
     }
 }
@@ -167,7 +169,7 @@ impl HalfJoinTactic<Time, NativeBatch, Run, CC> for CorgiHalfJoinTactic {
 struct Unit {
     projection: Rc<(Graph<NumOp>, Reads<4>, usize)>,
     strict: bool,
-    since: Vec<u64>,
+    since: Vec<i64>,
     runs: Vec<Run>,
     batches: Vec<NativeBatch>,
     /// The first released row not yet in a pass: a run, and a row of it.
@@ -177,26 +179,33 @@ struct Unit {
 
 /// Some released rows in key order, and how far their pairs have been yielded.
 struct Pass {
-    /// Each row's identifier, run, and place in the run; sorted by identifier. An identifier with
-    /// at least [`LONG`] rows has them in time order. Rows equal in all that is read are one row.
+    /// The pass's distinct identifiers in ascending order.
+    ids: Vec<i64>,
+    /// Indices in `ids` covered by the current request.
+    active: Range<usize>,
+    /// Arrangement chunks pinned for the active identifiers. Late and netted
+    /// rows refer to positions in these pins across output containers.
+    chunks: Vec<Pinned>,
+    /// Each row's identifier, run, and place in the run; sorted by identifier, then time.
+    /// Rows equal in all that is read are one row.
     rows: Vec<(i64, u32, u32)>,
+    /// Each row's time, a lane at a time.
+    times: Vec<Vec<i64>>,
     /// Each row's diff: its own, summed with those of the rows equal to it.
     diffs: Vec<Diff>,
     /// Each row's key: the identifiers, numbered in order.
     key: Vec<u32>,
     /// Per key, where its rows start in `rows`, and one entry more for the end.
     starts: Vec<usize>,
-    /// Per key, the row of `rows` with its least time.
-    least: Vec<usize>,
-    /// Per key, the least data time of its rows, a lane at a time: `width` to a key. Empty when
-    /// the projection reads no time.
-    meets: Vec<u64>,
+    /// The least data time of each key's rows, a lane at a time. Empty when the projection reads
+    /// no time.
+    meets: Vec<Vec<i64>>,
     /// The next pair: a chunk, a row of `rows`, and a place in `late`'s list. Past the last chunk
     /// the third is a place among the key's rows of `netted`.
     at: (usize, usize, usize),
-    /// For the key at hand in the chunk at hand: the key, the chunk's rows of it that are not
-    /// early, and, when they are in order of time as read, how many are before the row of `rows`
-    /// at hand.
+    /// For the key at hand in the chunk at hand: the key, the places in `found` of the chunk's rows
+    /// of it that are not early, and, when they are in order of time as read, how many are before
+    /// the row of `rows` at hand.
     late: (u32, Vec<usize>, Option<usize>),
     /// The early rows met so far: arranged rows before every row of their key in the pass. Each
     /// is a key, a chunk, and a row of it.
@@ -204,10 +213,54 @@ struct Pass {
     /// The early rows netted, once every chunk is passed: a key, a chunk and row that stand for
     /// the rows equal to it, and their summed diff; by key.
     netted: Option<Vec<(u32, u32, u32, Diff)>>,
-    /// For the chunk at hand, once it is opened: the pass's distinct identifiers within its
-    /// bounds, the rows of the chunk found for each that it holds, in order, and the first of
-    /// those not yet passed.
-    found: Option<(Vec<i64>, Vec<(usize, Range<usize>)>, usize)>,
+    /// The chunk's rows of the active identifiers.
+    found: Option<Found>,
+}
+
+/// One chunk's rows of some identifiers.
+struct Found {
+    /// Each identifier held, by position, and its places in `rows`.
+    held: Vec<(usize, Range<usize>)>,
+    /// The first of `held` still to visit.
+    first: usize,
+    /// The chunk's rows.
+    rows: Vec<usize>,
+    /// Their times as read, a lane at a time.
+    times: Vec<Vec<i64>>,
+}
+
+/// Whether row `i` of `a` is before row `j` of `b` in the total order, or at the same time and
+/// `or_equal`.
+fn before(a: &[Vec<i64>], i: usize, b: &[Vec<i64>], j: usize, or_equal: bool) -> bool {
+    a.iter().zip(b).find(|(a, b)| a[i] != b[j]).map_or(or_equal, |(a, b)| a[i] < b[j])
+}
+
+impl Pass {
+    /// Release the current pins and advance to the next identifier range
+    /// with pinned arrangement chunks. Return `false` when the pass is exhausted.
+    /// Finish yielding the current range's pairs before advancing.
+    fn next_range(&mut self, batches: &[NativeBatch]) -> bool {
+        // Invalidate all saved row positions when releasing their pins.
+        self.chunks.clear();
+        self.netted = None;
+        self.found = None;
+        self.early.clear();
+        self.late.0 = u32::MAX;
+        while let Some(&first) = self.ids.get(self.active.end) {
+            let start = self.active.end;
+            let end = CorgiChunk::read_end(batches, first);
+            let count = self.ids[start..].partition_point(|&id| id <= end);
+            self.active = start..start + count;
+            // Pin all chunks for each identifier together so its early rows
+            // can cancel across chunk boundaries.
+            self.chunks = CorgiChunk::pin_batches(batches, &self.ids[self.active.clone()]);
+            if !self.chunks.is_empty() {
+                self.at = (0, 0, 0);
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Sum the diffs of equal rows. `rows` are in blocks with exclusive ends `ends`, and rows of one
@@ -218,7 +271,7 @@ fn net(h: &mut Heap, ends: &[i64], fields: Vec<Handle>, diff: impl Fn(usize) -> 
     if fields.is_empty() {
         let mut start = 0;
         for &end in ends {
-            let sum = (start..end as usize).map(&diff).sum::<Diff>();
+            let sum = (start..end as usize).map(&diff).fold(0, Diff::wrapping_add);
             if sum != 0 { kept(start, sum); }
             start = end as usize;
         }
@@ -232,7 +285,7 @@ fn net(h: &mut Heap, ends: &[i64], fields: Vec<Handle>, diff: impl Fn(usize) -> 
         let mut sum = diff(perm[at]);
         let mut next = at + 1;
         while next < perm.len() && !starts[next] {
-            sum += diff(perm[next]);
+            sum = sum.wrapping_add(diff(perm[next]));
             next += 1;
         }
         if sum != 0 { kept(perm[at], sum); }
@@ -246,11 +299,6 @@ fn data_time(run: &Run, width: usize) -> Field<'_> {
     time
 }
 
-/// The chunks of some batches that hold rows, in order.
-fn chunks_of(batches: &[NativeBatch]) -> Vec<&CorgiChunk<Time, Diff>> {
-    batches.iter().flat_map(|batch| batch.chunks.iter()).filter(|chunk| !chunk.diffs().is_empty()).collect()
-}
-
 impl Unit {
     /// The next pass: the next released rows, up to the bound, netted and in key order. `false`
     /// if none are left.
@@ -259,27 +307,15 @@ impl Unit {
         let width = *width;
         let [_, d0, _, dt] = &reads.columns;
         let runs = &self.runs;
-        let own: Vec<&[Vec<u64>]> = runs.iter().map(|run| run.times().raw_lanes()).collect();
-        let lanes = own.iter().map(|own| own.len()).max().unwrap_or(0);
-        let time = |row: &(i64, u32, u32), lane: usize| own[row.1 as usize].get(lane).map_or(0, |lane| lane[row.2 as usize]);
-        let by_time = |a: &(i64, u32, u32), b: &(i64, u32, u32)| (0..lanes).map(|lane| time(a, lane).cmp(&time(b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
-        let hashed = runs.first().is_some_and(|run| run.keys.hashes.is_some());
-        assert!(lanes <= width, "half_join: a time wider than its scope");
-        // Each run's time as data, by lane, if the projection reads any of it.
-        let data: Vec<Vec<std::borrow::Cow<[i64]>>> = if *dt == Demand::None { Vec::new() } else {
-            runs.iter().map(|run| {
-                let data = data_time(run, width);
-                (0..width).map(|i| data.child(i).unwrap().ints()).collect()
-            }).collect()
-        };
+        let hashed = runs.first().is_some_and(|run| run.ids_are_hashes());
         loop {
             let mut rows = Vec::new();
             let (mut run, mut row) = self.next;
             while run < runs.len() && rows.len() < PASS {
-                let ids = runs[run].keys.ids();
-                let end = ids.len().min(row + (PASS - rows.len()));
-                rows.extend((row..end).map(|row| (ids[row], run as u32, row as u32)));
-                (run, row) = if end == ids.len() { (run + 1, 0) } else { (run, end) };
+                let ids = runs[run].ids();
+                let end = ids.offs.len().min(row + (PASS - rows.len()));
+                append_run(ids, row..end, run as u32, &mut rows);
+                (run, row) = if end == ids.offs.len() { (run + 1, 0) } else { (run, end) };
             }
             self.next = (run, row);
             if rows.is_empty() { return false; }
@@ -297,7 +333,8 @@ impl Unit {
                 }
                 start = end;
             }
-            let mut diffs: Vec<Diff> = rows.iter().map(|row| runs[row.1 as usize].diffs()[row.2 as usize]).collect();
+            let columns: Vec<_> = runs.iter().map(|r| r.diff_reader()).collect();
+            let mut diffs: Vec<Diff> = rows.iter().map(|row| pick(columns[row.1 as usize], row.2 as usize)).collect();
             if !multi.is_empty() {
                 let tags: Vec<usize> = multi.iter().map(|&q| rows[q].1 as usize).collect();
                 let offsets: Vec<usize> = multi.iter().map(|&q| rows[q].2 as usize).collect();
@@ -306,7 +343,7 @@ impl Unit {
                 if hashed { fields.push(gathered(&mut h, &Demand::All, runs.iter().map(|run| run.keys().root()), &tags, &offsets)); }
                 if *d0 != Demand::None { fields.push(gathered(&mut h, d0, runs.iter().map(|run| run.vals().root().child(0).unwrap()), &tags, &offsets)); }
                 if *dt != Demand::None { fields.push(gathered(&mut h, dt, runs.iter().map(|run| run.vals().root().child(1).unwrap()), &tags, &offsets)); }
-                for lane in 0..lanes { fields.push(h.i64(multi.iter().map(|&q| time(&rows[q], lane) as i64).collect())); }
+                fields.push(times::gathered(&mut h, runs.iter().map(|run| run.times()), &tags, &offsets, &[], width));
                 let mut keep = vec![true; rows.len()];
                 for &q in &multi { keep[q] = false; }
                 let mut sums = Vec::new();
@@ -323,125 +360,131 @@ impl Unit {
                 }
                 if rows.is_empty() { continue; }
             }
-            // The keys: each identifier's rows, the one at its least time, and its least data time.
-            // A key with many rows has them put in time order, for `pairs` to meet a chunk's rows
-            // of the key in time order too.
-            let (mut key, mut starts, mut least, mut meets) = (Vec::with_capacity(rows.len()), vec![0], Vec::new(), Vec::new());
-            let mut start = 0;
-            while start < rows.len() {
-                let mut end = start + 1;
-                while end < rows.len() && rows[end].0 == rows[start].0 { end += 1; }
-                if end - start >= LONG {
-                    let mut group: Vec<((i64, u32, u32), Diff)> = rows[start..end].iter().copied().zip(diffs[start..end].iter().copied()).collect();
-                    group.sort_unstable_by(|a, b| by_time(&a.0, &b.0));
-                    for (at, (row, diff)) in group.into_iter().enumerate() { (rows[start + at], diffs[start + at]) = (row, diff); }
-                }
-                least.push((start..end).min_by(|&a, &b| by_time(&rows[a], &rows[b])).expect("a key has a row"));
-                if *dt != Demand::None {
-                    for lane in 0..width {
-                        meets.push(rows[start..end].iter().map(|row| data[row.1 as usize][lane][row.2 as usize] as u64).min().expect("a key has a row"));
-                    }
-                }
-                key.extend(std::iter::repeat_n(starts.len() as u32 - 1, end - start));
-                starts.push(end);
-                start = end;
+            // The keys: each identifier's rows, and its least data time. A key's rows are put in time
+            // order, for `pairs` to meet a chunk's rows of the key in time order too.
+            let (mut key, mut starts) = (Vec::with_capacity(rows.len()), vec![0]);
+            for group in rows.chunk_by(|a, b| a.0 == b.0) {
+                key.extend(std::iter::repeat_n(starts.len() as u32 - 1, group.len()));
+                starts.push(key.len());
             }
-            self.pass = Some(Pass { rows, diffs, key, starts, least, meets, at: (0, 0, 0), late: (u32::MAX, Vec::new(), None), early: Vec::new(), netted: None, found: None });
+            let mut h = Heap::new();
+            let (tags, offsets): (Vec<_>, Vec<_>) = rows.iter().map(|row| (row.1 as usize, row.2 as usize)).unzip();
+            let own = times::gathered(&mut h, runs.iter().map(|run| run.times()), &tags, &offsets, &[], width);
+            let ends: Vec<_> = starts[1..].iter().map(|&end| end as i64).collect();
+            let (order, _) = h.sort_segments(&own, &ends);
+            let sorted = h.gather_rows(&own, &order);
+            let times = times::ints(&mut h, sorted);
+            // The rows of a key are rearranged among themselves, so its least data time is as it was.
+            let meets = if *dt == Demand::None { Vec::new() } else {
+                let data = gathered(&mut h, &Demand::All, runs.iter().map(|run| data_time(run, width)), &tags, &offsets);
+                times::ints(&mut h, data).iter()
+                    .map(|lane| starts.windows(2).map(|key| *lane[key[0]..key[1]].iter().min().expect("a key has a row")).collect()).collect()
+            };
+            let rows: Vec<_> = order.iter().map(|&q| rows[q]).collect();
+            let diffs: Vec<_> = order.iter().map(|&q| diffs[q]).collect();
+            let ids: Vec<_> = starts[..starts.len() - 1].iter().map(|&at| rows[at].0).collect();
+            let mut pass = Pass {
+                ids, active: 0..0, chunks: Vec::new(), rows, times, diffs, key, starts, meets,
+                at: (0, 0, 0), late: (u32::MAX, Vec::new(), None), early: Vec::new(), netted: None, found: None,
+            };
+            if !pass.next_range(&self.batches) { continue; }
+            self.pass = Some(pass);
             return true;
         }
     }
 
     /// The current pass's next pairs, as a container; `None` when it has no more.
-    fn pairs(&mut self, chunks: &[&CorgiChunk<Time, Diff>]) -> Option<CC> {
+    fn pairs(&mut self) -> Option<CC> {
         let (graph, reads, width) = &*self.projection;
         let width = *width;
         let [dk, d0, d1, dt] = &reads.columns;
         let runs = &self.runs;
         let (since, strict) = (&self.since, self.strict);
         let pass = self.pass.as_mut()?;
+        let chunks = &pass.chunks;
+        let active = &pass.ids[pass.active.clone()];
+        let active_rows = pass.starts[pass.active.start]..pass.starts[pass.active.end];
         // Each pair: a run and a row of it, a chunk and a row of it, and the product of their
         // diffs as netted.
         let (mut rs, mut us, mut cs, mut js, mut ds) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::<Diff>::new());
-        let own: Vec<&[Vec<u64>]> = runs.iter().map(|run| run.times().raw_lanes()).collect();
         // Under hashed identifiers, a pair must also be of one real key.
-        let hashed = runs.first().is_some_and(|run| run.keys.hashes.is_some());
-        // A chunk row's time as read, by lane.
-        let read = |stored: &[Vec<u64>], j: usize, lane: usize| stored.get(lane).map_or(0, |lane| lane[j]).max(since.get(lane).copied().unwrap_or(0));
-        // Whether a chunk's row `j`, as read, is before a released row.
-        let before = |stored: &[Vec<u64>], j: usize, row: &(i64, u32, u32)| {
-            let (run, u) = (row.1 as usize, row.2 as usize);
-            for lane in 0..stored.len().max(own[run].len()).max(since.len()) {
-                let (theirs, ours) = (read(stored, j, lane), own[run].get(lane).map_or(0, |lane| lane[u]));
-                if theirs != ours { return theirs < ours; }
-            }
-            !strict
-        };
+        let hashed = runs.first().is_some_and(|run| run.ids_are_hashes());
         // Pairs are formed until some are kept, or the pass has no more.
         loop {
             let (mut c, mut q, mut j) = pass.at;
             'chunks: while c < chunks.len() {
-                let chunk = chunks[c];
-                let (lane, stored) = (chunk.ids(), chunk.times().raw_lanes());
-                assert!(stored.len() <= width, "half_join: a time wider than its scope");
-                // The pass's rows whose keys are within the chunk's bounds. With none, the chunk is not opened.
-                let (least, greatest) = (lane[0], lane[lane.len() - 1]);
-                let within = pass.rows.partition_point(|row| row.0 < least)..pass.rows.partition_point(|row| row.0 <= greatest);
-                if within.is_empty() { c += 1; continue; }
-                // FIND, once for the chunk: both lists ascend, and are searched together.
-                let (ids, found, first) = pass.found.get_or_insert_with(|| {
-                    let mut ids: Vec<i64> = pass.rows[within.clone()].iter().map(|row| row.0).collect();
-                    ids.dedup();
-                    let mut found = Vec::new();
-                    matching_ranges(&ids, &lane, &mut Vec::new(), &mut found);
-                    (ids, found, 0)
+                let chunk = &chunks[c];
+                let lane = chunk.ids();
+                // Clip to this request even when the chunk spans several requests.
+                let (least, greatest) = endpoints(lane);
+                let start = active.partition_point(|&id| id < least);
+                let end = active.partition_point(|&id| id <= greatest);
+                let ids = &active[start..end];
+                if ids.is_empty() { c += 1; continue; }
+                let within = pass.starts[pass.active.start + start]..pass.starts[pass.active.start + end];
+                // FIND, once for the chunk: both lists ascend, and are searched together. The times of
+                // the rows found are gathered.
+                let Found { held, first, rows: found, times: stored } = pass.found.get_or_insert_with(|| {
+                    let mut held = Vec::new();
+                    matching_ranges(ids, lane, &mut Vec::new(), &mut held);
+                    let mut rows = Vec::new();
+                    for (_, range) in &mut held {
+                        let start = rows.len();
+                        rows.extend(range.clone());
+                        *range = start..rows.len();
+                    }
+                    let mut h = Heap::new();
+                    let times = times::gathered(&mut h, std::iter::once(chunk.times()), &vec![0; rows.len()], &rows, since, width);
+                    let times = times::ints(&mut h, times);
+                    Found { held, first: 0, rows, times }
                 });
                 q = q.max(within.start);
+                let changes = chunk.diff_reader();
                 while q < within.end {
                     let id = pass.rows[q].0;
-                    while *first < found.len() && ids[found[*first].0] < id { *first += 1; }
-                    if let Some(held) = found.get(*first).filter(|held| ids[held.0] == id).map(|held| held.1.clone()) {
+                    while *first < held.len() && ids[held[*first].0] < id { *first += 1; }
+                    if let Some(held) = held.get(*first).filter(|held| ids[held.0] == id).map(|held| held.1.clone()) {
                         let key = pass.key[q];
                         // EARLY, once for the key in the chunk: the chunk's rows before the key's
                         // least row are before all of its rows. They are set aside, to be netted
                         // across chunks and paired after the last one. The rest are paired here.
                         if pass.late.0 != key {
-                            let (least, list) = (&pass.rows[pass.least[key as usize]], &mut pass.late.1);
+                            let (least, list) = (pass.starts[key as usize], &mut pass.late.1);
                             list.clear();
                             for j in held {
-                                if before(stored, j, least) { pass.early.push((key, c as u32, j as u32)); } else { list.push(j); }
+                                if before(stored, j, &pass.times, least, !strict) { pass.early.push((key, c as u32, found[j] as u32)); } else { list.push(j); }
                             }
                             // Many rows on both sides. The pass has the key's rows in time order; with
                             // the chunk's in time order too, those before each row of the pass are a
                             // prefix, which only grows from one row of the pass to the next.
                             let timed = list.len() >= LONG && pass.starts[key as usize + 1] - pass.starts[key as usize] >= LONG;
                             if timed {
-                                let lanes = stored.len().max(since.len());
-                                list.sort_unstable_by(|&a, &b| (0..lanes).map(|lane| read(stored, a, lane).cmp(&read(stored, b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal));
+                                list.sort_unstable_by(|&a, &b| stored.iter().map(|lane| lane[a].cmp(&lane[b])).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal));
                             }
                             (pass.late.0, pass.late.2) = (key, timed.then_some(0));
                         }
                         let (row, list) = (&pass.rows[q], &pass.late.1);
                         let diff = pass.diffs[q];
                         if let Some(prefix) = &mut pass.late.2 {
-                            while *prefix < list.len() && before(stored, list[*prefix], row) { *prefix += 1; }
+                            while *prefix < list.len() && before(stored, list[*prefix], &pass.times, q, !strict) { *prefix += 1; }
                             while j < *prefix {
                                 if us.len() >= PAIRS { break 'chunks; }
                                 rs.push(row.1 as usize);
                                 us.push(row.2 as usize);
                                 cs.push(c);
-                                js.push(list[j]);
-                                ds.push(diff * chunk.diffs()[list[j]]);
+                                js.push(found[list[j]]);
+                                ds.push(diff.wrapping_mul(pick(changes, found[list[j]])));
                                 j += 1;
                             }
                         } else {
                             while j < list.len() {
                                 if us.len() >= PAIRS { break 'chunks; }
-                                if before(stored, list[j], row) {
+                                if before(stored, list[j], &pass.times, q, !strict) {
                                     rs.push(row.1 as usize);
                                     us.push(row.2 as usize);
                                     cs.push(c);
-                                    js.push(list[j]);
-                                    ds.push(diff * chunk.diffs()[list[j]]);
+                                    js.push(found[list[j]]);
+                                    ds.push(diff.wrapping_mul(pick(changes, found[list[j]])));
                                 }
                                 j += 1;
                             }
@@ -463,9 +506,10 @@ impl Unit {
                     // NET the early rows of a key, from all chunks: those equal in all that is read are
                     // one row with their summed diff. A key with one early row has nothing to net.
                     let (mut multi, mut ends) = (Vec::new(), Vec::new());
+                    let columns: Vec<_> = chunks.iter().map(|c| c.diff_reader()).collect();
                     for group in early.chunk_by(|a, b| a.0 == b.0) {
                         if group.len() == 1 {
-                            netted.push((group[0].0, group[0].1, group[0].2, chunks[group[0].1 as usize].diffs()[group[0].2 as usize]));
+                            netted.push((group[0].0, group[0].1, group[0].2, pick(columns[group[0].1 as usize], group[0].2 as usize)));
                         } else {
                             multi.extend_from_slice(group);
                             ends.push(multi.len() as i64);
@@ -483,20 +527,21 @@ impl Unit {
                         // or beyond the key's least, so rows that agree once joined with the least
                         // give the same outputs.
                         if *dt != Demand::None {
-                            for lane in (0..width).filter(|&lane| !matches!(dt, Demand::Prod(fields) if fields[lane] == Demand::None)) {
-                                fields.push(h.i64(multi.iter().map(|&(key, chunk, row)| {
-                                    read(chunks[chunk as usize].times().raw_lanes(), row as usize, lane).max(pass.meets[key as usize * width + lane]) as i64
-                                }).collect()));
-                            }
+                            let seen = times::gathered(&mut h, chunks.iter().map(|chunk| chunk.times()), &tags, &offsets, since, width);
+                            let least = pass.meets.iter().map(|lane| h.i64(multi.iter().map(|row| lane[row.0 as usize]).collect())).collect();
+                            let least = times::product(&mut h, least, multi.len());
+                            let joined = times::join(&mut h, seen, least);
+                            fields.push(h.project(dt, joined).expect("the joined data time's demand"));
                         }
-                        net(&mut h, &ends, fields, |at| chunks[multi[at].1 as usize].diffs()[multi[at].2 as usize], |at, sum| netted.push((multi[at].0, multi[at].1, multi[at].2, sum)));
+                        net(&mut h, &ends, fields, |at| pick(columns[multi[at].1 as usize], multi[at].2 as usize), |at, sum| netted.push((multi[at].0, multi[at].1, multi[at].2, sum)));
                         // Two runs in key order: the keys with one early row, and the rest.
                         netted.sort_by_key(|row| row.0);
                     }
                     netted
                 });
                 let mut from = 0;
-                'rows: while q < pass.rows.len() {
+                q = q.max(active_rows.start);
+                'rows: while q < active_rows.end {
                     let (key, row) = (pass.key[q], &pass.rows[q]);
                     // Keys ascend in both lists.
                     while from < netted.len() && netted[from].0 < key { from += 1; }
@@ -507,7 +552,7 @@ impl Unit {
                         us.push(row.2 as usize);
                         cs.push(chunk as usize);
                         js.push(early as usize);
-                        ds.push(pass.diffs[q] * diff);
+                        ds.push(pass.diffs[q].wrapping_mul(diff));
                         j += 1;
                     }
                     (q, j) = (q + 1, 0);
@@ -543,7 +588,7 @@ impl Unit {
             }
             // Pairs that were all of other keys leave nothing to ship, with more perhaps to come.
             if !us.is_empty() { break; }
-            if pass.at.0 >= chunks.len() && pass.at.1 >= pass.rows.len() { return None; }
+            if pass.at.0 >= chunks.len() && pass.at.1 >= active_rows.end { return None; }
         }
 
         // The projection, over each pair's key, value, arranged value and joined data time, each
@@ -554,17 +599,9 @@ impl Unit {
         let vals = gathered(&mut h, d0, runs.iter().map(|run| run.vals().root().child(0).unwrap()), &rs, &us);
         let arranged = gathered(&mut h, d1, chunks.iter().map(|chunk| chunk.vals().root()), &cs, &js);
         let time = if *dt == Demand::None { h.unit(rows) } else {
-            let data: Vec<_> = runs.iter().map(|run| data_time(run, width)).collect();
-            let lanes: Vec<_> = (0..width).map(|lane| {
-                if matches!(dt, Demand::Prod(fields) if fields[lane] == Demand::None) { return h.unit(rows); }
-                let data: Vec<std::borrow::Cow<[i64]>> = data.iter().map(|data| data.child(lane).unwrap().ints()).collect();
-                let since = self.since.get(lane).copied().unwrap_or(0);
-                h.i64((0..rows).map(|pair| {
-                    let theirs = chunks[cs[pair]].times().raw_lanes().get(lane).map_or(0, |lane| lane[js[pair]]).max(since);
-                    data[rs[pair]][us[pair]].max(theirs as i64)
-                }).collect())
-            }).collect();
-            let time = crate::runtime::col_times::time_column(&mut h, lanes, rows);
+            let data = gathered(&mut h, &Demand::All, runs.iter().map(|run| data_time(run, width)), &rs, &us);
+            let seen = times::gathered(&mut h, chunks.iter().map(|chunk| chunk.times()), &cs, &js, since, width);
+            let time = times::join(&mut h, data, seen);
             h.project(dt, time).expect("the joined data time's demand")
         };
         let input = h.prod([keys, vals, arranged, time]);
@@ -575,9 +612,9 @@ impl Unit {
         let (k, v) = h.unpair(output);
         let (keys, vals) = (publish(&mut h, k).unwrap(), publish(&mut h, v).unwrap());
         // Each output row is at its released row's own time.
-        let lanes = (0..own.iter().map(|own| own.len()).max().unwrap_or(0))
-            .map(|lane| (0..rows).map(|pair| own[rs[pair]].get(lane).map_or(0, |lane| lane[us[pair]])).collect()).collect();
-        Some(CorgiContainer { keys, vals, times: ColTimes::from_raw_lanes(lanes, rows), diffs: ds })
+        let times = times::gathered(&mut h, runs.iter().map(|run| run.times()), &rs, &us, &[], width);
+        let times = Times::publish(&mut h, times);
+        Some(CorgiContainer { keys, vals, times, diffs: ds.into() })
     }
 }
 
@@ -585,12 +622,10 @@ impl Iterator for Unit {
     type Item = CC;
 
     fn next(&mut self) -> Option<CC> {
-        // The batches are held by the unit, and outlive the borrow.
-        let batches = self.batches.clone();
-        let chunks = chunks_of(&batches);
-        if chunks.is_empty() { return None; }
         loop {
-            if let Some(container) = self.pairs(&chunks) { return Some(container); }
+            if let Some(container) = self.pairs() { return Some(container); }
+            if self.pass.as_mut().is_some_and(|pass| pass.next_range(&self.batches)) { continue; }
+            self.pass = None;
             if !self.advance() { return None; }
         }
     }
@@ -612,11 +647,25 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "half_join: a time wider than its scope")]
+    fn empty_arrangement_releases_runs_at_prep() {
+        let mut tactic = tactic(false, [Shape::Int, Shape::Int, Shape::Int]);
+        let empty = Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(Vec::new()));
+        for batches in [vec![], vec![empty]] {
+            let rows = container(&[1], &[3], &[(1, 0)], &[t(1, 0)], &[1]);
+            let keys = std::sync::Arc::downgrade(&rows.keys);
+            let run = Run::new(rows.keys, rows.vals, rows.times, rows.diffs);
+            let mut pairs = tactic.prep(vec![run], batches, Antichain::from_elem(t(1, 0)));
+            assert!(keys.upgrade().is_none());
+            assert!(pairs.next().is_none());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "a time of 3 coordinates in a scope of 2")]
     fn rejects_an_extra_coordinate_even_when_time_is_unread() {
         let batch = Rc::new(batch(
             ints(&[1]), ints(&[2]),
-            [Time::from_coordinates([0, 0, 1].into_iter())].into_iter().collect(), vec![1],
+            Times::new(&[crate::server::host_point([0, 0, 1]).unwrap()], 3), vec![1],
         ));
         let rows = container(&[1], &[3], &[(1, 0)], &[t(1, 0)], &[1]);
         let run = Run::new(rows.keys, rows.vals, rows.times, rows.diffs);
@@ -632,12 +681,12 @@ mod tests {
         for change_data in [false, true] {
             let arranged = Rc::new(batch(
                 ints(&[1, 1]), f::product(vec![ints(&[8, 8]), ints(&[20, 21])]),
-                [t(0, 0), t(0, 0)].into_iter().collect(), vec![1, -1],
+                Times::new(&[t(0, 0), t(0, 0)], 2), vec![1, -1],
             ));
             let run = Run::new(ints(&[1; 4]), f::product(vec![
                 f::product(vec![ints(&[7; 4]), ints(&[10, 11, 12, 13])]),
                 lifted(&[(3, 0), (3, 0), (4, 0), if change_data { (5, 0) } else { (4, 0) }]),
-            ]), [t(2, 0), t(2, 0), t(2, 0), if change_data { t(2, 0) } else { t(3, 0) }].into_iter().collect(), vec![1, -1, 1, -1]);
+            ]), Times::new(&[t(2, 0), t(2, 0), t(2, 0), if change_data { t(2, 0) } else { t(3, 0) }], 2), vec![1, -1, 1, -1].into());
             let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
             let lambda = Lambda::new("let (k, (((a, _), (b, _)), _)) = input in (k, (a, b))".into(), &corgi::Scope::default());
             let mut tactic = CorgiHalfJoinTactic::new(&lambda, 2, [Shape::Int, pair.clone(), pair], false, &Time::minimum());
@@ -654,7 +703,7 @@ mod tests {
         let arranged = Rc::new(batch(
             ints(&[1, 1, 1, 1, 1]),
             ints(&[50, 100, 200, 300, 400]),
-            [t(0, 1), t(0, 5), t(1, 0), t(2, 0), t(1, 2)].into_iter().collect(),
+            Times::new(&[t(0, 1), t(0, 5), t(1, 0), t(2, 0), t(1, 2)], 2),
             vec![1, 1, 1, 1, 1],
         ));
         // Updates of key 1 at (1, [0]) and at (0, [3]), each with its own time as data.
@@ -691,21 +740,22 @@ mod tests {
     /// checks, and strictness, signed diffs and candidate order survive them.
     #[test]
     fn colliding_keys_are_checked_after_time_filtering() {
-        let keys = |ks: &[i64]| Key { hashes: Some(vec![42; ks.len()]), data: f::product(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]) };
+        let keys = |ks: &[i64]| Key::with_hashes(
+            f::product(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]),
+            std::iter::repeat_n(42, ks.len()),
+        );
         let arranged_keys: Vec<i64> = (0..4).flat_map(|k| [k; 3]).collect();
         let arranged_vals: Vec<i64> = (0..12).collect();
         let arranged = Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(vec![forced(
             keys(&arranged_keys), ints(&arranged_vals),
-            (0..4).flat_map(|_| [t(0, 0), t(1, 0), t(2, 0)]).collect(),
+            Times::new(&[t(0, 0), t(1, 0), t(2, 0)].iter().cloned().cycle().take(12).collect::<Vec<_>>(), 2),
             (0..4).flat_map(|_| [1, -1, 2]).collect(),
         )]));
         let update_keys: Vec<i64> = (0..6).collect();
-        let updates = Run {
-            keys: keys(&update_keys),
-            vals: f::product(vec![ints(&update_keys), lifted(&[(1, 0); 6])]),
-            times: (0..6).map(|_| t(1, 0)).collect(),
-            diffs: vec![2, -1, 2, -1, 2, -1],
-        };
+        let updates = Run::from_key(
+            keys(&update_keys), f::product(vec![ints(&update_keys), lifted(&[(1, 0); 6])]),
+            Times::constant(&t(1, 0), 2, 6), vec![2, -1, 2, -1, 2, -1].into(),
+        );
         for strict in [false, true] {
             let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
             let mut tactic = tactic(strict, [pair, Shape::Int, Shape::Int]);
@@ -731,20 +781,21 @@ mod tests {
     fn identifiers_that_collide_and_that_do_not() {
         // Real keys 0 and 1 share identifier 0; every other key is its own identifier.
         let hash = |k: i64| if k < 2 { 0 } else { k };
-        let keys = |ks: &[i64]| Key { hashes: Some(ks.iter().map(|&k| hash(k)).collect::<Vec<_>>()), data: f::product(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]) };
+        let keys = |ks: &[i64]| Key::with_hashes(
+            f::product(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]),
+            ks.iter().copied().map(hash),
+        );
         let arranged_keys: Vec<i64> = (0..4).flat_map(|k| [k; 2]).collect();
         let arranged_vals: Vec<i64> = (0..8).collect();
         let arranged: Vec<NativeBatch> = (0..2).map(|half| Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(vec![forced(
             keys(&arranged_keys), ints(&arranged_vals.iter().map(|v| v + 100 * half).collect::<Vec<_>>()),
-            (0..8).map(|_| t(0, 0)).collect(), vec![1; 8],
+            Times::constant(&t(0, 0), 2, 8), vec![1; 8],
         )]))).collect();
         let update_keys: Vec<i64> = (0..5).collect();
-        let updates = Run {
-            keys: keys(&update_keys),
-            vals: f::product(vec![ints(&update_keys), lifted(&[(1, 0); 5])]),
-            times: (0..5).map(|_| t(1, 0)).collect(),
-            diffs: vec![1; 5],
-        };
+        let updates = Run::from_key(
+            keys(&update_keys), f::product(vec![ints(&update_keys), lifted(&[(1, 0); 5])]),
+            Times::constant(&t(1, 0), 2, 5), vec![1; 5].into(),
+        );
         let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
         let mut tactic = tactic(true, [pair, Shape::Int, Shape::Int]);
         let got: Vec<_> = tactic.prep(vec![updates], arranged, Antichain::from_elem(t(1, 0)))
@@ -779,7 +830,7 @@ mod tests {
                         let ts: Vec<Time> = (0..n).map(|_| t(rng.below(4), rng.below(3))).collect();
                         let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
                         for i in 0..n { arranged_rows.push((ks[i], vs[i], ts[i].clone(), ds[i])); }
-                        Rc::new(batch(key_col(&ks), ints(&vs), ts.into_iter().collect(), ds))
+                        Rc::new(CorgiChunk::from_columns(key_col(&ks), ints(&vs), Times::new(&ts, 2), ds.into()).test_parts(4))
                     }).collect();
                     let n = 1 + rng.below(40) as usize;
                     let ks: Vec<i64> = (0..n).map(|_| rng.below(8) as i64).collect();
@@ -787,14 +838,14 @@ mod tests {
                     let ss: Vec<(i64, i64)> = (0..n).map(|_| (rng.below(4) as i64, rng.below(3) as i64)).collect();
                     let ts: Vec<Time> = (0..n).map(|_| t(rng.below(4), rng.below(3))).collect();
                     // A time as data is at or beyond the update's own time.
-                    let ss: Vec<(i64, i64)> = ss.iter().zip(&ts).map(|(s, t)| (s.0.max(t.first().copied().unwrap_or(0) as i64), s.1.max(t.get(1).copied().unwrap_or(0) as i64))).collect();
+                    let ss: Vec<(i64, i64)> = ss.iter().zip(&ts).map(|(s, t)| (s.0.max(t.first().copied().map_or(0, i64::from)), s.1.max(t.get(1).copied().map_or(0, i64::from)))).collect();
                     let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
                     // The updates as several runs, of random lengths, as one extraction releases them.
                     let mut runs = Vec::new();
                     let mut lo = 0;
                     while lo < n {
                         let hi = (lo + 1 + rng.below(6) as usize).min(n);
-                        runs.push(Run::new(key_col(&ks[lo..hi]), f::product(vec![ints(&vs[lo..hi]), lifted(&ss[lo..hi])]), ts[lo..hi].iter().cloned().collect(), ds[lo..hi].to_vec()));
+                        runs.push(Run::new(key_col(&ks[lo..hi]), f::product(vec![ints(&vs[lo..hi]), lifted(&ss[lo..hi])]), Times::new(&ts[lo..hi], 2), ds[lo..hi].to_vec().into()));
                         lo = hi;
                     }
                     let lower: Antichain<Time> = ts.iter().cloned().collect();
@@ -804,7 +855,7 @@ mod tests {
                         for (k2, v1, t2, d2) in arranged_rows.iter() {
                             if *k2 != ks[i] || !(*t2 < ts[i] || (!strict && *t2 == ts[i])) { continue; }
                             // The data time: the update's, joined with the arranged row's time.
-                            let joined = [ss[i].0, ss[i].1].into_iter().enumerate().map(|(lane, s)| s.max(t2.get(lane).copied().unwrap_or(0) as i64));
+                            let joined = [ss[i].0, ss[i].1].into_iter().enumerate().map(|(lane, s)| s.max(t2.get(lane).copied().map_or(0, i64::from)));
                             let s = tup(joined.map(int).collect());
                             expect.push(((key_val(ks[i]), tup(vec![tup(vec![int(vs[i]), int(*v1)]), s])), ts[i].clone(), ds[i] * d2));
                         }
@@ -831,11 +882,11 @@ mod tests {
     fn nets_arranged_rows_that_cancel() {
         let vs: Vec<i64> = (0..50).collect();
         let batches: Vec<NativeBatch> = [(t(0, 0), 1), (t(1, 0), -1)].into_iter().map(|(time, diff)| {
-            Rc::new(batch(ints(&[1; 50]), ints(&vs), std::iter::repeat_n(time, 50).collect(), vec![diff; 50]))
+            Rc::new(batch(ints(&[1; 50]), ints(&vs), Times::constant(&time, 2, 50), vec![diff; 50]))
         }).collect();
         // One value more is added and stays.
-        let stays = Rc::new(batch(ints(&[1]), ints(&[99]), [t(1, 0)].into_iter().collect(), vec![1]));
-        let run = Run::new(ints(&[1; 3]), f::product(vec![ints(&[7, 8, 9]), lifted(&[(2, 0); 3])]), std::iter::repeat_n(t(2, 0), 3).collect(), vec![1; 3]);
+        let stays = Rc::new(batch(ints(&[1]), ints(&[99]), Times::new(&[t(1, 0)], 2), vec![1]));
+        let run = Run::new(ints(&[1; 3]), f::product(vec![ints(&[7, 8, 9]), lifted(&[(2, 0); 3])]), Times::constant(&t(2, 0), 2, 3), vec![1; 3].into());
         let projection = Lambda::new("let (k, ((v0, v1), _)) = input in (k, (v0, v1))".into(), &corgi::Scope::default());
         let lower = Antichain::from_elem(t(2, 0));
         let mut tactic = CorgiHalfJoinTactic::new(&projection, 2, [Shape::Int, Shape::Int, Shape::Int], false, &Time::minimum());
@@ -863,7 +914,7 @@ mod tests {
                 let vs: Vec<i64> = (0..n).map(|_| rng.below(100) as i64).collect();
                 let ts: Vec<Time> = (0..n).map(|_| t(rng.below(3), rng.below(3))).collect();
                 let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
-                Rc::new(batch(key_col(&ks), wide(&vs), ts.into_iter().collect(), ds))
+                Rc::new(batch(key_col(&ks), wide(&vs), Times::new(&ts, 2), ds))
             }).collect();
             let n = 30;
             let ks: Vec<i64> = (0..n).map(|_| rng.below(8) as i64).collect();
@@ -871,7 +922,7 @@ mod tests {
             let ss: Vec<(i64, i64)> = (0..n).map(|_| (2 + rng.below(2) as i64, 2 + rng.below(2) as i64)).collect();
             let ts: Vec<Time> = (0..n).map(|_| t(2, rng.below(3))).collect();
             let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
-            let run = Run::new(key_col(&ks), f::product(vec![wide(&vs), lifted(&ss)]), ts.iter().cloned().collect(), ds);
+            let run = Run::new(key_col(&ks), f::product(vec![wide(&vs), lifted(&ss)]), Times::new(&ts, 2), ds.into());
             let lower: Antichain<Time> = ts.iter().cloned().collect();
             let key = if hashed { Shape::Prod(vec![Shape::Int, Shape::Int]) } else { Shape::Int };
             let shapes = [key, Shape::Prod(vec![Shape::Int; 4]), Shape::Prod(vec![Shape::Int; 4])];

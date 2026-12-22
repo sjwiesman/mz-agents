@@ -63,7 +63,7 @@ A cut decides in three passes. An earlier pass knows the requests of a later one
 
 The tests compare 12 random runs with the serial interpreter. Ten deliberate faults in the pass rules each fail at least one test.
 
-The DDIR optimizer never finishes when two function calls index the same two outputs of a third. The program avoids that shape in [allocations.ddp](../../src/mz_workflows/runtime/ddp/program/allocations.ddp).
+The DDIR optimizer never finished when two function calls indexed the same two outputs of a third, so the program filtered one copy. *The one-pass change removed that filter, and [upstream #1181](https://github.com/TimelyDataflow/differential-dataflow/pull/1181) fixes the optimizer.*
 
 The latency target is still not met. The table gives the median time to close a cut and the one after it, with one shared pool.
 

@@ -67,7 +67,7 @@ pub fn report_with_read_floor(
     passes: &Config,
     read_floor: impl FnOnce(&Program) -> u64,
 ) -> Result<Report, String> {
-    report_at_width(text, bindings, source, passes, 1, |p| Ok(host_time(read_floor(p))))
+    report_at_width(text, bindings, source, passes, 1, |p| crate::server::host_point([read_floor(p)]))
 }
 
 /// Plan at the same root width and import read floor as installation.
@@ -173,7 +173,7 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
             shape.map(|shape| (export.name.clone(), (shape.key, shape.val)))
         }).collect()
     } else { BTreeMap::new() };
-    let mut as_of = as_of.to_vec();
+    let mut as_of: Vec<_> = as_of.iter().copied().map(u64::from).collect();
     as_of.resize(width, 0);
     Ok(Report { stages, timings, parsing: Measurement::default(), context_time: Measurement::default(), unresolved, exports, context, as_of })
 }
@@ -477,7 +477,7 @@ fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, level: crate::
             format!("{} | half_join({}, strict={strict}, {})", names.of(stream), names.of(arrangement), slots.lambda(projection, input, &format!("{at}/half_join")))
         }
         Node::Reduce { input, reducer: Reducer::Expr(l), limit } => {
-            let input_shape = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, Shape::Int])))]));
+            let input_shape = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, s.diff])))]));
             format!("{} | reduce({}{})", names.of(input), ddp::limit_text(*limit), slots.lambda(l, input_shape, &format!("{at}/reduce")))
         }
         _ => self::node(node, names)

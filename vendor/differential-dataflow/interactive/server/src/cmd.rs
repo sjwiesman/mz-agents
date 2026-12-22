@@ -25,7 +25,7 @@ use std::any::{type_name_of_val, Any};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::sync::mpsc::Sender;
 
 use crate::ControlEvent;
@@ -34,7 +34,7 @@ use interactive::runtime::container::Updates;
 use interactive::runtime::feed::FeedDecoder;
 use interactive::ir::Diff;
 use interactive::scope_ir::Source;
-use interactive::server::{Command as ServerCommand, host_time, parse_point, parse_width, FeedTimes, HostTime, InputId, RowShape};
+use interactive::server::{Command as ServerCommand, host_point, host_time, parse_point, parse_width, FeedTimes, HostTime, InputId, RowShape};
 
 use timely::progress::Antichain;
 
@@ -184,61 +184,71 @@ pub enum PreparedCommand {
     Stop { tail_reqid: ReqId },
 }
 
-/// Input shapes shared by all sessions. Feeds can follow a load before the
-/// worker replies, so read at the newest queued load, falling back to the
-/// installed program. Workers still check each feed against the live inputs.
+/// Input shapes shared by all sessions.
+/// A feed waits for worker 0 to resolve prior loads and drops of its program.
+/// Workers still check feeds against live inputs in case another session changes them.
 #[derive(Clone, Default)]
-pub struct Catalog(Arc<Mutex<Programs>>);
+pub struct Catalog {
+    programs: Arc<Mutex<Programs>>,
+    settled: Arc<Condvar>,
+}
 
 type Inputs = HashMap<InputId, RowShape>;
 
 #[derive(Default)]
 struct Programs {
     installed: HashMap<String, Inputs>,
-    pending: HashMap<String, VecDeque<Inputs>>,
+    // Some carries a load, None marks a drop.
+    pending: HashMap<String, VecDeque<Option<Inputs>>>,
 }
 
 impl Catalog {
-    /// Queue loads in exactly the order worker 0 will see them, even across
+    /// Queue loads and drops in exactly the order worker 0 will see them, even across
     /// sessions. Hold the lock only through the unbounded channel send.
     pub fn enqueue(&self, event: ControlEvent, tx: &Sender<ControlEvent>) -> Result<(), ()> {
-        let ControlEvent::Request(Request {
-            kind: Ok(PreparedCommand::Server(ServerCommand::Install { name, program, .. })), ..
-        }) = &event else { return tx.send(event).map_err(|_| ()) };
-
-        let mut inputs = Inputs::new();
-        for import in &program.root.imports {
-            if let (Source::Input(label), Some(shape)) = (&import.from, &import.shape) {
-                inputs.insert(label.clone(), shape.clone());
+        let ControlEvent::Request(Request { kind: Ok(PreparedCommand::Server(command)), .. }) = &event
+            else { return tx.send(event).map_err(|_| ()) };
+        let (name, inputs) = match command {
+            ServerCommand::Install { name, program } => {
+                let mut inputs = Inputs::new();
+                for import in &program.root.imports {
+                    if let (Source::Input(label), Some(shape)) = (&import.from, &import.shape) {
+                        inputs.insert(label.clone(), shape.clone());
+                    }
+                }
+                (name, Some(inputs))
             }
-        }
+            ServerCommand::Drop { name } => (name, None),
+            _ => return tx.send(event).map_err(|_| ()),
+        };
         let name = name.clone();
-        let mut programs = self.0.lock().unwrap();
+        let mut programs = self.programs.lock().unwrap();
         tx.send(event).map_err(|_| ())?;
         programs.pending.entry(name).or_default().push_back(inputs);
         Ok(())
     }
 
-    /// Worker 0 resolves each queued load before answering its client.
-    pub fn loaded(&self, name: &str, success: bool) {
-        let mut programs = self.0.lock().unwrap();
-        let pending = programs.pending.get_mut(name).expect("load was queued");
-        let inputs = pending.pop_front().expect("load has pending inputs");
-        if pending.is_empty() { programs.pending.remove(name); }
-        if success { programs.installed.insert(name.to_owned(), inputs); }
-    }
-
-    /// A successful drop leaves any later loads under this name intact.
-    pub fn dropped(&self, name: &str) {
-        self.0.lock().unwrap().installed.remove(name);
+    /// Worker 0 resolves each queued load or drop before answering its client.
+    pub fn completed(&self, name: &str, success: bool) {
+        let mut programs = self.programs.lock().unwrap();
+        let pending = programs.pending.get_mut(name).expect("catalog change was queued");
+        let inputs = pending.pop_front().expect("pending catalog change");
+        if pending.is_empty() {
+            programs.pending.remove(name);
+            self.settled.notify_all();
+        }
+        if success {
+            if let Some(inputs) = inputs { programs.installed.insert(name.to_owned(), inputs); }
+            else { programs.installed.remove(name); }
+        }
     }
 
     /// The declared shapes of `prog`'s `input`, by its label.
     fn shape(&self, prog: &str, input: &InputId) -> Result<RowShape, String> {
-        let programs = self.0.lock().unwrap();
-        let inputs = programs.pending.get(prog).and_then(VecDeque::back)
-            .or_else(|| programs.installed.get(prog))
-            .ok_or_else(|| format!("no program {prog:?}"))?;
+        // Either a duplicate load or its predecessor may be refused.
+        // Only the worker knows which inputs are installed.
+        let programs = self.settled.wait_while(self.programs.lock().unwrap(), |p| p.pending.contains_key(prog)).unwrap();
+        let inputs = programs.installed.get(prog).ok_or_else(|| format!("no program {prog:?}"))?;
         inputs.get(input).cloned().ok_or_else(|| interactive::server::no_input(prog, input))
     }
 
@@ -321,11 +331,11 @@ fn least_times(lanes: &[Vec<u64>], rows: usize) -> Vec<HostTime> {
             points.into_iter().filter_map(|(x, y)| {
                 if best_y.is_some_and(|best| best <= y) { return None; }
                 best_y = Some(y);
-                Some(HostTime::new([x, y].into_iter().collect()))
+                Some(host_point([x, y]).expect("validated frame"))
             }).collect()
         }
         _ => {
-            let mut least: Antichain<_> = (0..rows).map(|i| HostTime::new(lanes.iter().map(|lane| lane[i]).collect())).collect();
+            let mut least: Antichain<_> = (0..rows).map(|i| host_point(lanes.iter().map(|lane| lane[i])).expect("validated frame")).collect();
             least.drain().collect()
         }
     }
@@ -583,7 +593,7 @@ impl LineParser {
                     let point = parse_point(t)?;
                     pending.times.resize_with(pending.times.len().max(point.len()), || vec![0; row - 1]);
                     for (coord, lane) in pending.times.iter_mut().enumerate() {
-                        lane.push(point.get(coord).copied().unwrap_or(0));
+                        lane.push(point.get(coord).copied().map_or(0, u64::from));
                     }
                     Ok(())
                 }
@@ -795,7 +805,7 @@ fn read_format<'a, 'b>(args: &'a [&'b str]) -> (&'a [&'b str], ReadFormat) {
 fn write_frontier(text: &str) -> Result<Antichain<HostTime>, String> {
     if text == "[]" { return Ok(Antichain::new()); }
     if text.starts_with("[[") {
-        let points: Vec<Vec<u64>> = serde_json::from_str(text).map_err(|_| format!("invalid frontier {text:?}"))?;
+        let points: Vec<Vec<interactive::server::Coord>> = serde_json::from_str(text).map_err(|_| format!("invalid frontier {text:?}"))?;
         let limit = interactive::runtime::frame::MAX_LANES as usize;
         if points.iter().any(|p| !(1..=limit).contains(&p.len())) { return Err(format!("a frontier point needs 1 to {limit} coordinates")); }
         return Ok(points.into_iter().map(|coords| HostTime::new(coords.into())).collect());
@@ -1052,6 +1062,12 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
 mod tests {
     use super::*;
 
+    #[test]
+    fn frontier_checks_every_coordinate_before_minimizing() {
+        assert!(write_frontier("[[0,9223372036854775807],[1,0]]").is_ok());
+        assert!(write_frontier("[[0,0],[1,9223372036854775808]]").is_err());
+    }
+
     fn queue_load(load: Cmd, catalog: &Catalog) -> interactive::scope_ir::Program {
         let (tx, rx) = std::sync::mpsc::channel();
         let request = Request {
@@ -1071,15 +1087,31 @@ mod tests {
             width: 1, id_hint: "p".into(), bindings: BTreeMap::new(), explain: None,
             program: format!(r#"output "out" = input {label} : (int, ());"#),
         };
+        let queue_drop = || {
+            let request = Request {
+                reqid: "drop".into(), kind: prepare(Cmd::Drop { name: "p".into() }), connection_id: 0,
+                resp: std::sync::mpsc::channel().0,
+            };
+            let (tx, _rx) = std::sync::mpsc::channel();
+            catalog.enqueue(ControlEvent::Request(request), &tx).unwrap();
+        };
         queue_load(load(0), &catalog);
         queue_load(load(1), &catalog);
-        catalog.loaded("p", true);
-        catalog.dropped("p");
+        catalog.completed("p", true);
+        catalog.completed("p", false);
+        assert!(catalog.shape("p", &InputId::Number(0)).is_ok());
+        queue_drop();
+        queue_load(load(1), &catalog);
+        catalog.completed("p", true);
+        catalog.completed("p", true);
         assert!(catalog.shape("p", &InputId::Number(1)).is_ok());
-        catalog.loaded("p", true);
+        queue_drop();
+        // A drop can be refused while a tail is active.
+        catalog.completed("p", false);
         assert!(catalog.shape("p", &InputId::Number(1)).is_ok());
-        catalog.dropped("p");
-        let programs = catalog.0.lock().unwrap();
+        queue_drop();
+        catalog.completed("p", true);
+        let programs = catalog.programs.lock().unwrap();
         assert!(programs.installed.is_empty() && programs.pending.is_empty());
     }
 
@@ -1115,12 +1147,12 @@ mod tests {
                 assert!(matches!(replies.try_recv(), Ok(Out::Line(line)) if line.starts_with("test ok ")));
             }
             assert!(matches!(replies.try_recv(), Ok(Out::Line(line)) if line.contains("unknown trace")));
-            let programs = catalog.0.lock().unwrap();
+            let programs = catalog.programs.lock().unwrap();
             assert!(programs.installed.is_empty() && programs.pending.is_empty());
         });
     }
 
-    /// A parser that has prepared a load of `world`, whose inputs are fed below.
+    /// A parser with `world` installed, whose inputs are fed below.
     fn world() -> LineParser {
         let program = r#"
             enum T = A int | B int | C (int, int);
@@ -1132,6 +1164,7 @@ mod tests {
         let catalog = Catalog::default();
         let load = Cmd::Load { width: 1, id_hint: "world".into(), bindings: BTreeMap::new(), program: program.into(), explain: None };
         queue_load(load, &catalog);
+        catalog.completed("world", true);
         LineParser::new(catalog)
     }
 
@@ -1529,14 +1562,14 @@ mod tests {
         match &got[0].1 {
             Ok(Cmd::Feed { prog, input, columns, time }) => {
                 assert_eq!((prog.as_str(), input.clone(), time.as_ref()), ("world", InputId::Number(0), None));
-                assert_eq!((&columns.keys, &columns.diffs), (&wrapped.keys, &vec![1]));
+                assert_eq!((&columns.keys, columns.diffs.ints().as_ref()), (&wrapped.keys, &[1i64][..]));
             }
             other => panic!("expected Feed, got {:?}", other),
         }
         match &got[1].1 {
             Ok(Cmd::Feed { time, columns, .. }) => {
                 assert_eq!(*time, Some(host_time(5)));
-                assert_eq!(columns.diffs, vec![-1]);
+                assert_eq!(columns.diffs.ints().as_ref(), &[-1]);
             }
             other => panic!("expected Feed, got {:?}", other),
         }
@@ -1571,7 +1604,7 @@ mod tests {
             panic!("expected prepared columnar feed, got {prepared:?}");
         };
         assert_eq!((prog.as_str(), input), ("world", InputId::Number(3)));
-        assert_eq!(columns.diffs, vec![1, -1]);
+        assert_eq!(columns.diffs.ints().as_ref(), &[1, -1]);
         // The same rows, written out in full.
         let wrapped = feed_all(&mut p, &["r1 feed world 3 time=now begin", "tuple(1) val=tuple(10)", "tuple(2) val=tuple(-20) diff=-1", "end-feed"]);
         let [(_, Ok(Cmd::FeedColumns { columns: wrapped, .. }))] = &wrapped[..] else { panic!("expected a feed, got {wrapped:?}") };
@@ -1663,6 +1696,7 @@ mod tests {
         let program = "let e = input \"edges\" : ((int), (int));\nlet r = input \"roots\" : ((int), ());\noutput \"reach\" = r | join(e, (_, ((), d)) -> (d, ()));";
         let load = Cmd::Load { width: 1, id_hint: "g".into(), bindings: BTreeMap::new(), program: program.into(), explain: None };
         queue_load(load, &catalog);
+        catalog.completed("g", true);
         let mut p = LineParser::new(catalog);
         let got = feed_all(&mut p, &["r0 feed g roots time=0 1", "r1 feed g::edges time=0 1 val=2", "r2 feed g 1 time=0 1", "r3 feed g::e time=0 1"]);
         let named = |input: &InputId, name: &str| *input == InputId::Name(name.into());
@@ -1681,6 +1715,7 @@ mod tests {
         let bindings: BTreeMap<String, String> = [("edges".to_string(), "g::edges".to_string())].into();
         let load = Cmd::Load { width: 1, id_hint: "q".into(), bindings, program: text.into(), explain: None };
         let program = queue_load(load, &catalog);
+        catalog.completed("q", true);
         let edges = program.root.imports.iter().find(|i| i.name == "edges").expect("an import named edges");
         assert_eq!(edges.from, Source::Trace("g::edges".into()));
         assert!(edges.shape.is_some(), "the input's declared shape is checked against the trace's");

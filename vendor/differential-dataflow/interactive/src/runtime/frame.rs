@@ -5,7 +5,7 @@
 //! ```
 //!
 //! Every quantity is little-endian. `keys` and `vals` are each one column in corgi's
-//! self-describing encoding (`CORGIAR1`), so a decoder reads their shapes from the bytes.
+//! self-describing encoding (`CORGIAR2`), so a decoder reads their shapes from the bytes.
 //! The times are `lanes` columns of `rows` words, one per coordinate. A timestamped feed
 //! supplies one point per row. Tails use the declared width, at least one lane.
 //! Snapshots and time=now use zero.
@@ -41,9 +41,9 @@ pub fn encode_at_width(updates: &Updates, lanes: &[Vec<u64>], width: usize) -> V
     }
     bytes.extend_from_slice(&keys);
     bytes.extend_from_slice(&vals);
-    for diff in &updates.diffs {
-        bytes.extend_from_slice(&diff.to_le_bytes());
-    }
+    corgi::with_ints!(updates.diffs.reader(), |read| {
+        for i in 0..rows { bytes.extend_from_slice(&read(i).to_le_bytes()); }
+    });
     for time in lanes.iter().flatten() {
         bytes.extend_from_slice(&time.to_le_bytes());
     }
@@ -93,8 +93,9 @@ fn bounded(bytes: &[u8], max_rows: u64) -> Result<(Updates, Vec<Vec<u64>>), Stri
         words
     };
     let diffs: Vec<Diff> = column()?.into_iter().map(|w| w as Diff).collect();
-    let times = (0..lanes).map(|_| column()).collect::<Result<_, _>>()?;
-    Ok((Updates { keys, vals, diffs }, times))
+    let times = (0..lanes).map(|_| column()).collect::<Result<Vec<_>, _>>()?;
+    crate::coordinate::check_lanes(&times)?;
+    Ok((Updates { keys, vals, diffs: diffs.into() }, times))
 }
 
 /// The updates of a frame fed to an input whose declared shapes are `key` and `val`, whose keys
@@ -127,7 +128,8 @@ mod tests {
         decoder.push("tuple(-7,list())", Some("inject(1,tuple())"), -1).unwrap();
         let updates = decoder.finish();
         assert_eq!(decode(&encode(&updates, &[])).unwrap(), (updates.clone(), vec![]));
-        let lanes = vec![vec![4, 9]];
+        let lanes = vec![vec![4, i64::MAX as u64]];
+        assert!(decode(&encode(&updates, &[vec![4, 1 << 63]])).is_err());
         assert_eq!(decode(&encode(&updates, &lanes)).unwrap(), (updates.clone(), lanes));
         let mut short = encode(&updates, &[]);
         let mut odd = vec![0];
@@ -154,7 +156,7 @@ mod tests {
         assert_eq!(decode_feed(&encode(&updates, &[]), &shape, 1 << 20).unwrap(), (updates.clone(), vec![]));
         assert_eq!(decode_feed(&encode(&updates, &[vec![4, 9]]), &shape, 1 << 20).unwrap(), (updates.clone(), vec![vec![4, 9]]), "a frame with times");
         assert!(decode_feed(&encode(&updates, &[]), &(Shape::Int, Shape::Unit), 1 << 20).is_err(), "another shape");
-        let units = Updates { keys: corgi::build(|h| h.unit(5)).unwrap(), vals: corgi::build(|h| h.unit(5)).unwrap(), diffs: vec![1; 5] };
+        let units = Updates { keys: corgi::build(|h| h.unit(5)).unwrap(), vals: corgi::build(|h| h.unit(5)).unwrap(), diffs: vec![1; 5].into() };
         let unit = (Shape::Unit, Shape::Unit);
         assert!(decode_feed(&encode(&units, &[]), &unit, 5).is_ok());
         assert!(decode_feed(&encode(&units, &[]), &unit, 4).is_err(), "more rows than a feed may");

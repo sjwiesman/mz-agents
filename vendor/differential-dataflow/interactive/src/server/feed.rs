@@ -10,8 +10,8 @@ impl Server {
     /// shapes as a feed reads them ([`crate::runtime::feed`]); blank lines and `#` comments are
     /// skipped. Nothing is staged if any row is not of those shapes. The rows take effect once the
     /// output's write frontier advances past `time`.
-    pub fn feed(&mut self, prog: &str, input: &InputId, rows: &str, time: OuterTime) -> Result<(), String> {
-        self.feed_at(prog, input, rows, &host_time(time))
+    pub fn feed(&mut self, prog: &str, input: &InputId, rows: &str, time: u64) -> Result<(), String> {
+        self.feed_at(prog, input, rows, &host_point([time])?)
     }
 
     /// Convenience for an open input with a single write capability.
@@ -36,8 +36,8 @@ impl Server {
     /// Stage rows already read into columns at `time`, each with
     /// its own multiplicity. Their shapes must be the input's declared shapes; nothing is staged
     /// otherwise.
-    pub fn feed_columns(&mut self, prog: &str, input: &InputId, columns: Updates, time: OuterTime) -> Result<(), String> {
-        self.feed_columns_at(prog, input, columns, &host_time(time))
+    pub fn feed_columns(&mut self, prog: &str, input: &InputId, columns: Updates, time: u64) -> Result<(), String> {
+        self.feed_columns_at(prog, input, columns, &host_point([time])?)
     }
 
     /// Feed columns at a point; validates both the shape and the input's own frontier.
@@ -56,10 +56,10 @@ impl Server {
     /// root coordinate. Every time must be at or after the input's frontier; nothing is staged
     /// otherwise, nor if the shapes are not the input's declared ones. The rows of a time take
     /// effect once the input moves past it, by [`Server::seal`].
-    pub fn feed_timed(&mut self, prog: &str, input: &InputId, columns: Updates, times: Vec<OuterTime>) -> Result<(), String> {
+    pub fn feed_timed(&mut self, prog: &str, input: &InputId, columns: Updates, times: Vec<u64>) -> Result<(), String> {
         let n = times.len();
         let Updates { keys, vals, diffs } = columns;
-        let times = crate::runtime::col_times::ColTimes::from_raw_lanes(vec![times], n);
+        let times = crate::runtime::times::Times::from_lanes(vec![times], n)?;
         self.feed_container(prog, input, HostContainer { keys, vals, times, diffs })
     }
 
@@ -75,11 +75,9 @@ impl Server {
             return Err("feed: container has the wrong shape for the input".into());
         }
         if handle.frontier().next().is_none() { return Err(format!("input {prog:?}/{input} is sealed to []")); }
-        if container.times.raw_lanes().iter().skip(handle.width).flatten().any(|&coord| coord != 0) {
-            return Err(format!("feed: a row time exceeds the input width {}", handle.width));
-        }
         // Extra zero lanes denote the same points, but operators expect at most the declared width.
-        container.times.truncate(handle.width);
+        container.times = container.times.narrowed(handle.width)
+            .ok_or_else(|| format!("feed: a row time exceeds the input width {}", handle.width))?;
         let frontier: Antichain<_> = handle.frontier().cloned().collect();
         if let Some(i) = container.times.beyond(frontier.borrow()).iter().position(|valid| !valid) {
             return Err(format!("cannot feed at time {}: input {prog:?}/{input} has frontier {}", progress::coordinates(&container.times.get(i)), progress::frontier_text(frontier.iter())));
@@ -89,6 +87,7 @@ impl Server {
     }
 
     /// Bulk-load at the destination input's sole frontier point (`time=now`).
+    /// Collective across workers, with the same progress requirements as [`Server::load_at`].
     pub fn load(&mut self, worker: &Worker, prog: &str, input: &InputId, source: &str, diff: Diff) -> Result<u64, String> {
         let time = self.input_time(prog, input)?.clone();
         self.load_at(worker, prog, input, source, diff, &time)
@@ -105,10 +104,11 @@ impl Server {
     /// Each row enters with its multiplicity times `diff`.
     ///
     /// A trace is read at its latest complete scalar point,
-    /// each worker reading its own share of the arrangement directly, with no
-    /// dataflow and no exchange (the input's own exchange routes the rows).
-    /// Call [`Server::spin`] or [`Server::wait_for_frontier`] after sealing a
-    /// source so that every shard has reached the cut before the load.
+    /// each worker reading its own share of the arrangement directly.
+    /// The input's own exchange routes the rows.
+    /// Scaling uses the same `i64` multiplication as a join.
+    /// All workers must call this after sealing the source.
+    /// Each worker waits for the snapshot point before scaling, so no separate spin is needed.
     /// `feed bank 0 time=now from retire diff=-1` is the maintenance idiom: a program
     /// exports the rows it no longer needs, and the server deletes them from its
     /// input without a client round trip.
@@ -128,7 +128,7 @@ impl Server {
     ) -> Result<u64, String> {
         self.validate_feed(prog, input, time)?;
         if self.loads_from_trace(source) {
-            return self.load_trace(prog, input, source, diff, time);
+            return self.load_trace(&mut worker.clone(), prog, input, source, diff, time);
         }
         let (index, peers) = (worker.index(), worker.peers());
         let mine = |e: u64| (e as usize) % peers == index;
@@ -166,7 +166,7 @@ impl Server {
 
     /// [`Server::load`] from published trace `source`: this worker's share of its contents
     /// at its latest readable point, scaled by `diff`, into its own handle for `prog`'s `input`.
-    fn load_trace(&mut self, prog: &str, input: &InputId, source: &str, diff: Diff, time: &HostTime) -> Result<u64, String> {
+    fn load_trace(&mut self, worker: &mut Worker, prog: &str, input: &InputId, source: &str, diff: Diff, time: &HostTime) -> Result<u64, String> {
         let name = source;
         let declared = &self.programs[prog].inputs[input].shape;
         let shape = self.shapes[name].clone();
@@ -176,12 +176,10 @@ impl Server {
                 prog, input, fmt_shape(declared), name, fmt_shape(&shape)
             ));
         }
-        let mut updates = self.snapshot_local(name)?;
-        // Every check above reads state all workers share, so they agree on it. Only scaling
-        // reads this worker's rows; an overflow there cannot be refused on every worker alike.
-        for d in updates.diffs.iter_mut() {
-            *d = d.checked_mul(diff).unwrap_or_else(|| {
-                panic!("feed from {name:?}: multiplicity {d} overflows when scaled by {diff}")
+        let mut updates = self.snapshot_local(worker, name)?;
+        if diff != 1 {
+            updates.diffs = corgi::with_ints!(updates.diffs.reader(), |read| {
+                (0..updates.len()).map(|i| read(i).wrapping_mul(diff)).collect()
             });
         }
         let rows = updates.len() as u64;
