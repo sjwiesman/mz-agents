@@ -6,9 +6,11 @@ from random import Random
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, require, wait_for
+from mz_workflows import App, Ctx, require, wait_for
+from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.runtime.codec import Update
-from mz_workflows.sdk.rules import UNIT, Pool
+from mz_workflows.runtime.evidence import Policy
+from mz_workflows.sdk.rules import UNIT, Pool, allocation_policy
 
 from .desk import drive
 from .functions.serial import Serial, request
@@ -182,6 +184,254 @@ def test_a_refusal_ends_when_its_owner_leaves():
         desk.withdraw("a")
         await desk.cut()
         assert await desk.names("refusals") == []
+
+    drive(scenario)
+
+
+def test_an_impossible_refused_hold_does_not_block_another_owner():
+    app = App("stock")
+    limits = app.view("limits", "side", Limit, live=["units"])
+    pool = app.pool("seats", over=limits, limit="units")
+
+    async def scenario(desk):
+        desk.live(limits, "h", units=1)
+        for owner, units in ("a", 10), ("b", 5):
+            desk.allocate(owner, [pool.take("h", units)], resource="r")
+            for _ in range(3):
+                assert await desk.cut() == []
+        desk.live(limits, "h", units=5)
+        assert await desk.cut() == ["r"]
+        await desk.cut()
+        assert await desk.balance("seats/h") == 5
+        # The holder leaves. Then its rival fits.
+        desk.live(limits, "h", units=10)
+        assert await desk.cut() == []
+        desk.withdraw("b")
+        assert await desk.cut() == ["r"]
+        assert await desk.cut() == ["r"]
+        await desk.cut()
+        assert await desk.balance("seats/h") == 10
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("stuck", ["missing", "large"])
+def test_a_stuck_newcomer_does_not_block_a_refused_hold(stuck):
+    app = App("stuck")
+    limits = app.view("limits", "side", Limit, live=["units"])
+    pool = app.pool("seats", over=limits, limit="units")
+
+    async def scenario(desk):
+        desk.live(limits, "h", units=1)
+        desk.allocate("b", [pool.take("h", 5)], resource="r")
+        for _ in range(3):
+            assert await desk.cut() == []
+        units = limits.live("nobody").units if stuck == "missing" else 20
+        desk.allocate("a", [pool.take("h", units)], resource="r", wait=True)
+        for _ in range(3):
+            assert await desk.cut() == []
+        assert set(await desk.why()) == {"a"}
+        desk.live(limits, "h", units=5)
+        assert await desk.cut() == ["r"]
+        await desk.cut()
+        assert await desk.balance("seats/h") == 5
+        assert await desk.why() == {}
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("first", ["a", "b"])
+def test_one_refused_hold_wins_a_resource(first):
+    """Rivals can fit together, use different pools and ask for the same target. The first in line wins."""
+    app = App("rivals")
+    limits = app.view("limits", "side", Limit, live=["units"])
+    pool = app.pool("seats", over=limits, limit="units")
+    second = "ab".replace(first, "")
+
+    async def scenario(desk):
+        for hall in "ab":
+            desk.live(limits, hall, units=0)
+        for owner in (first, second):
+            desk.allocate(owner, [pool.take(owner, 1)], resource="r")
+            for _ in range(3):
+                assert await desk.cut() == []
+        for hall in "ab":
+            desk.live(limits, hall, units=1)
+        assert await desk.cut() == ["r"]
+        for _ in range(3):
+            assert await desk.cut() == []
+        assert (await desk.balance(f"seats/{first}"), await desk.balance(f"seats/{second}")) == (1, 0)
+
+    drive(scenario)
+
+
+def test_a_newcomer_that_loses_a_resource_is_not_refused():
+    """Both would fit. The refused hold was here first, and the newcomer's own rules passed."""
+    app = App("newcomer")
+    limits = app.view("limits", "side", Limit, live=["units"])
+    pool = app.pool("seats", over=limits, limit="units")
+
+    async def scenario(desk):
+        for hall in "ab":
+            desk.live(limits, hall, units=0)
+        desk.allocate("b", [pool.take("b", 1)], resource="r")
+        for _ in range(3):
+            assert await desk.cut() == []
+        for hall in "ab":
+            desk.live(limits, hall, units=1)
+        desk.allocate("a", [pool.take("a", 1)], resource="r")
+        assert await desk.cut() == ["r"] and desk.refused == []
+        await desk.cut()
+        assert (await desk.balance("seats/a"), await desk.balance("seats/b")) == (0, 1)
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("kind", ["sale", "group"])
+@pytest.mark.parametrize("move", ["take", "add", "price"])
+def test_a_negative_amount_moves_nothing(kind, move):
+    """A live quantity or price below zero would turn a take into an addition."""
+    app = App("negative")
+    limits = app.view("limits", "side", Limit, live=["units", "price"])
+    pool = app.pool("seats", limit=10)
+    priced = app.pool("room", over=limits, limit="units", price="price")
+    field = "price" if move == "price" else "units"
+    rules = {
+        "take": [pool.take("h", limits.live("x").units)],
+        "add": [pool.add("h", limits.live("x").units)],
+        "price": [priced.take("x", 1)],
+    }[move]
+    if (kind, move) == ("group", "add"):
+        with pytest.raises(ValueError, match="cannot add to a pool"):
+            allocation_policy(rules)
+        return
+
+    async def scenario(desk):
+        desk.live(limits, "x", **{"units": 10, "price": 1, field: -5})
+        if kind == "sale":
+            desk.decide("odd", rules)
+        else:
+            desk.allocate("odd", rules)
+        assert await desk.cut() == [] and desk.refused == []
+        assert await desk.why() == {"odd": [("field", f"limits.{field}/x", 0)]}
+        desk.decide("large", [pool.take("h", 15)])
+        assert await desk.cut() == [] and desk.refused == ["large"]
+        desk.live(limits, "x", **{field: 5})
+        assert await desk.cut() == ["odd"]
+        await desk.cut()
+        sign = -1 if move == "add" else 1
+        assert await desk.balance("room/x" if move == "price" else "seats/h") == 5 * sign
+
+    drive(scenario)
+
+
+def test_a_negative_penalty_is_never_added():
+    """Nobody knows what the penalty is worth, so the request is not even refused."""
+    app = App("penalty")
+    limits = app.view("limits", "side", Limit, live=["units"])
+    pool = app.pool("seats", limit=10)
+
+    async def scenario(desk):
+        desk.live(limits, "x", units=-5)
+        desk.decide("over", [pool.take("h", 11).otherwise(pool.add("fund", limits.live("x").units))])
+        assert await desk.cut() == [] and desk.refused == []
+        desk.live(limits, "x", units=5)
+        assert await desk.cut() == [] and desk.refused == ["over"]
+        await desk.cut()
+        assert await desk.balance("seats/fund") == -5
+
+    drive(scenario)
+
+
+def test_a_hold_can_shrink_while_its_price_is_negative():
+    app = App("shrink")
+    limits = app.view("limits", "side", Limit, live=["units", "price"])
+    pool = app.pool("seats", over=limits, limit="units", price="price")
+
+    async def scenario(desk):
+        desk.live(limits, "h", units=10, price=1)
+        desk.allocate("a", [pool.take("h", 8)])
+        assert await desk.cut() == ["a"]
+        await desk.cut()
+        desk.live(limits, "h", price=-1)
+        await desk.cut()
+        desk.allocate("a", [pool.take("h", 9)], target="9")
+        assert await desk.cut() == [] and desk.refused == []
+        desk.allocate("a", [pool.take("h", 3)], target="3")
+        assert await desk.cut() == ["a"]
+        desk.live(limits, "h", price=1)
+        await desk.cut()
+        await desk.cut()
+        assert await desk.balance("seats/h") == 3
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_a_recount_clears_the_quantity_that_was_booked(held):
+    """The purchase takes a live quantity, which changes before the warehouse is counted again."""
+
+    class Item(BaseModel):
+        sku: str
+        units: int
+
+    app = App("warehouse")
+    items = app.view("items", "sku", Item, live=["units"])
+
+    @app.observable(ttl_ms=1000)
+    async def count(sku: str) -> int:
+        return 0
+
+    @app.action(key=str)
+    async def hold(sku: str) -> str:
+        return sku
+
+    stock = app.pool("stock", over=count)
+
+    @app.allocation(applied_by=hold)
+    def seat(sku: str):
+        yield stock.take(sku, items.live(sku).units)
+
+    @app.workflow(over=items, maintain=[seat], commit=[seat, hold])
+    async def buy(ctx: Ctx, item: Item) -> str:
+        return item.sku
+
+    def bind(action, kind):
+        return Policy(app, "buy:k").bind(buy, pb.Declaration(action=action, kind=kind, payload='"k"'))
+
+    async def scenario(desk):
+        desk.pending += [
+            ("sample_sources", Update("stock", "count")),
+            ("capabilities", Update((1, "count"), (0, 1000))),
+        ]
+        desk.live(items, "k", units=5)
+        desk.bind("order", bind("seat", "maintain" if held else "commit"))
+        assert await desk.cut() == ["stock/k"]
+        await desk.cut()
+        desk.count("stock/k", 10)
+        local = bind("seat", "commit").intent.resource
+        assert await desk.cut() == [local]
+        await desk.cut()
+        assert await desk.balance("stock/k") == 5
+        # Only the grant fixes the amount.
+        desk.live(items, "k", units=7)
+        if held:
+            desk.bind("order", bind("seat", "commit"))
+            assert await desk.cut() == [local]
+        purchase = bind("hold", "commit")
+        desk.bind("shipping", purchase)
+        assert await desk.cut() == [purchase.intent.resource]
+        await desk.cut()
+        desk.settle(purchase.intent.resource)
+        # The purchase was still under way when this cut opened, so the count waits for the next.
+        assert await desk.cut() == []
+        assert await desk.cut() == ["stock/k"]
+        await desk.cut()
+        assert await desk.balance("stock/k") == 5
+        desk.count("stock/k", 5)
+        await desk.cut()
+        await desk.cut()
+        assert await desk.balance("stock/k") == 0
 
     drive(scenario)
 

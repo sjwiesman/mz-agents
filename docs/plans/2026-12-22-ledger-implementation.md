@@ -150,3 +150,20 @@ A cut of 100 new decisions takes 38 ms instead of 40, and 100 allocations take 5
 **Undo balances.** `mw.waiting_requests` names the pool and sets `undo` when a request waits for the balance that undoing draws on. `mw.pool_balances` has its use in `undo_used`. Before, the views showed an internal name and no availability.
 
 **Examples.** [Payments](../../examples/workflows/payments/app.py) waits for a rate, starts a cooldown after an overdraft and has a deadline. [Render farm](../../examples/workflows/renders/app.py) shows a place in line and a pause after failures. [Trailers](../../examples/workflows/trailers/app.py) keeps incompatible loads apart.
+
+**After review.** A review of the pull request found five gaps. Each has a regression test that fails without its fix.
+
+- **Refused undo.** The rules for undoing a hold count only while the undo is on offer. Before, an undo that the provider had refused for good could be given a worker it never released.
+- **Negative amounts.** A live quantity or price below zero makes the request wait, as a missing one does. Before, taking -5 put 5 units into the pool. A hold on a priced pool can still shrink.
+- **Recounts.** A new warehouse count retires the amount that was booked. Before, it retired the multiplier, so a live quantity of 5 left 4 units behind.
+- **Pools of another app.** Rules are checked against the app's own pools and counters before they are compiled. Before, only the name was checked.
+- **Rival holds.** Every refused owner of a resource is tested at each cut, and at most one wins. Before, the smallest request hid the others even if it could never fit.
+
+Decisions take as long as before. Allocations got about 5% slower, because each request now carries its owner. The table gives the mean of two runs on each side, taken in turn on the same day.
+
+| New requests per cut | Before the review | After |
+| --- | --- | --- |
+| 100 decisions | 42 ms | 43 ms |
+| 1 allocation | 26 ms | 27 ms |
+| 100 allocations | 64 ms | 67 ms |
+| 400 allocations | 172 ms | 183 ms |

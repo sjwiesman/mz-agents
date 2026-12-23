@@ -27,6 +27,8 @@ UNIT = ""
 USAGE = "@usage"
 EXPIRED = "expired"
 BUILT_IN = ("held", "grant", "refuse")
+# A fact term of an amount that must not be negative. The engine does nothing until it is not.
+SIZE = "size"
 CALL = ("done", "failed")
 # Releasing a hold must work even if the pool it came from is used up. The release
 # therefore tests a balance of its own with the same limit.
@@ -38,19 +40,23 @@ RELEASE = "release:"
 
 @dataclass(frozen=True, eq=False)
 class Amount:
-    """A sum of whole-number multiples of facts and balances."""
+    """A sum of whole-number multiples of facts and balances. It remembers whose balances they are."""
 
     facts: dict[str, int]
     accounts: dict[str, int]
+    sources: tuple[Pool | Counter, ...] = ()
 
     def __add__(self, other: Amount | int) -> Amount:
         other = amount(other)
-        return Amount(merge(self.facts, other.facts), merge(self.accounts, other.accounts))
+        return Amount(
+            merge(self.facts, other.facts), merge(self.accounts, other.accounts), self.sources + other.sources
+        )
 
     def __mul__(self, n: int) -> Amount:
         if type(n) is not int:
             raise TypeError("multiply a live amount by a whole number. Compute other products in the view")
-        return Amount({k: v * n for k, v in self.facts.items()}, {k: v * n for k, v in self.accounts.items()})
+        facts, accounts = ({k: v * n for k, v in part.items()} for part in (self.facts, self.accounts))
+        return Amount(facts, accounts, self.sources)
 
     def __sub__(self, other: Amount | int) -> Amount:
         return self + amount(other) * -1
@@ -152,6 +158,7 @@ class Row:
 class Move:
     """Change one balance. The engine counts what is used, so putting units in a pool is negative."""
 
+    source: Pool | Counter
     account: str
     units: Amount
     event: str = "grant"
@@ -233,17 +240,18 @@ class Pool:
         return getattr(self.over.live(key), name)
 
     def value(self, key: str, units: Amount | int) -> Amount:
-        if isinstance(units, int) and units < 0:
+        size = amount(units)
+        if set(size.facts) == {UNIT} and size.facts[UNIT] < 0:
             raise ValueError("take or add a positive number of units")
         if self.price is None:
-            return amount(units)
+            return size
         if type(units) is not int:
             raise ValueError("a priced pool counts whole units")
         return self.field(self.price, key) * units
 
     def used(self, key: str) -> Amount:
         """What requests have taken, less what they have added, before this request moves anything."""
-        return Amount({}, {self.id(key): 1})
+        return Amount({}, {self.id(key): 1}, (self,))
 
     def left(self, key: str) -> Amount:
         if self.sampled:
@@ -256,7 +264,7 @@ class Pool:
         return Take(self, key, self.value(key, units), estimate)
 
     def add(self, key: str, units: Amount | int) -> Move:
-        return Move(self.id(key), self.value(key, units) * -1, live=self.price is not None)
+        return Move(self, self.id(key), self.value(key, units) * -1, live=self.price is not None)
 
 
 @dataclass(frozen=True)
@@ -268,16 +276,30 @@ class Counter:
 
     def count(self, key: str) -> Amount:
         """The count before this request adds anything."""
-        return Amount({}, {account(self.name, key): 1})
+        return Amount({}, {account(self.name, key): 1}, (self,))
 
     def add(self, key: str, n: int = 1, *, when: str | None = None) -> Move:
         """Count now, or when a held request reaches the named outcome."""
         if when in BUILT_IN:
             raise ValueError("when names an outcome such as failed")
-        return Move(account(self.name, key), amount(n), when or "grant", self.window_ms)
+        return Move(self, account(self.name, key), amount(n), when or "grant", self.window_ms)
 
 
 type Rule = Check | Take | Move
+
+
+def sources(rules: Iterable[Rule]) -> Iterable[Pool | Counter]:
+    """Every pool and counter that the rules test or change."""
+    for rule in rules:
+        match rule:
+            case Check(test=test, failure=failure):
+                yield from test.excess.sources
+                yield from sources(failure)
+            case Take(pool=pool, failure=failure):
+                yield pool
+                yield from sources(failure)
+            case Move(source=source):
+                yield source
 
 
 # What the engine stores.
@@ -329,6 +351,7 @@ class Terms:
 
     def __init__(self, prefix: str = ""):
         self.rows: Bag[Term] = Bag()
+        self.sizes: list[tuple[Amount, str]] = []
         self.prefix = prefix
 
     def test(self, condition: int, excess: Amount, *, firm: bool, taken: str = ""):
@@ -340,6 +363,19 @@ class Terms:
 
     def take(self, condition: int, pool: Pool, key: str, group: list[Take], *, firm: bool, taken: str = ""):
         self.test(condition, sum((take.units for take in group), amount(0)) - pool.left(key), firm=firm, taken=taken)
+        for take in group:
+            # A smaller allocation is welcome at any price, but not at an unknown size.
+            self.size(take.units, taken if pool.price else "")
+
+    def size(self, units: Amount, taken: str = ""):
+        """Only the engine can tell whether a live amount is negative."""
+        if set(units.facts) - {UNIT}:
+            self.sizes.append((units, taken))
+
+    def move(self, move: Move, events: Iterable[str], condition: int = 0):
+        if isinstance(move.source, Pool):
+            self.size(move.units * -1)
+        self.post(move.account, move.units, events, lasts=move.lasts, live=move.live, condition=condition)
 
     def post(
         self,
@@ -361,6 +397,10 @@ class Terms:
                 self.rows[Term(part, condition, self.prefix + name, n, event, rate, 0 if held else lasts)] += 1
 
     def finish(self, defer_ms: int = 0, reserve_after_ms: int | None = 0) -> Compiled | None:
+        free = max((term.condition for term in self.rows), default=0) + 1
+        for condition, (units, taken) in enumerate(self.sizes, free):
+            for name, n in units.facts.items():
+                self.rows[Term(FACT, condition, name, n, SIZE, taken)] += 1
         rows = sorted(term._replace(units=term.units * n) for term, n in self.rows.items())
         if any(not -(2**63) <= term.units < 2**63 for term in rows):
             raise ValueError("amounts must fit in a bigint")
@@ -421,8 +461,7 @@ def call_policy(
     for move in moves:
         if move.event not in ("grant", *CALL):
             raise ValueError("a provider call ends as done or failed")
-        events = ("held", *CALL) if move.event == "grant" else (move.event,)
-        terms.post(move.account, move.units, events, lasts=move.lasts, live=move.live)
+        terms.move(move, ("held", *CALL) if move.event == "grant" else (move.event,))
     return terms.finish(defer_ms, reserve_after_ms)
 
 
@@ -466,12 +505,11 @@ def decision_policy(
         checks.append(Check(Test(amount(0)), True, tuple(move for take in group for move in take.failure)))
     for i, check in enumerate(checks):
         for move in check.failure:
-            terms.post(move.account, move.units, (REFUSE,), lasts=move.lasts, live=move.live, condition=i)
+            terms.move(move, (REFUSE,), condition=i)
     for move in moves:
         if move.event != "grant" and move.event not in labels:
             raise ValueError(f"no review of this decision ends as {move.event}")
-        events = lands if move.event == "grant" else (move.event,)
-        terms.post(move.account, move.units, events, lasts=move.lasts, live=move.live)
+        terms.move(move, lands if move.event == "grant" else (move.event,))
     return terms.finish(defer_ms, reserve_after_ms)
 
 
@@ -501,9 +539,9 @@ def allocation_policy(
     for move in moves:
         if move.event != "grant" or move.lasts:
             raise ValueError("an allocation counts for as long as it exists. Use a counter without window_ms or when")
-        if any(n < 0 for n in move.units.facts.values()):
+        if isinstance(move.source, Pool) or any(n < 0 for n in move.units.facts.values()):
             raise ValueError("an allocation can be withdrawn, so it cannot add to a pool")
-        terms.post(move.account, move.units, ("grant",), live=move.live)
+        terms.move(move, ("grant",))
     if compiled := terms.finish(defer_ms, reserve_after_ms):
         return compiled
     raise ValueError("empty allocation")

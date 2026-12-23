@@ -17,6 +17,11 @@
 -- request wait. An allocation that takes from a pool names the pool's
 -- account under rate, so that a smaller target can skip the test.
 --
+-- The event size marks an amount instead of a condition. A live quantity or
+-- price can turn out negative, and taking -5 would put 5 units into a pool.
+-- The terms of a size add up to the amount. While that is below zero nobody
+-- knows what the request means, so it waits as if a number were missing.
+--
 -- Parts 2 and 3 are postings, which change a balance at an event. The amount
 -- is units times a price. Part 2 fixes the price when the request goes ahead
 -- and part 3 looks it up afresh each time. A posting lasts for its duration,
@@ -51,6 +56,7 @@ struct RuleInput = { resource: Text, kind: int, target: Json, policy: Policy };
 --   postings   request -> (rule, amount at today's price)
 --   moves      request -> (cause, account, side, amount), see decide.ddp
 --   blocked    requests that cannot be priced
+--   negative   request -> size that is below zero, if every number is known
 --
 -- The rule in postings has its price multiplied in unless the price is
 -- live. The amount of a posting at the rate @usage arrives with the reply.
@@ -64,7 +70,9 @@ func read_rules<I> {
     input facts : (Text, int);
     input unpriced : (Text, ());
 
-    output fact_terms = asked | filter((_, rule : Rule) -> (rule.part, 0) eq)
+    let numbers = asked | filter((_, rule : Rule) -> (rule.part, 0) eq);
+    let sizes = numbers | filter((_, rule : Rule) -> (rule.event, "size") eq);
+    output fact_terms = numbers | filter((_, rule : Rule) -> (rule.event, "size") ne)
         | map((i, rule : Rule) -> (i, (rule.condition, (rule.event, "refuse") eq, rule.name, rule.units)));
     output account_terms = asked | filter((_, rule : Rule) -> (rule.part, 1) eq)
         | map((i, rule : Rule) -> (i, (rule.condition, (rule.event, "refuse") eq, rule.name, rule.units)));
@@ -94,5 +102,9 @@ func read_rules<I> {
     -- with units nobody can price, because its balance is unknown.
     let unrated = (rated - (rated(p, v) * facts(p, _) |- (p, v))) | map((_, (i, _)) -> (i, ()));
     let unreadable = account_terms | map((i, (_, _, a, _)) -> (a, i)) | join(unpriced, (_, (i, _)) -> (i, ()));
-    output blocked = unrated + unreadable | distinct;
+    let unknown = unrated + unreadable | distinct;
+    let measured = sizes(i, v) * !unknown(i, _) |- (i, v);
+    output negative = measured | map((i, rule : Rule) -> (rule.name, ((i, rule.condition), rule.units)))
+        | join(facts, (_, ((k, n), v)) -> (k, (n, v) mul)) | sum | filter((_, n) -> (n, 0) lt) | map((k, _) -> k);
+    output blocked = unknown + (negative | map((i, _) -> (i, ()))) | distinct;
 }

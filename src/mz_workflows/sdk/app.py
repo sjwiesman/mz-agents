@@ -16,7 +16,6 @@ from mz_workflows.sdk.rules import (
     FACT,
     LIVE_POST,
     POST,
-    RELEASE,
     Compiled,
     Counter,
     Pool,
@@ -25,6 +24,7 @@ from mz_workflows.sdk.rules import (
     allocation_policy,
     call_policy,
     decision_policy,
+    sources,
 )
 from mz_workflows.sdk.spans import Transition
 
@@ -349,9 +349,7 @@ class App:
         rules = call.rules
         if rules.policy is None:
             return None
-        policy = call_policy(rules.policy(*args), **rules.line, release=release)
-        self._registered(policy)
-        return policy
+        return call_policy(self._own(rules.policy(*args)), **rules.line, release=release)
 
     def decision_policy(self, fn: Function, raw: str, accept: str = "", release: Iterable[str] = ()) -> Compiled | None:
         """Evaluate the rules of one final decision. The labels name the ways a review can end."""
@@ -359,16 +357,14 @@ class App:
         if rules.policy is None:
             return None
         (driver,) = fn.arguments(raw)
-        policy = decision_policy(rules.policy(driver), accept=accept, release=release, wait=rules.wait, **rules.line)
-        self._registered(policy)
-        return policy
+        found = self._own(rules.policy(driver))
+        return decision_policy(found, accept=accept, release=release, wait=rules.wait, **rules.line)
 
     def allocation_policy(self, action: Action, target: Any) -> Compiled:
         """Evaluate the rules of one exact allocation."""
         rules = action.rules
         assert rules.policy
-        policy = allocation_policy(rules.policy(target), wait=rules.wait, **rules.line)
-        self._registered(policy)
+        policy = allocation_policy(self._own(rules.policy(target)), wait=rules.wait, **rules.line)
         pools = {t.name.split("/", 1)[0] for t in policy.terms if t.part in (POST, LIVE_POST)} & set(self.pools)
         sampled = {name in self.samplers for name in pools}
         if sampled and sampled != {action.applied_by is not None}:
@@ -378,12 +374,13 @@ class App:
             raise ValueError("take from a sampled pool to learn its count")
         return policy
 
-    def _registered(self, policy: Compiled | None):
-        for term in policy.terms if policy else ():
-            if term.part != FACT:
-                name = term.name.removeprefix(RELEASE).split("/", 1)[0]
-                if name not in self.pools and name not in self.counters:
-                    raise ValueError(f"unknown pool or counter: {name}")
+    def _own(self, rules: Iterable[Rule]) -> list[Rule]:
+        """Check that the rules use this app's pools and counters. Another app may use the same names."""
+        rules = list(rules)
+        for source in sources(rules):
+            if (self.pools | self.counters).get(source.name) is not source:
+                raise ValueError(f"unknown pool or counter: {source.name}")
+        return rules
 
     def allocation(
         self,

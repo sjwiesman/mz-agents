@@ -4,6 +4,7 @@ import asyncio
 from itertools import count
 
 from mz_workflows.runtime.codec import Items, Update
+from mz_workflows.runtime.evidence import Binding
 from mz_workflows.runtime.inputs import (
     COMMIT,
     MAINTAIN,
@@ -102,10 +103,19 @@ class Desk:
             ("labels", Update(("votes", name), (label, label))),
         ]
 
-    def allocate(self, name: str, rules, *, target: str = "1", commit: bool = False, **line):
-        kind = COMMIT if commit else MAINTAIN
-        ticket = self.declare(name, "seat", kind, target)
-        self.pulse("rules", ticket, (ROOT, RuleInput.of(name, kind, target, allocation_policy(rules, **line))))
+    def allocate(self, name: str, rules, *, resource: str = "", target: str = "1", commit: bool = False, **line):
+        kind, resource = COMMIT if commit else MAINTAIN, resource or name
+        ticket = self.declare(name, "seat", kind, target, resource)
+        self.pulse("rules", ticket, (ROOT, RuleInput.of(resource, kind, target, allocation_policy(rules, **line))))
+
+    def bind(self, name: str, binding: Binding):
+        """Declare exactly what the runtime would send for one action of a real app."""
+        request = binding.intent.request
+        ticket = self.declare(name, request.name, request.kind, request.target, binding.intent.resource)
+        for kind, policy in binding.policies:
+            self.pulse("rules", ticket, (ROOT, RuleInput.of(binding.intent.resource, kind, request.target, policy)))
+        for stock in binding.stock:
+            self.pulse("stock", ticket, (ROOT, stock))
 
     def ask(self, name: str, policy, **line):
         """Declare a provider call. Withdrawing it later runs its undo."""
@@ -114,14 +124,17 @@ class Desk:
             if found := call_policy(policy(), **line, release=release):
                 self.pulse("rules", ticket, (ROOT, RuleInput.of(name, kind, "1", found)))
 
-    def declare(self, name: str, action: str, kind: int, target: str) -> int:
+    def declare(self, name: str, action: str, kind: int, target: str, resource: str = "") -> int:
+        resource = resource or name
         ticket = next(self.tickets)
         if name not in self.owners:
             self.owners.add(name)
             self.pending.append(("rows", Update(("orders", name), "1")))
         self.pulse("replies", ticket, ("claim", name))
         self.pulse("returns", ticket, (ROOT, NodeInput("1", 0, 0)))
-        self.pulse("intents", ticket, (ROOT, Intent(0, name, DeclarationInput(kind, action, name, target, -1), 0, "")))
+        self.pulse(
+            "intents", ticket, (ROOT, Intent(0, resource, DeclarationInput(kind, action, resource, target, -1), 0, ""))
+        )
         return ticket
 
     def withdraw(self, name: str):
@@ -145,6 +158,12 @@ class Desk:
         assert not any(event[:2] == ("authorize", slot) for event in self.pulses), "a call settles after it is sent"
         self.pulse("done", slot, ())
         self.pulse("settlements", slot, ProviderReply(success, "null", usage))
+
+    def count(self, account: str, units: int):
+        """Answer the question the engine asks about a sampled pool."""
+        slot = self.running.pop(account)
+        self.pulse("done", slot, ())
+        self.pulse("reports", slot, units)
 
     def pulse(self, *event):
         self.pulses.append(event)

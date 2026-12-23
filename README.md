@@ -349,7 +349,7 @@ strikes = app.counter("strikes", window_ms=60_000)
 | `wait_for(rates.live("EUR").ask <= 120)` | Makes the request wait until the test passes. |
 | `.otherwise(strikes.add("ann"))` | Added to a `take` or a `require`. Counts something if that rule is the one that fails. |
 
-Tests can use `pool.left(key)`, `pool.used(key)`, `counter.count(key)` and `view.live(key).field`. The limit of a pool is a number, or a field of a view listed in `live=`. The engine subtracts what workflows use, so publish the gross supply. `window_ms` gives units back after a while, and `reusable=True` gives them back when the request ends.
+Tests can use `pool.left(key)`, `pool.used(key)`, `counter.count(key)` and `view.live(key).field`. The limit of a pool is a number, or a field of a view listed in `live=`. The engine subtracts what workflows use, so publish the gross supply. An amount can be a live field too. While a live amount or price is negative, the request waits. `window_ms` gives units back after a while, and `reusable=True` gives them back when the request ends.
 
 | Who has rules | How to attach them | If a pool is short |
 | --- | --- | --- |
@@ -394,6 +394,8 @@ The allocation key identifies a cart. A successful await returns the typed targe
 | The allocation has `wait=True` | The await stays open until it fits. It keeps its place in line, which a refused hold does not. |
 | Payment arrives | An exact target held by this owner becomes permanent without taking anything more. Confirm any resize before changing to commit. |
 | A hold is withdrawn | Everything it held comes back. A committed allocation stays charged. |
+
+If several workflows want the same key, one of them gets it. A request that cannot fit does not keep the others from trying.
 
 A lower limit can leave a pool overdrawn. Existing holds remain valid, and a hold can still shrink or end. An allocation keeps what it takes, so it cannot use `pool.add`, `otherwise`, `estimate`, a window or a reusable pool.
 
@@ -463,7 +465,7 @@ ORDER BY place;
 | `reason` | What `name` is |
 | --- | --- |
 | `balance` | A pool that is short or a counter that is too high. `needs` is what the request would take. If `available` covers it, an earlier request holds the difference. |
-| `field` | A live field of a view that fails a test. |
+| `field` | A live field of a view that fails a test, or that makes an amount negative. |
 | `missing` | A price or limit with no value. |
 | `worker` | Empty. The call only needs a free worker. |
 

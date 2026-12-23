@@ -210,12 +210,16 @@ labels convert or drop prior holds. Requests then go in order of their
 place in line, both new ones and those that already wait. A page binds all its
 keys together. A refusal binds its fallback and posts only the moves of the
 rule that failed. A missing price or limit makes the request wait. Allocations
-and calls stand in the same line. If two owners
-ask for one resource, only the smallest offer is tested. Receipts and
+and calls stand in the same line. If several
+owners ask for one resource, every refused hold is tested along with the smallest
+offer nobody has refused. The first in line that fits wins, and the others then
+fail. An amount that is negative at the moment of the decision makes the request
+wait, like a missing price. Receipts and
 final results reach other workflows with the source changes of the next
 millisecond.
 
 For sampled stock the start pin must cover every retiring settlement on
 that lane. A busy purchase or a later settlement invalidates the whole
-sample. A usable sample retires each covered charge once. Permanent
+sample. A usable sample retires each covered charge once, at the amount that was
+booked. Permanent
 acquisition identity remains separate from the transient charge.

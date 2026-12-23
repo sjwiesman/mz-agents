@@ -3,7 +3,7 @@
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, require, wait_for
+from mz_workflows import App, Ctx, require, wait_for
 from mz_workflows.sdk.rules import RELEASE, USAGE, call_policy
 
 
@@ -91,6 +91,64 @@ def test_rules_use_only_registered_names(app):
 
     with pytest.raises(ValueError, match="unknown pool"):
         app.call_policy(ask, "a")
+
+
+def test_another_app_cannot_lend_its_pools(app):
+    """The other app's limit would come with the pool, but the balance would be ours."""
+    other = App("other")
+    ours, theirs = app.pool("p", limit=10), other.pool("p", limit=100)
+    count, foreign = app.counter("c"), other.counter("c", window_ms=5)
+    rules: list = []
+
+    @app.observable(rules=lambda key: rules)
+    async def ask(key: str) -> str:
+        return key
+
+    @app.allocation(key=str)
+    def hold(key: str):
+        yield from rules
+
+    def choices(plan: Plan):
+        yield from rules
+
+    @app.workflow(over=app.views["plans"], final=True, rules=choices)
+    async def choose(ctx: Ctx, plan: Plan) -> str:
+        return ctx.finalize("yes", otherwise="no")
+
+    row = Plan(team="a", tokens=1, name="a").model_dump_json()
+
+    def compile_each():
+        return (
+            lambda: app.call_policy(ask, "a"),
+            lambda: app.allocation_policy(hold, "a"),
+            lambda: app.decision_policy(choose, row),
+        )
+
+    for bad in (
+        theirs.take("a", 1),
+        theirs.add("a", 1),
+        foreign.add("a"),
+        wait_for(theirs.left("a") >= 1),
+        wait_for(ours.left("a") - theirs.used("a") >= 1),
+        wait_for(foreign.count("a") * 2 <= 1),
+        require(count.count("a") <= 1).otherwise(foreign.add("a")),
+        ours.take("a", 1).otherwise(theirs.add("a", 1)),
+    ):
+        rules[:] = [ours.take("a", 1), bad]
+        for policy in compile_each():
+            with pytest.raises(ValueError, match="unknown pool or counter"):
+                policy()
+    rules[:] = [ours.take("a", 1), wait_for(count.count("a") <= 1), count.add("a")]
+    for policy in compile_each():
+        assert policy()
+
+
+def test_amounts_known_to_be_negative_are_refused(app):
+    pool, live = app.pool("p", limit=10), app.views["plans"].live("a").tokens
+    for units in (-1, live - live - 1):
+        for move in (pool.take, pool.add):
+            with pytest.raises(ValueError, match="positive"):
+                move("a", units)
 
 
 def test_a_place_in_line_needs_rules(app):

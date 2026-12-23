@@ -50,7 +50,9 @@ let quoted = requested_calls | join(rule_index, ((r, _, _, _), (_, policy)) -> (
 --   undo_rules     resource -> rules of the hold that exists
 --
 -- Only a call that changed the hold replaces its undo rules. A refused
--- replacement leaves them alone.
+-- replacement leaves them alone. Rules count only while the undo is on offer.
+-- An undo that the provider refused for good has nothing left to send, and
+-- would keep the worker it was given.
 let undo_quoted = offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq)
     | map((r, offer : Offer) -> ((r, offer.owner, () inject Undo, offer.request.target), ()))
     | join(rule_index, ((r, _, _, _), (_, policy)) -> (r, policy));
@@ -60,7 +62,8 @@ let kept_undo = undo_started | join(done, (_, ((r, policy), _)) -> (r, policy))
     | join(applied, (r, (policy, record : Record)) -> ((record.request.kind, () inject Maintain) eq, (r, policy)))
     | filter((held, _) -> held) | map((_, row) -> row);
 set undo_rules = (undo_rules - (undo_rules(r, v) * applied(r, _) |- (r, v))) + kept_undo;
-let policies = quoted + (undo | join(undo_rules, (r, (_, policy)) -> (r, policy)));
+let undoing = offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Undo) eq);
+let policies = quoted + (undoing | join(undo_rules, (r, (_, policy)) -> (r, policy)));
 
 -- 3. Who is in line?
 --

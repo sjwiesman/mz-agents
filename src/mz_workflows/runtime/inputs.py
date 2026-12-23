@@ -174,13 +174,12 @@ class ReadInput(NamedTuple):
 
 
 class StockInput(NamedTuple):
-    """What one allocation takes from a sampled pool, and the provider resource that uses it."""
+    """A sampled pool that one allocation takes from, and the provider resource that uses it."""
 
     resource: str
     target: str
     pool: str
     key: str
-    units: int
     provider: str
 
 

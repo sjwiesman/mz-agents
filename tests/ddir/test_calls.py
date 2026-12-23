@@ -1,5 +1,6 @@
 """Provider calls start only when their rules pass, and hold what they take until they settle."""
 
+import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, wait_for
@@ -148,5 +149,51 @@ def test_a_used_up_pool_cannot_block_an_undo():
         assert await desk.balance("release:calls/p") == 1
         assert await desk.balance("release:spend/p") == 0
         assert await desk.balance("spend/p") == 60
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("reusable", [True, False])
+def test_a_refused_undo_leaves_the_worker_free(reusable):
+    app = App("refused")
+    pool = app.pool("sessions", limit=1, reusable=True) if reusable else app.pool("calls", limit=1, window_ms=5)
+
+    async def scenario(desk):
+        desk.ask("A", lambda: [pool.take("p", 1)])
+        assert await desk.cut() == ["A"]
+        await desk.cut()
+        desk.settle("A")
+        await desk.cut()
+        desk.withdraw("A")
+        assert await desk.cut() == ["A"]
+        await desk.cut()
+        desk.settle("A", success=0)
+        assert await desk.cut(20) == []
+        assert await desk.cut(30) == [] and await desk.why() == {}
+        desk.ask("B", lambda: [])
+        assert await desk.cut() == ["B"]
+
+    drive(scenario, workers=1)
+
+
+@pytest.mark.parametrize("field", ["units", "price"])
+def test_a_call_waits_while_its_amount_is_negative(field):
+    class Size(BaseModel):
+        id: str
+        units: int
+        price: int
+
+    app = App("sizes")
+    sizes = app.view("sizes", "id", Size, live=["units", "price"])
+    plain, priced = app.pool("plain", limit=10), app.pool("priced", over=sizes, price="price", limit="units")
+    take = plain.take("p", sizes.live("p").units) if field == "units" else priced.take("p", 2)
+
+    async def scenario(desk):
+        desk.live(sizes, "p", **{"units": 9, "price": 1, field: -4})
+        desk.ask("A", lambda: [take])
+        assert await desk.cut() == []
+        assert await desk.why() == {"A": [("field", f"sizes.{field}/p", 0)]}
+        desk.live(sizes, "p", **{field: 4})
+        assert await desk.cut() == ["A"]
 
     drive(scenario)

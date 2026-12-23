@@ -108,7 +108,7 @@ let opening = (value_open | map((a, n) -> ((a, 0), n))) + (value_open | map((a, 
 -- What an allocation gives back counts from the start of the cut. A workflow
 -- that reads a final decision learns of it at the next cut. Its own requests
 -- would otherwise have to join a line that is already being decided.
-enum Party = Proposed Bid | Allocating Text | Calling Text;
+enum Party = Proposed Bid | Allocating Applicant | Calling Text;
 let places = decision_line + allocation_places + call_places;
 let rules_now = decision_rules + resize_rules + call_rules;
 let terms = call read_rules { asked = rules_now, facts = facts, unpriced = unpriced };

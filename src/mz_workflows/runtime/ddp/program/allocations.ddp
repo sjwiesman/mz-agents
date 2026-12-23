@@ -15,18 +15,22 @@
 -- calls.ddp saves the rules of each declaration and indexes them by the exact
 -- request. A different owner's rules for the same resource never apply.
 --
---   local_offers       resource -> an operation with no definitive answer yet
---   backorders         resource -> a refused hold its owner still wants
---   allocation_rules   resource -> Policy
+--   local_offers        resource -> an operation with no definitive answer yet
+--   backorders          applicant -> a refused hold this owner still wants
+--   allocation_offers   applicant -> either of them
+--   allocation_rules    applicant -> Policy
 --
--- A refused hold asks again at every cut. Nothing is recomputed while the
--- numbers it reads stay the same. Once it fits, the grant replaces the
--- refusal. Two owners can want one resource. The smallest offer asks for it.
-let asking_again = backorders(r, v) * !local_offers(r, _) |- (r, v);
-let allocation_offers = local_offers + asking_again;
-let allocation_rules = allocation_offers | map((r, offer : Offer) ->
-        ((r, offer.owner, offer.request.kind, offer.request.target), ()))
-    | join(rule_index, ((r, _, _, _), (_, policy)) -> (r, policy));
+-- An applicant is one owner that wants one resource. A refused hold asks
+-- again at every cut. Nothing is recomputed while the numbers it reads stay
+-- the same. Once it fits, the grant replaces the refusal.
+--
+-- Several owners can want one resource. The smallest offer nobody has refused
+-- asks together with every refused owner, and section 5 lets one of them win.
+let asking_first = local_offers | map((r, offer : Offer) -> (Applicant { resource = r, owner = offer.owner }, offer));
+let allocation_offers = asking_first + backorders;
+let allocation_rules = allocation_offers | map((k : Applicant, offer : Offer) ->
+        ((k.resource, k.owner, offer.request.kind, offer.request.target), ()))
+    | join(rule_index, ((r, owner, _, _), (_, policy)) -> (Applicant { resource = r, owner }, policy));
 
 -- 2. What does the owner already have?
 --
@@ -46,14 +50,15 @@ var reversible : ((Owner, Text, Text), (Text, Text, int));
 
 --   inverses    cancel -> (book, encoded inverse result)
 --   reversing   inverse resource -> ((A17, operation X, book), result)
---   undo_legs   inverse resource -> original units of X
+--   undo_legs   its applicant -> original units of X
 --
 -- The original cart may have changed. Recomputing its quantity from today's
 -- cart could return units that were never acquired.
-let reversing = allocation_offers | map((r, offer : Offer) ->
+let reversing = local_offers | map((r, offer : Offer) ->
     (offer.request.name, (r, offer.owner, offer.request.key)))
     | join(inverses, (_, ((r, o, op), (forward, answer))) -> (r, ((o, op, forward), answer)));
-let undo_legs = reversing | map((r, (key, _)) -> (key, r)) | join(reversible, (_, (r, leg)) -> (r, leg));
+let undo_legs = reversing | map((r, (key, _)) -> (key, r))
+    | join(reversible, ((owner, _, _), (r, leg)) -> (Applicant { resource = r, owner }, leg));
 
 -- 3. What would change?
 --
@@ -65,8 +70,12 @@ let undo_legs = reversing | map((r, (key, _)) -> (key, r)) | join(reversible, (_
 -- with a live price keep its name. Any other price is multiplied in now, and
 -- the request waits if it is missing. A promotion changes nothing. An undo
 -- has no rules, so everything it had goes back.
-let moving = allocation_offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Promote) ne);
-let wanted_units = allocation_rules | flatmap((r, p : Policy) -> (r, p.terms) cap_list)
+--
+-- Only the holder can have prior legs, because a held resource is on offer to
+-- nobody else.
+let moving = allocation_offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Promote) ne)
+    | map((k : Applicant, _) -> (k.resource, k));
+let wanted_units = allocation_rules | flatmap((k, p : Policy) -> (k, p.terms) cap_list)
     | filter((_, rule : Rule) -> (rule.part, 1) gt);
 let fixed_units = wanted_units | filter((_, rule : Rule) -> (rule.part, 2) eq)
     | map((r, rule : Rule) -> (rule.rate, (r, rule.name, rule.units)));
@@ -74,7 +83,7 @@ let unpriced_units = (fixed_units - (fixed_units(p, v) * facts(p, _) |- (p, v)))
 let target_legs = (wanted_units | filter((_, rule : Rule) -> (rule.part, 3) eq)
         | map((r, rule : Rule) -> ((r, rule.name, rule.rate), rule.units)))
     + (fixed_units | join(facts, (_, ((r, a, n), v)) -> ((r, a, ""), (n, v) mul))) | sum;
-let prior_legs = undo_legs + (allocated | join(moving, (r, (leg, _)) -> (r, leg)));
+let prior_legs = undo_legs + (allocated | join(moving, (_, (leg, k)) -> (k, leg)));
 let leg_changes = target_legs + (prior_legs | map((r, (a, rate, n)) -> ((r, a, rate), (0, n) sub))) | sum;
 
 -- 4. What comes back first?
@@ -82,14 +91,14 @@ let leg_changes = target_legs + (prior_legs | map((r, (a, rate, n)) -> ((r, a, r
 -- An undo, a compensation and a promotion always succeed. Apply them before
 -- anyone competes, so that every request in the line sees the units.
 --
---   releasing    resources of those operations
+--   releasing    applicants of those operations
 --   given_back   account -> amount, at today's price
 --
 -- Giving units back needs no price. If the price is missing, nobody can read
 -- that account at this cut anyway.
 let releasing = (allocation_offers | filter((_, offer : Offer) ->
         ((offer.request.kind, () inject Promote) eq, (offer.request.kind, () inject Undo) eq) any)
-    | map((r, _) -> (r, ()))) + (reversing | map((r, _) -> (r, ())));
+    | map((k, _) -> (k, ()))) + (reversing | map((r, ((owner, _, _), _)) -> (Applicant { resource = r, owner }, ())));
 let change_by_resource = leg_changes | map(((r, a, rate), n) -> (r, (a, rate, n)));
 let given_back = change_by_resource(r, (a, rate, n)) * releasing(r, _) |- (rate, (a, n))
     | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
@@ -127,19 +136,42 @@ let by_price = change_by_resource(r, v) * !releasing(r, _) |- (r, v) | map((r, (
 let returned_unpriced = by_price(p, v) * !facts(p, _) |- (p, v) | filter((_, (_, _, n)) -> (n, 0) lt);
 let change_rules = by_price - returned_unpriced | map((rate, (r, a, n)) ->
     (r, Rule { part = 3, condition = 0, name = a, units = n, event = "grant", rate, lasts = 0 }));
-let resize_rules = conditions + credits + change_rules | map((r, rule) -> (r inject Allocating, rule));
+
+-- Several owners of one resource can fit in the same cut, and they need not
+-- share a pool. Give the resource an account of its own that no pool can be
+-- named after. Every rival requires it to be empty and adds one. The first in
+-- line wins, and one that is refused takes nothing from the others. The
+-- account lasts for the cut, because allocation_changes leaves it out.
+--
+--   rival   asks for   seats left   resource:R before   verdict
+--   A         10           5                0            refused
+--   B          5           5                0            wins
+--   C          5           5                1            refused
+--
+-- An owner that nobody has refused waits instead of failing here. It lost to a
+-- rival and not to its own rules, so it must not be told that they failed.
+let contested = backorders | map((k : Applicant, _) -> (k.resource, ())) | distinct;
+let newcomers_contested = asking_first | map((k : Applicant, _) -> (k.resource, k)) | join(contested, (_, (k, _)) -> (k, ""));
+let rivals = (backorders | map((k, _) -> (k, "refuse"))) + newcomers_contested
+    | map((k : Applicant, event) -> (k, (("resource:", k.resource) append, event)));
+let rival_rules = (rivals | map((k, (name, event)) ->
+        (k, Rule { part = 1, condition = (0, 1) sub, name, units = 1, event, rate = "", lasts = 0 })))
+    + (rivals | map((k, (name, _)) ->
+        (k, Rule { part = 3, condition = 0, name, units = 1, event = "grant", rate = "", lasts = 0 })));
+let resize_rules = conditions + credits + change_rules + rival_rules | map((k, rule) -> (k inject Allocating, rule));
 
 -- 6. Where does each one stand in line?
 --
---   allocation_line     resource -> (arrival, deferral, reserve delay)
+--   allocation_line     applicant -> (arrival, deferral, reserve delay)
 --   allocation_places   request -> arrival plus deferral
 --   allocations_due     requests that hold their place by now
 --
 -- A refused hold keeps its arrival while the refusal stands, even if its
 -- owner is busy running again. It holds no place against anyone, because
 -- only a request that waits instead of failing gets one.
-var allocation_since : (Text, Millis);
-let in_line = (allocation_rules | map((r, _) -> (r, ()))) + (allocation_since(r, _) * ?failures(r, _) |- (r, ())) | distinct;
+var allocation_since : (Applicant, Millis);
+let refused_owners = failures | map((r, record : Record) -> (Applicant { resource = r, owner = record.owner }, ()));
+let in_line = (allocation_rules | map((k, _) -> (k, ()))) + (allocation_since(k, _) * ?refused_owners(k, _) |- (k, ())) | distinct;
 let new_allocations = in_line - (in_line(r, ()) * allocation_since(r, _) |- (r, ()));
 let allocations_entering = new_allocations | lift;
 let allocation_time = allocations_entering - (allocations_entering | delay((_, (_, (t))) -> ((t, 1) add)))
@@ -165,9 +197,12 @@ let unpriced_changes = unpriced_units | map((r, _) -> (r inject Allocating, ()))
 let fits = (ruling::granted(Allocating(r), _) |- (r, ())) + releasing;
 let short = ruling::refused(Allocating(r), _) |- (r, ());
 
--- A refusal that repeats an earlier one is not news.
-let local_wins = allocation_offers(r, offer) * fits(r, _) |- (r, offer);
-let local_losses = local_offers(r, offer) * short(r, _) |- (r, offer);
+-- A refusal that repeats an earlier one is not news. A resource has at most
+-- one winner, so everything from here on goes by resource.
+let winners = allocation_offers(k, offer) * fits(k, _) |- (k, offer);
+let local_wins = winners | map((k : Applicant, offer) -> (k.resource, offer));
+let refusals = short | map((k : Applicant, _) -> (k.resource, ()));
+let local_losses = local_offers(r, offer) * ?refusals(r, _) |- (r, offer);
 let selected_local = local_wins + local_losses;
 
 -- 8. What happens to the balances?
@@ -178,11 +213,12 @@ let selected_local = local_wins + local_losses;
 --
 --   allocation_changes   ((account, price), units) for ledger.ddp
 let new_holds = local_wins | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq);
-let legs_by_resource = target_legs | map(((r, a, rate), n) -> (r, (a, rate, n)));
+let legs_by_resource = target_legs | map(((k, a, rate), n) -> (k, (a, rate, n)))
+    | join(winners, (k : Applicant, (leg, _)) -> (k.resource, leg));
 set allocated = allocated - (allocated(r, leg) * local_wins(r, _) |- (r, leg))
     + (legs_by_resource(r, leg) * new_holds(r, _) |- (r, leg));
-let allocation_changes = change_by_resource(r, (a, rate, n)) * local_wins(r, _) |- ((a, rate), n);
-set allocation_since = allocation_times(r, t) * !local_wins(r, _) |- (r, t);
+let allocation_changes = change_by_resource(r, (a, rate, n)) * winners(r, _) |- ((a, rate), n);
+set allocation_since = allocation_times(k, t) * !winners(k, _) |- (k, t);
 
 -- 9. Which operation supplied this receipt?
 --
@@ -273,13 +309,13 @@ output "allocations" = results_local | map((r, (v : Record, _)) -> (r, v.operati
 -- 11. Does a physical count need to follow?
 --
 --   samplers      pool -> (observable, lifetime)
---   stock_index   (owner, resource, target) -> quantity and provider details
---   buying        local resource -> what it takes from sampled pools
+--   stock_index   (owner, resource, target) -> sampled pool and provider details
+--   buying        applicant -> the sampled pools it takes from
 --
 -- Suppose the warehouse reported ten and we commit two. We immediately
 -- deduct two. Eventually a physical count of eight should replace the old
 -- ten AND retire that deduction.
-struct StockInput = { resource: Text, target: Json, pool: Text, key: Text, units: int, provider: Text };
+struct StockInput = { resource: Text, target: Json, pool: Text, key: Text, provider: Text };
 struct SampleRequest = { partition: Partition, units: int, name: Text, args: Text, ttl: Millis };
 var stock_saved : (NodeKey, StockInput);
 let fresh_stock = owners | join(wire_stock, (_, (o, (q, v))) -> ((o, q), v));
@@ -294,29 +330,38 @@ set stock_saved = stock_now;
 let sample_sources = input "sample_sources" : (Text, Text);
 let samplers = sample_sources | map((pool, name) -> ((1, name), pool))
     | join(capabilities, ((_, name), (pool, (_, ttl))) -> (pool, (name, ttl)));
-let stock_index = stock_now | map(((o, _), (r, target, pool, key, n, provider)) ->
-    (pool, (o, r, target, key, n, provider)))
-    | join(samplers, (pool, ((o, r, v, key, n, provider), (name, ttl))) ->
-        ((o, r, v), ((pool, key), n, (provider, name, key, ttl)))) | distinct;
-let buying = allocation_offers | map((r, offer : Offer) -> ((offer.owner, r, offer.request.target), ()))
-    | join(stock_index, ((_, r, v), (_, (k, n, info))) -> (r, (v, k, n, info)));
+let stock_index = stock_now | map(((o, _), (r, target, pool, key, provider)) ->
+    (pool, (o, r, target, key, provider)))
+    | join(samplers, (pool, ((o, r, v, key, provider), (name, ttl))) ->
+        ((o, r, v), ((pool, key), (provider, name, key, ttl)))) | distinct;
+let buying = allocation_offers | map((k : Applicant, offer : Offer) -> ((k.owner, k.resource, offer.request.target), ()))
+    | join(stock_index, ((owner, r, v), (_, (k, info))) -> (Applicant { resource = r, owner }, (v, k, info)));
 
 --   acquired   (provider resource, target) -> SampleRequest
 --
 -- Only a winning commit or promotion starts tracking a physical purchase.
 -- Keep unfinished acquisitions until samples.ddp matches their provider
 -- settlement. A reversible hold alone need not change physical stock.
-let acquired = buying | join(local_wins)
-    | filter((_, (_, offer : Offer)) ->
-        ((offer.request.kind, () inject Commit) eq, (offer.request.kind, () inject Promote) eq) any)
-    | map((_, ((v, k, n, (provider, name, args, ttl)), _)) -> ((provider, v), (k, n, name, args, ttl)));
+--
+-- The recount must retire exactly what was booked. A policy can take a live
+-- quantity, so read the amount from the legs. A promotion charges nothing new
+-- and buys what its hold already had.
+--
+--   bought   (local resource, account) -> units
+let promoted = local_wins | filter((_, offer : Offer) -> (offer.request.kind, () inject Promote) eq);
+let bought_now = local_wins | filter((_, offer : Offer) -> (offer.request.kind, () inject Commit) eq);
+let bought = (legs_by_resource(r, (a, _, n)) * bought_now(r, _) |- ((r, a), n))
+    + (allocated(r, (a, _, n)) * promoted(r, _) |- ((r, a), n));
+let acquired = buying(k, v) * winners(k, _) |- (k, v)
+    | map((a : Applicant, (v, (pool, key), info)) -> ((a.resource, ((pool, "/") append, key) append), (v, (pool, key), info)))
+    | join(bought, (_, ((v, k, (provider, name, args, ttl)), n)) -> ((provider, v), (k, n, name, args, ttl)));
 set acquisitions = unfinished_stock + acquired;
 
 -- A buyer may need its first count. A settled purchase may need a recount
 -- even after the original buyer disappears. Coalesce both reasons. Existing
 -- counts, including a cached failure, and in-flight purchases suppress a new
 -- request until it can provide useful evidence.
-let needed_counts = (buying | map((_, (_, k, _, (_, name, args, ttl))) -> (k, (name, args, ttl))))
+let needed_counts = (buying | map((_, (_, k, (_, name, args, ttl))) -> (k, (name, args, ttl))))
     + (remaining_stock | map((k, (_, _, name, args, ttl)) -> (k, (name, args, ttl)))) | distinct;
 
 --   needed_counts       partition -> (sampler, arguments, lifetime)

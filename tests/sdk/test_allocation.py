@@ -164,7 +164,7 @@ def test_sample_contracts():
     assert reserve.key is apply.key
     assert app.applications() == [("reserve", "apply")]
     assert taken(app.allocation_policy(reserve, Limit(units=2, label="a"))) == {"cap/a": 2}
-    assert StockInput._fields == ("resource", "target", "pool", "key", "units", "provider")
+    assert StockInput._fields == ("resource", "target", "pool", "key", "provider")
 
     @app.allocation(key=str)
     def unpaired(item: str):

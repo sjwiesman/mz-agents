@@ -94,10 +94,10 @@ class Policy:
         if provider := action.applied_by:
             # The engine counts again once this provider call has settled.
             applied = digest("resource", [provider.name, key])
-            for term in (term for _, policy in policies for term in policy.terms):
-                pool, _, part = term.name.partition("/")
-                if term.part == POST and pool in self.app.samplers:
-                    stock.append(StockInput(resource, declaration.payload, pool, part, term.units, applied))
+            for name in sorted({term.name for _, policy in policies for term in policy.terms if term.part == POST}):
+                pool, _, part = name.partition("/")
+                if pool in self.app.samplers:
+                    stock.append(StockInput(resource, declaration.payload, pool, part, applied))
         return Binding(Intent(pos, resource, request, 0, ""), policies, stock)
 
     def policies(self, action: Action, value: Any, kind: int) -> Policies:

@@ -271,17 +271,20 @@ let options = permitted
 -- inside DDIR and subtracts precisely these offers from the provider path.
 --
 --   local_offers   the options that allocations.ddp settles
---   backorders     resource -> a hold it has refused and the owner still wants
+--   backorders     (resource, owner) -> a refused hold this owner still wants
 --
 -- Refusing a hold is not final. Its owner wants the hold whenever it fits, so
 -- allocations.ddp keeps testing it without a new decision from the workflow.
+-- Keep every owner. One that asks for more than there will ever be must not
+-- hide another whose hold fits.
+struct Applicant = { resource: Text, owner: Owner };
 let local_names = input "local_names" : (Text, ());
 let local_offers = options | map((r, offer : Offer) -> (offer.request.name, (r, offer)))
     | join(local_names, (_, (row, _)) -> row);
 let backorders = indexed | filter(((_, _, kind, _), _) -> (kind, () inject Maintain) eq)
     | join(denied, (key, (v, _)) -> (key, v))
     | map(((r, owner, kind, target), (name, key, update, delay, old, receipt, prior, since)) ->
-        (name, (r, Offer {
+        (name, (Applicant { resource = r, owner }, Offer {
             owner, request = Request { kind, name, key, target, update, delay },
             old, receipt, prior, since
         })))

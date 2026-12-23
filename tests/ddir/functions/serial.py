@@ -113,7 +113,7 @@ def request(
     for (pool, key), group in takes.items():
         metered = False
         for take in group:
-            move = Move(pool.id(key), take.units, lasts=pool.window_ms, live=pool.price is not None)
+            move = Move(pool, pool.id(key), take.units, lasts=pool.window_ms, live=pool.price is not None)
             if not outcomes:
                 post(move, "grant")
             elif pool.reusable:
@@ -126,7 +126,7 @@ def request(
                 post(move, "held", *outcomes)
         if metered:
             # One report covers every estimate this request made on the pool.
-            usage = Move(pool.id(key), Amount({USAGE: 1}, {}), lasts=pool.window_ms)
+            usage = Move(pool, pool.id(key), Amount({USAGE: 1}, {}), lasts=pool.window_ms)
             post(usage, *(event for event in outcomes if event != EXPIRED))
     return rows
 
