@@ -1,0 +1,4 @@
+-- An undo counts only if it follows a refusal.
+let undo = input 0 : (int, int);
+let refusal = input 1 : (int, int);
+output "valid" = undo(k, p) * refusal(k, f) * @lt(f, p) |- (k, p);

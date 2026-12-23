@@ -11,8 +11,8 @@ let x = input 0 : (int, int);
 output "kept" = x | filter((_, n) -> (n, 0) gt) | distinct;
 ```
 
-There are three edits to try: drop the `filter`, turn its `gt` into `ge`, and drop the `distinct`.
-A test that feeds a zero catches the first two, and a test that feeds a row twice catches the third.
+There are four edits to try: drop the `filter`, turn its `0` into `1` or its `gt` into `ge`, and drop the `distinct`.
+A test that feeds a zero catches the first and third, and a test that feeds a one twice catches the others.
 
 Run them from the workspace root (`run.py` needs Python 3.10+ and POSIX):
 
@@ -23,10 +23,11 @@ python3 interactive/mutate/run.py interactive/mutate/example/keep.ddp interactiv
 ```
 
 `list` shows the edits, and `run.py` reports each one as killed or survived.
-Take the `boundary` test out of `tests.json` and two of the three survive.
+Take the `boundary` test out of `tests.json` and two of the four survive.
 
 Large programs have many edits, and each is planned afresh.
-`--binding PATH`, `--function PATH` and `--changed-since REV` restrict them to part of the program.
+`--binding PATH`, `--function PATH` and `--changed-since REV` restrict them to part of the program, and `--jobs N` works on several at once.
+Bindings whose operators have no usable edits are listed at the end, as a clean result says nothing about them.
 
 ## Using your own tests
 
@@ -38,3 +39,6 @@ A test loads the program at `DDIR_PROGRAM` into a fresh server, and reports thro
 * 2 or more: the test itself broke, which says nothing about the mutant.
 
 [`check.py`](example/check.py) does this for the example, with one server session per test.
+
+A program can be split across files: list them in order, before `tests.json`.
+`DDIR_PROGRAM` is then all of them joined, and `DDIR_PROGRAM_DIR` is a directory holding each file under its own path.

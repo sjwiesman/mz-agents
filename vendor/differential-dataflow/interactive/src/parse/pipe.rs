@@ -778,6 +778,7 @@ impl Parser {
     /// An atom followed by stages, applied left to right: `| op`, `+ atom` and `- atom`. A run of
     /// `+`/`-` stages is one `Concat`.
     fn parse_pipe_expr(&mut self) -> Expr {
+        let begin = self.pos;
         let mut expr = self.parse_product();
         let mut concat = false;
         loop {
@@ -794,7 +795,10 @@ impl Parser {
                 Token::Minus => { self.next(); Expr::Negate(Box::new(self.parse_product())) },
                 _ => break,
             };
-            if let Some(loc) = &mut self.locations { loc.stage(start..self.pos); }
+            if let Some(loc) = &mut self.locations {
+                loc.stage(start..self.pos);
+                if !concat { loc.first_operand(begin..self.pos, start); }
+            }
             expr = match expr {
                 Expr::Concat(mut parts) if concat => { parts.push(part); Expr::Concat(parts) },
                 lhs => Expr::Concat(vec![lhs, part]),
@@ -807,8 +811,9 @@ impl Parser {
     fn parse_product(&mut self) -> Expr {
         assert!(*self.peek() != Token::At, "a computed relation cannot be the first atom");
         assert!(!matches!(self.peek(), Token::Bang | Token::Question), "a fragment test cannot be the first atom");
+        let start = self.pos;
         let source = self.parse_atom();
-        if *self.peek() == Token::LParen { self.fragment(source) } else { source }
+        if *self.peek() == Token::LParen { self.fragment(source, start) } else { source }
     }
 
     fn parse_atom(&mut self) -> Expr {

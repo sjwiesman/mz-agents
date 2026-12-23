@@ -1,7 +1,7 @@
 # Differential Dataflow and DDIR
 
 [This workspace](differential-dataflow/) contains the complete tracked tree of
-[sjwiesman/differential-dataflow at 827d6059](https://github.com/sjwiesman/differential-dataflow/tree/827d60597340339c8c40c3e0281322745e4b9dd3),
+[sjwiesman/differential-dataflow at 98cfad21](https://github.com/sjwiesman/differential-dataflow/tree/98cfad21d58b23e42508d0e6378b98c99cd9b015),
 the head of [the `ddir-mutate` branch](https://github.com/sjwiesman/differential-dataflow/pull/1).
 It adds mutation testing for DDIR programs to upstream `master-next` at `d3aae107`. The only added file in the workspace is `Cargo.lock`.
 Keep DDIR changes here on `ddir-runtime`. A normal git clone includes the source.
@@ -23,7 +23,7 @@ See the [server commands and worked example](differential-dataflow/interactive/s
 
 ## Source and license
 
-The Git tree at that revision is `0de358c7c3eb847c1e7727611de17dd77b9ce463`.
+The Git tree at that revision is `ad25a4cb095f495fa84168de8a06b47af30eefd5`.
 The [MIT license](differential-dataflow/LICENSE) and
 [copyright notices](differential-dataflow/COPYRIGHT) are included with the source.
 

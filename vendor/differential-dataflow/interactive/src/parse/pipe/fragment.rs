@@ -213,13 +213,15 @@ struct Step {
 struct Fragment { steps: Vec<Step>, head: String }
 
 impl Parser {
-    pub(super) fn fragment(&mut self, source: Expr) -> Expr {
+    pub(super) fn fragment(&mut self, source: Expr, start: usize) -> Expr {
         let first = self.collection_atom(source, None, true);
+        if let Some(loc) = &mut self.locations { loc.term(start..self.pos); }
         let mut bound = BTreeMap::new();
         first.key.visit_vars(&mut |name| { bound.insert(name.to_string(), 0); });
         first.val.visit_vars(&mut |name| { bound.insert(name.to_string(), 0); });
         let mut steps = vec![Step { action: Action::Read(first), tests: vec![] }];
         while *self.peek() == Token::Star {
+            let start = self.pos;
             self.next();
             let membership = match self.peek() {
                 Token::Bang => Some(true),
@@ -265,6 +267,7 @@ impl Parser {
                 }
                 steps.push(Step { action: Action::Read(atom), tests: vec![] });
             }
+            if let Some(loc) = &mut self.locations { loc.term(start..self.pos); }
         }
         assert!(*self.peek() == Token::Turnstile, "end the fragment with `|- (key, value)`");
         self.next();

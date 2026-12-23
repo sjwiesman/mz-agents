@@ -83,7 +83,7 @@ To test a validator, give each rule a call that breaks only that rule and the cl
 uv run python -m tests.ddir.mutate check_saga tests/ddir/functions/test_sagas.py
 ```
 
-The [mutation command](tests/ddir/mutate.py) prints the source line of every edit the tests miss. It changes scalar comparisons, filters, unions, `distinct` and antijoins. It leaves join atoms and relations such as `@lt` alone, so choose cases for those by hand. For an ordering rule, include both events in the wrong order.
+The [mutation command](tests/ddir/mutate.py) prints the source line of every edit the tests miss and names the bindings it cannot edit. Read each one. Either add the call that catches it or work out why no reply can reach it. The four `lt` and `@lt` edits that remain for `check_saga` cannot change a verdict. Three compare sites that are never equal. The fourth drops a check on replies that `past_failure` already rejects.
 
 When changing these types, preserve field order at the Python boundary and check variant order wherever `min` chooses a winner. To check the [Python field order and planner round trips](tests/ddir/test_program.py), build the planner alongside the debug server and run the tests.
 

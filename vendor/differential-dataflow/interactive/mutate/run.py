@@ -17,10 +17,14 @@ HIT = re.compile(rb"\[(ddirmut_[0-9a-f]{16})_(?:in|out)\] keys=")
 
 def execute(argv, program, timeout, probe=False):
     """Keep test output out of the report, including data printed by inspect."""
+    env = dict(os.environ, DDIR_PROGRAM=str(program))
+    env.pop("DDIR_PROGRAM_DIR", None)
+    if program.with_suffix("").is_dir():
+        env["DDIR_PROGRAM_DIR"] = str(program.with_suffix(""))
     # A file, unlike a pipe, does not wait on children that outlive the test.
     with TemporaryFile() as log:
         with subprocess.Popen(
-            argv, env=dict(os.environ, DDIR_PROGRAM=str(program)),
+            argv, env=env,
             start_new_session=True, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=log if probe else subprocess.DEVNULL,
         ) as proc:
@@ -51,8 +55,17 @@ def campaign(args, directory):
         previous = json.loads(args.history.read_text())
         if not isinstance(previous, dict):
             raise ValueError("invalid history file")
-    baseline = directory / "baseline.ddp"
-    baseline.write_bytes(args.program.read_bytes())
+    original = [path.read_bytes() for path in args.program]
+
+    def assemble(command):
+        """The whole program in one file and, if it has several, a directory of them."""
+        path = directory / f"{command}.ddp"
+        split = ["--out", path.with_suffix("")] if len(args.program) > 1 else []
+        with path.open("wb") as out:
+            subprocess.run([args.tool, command, *split, *args.program], stdout=out, check=True)
+        return path
+
+    baseline = assemble("join")
     elapsed = {}
     for name, command in tests.items():
         start = time.monotonic()
@@ -63,9 +76,7 @@ def campaign(args, directory):
 
     hits = {name: set() for name in tests}
     if args.coverage:
-        instrumented = directory / "instrumented.ddp"
-        with instrumented.open("wb") as out:
-            subprocess.run([args.tool, "instrument", args.program], stdout=out, check=True)
+        instrumented = assemble("instrument")
         for name, command in tests.items():
             status, hits[name] = execute(command, instrumented, args.timeout, probe=True)
             if status != "pass":
@@ -74,12 +85,12 @@ def campaign(args, directory):
             print("No coverage hits. Check that tests forward server stderr.", file=sys.stderr)
 
     mutants = directory / "mutants"
-    prepare = [args.tool, "prepare", "--out", mutants, args.program]
+    prepare = [args.tool, "prepare", "--out", mutants, "--jobs", str(args.jobs), *args.program]
     for field in ("binding", "function", "changed_since", "scope", "operators"):
         if value := getattr(args, field):
             prepare.extend(["--" + field.replace("_", "-"), value])
     records = [json.loads(line) for line in subprocess.check_output(prepare).splitlines()]
-    if args.program.read_bytes() != baseline.read_bytes():
+    if [path.read_bytes() for path in args.program] != original:
         raise ValueError("program changed during preparation")
 
     def run_one(record):
@@ -116,11 +127,12 @@ def campaign(args, directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("program", type=Path)
-    parser.add_argument("tests", type=Path)
+    parser.add_argument("program", type=Path, nargs="+",
+                        help="a DDP file, or several to join in this order")
+    parser.add_argument("tests", type=Path, help="JSON object of test names to commands")
     parser.add_argument("--tool", default="target/debug/ddir-mutate")
     parser.add_argument("--timeout", type=float, default=30, help="seconds per test")
-    parser.add_argument("--jobs", type=int, default=1, help="mutants to run at once")
+    parser.add_argument("--jobs", type=int, default=1, help="mutants to plan or run at once")
     parser.add_argument("--coverage", action="store_true", help="try tests that reach the edit first (they must forward server stderr)")
     parser.add_argument("--history", type=Path, help="JSON cache of prior killing tests")
     select = parser.add_mutually_exclusive_group()
@@ -133,7 +145,9 @@ def main():
     args = parser.parse_args()
     if args.timeout <= 0 or args.jobs <= 0:
         parser.error("timeout and jobs must be positive")
-    if args.history and args.history.resolve() in {args.program.resolve(), args.tests.resolve()}:
+    if args.history and args.history.resolve() in {
+        path.resolve() for path in [*args.program, args.tests]
+    }:
         parser.error("history must be separate from the program and manifest")
     try:
         with TemporaryDirectory() as temp:

@@ -73,7 +73,7 @@ RULES = {
     ),
     "a finished call owes nothing": (call(book, ship), call(book, ship, waiting=True)),
     "only sagas owe anything": (call(book, ship), call(book, ship, fn="quote")),
-    "an empty saga is complete": (call(unpaired=2), call()),
+    "an empty saga is complete": (call(unpaired=1), call()),
 }
 
 

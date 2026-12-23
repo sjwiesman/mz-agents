@@ -1,4 +1,5 @@
 //! Select bindings before doing any per-mutant planning.
+use crate::program::Program;
 use interactive::parse::pipe::located::{self, Binding};
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
@@ -20,8 +21,7 @@ fn key(b: &Binding) -> (bool, String) {
 }
 
 pub fn select(
-    source: &str,
-    file: &str,
+    program: &Program,
     bindings: &[Binding],
     selector: &Selector,
     scope: &str,
@@ -59,7 +59,7 @@ pub fn select(
             }
             hits
         }
-        Selector::Changed(rev) => changed(source, file, bindings, rev)?,
+        Selector::Changed(rev) => changed(program, bindings, rev)?,
     };
     if scope == "binding" || seeds.len() == bindings.len() {
         return Ok(seeds);
@@ -129,50 +129,88 @@ fn reachable(start: usize, edges: &[Set]) -> Set {
     seen
 }
 
-fn changed(source: &str, file: &str, bindings: &[Binding], rev: &str) -> Result<Set, String> {
-    let git = |args: &[&str]| {
-        let result = Command::new("git")
-            .arg("--literal-pathspecs")
-            .args(args)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !result.status.success() {
-            return Err(String::from_utf8_lossy(&result.stderr).to_string());
-        }
-        String::from_utf8(result.stdout).map_err(|e| e.to_string())
-    };
+fn git(args: &[&str]) -> Result<String, String> {
+    let result = Command::new("git")
+        .arg("--literal-pathspecs")
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !result.status.success() {
+        return Err(String::from_utf8_lossy(&result.stderr).to_string());
+    }
+    String::from_utf8(result.stdout).map_err(|e| e.to_string())
+}
+
+fn changed(program: &Program, bindings: &[Binding], rev: &str) -> Result<Set, String> {
     let commit = git(&[
         "rev-parse",
         "--verify",
         "--end-of-options",
         &format!("{rev}^{{commit}}"),
     ])?;
-    let tracked = git(&["ls-files", "-z", "--full-name", "--", file])?;
-    let path = tracked.split('\0').next().unwrap_or_default();
-    if path.is_empty() {
-        return Ok((0..bindings.len()).collect());
-    }
-    let diff = git(&[
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        "--unified=0",
-        commit.trim(),
-        "--",
-        file,
-    ])?;
-    // Content lines have a prefix, so this only matches the diff's own header.
-    let old = if diff.is_empty() || diff.contains("\nnew file mode ") {
-        String::new()
-    } else {
-        git(&[
-            "show",
+    let commit = commit.trim();
+    let mut old = Vec::new();
+    let mut diffs = Vec::new();
+    for file in program.names() {
+        let tracked = git(&["ls-files", "-z", "--full-name", "--", file])?;
+        let path = tracked.split('\0').next().unwrap_or_default();
+        if path.is_empty() {
+            return Ok((0..bindings.len()).collect());
+        }
+        let diff = git(&[
+            "diff",
+            "--no-ext-diff",
             "--no-textconv",
-            &format!("{}:{path}", commit.trim()),
-        ])?
+            "--no-color",
+            "--unified=0",
+            commit,
+            "--",
+            file,
+        ])?;
+        // Content lines have a prefix, so this only matches the diff's own header.
+        let text = if diff.contains("\nnew file mode ") {
+            String::new()
+        } else {
+            git(&["show", "--no-textconv", &format!("{commit}:{path}")])?
+        };
+        old.push((file.to_string(), text));
+        diffs.push(diff);
+    }
+    // Names and types can come from other files, so compare whole programs.
+    let old = Program::join(old);
+    let mut all = Vec::new();
+    for (i, diff) in diffs.iter().enumerate() {
+        for mut hunk in hunks(diff)? {
+            hunk.old.0 += old.lines_before(i);
+            hunk.new.0 += program.lines_before(i);
+            all.push(hunk);
+        }
+    }
+    Ok(affected(&program.text, bindings, &old.text, &all))
+}
+
+/// The first line (from one) and line count on each side of a change.
+struct Hunk {
+    old: (usize, usize),
+    new: (usize, usize),
+}
+
+fn hunks(diff: &str) -> Result<Vec<Hunk>, String> {
+    let parse = |line: &str| {
+        let range = |field, sign| {
+            let text = line.split_whitespace().nth(field)?.strip_prefix(sign)?;
+            let (first, count) = text.split_once(',').unwrap_or((text, "1"));
+            Some((first.parse().ok()?, count.parse().ok()?))
+        };
+        Some(Hunk {
+            old: range(1, '-')?,
+            new: range(2, '+')?,
+        })
     };
-    hunks(source, bindings, &old, &diff)
+    diff.lines()
+        .filter(|l| l.starts_with("@@ "))
+        .map(|l| parse(l).ok_or_else(|| format!("unexpected git hunk: {l}")))
+        .collect()
 }
 
 /// Bindings overlapping `count` lines from one-based line `first`, and whether
@@ -199,12 +237,11 @@ fn touched(source: &str, bindings: &[Binding], first: usize, count: usize) -> (S
     (hits, outside)
 }
 
-fn hunks(source: &str, bindings: &[Binding], old: &str, diff: &str) -> Result<Set, String> {
-    let headers: Vec<_> = diff.lines().filter(|l| l.starts_with("@@ ")).collect();
-    if headers.is_empty() {
-        return Ok(Set::new());
+fn affected(source: &str, bindings: &[Binding], old: &str, hunks: &[Hunk]) -> Set {
+    let all = || (0..bindings.len()).collect();
+    if hunks.is_empty() {
+        return Set::new();
     }
-    let all = || Ok((0..bindings.len()).collect());
     // The old revision need not parse with today's grammar.
     let Ok(old_bindings) = std::panic::catch_unwind(|| located::bindings(old)) else {
         return all();
@@ -215,20 +252,12 @@ fn hunks(source: &str, bindings: &[Binding], old: &str, diff: &str) -> Result<Se
         .map(|(i, b)| (key(b), i))
         .collect();
     let mut selected = Set::new();
-    for line in headers {
-        let error = || format!("unexpected git hunk: {line}");
-        let range = |field, sign| {
-            let text = line.split_whitespace().nth(field)?.strip_prefix(sign)?;
-            let (first, count) = text.split_once(',').unwrap_or((text, "1"));
-            Some((first.parse().ok()?, count.parse().ok()?))
-        };
-        let (old_first, old_count) = range(1, '-').ok_or_else(error)?;
-        let (first, count) = range(2, '+').ok_or_else(error)?;
-        let (hits, outside) = touched(source, bindings, first, count);
-        let (old_hits, old_outside) = touched(old, &old_bindings, old_first, old_count);
+    for hunk in hunks {
+        let (hits, outside) = touched(source, bindings, hunk.new.0, hunk.new.1);
+        let (old_hits, old_outside) = touched(old, &old_bindings, hunk.old.0, hunk.old.1);
         // A deletion or a change outside a binding (e.g. type declarations)
         // can affect arbitrary uses. Widen rather than silently miss them.
-        if count == 0 || outside || old_outside {
+        if hunk.new.1 == 0 || outside || old_outside {
             return all();
         }
         selected.extend(hits);
@@ -240,7 +269,7 @@ fn hunks(source: &str, bindings: &[Binding], old: &str, diff: &str) -> Result<Se
             };
         }
     }
-    Ok(selected)
+    selected
 }
 
 #[cfg(test)]
@@ -253,7 +282,7 @@ mod tests {
         let text =
             "type A = int;\nlet x = input 0 : (A, int);\nlet y = x\n | distinct;\noutput z = y;\n";
         let b = bindings(text);
-        let pick = |s| hunks(text, &b, text, s).unwrap();
+        let pick = |s| affected(text, &b, text, &hunks(s).unwrap());
         assert_eq!(pick("@@ -4 +4 @@"), [1].into());
         assert_eq!(pick("@@ -3 +3,2 @@\n@@ -5 +5 @@"), [1, 2].into());
         assert_eq!(pick("@@ -1 +1 @@"), [0, 1, 2].into());
@@ -264,7 +293,7 @@ mod tests {
     #[test]
     fn diff_checks_what_the_old_side_removed() {
         let old = "type A = int;\nlet x = input 0 : (int, int);\nlet y = x\n | distinct;\noutput z = y;\n-- note\n";
-        let pick = |new: &str, diff| hunks(new, &bindings(new), old, diff).unwrap();
+        let pick = |new: &str, diff| affected(new, &bindings(new), old, &hunks(diff).unwrap());
         // Commented out, including when an equal number of lines remains.
         let commented = old.replace("output z", "-- output z");
         assert_eq!(pick(&commented, "@@ -5 +5 @@"), [0, 1].into());
@@ -281,15 +310,17 @@ mod tests {
         assert!(pick(&noted, "@@ -6 +6 @@").is_empty());
         // An unparseable old revision widens. A new file has no old side.
         assert_eq!(
-            hunks(old, &bindings(old), "let = ;\n", "@@ -1 +2 @@")
-                .unwrap()
-                .len(),
+            affected(
+                old,
+                &bindings(old),
+                "let = ;\n",
+                &hunks("@@ -1 +2 @@").unwrap()
+            )
+            .len(),
             3
         );
         assert_eq!(
-            hunks(old, &bindings(old), "", "@@ -0,0 +1,6 @@")
-                .unwrap()
-                .len(),
+            affected(old, &bindings(old), "", &hunks("@@ -0,0 +1,6 @@").unwrap()).len(),
             3
         );
     }
