@@ -8,7 +8,7 @@ import pytest
 
 from mz_workflows.runtime.codec import Change, Update
 
-from .harness import check
+from .harness import check, swap
 
 # OWNED is a success this call obtained. SHARED is a success it may read but never undo.
 OWNED, SHARED, REFUSED = 1, 2, 3
@@ -110,22 +110,23 @@ REGISTRY = [
 
 @pytest.mark.parametrize("rule", RULES)
 def test_rule(rule):
-    # The violation and its repair arrive as neighboring tickets and then trade places. The error
-    # must follow the violation, which checks retraction and that tickets stay independent.
     violation, repair = RULES[rule]
-    before, after = (violation, repair), (repair, violation)
+    arrive, trade = swap(rows, violation, repair)
 
-    def outputs(calls: tuple[Call, Call], rejected: int) -> dict[str, list[Update]]:
+    def outputs(rejected: int, *calls: Call) -> dict[str, list[Update]]:
         # A single row shows that the violation breaks no other rule.
         return {
             "errors": [Update(rejected)],
             "earned": [row for ticket, c in enumerate(calls, 1) for row in earned(ticket, c)],
         }
 
-    swap = [row for t in (1, 2) for row in (*rows(t, before[t - 1], -1), *rows(t, after[t - 1]))]
-    arrive = [row for t in (1, 2) for row in rows(t, before[t - 1])]
     asyncio.run(
-        check("saga", ("traversal", "validation"), (REGISTRY + arrive, outputs(before, 1)), (swap, outputs(after, 2)))
+        check(
+            "saga",
+            ("traversal", "validation"),
+            (REGISTRY + arrive, outputs(1, violation, repair)),
+            (trade, outputs(2, repair, violation)),
+        )
     )
 
 

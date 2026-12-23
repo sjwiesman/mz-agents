@@ -1,0 +1,9 @@
+let fresh = input "fresh" : (Occurrence, SpanSite);
+let cached = input "cached" : (Occurrence, SpanSite);
+let ends = input "ends" : (Occurrence, (int, EndSite));
+let citations = input "citations" : (Occurrence, (Text, int, int));
+let checked = call check_ranges {
+    range_sites = fresh, hit_ranges = cached, terminals = ends, citations = citations
+};
+-- Keep signed counts here too. Production adds other errors before distinct.
+output "errors" = checked::errors;

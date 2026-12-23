@@ -2,6 +2,7 @@
 
 import re
 from collections import Counter
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from mz_workflows.runtime.codec import Change, Update
@@ -36,3 +37,15 @@ async def check(name: str, libraries: tuple[str, ...], *steps: Step):
                 ]
                 assert Counter(tails[label].drain(epoch)) == Counter(delta), (epoch, label)
                 previous[label] = new
+
+
+def swap[T](
+    rows: Callable[[int, T, int], Iterable[Change]], violation: T, repair: T
+) -> tuple[list[Change], list[Change]]:
+    """Feed a violation as ticket 1 beside its repair as ticket 2, then trade their places.
+
+    The errors must follow the violation. That checks retraction and that tickets stay independent.
+    """
+    arrive = [*rows(1, violation, 1), *rows(2, repair, 1)]
+    trade = [*rows(1, violation, -1), *rows(1, repair, 1), *rows(2, repair, -1), *rows(2, violation, 1)]
+    return arrive, trade
