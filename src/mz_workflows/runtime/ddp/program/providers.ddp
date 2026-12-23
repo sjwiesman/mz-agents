@@ -247,53 +247,41 @@ let denied = failures | map((r, record : Record) ->
 
 --   proposals_for_service   resource -> candidate Offer
 --   denied                  (resource, owner, kind, target) -> ()
---   indexed                 same key -> remaining fields of the offer
---   permitted               candidates without a matching refusal
---   open_offers             action name -> (applicant, the same as an Offer)
+--   indexed                 same key -> the candidate
+--   open_offers             action name -> (applicant, Offer without a refusal)
+--   refused_holds           the same for a refused hold its owner still wants
 --
--- An applicant is one owner that wants one resource.
+-- An applicant is one owner that wants one resource. Refusing a hold is not
+-- final. Its owner wants it whenever it fits.
 struct Applicant = { resource: Text, owner: Owner };
 let indexed = proposals_for_service | map((r, offer : Offer) ->
-    ((r, offer.owner, offer.request.kind, offer.request.target),
-     (offer.request.name, offer.request.key, offer.request.update, offer.request.delay,
-      offer.old, offer.receipt, offer.prior, offer.since)));
-let permitted = indexed(key, v) * !denied(key, _) |- (key, v);
-
-let open_offers = permitted
-    | map(((r, owner, kind, target), (name, key, update, delay, old, receipt, prior, since)) ->
-        (name, (Applicant { resource = r, owner }, Offer {
-            owner, request = Request { kind, name, key, target, update, delay },
-            old, receipt, prior, since
-        })));
+    ((r, offer.owner, offer.request.kind, offer.request.target), offer));
+let open_offers = indexed(key, offer) * !denied(key, _) |- (key, offer)
+    | map(((r, owner, _, _), offer : Offer) -> (offer.request.name, (Applicant { resource = r, owner }, offer)));
+let refused_holds = indexed(key, offer) * denied(key, _) |- (key, offer)
+    | filter(((_, _, kind, _), _) -> (kind, () inject Maintain) eq)
+    | map(((r, owner, _, _), offer : Offer) -> (offer.request.name, (Applicant { resource = r, owner }, offer)));
 
 -- Local action names come from deployment. allocations.ddp settles those
 -- inside DDIR. All others go to a provider.
 --
 --   options        resource -> minimum open Offer for a provider
 --   local_offers   applicant -> an open Offer for allocations.ddp
---   backorders     applicant -> a refused hold this owner still wants
+--   backorders     applicant -> a refused hold for allocations.ddp
 --
 -- Two owners can claim an unused resource. A provider gets one operation at a
 -- time, so the ordered minimum chooses a single complete record. Choosing the
 -- owner and target independently could build a request nobody actually made.
 --
 -- allocations.ddp tests every owner instead. One that asks for more than there
--- will ever be must not hide another whose request fits. Refusing a hold is
--- not final either. Its owner wants it whenever it fits, so allocations.ddp
--- keeps testing it without a new decision from the workflow. Each owner still
+-- will ever be must not hide another whose request fits. It keeps testing the
+-- refused holds too, without a new decision from the workflow. Each owner still
 -- has one offer for a resource, because its rules are looked up by applicant.
 let local_names = input "local_names" : (Text, ());
 let options = open_offers(name, v) * !local_names(name, _) |- (name, v)
     | map((_, (k : Applicant, offer)) -> (k.resource, offer)) | min;
-let local_offers = open_offers | join(local_names, (_, (row, _)) -> row) | min;
-let backorders = indexed | filter(((_, _, kind, _), _) -> (kind, () inject Maintain) eq)
-    | join(denied, (key, (v, _)) -> (key, v))
-    | map(((r, owner, kind, target), (name, key, update, delay, old, receipt, prior, since)) ->
-        (name, (Applicant { resource = r, owner }, Offer {
-            owner, request = Request { kind, name, key, target, update, delay },
-            old, receipt, prior, since
-        })))
-    | join(local_names, (_, (row, _)) -> row) | min;
+let local_offers = open_offers(name, v) * local_names(name, _) |- (name, v) | map((_, row) -> row) | min;
+let backorders = refused_holds(name, v) * local_names(name, _) |- (name, v) | map((_, row) -> row) | min;
 
 -- Place in the program
 --   graph and nodes   tell us which owners decided and which sites can act

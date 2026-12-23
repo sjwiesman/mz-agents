@@ -304,7 +304,7 @@ def sources(rules: Iterable[Rule]) -> Iterable[Pool | Counter]:
 
 # What the engine stores.
 
-FACT, ACCOUNT, POST, LIVE_POST, SUM_TAKE, SUM_ADD = range(6)
+FACT, ACCOUNT, POST, LIVE_POST, LOWER = range(5)
 REFUSE = "refuse"
 
 
@@ -349,11 +349,10 @@ def grouped(rules: Iterable[Rule]) -> tuple[list[Check], dict[tuple[Pool, str], 
 class Terms:
     """Collect flat rows. Equal moves add up, because equal rows would collapse in the engine."""
 
-    def __init__(self, prefix: str = "", *, sums: bool = True):
+    def __init__(self, prefix: str = ""):
         self.rows: Bag[Term] = Bag()
         self.sizes: list[tuple[Amount, str]] = []
         self.prefix = prefix
-        self.sums = sums
 
     def test(self, condition: int, excess: Amount, *, firm: bool, taken: str = ""):
         event = REFUSE if firm else ""
@@ -377,7 +376,10 @@ class Terms:
         adds = isinstance(move.source, Pool)
         if adds:
             self.size(move.units * -1)
-        self.post(move.account, move.units, events, lasts=move.lasts, live=move.live, condition=condition, adds=adds)
+        lowers = adds or move.units.facts.get(UNIT, 0) < 0
+        self.post(
+            move.account, move.units, events, lasts=move.lasts, live=move.live, condition=condition, lowers=lowers
+        )
 
     def post(
         self,
@@ -388,7 +390,7 @@ class Terms:
         lasts: int = 0,
         live: bool = False,
         condition: int = 0,
-        adds: bool = False,
+        lowers: bool = False,
     ):
         if units.accounts:
             raise ValueError("a move cannot depend on a balance")
@@ -396,9 +398,7 @@ class Terms:
             for rate, n in units.facts.items():
                 # A hold keeps the price it was granted at and lasts until the request ends.
                 held = event == "held"
-                part = LIVE_POST if live and not held else POST
-                if len(units.facts) > 1 and self.sums:
-                    part = SUM_ADD if adds else SUM_TAKE
+                part = LIVE_POST if live and not held else LOWER if lowers else POST
                 self.rows[Term(part, condition, self.prefix + name, n, event, rate, 0 if held else lasts)] += 1
 
     def finish(self, defer_ms: int = 0, reserve_after_ms: int | None = 0) -> Compiled | None:
@@ -530,8 +530,7 @@ def allocation_policy(
     checks, takes, moves = grouped(rules)
     if any(check.failure for check in checks) or any(take.failure for group in takes.values() for take in group):
         raise ValueError("an allocation is tried again after a refusal, so otherwise would repeat")
-    # The engine adds up everything an allocation takes, because it compares the total with the old target.
-    terms = Terms(sums=False)
+    terms = Terms()
     for i, check in enumerate(checks):
         terms.test(i, check.test.excess, firm=check.firm)
     for i, ((pool, key), group) in enumerate(takes.items(), len(checks)):
