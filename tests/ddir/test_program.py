@@ -41,7 +41,7 @@ PROGRAM = program(1)
 
 def test_operation_tags():
     variants = PROGRAM.split("enum Operation =", 1)[1].split(";", 1)[0].split("|")
-    assert [getattr(inputs, name.strip().upper()) for name in variants] == list(range(6))
+    assert [getattr(inputs, name.strip().upper()) for name in variants] == list(range(7))
 
 
 def test_inputs():

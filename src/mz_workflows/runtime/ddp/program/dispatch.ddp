@@ -32,9 +32,10 @@ output "service" = assigned(id, (Service(r), _)) |- (id, r);
 -- usage bound into the field order expected by the provider adapter. The
 -- operation variant crosses the boundary as its integer ordinal. The old
 -- target and receipt let the adapter update or undo a previous operation.
+-- A lookup asks about the operation in prior.
 struct Command = {
     operation: Text, owner: Owner, kind: int, name: Text, key: Text,
-    target: Text, old: Text, receipt: Text, limit: int
+    target: Text, old: Text, receipt: Text, prior: Text, limit: int
 };
 
 --   send   (2, 12) -> Command
@@ -42,9 +43,9 @@ struct Command = {
 -- The assignment time remains 12 even though the decision occurs at 14.
 -- A subsequent completion will use this same ID.
 output "send" = commands | map((id, ((op, (_, (owner, (kind, name, key, target, _, _),
-        old, receipt, _, _))), limit)) ->
+        old, receipt, prior, _))), limit)) ->
     (id, Command { operation = op, owner, kind = kind enlist unweave .0 head,
-        name, key, target, old, receipt, limit }));
+        name, key, target, old, receipt, prior, limit }));
 
 -- Making a temporary hold permanent is a promotion. We can carry over
 -- its receipt without sending another request.

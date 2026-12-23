@@ -32,6 +32,8 @@ message Answer {
   oneof terminal {
     string result = 2;
     string refusal = 3;
+    // Why nobody knows yet whether the action happened.
+    string unknown = 5;
   }
 }
 message Act {
@@ -48,10 +50,12 @@ message Outcome {
   oneof status {
     string result = 1;
     string refusal = 2;
-    bool unknown = 3;
     string retryable = 4;
+    // The action may have happened. This says what went wrong.
+    string unknown = 6;
   }
   optional int64 usage = 5;
+  reserved 3;
 }
 message Values {
   uint32 read_id = 1;
@@ -90,6 +94,8 @@ message End {
     Transition transition = 6;
     bool composed = 7;
     Final final = 8;
+    // The call read an unknown outcome and stops until someone settles it.
+    bool paused = 9;
   }
 }
 // The current call determines scope. A lookup miss enters the child.
@@ -123,5 +129,7 @@ message Frame {
     Act act = 11;
     Outcome outcome = 12;
     Observe observe = 13;
+    // Ask what became of an earlier Act, with the same terms and operation.
+    Act inquire = 15;
   }
 }

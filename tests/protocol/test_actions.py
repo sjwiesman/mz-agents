@@ -6,12 +6,12 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import ActionCtx, App, Ctx, EffectFailed, Saga
+from mz_workflows import ActionCtx, App, Ctx, EffectFailed, EffectUnknown, Saga
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.evidence import Policy
-from mz_workflows.sdk.worker import evaluate, perform
+from mz_workflows.sdk.worker import evaluate, inquire, perform
 from tests.protocol.relay import Relay
 
 
@@ -164,3 +164,79 @@ def test_body_exception_does_not_start_compensation():
 
     with pytest.raises(EffectFailed, match="application exception"):
         asyncio.run(evaluate(app, job, exchange))
+
+
+def test_what_a_handler_can_say_about_an_outcome():
+    app = App("outcomes")
+    said: list = []
+
+    @app.action(key=str, timeout=timedelta(milliseconds=20))
+    async def book(load: str) -> str:
+        return await said.pop()()
+
+    @book.lookup(every=timedelta(seconds=1))
+    async def find(ctx: ActionCtx, load: str) -> str:
+        assert (ctx.id, ctx.key, load) == ("op", "L1", "L1")
+        return await said.pop()()
+
+    act = pb.Act(owner="ship:L1", action="book", key="L1", operation="op", target='"L1"')
+
+    async def says(value):
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    for value, expected in (
+        ("truck", pb.Outcome(result='"truck"')),
+        (EffectFailed("full"), pb.Outcome(refusal="full")),
+        (EffectUnknown("ask later"), pb.Outcome(unknown="ask later")),
+        (ConnectionError("secret"), pb.Outcome(unknown="ConnectionError")),
+        (7, pb.Outcome(unknown="the receipt was invalid")),
+    ):
+        said[:] = [lambda value=value: says(value)] * 2
+        assert asyncio.run(perform(app, pb.Frame(act=act))) == expected
+        assert asyncio.run(inquire(app, pb.Frame(inquire=act))) == expected
+    said[:] = [lambda: asyncio.sleep(5)] * 2
+    assert asyncio.run(perform(app, pb.Frame(act=act))).unknown == "no answer within 0.02 seconds"
+    assert asyncio.run(inquire(app, pb.Frame(inquire=act))).unknown == "no answer within 0.02 seconds"
+
+
+@pytest.mark.parametrize("caught", [False, True])
+def test_a_workflow_pauses_on_an_unknown_outcome_it_does_not_catch(caught):
+    app = App("pause")
+    source = app.view("app.commands", "id", Command)
+
+    @app.action(key=str)
+    async def book(load: str) -> str:
+        return load
+
+    @app.workflow(over=source, commit=[book])
+    async def ship(ctx: Ctx, row: Command) -> str:
+        try:
+            return await ctx.commit(book, "L1")
+        except EffectFailed:
+            return "tried another"
+        except EffectUnknown as exc:
+            if caught:
+                return str(exc)
+            raise
+
+    relay = Relay(app, pb.Invoke(fn="ship", owner="ship:a", args='{"name":"a"}'))
+    relay.db.peek.side_effect = lambda name, epoch, key: (
+        [Update(key, ("op:unknown", 2, "timed out", ("", "")))] if name == "receipts" and key[-1] == ("", "") else []
+    )
+    asyncio.run(relay.run())
+    end = relay.facts[-1].end
+    assert (end.paused, end.result) == ((False, '"timed out"') if caught else (True, ""))
+
+
+def test_an_unknown_outcome_of_nothing_is_a_mistake():
+    app = App("mistake")
+    source = app.view("app.commands", "id", Command)
+
+    @app.workflow(over=source)
+    async def ship(ctx: Ctx, row: Command) -> str:
+        raise EffectUnknown("nothing was asked")
+
+    with pytest.raises(EffectUnknown):
+        asyncio.run(Relay(app, pb.Invoke(fn="ship", owner="ship:a", args='{"name":"a"}')).run())

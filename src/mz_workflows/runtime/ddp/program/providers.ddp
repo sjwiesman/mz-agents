@@ -240,34 +240,45 @@ let undo = removed | map(((owner, r), (Request { name, key, target, .. }, prior,
 -- Index create, update, promotion and undo the same way as definitive
 -- failures. A refusal rules out that owner, kind and target. In particular,
 -- a refused undo has the empty target. Time alone cannot make it eligible.
--- Refused local holds come back below.
-let proposals_for_service = create + replace_hold + promote + undo;
-let denied = failures | map((r, record : Record) ->
-    ((r, record.owner, record.request.kind, record.request.target), ())) | distinct;
+-- Holds that a rule refused come back below.
+--
+-- While an outcome is unknown nothing more is sent for its resource, whoever
+-- asks. Another attempt could do the same thing twice. An undo would need the
+-- receipt that nobody has.
+let candidates_for_service = create + replace_hold + promote + undo;
+let proposals_for_service = candidates_for_service(r, offer) * !open_doubts(r, _) |- (r, offer);
+let failure_keys = failures | map((r, record : Record) ->
+    ((r, record.owner, record.request.kind, record.request.target), record.outcome));
+let denied = failure_keys | map((key, _) -> (key, ())) | distinct;
+let unfit = failure_keys(key, Unfit(_)) |- (key, ()) | distinct;
 
 --   proposals_for_service   resource -> candidate Offer
 --   denied                  (resource, owner, kind, target) -> ()
+--   unfit                   the same if a rule refused it
 --   indexed                 same key -> the candidate
 --   open_offers             action name -> (applicant, Offer without a refusal)
---   refused_holds           the same for a refused hold its owner still wants
+--   refused_holds           the same for a hold that a rule refused
 --
--- An applicant is one owner that wants one resource. Refusing a hold is not
--- final. Its owner wants it whenever it fits.
+-- An applicant is one owner that wants one resource. A rule that refuses a hold
+-- is not final. Its owner wants it whenever it fits. A provider that refuses
+-- one has the last word.
 struct Applicant = { resource: Text, owner: Owner };
 let indexed = proposals_for_service | map((r, offer : Offer) ->
     ((r, offer.owner, offer.request.kind, offer.request.target), offer));
 let open_offers = indexed(key, offer) * !denied(key, _) |- (key, offer)
     | map(((r, owner, _, _), offer : Offer) -> (offer.request.name, (Applicant { resource = r, owner }, offer)));
-let refused_holds = indexed(key, offer) * denied(key, _) |- (key, offer)
+let refused_holds = indexed(key, offer) * unfit(key, _) |- (key, offer)
     | filter(((_, _, kind, _), _) -> (kind, () inject Maintain) eq)
     | map(((r, owner, _, _), offer : Offer) -> (offer.request.name, (Applicant { resource = r, owner }, offer)));
 
 -- Local action names come from deployment. allocations.ddp settles those
 -- inside DDIR. All others go to a provider.
 --
---   options        applicant -> an open Offer for a provider
---   local_offers   applicant -> an open Offer for allocations.ddp
---   backorders     applicant -> a refused hold for allocations.ddp
+--   first_calls_due   applicant -> an open Offer for a provider
+--   call_backorders   applicant -> a refused hold for a provider
+--   options           applicant -> either of them
+--   local_offers      applicant -> an open Offer for allocations.ddp
+--   backorders        applicant -> a refused hold for allocations.ddp
 --
 -- Several owners can claim an unused resource, and only one can have it. Test
 -- them all. One that asks for more than there will ever be must not hide
@@ -276,8 +287,9 @@ let refused_holds = indexed(key, offer) * denied(key, _) |- (key, offer)
 -- Each owner has one offer for a resource, because its rules are looked up by
 -- applicant.
 let local_names = input "local_names" : (Text, ());
-let options = open_offers(name, v) * !local_names(name, _) |- (name, v)
-    | map((_, row) -> row) | min;
+let first_calls_due = open_offers(name, v) * !local_names(name, _) |- (name, v) | map((_, row) -> row);
+let call_backorders = refused_holds(name, v) * !local_names(name, _) |- (name, v) | map((_, row) -> row);
+let options = first_calls_due + call_backorders | min;
 let local_offers = open_offers(name, v) * local_names(name, _) |- (name, v) | map((_, row) -> row) | min;
 let backorders = refused_holds(name, v) * local_names(name, _) |- (name, v) | map((_, row) -> row) | min;
 
@@ -285,5 +297,6 @@ let backorders = refused_holds(name, v) * local_names(name, _) |- (name, v) | ma
 --   graph and nodes   tell us which owners decided and which sites can act
 --   receipts          indexes declarations, active state and refusals
 --   intake            cites the acquisitions used by a saga
+--   doubts            names the resources whose last outcome is unknown
 --   allocations       handles local_offers and routes the rest to ledger
 --   delivery          compares an assigned offer with the current one

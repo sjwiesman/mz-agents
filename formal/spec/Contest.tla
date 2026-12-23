@@ -9,6 +9,7 @@
 \*   commit   wants the thing. A refusal is final and closes the contest.
 \*   call     takes its units only if it finds a worker.
 \*   racer    a call that wants the thing. It has it for this cut, and keeps it if it finds a worker.
+\*   booker   a racer that a rule can refuse. A refusal is final and closes the contest.
 \*   sale     a decision that is final once it is refused
 \*
 \* A final refusal cannot be taken back, so it must rest on units that somebody
@@ -18,7 +19,9 @@ EXTENDS Integers, FiniteSets
 CONSTANT Off
 Reqs == 1..3
 Limit == 3
-Wants == {"hold", "waiter", "commit", "racer"}
+Wants == {"hold", "waiter", "commit", "racer", "booker"}
+Final == {"commit", "booker"}
+Calls == {"call", "racer", "booker"}
 VARIABLES kind, take, turn, state, busy, units, maybe, reserved, winner, closed, fair
 vars == <<kind, take, turn, state, busy, units, maybe, reserved, winner, closed, fair>>
 
@@ -43,13 +46,13 @@ Decide(r) ==
                 fits == seen + maybe <= Limit
                 sure == seen + (IF "maybe" \in Off THEN maybe ELSE 0) > Limit
                 next == IF late THEN "late"
-                        ELSE IF fits THEN IF kind[r] \in {"call", "racer"} THEN "cleared" ELSE "granted"
+                        ELSE IF fits THEN IF kind[r] \in Calls THEN "cleared" ELSE "granted"
                         ELSE IF kind[r] = "waiter" /\ units + take[r] <= Limit THEN "waits"
-                        ELSE IF kind[r] \in {"commit", "sale"} /\ sure THEN "refused"
+                        ELSE IF kind[r] \in Final \cup {"sale"} /\ sure THEN "refused"
                         ELSE "again"
                 \* A win leaves nothing for those who wait. So does a refusal that ends the contest.
                 wins == r \in Rivals /\ (next = "granted" \/ (next = "cleared" /\ "racer" \notin Off))
-                over == wins \/ (next = "refused" /\ kind[r] = "commit")
+                over == wins \/ (next = "refused" /\ kind[r] \in Final)
                 out == IF over THEN {j \in Waiting : j < r} ELSE {}
                 \* A place counts only while its owner is in line.
                 real == busy + units + Sum(take, Waiting) + take[r]
@@ -71,7 +74,7 @@ Close ==
             /\ (run = {} => cleared = {})
             /\ winner' = IF winner \in cleared \ run THEN 0
                         ELSE IF run \cap Rivals # {} THEN CHOOSE r \in run \cap Rivals : TRUE ELSE winner
-            /\ closed' = (closed \/ (winner' = 0 /\ \E r \in Reqs : kind[r] = "commit" /\ state[r] = "refused"))
+            /\ closed' = (closed \/ (winner' = 0 /\ \E r \in Reqs : kind[r] \in Final /\ state[r] = "refused"))
             /\ units' = units + Sum(take, run)
             /\ state' = [r \in Reqs |->
                 IF r \in run THEN "granted"

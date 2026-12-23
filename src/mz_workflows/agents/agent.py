@@ -10,10 +10,10 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 
 from mz_workflows.agents.model import Call, Exchange, Model, Request, Result, Stopped, ToolSpec
-from mz_workflows.agents.tools import PROPOSED, Effect, Effects, Tool, ToolError, content, grants, identity
+from mz_workflows.agents.tools import PROPOSED, UNKNOWN, Effect, Effects, Tool, ToolError, content, grants, identity
 from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.sdk.app import Action, EffectFailed, Helper, Loop, View, Workflow, encode
+from mz_workflows.sdk.app import Action, EffectFailed, EffectUnknown, Helper, Loop, View, Workflow, encode
 from mz_workflows.sdk.policy import ObservationFailed
 from mz_workflows.sdk.spans import Continue, Stop, signature
 from mz_workflows.sdk.worker import Ctx, HelperCtx
@@ -201,6 +201,9 @@ class Steps:
             raise
         except ValidationError as exc:
             return failed(f"Invalid arguments. {explain(exc)}")
+        except EffectUnknown as exc:
+            await self.settled(effects, ctx)
+            return failed(f"{UNKNOWN} ({exc})")
         except (ToolError, EffectFailed, ObservationFailed) as exc:
             # The tool may have started more than the part that failed.
             await self.settled(effects, ctx)
@@ -219,7 +222,7 @@ class Steps:
     async def settled(effects: Effects, ctx: Ctx):
         try:
             await effects.settle(ctx)
-        except EffectFailed:
+        except (EffectFailed, EffectUnknown):
             pass
 
     def propose(self, action: Action, state: State, target: Any) -> str:

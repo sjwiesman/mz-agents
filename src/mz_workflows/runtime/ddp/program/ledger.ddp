@@ -43,6 +43,22 @@ let facts = constants + (sampled | map((a, n) -> (("@", a) append, n))) + (facts
 --
 -- At the rate @usage the settlement supplies the amount. A reply without a
 -- report leaves the estimate standing. A reported zero costs nothing.
+--
+-- A call can also end with an unknown outcome. Count it as done. A carrier that
+-- may have a booking then keeps the load from being booked twice.
+--
+--   call_ends     holder -> (event of the posting, how it ended, account, amount)
+--   assumed       assignment -> what to post if the call turns out to have failed
+--   corrections   those amounts, once somebody finds out that it did fail
+--
+-- The difference is every posting for failed less every posting for done. Both
+-- date from the time the call ended, so a posting that is the same either way
+-- cancels, and one that has expired since then changes nothing.
+--
+--   posting         on done   on failed   assumed
+--   60 tokens          60         60          .
+--   one booking         1          .         -1
+--   one failure         .          1         +1
 enum Holder = Review Text | Running AssignmentId;
 var held_amounts : (Holder, (Text, int));
 var later : (Holder, Rule);
@@ -52,13 +68,21 @@ let outcomes_now = (settled_calls | map((id, v) -> (id inject Running, v)))
 let released = (done | map((id, _) -> (id inject Running, ()))) + (resolved | map((id, _) -> (id inject Review, ())));
 let open_amounts = held_amounts(h, v) * !released(h, _) |- (h, v);
 let open_later = later(h, v) * !released(h, _) |- (h, v);
-let landed = later | join(outcomes_now)
-    | filter((_, (rule : Rule, (event, _, _))) -> (rule.event, event) eq)
-    | map((_, (rule : Rule, (_, usage, t))) ->
+let call_ends = later | join(outcomes_now)
+    | map((h, (rule : Rule, (event, usage, t))) ->
         let metered = (rule.rate, "@usage") eq in
         let units = ((metered, (usage, 0) ge) all, usage, rule.units) select in
-        ((rule.name, (metered, "", rule.rate) select),
-         (units, ((rule.lasts, 0) gt, (t, rule.lasts) add, 0) select)));
+        (h, (rule.event, event, (rule.name, (metered, "", rule.rate) select),
+         (units, ((rule.lasts, 0) gt, (t, rule.lasts) add, 0) select))));
+var assumed : (AssignmentId, ((Text, Text), (int, Millis)));
+let unclear_ends = call_ends(Running(id), (when, _, k, v)) * unclear(id, _) |- (id, (when, k, v));
+let if_failed = (unclear_ends | filter((_, (when, _, _)) -> (when, "failed") eq) | map((id, (_, k, v)) -> (id, (k, v))))
+    - (unclear_ends | filter((_, (when, _, _)) -> (when, "done") eq) | map((id, (_, k, v)) -> (id, (k, v))));
+let mistaken = settled_doubts(id, (_, _, _, Refusal(_), _)) |- (id, ());
+let corrections = assumed(id, v) * mistaken(id, _) |- (id, v) | map((_, v) -> v);
+set assumed = (assumed(id, v) * !settled_doubts(id, _) |- (id, v)) + if_failed;
+let landed = (call_ends | filter((_, (when, event, _, _)) -> (when, event) eq) | map((_, (_, _, k, v)) -> (k, v)))
+    + corrections;
 
 -- 3. What are the balances when the cut opens?
 --
@@ -130,7 +154,8 @@ let ruling = call decide {
     absence = absence(k, b) * possible(b, _) |- (k, b inject Proposed),
     contests = allocation_offers | map((k : Applicant, offer : Offer) ->
         (k.resource, (k inject Allocating, (offer.request.kind, () inject Commit) eq)))
-        + (asking | map((k : Applicant, _) -> (k.resource, (k inject Calling, 0)))),
+        + (offers | join(asking, (k : Applicant, (offer : Offer, _)) ->
+            (k.resource, (k inject Calling, (offer.request.kind, () inject Commit) eq)))),
     tentative = call_places(p, _) * !calls_due(p, _) |- (p, ())
 };
 
@@ -186,4 +211,5 @@ output "balances" = from_views + (sampled | map((a, n) -> (("limit", a), n))) + 
 --   calls         calls that ask to start, and the ones that got a worker
 --   waiting       reads the verdicts to say why a request waits
 --   delivery      settles calls and bounds the usage they may report
+--   doubts        calls whose outcome is unknown, and what became of them
 --   pump          publishes balances with the decisions that changed them

@@ -63,7 +63,7 @@ The worker's `batch_size` controls transition work per invocation independently 
 
 ## Suspensions
 
-A blocked row, suspended child, missing wait group, future deadline, step or gap can suspend a call. A deadline must be later than the assignment pin. A group requested with `ctx.all` consumes its replies together. A definitive refusal is a terminal answer.
+A blocked row, suspended child, missing wait group, future deadline, step, gap or pause can suspend a call. A pause (`End.paused`) means that the call read an unknown outcome and stops until it is settled. DDIR rejects a pause in a call that read none. A deadline must be later than the assignment pin. A group requested with `ctx.all` consumes its replies together. A definitive refusal is a terminal answer.
 
 A single member uses direct peeks for the shared and private receipt keys. For two or more members, a [temporary DDIR program](../src/mz_workflows/runtime/ddp/waits.ddp) joins the requested positions to the receipt index at the assignment pin. If any member is missing, DDIR returns only missing positions. The worker receives an empty answer for every member. Otherwise DDIR returns every answer and the relay checks any compensation grant against the active owner.
 
@@ -95,7 +95,9 @@ DDIR reserves the offer and usage bound when assigning service. The runtime requ
 | `skip` | Acknowledge the withdrawn request without a provider call or delivery record. |
 | `transfer` | Acknowledge promotion without a provider call. DDIR carries forward the original receipt and operation identity. |
 
-All three require a separately fenced settlement. Withdrawal after a send cannot erase the obligation to settle it. For external calls the worker echoes the operation ID and assignment. The runtime validates the receipt or definitive refusal and any reported usage. Omitted usage keeps the estimate. Explicit zero releases the reservation. An ambiguous or retryable outcome stops the experiment. There is no automatic resend.
+All three require a separately fenced settlement. Withdrawal after a send cannot erase the obligation to settle it. For external calls the worker echoes the operation ID and assignment. The runtime validates the receipt or definitive refusal and any reported usage. Omitted usage keeps the estimate. Explicit zero releases the reservation. There is no automatic resend.
+
+`Outcome.unknown` says that an action may have happened, and why nobody knows. It frees the worker like any reply, and [doubts.ddp](../src/mz_workflows/runtime/ddp/program/doubts.ddp) keeps the resource closed. Its evidence is the operation ID with the suffix `:unknown`, so settling the operation under its own ID reruns the reader. `Frame.inquire` carries the original `Act` to a lookup handler. A row in `mw.settlements` has the same effect. The first answer wins, and a person goes before a lookup in the same cut. An unknown or retryable outcome of an observable stops the experiment, and so does a retryable outcome of an action.
 
 ## Maintenance
 

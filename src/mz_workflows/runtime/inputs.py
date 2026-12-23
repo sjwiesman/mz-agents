@@ -12,9 +12,12 @@ from .codec import Change, Items, Update
 from .server import pulse
 
 # These tags cross the boundary as the Operation enum in receipts.ddp. Undo appears in
-# application history as a maintain operation with no target. Stock samples never enter that
-# history.
-OBSERVE, MAINTAIN, COMMIT, PROMOTE, UNDO, SAMPLE = range(6)
+# application history as a maintain operation with no target. Stock samples and lookups never
+# enter that history.
+OBSERVE, MAINTAIN, COMMIT, PROMOTE, UNDO, SAMPLE, LOOKUP = range(7)
+
+# How a provider call ended. The third may have happened.
+REFUSED, DONE, UNKNOWN = range(3)
 
 
 class AssignmentId(NamedTuple):
@@ -44,6 +47,7 @@ class Command(NamedTuple):
     target: str
     old: str
     receipt: str
+    prior: str
     limit: int
 
 
@@ -73,7 +77,7 @@ class Completion:
 
 
 class ProviderReply(NamedTuple):
-    success: int
+    success: int  # REFUSED, DONE or UNKNOWN
     value: str
     usage: int
 
@@ -109,6 +113,9 @@ def source_change(
             value = (fact(source, label, key), n)
         case "labels" if label is not None:
             value = (label, payload)
+        case "by_hand" if n is not None and p is not None:
+            # providers.finding checks these before they reach the dataflow.
+            value = (n, payload, p)
         case _:
             raise ValueError(f"invalid source event for {channel!r}")
     return channel, Update((source, key), value, diff)

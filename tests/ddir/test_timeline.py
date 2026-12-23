@@ -112,7 +112,7 @@ def test_restock_at_receipt_time():
         granted = desk.db.epoch
         key = ("a", "target", 1, ("claim", "a"))
         await desk.cut()
-        for at, outcome in ((granted, (0, "short")), (granted + 1, (1, "target"))):
+        for at, outcome in ((granted, (0, "short: stock/sku is 1 short")), (granted + 1, (1, "target"))):
             [receipt] = await desk.db.peek("receipts", at, key)
             assert isinstance(receipt.value, tuple) and receipt.value[1:3] == outcome
         assert await desk.balance("stock/sku") == 1

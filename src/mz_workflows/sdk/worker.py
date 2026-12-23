@@ -1,6 +1,7 @@
 """A worker keeps only the values supplied for the current invocation."""
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -18,6 +19,7 @@ from mz_workflows.sdk.app import (
     App,
     Decision,
     EffectFailed,
+    EffectUnknown,
     Function,
     Helper,
     Loop,
@@ -30,6 +32,8 @@ from mz_workflows.sdk.spans import MAX_DEPTH, SPAN, Boundary, Continue, Span, St
 
 if TYPE_CHECKING:
     from mz_workflows.agents.tools import Effects
+
+log = logging.getLogger(__name__)
 
 Exchange = Callable[[pb.Batch], Awaitable[pb.Frame | None]]
 
@@ -106,6 +110,9 @@ class EffectHandle[R]:
 
     def value(self) -> R:
         assert self.answer
+        if self.answer.HasField("unknown"):
+            self.ctx.doubted = True
+            raise EffectUnknown(self.answer.unknown)
         if self.answer.HasField("refusal"):
             raise (ObservationFailed if self.query else EffectFailed)(self.answer.refusal)
         return self.action.result.validate_json(self.answer.result, strict=True)
@@ -159,6 +166,13 @@ class ReadCtx:
         self.computed: dict[tuple[str, str], tuple[pb.Reference, str]] = {}
         self.end = pb.End(suspended=True)
         self.effects: Effects | None = None
+        self.doubted = False
+
+    def pause(self, exc: EffectUnknown):
+        """Stop until somebody settles the outcome this call read. Any other exception is a mistake."""
+        if not self.doubted:
+            raise exc
+        self.end.paused = True
 
     @staticmethod
     def remember(cache: dict, key, value):
@@ -412,6 +426,8 @@ class Ctx(HelperCtx):
                 control = await spec.body(self, span.lo, state, inputs)
             except _Blocked:
                 pass
+            except EffectUnknown as exc:
+                self.pause(exc)
             else:
                 if type(control) not in (Continue, Stop):
                     raise ValueError("a loop must return Continue or Stop")
@@ -437,6 +453,8 @@ class Ctx(HelperCtx):
                 raw = self.end.result = encode(self.fn.result, value)
         except _Blocked:
             pass
+        except EffectUnknown as exc:
+            self.pause(exc)
         self.batch.emit(pb.Fact(end=self.end))
         return raw
 
@@ -482,23 +500,52 @@ async def perform(app: App, frame: pb.Frame) -> pb.Outcome:
     )
 
 
-async def call_provider(provider: Action | Observable, *args: Any) -> pb.Outcome:
+async def inquire(app: App, frame: pb.Frame) -> pb.Outcome:
+    """Ask the provider what became of an operation that this worker or another one sent."""
+    request = frame.inquire
+    action = app.actions[request.action]
+    assert action.finder
+    outcome = await call_provider(
+        action,
+        ActionCtx(request.operation, request.owner, request.key),
+        action.payload.validate_json(request.target, strict=True),
+        invoke=action.finder,
+    )
+    # The usage was settled with the call. A lookup that could not run is asked again.
+    outcome.ClearField("usage")
+    return pb.Outcome(unknown=outcome.retryable) if outcome.HasField("retryable") else outcome
+
+
+async def call_provider(provider: Action | Observable, *args: Any, invoke: Callable | None = None) -> pb.Outcome:
+    invoke = invoke or (provider.invoke if isinstance(provider, Action) else provider.body)
     try:
         async with asyncio.timeout(provider.timeout_ms / 1000):
-            receipt = await (provider.invoke(*args) if isinstance(provider, Action) else provider.body(*args))
+            receipt = await invoke(*args)
     except Retryable as exc:
         return pb.Outcome(retryable=str(exc))
     except (EffectFailed, ObservationFailed) as exc:
         if isinstance(provider, Observable) != isinstance(exc, ObservationFailed):
-            return pb.Outcome(unknown=True)
+            return pb.Outcome(unknown=type(exc).__name__)
         return pb.Outcome(refusal=str(exc))
-    except Exception:  # noqa: BLE001
-        # A transport or handler failure gives no evidence of non-delivery.
-        return pb.Outcome(unknown=True)
+    except EffectUnknown as exc:
+        return pb.Outcome(unknown=str(exc) or "the outcome is unknown")
+    except TimeoutError:
+        return pb.Outcome(unknown=f"no answer within {provider.timeout_ms / 1000:g} seconds")
+    except Exception as exc:
+        # A transport or handler failure gives no evidence of non-delivery. The message could hold
+        # anything, so only the log gets it.
+        log.exception("Provider %s failed", provider.name)
+        return pb.Outcome(unknown=type(exc).__name__)
     schema = provider.outcome(args[1] is None) if isinstance(provider, Action) else provider.result
-    if isinstance(receipt, Measured):
-        return pb.Outcome(result=encode(schema, receipt.value), usage=integer(receipt.units))
-    return pb.Outcome(result=encode(schema, receipt))
+    value, usage = (receipt.value, integer(receipt.units)) if isinstance(receipt, Measured) else (receipt, None)
+    try:
+        return pb.Outcome(result=encode(schema, value), usage=usage)
+    except ValueError:
+        if isinstance(provider, Observable):
+            raise
+        # The write happened, and what came back is not a receipt.
+        log.exception("Action %s returned an invalid receipt", provider.name)
+        return pb.Outcome(unknown="the receipt was invalid", usage=usage)
 
 
 async def serve(app: App, url: str, *, batch_size: int = 128) -> None:
@@ -510,7 +557,7 @@ async def serve(app: App, url: str, *, batch_size: int = 128) -> None:
     async with connect(url, max_size=8 << 20) as socket:
         await socket.send(pb.Frame(hello=pb.Hello(manifest=app.manifest, version=VERSION)).SerializeToString())
         async for raw in socket:
-            pin = decode(raw, "invoke", "act", "observe")
+            pin = decode(raw, "invoke", "act", "observe", "inquire")
             if pin.assignment.slot <= 0 or pin.assignment.epoch <= 0:
                 raise ProtocolError("invalid assignment")
             if pin.HasField("observe"):
@@ -521,6 +568,9 @@ async def serve(app: App, url: str, *, batch_size: int = 128) -> None:
                 continue
             if pin.HasField("act"):
                 await socket.send(reply(pin, outcome=await perform(app, pin)))
+                continue
+            if pin.HasField("inquire"):
+                await socket.send(reply(pin, outcome=await inquire(app, pin)))
                 continue
 
             async def exchange(request: pb.Batch, pin=pin) -> pb.Frame | None:

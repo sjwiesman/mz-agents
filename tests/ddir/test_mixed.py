@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from mz_workflows import App, Live, require, wait_for
 from mz_workflows.runtime.bridge import publish
+from mz_workflows.runtime.inputs import DONE, REFUSED, UNKNOWN
 
 from .desk import drive
 
@@ -182,6 +183,7 @@ class Model:
         self.workers = workers
         self.granted: list[str] = []
         self.caller: dict[str, str] = {}  # the call that has a resource, or had it and succeeded
+        self.doubts: dict[str, tuple[Request, int]] = {}  # calls that may have happened, and when they ended
         self.sized: dict[str, list] = {}  # what each rule of a cleared call comes to
         self.facts: dict[str, int] = {}
         self.booked: Bag = Bag()  # (account, rate) -> units
@@ -263,7 +265,9 @@ class Model:
                     n = size(rule.size)
                     out.legs.append(Leg(f"{rule.pool}/{rule.key}", valued(rule.pool, rule.key), -n))
                 case Count(when=""):
-                    counted[f"{rule.counter}/{rule.key}"] += rule.n
+                    # A reduction gives nobody room before the request settles, so it does not
+                    # cancel what the same request adds.
+                    counted[f"{rule.counter}/{rule.key}", rule.n < 0] += rule.n
                 case Test():
                     condition = Condition(rule.firm, -rule.bound, penalty=rule.penalty)
                     if rule.kind == "field":
@@ -284,8 +288,8 @@ class Model:
                     out.conditions.append(condition)
         for leg in prior:
             if leg.account.startswith("load"):
-                counted[leg.account] -= leg.units
-        out.legs += [Leg(a, "", n) for a, n in counted.items() if n]
+                counted[leg.account, False] -= leg.units
+        out.legs += [Leg(a, "", n) for (a, _), n in counted.items() if n]
         return out
 
     def prior(self, request):
@@ -308,7 +312,7 @@ class Model:
             return False
         return held is None or (held[0].name == request.name and held[1] != (request.version,))
 
-    def open_cut(self, now, votes, settled, withdrawn):
+    def open_cut(self, now, votes, settled, withdrawn, found):
         """Finish what already had permission."""
         for name, label in votes.items():
             request, legs = self.later.pop(name), self.kept.pop(name)
@@ -321,6 +325,8 @@ class Model:
         for name, (ok, usage) in settled.items():
             del self.held[name]
             request = self.later.pop(name)
+            if ok == UNKNOWN:
+                self.doubts[name] = request, now
             if not ok:
                 del self.caller[request.resource]
             for rule, units in self.sized[name]:
@@ -333,6 +339,14 @@ class Model:
             # What a call counts stands however it ends. What it took from a reusable pool comes back.
             self.count(request, "", now)
             self.count(request, "done" if ok else "failed", now)
+        for name, happened in found.items():
+            # An unknown outcome counted as done. A failure is counted from the time the call ended.
+            request, ended = self.doubts.pop(name)
+            if not happened:
+                self.seen["corrected"] += 1
+                del self.caller[request.resource]
+                self.count(request, "failed", ended)
+                self.count(request, "done", ended, -1)
         self.timed = [row for row in self.timed if row[2] > now]
         self.given = Bag()
         for name in withdrawn:
@@ -351,14 +365,14 @@ class Model:
         else:
             self.booked[leg.account, leg.rate] += leg.units
 
-    def count(self, request, event, now):
+    def count(self, request, event, now, sign=1):
         for rule in request.spec:
             if isinstance(rule, Count) and rule.when == event:
-                self.post(Leg(f"{rule.counter}/{rule.key}", "", rule.n), now)
+                self.post(Leg(f"{rule.counter}/{rule.key}", "", rule.n * sign), now)
 
-    def step(self, now, *, votes, settled, withdrawn):
+    def step(self, now, *, votes, settled, withdrawn, found):
         self.leaving: set[str] = set()
-        self.open_cut(now, votes, settled, withdrawn)
+        self.open_cut(now, votes, settled, withdrawn, found)
         self.waiting, self.refused, self.granted, self.rerun = {}, [], [], set()
         self.unlisted = {r.name for r in self.requests.values() if r.refused}
         line = []
@@ -453,7 +467,8 @@ class Model:
                         sure.append(condition)
             if sure:
                 self.refused.append(request.name)
-                if request.kind == "group":
+                self.seen["refused call"] += request.kind == "call"
+                if request.kind != "sale":
                     lost.append(request)
                     if request.commit and not request.refused:
                         overtake(resource=request.resource)
@@ -631,7 +646,7 @@ def pick(random, kind, review=False, commit=False):
         else:
             size = pick_size(random, most)
         roll = random.random()
-        firm = kind != "call" and random.random() < 0.6
+        firm = random.random() < 0.6
         penalty = Count("strikes", key, 1) if kind == "sale" and firm and random.random() < 0.6 else None
         if kind == "call" and random.random() < 0.15:
             estimate = not any(isinstance(rule, Take) and rule.estimate for rule in spec)
@@ -641,7 +656,9 @@ def pick(random, kind, review=False, commit=False):
         elif roll < 0.75 and kind != "group":
             spec.append(Add(pool, key, size))
         elif roll < 0.8:
-            when = random.choice(["", "no"]) if review else random.choice(["", "failed"]) if kind == "call" else ""
+            when = (
+                random.choice(["", "no"]) if review else random.choice(["", "done", "failed"]) if kind == "call" else ""
+            )
             counter = "load" if kind == "group" else "strikes"
             spec.append(Count(counter, key, 1 if kind == "group" else random.choice([1, 1, 1, 2, -1]), when))
         elif roll < 0.87:
@@ -699,14 +716,17 @@ def check_everything(seed, cuts):
                 del reviews[name]
                 desk.vote(name, label)
             settled = {
-                n: (random.random() < 0.6, random.choice([-1, 0, 1]))
+                n: (random.choice([DONE, DONE, DONE, REFUSED, REFUSED, UNKNOWN]), random.choice([-1, 0, 1]))
                 for n, at in running.items()
                 if at < t - 1 and random.random() < 0.4
             }
             for name, (ok, usage) in settled.items():
                 del running[name]
                 metered = any(isinstance(rule, Take) and rule.estimate for rule in kinds[name].spec)
-                desk.settle(kinds[name].resource, success=int(ok), usage=usage if metered else -1)
+                desk.settle(kinds[name].resource, success=ok, usage=usage if metered else -1)
+            found = {n: random.choice([DONE, REFUSED]) for n in model.doubts if random.random() < 0.3}
+            for name, happened in found.items():
+                desk.find(kinds[name].resource, happened)
             withdrawn = [
                 n for n, r in model.requests.items() if r.kind != "sale" and random.random() < (0.2 if plain else 0.08)
             ]
@@ -762,7 +782,7 @@ def check_everything(seed, cuts):
             old = set(desk.running)
             line_before = list(model.requests.values())
             await desk.cut(t)
-            model.step(t, votes=votes, settled=settled, withdrawn=withdrawn)
+            model.step(t, votes=votes, settled=settled, withdrawn=withdrawn, found=found)
             try:
                 await compare(desk, model, t, old, len(running) + lost_workers)
             except Exception as error:
@@ -789,6 +809,7 @@ def check_everything(seed, cuts):
                 raise
             for name in {desk.callers[resource] for resource in set(desk.running) - old}:
                 running[name] = t
+                desk.operations[kinds[name].resource] = f"{kinds[name].resource}@{t}"
             for name in model.held:
                 if name in model.later and model.later[name].kind == "sale":
                     reviews.setdefault(name, t)

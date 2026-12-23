@@ -38,4 +38,8 @@ UNION ALL
 SELECT 'labels', source, k, payload, fields ->> 'outcome', NULL::bigint, NULL::bigint
 FROM policy_rows WHERE jsonb_typeof(fields -> 'outcome') = 'string'
 UNION ALL
+SELECT 'by_hand', action, operation, coalesce(receipt::text, refusal, 'it did not happen'), NULL,
+       (receipt IS NOT NULL)::int::bigint, (target IS NULL)::int::bigint
+FROM settlements JOIN unknown_outcomes USING (operation)
+UNION ALL
 SELECT 'members', workflow, k, id, NULL, ord::bigint, size::bigint FROM page_items;

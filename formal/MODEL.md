@@ -207,7 +207,23 @@ each pool until its exact (slot, assignment epoch) completes. A fresh cut
 checks authority before delivery. A skip releases the reservation. Once sent, the actual reply
 settles even if the owner has left. The resulting hold can then need undo.
 [Dispatch](spec/Dispatch.tla) checks that delayed duplicates cannot free
-a newer assignment. The transport admits one definitive reply per exchange.
+a newer assignment. The transport admits one reply per exchange, and the
+outcome of an action can be unknown.
+
+[Unknown](spec/Unknown.tla) lets a request arrive after its caller gave up. Two
+carriers compete for one load, and either request can time out.
+
+| Claim | Checked by |
+| --- | --- |
+| A load never gets two bookings, whenever a lost request arrives | TLC `OneBooking` |
+| The balance counts an outcome in doubt as done, and settling it corrects that | TLC `Accounting`, Lean `correct` |
+| An undo is sent only for something that exists | TLC `UndoKnown` |
+| Settling an outcome reaches the workflow that stopped for it | TLC `Drains` |
+
+The rules fail if a request in doubt is sent again, if it is not counted, if a
+lookup says no while the request can still arrive, if a failure is not
+corrected, if a hold in doubt is undone, or if a settled operation is cited the
+way it was in doubt. Lean `correct` holds for any postings and any later time.
 
 ### DDIR admission order
 

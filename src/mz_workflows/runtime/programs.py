@@ -24,6 +24,8 @@ PARTS = (
     "providers",
     "allocations",
     "calls",
+    "reasons",
+    "doubts",
     "waiting",
     "assignment",
     "delivery",

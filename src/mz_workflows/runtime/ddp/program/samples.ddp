@@ -31,7 +31,8 @@ let provider_slots = busy(id, Service(resource)) |- (id, resource);
 --   unfinished_stock   requests still waiting for that exact pair
 --
 -- Even a refusal warrants a recount. A reply for the same resource with
--- a different target cannot retire this purchase.
+-- a different target cannot retire this purchase. An unknown outcome is no
+-- reply. The purchase keeps its debit until somebody settles it.
 var acquisitions : ((Text, Json), SampleRequest);
 let returned = external | filter((_, record : Record) -> (record.request.kind, () inject Commit) eq)
     | map((r, record : Record) -> ((r, record.request.target), ()));
@@ -58,7 +59,7 @@ let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
 -- The time that matters is settlement, even if the purchase began long ago.
 var unsettled : (Partition, (int, int, Text, Text, int));
 let newly_due = applied_stock | map((_, v) -> ((), v))
-    | join(reply_time, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
+    | join(settle_time, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
 let awaiting = unsettled + newly_due;
 
 -- 3. Does the measurement cover every debit?

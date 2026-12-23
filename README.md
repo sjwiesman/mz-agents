@@ -327,7 +327,7 @@ The action name and the nonempty text returned by `key(target)` identify one res
 A permanent resource cannot be demoted, automatically released or changed. A mismatched request stays unresolved. Use the result of an awaited call when the workflow output must depend on confirmation.
 
 - Commit-only actions need only the create handler. Maintenance requires `@action.undo` taking the latest receipt and returning `None`. Implement `@action.update` taking that receipt and the new target, returning a replacement receipt. Without it, a changed target waits and the hold stays intact. See [Studios](examples/workflows/studios/app.py).
-- Every handler may take a leading `ctx: ActionCtx`. Its `id` identifies this provider operation, `owner` identifies the declaring workflow row and `key` is the resource key. Use `ctx.id` for deduplication. Raise `EffectFailed` only for a definitive refusal. An indeterminate response stops the experiment. See [settlement](docs/protocol.md#provider-requests-and-settlement).
+- Every handler may take a leading `ctx: ActionCtx`. Its `id` identifies this provider operation, `owner` identifies the declaring workflow row and `key` is the resource key. Use `ctx.id` for deduplication. Raise `EffectFailed` only for a definitive refusal. Any other exception or a timeout makes the outcome [unknown](#when-nobody-knows-whether-it-happened).
 - `promote_after` needs both permissions and a positive duration. The await returns the hold receipt immediately upon confirmation. Materialize measures elapsed time from the first successful hold settlement. Updates preserve that start. Successful cleanup resets it. At the deadline the same owner must still authorize the exact held target. Promotion copies the receipt locally and takes nothing more from any pool. If the provider itself must finalize a purchase, model that as a separate commit.
 - A [saga](docs/coordination.md#reverse-compensation) can register `@action.compensate` for business-specific reversal. Regular maintenance always uses `undo`.
 
@@ -369,7 +369,7 @@ No number may exceed 10^15 in size, including limits, live fields and durations.
 | --- | --- | --- |
 | [A decision](#decide-against-shared-balances) | `rules=` on the decision | Refused, or waits with `wait=True` |
 | [An allocation](#set-something-aside) | The allocation is the policy | Refused, or waits with `wait=True` |
-| [A provider call](#limit-provider-calls) | `rules=` on the action or observable | Waits |
+| [A provider call](#limit-provider-calls) | `rules=` on the action or observable | Waits. A failed `require` refuses an action. |
 
 ### Set something aside
 
@@ -402,7 +402,7 @@ The allocation key identifies a cart. A successful await returns the typed targe
 
 | What happened | What the workflow sees |
 | --- | --- |
-| A hold cannot fit | `EffectFailed`. Keep declaring the hold, and it is tried again whenever the numbers change. |
+| A hold cannot fit | `EffectFailed`, which says why, as in `a rule failed: room/A is 1 short`. Keep declaring the hold, and it is tried again whenever the numbers change. |
 | A replacement cannot fit | The previous amounts remain held. The refusal describes the proposed replacement. |
 | A commit cannot fit | A permanent refusal for this identity. A new attempt requires a new business key. |
 | The allocation has `wait=True` | The await stays open until it fits. It keeps its place in line, which a refused hold does not. |
@@ -606,13 +606,43 @@ def call_rules(team: str, prompt: str):
 - All rules must pass together, and then the call takes everything at once. It holds that amount from the moment a worker starts it.
 - `estimate=True` reserves an upper bound. The usage the provider reports with `Measured` replaces it, and a missing report bills the whole estimate. All estimates of one call must be equal, because a reply reports one number. Any other take stands even if the call fails.
 - Calls line up in order of arrival. A waiting call keeps its place, so later calls cannot starve it. A call that could never fit holds no place. If several owners want the same thing, the first whose rules pass gets it. [`place=`](#wait-instead-of-refusing) works here too.
-- A provider call waits until its rules pass. It cannot be refused, so `require` and `otherwise` are errors here. Use `wait_for`.
+- A provider call waits while a pool is short or a `wait_for` fails. **A failed `require` refuses an action before anything is sent.** That is final for a commit, and a hold is tried again when the numbers change. An observable only waits, so `require` is an error there. `otherwise` is an error on both. Use `when=` to count how a call ended.
 - Raising a limit starts waiting calls without running the workflow again. A missing or malformed limit makes calls wait.
 - Releasing a hold must work even if the pool is used up. An undo draws on a separate balance with the same limit and window. It takes nothing from a pool that never gives anything back. It is a call like any other, so it waits while a price or limit is missing, or while the hold is worth more than the limit.
 
 Cache hits and skipped deliveries cost nothing. Return `Measured(value, units)` with annotation `Measured[T]` to settle actual usage. A provider must stay within its reservation. The window of a completed call starts when it settles.
 
-Set `timeout=timedelta(seconds=2)` on an action or observable to limit each call to two seconds. The default is ten seconds, and two minutes for a model. The runtime makes one attempt. A nondefinitive answer stops the experiment.
+Set `timeout=timedelta(seconds=2)` on an action or observable to limit each call to two seconds. The default is ten seconds, and two minutes for a model. The runtime makes one attempt. An observable without a definitive answer stops the experiment.
+
+### When nobody knows whether it happened
+
+A carrier takes too long to answer. It may have the booking, so asking again could book two trucks. The outcome of an action is **unknown** if its handler times out, raises anything but `EffectFailed`, or returns something that is not a receipt.
+
+- **Nothing more is sent for that key**, not even an undo.
+- **The ledger counts it as done.** With `require(booked.count(load) <= 0)` and `booked.add(load, when="done")`, no other carrier gets the load meanwhile.
+- **The workflow stops at that call.** `EffectUnknown` is not an `EffectFailed`, so a fallback does not run by accident. Catch it to publish something in the meantime. A saga neither continues nor compensates.
+- **Settling it runs the workflow again from that call**, with the receipt or the failure. A failure also corrects the balances, dated from the time the call ended.
+
+A lookup settles it without a person. It gets the `ctx.id` that the request was sent with.
+
+```python
+@tender.lookup(every=timedelta(seconds=30))
+async def find_booking(ctx: ActionCtx, t: Tender) -> str:
+    if booking := await carrier.find(reference=ctx.id):
+        return booking.number
+    raise EffectUnknown("not listed yet")  # ask again later
+```
+
+Raise `EffectFailed` in a lookup only if the request did not happen and never will. A request that is still under way can arrive after you looked. The engine waits `every` before each attempt.
+
+Otherwise a person finds out and writes it down. `mw.unknown_outcomes` lists what is open.
+
+```sql
+INSERT INTO mw.settlements (operation, receipt) VALUES ('4f0c...', '"R-77"');
+INSERT INTO mw.settlements (operation, refusal) VALUES ('4f0c...', 'they never got it');
+```
+
+The receipt must fit what the action returns. One that does not is logged and changes nothing. An undo has no lookup, and its receipt is the JSON value `null`.
 
 ## Agents
 
@@ -674,7 +704,9 @@ An acting tool is ordinary workflow code. It can check the case, take several st
 - **Give each alternative its own key**, as in `load/dock`. A run can ask for each key once. Repeating the same request returns the first answer, and different terms for a used key are an error to the model.
 - **Let the ledger allow only one of them**, as `placed` does. Do not rely on the instructions for this.
 - **A run can add to what it did but not take it back.** A hold goes away when a later run no longer asks for it. A commit stays.
-- **Choose between refusing and waiting for each action.** An agent can react to a refusal. While a request waits, the run waits too and asks the model nothing.
+- **Choose between refusing and waiting for each action.** An agent can react to a refusal, and it hears which rule failed. While a request waits, the run waits too and asks the model nothing.
+- **An [unknown outcome](#when-nobody-knows-whether-it-happened) does not stop the agent.** The model hears that nobody knows, and can report it. Until it is settled the run cannot commit the same action under another key, because models try that whatever the instructions say. Settling it resumes the run from that call.
+- **A model can call several tools in one turn**, before it knows how the first one went. If a commit depends on a hold, ask for the hold again inside the committing tool, as [`book_carrier`](examples/agents/dispatch/app.py) does. The run gets the first answer again, and a refused hold commits nothing.
 
 ### Results
 

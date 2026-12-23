@@ -73,14 +73,16 @@ class Fetch(_message.Message):
     def __init__(self, fn: _Optional[str] = ..., source: _Optional[str] = ..., key: _Optional[str] = ..., effects: _Optional[_Iterable[int]] = ..., observations: _Optional[_Iterable[_Union[Query, _Mapping]]] = ...) -> None: ...
 
 class Answer(_message.Message):
-    __slots__ = ("acquired", "result", "refusal")
+    __slots__ = ("acquired", "result", "refusal", "unknown")
     ACQUIRED_FIELD_NUMBER: _ClassVar[int]
     RESULT_FIELD_NUMBER: _ClassVar[int]
     REFUSAL_FIELD_NUMBER: _ClassVar[int]
+    UNKNOWN_FIELD_NUMBER: _ClassVar[int]
     acquired: bool
     result: str
     refusal: str
-    def __init__(self, acquired: _Optional[bool] = ..., result: _Optional[str] = ..., refusal: _Optional[str] = ...) -> None: ...
+    unknown: str
+    def __init__(self, acquired: _Optional[bool] = ..., result: _Optional[str] = ..., refusal: _Optional[str] = ..., unknown: _Optional[str] = ...) -> None: ...
 
 class Act(_message.Message):
     __slots__ = ("owner", "action", "key", "target", "previous", "receipt", "operation")
@@ -101,18 +103,18 @@ class Act(_message.Message):
     def __init__(self, owner: _Optional[str] = ..., action: _Optional[str] = ..., key: _Optional[str] = ..., target: _Optional[str] = ..., previous: _Optional[str] = ..., receipt: _Optional[str] = ..., operation: _Optional[str] = ...) -> None: ...
 
 class Outcome(_message.Message):
-    __slots__ = ("result", "refusal", "unknown", "retryable", "usage")
+    __slots__ = ("result", "refusal", "retryable", "unknown", "usage")
     RESULT_FIELD_NUMBER: _ClassVar[int]
     REFUSAL_FIELD_NUMBER: _ClassVar[int]
-    UNKNOWN_FIELD_NUMBER: _ClassVar[int]
     RETRYABLE_FIELD_NUMBER: _ClassVar[int]
+    UNKNOWN_FIELD_NUMBER: _ClassVar[int]
     USAGE_FIELD_NUMBER: _ClassVar[int]
     result: str
     refusal: str
-    unknown: bool
     retryable: str
+    unknown: str
     usage: int
-    def __init__(self, result: _Optional[str] = ..., refusal: _Optional[str] = ..., unknown: _Optional[bool] = ..., retryable: _Optional[str] = ..., usage: _Optional[int] = ...) -> None: ...
+    def __init__(self, result: _Optional[str] = ..., refusal: _Optional[str] = ..., retryable: _Optional[str] = ..., unknown: _Optional[str] = ..., usage: _Optional[int] = ...) -> None: ...
 
 class Values(_message.Message):
     __slots__ = ("read_id", "payload", "blocked", "answers", "observations")
@@ -200,7 +202,7 @@ class Transition(_message.Message):
     def __init__(self, stopped: _Optional[bool] = ..., end: _Optional[int] = ..., state: _Optional[str] = ...) -> None: ...
 
 class End(_message.Message):
-    __slots__ = ("result", "suspended", "deadline_ms", "step", "gap", "transition", "composed", "final")
+    __slots__ = ("result", "suspended", "deadline_ms", "step", "gap", "transition", "composed", "final", "paused")
     RESULT_FIELD_NUMBER: _ClassVar[int]
     SUSPENDED_FIELD_NUMBER: _ClassVar[int]
     DEADLINE_MS_FIELD_NUMBER: _ClassVar[int]
@@ -209,6 +211,7 @@ class End(_message.Message):
     TRANSITION_FIELD_NUMBER: _ClassVar[int]
     COMPOSED_FIELD_NUMBER: _ClassVar[int]
     FINAL_FIELD_NUMBER: _ClassVar[int]
+    PAUSED_FIELD_NUMBER: _ClassVar[int]
     result: str
     suspended: bool
     deadline_ms: int
@@ -217,7 +220,8 @@ class End(_message.Message):
     transition: Transition
     composed: bool
     final: Final
-    def __init__(self, result: _Optional[str] = ..., suspended: _Optional[bool] = ..., deadline_ms: _Optional[int] = ..., step: _Optional[bool] = ..., gap: _Optional[bool] = ..., transition: _Optional[_Union[Transition, _Mapping]] = ..., composed: _Optional[bool] = ..., final: _Optional[_Union[Final, _Mapping]] = ...) -> None: ...
+    paused: bool
+    def __init__(self, result: _Optional[str] = ..., suspended: _Optional[bool] = ..., deadline_ms: _Optional[int] = ..., step: _Optional[bool] = ..., gap: _Optional[bool] = ..., transition: _Optional[_Union[Transition, _Mapping]] = ..., composed: _Optional[bool] = ..., final: _Optional[_Union[Final, _Mapping]] = ..., paused: _Optional[bool] = ...) -> None: ...
 
 class Fact(_message.Message):
     __slots__ = ("declare", "fetch", "lookup", "repeat", "end", "reread", "compensate")
@@ -252,7 +256,7 @@ class Finish(_message.Message):
     def __init__(self, count: _Optional[int] = ...) -> None: ...
 
 class Frame(_message.Message):
-    __slots__ = ("id", "assignment", "hello", "invoke", "batch", "values", "finish", "found", "failure", "act", "outcome", "observe")
+    __slots__ = ("id", "assignment", "hello", "invoke", "batch", "values", "finish", "found", "failure", "act", "outcome", "observe", "inquire")
     ID_FIELD_NUMBER: _ClassVar[int]
     ASSIGNMENT_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
@@ -265,6 +269,7 @@ class Frame(_message.Message):
     ACT_FIELD_NUMBER: _ClassVar[int]
     OUTCOME_FIELD_NUMBER: _ClassVar[int]
     OBSERVE_FIELD_NUMBER: _ClassVar[int]
+    INQUIRE_FIELD_NUMBER: _ClassVar[int]
     id: str
     assignment: AssignmentId
     hello: Hello
@@ -277,4 +282,5 @@ class Frame(_message.Message):
     act: Act
     outcome: Outcome
     observe: Observe
-    def __init__(self, id: _Optional[str] = ..., assignment: _Optional[_Union[AssignmentId, _Mapping]] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., invoke: _Optional[_Union[Invoke, _Mapping]] = ..., batch: _Optional[_Union[Batch, _Mapping]] = ..., values: _Optional[_Union[Values, _Mapping]] = ..., finish: _Optional[_Union[Finish, _Mapping]] = ..., found: _Optional[_Union[Found, _Mapping]] = ..., failure: _Optional[str] = ..., act: _Optional[_Union[Act, _Mapping]] = ..., outcome: _Optional[_Union[Outcome, _Mapping]] = ..., observe: _Optional[_Union[Observe, _Mapping]] = ...) -> None: ...
+    inquire: Act
+    def __init__(self, id: _Optional[str] = ..., assignment: _Optional[_Union[AssignmentId, _Mapping]] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., invoke: _Optional[_Union[Invoke, _Mapping]] = ..., batch: _Optional[_Union[Batch, _Mapping]] = ..., values: _Optional[_Union[Values, _Mapping]] = ..., finish: _Optional[_Union[Finish, _Mapping]] = ..., found: _Optional[_Union[Found, _Mapping]] = ..., failure: _Optional[str] = ..., act: _Optional[_Union[Act, _Mapping]] = ..., outcome: _Optional[_Union[Outcome, _Mapping]] = ..., observe: _Optional[_Union[Observe, _Mapping]] = ..., inquire: _Optional[_Union[Act, _Mapping]] = ...) -> None: ...

@@ -64,7 +64,8 @@ let future_use = consumed_sites | filter((_, u : UseSite) -> (u.position, u.decl
 --
 -- A suspension ends a call without an answer. A timer asks to run again
 -- at a deadline. A gap means the worker reached its work limit. A step
--- waits for the engine to freeze a child's answer permanently.
+-- waits for the engine to freeze a child's answer permanently. A pause waits
+-- for somebody to settle an unknown outcome that the call read.
 --
 --   awaits          call -> () once per pending group
 --   child_stops     call -> () for an empty result
@@ -88,10 +89,11 @@ let continued = blocked_sites | join(terminals, (k, (p, (_, e : EndSite))) -> (k
 --   suspend_counts      call -> number of reasons
 --   short_stream_result empty result with zero or several reasons
 --   unexpected_result   value returned despite a suspension
+let pauses = terminals(k, (_, (_, _, _, 2))) |- (k, ());
 let suspensions = awaits + (blocked_sites | map((k, _) -> (k, ())))
     + (terminals | filter((_, (_, e : EndSite)) -> (e.node.deadline, 0) gt) | map((k, _) -> (k, ())))
     + (terminals(k, (_, (_, (_, _, 1), _, _))) |- (k, ()))
-    + (terminals(k, (_, (_, _, _, 1))) |- (k, ()));
+    + (terminals(k, (_, (_, _, _, 1))) |- (k, ())) + pauses;
 let suspend_counts = suspensions | count;
 let short_stream_result = child_stops((t, h), _) * !suspend_counts((t, h), 1) |- (t, ());
 let unexpected_result = suspensions((t, h), _) * !child_stops((t, h), _) |- (t, ());
@@ -104,18 +106,22 @@ let unexpected_result = suspensions((t, h), _) * !child_stops((t, h), _) |- (t, 
 --   wrong_step       step flag without such a child
 --   duplicate_wait   several pending uses of the same declaration
 --   unknown_read     reread with no direct read at the cited site
+--   wrong_pause      pause in a call that read no unknown outcome
 let last_calls = linked_sites | join(terminals, (k, (l : LinkSite, (_, e : EndSite))) -> (k, (l.position, e.size)))
     | filter((_, (p, n)) -> ((p, 1) add, n) eq) | map((k, _) -> (k, ()));
 let wrong_step = terminals((t, h), (_, (_, _, _, 1))) * !last_calls((t, h), _) |- (t, ());
 let duplicate_wait = consumed_sites(k, (_, p, _, 0, _)) |- ((k, p), ()) | count
     | filter((_, n) -> (n, 1) gt) | map((((t, _), _), _) -> (t, ()));
+let doubted = consumed_sites(k, (_, _, _, 4, _)) |- (k, ()) | distinct;
+let wrong_pause = pauses((t, h), _) * !doubted((t, h), _) |- (t, ());
 let unknown_read = read_again((t, h), (_, p)) * !pinned_reads((t, h), (p, _, _, _, _)) |- (t, ());
 
 -- 6. A saga can undo actions it obtained before a failure. Intake
--- records those acquisitions only if the whole reply passes validation.
+-- records those acquisitions only if the whole reply passes validation. A
+-- pause on an unknown outcome explains an unfinished unwind like a wait does.
 let saga_check = call check_saga {
     terminals = terminals, sagas = sagas, effects_at = effects_at, uses_at = uses_at,
-    reversals = reversals, inverses = inverses, awaits = awaits
+    reversals = reversals, inverses = inverses, awaits = awaits + pauses
 };
 let saga_earned = saga_check::saga_earned;
 
@@ -138,7 +144,7 @@ let range_check = call check_ranges {
 let invalid_stream = stream_check::errors + call_check::errors + wait_check::errors
     + saga_check::errors + range_check::errors + duplicated_resource + unknown_use
     + future_use + continued + short_stream_result + unexpected_result
-    + wrong_step + duplicate_wait + unknown_read | distinct;
+    + wrong_step + wrong_pause + duplicate_wait + unknown_read | distinct;
 
 output "invalid" = invalid_stream;
 let accepted_stream = assignments(t, job) * !invalid_stream(t, _) |- (t, job);

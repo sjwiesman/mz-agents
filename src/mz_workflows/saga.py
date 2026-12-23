@@ -7,7 +7,7 @@ from typing import Literal, get_type_hints
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, View, Workflow
+from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, EffectUnknown, View, Workflow
 from mz_workflows.sdk.worker import Ctx, EffectHandle
 
 
@@ -53,6 +53,10 @@ def inverse(action: Action) -> Action:
     )
 
 
+class _Unknown(BaseException):
+    """Stops the saga even if its body catches every Exception."""
+
+
 class _Refused(BaseException):
     def __init__(self, action: str, reason: str):
         self.action, self.reason = action, reason
@@ -71,6 +75,8 @@ class Saga:
             value = await handle
         except EffectFailed as exc:
             raise _Refused(action.name, str(exc)) from exc
+        except EffectUnknown as exc:
+            raise _Unknown from exc
         assert handle.answer
         if handle.answer.acquired:
             self._stack.append((action, handle.id))
@@ -110,6 +116,10 @@ def register_saga(app: App, over: View, actions: tuple[Action, ...]):
                 return success.model_validate({"value": await body(saga, command)}, strict=True)
             except _Refused as failure:
                 return await saga._unwind(failure, inverses)
+            except _Unknown as stopped:
+                # Neither the next step nor an inverse is safe until somebody settles this one.
+                assert stopped.__cause__
+                raise stopped.__cause__ from None
 
         run.__annotations__ = {**hints, "return": success | Compensated | Blocked}
         return app._register(Workflow, over, (), commit=(*actions, *inverses.values()))(run)

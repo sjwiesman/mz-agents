@@ -5,10 +5,15 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, Live, wait_for
+from mz_workflows import App, Live, require, wait_for
 from mz_workflows.runtime.codec import Update
 
 from .desk import drive
+
+
+class Gate(BaseModel):
+    id: str
+    open: Live
 
 
 def test_a_waiting_call_keeps_later_calls_behind_it():
@@ -243,5 +248,111 @@ def test_a_call_waits_while_its_amount_is_negative(field):
         assert await desk.why() == {"A": [("field", f"sizes.{field}/p", 0)]}
         desk.live(sizes, "p", **{field: 4})
         assert await desk.cut() == ["A"]
+
+    drive(scenario)
+
+
+def test_a_rule_refuses_a_commit_for_good_and_says_why():
+    booked = App("once").counter("booked")
+
+    def rules():
+        yield require(booked.count("L") <= 0)
+        yield booked.add("L", when="done")
+
+    async def scenario(desk):
+        desk.ask("X", rules, commit=True)
+        assert await desk.cut() == ["X"]
+        await desk.cut()
+        desk.settle("X")
+        await desk.cut()
+        desk.ask("Y", rules, commit=True)
+        assert await desk.cut() == []
+        assert desk.refused == ["Y"] and await desk.settled() == ["Y"]
+        await desk.cut()
+        assert await desk.answer("Y") == (0, "short: booked/L is 1 over")
+        # The refusal is on record for everyone, and nobody is told that it waits.
+        desk.ask("other", rules, resource="Y", commit=True)
+        for _ in range(3):
+            assert await desk.cut() == [] and await desk.settled() == []
+        assert await desk.why() == {}
+
+    drive(scenario)
+
+
+def test_a_refused_hold_starts_once_the_rule_passes():
+    app = App("again")
+    gates = app.view("app.gates", "id", Gate)
+
+    def rules():
+        yield require(gates.live("G").open >= 1)
+
+    async def scenario(desk):
+        desk.live(gates, "G", open=0)
+        desk.ask("X", rules)
+        assert await desk.cut() == []
+        await desk.cut()
+        assert await desk.answer("X") == (0, "short: app.gates.open/G is 1 short")
+        for _ in range(2):
+            assert await desk.cut() == [] and await desk.settled() == []
+        assert await desk.why() == {}
+        desk.live(gates, "G", open=1)
+        assert await desk.cut() == ["X"]
+        await desk.cut()
+        desk.settle("X")
+        await desk.cut()
+        assert await desk.answer("X") == (1, "null")
+
+    drive(scenario)
+
+
+def test_a_refused_hold_can_end_in_doubt():
+    app = App("again")
+    gates = app.view("app.gates", "id", Gate)
+
+    async def scenario(desk):
+        desk.live(gates, "G", open=0)
+        desk.ask("X", lambda: [require(gates.live("G").open >= 1)])
+        await desk.cut()
+        desk.live(gates, "G", open=1)
+        assert await desk.cut() == ["X"]
+        await desk.cut()
+        desk.settle("X", 2)
+        await desk.cut()
+        assert await desk.answer("X") == (2, "null")
+        desk.find("X", 0, "gone")
+        await desk.cut()
+        assert await desk.answer("X") == (0, "gone")
+        # The provider has the last word, so the rule passing is not enough.
+        assert await desk.cut() == [] and not desk.running
+
+    drive(scenario)
+
+
+def test_a_refused_rival_leaves_the_resource_to_the_other():
+    booked = App("rivals").counter("booked")
+
+    async def scenario(desk):
+        desk.ask("a", lambda: [require(booked.count("L") >= 1)], resource="R")
+        desk.ask("b", lambda: [require(booked.count("L") <= 0)], resource="R")
+        assert await desk.cut() == ["R"]
+        assert desk.callers["R"] == "b" and await desk.settled() == []
+
+    drive(scenario)
+
+
+def test_an_undo_that_starts_with_the_reply_keeps_its_rules():
+    pool = App("release").pool("slots", limit=1, window=timedelta(milliseconds=50))
+
+    async def scenario(desk):
+        desk.ask("X", lambda: [pool.take("p", 1)])
+        assert await desk.cut() == ["X"]
+        await desk.cut()
+        # The owner leaves while the call runs, so the undo is due the moment the reply arrives.
+        desk.withdraw("X")
+        await desk.cut()
+        desk.settle("X")
+        assert await desk.cut() == ["X"]
+        await desk.cut()
+        assert await desk.balance("release:slots/p") == 1
 
     drive(scenario)

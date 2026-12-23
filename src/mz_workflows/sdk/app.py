@@ -81,6 +81,15 @@ class EffectFailed(Exception):
     """A definitive action refusal. The requested write did not occur."""
 
 
+class EffectUnknown(Exception):
+    """An action may or may not have happened, for example because its request timed out.
+
+    This is not an EffectFailed, so code that tries something else after a failure does not run.
+    A workflow that does not catch it pauses until somebody settles the outcome, and then goes on
+    from the same call. Raise it in a lookup that cannot tell.
+    """
+
+
 @dataclass(frozen=True)
 class ActionCtx:
     """The provider deduplication ID, declaring workflow row and business key."""
@@ -123,6 +132,8 @@ class Action[T, R]:
     updater: Callable | None = None
     remover: Callable | None = None
     compensator: Callable | None = None
+    finder: Callable | None = None
+    lookup_ms: int = 0
     inverse_of: Action | None = None
     applied_by: Action | None = None
 
@@ -149,7 +160,9 @@ class Action[T, R]:
             raise ValueError("invalid or duplicate action handler")
         target, receipt = self.types
         call, args, result = handler(body)
-        expected = ((receipt, target), receipt) if field == "updater" else ((receipt,), type(None))
+        expected = {"updater": ((receipt, target), receipt), "finder": ((target,), receipt)}.get(
+            field, ((receipt,), type(None))
+        )
         if (args, result) != expected:
             raise ValueError(f"expected {field} signature {expected}")
         setattr(self, field, call)
@@ -163,6 +176,22 @@ class Action[T, R]:
 
     def compensate(self, body):
         return self._attach("compensator", body)
+
+    def lookup(self, *, every: timedelta = timedelta(seconds=30)):
+        """Register a handler that finds out what became of a request with an unknown outcome.
+
+        It takes an ActionCtx whose id is the one that the request was sent with, and the target.
+        Return the receipt if the action happened. Raise EffectFailed only if it did not and never
+        will. Raise EffectUnknown to be asked again. The engine waits this long before each attempt.
+        """
+        wait = milliseconds(every, minimum=1)
+
+        def register(body):
+            self._attach("finder", body)
+            self.lookup_ms = wait
+            return body
+
+        return register
 
     def identify(self, raw: str) -> tuple[T, str]:
         value = self.payload.validate_json(raw, strict=True)
@@ -452,7 +481,8 @@ class App:
         rules = call.rules
         if rules.policy is None:
             return None
-        return call_policy(self._own(rules.policy(*args)), **rules.line, release=release)
+        firm = isinstance(call, Action)
+        return call_policy(self._own(rules.policy(*args)), **rules.line, release=release, firm=firm)
 
     def decision_policy(self, fn: Function, raw: str, accept: str = "", release: Iterable[str] = ()) -> Compiled | None:
         """Evaluate the rules of one final decision. The labels name the ways a review can end."""
@@ -600,7 +630,15 @@ class App:
         rules: Callable[..., Iterable[Rule]] | None = None,
         place: Place | None = None,
     ):
-        """Register an external write. rules takes its target. rules and place work as for observable."""
+        """Register an external write. rules takes its target. rules and place work as for observable.
+
+        A failed require also refuses the action. That is final for a commit, and a hold is tried
+        again when the numbers change.
+
+        If the handler times out or raises anything but EffectFailed, nobody knows whether the
+        write happened. The engine then sends nothing more for this key until the outcome is
+        settled, by a lookup handler or by a row in mw.settlements.
+        """
         policy = RuleSet.of(rules, place)
         timeout_ms = milliseconds(timeout, minimum=1)
 
@@ -1003,7 +1041,7 @@ class App:
         actions = [
             [
                 a.name,
-                [bool(a.updater), bool(a.remover), bool(a.compensator)],
+                [bool(a.updater), bool(a.remover), bool(a.compensator), a.lookup_ms],
                 a.inverse_of.name if a.inverse_of else None,
                 a.payload.json_schema(),
                 a.result.json_schema(),

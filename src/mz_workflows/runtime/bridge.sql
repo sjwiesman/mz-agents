@@ -53,8 +53,28 @@ CREATE TABLE delivery_log (
 CREATE VIEW operation_history AS SELECT * FROM delivery_log WHERE kind <> 'observe';
 CREATE INDEX history_idx ON operation_history (operation);
 
--- A refused update leaves the previous successful effect in place. A
--- successful undo supersedes that effect with a null target.
+-- Actions that may or may not have happened. refusal says what went wrong. The
+-- row goes away once the same operation has a definitive outcome.
+CREATE VIEW unknown_outcomes AS
+SELECT operation, owner, action, subkey AS action_key, target::jsonb AS target,
+       refusal AS reason, settled_at AS since
+FROM delivery_log d
+WHERE status = 'unknown' AND NOT EXISTS (
+    SELECT 1 FROM delivery_log later WHERE later.operation = d.operation AND later.status <> 'unknown'
+);
+CREATE INDEX unknown_idx ON unknown_outcomes (operation);
+
+-- A person who found out inserts one row here. With a receipt the action
+-- happened, and the receipt must fit what the action returns. Without one it did
+-- not happen, and refusal can say why. A null target above marks an undo, whose
+-- receipt is the JSON value null.
+--
+--   INSERT INTO mw.settlements (operation, receipt) VALUES ('...', '"truck 9"')
+--   INSERT INTO mw.settlements (operation, refusal) VALUES ('...', 'no such booking')
+CREATE TABLE settlements (operation text NOT NULL, receipt jsonb, refusal text);
+
+-- A refused update leaves the previous successful effect in place. So does one
+-- with an unknown outcome until it is settled. A successful undo supersedes that effect with a null target.
 CREATE VIEW confirmed AS
 SELECT DISTINCT ON (resource) * FROM delivery_log
 WHERE status = 'result' AND kind <> 'observe'

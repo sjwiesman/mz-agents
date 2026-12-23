@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from typing import Literal, NamedTuple
 
 from pydantic import TypeAdapter
@@ -13,9 +14,25 @@ from mz_workflows.protocol.session import ProtocolError, decode
 from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.rules import MOST
 
-from .codec import Update
-from .inputs import OBSERVE, SAMPLE, UNDO, Authorize, Command, ProviderReply, Service, Settlement, Slot
+from .codec import Change, Update
+from .inputs import (
+    DONE,
+    LOOKUP,
+    OBSERVE,
+    REFUSED,
+    SAMPLE,
+    UNDO,
+    UNKNOWN,
+    Authorize,
+    Command,
+    ProviderReply,
+    Service,
+    Settlement,
+    Slot,
+)
 from .server import Server, point
+
+log = logging.getLogger(__name__)
 
 
 class History(NamedTuple):
@@ -33,11 +50,12 @@ class History(NamedTuple):
 
 HISTORY = TypeAdapter(History)
 COMMAND = TypeAdapter(Command)
+BY_HAND = TypeAdapter(tuple[tuple[str, str], tuple[int, str, int]])
 
 
 class Answer(NamedTuple):
     operation: str
-    success: Literal[0, 1]
+    success: Literal[0, 1, 2]
     value: str
     acquired_by: tuple[str, str]
 
@@ -63,7 +81,7 @@ async def deliver(socket: ServerConnection, app: App, events: asyncio.Queue, job
     if isinstance(command, str):
         # Both a skip and a transfer need a fresh acknowledgment fence.
         return Settlement(job.id)
-    operation, owner, kind, name, key, target, old, previous, limit = command
+    operation, owner, kind, name, key, target, old, previous, prior, limit = command
     who = ":".join(owner)
     usage = -1
     if kind in (OBSERVE, SAMPLE):
@@ -78,18 +96,16 @@ async def deliver(socket: ServerConnection, app: App, events: asyncio.Queue, job
         )
         schema = app.observables[name].result
     else:
-        frame = pb.Frame(
-            id=operation,
-            act=pb.Act(
-                owner=who,
-                action=name,
-                key=key,
-                operation=operation,
-                target=target or None,
-                previous=old or None,
-                receipt=previous or None,
-            ),
+        act = pb.Act(
+            owner=who,
+            action=name,
+            key=key,
+            operation=prior if kind == LOOKUP else operation,
+            target=target or None,
+            previous=old or None,
+            receipt=previous or None,
         )
+        frame = pb.Frame(id=operation, inquire=act) if kind == LOOKUP else pb.Frame(id=operation, act=act)
         schema = app.actions[name].outcome(kind == UNDO)
     frame.assignment.CopyFrom(pb.AssignmentId(slot=job.id.slot, epoch=job.id.epoch))
     await socket.send(frame.SerializeToString())
@@ -104,12 +120,31 @@ async def deliver(socket: ServerConnection, app: App, events: asyncio.Queue, job
         result = encode(schema, schema.validate_json(outcome.result, strict=True))
     elif outcome.HasField("refusal"):
         result = outcome.refusal
+    elif outcome.HasField("unknown") and kind not in (OBSERVE, SAMPLE):
+        # Nothing may send this request again. doubts.ddp waits until somebody finds out.
+        return Settlement(job.id, ProviderReply(UNKNOWN, outcome.unknown, usage))
     else:
-        raise ProtocolError("provider needs a definitive reply")
+        raise ProtocolError(f"provider {name} needs a definitive reply")
     if kind == SAMPLE:
         # A count that rules cannot use is no count at all.
         return Settlement(job.id, count if ok and abs(count := int(result)) <= MOST else -1)
-    return Settlement(job.id, ProviderReply(int(ok), result, usage))
+    return Settlement(job.id, ProviderReply(DONE if ok else REFUSED, result, usage))
+
+
+def finding(app: App, change: Change) -> Change | None:
+    """Check what a person wrote in mw.settlements. A receipt that does not fit leaves the outcome unknown."""
+    channel, row = change
+    if channel != "by_hand":
+        return change
+    (name, operation), (happened, text, undo) = BY_HAND.validate_python((row.key, row.value))
+    if happened:
+        schema = app.actions[name].outcome(bool(undo))
+        try:
+            text = encode(schema, schema.validate_json(text, strict=True))
+        except ValueError as exc:
+            log.error("The receipt in mw.settlements for %s does not fit %s: %s", operation, name, exc)
+            return None
+    return channel, Update(operation, (happened, text), row.diff)
 
 
 def history_row(row: Update):
@@ -124,7 +159,7 @@ def history_row(row: Update):
         h.target or None,
         h.old or None,
         h.answer if h.status == "result" else None,
-        h.answer if h.status == "refusal" else None,
+        h.answer if h.status != "result" else None,
         h.status,
         h.start,
         h.start,

@@ -7,7 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, Live, Place, Proposal, ReadCtx, require, wait_for
-from mz_workflows.sdk.rules import MOST, RELEASE, SIZE, USAGE, Pool, call_policy, decision_policy
+from mz_workflows.sdk.rules import MOST, REFUSE, RELEASE, SIZE, USAGE, Pool, call_policy, decision_policy
 
 
 class Plan(BaseModel):
@@ -52,10 +52,10 @@ def test_declarations_are_checked(app):
 def test_a_call_waits_and_makes_one_estimate(app):
     calls = app.pool("calls", limit=10, window=timedelta(milliseconds=10))
     money = app.pool("money", limit=10, window=timedelta(milliseconds=10))
-    sessions = app.pool("sessions", limit=2, reusable=True)
+    sessions, strikes = app.pool("sessions", limit=2, reusable=True), app.counter("strikes")
     for rules in (
-        [require(calls.left("a") >= 1)],
-        [calls.take("a", 1).otherwise(app.counter("strikes").add("a"))],
+        [require(calls.left("a") >= 1).otherwise(strikes.add("a"))],
+        [calls.take("a", 1).otherwise(strikes.add("a"))],
         [calls.take("a", 1, estimate=True), calls.take("a", 1, estimate=True)],
         [calls.take("a", 1, estimate=True), money.take("a", 2, estimate=True)],
         [sessions.take("a", 1, estimate=True)],
@@ -65,6 +65,14 @@ def test_a_call_waits_and_makes_one_estimate(app):
     with pytest.raises(TypeError):
         call_policy(["later"])  # ty: ignore[invalid-argument-type]
     assert call_policy([]) is None
+
+
+def test_a_rule_refuses_an_action_and_only_delays_a_read(app):
+    check = require(app.counter("booked").count("L") <= 0)
+    found = call_policy([check])
+    assert found and [(term.name, term.event) for term in found.terms] == [("booked/L", REFUSE)]
+    with pytest.raises(ValueError, match="wait_for"):
+        call_policy([check], firm=False)
 
 
 def test_equal_moves_add_up(app):

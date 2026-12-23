@@ -297,6 +297,48 @@ def test_reject_skipping_an_earned_inverse():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("outcome", [0, 2])
+def test_a_pause_needs_an_unknown_outcome(outcome):
+    from mz_workflows.protocol import runtime_pb2 as pb
+    from tests.protocol.relay import Relay
+
+    app = App("pause")
+    orders = app.view("app.orders", "id", Row)
+
+    @app.action(key=str)
+    async def take(name: str) -> str:
+        return name
+
+    @app.workflow(over=orders, commit=[take])
+    async def purchase(ctx: Ctx, row: Row) -> str:
+        return await ctx.commit(take, "one")
+
+    relay = Relay(app, pb.Invoke(fn="purchase", owner="purchase:a", args='{"qty":1}'))
+    relay.db.peek.side_effect = lambda name, epoch, key: (
+        [Update(key, ("op", outcome, "text", ("", "")))] if name == "receipts" and key[-1] == ("", "") else []
+    )
+
+    async def run():
+        declare = pb.Declaration(kind="commit", action="take", payload='"one"')
+        facts = [pb.Fact(declare=declare), pb.Fact(fetch=pb.Fetch(fn="purchase", effects=[1]))]
+        await relay.exchange(pb.Batch(first=1, facts=facts))
+        await relay.exchange(pb.Batch(first=3, facts=[pb.Fact(end=pb.End(paused=True))]))
+        await relay.stream.finish(pb.Finish(count=3))
+        relay.rows = relay.events.get_nowait().rows
+        if outcome == 0:
+            await rejected(relay)
+            return
+        async with server(PROBE, INPUTS) as db:
+            await db.advance(
+                [*registration(app), ("slots", Update(1)), ("rows", Update(("app.orders", "a"), '{"qty":1}'))]
+            )
+            await db.stage(relay.rows)
+            await db.advance(pulse("finish", relay.job.id, (1, len(relay.rows)), 2))
+            assert not await db.peek("invalid", 2) and not await db.peek("live", 2)
+
+    asyncio.run(run())
+
+
 timer = App("timer")
 timed_orders = timer.view("app.orders", "id", Row)
 
@@ -379,7 +421,7 @@ def test_authorization_stream(withdraw):
                 await db.advance(done)
                 assert not await db.peek("history", 4)
                 return
-            assert commands(3) == [("send", (1, 2), ("first", owner, 1, "hold", "A", "4", "", "", -1))]
+            assert commands(3) == [("send", (1, 2), ("first", owner, 1, "hold", "A", "4", "", "", "", -1))]
             await db.advance([*done, *pulse("settlements", (1, 2), (1, "null", -1), 4)])
             await db.advance([], 14)
             assert await db.peek("service", 14) == [Update((1, 14), "stock")]

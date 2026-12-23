@@ -27,14 +27,20 @@
 --
 -- Two actions returning identical bytes can be different operations.
 -- An observation instead depends on its outcome, including the refusal tag.
-enum Outcome = Success Json | Refusal Text;
+--
+--   Success   the provider did it, or the engine set it aside
+--   Refusal   the provider says that it did not happen and will not
+--   Unfit     a rule failed. A commit is over. A hold is tried again
+--   Unknown   it may have happened. doubts.ddp waits for somebody to find out
+enum Outcome = Success Json | Refusal Text | Unfit Text | Unknown Text;
 enum Evidence = Applied Text | Observed Outcome;
 enum Expectation = Declared | Waiting | Consumed Evidence;
 
 -- The order fixes the integer tags used on the wire. Promotion makes an
 -- existing hold permanent. Undo removes a hold. Sample asks for a physical
--- count and takes a separate path through delivery.
-enum Operation = Observe | Maintain | Commit | Promote | Undo | Sample;
+-- count and takes a separate path through delivery. Lookup asks what became
+-- of an earlier operation.
+enum Operation = Observe | Maintain | Commit | Promote | Undo | Sample | Lookup;
 
 -- A request includes the business key, target and registered update mode.
 -- delay carries the observation lifetime or promotion timing. The intent
@@ -170,7 +176,8 @@ let settled = external + local_records;
 -- previously applied state intact, so it takes the refusal path below.
 var records : (Text, Record);
 let applied = settled | filter((_, r : Record) ->
-    ((r.request.kind, () inject Observe) eq, r.outcome match (Success (_ -> 1), Refusal (_ -> 0))) any);
+    ((r.request.kind, () inject Observe) eq,
+     r.outcome match (Success (_ -> 1), Refusal (_ -> 0), Unfit (_ -> 0), Unknown (_ -> 0))) any);
 
 --   previous_receipts  earlier records except resources updated now
 --   keep_receipts      the current applications that leave state behind
@@ -195,22 +202,23 @@ set records = active;
 --
 --   rejected      refusals recorded in this cut
 --   refused       (resource, refusal) from earlier cuts
---   outdated      refused local holds that no longer matter
+--   retried       holds that a rule refused
+--   outdated      those of them that no longer matter
 --   failures      what remains, plus the new ones
 --
--- allocations.ddp keeps testing a refused hold for as long as its owner wants
--- it, so the refusal stands until the hold succeeds. It also goes once the
--- owner asks for something else and is refused again, or leaves. A
--- successful application clears every saved failure of the resource. Any
--- other refusal is definitive and stays.
+-- The engine keeps testing such a hold for as long as its owner wants it, so
+-- the refusal stands until the hold succeeds. It also goes once the owner asks
+-- for something else and is refused again, or leaves, or once a provider took
+-- the request and its outcome is unknown. A successful application clears every
+-- saved failure of the resource. Any other refusal is definitive and stays.
 var refused : (Text, Record);
 let rejected = settled - applied;
-let refused_locally = refused | filter((_, r : Record) -> (r.request.kind, () inject Maintain) eq)
-    | map((r, v : Record) -> (v.request.name, (r, v)))
-    | join(local_names, (_, ((r, v : Record), _)) -> (v.owner, (r, v)));
-let asked_anew = rejected | map((r, v : Record) -> ((r, v.owner), ())) | distinct;
-let outdated = (refused_locally(o, v) * !present(o, _) |- (o, v) | map((_, row) -> row))
-    + (refused_locally | map((o, (r, v)) -> ((r, o), v)) | join(asked_anew, ((r, _), (v, _)) -> (r, v))) | distinct;
+let retried = refused | filter((_, r : Record) -> ((r.request.kind, () inject Maintain) eq,
+        r.outcome match (Success (_ -> 0), Refusal (_ -> 0), Unfit (_ -> 1), Unknown (_ -> 0))) all)
+    | map((r, v : Record) -> (v.owner, (r, v)));
+let asked_anew = rejected + undecided | map((r, v : Record) -> ((r, v.owner), ())) | distinct;
+let outdated = (retried(o, v) * !present(o, _) |- (o, v) | map((_, row) -> row))
+    + (retried | map((o, (r, v)) -> ((r, o), v)) | join(asked_anew, ((r, _), (v, _)) -> (r, v))) | distinct;
 let refused_now = refused - outdated + rejected;
 let failures = refused_now(r, v) * !applied(r, _) |- (r, v);
 set refused = failures;
@@ -222,19 +230,25 @@ set refused = failures;
 --   refused commit                  Commit            shared
 --   applied commit or promotion     Commit            shared
 --   same permanent success          Maintain          shared
+--   unknown commit                  Commit            shared
+--   unknown hold                    Maintain          owner
 --
 -- A successful permanent shipment satisfies a later request to keep the
 -- same shipment. A refused commit makes no such promise about a hold.
+--
+-- An unknown change to a hold puts the hold itself in doubt. trusted leaves out
+-- the old receipt, so an owner that goes back to the old target waits as well.
 enum Audience = Shared | Private Owner;
 struct ReceiptKey = { resource: Text, target: Text, kind: Operation, audience: Audience };
 struct Answer = { operation: Text, success: int, value: Text, acquired_by: Owner };
-let outcomes = active + failures;
+let trusted = active(r, v) * !open_doubts(r, _) |- (r, v);
+let outcomes = trusted + failures + undecided;
 let permanent = active | filter((_, r : Record) ->
     ((r.request.kind, () inject Commit) eq, (r.request.kind, () inject Promote) eq) any);
-let shared_commits = permanent + (failures | filter((_, r : Record) -> (r.request.kind, () inject Commit) eq));
+let shared_commits = permanent + (failures + undecided | filter((_, r : Record) -> (r.request.kind, () inject Commit) eq));
 let scoped = outcomes - shared_commits;
 
--- outcomes includes active records and refusals. shared_commits selects
+-- outcomes includes trusted records, refusals and doubts. shared_commits selects
 -- the records to index under Commit. scoped keeps the rest under the
 -- original owner. Only permanent successes get a second lookup key.
 let visible = (scoped | map((r, v : Record) ->
@@ -256,7 +270,8 @@ let grantable = visible((r, target, Commit(), Shared()), v) |- (r, (target, v))
 --   receipts   (resource, target, kind ordinal, scope) -> Answer
 --
 -- The empty owner encodes shared scope. A failed operation carries no
--- grantee. The relay compares a nonempty grantee to the active owner before
+-- grantee, and neither does one in doubt. success is 1 for a result, 0 for a
+-- refusal and 2 for an unknown outcome. The relay compares a nonempty grantee to the active owner before
 -- issuing a compensation handle. Both lookup paths use this same index.
 --
 --   grantable         shared commit and registered reversible action
@@ -270,8 +285,9 @@ let receipt_answers = (ordinary_answers | map((k, v) -> (k, (v, ("", "")))))
     + (grantable | map((k, v : Record) -> (k, (v, v.owner))));
 output "receipts" = receipt_answers | map(((r, target, kind, audience), (v : Record, grantee)) ->
     let scope = audience match (Shared (_ -> ("", "")), Private (owner -> owner)) in
-    let (value, success) = v.outcome match (Success (a -> (a, 1)), Refusal (a -> (a, 0))) in
-    let acquired_by = (success, grantee, ("", "")) select in
+    let (value, success) = v.outcome match (
+        Success (a -> (a, 1)), Refusal (a -> (a, 0)), Unfit (a -> (a, 0)), Unknown (a -> (a, 2))) in
+    let acquired_by = ((success, 1) eq, grantee, ("", "")) select in
     ((r, target, kind enlist unweave .0 head, scope), Answer { operation = v.operation, success, value, acquired_by }));
 
 -- 7. Would a repeat read justify the same continuation?
@@ -315,6 +331,7 @@ let collisions = by_resource | filter((_, (_, _, req : Request, _)) -> (req.kind
 --   intake      sends declarations once and cites them at later use sites
 --   nodes       supplies touched nodes and reachability
 --   delivery    provides external settlements
+--   doubts      provides the outcomes nobody knows yet
 --   allocations feeds local records back one timestamp later
 --   providers   compares outstanding requests to applied state and failures
 --   workers     peek receipts directly or import it into waits.ddp

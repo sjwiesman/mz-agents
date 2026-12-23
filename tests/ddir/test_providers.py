@@ -373,7 +373,7 @@ def test_invalid_reply_cannot_settle(operation, usage, error):
         slot = Slot(1)
         call = asyncio.create_task(engine.deliver(socket, app, events, job, slot))
         assert await events.get() == Authorize(job.id)
-        slot.delivery.put_nowait(Command("op", ("quote", "A"), OBSERVE, "ask", "", '["West"]', "", "", 5))
+        slot.delivery.put_nowait(Command("op", ("quote", "A"), OBSERVE, "ask", "", '["West"]', "", "", "", 5))
         with pytest.raises(ProtocolError, match=error):
             await call
         assert events.empty()

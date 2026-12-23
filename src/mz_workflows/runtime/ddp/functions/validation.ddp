@@ -9,6 +9,8 @@ type Occurrence = (Ticket, Text);
 -- EndSite gives its question and the number of positions used. A link
 -- names a child and the first position that cited that child.
 struct NodeInput = { result: Text, deadline: Millis, gap: int };
+-- The step is 1 if the call waits for its last child to be frozen, and 2 if it
+-- stops because an outcome it read is unknown.
 struct EndSite = { question: Question, node: NodeInput, size: int, step: int };
 struct LinkSite = { position: int, child: Text, first: int };
 

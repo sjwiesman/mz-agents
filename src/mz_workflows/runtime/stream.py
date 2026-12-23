@@ -280,7 +280,7 @@ class Stream:
                 frame.site(),
                 d.position,
                 record.operation if record else "",
-                0 if not record else 1 if owned else 2 if record.success else 3,
+                0 if not record else 1 if owned else (3, 2, 4)[record.success],
                 record.value if record and owned else "",
             )
             await self.emit("use", (group, site))
@@ -307,17 +307,24 @@ class Stream:
 
     @staticmethod
     def answer(answer: pb.Answer, record: Answer):
-        if record.success:
-            answer.result = record.value
-        else:
-            answer.refusal = record.value
+        match record.success:
+            case 1:
+                answer.result = record.value
+            case 2:
+                answer.unknown = record.value
+            case _:
+                answer.refusal = record.value
 
     async def close(self, frame: Grant, end: pb.End):
         kind = end.WhichOneof("outcome")
         span, fn = frame.span, frame.fn
         if kind == "deadline_ms" and (not fn.driver or fn.final or end.deadline_ms <= self.job.id.epoch):
             raise ProtocolError("invalid timer")
-        if (kind == "step" and not (frame.step and end.step)) or (kind == "suspended" and not end.suspended):
+        if (
+            (kind == "step" and not (frame.step and end.step))
+            or (kind == "suspended" and not end.suspended)
+            or (kind == "paused" and not end.paused)
+        ):
             raise ProtocolError("invalid suspension")
         boundary = None
         result = ""
@@ -336,7 +343,7 @@ class Stream:
                     raise ProtocolError("invalid transition")
                 boundary = Boundary(tr.stopped, tr.end, tr.state)
                 result = tr.state
-            elif kind not in ("step", "suspended", "deadline_ms"):
+            elif kind not in ("step", "suspended", "paused", "deadline_ms"):
                 raise ProtocolError("invalid leaf return")
             await self.emit("span", (astuple(span), boundary_input(boundary)))
         elif kind == "final" and fn.final:
@@ -345,13 +352,13 @@ class Stream:
         elif kind == "result" and not fn.final:
             canonical_result(fn, end.result)
             result = end.result
-        elif kind not in ("step", "suspended", "deadline_ms"):
+        elif kind not in ("step", "suspended", "paused", "deadline_ms"):
             raise ProtocolError("invalid terminal fact")
         if frame.step and kind not in ("step", "suspended"):
             raise ProtocolError("missing step suspension")
         q = Question(SPAN if span else fn.name, "" if fn.driver and not span else frame.raw)
         node = NodeInput(result, end.deadline_ms, int(end.gap))
-        await self.emit("end", (q, node, frame.position, int(end.step)))
+        await self.emit("end", (q, node, frame.position, 2 if end.paused else int(end.step)))
 
     async def final(self, frame: Grant, final: pb.Final):
         values = final_values(frame.fn, final, frame.raw)

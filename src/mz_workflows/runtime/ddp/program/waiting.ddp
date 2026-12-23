@@ -90,11 +90,13 @@ let unstaffed = call_applicants(r, p) * short_staffed(r, _) * !left_behind(p, _)
 -- named by its resource and owner. The resource is a digest and the workflow an
 -- identifier, so a colon in the key is never ambiguous. A refused hold has no
 -- name here, which keeps it out of the list even while nobody could decide it
--- again.
+-- again. A lookup is the engine's own request, so it has no name either.
+let named_calls = offers(k, offer) * !call_backorders(k, _) |- (k, offer)
+    | filter((_, offer : Offer) -> (offer.request.kind, () inject Lookup) ne);
 let request_names = (entries(b, v) * left_bids(b, _) |- (b, v)
         | map((b, v : Entry) -> (b inject Proposed, (v.id, v.body.owner, "", ""))) | distinct)
     + ((local_offers | map((k, offer) -> (k, (k inject Allocating, offer))))
-        + (offers | map((k, offer) -> (k, (k inject Calling, offer)))) | map((k : Applicant, (p, offer : Offer)) ->
+        + (named_calls | map((k, offer) -> (k, (k inject Calling, offer)))) | map((k : Applicant, (p, offer : Offer)) ->
         let who = ((k.owner.workflow, ":") append, k.owner.key) append in
         (p, (((k.resource, ":") append, who) append, k.owner, offer.request.name, offer.request.key))));
 let request_places = places + (offers(k, _) * !call_line(k, _) |- (k inject Calling, 0));

@@ -14,6 +14,10 @@ from mz_workflows.sdk.app import Action, Use
 from mz_workflows.sdk.worker import EffectHandle, HelperCtx
 
 PROPOSED = "Proposed. Not carried out."
+UNKNOWN = (
+    "Nobody knows yet whether this happened. Do not repeat it or do something else in its place. "
+    "Say in your answer that somebody has to check it."
+)
 
 
 class ToolError(Exception):
@@ -94,6 +98,7 @@ class Effect(BaseModel):
     target: str
     result: str | None = None
     refusal: str | None = None
+    unknown: str | None = None
 
 
 def identity(action: Action, raw: str) -> str:
@@ -107,6 +112,10 @@ class Effects:
     One run can ask for each key once, because the engine keeps one target for each. The same
     request again is not a new one, so it gets the first answer. The model hears about any
     other request for a used key.
+
+    While the outcome of a commit is unknown, the run cannot commit the same action under another
+    key. A rule could refuse that for good, and a model tries it whatever its instructions say.
+    Settling the outcome resumes the run from the first commit, so the second can then go ahead.
     """
 
     tool: Tool
@@ -122,18 +131,27 @@ class Effects:
         if key in self.fresh:
             effect, handle = self.fresh[key]
         elif effect := self.known.get(key):
-            answer = pb.Answer(result=effect.result, refusal=effect.refusal)
+            answer = pb.Answer(result=effect.result, refusal=effect.refusal, unknown=effect.unknown)
             handle = EffectHandle.answered(ctx, action, answer)
+        elif kind == "commit" and (open_ := self.undecided(action)):
+            raise ToolError(f"Not attempted. Nobody knows yet whether {open_} happened. Say that in your answer.")
         else:
             effect, handle = self.fresh[key] = Effect(kind=kind, target=raw), declare()
         if (effect.kind, effect.target) != (kind, raw):
             raise ToolError(f"This run already asked for {key} with other terms. It cannot change or repeat that.")
         return handle
 
+    def undecided(self, action: Action) -> str | None:
+        return next((key for key, e in self.known.items() if e.unknown and key.startswith(f"{action.name}/")), None)
+
     async def settle(self, ctx: HelperCtx):
-        """Wait for everything the tool started, so that each later call knows how it went."""
+        """Wait for everything the tool started, so that each later call knows how it went.
+
+        This raises for a failure that the tool never looked at. One that it awaited and caught is
+        its own to report.
+        """
         try:
-            await ctx.all(*(handle for _, handle in self.fresh.values()))
+            await ctx.all(*(handle for _, handle in self.fresh.values() if not handle.answer))
         finally:
             for key, (effect, handle) in self.fresh.items():
                 if handle.answer:

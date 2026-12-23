@@ -18,7 +18,7 @@ from .codec import Change, Update
 from .deployment import registration, validate
 from .inputs import AssignmentId, Authorize, Evaluation, Service, Slot, Stage, WorkerEvent, changes
 from .programs import DEFINITIONS, PARTS, source
-from .providers import COMMAND, deliver, history_row
+from .providers import COMMAND, deliver, finding, history_row
 from .server import Server, Tail, server
 from .stream import invoke
 
@@ -30,6 +30,7 @@ INPUTS = (
     "bindings",
     "blocked_sources",
     "branch",
+    "by_hand",
     "cached_span",
     "capabilities",
     "constants",
@@ -45,6 +46,7 @@ INPUTS = (
     "labels",
     "link",
     "local_names",
+    "lookups",
     "members",
     "nonce",
     "observation",
@@ -144,10 +146,11 @@ type Reply = WorkerEvent | asyncio.Future
 type Event = Cut | Reply | Stage
 
 
-async def subscribe(url: str, events: asyncio.Queue[Event], initial: tuple[Change, ...]):
+async def subscribe(app: App, url: str, events: asyncio.Queue[Event], initial: tuple[Change, ...]):
     async with await connect(url) as db:
         stream = db.cursor().stream("SUBSCRIBE source_events WITH (PROGRESS)")
         async for cut in cuts(stream, initial):
+            cut.rows = [row for change in cut.rows if (row := finding(app, change))]
             await events.put(cut)
 
 
@@ -328,7 +331,7 @@ async def listen(
         async with server(program(workers), INPUTS, dataflow_workers) as db, asyncio.TaskGroup() as tasks:
             if drain is not None:
                 drain.server = db
-            sub = tasks.create_task(subscribe(db_url, events, initial))
+            sub = tasks.create_task(subscribe(app, db_url, events, initial))
             engine = tasks.create_task(pump(db, mirror, events))
             try:
                 async with serve(handler, host, port, max_size=8 << 20) as ws:

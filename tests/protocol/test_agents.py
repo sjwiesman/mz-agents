@@ -3,13 +3,15 @@
 import asyncio
 import json
 from dataclasses import replace
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, HelperCtx, ObservationFailed, ReadCtx
+from mz_workflows import App, Ctx, EffectFailed, EffectUnknown, HelperCtx, ObservationFailed, ReadCtx
 from mz_workflows.agents import AgentStopped, Limits, Reply, Request, Run, ToolError
 from mz_workflows.agents.testing import Scripted, answer, call, calls
+from mz_workflows.agents.tools import UNKNOWN, Effect, Effects
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.runtime.codec import Update
 from mz_workflows.sdk.app import Function
@@ -168,6 +170,107 @@ def test_the_model_can_still_answer_at_a_limit(limits, message):
     run, requests, refund = play([call("propose", cents=5), DONE], replace(Limits(), **limits))
     assert run.output.approved and not run.proposed(refund)
     assert message in requests[1].history[0].results[0].content
+
+
+@pytest.mark.parametrize(
+    "outcome, tool, told",
+    [
+        (2, "pay", (True, f"{UNKNOWN} (timed out)")),
+        (2, "careful", (False, "a person will check")),
+        (2, "careless", (True, f"{UNKNOWN} (timed out)")),
+        (0, "pay", (True, "timed out")),
+        (0, "careful", (False, "paid in another way")),
+        (0, "careless", (True, "timed out")),
+    ],
+)
+def test_what_the_model_hears_about_an_action(outcome, tool, told):
+    app = App("agent")
+    tickets = app.view("app.tickets", "id", Ticket)
+    script = Scripted([call(tool), DONE])
+    model = app.model("model", script)
+
+    @app.action(key=lambda r: r.ticket)
+    async def refund(r: Refund) -> str:
+        return "paid"
+
+    @app.tool(commit=[refund])
+    async def pay(ctx: Ctx, case: Ticket) -> str:
+        """Pay a refund."""
+        return await ctx.commit(refund, Refund(ticket=case.id, cents=5))
+
+    @app.tool(commit=[refund])
+    async def careful(ctx: Ctx, case: Ticket) -> str:
+        """Pay a refund and handle what goes wrong."""
+        try:
+            return await ctx.commit(refund, Refund(ticket=case.id, cents=5))
+        except EffectFailed:
+            return "paid in another way"
+        except EffectUnknown:
+            return "a person will check"
+
+    @app.tool(commit=[refund])
+    async def careless(ctx: Ctx, case: Ticket) -> str:
+        """Pay a refund without looking at the outcome."""
+        ctx.commit(refund, Refund(ticket=case.id, cents=5))
+        return "paid"
+
+    agent = app.agent(
+        "support",
+        over=tickets,
+        prompt=lambda ticket: ticket.id,
+        model=model,
+        output=Answer,
+        instructions="Answer.",
+        tools=[pay, careful, careless],
+        commit=[refund],
+    )
+    relay = Relay(app, pb.Invoke(fn=agent.name, owner="support:1", args='{"id":"1","secret":"hidden"}'))
+
+    async def exchange(batch):
+        ask = batch.facts[-1]
+        receipts = {}
+        if ask.HasField("fetch") and ask.fetch.observations:
+            [query] = ask.fetch.observations
+            reply = await script.turn(*model.args.validate_json(query.args))
+            receipts[("support", "1")] = ("op", 1, reply.model_dump_json(), ("support", "1"))
+        elif ask.HasField("fetch"):
+            receipts[("", "")] = ("op", outcome, "timed out", ("", ""))
+        relay.db.peek.side_effect = lambda name, epoch, key: (
+            [Update(key, receipts[key[-1]])] if name == "receipts" and key[-1] in receipts else []
+        )
+        return await relay.exchange(batch)
+
+    asyncio.run(evaluate(app, relay.invoke, exchange))
+    assert results(script.requests[1]) == [told]
+    assert not any(fact.end.paused for fact in relay.facts if fact.HasField("end"))
+
+
+def test_an_unknown_commit_holds_back_the_next_one():
+    app = App("agent")
+
+    @app.action(key=lambda r: r.ticket)
+    async def refund(r: Refund) -> str:
+        return "paid"
+
+    @app.tool(commit=[refund])
+    async def pay(ctx: Ctx, ticket: str) -> str:
+        """Pay a refund."""
+        return await ctx.commit(refund, Refund(ticket=ticket, cents=5))
+
+    def declare():
+        raise AssertionError("the engine must not hear of it")
+
+    def key(ticket):
+        return Refund(ticket=ticket, cents=5).model_dump_json()
+
+    known = {"refund/1": Effect(kind="commit", target=key("1"), unknown="timed out")}
+    effects: Any = Effects(pay, known)
+    with pytest.raises(ToolError, match="whether refund/1 happened"):
+        effects.declare(None, refund, "commit", key("2"), declare)
+    assert effects.declare(None, refund, "commit", key("1"), declare).answer.unknown == "timed out"
+    # Once it is settled, the next one goes ahead.
+    effects.known["refund/1"] = Effect(kind="commit", target=key("1"), refusal="no")
+    assert effects.declare(None, refund, "commit", key("2"), lambda: "declared") == "declared"
 
 
 def test_registration():

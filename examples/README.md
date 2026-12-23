@@ -74,7 +74,7 @@ uv run python -m examples.agents.quality.demo
 
 | Agent | What happens | What the demo checks |
 | --- | --- | --- |
-| [Dispatch](agents/dispatch/app.py) · [scenario](agents/dispatch/demo.py) | A dock is full and a carrier refuses. The dock opens later. | The agent takes the next option. A load that got nothing resumes from its refusal. An edit the model cannot see asks nothing. |
+| [Dispatch](agents/dispatch/app.py) · [scenario](agents/dispatch/demo.py) | A dock is full and a carrier refuses. The dock opens later. Another carrier never answers. | The agent takes the next option. A load that got nothing resumes from its refusal. An edit the model cannot see asks nothing. While nobody knows about a booking, no other carrier gets the load. |
 | [On call](agents/oncall/app.py) · [scenario](agents/oncall/demo.py) | Two hosts fail in a cluster that can spare one. The first recovers. | One host is drained and a person is paged about the other. The recovery puts the first back and drains the second. |
 | [Restock](agents/restock/app.py) · [scenario](agents/restock/demo.py) | The model proposes a part at a top price. The price is too high and then the budget is too small. | The purchase waits for both without another model call. An unapproved part goes to a person. |
 | [Support](agents/support/app.py) · [scenario](agents/support/demo.py) | One agent sorts tickets and another pays. A model asks for too much, a card is closed and a team is out of tokens. | The tool caps the refund, credit replaces the closed card, each order is paid once and the ticket over budget waits. |

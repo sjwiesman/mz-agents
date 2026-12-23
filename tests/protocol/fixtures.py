@@ -77,7 +77,7 @@ def frames() -> str:
         "measured": reply(act, outcome=pb.Outcome(result="null", usage=2)),
         "retryable": reply(act, outcome=pb.Outcome(retryable="busy")),
         "refusal": reply(act, outcome=pb.Outcome(refusal="denied")),
-        "unknown": reply(act, outcome=pb.Outcome(unknown=True)),
+        "unknown": reply(act, outcome=pb.Outcome(unknown="no answer within 10 seconds")),
     }
     return "".join(f"{name} {data.hex()}\n" for name, data in cases.items())
 

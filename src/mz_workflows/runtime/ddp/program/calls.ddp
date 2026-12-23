@@ -54,20 +54,29 @@ let quoted = requested_calls | join(rule_index, ((r, owner, _, _), (_, policy)) 
 --
 -- Only a call that changed the hold replaces its undo rules. A refused
 -- replacement leaves them alone. Rules count only while the undo is on offer.
+-- An owner that left during the call wants the undo the moment the reply arrives,
+-- so undo_now includes the rules of a hold that this very cut confirms.
 -- An undo that the provider refused for good has nothing left to send, and
 -- would keep the worker it was given.
+--
+--   concluded   assignment -> () once the outcome of its call is known
+--
+-- A call with an unknown outcome has returned its worker but may still turn out
+-- to hold something. Its undo rules wait with it.
+let concluded = (done(id, _) * !unclear(id, _) |- (id, ())) + (settled_doubts | map((id, _) -> (id, ())));
 let undo_quoted = offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq)
     | map((k : Applicant, offer : Offer) -> ((k.resource, k.owner, () inject Undo, offer.request.target), ()))
     | join(rule_index, ((r, owner, _, _), (_, policy)) -> (Applicant { resource = r, owner }, policy));
 var undo_started : (AssignmentId, (Text, Policy));
 var undo_rules : (Text, Policy);
-let kept_undo = undo_started | join(done, (_, ((r, policy), _)) -> (r, policy))
+let kept_undo = undo_started | join(concluded, (_, ((r, policy), _)) -> (r, policy))
     | join(applied, (r, (policy, record : Record)) -> ((record.request.kind, () inject Maintain) eq, (r, policy)))
     | filter((held, _) -> held) | map((_, row) -> row);
-set undo_rules = (undo_rules - (undo_rules(r, v) * applied(r, _) |- (r, v))) + kept_undo;
+let undo_now = (undo_rules - (undo_rules(r, v) * applied(r, _) |- (r, v))) + kept_undo;
+set undo_rules = undo_now;
 let undoing = offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Undo) eq)
     | map((k : Applicant, _) -> (k.resource, k));
-let policies = quoted + (undoing | join(undo_rules, (_, (k, policy)) -> (k, policy)));
+let policies = quoted + (undoing | join(undo_now, (_, (k, policy)) -> (k, policy)));
 
 -- 3. Who is in line?
 --
@@ -109,6 +118,15 @@ let calls_due = call_line | filter((_, (_, _, after)) -> (after, 0) ge)
 --
 -- The second call at 8 sees 60 + 50 - 100 = 10 over and waits. At 12 it sees
 -- 35 + 50 - 100 and goes.
+--
+-- A rule can also refuse a call, as in at most one booking for each load. The
+-- refusal is final for a commit. A refused hold stays on offer and asks again at
+-- each cut, like a refused allocation.
+--
+--   turned_down   resource -> (whether it is a hold, offer) refused at this cut
+--
+-- allocations.ddp settles those that are news. If a rival may start instead,
+-- nothing is settled and the refused one is tested again after it.
 let cleared = ruling::granted(Calling(k), _) |- (k, ());
 
 --   chosen_calls   resource -> an applicant that may start
@@ -122,6 +140,9 @@ let cleared = ruling::granted(Calling(k), _) |- (k, ());
 let chosen_calls = unruled + cleared | map((k : Applicant, _) -> (k.resource, k)) | min;
 let ready_calls = chosen_calls(r, k) * !in_flight_calls(r, _) |- (r, k);
 let services = ready_calls | map((r, _) -> (r inject Service, ("", r)));
+let turned_down = ruling::refused(Calling(k), _) * offers(k, offer) * !call_backorders(k, _) |- (k, offer)
+    | map((k : Applicant, offer : Offer) -> (k.resource, ((offer.request.kind, () inject Commit) ne, offer)));
+let call_losses = turned_down(r, v) * !chosen_calls(r, _) |- (r, v);
 let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call))) + services;
 
 -- 5. What does a started call remember?
@@ -140,13 +161,14 @@ let call_holds = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, 
     | join(holders, (_, ((rule : Rule, n), h)) -> (h, (rule.name, n)));
 let call_endings = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") ne)
     | join(holders, (_, ((rule, _), h)) -> (h, rule));
-set call_since = call_times - (call_times(k, t) * starting_calls(k, _) |- (k, t));
-set undo_started = (undo_started(id, v) * !done(id, _) |- (id, v))
+set call_since = call_times + (call_since(k, t) * ?refused_owners(k, _) * !asking(k, _) |- (k, t))
+    - (call_times(k, t) * starting_calls(k, _) |- (k, t));
+set undo_started = (undo_started(id, v) * !concluded(id, _) |- (id, v))
     + (starting_calls | join(undo_quoted, (k : Applicant, (id, policy)) -> (id, (k.resource, policy))));
 
 -- Place in the program
 --   intake       supplies the rules attached to each declaration
---   allocations  supplies the operations that need a provider
+--   allocations  supplies the operations that need a provider and settles refusals
 --   ledger       decides the calls and stores what a started one holds
 --   assignment   consumes demand and returns the calls that got a worker
 --   delivery     bounds the usage a provider may report and settles the call

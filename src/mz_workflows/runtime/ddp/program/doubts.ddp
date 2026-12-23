@@ -1,0 +1,126 @@
+-- What if nobody knows whether it happened?
+--
+-- We ask a carrier to book a truck and the request times out. The booking may
+-- exist. Asking again could book two trucks, and so could asking another
+-- carrier. The outcome is unknown until somebody finds out.
+--
+-- A17 asks carrier Y at 7 and the time runs out at 12. A lookup at 42 still
+-- cannot tell. At 50 a person calls the carrier and records the answer.
+--
+--   time   the engine                       A17 is told
+--     7    sends the request                nothing yet
+--    12    opens a doubt                    unknown
+--    42    asks what became of it           unknown
+--    50    settles it as if Y had replied   the booking, or the failure
+
+-- 1. What do we remember about it?
+--
+--   Doubt     the call that ran, what it was sent and why the answer is missing
+--   doubts    resource -> Doubt
+--   unclear   assignment -> () for a call that ended without an answer
+--
+-- A resource has at most one doubt, because providers.ddp offers nothing for
+-- it while the doubt stands. That one rule keeps the request from being sent
+-- again, a hold from being replaced and a hold from being undone with a
+-- receipt that may be out of date.
+--
+-- asked is the time of the last attempt to find out.
+struct Doubt = { id: AssignmentId, operation: Text, offer: Offer, why: Text, asked: Millis };
+var doubts : (Text, Doubt);
+let unclear_orders = delivered(id, (op, r, a, Unknown(why), _)) |- (id, (op, r, a, why));
+let unclear = unclear_orders | map((id, _) -> (id, ()));
+let new_doubts = unclear_orders | map((id, v) -> ((), (id, v)))
+    | join(reply_time, (_, ((id, (operation, r, offer, why)), t)) -> (r, Doubt { id, operation, offer, why, asked = t }));
+
+-- 2. Who can say what happened?
+--
+--   by_hand     operation -> (happened, receipt or reason), from a person
+--   looked_up   operation -> the reply of the lookup handler
+--   findings    resource -> (answer, Doubt)
+--
+-- A person can answer while a lookup runs. If both arrive in one cut the
+-- person wins. A later answer finds no doubt and changes nothing. A lookup that
+-- cannot tell either says so with success 2, and leaves the doubt open.
+let by_hand = input "by_hand" : (Text, (int, Text));
+let looked_up = returned_answers | filter((_, (_, _, a : Offer, _)) -> (a.request.kind, () inject Lookup) eq)
+    | map((_, (_, _, a : Offer, v : ProviderReply)) -> (a.prior, (v.success, v.value)));
+let told = (by_hand | map((op, (ok, v)) -> (op, (0, ok, v))))
+    + (looked_up | filter((_, (ok, _)) -> (ok, 2) ne) | map((op, (ok, v)) -> (op, (1, ok, v))));
+let by_operation = doubts | map((r, d : Doubt) -> (d.operation, (r, d)));
+let findings = by_operation | join(told, (_, ((r, d), answer)) -> (r, (answer, d))) | min;
+
+-- 3. How does it end?
+--
+--   settled_doubts   assignment -> (operation, resource, offer, outcome, operation)
+--   clear_time       () -> the time of this cut if it settles a doubt
+--   settle_time      () -> the same, or the time of a reply
+--
+-- settled_doubts has the shape of a reply in delivery.ddp and takes its path
+-- from there. The receipt, the history, an undo and a recount then need no
+-- rules of their own. The operation keeps its ID, so a saga that owns the
+-- booking still owns it.
+--
+-- No worker returns when a person answers, so the time comes from the answer.
+let settled_doubts = findings | map((r, ((_, ok, v), d : Doubt)) ->
+    (d.id, (d.operation, r, d.offer, (ok, v inject Success, v inject Refusal) select, d.operation)));
+let cleared_at = settled_doubts | lift;
+let clear_time = cleared_at - (cleared_at | delay((_, (_, (t))) -> ((t, 1) add)))
+    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+let settle_time = reply_time + clear_time | distinct;
+
+--   postponed     resource -> (Doubt, time) after a lookup that could not tell
+--   open_doubts   resource -> Doubt at the end of this cut
+let unsettled_doubts = doubts - (doubts(r, d) * findings(r, _) |- (r, d));
+let no_answer = looked_up | filter((_, (ok, _)) -> (ok, 2) eq) | map((op, _) -> ((), op))
+    | join(reply_time, (_, (op, t)) -> (op, t));
+let postponed = by_operation | join(no_answer, (_, ((r, d), t)) -> (r, (d, t)))
+    | join(unsettled_doubts, (r, ((d, t), _)) -> (r, (d, t)));
+let open_doubts = unsettled_doubts - (postponed | map((r, (d, _)) -> (r, d)))
+    + (postponed | map((r, (Doubt { id, operation, offer, why, .. }, t)) -> (r, Doubt { id, operation, offer, why, asked = t })))
+    + new_doubts;
+set doubts = open_doubts;
+
+-- 4. What is the workflow told meanwhile?
+--
+--   undecided   resource -> Record that receipts.ddp shows in place of an answer
+--
+-- The workflow cites the operation it relied on. The suffix makes the citation
+-- of a doubt differ from the citation of its answer, so settling the doubt runs
+-- the workflow again from that call.
+let undecided = open_doubts | filter((_, d : Doubt) -> (d.offer.request.kind, () inject Undo) ne)
+    | map((r, d : Doubt) -> (r, Record {
+        owner = d.offer.owner, request = d.offer.request, operation = (d.operation, ":unknown") append,
+        outcome = d.why inject Unknown, since = 0, expires = 0
+    }));
+
+-- 5. When do we ask?
+--
+--   lookups     action name -> how long to wait before each attempt
+--   inquiries   applicant -> an Offer of kind Lookup, once it is due
+--
+-- With lookups every 30, the doubt from 12 is due at 42. Waiting before the
+-- first attempt gives a request that is still under way time to show up.
+--
+-- The offer cites the operation in doubt as its prior. An undo has no lookup, so
+-- only a person can settle it. A lookup has no rules and takes nothing.
+let lookups = input "lookups" : (Text, Millis);
+let inquiries = open_doubts | filter((_, d : Doubt) -> (d.offer.request.kind, () inject Undo) ne)
+    | map((r, d : Doubt) -> (d.offer.request.name, (r, d)))
+    | join(lookups, (_, ((r, d : Doubt), every)) -> ((), ((d.asked, every) add, r, d)))
+    | delay((_, (due, _, _)) -> (due))
+    | map((_, (_, r, d : Doubt)) -> (Applicant { resource = r, owner = d.offer.owner }, Offer {
+        owner = d.offer.owner,
+        request = Request {
+            kind = () inject Lookup, name = d.offer.request.name, key = d.offer.request.key,
+            target = d.offer.request.target, update = 0, delay = 0
+        },
+        old = d.offer.old, receipt = d.offer.receipt, prior = d.operation, since = d.asked
+    }));
+
+-- Place in the program
+--   delivery      supplies unclear replies and finishes the settled ones
+--   receipts      shows undecided in place of an answer
+--   providers     offers nothing else for a resource in doubt
+--   ledger        assumes that it happened, and corrects that if it did not
+--   allocations   adds inquiries to the offers
+--   the pump      feeds by_hand from the table mw.settlements

@@ -92,4 +92,27 @@ theorem resize (others old target price limit : Int)
 /-- Making a hold permanent with the same target moves nothing. -/
 theorem promote (target : Int) : target - target = 0 := Int.sub_self target
 
+/-- What postings of (units, end) come to at time t. -/
+def balance (t : Int) : List (Int × Int) → Int
+  | [] => 0
+  | (units, last) :: rest => (if t < last then units else 0) + balance t rest
+
+theorem balance_append (t : Int) (xs ys : List (Int × Int)) :
+    balance t (xs ++ ys) = balance t xs + balance t ys := by
+  induction xs with
+  | nil => simp [balance]
+  | cons x xs ih => simp only [List.cons_append, balance, ih]; omega
+
+theorem balance_reverse (t : Int) (xs : List (Int × Int)) :
+    balance t (xs.map (fun x => (-x.1, x.2))) = -balance t xs := by
+  induction xs with
+  | nil => simp [balance]
+  | cons x xs ih => simp only [List.map_cons, balance, ih]; split <;> omega
+
+/-- A call with an unknown outcome posts what it would post if it had been done. If it turns out to
+    have failed, posting the difference leaves what a failure would have posted, at any later time. -/
+theorem correct (t : Int) (succeeded failed : List (Int × Int)) :
+    balance t (succeeded ++ failed ++ succeeded.map (fun x => (-x.1, x.2))) = balance t failed := by
+  simp only [balance_append, balance_reverse]; omega
+
 end MzAgents.Ledger

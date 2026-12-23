@@ -1,0 +1,69 @@
+-- Why did a rule say no?
+--
+-- An agent that hears only that its request was refused cannot tell a full
+-- dock from a load that already has one. This file turns the rules that failed
+-- into a sentence. Nothing here affects a decision.
+--
+-- L1 asks for a slot at dock A. A has no room, and L1 already holds a dock.
+--
+--   condition   compares                 excess   phrase
+--       0       slots in use at A            1    room/A is 1 short
+--       1       docks held by L1             1    placed/L1 is 1 short
+--
+-- The sentence is part of a receipt and never changes. Later numbers do not
+-- rewrite it, and a workflow that read it does not run again because of them.
+
+-- 1. Which rules failed?
+--
+--   said_no         request -> () for an allocation or a call
+--   failed_rules    (request, condition) -> a term of a firm condition that failed
+--   excess          (request, condition) -> how far it was from passing
+let said_no = (ruling::refused(Allocating(k), _) |- (k inject Allocating, ()))
+    + (ruling::refused(Calling(k), _) |- (k inject Calling, ()));
+let failed_conditions = ruling::failed(p, c) * said_no(p, _) |- ((p, c), ());
+let refused_terms = rules_now(p, rule) * said_no(p, _) |- (p, rule)
+    | filter((_, rule : Rule) -> ((rule.part, 1) le, (rule.name len, 0) gt) all)
+    | map((p, rule : Rule) -> ((p, rule.condition), rule));
+let failed_rules = refused_terms(k, rule) * failed_conditions(k, _) |- (k, rule);
+let excess = ruling::reasons(p, (c, n)) * said_no(p, _) |- ((p, c), n);
+
+-- 2. What was the rule about?
+--
+-- As in waiting.ddp, a condition that reads a balance is about that balance,
+-- and any other is about the fields it reads. One that compares only constants
+-- can never pass.
+--
+--   subjects   (request, condition) -> (name, whether it is short)
+--
+-- A pool that has too little is short. A counter or a field that is too high is
+-- over. A minus sign turns that around, as in a rule that wants two signatures.
+-- Only the rules of a pool carry the name of an account under rate.
+let about_accounts = failed_rules | filter((_, rule : Rule) -> (rule.part, 1) eq) | map((k, _) -> (k, ())) | distinct;
+let account_rules = failed_rules | filter((_, rule : Rule) -> (rule.part, 1) eq);
+let field_rules = failed_rules(k, rule) * !about_accounts(k, _) |- (k, rule);
+let subjects = account_rules + field_rules
+    | map((k, rule : Rule) -> (k, (rule.name, ((rule.units, 0) lt, (rule.rate len, 0) gt) any))) | distinct;
+let impossible = failed_conditions(k, _) * !subjects(k, _) |- (k, ());
+
+-- 3. Put it in words.
+--
+-- digits writes a positive number in decimal. A power of ten above the number
+-- gives a leading zero, which the filter drops.
+--
+--   phrases        request -> (condition, phrase)
+--   refusal_text   request -> the phrases in the order of the rules
+let phrases = (subjects | join(excess, ((p, c), ((name, short), n)) ->
+        let scales = [1000000000000000000, 100000000000000000, 10000000000000000, 1000000000000000, 100000000000000,
+            10000000000000, 1000000000000, 100000000000, 10000000000, 1000000000, 100000000, 10000000, 1000000,
+            100000, 10000, 1000, 100, 10, 1] in
+        let digits = (n, scales) cap_list
+            map ((n, d) -> ((n, d) ge, (((n, d) div, 10) rem, 48) add)) filter in
+        (p, (c, (((name, " is ") append, digits) append, (short, " short", " over") select) append))))
+    + (impossible | map(((p, c), _) -> (p, (c, "a rule can never hold"))));
+let refusal_text = phrases | reduce((_, xs) ->
+    (((0, 0) range, xs) fold ((text, ((_, phrase), _)) ->
+        ((text len, (text, ", ") append, text) select, phrase) append), 1) enlist);
+
+-- Place in the program
+--   ledger        supplies the rules and the verdicts
+--   allocations   puts the text into the receipt of a refusal

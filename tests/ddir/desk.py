@@ -44,6 +44,8 @@ class Desk:
         self.db, self.tickets, self.running = db, count(1), {}
         # The owner that each running call works for, by resource.
         self.callers: dict[str, str] = {}
+        # The operation each call was last sent with, by resource.
+        self.operations: dict[str, str] = {}
         self.refused: list[str] = []
         self.rerun: list[str] = []
         self.owners: set[str] = set()
@@ -52,7 +54,7 @@ class Desk:
         self.pulses: list[tuple] = []
         self.pending = [
             ("constants", Update("", 1)),
-            ("nonce", Update((), ("run", "short"))),
+            ("nonce", Update((), ("run", "short: "))),
             ("bindings", Update("orders", ("claim", "@claim"))),
             ("bindings", Update("requests", ("book", "@book"))),
             ("final_names", Update("book")),
@@ -134,13 +136,13 @@ class Desk:
         for stock in binding.stock:
             self.pulse("stock", ticket, (ROOT, stock))
 
-    def ask(self, name: str, policy, *, resource: str = "", **line):
-        """Declare a provider call. Withdrawing it later runs its undo. A call runs under the name of its resource."""
+    def ask(self, name: str, policy, *, resource: str = "", target: str = "1", commit: bool = False, **line):
+        """Declare a provider call. Withdrawing a hold runs its undo. A call runs under the name of its resource."""
         resource = resource or name
-        ticket = self.declare(name, "hold", MAINTAIN, "1", resource)
-        for kind, release in (MAINTAIN, False), (UNDO, True):
+        ticket = self.declare(name, "hold", COMMIT if commit else MAINTAIN, target, resource)
+        for kind, release in ((COMMIT, False),) if commit else ((MAINTAIN, False), (UNDO, True)):
             if found := call_policy(policy(), **line, release=release):
-                self.pulse("rules", ticket, (ROOT, RuleInput.of(resource, kind, "1", found)))
+                self.pulse("rules", ticket, (ROOT, RuleInput.of(resource, kind, target, found)))
 
     def declare(self, name: str, action: str, kind: int, target: str, resource: str = "") -> int:
         resource = resource or name
@@ -178,6 +180,18 @@ class Desk:
         self.pulse("done", slot, ())
         self.pulse("settlements", slot, ProviderReply(success, "null", usage))
 
+    def find(self, name: str, happened: int, value: str = "null"):
+        """Write down by hand what became of a call with an unknown outcome."""
+        self.pending.append(("by_hand", Update(self.operations[name], (happened, value))))
+
+    async def answer(self, name: str, owner: str = "", target: str = "1") -> tuple[int, str] | None:
+        """What a workflow would read now: 1 for a result, 0 for a refusal or 2 for an unknown outcome."""
+        found = []
+        for kind, scope in (COMMIT, ("", "")), (MAINTAIN, ("claim", owner or name)):
+            found += [r.value for r in await self.db.peek("receipts", self.db.epoch, (name, target, kind, scope))]
+        assert len(found) < 2
+        return (found[0][1], found[0][2]) if found else None
+
     def count(self, account: str, units: int):
         """Answer the question the engine asks about a sampled pool."""
         slot = self.running.pop(account)
@@ -207,6 +221,7 @@ class Desk:
                 continue
             self.running[name] = row.key
             self.pulse("authorize", row.key, f"{name}@{t}")
+            self.operations.setdefault(name, f"{name}@{t}")
             ahead.append(name)
         return sorted(ahead)
 

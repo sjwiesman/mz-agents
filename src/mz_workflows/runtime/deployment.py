@@ -66,6 +66,8 @@ def registration(app: App) -> Iterator[Change]:
             yield "local_names", Update(action.name)
         if action.inverse_of:
             yield "inverses", Update(action.name, (action.inverse_of.name, "null"))
+        if action.finder:
+            yield "lookups", Update(action.name, action.lookup_ms)
         yield "capabilities", Update((0, action.name), (int(action.local or action.updater is not None), -1))
     for obs in app.observables.values():
         yield "capabilities", Update((1, obs.name), (0, obs.ttl_ms or -1))
@@ -82,5 +84,5 @@ def registration(app: App) -> Iterator[Change]:
         yield "final_names", Update(name)
         if items is not None:
             yield "pages", Update(name, limit)
-    if any(action.local for action in app.actions.values()):
-        yield "nonce", Update((), (uuid4().hex, "a rule failed"))
+    if app.actions:
+        yield "nonce", Update((), (uuid4().hex, "a rule failed: "))

@@ -440,11 +440,17 @@ class Terms:
 
 
 def call_policy(
-    rules: Iterable[Rule], *, defer_ms: int = 0, reserve_after_ms: int | None = 0, release: bool = False
+    rules: Iterable[Rule],
+    *,
+    defer_ms: int = 0,
+    reserve_after_ms: int | None = 0,
+    release: bool = False,
+    firm: bool = True,
 ) -> Compiled | None:
     """Compile the rules of one provider call, or return nothing if there are none.
 
-    A call always waits. It holds what it takes from the moment a worker starts it until the
+    A call waits while a pool is short. A failed require refuses it, unless firm is unset because
+    the call only reads. It holds what it takes from the moment a worker starts it until the
     provider answers. An estimated take then becomes the usage the provider reports, and any
     other take stands.
 
@@ -453,8 +459,10 @@ def call_policy(
     release.
     """
     checks, takes, moves = grouped(rules)
-    if any(check.firm for check in checks) or any(take.failure for group in takes.values() for take in group):
-        raise ValueError("a provider call waits. Use wait_for in place of require and otherwise")
+    if any(check.failure for check in checks) or any(take.failure for group in takes.values() for take in group):
+        raise ValueError("a provider call counts how it ended, so use when= in place of otherwise")
+    if not firm and any(check.firm for check in checks):
+        raise ValueError("a call that only reads waits. Use wait_for in place of require")
     if any(pool.sampled for pool, _ in takes):
         raise ValueError("only an allocation can take from a sampled pool")
     if release:
@@ -462,7 +470,7 @@ def call_policy(
         takes = {k: group for k, group in takes.items() if k[0].reusable or k[0].window_ms}
     terms = Terms(RELEASE if release else "")
     for i, check in enumerate(checks):
-        terms.test(i, check.test.excess, firm=False)
+        terms.test(i, check.test.excess, firm=check.firm)
     estimates = set()
     for i, ((pool, key), group) in enumerate(takes.items(), len(checks)):
         terms.take(i, pool, key, group, firm=False)

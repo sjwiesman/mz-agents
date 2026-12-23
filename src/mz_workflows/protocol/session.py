@@ -4,7 +4,7 @@ from typing import Any
 
 from mz_workflows.protocol import runtime_pb2 as pb
 
-VERSION = 2
+VERSION = 3
 MAX_BATCH = 64
 MAX_FACTS = 1 << 18
 

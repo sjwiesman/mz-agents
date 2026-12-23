@@ -96,7 +96,7 @@ An action must supply `compensate(receipt)` or `undo(receipt)`. A custom compens
 | `Succeeded(value)` | All requested commits succeeded. The workflow output contains the typed return under `value`. |
 | `Compensated(failed_action, reason)` | A forward provider refused. All earlier acquisitions owned by this command have confirmed inverses. |
 | `Blocked(failed_action, compensation, reason)` | An inverse refused. The named compensation needs intervention. Earlier acquisitions stay in place. |
-| No current output | The saga may be waiting for a receipt, a pool or another owner's hold. `mw.waiting_requests` lists what its calls wait for. |
+| No current output | The saga may be waiting for a receipt, a pool, another owner's hold or an [unknown outcome](../README.md#when-nobody-knows-whether-it-happened) that `mw.unknown_outcomes` lists. `mw.waiting_requests` lists what its calls wait for. |
 
 Each replay reconstructs the prefix from permanent receipts. A matching commit acquired elsewhere is reusable but gives the saga no right to reverse it. Sagas cannot promote holds. The first definitive refusal starts compensation in reverse order, one awaited commit per original operation. A suspension, an application exception or an uncertain provider response never starts reversal. Compensation is a new business operation. It cannot change history or isolate other consumers from intermediate results. A permanent receipt proves what was committed, even after a separate compensation.
 
