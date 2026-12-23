@@ -197,6 +197,10 @@ class Desk:
             return value, status
         return None
 
+    async def settled(self) -> list[str]:
+        """The resources that this cut wrote to the history, once for each entry."""
+        return sorted(str(row.key) for row in await self.db.peek("history", self.db.epoch) for _ in range(row.diff))
+
     async def why(self) -> dict[str, list[tuple[str, str, int]]]:
         """The reasons each request is still waiting, by the name of its owner."""
         found: dict[str, list[tuple[str, str, int]]] = {}

@@ -75,18 +75,22 @@ let timed_open = timed_all - (timed_all | delay((_, (_, end)) -> (end)));
 let booked_open = booked + reconcile
     + (landed | filter((_, (_, end)) -> (end, 0) eq) | map((k, (n, _)) -> (k, n))) | sum;
 
+--   prices     facts that can value a unit
 --   unpriced   accounts with a unit whose price is unknown
 --   lasting    account -> balance if every hold and window were over
 --   opening    (account, 0) -> high side, every held charge counted
 --              (account, 1) -> low side, only held reductions counted
 --
--- Without a price the account has no known balance, so its readers wait.
+-- Without a price the account has no known balance, so its readers wait. The
+-- same goes for a negative price. It would turn the units in use into room
+-- that nobody has. A rule that only tests a fact still sees a negative one.
 -- Allocations can last for months, so lasting includes them.
 let units_open = booked_open + (timed_open | map((k, (n, _)) -> (k, n))) | sum | map(((a, rate), n) -> (rate, (a, n)));
-let unpriced = (units_open - (units_open(p, v) * facts(p, _) |- (p, v))) | map((_, (a, _)) -> (a, ())) | distinct;
-let value_open = units_open | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+let prices = facts | filter((_, v) -> (v, 0) ge);
+let unpriced = (units_open - (units_open(p, v) * prices(p, _) |- (p, v))) | map((_, (a, _)) -> (a, ())) | distinct;
+let value_open = units_open | join(prices, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
 let lasting = booked_open | map(((a, rate), n) -> (rate, (a, n)))
-    | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+    | join(prices, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
 let opening = (value_open | map((a, n) -> ((a, 0), n))) + (value_open | map((a, n) -> ((a, 1), n)))
     + (open_amounts | map((_, (a, n)) -> ((a, (n, 0) lt), n))) | sum;
 
@@ -158,9 +162,9 @@ let from_views = ready
     | join(facts, (_, (key, n)) -> (key, n));
 let units_close = booked_close + (timed_close | map((k, (n, _)) -> (k, n))) | sum
     | map(((a, rate), n) -> (rate, (a, n)));
-let unknown_close = (units_close - (units_close(p, v) * facts(p, _) |- (p, v))) | map((_, (a, _)) -> (a, ())) | distinct;
+let unknown_close = (units_close - (units_close(p, v) * prices(p, _) |- (p, v))) | map((_, (a, _)) -> (a, ())) | distinct;
 let held_close = amounts_close | map((_, (a, n)) -> (a, n)) | filter((_, n) -> (n, 0) gt) | sum;
-let used_close = held_close + (units_close | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul))) | sum;
+let used_close = held_close + (units_close | join(prices, (_, ((a, n), v)) -> (a, (n, v) mul))) | sum;
 let known_used = used_close(a, n) * !unknown_close(a, _) |- (a, n);
 output "balances" = from_views + (sampled | map((a, n) -> (("limit", a), n))) + (known_used | map((a, n) -> (("used", a), n)))
     + (held_close | map((a, n) -> (("held", a), n))) + (unknown_close | map((a, _) -> (("unpriced", a), 1)));

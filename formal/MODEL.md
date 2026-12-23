@@ -176,7 +176,7 @@ A condition is a signed sum of facts and balances that must be at most zero. A p
 | Only the rule that failed adds its penalty, and the first settlement wins | TLC `Blame`, `Accounting` |
 | A hold with a timeout ends even if its reply is lost | TLC `Drains` |
 | One decision binds a business key, and a later proposal for it leaves no trace | TLC `OneAnswer`, `Quiet` |
-| A missing price decides nothing, and a hold keeps the price it was granted at | TLC `Known`, `Accounting` |
+| A missing or negative price decides nothing, and a hold keeps the price it was granted at | TLC `Known`, `Accounting` |
 | A call that is cleared but finds no worker holds nothing and stays cleared, even if a worker takes a later call first | TLC `StaysClear` |
 | A resize that moves only the difference leaves the whole target within the limit | Lean `resize` |
 
@@ -211,10 +211,12 @@ place in line, both new ones and those that already wait. A page binds all its
 keys together. A refusal binds its fallback and posts only the moves of the
 rule that failed. A missing price or limit makes the request wait. Allocations
 and calls stand in the same line. If several
-owners ask for one resource, every refused hold is tested along with the smallest
-offer nobody has refused. The first in line that fits wins, and the others then
-fail. An amount that is negative at the moment of the decision makes the request
-wait, like a missing price. Receipts and
+owners ask for one resource, all of them are tested and the first in line that
+fits wins. A refusal belongs to the owner whose rules failed, and a resource
+settles at most once per cut. An amount that is negative at the moment of the
+decision makes the request wait, like a missing price. So does a balance that
+values units at a negative price. An amount with several live terms is held as
+their sum. Receipts and
 final results reach other workflows with the source changes of the next
 millisecond.
 

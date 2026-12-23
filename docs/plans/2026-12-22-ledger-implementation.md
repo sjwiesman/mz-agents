@@ -159,6 +159,14 @@ A cut of 100 new decisions takes 38 ms instead of 40, and 100 allocations take 5
 - **Pools of another app.** Rules are checked against the app's own pools and counters before they are compiled. Before, only the name was checked.
 - **Rival holds.** Every refused owner of a resource is tested at each cut, and at most one wins. Before, the smallest request hid the others even if it could never fit.
 
+A second review found five more, and each has a regression test too.
+
+- **Blame.** A refusal goes to the owner whose rules failed. Before, it could be recorded against another owner of the same resource.
+- **Names in the mirror.** Each owner that waits for a resource has rows of its own. Before, two owners could share a key and stop publication.
+- **Negative prices of booked units.** A balance that values units at a negative price is unknown until the price recovers. Before, it showed room that nobody had.
+- **Rival newcomers.** Every owner is tested, refused or not, so one that waits for more than there will ever be hides nobody.
+- **Amounts with several live terms.** The engine holds their sum. Before, 15 less a live 10 held 15 until the review ended.
+
 Decisions take as long as before. Allocations got about 5% slower, because each request now carries its owner. The table gives the mean of two runs on each side, taken in turn on the same day.
 
 | New requests per cut | Before the review | After |

@@ -2,12 +2,14 @@
 
 from dataclasses import replace
 from random import Random
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, Ctx, require, wait_for
 from mz_workflows.protocol import runtime_pb2 as pb
+from mz_workflows.runtime.bridge import publish
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.evidence import Policy
 from mz_workflows.sdk.rules import UNIT, Pool, allocation_policy
@@ -283,6 +285,223 @@ def test_a_newcomer_that_loses_a_resource_is_not_refused():
         assert await desk.cut() == ["r"] and desk.refused == []
         await desk.cut()
         assert (await desk.balance("seats/a"), await desk.balance("seats/b")) == (0, 1)
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("size", ["fits", "missing"])
+def test_a_refusal_belongs_to_the_owner_whose_rules_failed(size):
+    app = App("blame")
+    items = app.view("items", "sku", Limit, live=["units"])
+    pool = app.pool("seats", limit=10)
+
+    async def scenario(desk):
+        desk.allocate("a", [pool.take("h", 15)], resource="r")
+        assert await desk.cut() == [] and desk.refused == ["r"]
+        await desk.cut()
+        units = 5 if size == "fits" else items.live("x").units
+        desk.allocate("b", [pool.take("h", units)], resource="r", commit=True)
+        if size == "missing":
+            for _ in range(3):
+                assert await desk.cut() == [] and desk.refused == [] and await desk.settled() == []
+            desk.live(items, "x", units=5)
+        assert await desk.cut() == ["r"] and desk.refused == []
+        assert await desk.settled() == ["r"]
+        await desk.cut()
+        assert await desk.balance("seats/h") == 5
+
+    drive(scenario)
+
+
+def test_a_resource_settles_once_in_a_cut():
+    """Every operation needs its own entry in the history, so two owners take turns to be refused."""
+    app = App("turns")
+    limits = app.view("limits", "side", Limit, live=["units"])
+    pool = app.pool("seats", over=limits, limit="units")
+
+    async def scenario(desk):
+        desk.live(limits, "h", units=10)
+        for owner, units in ("a", 15), ("b", 12):
+            desk.allocate(owner, [pool.take("h", units)], resource="r")
+        for settled in ["r"], ["r"], [], []:
+            assert await desk.cut() == [] and await desk.settled() == settled
+        desk.live(limits, "h", units=20)
+        assert await desk.cut() == ["r"] and await desk.settled() == ["r"]
+
+    drive(scenario)
+
+
+def test_a_win_and_a_refusal_do_not_share_a_cut():
+    pool = seats()
+
+    async def scenario(desk):
+        for owner, units in ("a", 15), ("b", 5):
+            desk.allocate(owner, [pool.take("h", units)], resource="r")
+        assert await desk.cut() == ["r"] and desk.refused == [] and await desk.settled() == ["r"]
+        await desk.cut()
+        assert await desk.balance("seats/h") == 5
+
+    drive(scenario)
+
+
+def test_an_impossible_waiter_does_not_hide_a_rival():
+    pool = seats()
+
+    async def scenario(desk):
+        desk.allocate("a", [pool.take("h", 15)], resource="r", wait=True)
+        assert await desk.cut() == []
+        desk.allocate("b", [pool.take("h", 5)], resource="r", wait=True)
+        assert await desk.cut() == ["r"]
+        await desk.cut()
+        assert await desk.balance("seats/h") == 5 and await desk.why() == {}
+
+    drive(scenario)
+
+
+def test_owners_that_commit_the_same_thing_pay_once():
+    pool = seats()
+
+    async def scenario(desk):
+        for owner in "ab":
+            desk.allocate(owner, [pool.take("h", 4)], resource="r", commit=True)
+        assert await desk.cut() == ["r"] and desk.refused == [] and await desk.settled() == ["r"]
+        for _ in range(3):
+            assert await desk.cut() == [] and await desk.settled() == []
+        assert await desk.balance("seats/h") == 4
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("wait", [False, True])
+def test_rival_owners_have_separate_rows_in_the_mirror(wait):
+    app = App("mirror")
+    limits = app.view("limits", "side", Limit, live=["units"])
+    pool = app.pool("seats", over=limits, limit="units")
+
+    async def published(desk):
+        rows = await desk.db.peek("waiting", desk.db.epoch)
+        await publish(AsyncMock(), desk.db.epoch, {"waiting": [replace(row, time=desk.db.epoch) for row in rows]})
+        return await desk.why()
+
+    async def scenario(desk):
+        desk.live(limits, "h", units=1)
+        for owner in "ab":
+            desk.allocate(owner, [pool.take("h", 5)], resource="r", wait=wait)
+        for _ in range(3):
+            assert await desk.cut() == []
+        short, missing = ("balance", "seats/h", 5), ("missing", "limits.units/h", 0)
+        # A refused hold has its answer, so it is not listed even while nobody could decide it.
+        assert await published(desk) == ({"a": [short], "b": [short]} if wait else {})
+        desk.pending.append(("blocked_sources", Update("limits", ())))
+        assert await desk.cut() == []
+        assert await published(desk) == ({"a": [missing], "b": [missing]} if wait else {})
+        desk.pending.append(("blocked_sources", Update("limits", (), -1)))
+        assert await desk.cut() == []
+        assert await published(desk) == ({"a": [short], "b": [short]} if wait else {})
+        desk.live(limits, "h", units=5)
+        assert await desk.cut() == ["r"]
+        await desk.cut()
+        assert await published(desk) == {}
+
+    drive(scenario)
+
+
+def test_a_negative_price_makes_a_balance_unknown():
+    """Units already booked would otherwise count as room that nobody has."""
+    app = App("position")
+    limits = app.view("limits", "side", Limit, live=["units", "price"])
+    pool = app.pool("room", over=limits, limit="units", price="price")
+
+    async def used(desk):
+        rows = await desk.db.peek("balances", desk.db.epoch)
+        return {row.key[0]: row.value for row in rows if row.key[1] == "room/h" and row.key[0] in ("used", "unpriced")}
+
+    async def scenario(desk):
+        desk.live(limits, "h", units=10, price=1)
+        desk.decide("position", [pool.take("h", 6)])
+        desk.allocate("hold", [pool.take("h", 2)])
+        assert await desk.cut() == ["hold", "position"]
+        await desk.cut()
+        assert await used(desk) == {"used": 8}
+        desk.live(limits, "h", price=-1)
+        desk.decide("reader", [require(pool.left("h") >= 15)])
+        # The price is an ordinary number to a rule that only tests it.
+        desk.decide("rate", [require(limits.live("h").price <= 0)])
+        assert await desk.cut() == ["rate"] and desk.refused == []
+        assert await desk.why() == {"reader": [("missing", "room/h", 0)]}
+        assert await used(desk) == {"unpriced": 1}
+        desk.withdraw("hold")
+        assert await desk.cut() == ["hold"] and desk.refused == []
+        desk.live(limits, "h", price=1)
+        assert await desk.cut() == [] and desk.refused == ["reader"]
+        assert await used(desk) == {"used": 6}
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("kind", ["review", "call"])
+def test_a_live_expression_holds_what_it_adds_up_to(kind):
+    app = App("sum")
+    items = app.view("items", "sku", Limit, live=["units"])
+    pool = app.pool("seats", limit=10)
+
+    async def held(desk):
+        return {
+            m: n
+            for (m, a), n in [(r.key, r.value) for r in await desk.db.peek("balances", desk.db.epoch)]
+            if a == "seats/h"
+        }
+
+    async def scenario(desk):
+        desk.live(items, "x", units=10)
+        # One take of 15 - 10 and an equal plain one, which must stay two takes.
+        rules = [pool.take("h", 15 - items.live("x").units), pool.take("h", 5)]
+        if kind == "review":
+            # An addition that is still under review gives nobody room.
+            desk.decide("first", [rules[0], pool.add("h", items.live("x").units - 7)], review=("yes", "no"))
+            assert await desk.cut() == ["first"]
+        else:
+            desk.ask("first", lambda: rules[:1])
+            assert await desk.cut() == ["first"]
+        # Only the grant fixes the amount.
+        desk.live(items, "x", units=0)
+        await desk.cut()
+        assert await held(desk) == {"used": 5, "held": 5}
+        desk.decide("large", [pool.take("h", 6)])
+        assert await desk.cut() == [] and desk.refused == ["large"]
+        desk.decide("second", [pool.take("h", 5)])
+        assert await desk.cut() == ["second"]
+        if kind == "review":
+            desk.vote("first", "yes")
+        else:
+            desk.settle("first")
+        await desk.cut()
+        await desk.cut()
+        assert await desk.balance("seats/h") == (7 if kind == "review" else 10)
+
+    drive(scenario)
+
+
+def test_equal_takes_with_different_expressions_both_count():
+    app = App("equal")
+    items = app.view("items", "sku", Limit, live=["units"])
+    pool = app.pool("seats", limit=10)
+
+    async def scenario(desk):
+        desk.live(items, "x", units=10)
+        rules = [pool.take("h", 13 - items.live("x").units), pool.take("h", 3)]
+        desk.decide("now", rules)
+        assert await desk.cut() == ["now"]
+        await desk.cut()
+        assert await desk.balance("seats/h") == 6
+        desk.decide("later", [*rules[:1], pool.take("h", 1)], review=("yes", "no"))
+        assert await desk.cut() == ["later"]
+        await desk.cut()
+        assert await desk.balance("seats/h") == 10
+        desk.vote("later", "yes")
+        await desk.cut()
+        await desk.cut()
+        assert await desk.balance("seats/h") == 10
 
     drive(scenario)
 

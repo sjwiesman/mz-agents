@@ -77,12 +77,17 @@ let unstaffed = services(Service(r), _) * !started(r, _) |- (r inject Calling, (
 --   request_names   request -> (lasting name, owner, action, action key)
 --   request_places  request -> its place, 0 without rules
 --
--- A bid is named by its proposal and the others by their resource. All members
--- of a page wait together under one name.
+-- A bid is named by its proposal and a call by its resource. All members of a
+-- page wait together under one name. Several owners can wait for one resource,
+-- so an allocation adds the owner. The resource is a digest and the workflow an
+-- identifier, so a colon in the key is never ambiguous. A refused hold has no
+-- name here, which keeps it out of the list even while nobody could decide it
+-- again.
 let request_names = (entries(b, v) * left_bids(b, _) |- (b, v)
         | map((b, v : Entry) -> (b inject Proposed, (v.id, v.body.owner, "", ""))) | distinct)
-    + (allocation_offers | map((k : Applicant, offer : Offer) ->
-        (k inject Allocating, (k.resource, offer.owner, offer.request.name, offer.request.key))))
+    + (local_offers | map((k : Applicant, offer : Offer) ->
+        let who = ((k.owner.workflow, ":") append, k.owner.key) append in
+        (k inject Allocating, (((k.resource, ":") append, who) append, k.owner, offer.request.name, offer.request.key))))
     + (offers | map((r, offer : Offer) -> (r inject Calling, (r, offer.owner, offer.request.name, offer.request.key))));
 let request_places = places + (unruled | map((r, _) -> (r inject Calling, 0)));
 

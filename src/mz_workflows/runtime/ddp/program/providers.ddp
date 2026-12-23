@@ -249,38 +249,43 @@ let denied = failures | map((r, record : Record) ->
 --   denied                  (resource, owner, kind, target) -> ()
 --   indexed                 same key -> remaining fields of the offer
 --   permitted               candidates without a matching refusal
+--   open_offers             action name -> (applicant, the same as an Offer)
+--
+-- An applicant is one owner that wants one resource.
+struct Applicant = { resource: Text, owner: Owner };
 let indexed = proposals_for_service | map((r, offer : Offer) ->
     ((r, offer.owner, offer.request.kind, offer.request.target),
      (offer.request.name, offer.request.key, offer.request.update, offer.request.delay,
       offer.old, offer.receipt, offer.prior, offer.since)));
 let permitted = indexed(key, v) * !denied(key, _) |- (key, v);
 
---   options   resource -> minimum permitted Offer
---
--- Two owners can claim an unused resource. The ordered minimum chooses a
--- single complete record. Choosing the owner and target independently
--- could build a request nobody actually made.
-let options = permitted
+let open_offers = permitted
     | map(((r, owner, kind, target), (name, key, update, delay, old, receipt, prior, since)) ->
-        (r, Offer {
+        (name, (Applicant { resource = r, owner }, Offer {
             owner, request = Request { kind, name, key, target, update, delay },
             old, receipt, prior, since
-        })) | min;
+        })));
 
 -- Local action names come from deployment. allocations.ddp settles those
--- inside DDIR and subtracts precisely these offers from the provider path.
+-- inside DDIR. All others go to a provider.
 --
---   local_offers   the options that allocations.ddp settles
---   backorders     (resource, owner) -> a refused hold this owner still wants
+--   options        resource -> minimum open Offer for a provider
+--   local_offers   applicant -> an open Offer for allocations.ddp
+--   backorders     applicant -> a refused hold this owner still wants
 --
--- Refusing a hold is not final. Its owner wants the hold whenever it fits, so
--- allocations.ddp keeps testing it without a new decision from the workflow.
--- Keep every owner. One that asks for more than there will ever be must not
--- hide another whose hold fits.
-struct Applicant = { resource: Text, owner: Owner };
+-- Two owners can claim an unused resource. A provider gets one operation at a
+-- time, so the ordered minimum chooses a single complete record. Choosing the
+-- owner and target independently could build a request nobody actually made.
+--
+-- allocations.ddp tests every owner instead. One that asks for more than there
+-- will ever be must not hide another whose request fits. Refusing a hold is
+-- not final either. Its owner wants it whenever it fits, so allocations.ddp
+-- keeps testing it without a new decision from the workflow. Each owner still
+-- has one offer for a resource, because its rules are looked up by applicant.
 let local_names = input "local_names" : (Text, ());
-let local_offers = options | map((r, offer : Offer) -> (offer.request.name, (r, offer)))
-    | join(local_names, (_, (row, _)) -> row);
+let options = open_offers(name, v) * !local_names(name, _) |- (name, v)
+    | map((_, (k : Applicant, offer)) -> (k.resource, offer)) | min;
+let local_offers = open_offers | join(local_names, (_, (row, _)) -> row) | min;
 let backorders = indexed | filter(((_, _, kind, _), _) -> (kind, () inject Maintain) eq)
     | join(denied, (key, (v, _)) -> (key, v))
     | map(((r, owner, kind, target), (name, key, update, delay, old, receipt, prior, since)) ->

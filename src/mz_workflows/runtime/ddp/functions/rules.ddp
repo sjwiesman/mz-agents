@@ -12,6 +12,8 @@
 --    2        c      an account  amount       when it      price      duration
 --    3        c      an account  amount       when it      price      duration
 --
+--   4, 5    c      an account  amount       when it      price      duration
+--
 -- Parts 0 and 1 are the terms of condition c, whose sum must be at most
 -- zero. The event refuse makes a failure final. An empty event makes the
 -- request wait. An allocation that takes from a pool names the pool's
@@ -26,6 +28,11 @@
 -- is units times a price. Part 2 fixes the price when the request goes ahead
 -- and part 3 looks it up afresh each time. A posting lasts for its duration,
 -- or forever at zero.
+--
+-- Parts 4 and 5 are postings like part 2 whose amount has several terms, such
+-- as 15 - items.units/k. Only their sum means anything. With 10 units it takes
+-- 5, and must not hold 15 while giving back 10. Part 4 takes and part 5 adds,
+-- so an addition never makes up for a take before it is certain.
 --
 --   event       the posting counts
 --   grant       from the moment the request goes ahead
@@ -80,12 +87,18 @@ func read_rules<I> {
     let posts = asked | filter((_, rule : Rule) -> (rule.part, 1) gt);
     let metered = posts | filter((_, rule : Rule) -> (rule.rate, "@usage") eq);
     let rated = posts - metered | map((i, rule : Rule) -> (rule.rate, (i, rule)));
-    output postings = (metered | map((i, rule) -> (i, (rule, 0)))) + (rated | join(facts, (_, ((i, rule : Rule), v)) ->
+    let valued = rated | join(facts, (_, ((i, rule : Rule), v)) ->
         let live = (rule.part, 3) eq in
         let amount = (rule.units, v) mul in
         (i, (Rule { part = rule.part, condition = rule.condition, name = rule.name,
             units = (live, rule.units, amount) select, event = rule.event,
-            rate = (live, rule.rate, "") select, lasts = rule.lasts }, amount))));
+            rate = (live, rule.rate, "") select, lasts = rule.lasts }, amount)));
+    let added_up = valued | filter((_, (rule : Rule, _)) -> (rule.part, 3) gt)
+        | map((i, (Rule { part, condition, name, event, lasts, .. }, n)) -> ((i, part, condition, name, event, lasts), n)) | sum
+        | map(((i, part, condition, name, event, lasts), n) ->
+            (i, (Rule { part, condition, name, units = n, event, rate = "", lasts }, n)));
+    output postings = (metered | map((i, rule) -> (i, (rule, 0)))) + (valued | filter((_, (rule : Rule, _)) -> (rule.part, 3) le))
+        + added_up;
 
     let causes = postings | map((i, (rule : Rule, n)) -> (rule.event, (i, rule.condition, rule.name, n)));
     let certain = causes | filter((event, _) -> ((event, "grant") eq, (event, "refuse") eq) any)

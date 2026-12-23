@@ -157,7 +157,9 @@ def test_a_waiting_undo_names_its_pool(mz):
             query = "SELECT action,undo,reason,name,needs,available FROM mw.waiting_requests"
             await wait(db, query, [("hold", True, "balance", "calls/p", 1, 0)])
             assert db.execute("SELECT pool_key,undo_used FROM mw.pool_balances").fetchall() == [("p", 1)]
-            await wait(db, query, [])
+            # The second undo leaves the queue when it gets a worker. Let its reply arrive before the workers stop.
+            await wait(db, "SELECT count(*) FROM mw.operation_history", [(4,)])
+            assert db.execute(query).fetchall() == []
 
     asyncio.run(run())
 

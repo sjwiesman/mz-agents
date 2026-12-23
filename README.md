@@ -481,7 +481,7 @@ room = app.pool("room", over=limits, limit="ceiling", price="price")
 
 Now `room.take("ABC/buy", 5)` asks for five shares at their current price. With a ceiling of 1,000 cents and a price of 150 cents, six shares fit. Buying five leaves 250 cents available. If the price rises to 180 cents, the engine revalues those shares and leaves 100 cents available. The workflow does not need to run again.
 
-Allocations and booked decisions follow the current price. A pending review holds its original value until answered. When the price is unavailable, new requests wait, while a release can still proceed.
+Allocations and booked decisions follow the current price. A pending review holds its original value until answered. When the price is missing or negative, the balance is unknown. New requests wait and `mw.pool_balances` has no row for that key, while a release can still proceed.
 
 ### Wait for a view before publishing a decision
 

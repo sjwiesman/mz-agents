@@ -130,7 +130,7 @@ FROM mirror_heads WHERE kind = 'balances' AND amount IS NOT NULL;
 
 -- used includes held, which is what reviews and running calls might still
 -- take. A pool with a price shows its value now. It has no row while any
--- price it needs is missing. A key of a pool with a fixed limit appears once
+-- price it needs is missing or negative. A key of a pool with a fixed limit appears once
 -- something uses it. undo_used is what undoing holds takes. It has the same
 -- limit and does not lower available.
 CREATE VIEW pool_balances AS
