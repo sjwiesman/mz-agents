@@ -77,6 +77,14 @@ To trace a read, follow the `read` input from [the worker relay](src/mz_workflow
 
 A [collection function](src/mz_workflows/runtime/ddp/functions/) names a calculation inside this program. For example, `check_backing` checks whether a transfer returns more units than it takes. Its [small test caller](tests/ddir/functions/ddp/backing.ddp) publishes the intermediate results so [the test](tests/ddir/functions/test_admission.py) can check both snapshots and changes without running a workflow.
 
+To test a validator, give each rule a call that breaks only that rule and the closest call that is valid, as in the [saga rules](tests/ddir/functions/test_sagas.py). Publish signed errors without `distinct`, because opposite signs from two rules can cancel. Then check that the tests notice small edits to the function.
+
+```sh
+uv run python -m tests.ddir.mutate check_saga tests/ddir/functions/test_sagas.py
+```
+
+The [mutation command](tests/ddir/mutate.py) prints the source line of every edit the tests miss. It changes scalar comparisons, filters, unions, `distinct` and antijoins. It leaves join atoms and relations such as `@lt` alone, so choose cases for those by hand. For an ordering rule, include both events in the wrong order.
+
 When changing these types, preserve field order at the Python boundary and check variant order wherever `min` chooses a winner. To check the [Python field order and planner round trips](tests/ddir/test_program.py), build the planner alongside the debug server and run the tests.
 
 ```sh

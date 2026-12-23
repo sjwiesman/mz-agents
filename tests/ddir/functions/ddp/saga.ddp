@@ -1,0 +1,15 @@
+let ends = input "ends" : (Occurrence, (int, EndSite));
+let sagas = input "sagas" : (Text, ());
+let effects = input "effects" : ((Occurrence, int), WireIntent);
+let uses = input "uses" : ((Occurrence, int), UseSite);
+let reversals = input "reversals" : (Occurrence, Reversal);
+let inverses = input "inverses" : (Text, (Text, Text));
+let awaits = input "awaits" : (Occurrence, ());
+let checked = call check_saga {
+    terminals = ends, sagas = sagas, effects_at = effects, uses_at = uses,
+    reversals = reversals, inverses = inverses, awaits = awaits
+};
+-- Production unions these rows with other errors before distinct. A rule
+-- that reports -1 can cancel another, so publish the signed counts.
+output "errors" = checked::errors;
+output "earned" = checked::saga_earned;
