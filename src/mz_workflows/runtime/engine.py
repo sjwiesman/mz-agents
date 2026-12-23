@@ -30,11 +30,11 @@ INPUTS = (
     "bindings",
     "blocked_sources",
     "branch",
-    "budget_policy",
     "cached_span",
     "capabilities",
-    "capacities",
+    "constants",
     "end",
+    "facts",
     "final_names",
     "finish",
     "hidden",
@@ -43,28 +43,27 @@ INPUTS = (
     "inverses",
     "item",
     "labels",
-    "leg",
-    "limits",
     "link",
     "local_names",
     "members",
     "nonce",
     "observation",
     "pages",
-    "price",
+    "pools",
     "proposal",
-    "quote",
     "read",
     "reports",
     "reread",
     "reverse",
     "rows",
+    "rule",
     "sagas",
     "sample_sources",
     "service_done",
     "settlements",
     "slots",
     "span",
+    "stock",
     "tracked",
     "use",
 )
@@ -86,7 +85,7 @@ TAILS = (
     "allocations",
     "releases",
     "history",
-    "policy_errors",
+    "waiting",
     "invalid",
 )
 LOOKUPS = ("blocked", "rows", "reuse", "steps", "receipts", "range_reuse")
@@ -192,9 +191,6 @@ def output_batches(tails: dict[str, Tail], epoch: int):
         for error in delta.pop("invalid", []):
             if error.diff > 0:
                 raise ProtocolError(f"invalid invocation facts for ticket {error.key} at {stamp}")
-        for error in delta.pop("policy_errors", []):
-            if error.diff > 0:
-                raise ValueError(f"ticket {error.key} at {stamp}: {error.value}")
         yield stamp, delta
 
 
@@ -232,16 +228,17 @@ async def pump(db: Server, mirror: AsyncConnection, events: asyncio.Queue[Event]
             pending.extend(changes(event, ticket, epoch))
         await db.advance(pending, epoch)
 
-        pending_receipt = False
+        # A local allocation or a new decision reaches its readers one cut later.
+        news = False
         for stamp, delta in output_batches(tails, epoch):
             dispatch(slots, stamp, delta)
-            allocations = [r for r in delta.pop("allocations", []) if r.diff > 0]
-            pending_receipt = bool(allocations) and stamp == epoch
+            changed = delta.pop("allocations", []) + delta.get("bindings", [])
+            news = stamp == epoch and any(row.diff > 0 for row in changed)
             history = [history_row(row) for row in delta.pop("history", []) if row.diff > 0]
             if history or delta:
                 await publish_batch(mirror, stamp, delta, history)
         pins = [slot.epoch for slot in slots.values() if slot.epoch is not None]
-        if not pending_receipt and not pins and slots:
+        if not news and not pins and slots:
             for drain in drains:
                 if not drain.done():
                     drain.set_result(None)

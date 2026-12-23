@@ -2632,7 +2632,7 @@
           <div id="labNotes"></div>
         </section>
         <footer>
-          <span>This lab models the engine in your browser. Its SQL excerpts come from the project.</span
+          <span>This lab models the SQL engine in your browser. Its excerpts come from that engine. The DDIR runtime decides the same things in a dataflow.</span
           ><button id="labAbout" class="plain">About this guide</button>
         </footer>
       </section>
@@ -2664,13 +2664,13 @@ class App:
     def __init__(self, name):
         pass
 
-    def view(self, name, key, model):
+    def view(self, name, key, model, live=()):
         return name.split(".")[-1]
 
     def workflow(self, **options):
         def register(fn):
             self.fn = fn
-            self.policy = options.get("allocation")
+            self.policy = options.get("rules")
             return fn
 
         return register
@@ -2685,10 +2685,10 @@ class App:
         self.life = options["ttl_ms"]
         return lambda fn: fn
 
-    def capacity(self, **options):
+    def pool(self, name, **options):
         return self
 
-    def consume(self, truck, n):
+    def take(self, key, n):
         return n
 
 
@@ -2702,7 +2702,7 @@ class Action:
 
 
 class Until:
-    def __init__(self, source, accept, release):
+    def __init__(self, source, accept, release, timeout_ms=None):
         self.accept = accept
         self.release = release
 
@@ -3036,7 +3036,7 @@ async def decide(ctx, order):
                 "One spot fits. Take it and save the result together."
                 if fit
                 else "The earlier winner used the last spot. Save the fallback and spend nothing.",
-                "room.consume" if fit else "otherwise",
+                "room.take" if fit else "otherwise",
                 2,
             )
         state["decisions"] = results
@@ -3045,7 +3045,7 @@ async def decide(ctx, order):
         yes, no, wait = await app.fn(ctx, order)
         cost = sum(app.policy(order))
         state.update(pending=True, yes=yes, accept=wait.accept, release=wait.release, held=cost, units=0)
-        note("Read the truck limit", "One spot is free. The request fits.", "room.consume", 0)
+        note("Read the truck limit", "One spot is free. The request fits.", "room.take", 0)
         note(
             "Hold the spot",
             "Save the request and the choices under one key. The admission ID here is R1.",
@@ -3125,10 +3125,10 @@ rates = app.view("shop.rates", "zone", Rate)`,
     slots: int
 
 
-trucks = app.view("shop.trucks", "id", Truck)
-room = app.capacity(over=trucks, limit="slots")`
+trucks = app.view("shop.trucks", "id", Truck, live=["slots"])
+room = app.pool("room", over=trucks, limit="slots")`
       const one = `def one_slot(order: Order):
-    yield room.consume(order.truck, 1)`
+    yield room.take(order.truck, 1)`
       const lessons = [
         {
           short: 'One row',
@@ -3389,7 +3389,7 @@ async def dispatch(ctx: Ctx, order: Order) -> str:
             ],
             [
               'Where would an agent fit?',
-              'A model call is one kind of observation. The run_agent helper runs a loop. It gives the model only the tools you allow. A tool can read a row or ask for an action. A shared budget can cap the cost of new calls.',
+              'A model call is one kind of observation. The run_agent helper runs a loop. It gives the model only the tools you allow. A tool can read a row or ask for an action. A shared pool can cap the cost of new calls.',
             ],
             [
               'How long can we use the answer?',
@@ -3400,7 +3400,7 @@ async def dispatch(ctx: Ctx, order: Order) -> str:
           cols: 'id text, due text',
         },
         {
-          short: 'Capacity',
+          short: 'Pools',
           title: 'Two orders, one spot',
           intro:
             'Two workers ask for the last spot on a truck. Both can write at once. Materialize decides which request fits.',
@@ -3412,14 +3412,18 @@ async def dispatch(ctx: Ctx, order: Order) -> str:
           code: `${one}
 
 
-@app.workflow(over=orders, final=True, allocation=one_slot)
+@app.workflow(over=orders, final=True, rules=one_slot)
 async def load(ctx: Ctx, order: Order) -> str:
     return ctx.finalize("booked", otherwise="full")`,
           try: 'Pick a different first ticket to run a fresh race. Then add a spot to the truck after the race.',
           notes: [
             [
               'Where does the limit come from?',
-              'Setup binds room to the slots field of the trucks view. The engine reads that limit at the same pin as each order. A missing limit means wait. A known shortage can give a final answer.',
+              'A pool is something that can run out. Setup ties the pool room to the slots field of the trucks view. The rules in one_slot say what an order takes. Python never sees how much is left. The engine reads the limit when it decides. A missing limit means wait. A known shortage gives the fallback.',
+            ],
+            [
+              'Can an order wait for a spot?',
+              'Yes. Set wait=True next to rules=. The engine keeps the answer and tests it again when room opens up. Python does not run again unless a row it read has changed. The order keeps its place in line, so later orders cannot take its spot. Pass a deadline to finalize to stop waiting. mw.waiting_requests shows what each order waits for.',
             ],
             [
               'What is a final answer?',
@@ -3464,7 +3468,7 @@ replies = app.view("shop.replies", "admission_id", Reply)`,
 
 
 @app.workflow(over=orders, reads=[replies],
-              final=True, allocation=one_slot)
+              final=True, rules=one_slot)
 async def review(ctx: Ctx, order: Order) -> str:
     wait = Until(replies, accept="yes",
                  release={"no": "released"})
@@ -4125,7 +4129,7 @@ ORDER BY row_key;`
  <p>The page runs the Python functions in your browser with MicroPython. Change an input to run the lesson. Pick a trace step to find its code. Use Replay to walk through the last trace. You can edit the first two examples.</p>
  <h3>What is a model here?</h3><p>A small Python model stands in for the SDK and Materialize. It keeps rows in memory and shows the main steps. The SQL tab shows the query and sample rows. No SQL server, WebSocket or real booking service runs on this page. No data leaves the page.</p>
  <p>The model covers the calls in these lessons. Edits can change the Python result. The story still describes the example. Each lesson keeps its own state until you reset it or reload the page.</p>
- <h3>Runtime lessons</h3><p>A small JavaScript model runs the ticket checks. The diagrams and times are examples. The code panels show parts of the engine. Try Python opens a related example with its own inputs.</p><h3>Try the full system</h3><p>Use Run locally for the real SDK, setup SQL and commands for this lesson. The runtime map shows how the full system works.</p>
+ <h3>Runtime lessons</h3><p>These lessons and the runtime map explain the SQL engine. The DDIR runtime replaces its capacity checks with pools, counters and rules that every request shares. A small JavaScript model runs the ticket checks. The diagrams and times are examples. The code panels show parts of the engine. Try Python opens a related example with its own inputs.</p><h3>Try the full system</h3><p>Use Run locally for the real SDK, setup SQL and commands for this lesson. The runtime map shows how the full system works.</p>
  <details><summary>Software and font licenses</summary><pre style="white-space:pre-wrap">${esc($('licenses').textContent)}</pre></details>`,
         )
       }
@@ -4166,7 +4170,7 @@ uv run mz-workflows run lesson:app</pre>
           `
  <p>Start with a row. Read only the keys you need. Then choose how long each decision should last.</p>
  <h3>Keep an answer live</h3><p>Use a plain return for the current answer. Read a key with <code>rows</code>. Use <code>compute</code> to check a helper on its own, and <code>loop</code> to reuse parts of a long job.</p>
- <h3>Save an answer</h3><p>Use <code>step</code> to save a helper’s first valid answer. Use <code>finalize</code> to bind a whole result to its business key. A capacity can limit which choices fit. <code>Until</code> can hold the choice open for a row.</p>
+ <h3>Save an answer</h3><p>Use <code>step</code> to save a helper’s first valid answer. Use <code>finalize</code> to bind a whole result to its business key. A pool can limit which choices fit. <code>Until</code> can hold the choice open for a row.</p>
  <h3>Work with the outside world</h3><p>Use <code>observe</code> to ask a question, <code>maintain</code> to keep a change in place and <code>commit</code> to make it last. Use <code>sleep_until</code> to wake at a deadline.</p>
  <div class="row"><button class="primary" id="restart">Start again</button><button class="outline" id="seeMap">Explore the runtime</button></div>`,
         )

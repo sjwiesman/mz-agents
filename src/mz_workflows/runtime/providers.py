@@ -11,6 +11,7 @@ from mz_workflows import App
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError, decode
 from mz_workflows.sdk.app import encode
+from mz_workflows.sdk.rules import MOST
 
 from .codec import Update
 from .inputs import OBSERVE, SAMPLE, UNDO, Authorize, Command, ProviderReply, Service, Settlement, Slot
@@ -93,8 +94,7 @@ async def deliver(socket: ServerConnection, app: App, events: asyncio.Queue, job
     frame.assignment.CopyFrom(pb.AssignmentId(slot=job.id.slot, epoch=job.id.epoch))
     await socket.send(frame.SerializeToString())
     outcome = decode(await socket.recv(), "outcome", pin=frame).outcome
-    # No usage figure leaves the maximum charge in place. An explicit zero releases all of
-    # the provider reservation.
+    # No usage figure leaves the estimate in place. An explicit zero gives all of it back.
     if outcome.HasField("usage"):
         usage = outcome.usage
         if usage < 0 or (limit >= 0 and usage > limit):
@@ -107,7 +107,8 @@ async def deliver(socket: ServerConnection, app: App, events: asyncio.Queue, job
     else:
         raise ProtocolError("provider needs a definitive reply")
     if kind == SAMPLE:
-        return Settlement(job.id, int(result) if ok else -1)
+        # A count that rules cannot use is no count at all.
+        return Settlement(job.id, count if ok and abs(count := int(result)) <= MOST else -1)
     return Settlement(job.id, ProviderReply(int(ok), result, usage))
 
 

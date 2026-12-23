@@ -109,8 +109,7 @@ set queued = line - (line(job, age) * matched(job, _) |- (job, age));
 --
 -- A question pairs the function with its current arguments. Read both
 -- when the job gets a slot. A provider job is called a service. It acts
--- on a resource such as a shipment. Each separate spending limit for
--- that service has a counter called a budget lane.
+-- on a resource such as a shipment. calls.ddp records what it holds.
 --
 --   selected    Evaluate(A17) -> (2, 9)
 --   assigned    (2, 9) -> (Evaluate(A17), current question)
@@ -123,20 +122,8 @@ let selected = matched | map((job, slot) -> ((), (job, slot)))
 let assigned = selected | join(ready_jobs, (job, (id, v)) -> (id, (job, v)));
 set busy = held + (assigned | map((id, (job, _)) -> (id, job)));
 
--- For a service, reserve every priced lane against this exact assignment.
--- open_costs carries earlier reservations whose calls have yet to finish.
--- A skipped delivery eventually returns its slot and releases its units.
---
---   reservations   service assignment -> (resource, provider cost)
---   outstanding    retained reservations plus actual starts
---
--- A request that cleared its budget but found no worker reserves nothing.
-let reservations = assigned(id, (Service(r), _)) * requested_costs(r, cost)
-    |- (id, (r, cost));
-set outstanding = open_costs + reservations;
-
 -- Place in the program
 --   inputs      slots, held and reply_time describe the worker pool
---   graph, providers and budgets supply demand and requested_costs
+--   graph, providers and calls supply demand
 --   intake and delivery retain the question or offer selected here
 --   dispatch routes the two kinds of assignment to the pump

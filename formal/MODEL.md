@@ -107,12 +107,6 @@ A span composes two adjacent ranges. Only a completed continuation supplies the 
 3. [Freshness](spec/Freshness.tla) checks a successful observation with a finite TTL. It expires at equality. Only a demanded observation with valid earlier guards may refresh. An equal payload can restore the witness. A local seal copies an authorized answer at delivery.
 4. [Life](spec/Life.tla) covers refusal memory, continuous ownership, promotion and compensation. A maintained resource can be released on a current decision omitting it. Promotion requires the same owner and target, elapsed delay and a fresh authorization. It preserves the receipt as permanent. A [saga](../src/mz_workflows/saga.py) compensates only its own successful operations, in reverse order. Reused foreign receipts add nothing to its stack.
 
-## Quota
-
-[Lean](lean/Quota.lean) · [TLC](spec/Quota.tla) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_quota.py)
-
-At the pin, the ceiling is cumulative admitted units plus remaining active capacity. Each successful reservation charges every lane atomically. Skips, lower actual costs and expiry can reduce active usage. Cumulative debits never decrease. This keeps outstanding quotes conservative after refunds and compaction. `safe` states the bound for one lane. The resolver applies it across the whole proposal. TLC interleaves three requests with overlapping lanes, refunds and compaction.
-
 ## History
 
 [SQL](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/history.sql) · [Lean](lean/History.lean) · [TLC](spec/History.tla) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_history.py)
@@ -123,36 +117,19 @@ The [resolver model](spec/Model.tla) can physically retire any complete losing t
 
 Payload retention is a separate obligation. Keep the selected roots and their descendants, including passive edges, open operations, current receipts and refusals, and active charges. Given a retained set closed under child edges, `reachable` proves pruning preserves exactly the reachable graph. The SQL tests exercise which roots and operations the engine actually retains.
 
-## Local allocations
+## Allocations and decisions
 
-[Admission SQL](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/requests.sql) · [Accounting](lean/Capacity.lean) · [Lifecycle](spec/Hold.tla) · [Engine tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_local_actions.py)
+[Rules](../src/mz_workflows/sdk/rules.py) · [Decisions](../src/mz_workflows/runtime/ddp/program/admission.ddp) · [Allocations](../src/mz_workflows/runtime/ddp/program/allocations.ddp) · [TLC lifecycle](spec/Hold.tla) · [TLC resolution](spec/Resolution.tla) · [TLC waiting](spec/Waiting.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_ledger.py)
 
-A maintained or committed allocation action supplies positive unit counts. A partition without a configured price values each unit at 1. A configured price must be a positive integer and revalues existing positions. The confirmed target supplies the previous contributions. Per partition adjustment equals target minus previous. A failed replacement changes no contribution. An exact promotion spends zero, and withdrawing a hold applies the negative of the confirmed target. An authorized inverse has a unique commitment identity and a single access to the resource that owns the inverse. The signed prefix counts these contributions alongside final allocations. A later decrease in supply can produce negative availability without revoking any earlier decision.
+Both follow the rule in [Shared balances](#shared-balances). This section covers what differs.
 
-The combined input feed covers direct views, driver absence, readiness and supply changes. Each closed timestamp installs a synthetic revision before same-time proposals. A version read fences an in-flight decision against an intervening change. Reads of final outputs guard the corresponding decision keys. Receipts and observation fingerprints use resource versions. Inputs that can expire independently or depend on transitive producer authority require additional coverage. The [protocol](../docs/protocol.md#allocation-actions) states the registration restrictions and trust boundary.
+An allocation exists for as long as its workflow asks for it. A new target is tested as if the old one had first been given back, so a resize moves only the difference. A smaller amount always fits, even after the limit has fallen. A failed resize leaves the old target in place. Making a hold permanent moves nothing, and an undo returns everything. A refused hold is tested again at each cut and keeps no place in line. [Hold](spec/Hold.tla) checks replacement, promotion, refusal and withdrawal for two clients and a changing limit. A waiter that stays feasible is served under weak fairness. That is no promise under churn. An allocation that waits instead of failing keeps its place, which gives the stronger claims below.
 
-The resolver theorem uses separate outcomes for skip, deny and accept. A denied transaction enters the survivor history with an empty lane set. Only its selected alternative writes remain visible. The signed checkpoint lemma and the replacement identity apply independently per key. [Hold](spec/Hold.tla) checks two clients, dynamic supply, replacement, promotion, denial and withdrawal. Its usage equals the sum of confirmed contributions. A continuously feasible waiter leaves the feasible waiting state under weak fairness. The overtaking test demonstrates why this gives no guarantee against starvation under churn.
+A decision runs once for a business key. Its rules read only the pinned driver. If its rules make it wait, the engine keeps the proposal and tests it again at each cut. An edit to anything the worker read drops the proposal and runs the worker again, and the workflow keeps its place in line. It gives up the place once its row is confirmed gone. At its deadline it gets the fallback value and adds no penalty. [Waiting](spec/Waiting.tla) checks two workflows that compete for one seat while their rows change, disappear and return.
 
-### Final allocation and conditional publication
+With a review, a decision's takes are held at the price of the grant and its additions give nobody room. The accepting label replaces them with the units at today's price. Any other label drops them. Lean `resolve_hold` checks both outcomes for every price. Acceptance honors the grant and can exceed the limit after a price move. The first eligible label wins. Retractions and later labels leave it unchanged. [Resolution](spec/Resolution.tla) varies unknown labels, ties, replacements, prices and timeouts. A timeout wins over a label at the same time.
 
-[Allocation terms](../src/mz_workflows/sdk/app.py) · [Credit backing](../src/mz_workflows/runtime/ddp/program/admission.ddp) · [TLC accounting](spec/Capacity.tla) · [TLC resolution](spec/Resolution.tla) · [Lean](lean/Model.lean) · [Engine tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_resolution.py)
-
-The policy operates on the authoritative driver of a single final workflow. It groups consumed units N and credited units C by partition. A capacity may credit no more units than it consumes in total. Each partition applies its own price. The registered policy authorizes the transfer. Gross prerequisites exclude the proposal's own credits. Missing supply or an invalid configured price cannot justify a rejection.
-
-For each partition let U be the signed live units, H the fixed value held for pending decisions, P the current price and L the supply. Usage is `U × P + H`. The resolver evaluates a quote `[ΔU, ceiling, ΔH, P]` against earlier surviving contributions. Missing trailing fields default to zero fixed change and unit price one. A null ceiling permits an unconditional signed adjustment.
-
-| Proposal | ΔU | ΔH | Ceiling when N > 0 |
-| --- | ---: | ---: | ---: |
-| Direct decision | N − C | 0 | L − C × P |
-| Admission at price P₀ | 0 | N × P₀ | L |
-| Accept pending decision | N − C | −N × P₀ | None |
-| Release pending decision | 0 | −N × P₀ | None |
-
-For direct decisions the test `(U + N − C) × P + H ≤ L − C × P` is equivalent to `(U + N) × P + H ≤ L`. Credit-only legs have no ceiling. A fresh shortage retains only the typed fallback and spends nothing. Price or supply changes advance the limit version. An intervening conversion or release changes the signed totals tested by the next proposal, including at the same timestamp. The checkpoint stores both sums and the latest decision record.
-
-A conditional admission binds the request, proposed result, authorized view name, acceptance label and typed release alternatives. The [input projection](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/requests.sql) joins pending admissions to unique, ready view rows by admission ID and recognizes only configured text outcomes. For each positive candidate the [relay](../src/mz_workflows/runtime/prefix.py) assigns a separate ticket at the input timestamp. The first winner replaces the pending record and applies the adjustments together. The new record preserves the admission identity, request, projected row and selected answer. Retractions and later candidates leave it unchanged. Only a terminal record appears in final outputs.
-
-The application determines which row is eligible at each timestamp. For example, the [trading projection](../examples/workflows/trading/inputs.sql) admits authorized votes strictly before the deadline and emits expiry at equality. The first eligible vote precedes every timeout even if the relay lags. The hold remains charged until a winner closes. Acceptance honors the original admission and can exceed current room after revaluation. Lean checks valuation in all three states and the ordering inequality. TLC varies unknown labels, ties, replacements, repricing and compaction. [The delayed relay test](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_trading_desk.py) exercises the actual temporal filters.
+The application can also decide when a review expires. For example, the [trading projection](../examples/workflows/trading/inputs.sql) admits authorized votes strictly before the deadline and emits expiry at equality, so the first eligible vote precedes every timeout.
 
 ### Fresh remaining quantities
 
@@ -181,11 +158,53 @@ Lean compiles each imported proof module with warnings treated as errors. [Audit
 
 The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) has a separate suite. Its [witness](spec/Freeze.tla) demonstrates why checking before closure can disagree with a later delivery check. Run `formal/spec/check.sh --research` and `formal/lean/check.sh --research` to check the freeze experiment.
 
+### Shared balances
+
+[Design](../docs/plans/2026-12-22-ledger-admission.md) · [Rule](../src/mz_workflows/runtime/ddp/functions/decide.ddp) · [Lean rule](lean/Ledger.lean) · [Lean waiting](lean/Line.lean) · [TLC rule](spec/Ledger.tla) · [TLC waiting](spec/Line.tla) · [TLC workers](spec/Slots.tla) · [TLC keys and prices](spec/Book.tla) · [TLC rival owners](spec/Contest.tla) · [Tests](../tests/ddir/functions/test_ledger.py)
+
+Final decisions, allocations and provider calls all follow this rule.
+
+A condition is a signed sum of facts and balances that must be at most zero. A positive multiplier reads the high side of a balance and a negative one reads the low side.
+
+| Claim | Checked by |
+| --- | --- |
+| A condition that passes stays true if each hold then settles for all, part or none of its amount | Lean `promise` |
+| A cut with n requests settles within n rounds from any first guess, and its answers are unique | Lean `converges`, `unique` |
+| Dropping everyone behind a request leaves its grant time alone | Lean `no_delay`, TLC `NoDelay` |
+| A request too large for its pool delays nobody | TLC `Harmless` |
+| When all use ends, everything that can fit is granted | TLC `Served` |
+| Only the rule that failed adds its penalty, and the first settlement wins | TLC `Blame`, `Accounting` |
+| A hold with a timeout ends even if its reply is lost | TLC `Drains` |
+| One decision binds a business key, and a later proposal for it leaves no trace | TLC `OneAnswer`, `Quiet` |
+| One owner wins a resource, and a refusal leaves it to the others | TLC `OneWinner`, `Drains` |
+| A final refusal rests on units that somebody has, or on the place of a request that is still in line | TLC `Fair` |
+| A missing or negative price decides nothing, and a hold keeps the price it was granted at | TLC `Known`, `Accounting` |
+| A call that is cleared but finds no worker holds nothing and stays cleared, even if a worker takes a later call first | TLC `StaysClear` |
+| A resize that moves only the difference leaves the whole target within the limit | Lean `resize` |
+
+`no_delay` holds for any number of requests and pools. It numbers requests by their place in line and compares two complete schedules, one of which stops after request m. The key lemma, `beside`, looks at the last request behind a waiting one that still uses the pool. The waiting request already had its reservation when that one was granted, so the two fit together. The theorem assumes the following.
+
+- Places follow arrival times. A deferred request can be passed by anyone who arrives in that time.
+- Every request only takes, waits when short and reserves at once. Additions, other conditions and penalties are outside the theorem.
+- Limits stay fixed, and each request tests the limit of every pool it takes from.
+- What a request uses never rises after its grant. A report cannot exceed the estimate.
+- The time from a grant to its settlement does not depend on other requests.
+
+Every cut goes through the line once, whatever the kind of request. Units that an allocation gives back count before anyone is tested. A call needs a worker as well. If it goes ahead and finds none, it takes nothing, but requests behind it have already been tested as if it did. A call that holds no place yet cannot cause a refusal that way. The request behind it has no answer and is tested again at the next cut. A workflow that reads a final decision learns of it at the next cut, so its own requests join a later line. Rival provider calls compete for a resource as rival allocations do. The first that may start wins it, even if no worker is free yet.
+
+A waiting request leaves the line as soon as a later one takes the resource or key it needs. It held its place until then, so a request between the two can still be refused because of it. One behind both cannot.
+
+The [mixed comparison](../tests/ddir/test_mixed.py) drives the whole program with rival owners of allocations and calls, windows, estimates, shared keys, live amounts, missing numbers, reviews and too few workers. A model that knows only the contract predicts every verdict, reason and balance, and the mirror must accept every row. A price move can still put an approved position over its limit.
+
+TLC runs the waiting rule for every mix of five bundles, three durations and three arrival times for three requests over two pools. The rule fails if nobody reserves, if a request reserves only the pool that is short, if an impossible request reserves, if a reservation binds requests ahead of it, or if finished work keeps its units. Neither tool reads the DDIR program. The tests compare it with a serial interpreter.
+
+The view `mw.waiting_requests` reports these answers and takes no part in them. [waiting.ddp](../src/mz_workflows/runtime/ddp/program/waiting.ddp) reads the verdicts after they are made, and nothing in a decision reads it back.
+
 ### DDIR provider assignments
 
-A resource reservation holds a worker slot and the quoted budget until its
-exact (slot, assignment epoch) completes. A fresh cut checks authority before
-delivery. A skip releases the reservation. Once sent, the actual reply
+A resource reservation holds a worker slot and what the call takes from
+each pool until its exact (slot, assignment epoch) completes. A fresh cut
+checks authority before delivery. A skip releases the reservation. Once sent, the actual reply
 settles even if the owner has left. The resulting hold can then need undo.
 [Dispatch](spec/Dispatch.tla) checks that delayed duplicates cannot free
 a newer assignment. The transport admits one definitive reply per exchange.
@@ -193,14 +212,22 @@ a newer assignment. The transport admits one definitive reply per exchange.
 ### DDIR admission order
 
 At each closed cut, guarded source changes precede proposals. Eligible
-outcomes convert or release prior holds. Fresh final proposals follow in
-ticket order. A page binds all its keys together. A permanent denial
-binds its fallback without charging a lane. A missing report parks the
-request. Local changes follow these decisions. Overlapping local requests
-defer to the first resource key on each partition. Disjoint winners
-commute. Their receipts join any source changes at the next millisecond.
+labels convert or drop prior holds. Requests then go in order of their
+place in line, both new ones and those that already wait. A page binds all its
+keys together. A refusal binds its fallback and posts only the moves of the
+rule that failed. A missing price or limit makes the request wait. Allocations
+and calls stand in the same line. If several
+owners ask for one resource, all of them are tested and the first in line that
+fits wins. The rest start over and hold nothing. A refusal belongs to the owner whose rules failed, and a resource
+settles at most once per cut. An amount that is negative at the moment of the
+decision makes the request wait, like a missing price. So does reading a
+pool whose price is negative, even an empty one. An amount with several live terms is held as
+their sum. Receipts and
+final results reach other workflows with the source changes of the next
+millisecond.
 
 For sampled stock the start pin must cover every retiring settlement on
 that lane. A busy purchase or a later settlement invalidates the whole
-sample. A usable sample retires each covered charge once. Permanent
+sample. A usable sample retires each covered charge once, at the amount that was
+booked. Permanent
 acquisition identity remains separate from the transient charge.

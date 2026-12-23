@@ -1,5 +1,0 @@
-let terms = input "terms" : (Ticket, LegInput);
-let transfer = call check_backing { terms = terms };
-output "legs" = transfer::legs;
-output "backed" = transfer::backed;
-output "unbacked" = transfer::unbacked;

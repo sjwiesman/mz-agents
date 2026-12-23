@@ -28,13 +28,13 @@ struct WireRequest = { kind: int, name: Text, key: Text, target: Text, update: i
 --   final_reads   3 -> ((prices,West), missing bit)
 --
 -- A permanent ticket also carries a proposal, positioned page results,
--- capacity legs and review alternatives. These feed guards and admission
+-- rules and review alternatives. These feed guards and admission
 -- without manufacturing an EndSite for each test case.
 let wire_replies = input "replies" : (Ticket, Owner);
 let wire_final_reads = input "final_reads" : (Ticket, (RowKey, int));
 let wire_proposals = input "proposals" : (Ticket, Proposal);
 let wire_results = input "results" : (Ticket, (int, Json));
-let wire_legs = input "legs" : (Ticket, LegInput);
+let wire_decision_rules = input "decision_rules" : (Ticket, Policy);
 let wire_branches = input "branches" : (Ticket, (Text, Json));
 
 -- Graph tests supply individual answers and read positions. A call cites a
@@ -53,13 +53,13 @@ let wire_ranges = input "ranges" : (Ticket, (Question, Span, BoundaryInput, int)
     | map((t, (q, s, b, gap)) -> (t, (q, s, b, gap, 0)));
 
 -- A declaration and a use have different positions. Keep operation IDs on
--- the uses. Attach acquisition evidence, quantity quotes and prices to the
+-- the uses. Attach acquisition evidence, provider counts and rules to the
 -- question whose proof will replace them.
 let wire_receipt_uses = input "receipt_uses" : ((Ticket, Question, int), (int, Text));
 let wire_intents = input "intents" : (Ticket, (Question, WireIntent));
 let wire_compensations = input "compensations" : (Ticket, (Question, Text, Json, Acquisition));
-let wire_quotes = input "quotes" : (Ticket, (Question, QuoteInput));
-let wire_costs = input "costs" : (Ticket, (Question, Price));
+let wire_stock = input "stock" : (Ticket, (Question, StockInput));
+let wire_rules = input "rules" : (Ticket, (Question, RuleInput));
 
 -- 3. What does the harness observe?
 --

@@ -177,7 +177,7 @@ type Epoch = Millis;
 --
 -- The runtime groups replies processed at the same cut into a batch.
 -- A ticket is a reply's place in that batch. When two proposals ask for
--- the last seat, the lower ticket number gets the first chance to book it.
+-- the last seat at the same time, the lower ticket number gets the first chance.
 --
 -- One driver row can contain a bounded, ordered list of requests. We
 -- call that list a page and each request a member. Suppose the workflow
@@ -213,11 +213,12 @@ struct Owner = { workflow: Text, key: Text };
 struct RowKey = { source: Text, key: Text };
 enum Guard = RowRevision RowKey | Readiness Text;
 
--- A capacity names a limited resource, such as pallet space. Each
--- independently limited part is a partition. A warehouse with ten free
--- spaces in West and none in East has two partitions. A booking against
--- (pallets, East) cannot spend space in (pallets, West).
-struct Partition = { capacity: Text, key: Text };
+-- A pool names something that can run out, such as pallet space. Each key
+-- has its own balance. A partition is one key of a pool whose amount a
+-- provider counts. A warehouse with ten free spaces in West and none in East
+-- has two partitions. A purchase from (pallets, East) cannot use space in
+-- (pallets, West).
+struct Partition = { pool: Text, key: Text };
 
 -- A question names a function and the arguments it was asked to use.
 -- The workflow's top-level call is the root. Its arguments come from
@@ -273,10 +274,10 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --                            |
 --             +--------------+-------------+
 --             v                            v
---     admit final decisions        save calls and receipts
+--     decide who goes ahead        save calls and receipts
 --             |                            |
 --             v                            v
---     update available space       find answers to recompute
+--     update the balances          find answers to recompute
 --             |                            |
 --             +----> work ready to run <---+
 --                            |
@@ -287,7 +288,7 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 -- programs.py lists the shared definitions and the files under program/.
 -- The latter form one program and share the root scope. Each call to a
 -- collection function in functions/ takes named inputs and returns named
--- outputs. For example transfer::legs selects one result of check_backing.
+-- outputs. For example ruling::granted selects one result of decide.
 -- The call runs at the same timestamp as the surrounding rules.
 --
 --   types        Which identities survive a change of data?
@@ -295,13 +296,15 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --   resolver     Have any of those edits occurred since the worker read?
 --   inputs       Which rows and worker slots are usable?
 --   samples      Can a warehouse count have overlapped a purchase?
+--   ledger       What has everyone used, and who goes ahead?
 --   admission    Which decisions can bind, and how does review work?
 --   nodes        Which calls, reads and values belong to this owner now?
 --   receipts     What did a call wait for, read or simply declare?
 --   graph        Which answers can we reuse and which need new work?
 --   providers    What action would bring a resource into agreement?
---   allocations  Which local changes fit, and who can reverse them?
---   budgets      How many external calls can start in a given period?
+--   allocations  What would a local change move, and who can reverse it?
+--   calls        What does an external call need, and what does it use?
+--   waiting      Why is a request still in line?
 --   assignment   Who has waited longest for a free slot?
 --   delivery     Does an offer still hold when the worker can send it?
 --   intake       What facts did the assigned worker finish sending?
@@ -316,7 +319,7 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 -- Three routes through the program
 --
 -- For a shipping quote, follow driving in inputs to evaluations in graph,
--- demand in budgets and assigned in assignment. The evaluate tail starts
+-- demand in calls and assigned in assignment. The evaluate tail starts
 -- the worker. Its reply enters intake and validation. Follow owners through
 -- nodes, then compare completed, standing and live in graph.
 --
@@ -336,9 +339,9 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --   send, skip, transfer       tell a worker how to proceed with an offer
 --   live, standing             usable answer and last completed answer
 --   bindings, releases         permanent decisions and review alternatives
---   balances, history          available capacity and operation records
+--   balances, history          limits, use and operation records
 --   allocations                local results due to enter the next epoch
---   policy_errors, invalid     faults that prevent normal processing
+--   invalid                    faults that prevent normal processing
 --
 --   LOOKUPS
 --   rows, blocked              read a row or determine source readiness

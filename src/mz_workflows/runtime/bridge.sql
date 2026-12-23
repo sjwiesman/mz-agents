@@ -9,7 +9,7 @@ CREATE TABLE mirror (
     kind text, workflow text, row_key text, epoch bigint, encoded text,
     admission text, admitted_at bigint, driver_key text, review_source text,
     accept_label text, request text, status text, proof text, finished_at bigint,
-    supply bigint, price bigint, total bigint, held bigint
+    amount bigint
 );
 
 -- Select the newest version before removing tombstones. Otherwise an old
@@ -112,26 +112,68 @@ SELECT workflow, row_key, body->>'encoded' AS encoded, (body->>'encoded')::jsonb
 FROM final_bindings WHERE status <> 'pending';
 CREATE INDEX final_key ON final_outputs (workflow, row_key);
 
--- The balance and the decision that changed it share one mirror commit.
-CREATE TABLE registrations (prefix text, source text, field text, price_field text);
-CREATE VIEW capacities AS SELECT * FROM registrations;
-CREATE INDEX capacity_key ON capacities (prefix);
+-- Rules read these fields when the engine decides.
+CREATE TABLE live_fields (source text, field text);
 
--- Only live units reprice. A pending reservation keeps its original cost
--- until the reviewer accepts or releases it.
-CREATE VIEW partition_balances AS
-SELECT *, total * price + held AS used, supply - (total * price + held) AS available
+-- The deployment lists its pools. A pool whose limit is a field of a view, or
+-- comes from a provider, has no fixed limit here.
+CREATE TABLE pools (pool text, fixed_limit bigint, priced boolean);
+CREATE TABLE counters (counter text);
+
+-- The balance and the decision that changed it share one mirror commit. Undoing
+-- a hold draws on a balance of its own, which the engine names release:pool/key.
+CREATE VIEW balances AS
+SELECT workflow AS measure, row_key LIKE 'release:%' AS undo,
+       regexp_replace(split_part(row_key, '/', 1), '^release:', '') AS name,
+       substr(row_key, position('/' IN row_key) + 1) AS k, amount
+FROM mirror_heads WHERE kind = 'balances' AND amount IS NOT NULL;
+
+-- used includes held, which is what reviews and running calls might still
+-- take. A pool with a price shows its value now. It has no row while that
+-- price is missing or negative. A key of a pool with a fixed limit appears once
+-- something uses it. undo_used is what undoing holds takes. It has the same
+-- limit and does not lower available.
+CREATE VIEW pool_balances AS
+SELECT pool, pool_key, pool_limit, price, used, held, pool_limit - used AS available, undo_used
 FROM (
-    SELECT workflow AS prefix, row_key AS partition_key, supply::numeric, price::numeric, total::numeric, held::numeric
-    FROM mirror_heads WHERE kind = 'balances' AND supply IS NOT NULL
-) balances;
+    SELECT name AS pool, k AS pool_key, priced,
+           coalesce(fixed_limit, max(amount) FILTER (WHERE measure = 'limit'))::numeric AS pool_limit,
+           max(amount) FILTER (WHERE measure = 'price') AS price,
+           coalesce(max(amount) FILTER (WHERE measure = 'used' AND NOT undo), 0)::numeric AS used,
+           coalesce(max(amount) FILTER (WHERE measure = 'held' AND NOT undo), 0)::numeric AS held,
+           coalesce(max(amount) FILTER (WHERE measure = 'used' AND undo), 0)::numeric AS undo_used
+    FROM balances JOIN pools ON pool = name GROUP BY name, k, fixed_limit, priced
+) totals
+WHERE pool_limit IS NOT NULL AND (NOT priced OR price >= 0);
+CREATE INDEX pool_key_idx ON pool_balances (pool, pool_key);
 
-CREATE VIEW capacity_balances AS
-SELECT prefix || partition_key AS k, supply, price, total, held, used, available
-FROM partition_balances;
-CREATE INDEX balance_key ON capacity_balances (k);
+CREATE VIEW counter_values AS
+SELECT counter, k AS counter_key, amount AS n
+FROM balances JOIN counters ON counter = name WHERE measure = 'used';
+CREATE INDEX counter_key_idx ON counter_values (counter, counter_key);
 
-CREATE VIEW capacity_usage AS
-SELECT c.source, c.field, b.partition_key, b.supply, b.used, b.available
-FROM partition_balances b JOIN capacities c USING (prefix);
-CREATE INDEX usage_key ON capacity_usage (source, field, partition_key);
+-- One row for each reason a request is still waiting.
+--
+--   balance   a pool is short, or a counter is too high. needs is what the
+--             request would take
+--   field     a live field of a view does not satisfy a rule
+--   missing   a price or limit has no value
+--   worker    nothing but a free worker
+--
+-- place orders the line. If available covers needs, a request with an earlier
+-- place holds the difference. A decision has no action. undo marks what
+-- undoing a hold or a booking draws on. Its available is what is left for that.
+CREATE VIEW waiting_requests AS
+SELECT request, workflow, row_key, action, action_key, undo, reason, name, needs,
+       CASE WHEN undo THEN pool_limit - undo_used ELSE available END AS available, place
+FROM (
+    SELECT workflow AS request, encoded::jsonb->'owner'->>0 AS workflow, encoded::jsonb->'owner'->>1 AS row_key,
+           nullif(encoded::jsonb->>'action', '') AS action, nullif(encoded::jsonb->>'action_key', '') AS action_key,
+           encoded::jsonb->>'reason' AS reason, nullif(regexp_replace(encoded::jsonb->>'name', '^release:', ''), '') AS name,
+           encoded::jsonb->>'name' LIKE 'release:%' AS undo,
+           nullif((encoded::jsonb->>'needs')::bigint, 0) AS needs,
+           nullif((encoded::jsonb->>'place')::bigint, 0) AS place
+    FROM mirror_heads WHERE kind = 'waiting' AND encoded IS NOT NULL
+) waits
+LEFT JOIN pool_balances ON name = pool || '/' || pool_key AND reason = 'balance';
+CREATE INDEX waiting_idx ON waiting_requests (workflow, row_key);

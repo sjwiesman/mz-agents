@@ -3,9 +3,9 @@ import Graph
 import Loops
 import Effects
 import History
-import Quota
-import Capacity
 import Reconciliation
+import Ledger
+import Line
 
 namespace MzAgents.Resolver
 
@@ -85,17 +85,7 @@ theorem clean (net held charged covered overlap : Int)
 
 end MzAgents.Reconciliation
 
-namespace MzAgents.Capacity
-
-/-- A transfer checks the gross requirement even when it also credits
-    the very same partition. -/
-theorem gross (units held need credit price limit : Int) :
-    (units + (need - credit)) * price + held ≤ limit - credit * price ↔
-      (units + need) * price + held ≤ limit := by
-  rw [show units + (need - credit) = units + need - credit by omega, Int.sub_mul]
-  omega
-
-theorem unpriced (units : Int) : units * 1 = units := Int.mul_one units
+namespace MzAgents.Ledger
 
 /-- Both outcomes remove the original hold. Acceptance additionally
     installs the net live units at the current price. -/
@@ -111,7 +101,7 @@ theorem precedes_timeout (row deadline timeout : Nat)
     (early : row < deadline) (due : deadline ≤ timeout) : row < timeout := by
   omega
 
-end MzAgents.Capacity
+end MzAgents.Ledger
 
 namespace MzAgents.Assignment
 
@@ -152,11 +142,7 @@ theorem stale_reply (slot old current : Nat) (later : old < current) :
 
 end MzAgents.Assignment
 
-namespace MzAgents.Capacity
-
-/-- Local replacements charge the difference. Promotion costs zero. -/
-theorem replaceUnits (other old target : Int) :
-    (other + old) + (target - old) = other + target := by omega
+namespace MzAgents.Reconciliation
 
 /-- Every charge retired by a clean sample settled by its start pin. -/
 theorem cleanSample (pin : Nat) (outstanding : Nat → Prop)
@@ -167,7 +153,7 @@ theorem cleanSample (pin : Nat) (outstanding : Nat → Prop)
   intro h
   exact clean ⟨t, ht, h⟩
 
-end MzAgents.Capacity
+end MzAgents.Reconciliation
 
 namespace MzAgents.Assignment
 

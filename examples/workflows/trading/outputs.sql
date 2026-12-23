@@ -54,9 +54,8 @@ SELECT i.symbol, i.company, i.reference_price, i.threshold, i.ceiling, i.window_
        coalesce(h.shares * b.price - h.basis, 0) AS unrealized,
        coalesce(h.basis - h.cash_spent, 0) AS realized
 FROM upstream.instruments i
-JOIN mw.capacities c ON c.source = 'app.limits'
-JOIN mw.capacity_balances b ON b.k = c.prefix || i.symbol || '/buy'
-JOIN mw.capacity_balances s ON s.k = c.prefix || i.symbol || '/sell'
+JOIN mw.pool_balances b ON b.pool = 'room' AND b.pool_key = i.symbol || '/buy'
+JOIN mw.pool_balances s ON s.pool = 'room' AND s.pool_key = i.symbol || '/sell'
 LEFT JOIN app.holdings h ON i.symbol = h.symbol;
 
 CREATE INDEX ON app.positions (symbol);

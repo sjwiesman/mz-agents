@@ -1,12 +1,13 @@
 """Accounting authority is derived from deployment and the pinned driver."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import BaseModel
 
 from examples.workflows.trading.app import Trade, app as trading
-from mz_workflows import App, Ctx, FinalPage, Until
+from mz_workflows import App, Ctx, FinalPage, Until, wait_for
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.evidence import final_values
@@ -19,40 +20,45 @@ class Item(BaseModel):
     price: int
 
 
-def test_registered_credit_terms():
+def test_only_a_single_final_takes_rules():
     app = App("inventory")
-    source = app.view("app.stock", "sku", Item)
-    stock = app.capacity(over=source, limit="units", price="price")
-    with pytest.raises(ValueError, match="valuation"):
-        app.capacity(over=source, limit="units")
-    cash = app.capacity(over=source, limit="price")
+    source = app.view("app.stock", "sku", Item, live=["units", "price"])
+    stock = app.pool("stock", over=source, limit="units", price="price")
+    drawers = app.pool("drawers", limit=3, reusable=True)
 
     def transfer(row: Item):
-        yield stock.consume("A", row.units)
-        yield stock.credit("B", row.price)
-
-    def mix(row: Item):
-        yield stock.consume("A", row.units)
-        yield cash.credit("B", row.units)
+        yield stock.take("A", row.units)
+        yield stock.add("B", row.price)
 
     async def send(ctx: Ctx, row: Item) -> str:
         return ctx.finalize("ok", otherwise="short")
 
     with pytest.raises(ValueError, match="single final"):
-        app.workflow(over=source, allocation=transfer)
+        app.workflow(over=source, rules=transfer)
     with pytest.raises(ValueError, match="single final"):
-        app.workflow(over=source, allocation=transfer, final=FinalPage(items="lines", key="id", limit=4))
-    with pytest.raises(ValueError, match="integer price"):
-        app.capacity(over=source, limit="price", price="missing")
-    for policy in (transfer, mix):
-        send.__name__ = policy.__name__
-        fn = app.workflow(over=source, final=True, allocation=policy)(send)
-        terms = app.requirements(fn, Item(units=4, price=5).model_dump_json())
-        assert terms == (stock.consume("A", 4), stock.credit("B", 5) if policy is transfer else cash.credit("B", 4))
+        app.workflow(over=source, rules=transfer, final=FinalPage(items="lines", key="id", limit=4))
+    fn = app.workflow(over=source, final=True, rules=transfer)(send)
+    raw = Item(units=4, price=5).model_dump_json()
 
-    fn = app.functions["transfer"]
-    legs = app.requirements(fn, Item(units=4, price=4).model_dump_json())
-    assert legs == (stock.consume("A", 4), stock.credit("B", 4))
+    def moves(*review) -> list[tuple]:
+        policy = app.decision_policy(fn, raw, *review)
+        assert policy
+        return sorted((t.event, t.name, t.units) for t in policy.terms if t.event and t.units and "/" in t.name)
+
+    # Without a review the units move at the grant. With one they are held until a label lands.
+    assert {(name, n) for event, name, n in moves() if event == "grant"} == {("stock/A", 4), ("stock/B", -5)}
+    reviewed = moves("approved", ["rejected"])
+    assert {("held", "stock/A", 4), ("held", "stock/B", -5)} <= set(reviewed)
+    assert not any(event == "grant" for event, _, _ in reviewed)
+
+    def rent(row: Item):
+        yield drawers.take("A", 1)
+
+    send.__name__ = "rent"
+    leased = app.workflow(over=source, final=True, rules=rent)(send)
+    with pytest.raises(ValueError):
+        app.decision_policy(leased, raw)
+    assert app.decision_policy(leased, raw, "approved", ["rejected"])
 
 
 def test_wire_alternatives():
@@ -139,7 +145,64 @@ def test_condition_requires_authorized_view_and_distinct_labels():
         Until(items, "yes", {}),
         Until(statuses, "yes", {"yes": "no"}),
         Until(statuses, "yes", {"": "no"}),
+        Until(statuses, "yes", {"no": "no"}, timeout_ms=5),
+        Until(statuses, "yes", {"expired": "no"}, timeout_ms=0),
+        Until(statuses, "expired", {"no": "no"}, timeout_ms=5),
     ):
         condition = invalid
         with pytest.raises(ProtocolError, match="Until"):
             asyncio.run(evaluate(app, job, exchange))
+
+
+def test_a_waiting_decision():
+    app = App("waiting")
+    items = app.view("app.items", "id", Item, live=["price"])
+    seats, strikes = app.pool("seats", limit=5), app.counter("strikes")
+
+    class Status(BaseModel):
+        outcome: str
+
+    statuses = app.view("app.statuses", "id", Status)
+    when = datetime(2027, 1, 1, tzinfo=UTC)
+
+    def sell(row: Item):
+        yield seats.take("A", row.units)
+        yield wait_for(items.live("A").price <= 9)
+
+    def fine(row: Item):
+        yield seats.take("A", row.units).otherwise(strikes.add("A"))
+
+    @app.workflow(over=items, reads=[statuses], final=True, rules=sell, wait=True, defer_ms=7, reserve_after_ms=None)
+    async def sale(ctx: Ctx, row: Item) -> str:
+        review = Until(statuses, accept="yes", release={"expired": "late"}, timeout_ms=50)
+        return ctx.finalize("sold", otherwise="gone", pending=review, deadline=when + timedelta(microseconds=1))
+
+    raw = Item(units=4, price=5).model_dump_json()
+    policy = app.decision_policy(sale, raw)
+    assert policy and (policy.defer_ms, policy.reserve_ms) == (7, -1)
+    assert not any(term.event == "refuse" for term in policy.terms)
+
+    trace = terminal(app, pb.Invoke(owner="sale:A", fn="sale", args=raw)).final
+    assert (trace.deadline_ms, trace.pending.timeout_ms) == (int(when.timestamp() * 1000) + 1, 50)
+    final_values(sale, trace, raw)
+    trace.deadline_ms = 0
+    with pytest.raises(ProtocolError, match="deadline"):
+        final_values(sale, trace, raw)
+    trace.ClearField("deadline_ms")
+    for invalid in (0, -1):
+        trace.pending.timeout_ms = invalid
+        with pytest.raises(ProtocolError, match="pending"):
+            final_values(sale, trace, raw)
+
+    async def late(ctx: Ctx, row: Item) -> str:
+        return ctx.finalize("sold", deadline=when)
+
+    with pytest.raises(ValueError, match="place in line"):
+        app.workflow(over=items, final=True, wait=True)
+    app.workflow(over=items, final=True)(late)
+    with pytest.raises(ProtocolError, match="deadline"):
+        terminal(app, pb.Invoke(owner="late:A", fn="late", args=raw))
+    late.__name__ = "strict"
+    strict = app.workflow(over=items, final=True, rules=fine, wait=True)(late)
+    with pytest.raises(ValueError, match="otherwise"):
+        app.decision_policy(strict, raw)

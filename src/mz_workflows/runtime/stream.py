@@ -9,29 +9,27 @@ from websockets.asyncio.server import ServerConnection
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import MAX_BATCH, MAX_FACTS, ProtocolError, decode, reply
-from mz_workflows.runtime.evidence import Policy, canonical_result, final_values
+from mz_workflows.runtime.evidence import Policies, Policy, canonical_result, final_values
 from mz_workflows.runtime.spans import check_question
 from mz_workflows.saga import Acquisition
 from mz_workflows.sdk.app import App, Function, encode
-from mz_workflows.sdk.policy import Quotes
 from mz_workflows.sdk.spans import SPAN, Boundary, Span, scope
 
 from .codec import Change, Term, Update
 from .inputs import (
+    COMMIT,
     OBSERVE,
     BoundaryInput,
     Completion,
     DeclarationInput,
     Evaluation,
     Intent,
-    LegInput,
     NodeInput,
-    Price,
     Question,
-    QuoteInput,
     ReadInput,
     Reference,
     RowAnswer,
+    RuleInput,
     Stage,
     StepAnswer,
     UseSite,
@@ -236,30 +234,17 @@ class Stream:
         await self.emit("read", ReadInput(pos, request.source, request.key, row.value, row.blocked))
         return pb.Values(read_id=pos + 1, payload=row.value or None, blocked=bool(row.blocked))
 
-    async def prices(self, intent: Intent, quotes: Quotes):
-        for lane, (budget, bucket, units) in quotes.items():
-            req = intent.request
-            await self.emit(
-                "price", Price(intent.resource, req.kind, req.target, (int(lane == "provider"), budget, bucket), units)
-            )
+    async def rules(self, intent: Intent, policies: Policies):
+        for kind, policy in policies:
+            await self.emit("rule", RuleInput.of(intent.resource, kind, intent.request.target, policy))
 
     async def declare(self, frame: Grant, declaration: pb.Declaration):
         binding = self.policy.bind(frame.fn, declaration, frame.site())
         intent = frame.declarations[self.sequence] = binding.intent
         await self.emit("intent", intent)
-        await self.prices(intent, binding.quotes)
-        for i, term in enumerate(binding.allocation or ()):
-            await self.emit(
-                "quote",
-                QuoteInput(
-                    i,
-                    intent.resource,
-                    intent.request.target,
-                    (term.capacity.prefix, term.key),
-                    term.units,
-                    binding.provider_resource,
-                ),
-            )
+        await self.rules(intent, binding.policies)
+        for stock in binding.stock:
+            await self.emit("stock", stock)
 
     async def group(self, frame: Grant, request: pb.Fetch) -> pb.Values:
         if len(set(request.effects)) != len(request.effects) or len(request.effects) + len(request.observations) > 4096:
@@ -317,7 +302,7 @@ class Stream:
                 0 if not record else 1 if record.success else 2,
             )
             await self.emit("observation", (group, intent))
-            await self.prices(intent, q.quotes)
+            await self.rules(intent, q.policies)
         return values
 
     @staticmethod
@@ -371,11 +356,12 @@ class Stream:
     async def final(self, frame: Grant, final: pb.Final):
         values = final_values(frame.fn, final, frame.raw)
         pending = final.pending
-        await self.emit("proposal", (uuid4().hex, len(values), pending.source, pending.accept, final.otherwise))
+        site = (pending.source, pending.accept, final.otherwise, final.deadline_ms, pending.timeout_ms)
+        await self.emit("proposal", (uuid4().hex, len(values), *site))
         for i, value in enumerate(values, 1):
             await self.emit("item", (i, value))
-        for i, leg in enumerate(self.policy.app.requirements(frame.fn, frame.raw) or ()):
-            await self.emit("leg", LegInput(i, (leg.capacity.prefix, leg.key), leg.units, int(leg.credit)))
+        if policy := self.policy.app.decision_policy(frame.fn, frame.raw, pending.accept, pending.release):
+            await self.emit("rule", RuleInput.of("", COMMIT, "", policy))
         for branch in pending.release.items():
             await self.emit("branch", branch)
 

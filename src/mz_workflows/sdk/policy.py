@@ -1,10 +1,13 @@
 """Provider contracts shared by registration, evidence verification and dispatch."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from inspect import isasyncgenfunction, iscoroutinefunction
 from typing import Any, get_args, get_origin
 
 from pydantic import TypeAdapter
+
+from mz_workflows.sdk.rules import MOST, Rule
 
 
 class ObservationFailed(Exception):
@@ -26,43 +29,42 @@ def receipt_type(annotation: Any) -> Any:
 
 
 def integer(value: int, *, minimum: int = 0) -> int:
-    if type(value) is not int or not minimum <= value < 2**63:
-        raise ValueError("expected a nonnegative bigint in range")
+    if type(value) is not int or not minimum <= value <= MOST:
+        raise ValueError(f"expected a whole number from {minimum} to 10**15")
     return value
 
 
 @dataclass(frozen=True)
-class Budget:
-    """Names share rolling capacity. Partition and units are pure functions of the request."""
+class RuleSet:
+    """What a request needs before it can go ahead, and its place in line."""
 
-    name: str
-    limit: int
-    window_ms: int
-    partition: Callable[..., str] = lambda owner, *args: ""
-    units: Callable[..., int] = lambda *args: 1
+    policy: Callable[..., Iterable[Rule]] | None = None
+    defer_ms: int = 0
+    reserve_after_ms: int | None = 0
+    wait: bool = False
 
     def __post_init__(self):
-        if not self.name:
-            raise ValueError("a budget name is required")
-        integer(self.limit, minimum=1)
-        integer(self.window_ms, minimum=1)
+        integer(self.defer_ms)
+        if self.reserve_after_ms is not None:
+            integer(self.reserve_after_ms)
+        if self.policy is None:
+            if self.wait or self.defer_ms or self.reserve_after_ms != 0:
+                raise ValueError("a place in line needs rules")
+        elif not callable(self.policy) or iscoroutinefunction(self.policy) or isasyncgenfunction(self.policy):
+            raise ValueError("rules must be a synchronous function")
+
+    @property
+    def line(self) -> dict[str, Any]:
+        """Where a request with these rules stands in line."""
+        return {"defer_ms": self.defer_ms, "reserve_after_ms": self.reserve_after_ms}
+
+    @property
+    def signature(self) -> list:
+        """Changing these needs a new deployment, like any other registered contract."""
+        return [getattr(self.policy, "__qualname__", None), self.defer_ms, self.reserve_after_ms, self.wait]
 
 
-# A provider quote and a business charge can share a budget name. Each
-# lane has its own capacity and occurs at most once in a single request.
-type Quotes = dict[str, tuple[str, str, int]]
-
-
-def quotes(owner: str, *args: Any, budget: Budget | None = None, calls: Budget | None = None) -> Quotes:
-    charges = {}
-    for lane, limit in (("business", budget), ("provider", calls)):
-        if limit is None:
-            continue
-        bucket = limit.partition(owner, *args)
-        if not isinstance(bucket, str):
-            raise ValueError("budget partitions must be text")
-        charges[lane] = (limit.name, bucket, integer(limit.units(*args)))
-    return charges
+NO_RULES = RuleSet()
 
 
 @dataclass(eq=False)
@@ -74,4 +76,4 @@ class Observable[R]:
     result: TypeAdapter[R]
     ttl_ms: int | None
     timeout_ms: int
-    calls: Budget | None
+    rules: RuleSet = NO_RULES

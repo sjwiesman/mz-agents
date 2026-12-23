@@ -66,6 +66,7 @@ impl<Tr: TraceReader> TraceReader for TraceAgent<Tr> {
         self.trace.borrow_mut().trace.spans_through(frontier)
     }
     fn map_spans<F: FnMut(&Span<Tr::Time, Tr::Batch>)>(&self, f: F) { self.trace.borrow().trace.map_spans(f) }
+    fn read_upper(&self, target: &mut Antichain<Tr::Time>) { self.trace.borrow().trace.read_upper(target) }
 }
 
 impl<Tr: TraceReader> TraceAgent<Tr> {
@@ -112,7 +113,10 @@ impl<Tr: TraceReader> TraceAgent<Tr> {
         // create a new queue for progress and batch information.
         let mut new_queue = VecDeque::new();
 
-        // add the existing batches from the trace
+        // Stamp the entire initial history, including empty spans. A late reader may
+        // inherit a physical hold at the end of this history. If the last span is empty
+        // and merges away before the reader runs, the preceding batch's upper is no
+        // longer a valid trace cut. Deliver the upper of the empty span as well.
         let mut upper = None;
         self.trace
             .borrow_mut()
@@ -130,7 +134,16 @@ impl<Tr: TraceReader> TraceAgent<Tr> {
 
         // wraps the queue in a ref-counted ref cell and enqueue/return it.
         if let Some(queue) = self.queues.upgrade() {
-            queue.borrow_mut().push(Rc::downgrade(&reference));
+            let mut queue = queue.borrow_mut();
+            // The writer prunes dropped listeners only when it inserts a span. Prune here too, so an
+            // idle trace with many short-lived readers stays bounded. Pruning only when the list is
+            // full, and then leaving room for as many again, keeps registration amortized constant.
+            if queue.len() == queue.capacity() {
+                queue.retain(|listener| listener.strong_count() > 0);
+                let live = queue.len();
+                queue.reserve(live);
+            }
+            queue.push(Rc::downgrade(&reference));
         }
         reference.0.activate();
         reference
@@ -300,7 +313,7 @@ impl<Tr: TraceReader+'static> TraceAgent<Tr> {
                                     capabilities.downgrade(&frontier.borrow()[..]);
                                 },
                                 TraceReplayInstruction::Span(batch, hint) => {
-                                    if !hint.is_empty() && batch.has_updates() {
+                                    if !hint.is_empty() {
                                         let delayed = capabilities.delayed_stamp(&hint);
                                         output.session(&delayed).give(batch);
                                     }
@@ -439,7 +452,7 @@ impl<Tr: TraceReader+'static> TraceAgent<Tr> {
                                         }
                                     },
                                     TraceReplayInstruction::Span(batch, hint) => {
-                                        if !hint.is_empty() && batch.has_updates() {
+                                        if !hint.is_empty() {
                                             let delayed = capabilities.delayed_stamp(&hint);
                                             let wrapped = Span::new(
                                                 batch.desc,

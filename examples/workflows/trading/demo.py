@@ -17,7 +17,7 @@ async def main():
             demo.db.execute("INSERT INTO sim.orders (id, symbol, quantity) VALUES (%s, 'ABC', %s)", (key, quantity))
 
         def balances():
-            return dict(demo.rows("SELECT partition_key, available FROM capacity_usage"))
+            return dict(demo.rows("SELECT pool_key, available FROM pool_balances"))
 
         async def expect(key, value):
             async with asyncio.timeout(45):

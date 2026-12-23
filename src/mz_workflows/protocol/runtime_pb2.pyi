@@ -159,7 +159,7 @@ class Reference(_message.Message):
     def __init__(self, position: _Optional[int] = ..., occurrence: _Optional[str] = ...) -> None: ...
 
 class Until(_message.Message):
-    __slots__ = ("source", "accept", "release")
+    __slots__ = ("source", "accept", "release", "timeout_ms")
     class ReleaseEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -170,20 +170,24 @@ class Until(_message.Message):
     SOURCE_FIELD_NUMBER: _ClassVar[int]
     ACCEPT_FIELD_NUMBER: _ClassVar[int]
     RELEASE_FIELD_NUMBER: _ClassVar[int]
+    TIMEOUT_MS_FIELD_NUMBER: _ClassVar[int]
     source: str
     accept: str
     release: _containers.ScalarMap[str, str]
-    def __init__(self, source: _Optional[str] = ..., accept: _Optional[str] = ..., release: _Optional[_Mapping[str, str]] = ...) -> None: ...
+    timeout_ms: int
+    def __init__(self, source: _Optional[str] = ..., accept: _Optional[str] = ..., release: _Optional[_Mapping[str, str]] = ..., timeout_ms: _Optional[int] = ...) -> None: ...
 
 class Final(_message.Message):
-    __slots__ = ("result", "otherwise", "pending")
+    __slots__ = ("result", "otherwise", "pending", "deadline_ms")
     RESULT_FIELD_NUMBER: _ClassVar[int]
     OTHERWISE_FIELD_NUMBER: _ClassVar[int]
     PENDING_FIELD_NUMBER: _ClassVar[int]
+    DEADLINE_MS_FIELD_NUMBER: _ClassVar[int]
     result: str
     otherwise: str
     pending: Until
-    def __init__(self, result: _Optional[str] = ..., otherwise: _Optional[str] = ..., pending: _Optional[_Union[Until, _Mapping]] = ...) -> None: ...
+    deadline_ms: int
+    def __init__(self, result: _Optional[str] = ..., otherwise: _Optional[str] = ..., pending: _Optional[_Union[Until, _Mapping]] = ..., deadline_ms: _Optional[int] = ...) -> None: ...
 
 class Transition(_message.Message):
     __slots__ = ("stopped", "end", "state")

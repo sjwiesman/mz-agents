@@ -1,0 +1,120 @@
+-- Why is this request still waiting?
+--
+-- Someone looks at an order that has not moved for an hour. ledger.ddp knows
+-- why, but its verdicts disappear with the cut. This file turns them into rows that an application can query. Nothing here affects a decision.
+--
+-- West has 10 seats and 8 are in use. Four requests are left over.
+--
+--   request   rules                          why it waits
+--   sale      take 3 seats                   balance   seats/West      needs 3
+--   pay       wait until the rate is <= 120  field     rates.ask/EUR
+--   group     take seats in East             missing   halls.seats/East
+--   call      none, but no worker is free    worker
+--
+-- One more reason is never, for a rule that compares constants and fails.
+
+-- 1. Who was left over?
+--
+-- A refused hold is not in the list. It has its answer.
+--
+--   left_over     request -> ()
+--   their_rules   request -> one of its rules
+let left_behind = ruling::waiting + ruling::unknown;
+let their_rules = rules_now(p, rule) * left_behind(p, _) |- (p, rule);
+
+-- 2. Which balance or field stopped it?
+--
+-- The verdicts say how far each condition was from passing. Drop the number.
+-- It moves whenever anyone else is served, and each change would rewrite the
+-- row of every request in line. A condition that reads a balance is about
+-- that balance, and any other is about the fields it reads. So is an amount
+-- that is below zero.
+--
+--   terms_failing    (request, condition) -> (part, name)
+--   short_balances   (request, account) -> ()
+--   short_fields     (request, field) -> ()
+let failing_now = (ruling::reasons | map((p, (c, _)) -> ((p, c), ()))) + (terms::negative | map((p, c) -> ((p, c), ()))) | distinct;
+let terms_by_condition = their_rules | filter((_, rule : Rule) -> (rule.part, 1) le)
+    | map((p, rule : Rule) -> ((p, rule.condition), (rule.part, rule.name)));
+let terms_failing = terms_by_condition(k, v) * failing_now(k, _) |- (k, v);
+let about_something = terms_failing | filter((_, (_, name)) -> (name len, 0) gt) | map((k, _) -> (k, ())) | distinct;
+let about_balances = terms_failing(k, (1, a)) |- (k, a);
+let short_balances = about_balances | map(((p, _), a) -> ((p, a), ())) | distinct;
+let short_fields = terms_failing(k, (0, name)) * !about_balances(k, _) |- (k, name)
+    | filter((_, name) -> (name len, 0) gt) | map(((p, _), name) -> ((p, name), ())) | distinct;
+
+--   hopeless   request -> () if a condition compares nothing but constants
+--
+-- The live parts of a rule can cancel out, such as what is left of a pool less
+-- what is left of the same pool. Nothing that happens later can make it pass.
+let hopeless = failing_now((p, c), _) * left_behind(p, _) * !about_something((p, c), _) |- (p, ()) | distinct;
+
+--   units_wanted   (request, account) -> what it would take from that account
+--
+-- A request that only reads a counter takes nothing from it and needs 0. The
+-- amount depends on its own rules and prices, so it stays put while others
+-- come and go.
+let wanted_moves = terms::moves | filter((_, (cause, _, side, _)) -> ((cause, (1, 0)) eq, (side, 0) eq) all)
+    | map((p, (_, a, _, n)) -> ((p, a), n));
+let units_wanted = wanted_moves(k, n) * short_balances(k, _) |- (k, n) | sum;
+let why_balance = units_wanted + (short_balances(k, _) * !units_wanted(k, _) |- (k, 0));
+
+-- 3. Which number is nobody supplying?
+--
+-- A rule can cite a field in a test, or as the price of something it takes.
+-- The usage of a call arrives later and is not missing.
+--
+--   numbers_cited    field -> request
+--   missing_number   (request, name) -> ()
+let numbers_cited = (their_rules | filter((_, rule : Rule) -> (rule.part, 0) eq) | map((p, rule : Rule) -> (rule.name, p)))
+    + (their_rules | filter((_, rule : Rule) -> ((rule.part, 1) gt, (rule.rate, "@usage") ne) all)
+        | map((p, rule : Rule) -> (rule.rate, p)));
+let missing_number = numbers_cited(name, p) * !facts(name, _) |- ((p, name), ()) | distinct;
+
+-- 4. Is it only waiting for a worker?
+--
+-- A call whose rules pass, or that has none, still needs a free worker.
+--
+-- Rivals of a call that got no worker have to wait for the same worker.
+let short_staffed = ready_calls(r, _) * !started(r, _) |- (r, ());
+let call_applicants = offers | map((k : Applicant, _) -> (k.resource, k inject Calling));
+let unstaffed = call_applicants(r, p) * short_staffed(r, _) * !left_behind(p, _) |- (p, ());
+
+-- 5. Whose request is it?
+--
+--   request_names   request -> (lasting name, owner, action, action key)
+--   request_places  request -> its place, 0 for a call that is not in line
+--
+-- A bid is named by its proposal. All members of a page wait together under one
+-- name. Several owners can wait for one resource, so an allocation or a call is
+-- named by its resource and owner. The resource is a digest and the workflow an
+-- identifier, so a colon in the key is never ambiguous. A refused hold has no
+-- name here, which keeps it out of the list even while nobody could decide it
+-- again.
+let request_names = (entries(b, v) * left_bids(b, _) |- (b, v)
+        | map((b, v : Entry) -> (b inject Proposed, (v.id, v.body.owner, "", ""))) | distinct)
+    + ((local_offers | map((k, offer) -> (k, (k inject Allocating, offer))))
+        + (offers | map((k, offer) -> (k, (k inject Calling, offer)))) | map((k : Applicant, (p, offer : Offer)) ->
+        let who = ((k.owner.workflow, ":") append, k.owner.key) append in
+        (p, (((k.resource, ":") append, who) append, k.owner, offer.request.name, offer.request.key))));
+let request_places = places + (offers(k, _) * !call_line(k, _) |- (k inject Calling, 0));
+
+--   why_waiting   request -> (reason, name, units needed)
+--   waiting       (lasting name, reason:name) -> what the mirror publishes
+--
+-- A pool can have the same name as a live field, and one request can be short
+-- of the one and wait for the other. The reason keeps their rows apart.
+let why_waiting = (why_balance | map(((p, a), n) -> (p, ("balance", a, n))))
+    + (short_fields | map(((p, name), _) -> (p, ("field", name, 0))))
+    + (missing_number | map(((p, name), _) -> (p, ("missing", name, 0))))
+    + (hopeless | map((p, _) -> (p, ("never", "", 0))))
+    + (unstaffed | map((p, _) -> (p, ("worker", "", 0))));
+output "waiting" = why_waiting | join(request_names, (p, (why, who)) -> (p, (why, who)))
+    | join(request_places, (_, (((reason, name, n), (id, owner, action, key)), at)) ->
+        ((id, ((reason, ":") append, name) append), (owner, action, key, reason, name, n, at)));
+
+-- Place in the program
+--   ledger                          supplies the verdicts, rules and places
+--   admission, allocations, calls   name each request and its owner
+--   pump                            publishes the rows with the balances
+--   bridge.sql                      serves them as waiting_requests

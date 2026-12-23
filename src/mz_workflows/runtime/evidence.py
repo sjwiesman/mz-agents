@@ -1,29 +1,31 @@
 """Validate application values and compute trusted terms for one authorized site."""
 
 import json
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.sdk.app import App, Demand, FinalPage, Function, encode
-from mz_workflows.sdk.policy import Quotes, quotes
+from mz_workflows.sdk.app import Action, App, FinalPage, Function, encode
+from mz_workflows.sdk.rules import FACT, Compiled
 
-from .inputs import COMMIT, MAINTAIN, DeclarationInput, Intent
+from .inputs import COMMIT, MAINTAIN, OBSERVE, UNDO, DeclarationInput, Intent, StockInput
+
+# The operation that each policy applies to.
+type Policies = list[tuple[int, Compiled]]
 
 
 class Binding(NamedTuple):
     intent: Intent
-    quotes: Quotes
-    allocation: tuple[Demand, ...] | None = None
-    provider_resource: str = ""
+    policies: Policies
+    stock: list[StockInput]
 
 
 class Observation(NamedTuple):
     fingerprint: str
     name: str
     args: str
-    quotes: Quotes
+    policies: Policies
 
 
 def canonical_result(fn: Function, raw: str):
@@ -36,12 +38,15 @@ def canonical_result(fn: Function, raw: str):
 def final_values(fn: Function, final: pb.Final, driver_args: str) -> list[str]:
     """All possible terminal alternatives must use the declared result schema."""
     fallback = final.otherwise if final.HasField("otherwise") else None
-    if (fallback is not None) != (fn.allocation is not None):
-        raise ProtocolError("missing or unauthorized allocation fallback")
+    if (fallback is not None) != (fn.rules.policy is not None):
+        raise ProtocolError("missing or unauthorized fallback")
+    if final.HasField("deadline_ms") and (fallback is None or final.deadline_ms < 1):
+        raise ProtocolError("invalid decision deadline")
     pending = final.pending if final.HasField("pending") else None
     alternatives = [] if fallback is None else [fallback]
     if pending is not None:
-        if not fn.allows_pending(pending.source, pending.accept, pending.release):
+        timeout_ms = pending.timeout_ms if pending.HasField("timeout_ms") else None
+        if not fn.allows_pending(pending.source, pending.accept, pending.release, timeout_ms):
             raise ProtocolError("invalid pending contract")
         alternatives.extend(pending.release.values())
     for raw in alternatives:
@@ -80,16 +85,39 @@ class Policy:
         ):
             raise ProtocolError("unauthorized promotion")
         delay = declaration.promote_after_ms if declaration.HasField("promote_after_ms") else -1
-        resource, key, costs = action.bind(self.owner, declaration.payload)
+        resource, key, value = action.bind(declaration.payload)
         request = DeclarationInput(
             MAINTAIN if kind == "maintain" else COMMIT, action.name, key, declaration.payload, delay
         )
-        return Binding(
-            Intent(pos, resource, request, 0, ""),
-            costs,
-            allocation=self.app.requirements(action, declaration.payload),
-            provider_resource=digest("resource", [action.applied_by.name, key]) if action.applied_by else "",
-        )
+        policies = self.policies(action, value, request.kind)
+        stock = []
+        if provider := action.applied_by:
+            # The engine counts again once this provider call has settled.
+            applied = digest("resource", [provider.name, key])
+            for name in sorted({term.name for _, policy in policies for term in policy.terms if term.part == FACT}):
+                if name.startswith("@"):
+                    pool, _, part = name[1:].partition("/")
+                    stock.append(StockInput(resource, declaration.payload, pool, part, applied))
+        return Binding(Intent(pos, resource, request, 0, ""), policies, stock)
+
+    def policies(self, action: Action, value: Any, kind: int) -> Policies:
+        """A hold brings the rules for releasing it, because the release can outlive the workflow.
+
+        A saga's inverse follows the rules of the action it undoes. Both draw on balances of
+        their own, so a pool that is used up cannot block them.
+
+        The engine remembers what each allocation holds, so releasing one needs no rules.
+        """
+        if action.local:
+            return [] if action.inverse_of else [(kind, self.app.allocation_policy(action, value))]
+        if forward := action.inverse_of:
+            target = forward.payload.validate_json(value.target, strict=True)
+            found = [(kind, self.app.call_policy(forward, target, release=True))]
+        else:
+            found = [(kind, self.app.call_policy(action, value))]
+            if kind == MAINTAIN:
+                found.append((UNDO, self.app.call_policy(action, value, release=True)))
+        return [(kind, policy) for kind, policy in found if policy]
 
     def question(self, caller: Function, query: pb.Query) -> Observation:
         obs = self.app.observables.get(query.name)
@@ -99,4 +127,5 @@ class Policy:
         if encode(obs.args, args) != query.args:
             raise ProtocolError("noncanonical observation")
         key = digest("observe", [self.app.build, self.owner, obs.name, obs.version, query.args])
-        return Observation(key, obs.name, query.args, quotes(self.owner, *args, calls=obs.calls))
+        policy = self.app.call_policy(obs, *args)
+        return Observation(key, obs.name, query.args, [(OBSERVE, policy)] if policy else [])

@@ -6,21 +6,16 @@ CREATE VIEW policy_rows AS
 SELECT source, k, payload, CASE WHEN source <> '' AND k IS NOT NULL THEN payload::jsonb END AS fields
 FROM input_rows WHERE source <> '' AND k IS NOT NULL;
 
--- Validate the JSON type and the integer range before casting. A bad
--- count cannot become zero supply. A missing configured price cannot
--- take the default for a capacity with no price field.
-CREATE VIEW capacity_fields AS
-SELECT source, k, prefix,
-       CASE WHEN a::text ~ '^[0-9]{1,19}$' AND
-                 (length(a::text) < 19 OR a::text <= '9223372036854775807')
-            THEN a::text::bigint END AS amount,
-       CASE WHEN p::text ~ '^[1-9][0-9]{0,18}$' AND
-                 (length(p::text) < 19 OR p::text <= '9223372036854775807')
-            THEN p::text::bigint END AS price
+-- Validate the JSON type and the range of numbers in rules before casting. There is one
+-- row for each live field that holds a whole number in range. A value
+-- that is missing or malformed leaves the requests that need it waiting.
+CREATE VIEW live_facts AS
+SELECT source, k, field,
+       CASE WHEN CASE WHEN v::text ~ '^-?[0-9]{1,19}$'
+                      THEN v::text::numeric BETWEEN -1000000000000000 AND 1000000000000000 END
+            THEN v::text::bigint END AS n
 FROM (
-    SELECT source, k, prefix, fields -> field AS a,
-           CASE WHEN price_field IS NULL THEN '1'::jsonb ELSE fields -> price_field END AS p
-    FROM policy_rows JOIN registrations USING (source) WHERE field IS NOT NULL
+    SELECT source, k, field, fields -> field AS v FROM policy_rows JOIN live_fields USING (source)
 ) candidates;
 
 -- Keep every position, including malformed members. DDIR checks the
@@ -38,8 +33,7 @@ CREATE VIEW source_events AS
 SELECT 'rows'::text AS channel, source, k, payload, NULL::text AS label,
        NULL::bigint AS n, NULL::bigint AS p FROM input_rows
 UNION ALL
-SELECT 'limits', source, k, prefix, NULL, amount, price
-FROM capacity_fields WHERE amount IS NOT NULL AND price IS NOT NULL
+SELECT 'facts', source, k, '', field, n, NULL::bigint FROM live_facts WHERE n IS NOT NULL
 UNION ALL
 SELECT 'labels', source, k, payload, fields ->> 'outcome', NULL::bigint, NULL::bigint
 FROM policy_rows WHERE jsonb_typeof(fields -> 'outcome') = 'string'

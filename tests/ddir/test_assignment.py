@@ -18,10 +18,13 @@ from mz_workflows.runtime.inputs import (
     NodeInput,
     ProviderReply,
     Question,
+    RuleInput,
     Slot,
 )
 from mz_workflows.runtime.providers import History
 from mz_workflows.runtime.server import pulse, server
+from mz_workflows.sdk.app import App
+from mz_workflows.sdk.rules import call_policy
 from research.ddir.direct import INPUTS, program
 
 
@@ -207,36 +210,40 @@ def test_transfer_after_replacement():
 
 @pytest.mark.parametrize("usage, charged", [(-1, 5), (0, 0), (2, 2)])
 def test_reserved_usage(usage, charged):
-    """Only a provider lane releases unused units. Settlement starts its window."""
+    """Only an estimate gives back what the provider did not use. Settlement starts its window."""
 
     async def run():
-        async with server(
-            program(1) + '\noutput "spent" = spent | map(((kind, name, bucket), n) -> '
-            "((kind enlist unweave .0 head, name, bucket), n));",
-            INPUTS,
-        ) as db:
+        app = App("usage")
+        limits = {name: app.pool(name, limit=10, window_ms=20) for name in ("fixed", "metered")}
+
+        policy = call_policy([limits["fixed"].take("A", 5), limits["metered"].take("A", 5, estimate=True)])
+        spent = (
+            '\noutput "spent" = (opening | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n)))'
+            "\n    + (call_holds | map((_, v) -> v)) | sum;"
+        )
+        async with server(program(1) + spent, INPUTS) as db:
             q = Question("quote", "")
             request = DeclarationInput(MAINTAIN, "hold", "Z", "42", -1)
             rows = [
+                ("constants", Update("", 1)),
                 ("bindings", Update("orders", ("quote", "@quote"))),
                 ("rows", Update(("orders", "Z"), "42")),
                 ("slots", Update(1)),
                 ("capabilities", Update((0, "hold"), (0, -1))),
-                ("budget_policy", Update("calls", (10, 20))),
                 *pulse("done", (1, 0), (), 1),
                 *pulse("replies", 1, ("quote", "Z"), 1),
                 *pulse("returns", 1, (q, NodeInput("42", 0, 0)), 1),
                 *pulse("intents", 1, (q, Intent(0, "stock", request, 0, "")), 1),
             ]
-            for lane in [0, 1]:
-                rows.extend(pulse("costs", 1, (q, ("stock", MAINTAIN, "42", (lane, "calls", ""), 5)), 1))
+            assert policy
+            rows.extend(pulse("rules", 1, (q, RuleInput.of("stock", MAINTAIN, "42", policy)), 1))
             await db.advance(rows)
             await db.advance(pulse("authorize", (1, 1), "send", 2))
             [cmd] = await db.peek("delivery", 2)
             assert isinstance(cmd.value, tuple) and cmd.value[-1] == 5
             await db.advance(settle("stock", 1, ProviderReply(1, "null", usage), 7), 27)
-            for lane, amount in [(0, 5), (1, charged)]:
-                key = (lane, "calls", "")
+            for name, amount in [("fixed", 5), ("metered", charged)]:
+                key = f"{name}/A"
                 assert await db.peek("spent", 6, key) == [Update(key, 5)]
                 assert sum(r.value for r in await db.peek("spent", 26, key) if isinstance(r.value, int)) == amount
                 assert not await db.peek("spent", 27, key)

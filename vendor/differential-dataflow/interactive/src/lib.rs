@@ -9,6 +9,8 @@
 #![warn(unreachable_pub)]
 
 // The IR's vocabulary, and the expression language its slots are written in.
+// Time coordinates, exposed through the server.
+mod coordinate;
 // `Lambda`, `LinearOp`, `Reducer`, `Diff`.
 pub mod ir;
 // `Lambda`, and the registry of host functions: `Function`, `register`, `lookup`.
@@ -41,7 +43,7 @@ pub mod plan;
 // the `Backend` trait and `render_tree` are the crate's own.
 pub mod backend;
 // The columnar runtime. Its public data formats include `container`'s `Updates` and
-// `CorgiContainer`, `chunk::CorgiChunk`, their time columns (`col_times::ColTimes`),
+// `CorgiContainer`, `chunk::CorgiChunk`, their time columns (`times::Times`),
 // `feed::FeedDecoder`, `frame`'s encoders and decoders, and `exchange::GatherPact`.
 // External host kernels implement `corgi::HostKernel` on whole columns in the caller's `corgi::Heap` and register with `lambda::register`.
 pub mod runtime;

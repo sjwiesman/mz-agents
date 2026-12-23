@@ -20,7 +20,7 @@ async def main():
             async with asyncio.timeout(60):
                 while True:
                     result = demo.db.execute("SELECT value FROM workflow_outputs WHERE row_key=%s", (key,)).fetchone()
-                    usage = demo.rows("SELECT supply, used, available FROM capacity_usage")
+                    usage = demo.rows("SELECT pool_limit, used, available FROM pool_balances")
                     if result and usage == [(remaining, 0, remaining)]:
                         break
                     await asyncio.sleep(0.1)

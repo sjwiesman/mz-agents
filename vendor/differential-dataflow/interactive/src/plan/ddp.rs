@@ -436,7 +436,7 @@ impl Printer<'_> {
             Node::Reduce { input, reducer, limit } => {
                 let word = match reducer {
                     Reducer::Expr(l) => {
-                        let input = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, Shape::Int])))]));
+                        let input = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, s.diff])))]));
                         format!("reduce({}{})", limit_text(*limit), self.lambda(l, input)?)
                     }
                 };
@@ -613,6 +613,20 @@ mod tests {
                 assert!(report.compare_final(&plan(&printed)).is_empty(), "{stage:?}: {printed}");
             }
         }
+    }
+
+    #[test]
+    fn concat_flattens_private_inputs_and_keeps_shared_ones() {
+        let text = roundtrip(r#"
+            let a = input 0 : (int, ());
+            let b = input 1 : (int, ());
+            let shared = a + b;
+            let part = b + shared;
+            let more = part + a;
+            output rows = a + more + shared;
+        "#);
+        assert!(text.contains("let shared = a + b;"), "{text}");
+        assert!(text.contains("a + b + shared + a + shared;"), "{text}");
     }
 
     #[test]

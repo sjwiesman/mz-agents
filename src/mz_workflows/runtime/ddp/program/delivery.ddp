@@ -25,7 +25,7 @@
 -- from the current cut enter the next checking state as fresh reservations.
 struct Reservation = { resource: Text, offer: Offer };
 var checking : (AssignmentId, Reservation);
-let reserved = assigned(id, (Service(r), _)) * offers(r, offer) |- (id, (r, offer));
+let reserved = starting_calls | join(offers, (k : Applicant, (id, offer)) -> (id, (k.resource, offer)));
 let authorize = input "authorize" : (AssignmentId, Text);
 
 -- unchecked carries only earlier reservations still waiting for a check.
@@ -43,7 +43,8 @@ set checking = unchecked + reserved;
 --
 -- After grant the provider may have acted. Retain the exact authorized
 -- terms until completion, even if demand changes a second time.
-let matching = checking(id, (r, expected)) * offers(r, expected) |- (id, (r, expected));
+let current_offers = offers | map((k : Applicant, offer) -> (k.resource, offer));
+let matching = checking(id, (r, expected)) * current_offers(r, expected) |- (id, (r, expected));
 let granted = authorize(id, op) * matching(id, v) |- (id, (op, v));
 var authorized : (AssignmentId, (Text, Reservation));
 let open_orders = authorized(id, v) * !done(id, _) |- (id, v);
@@ -63,19 +64,19 @@ let copies = transfers_due | filter((_, (_, _, a : Offer)) -> (a.request.kind, (
     | map((id, (op, r, a : Offer)) -> (id, (op, r, a, a.receipt inject Success, a.prior)));
 
 --   sends      new grants other than promotion
---   bounds     assignment -> reserved non-business units
+--   bounds     assignment -> estimate the reported usage must not exceed
 --   commands   assignment -> ((operation, reservation), usage limit)
 --
--- An unmetered send has limit -1. One command per assignment depends on at
--- most one applicable non-business bound. Business quota stays internal.
+-- A send without an estimate has limit -1. One command per assignment depends
+-- on a single bound. Python requires all estimates of a call to be equal.
 let sends = granted | filter((_, (_, v : Reservation)) -> (v.offer.request.kind, () inject Promote) ne);
-let bounds = outstanding | filter((_, (_, c : Cost)) -> (c.lane.kind, () inject Business) ne)
-    | map((id, (_, c : Cost)) -> (id, c.units));
+let bounds = later(Running(id), rule) |- (id, rule) | filter((_, rule : Rule) -> (rule.rate, "@usage") eq)
+    | map((id, rule : Rule) -> (id, rule.units)) | distinct;
 
 --   unbounded   assignment -> (authorized operation and terms, -1)
 --
--- This branch lets an unpriced send survive a join that would otherwise
--- require a matching budget row.
+-- This branch lets a send without an estimate survive a join that would
+-- otherwise require one.
 let unbounded = sends(id, v) * !bounds(id, _) |- (id, (v, -1));
 let commands = unbounded + (sends | join(bounds));
 
@@ -89,20 +90,20 @@ let replies_in = input "settlements" : (AssignmentId, ProviderReply);
 
 --   replies_in         assignment -> (success bit, bytes, usage)
 --   returned_answers   assignment -> (operation, resource, offer, reply)
---   definitive         action or observation replies eligible for billing
+--   definitive         action or observation replies that settle their holds
 let returned_answers = replies_in(id, result) * authorized(id, (op, (r, offer))) * done(id, _)
     |- (id, (op, r, offer, result));
 let definitive = returned_answers | filter((_, (_, _, a : Offer, _)) ->
     ((a.request.kind, () inject Promote) ne, (a.request.kind, () inject Sample) ne) all);
 
---   measured    (2, 7) -> (Measured units or Unreported, 12)
+--   settled_calls   (2, 7) -> (done or failed, usage or -1, 12)
 --   delivered   (2, 7) -> (operation, resource, offer, outcome, operation)
 --
 -- A negative usage field means no report. A refusal is still definitive.
--- It reaches both the receipt and billing paths.
-let measured = definitive | map((id, (_, _, _, v : ProviderReply)) ->
-        ((), (id, ((v.usage, 0) lt, () inject Unreported, v.usage inject Measured) select)))
-    | join(reply_time, (_, ((id, usage), t)) -> (id, (usage, t)));
+-- It reaches both the receipt and the balances.
+let settled_calls = definitive | map((id, (_, _, _, v : ProviderReply)) ->
+        ((), (id, (v.success, "done", "failed") select, v.usage)))
+    | join(reply_time, (_, ((id, event, usage), t)) -> (id, (event, usage, t)));
 let delivered = definitive | map((id, (op, r, a, v : ProviderReply)) ->
     (id, (op, r, a, (v.success, v.value inject Success, v.value inject Refusal) select, op)));
 
@@ -163,8 +164,8 @@ output "history" = completed_orders + local_log | map((r, (record : Record, old,
         target = record.request.target, old, answer, status, start }));
 
 -- Place in the program
---   assignment  selects a resource and reserves costs against a slot
+--   assignment  selects a resource and gives it a slot
 --   providers   supplies its current offer, including earlier applied state
 --   dispatch    routes a send, skip or transfer after the fresh check
---   receipts, budgets and samples consume the eventual settlement
+--   receipts, ledger and samples consume the eventual settlement
 --   history     publishes external and local operations for the mirror

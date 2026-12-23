@@ -48,8 +48,12 @@ def test_read_at_pin():
             await db.advance([("rows", Update(west, "4", -1)), ("rows", Update(west, "5"))], 12)
             assert await ask(12, 6, west) == [Update(6, (0, "5"))]
             assert await ask(10, 7, west) == [Update(7, (0, "4"))]
-            with pytest.raises(ServerError, match="cannot trim"):
-                await db.request("trim lookup::answers [10,7]")
+            # A floor may pass the narrower source pin. It ends the reads that are not at or after it.
+            await db.request("trim lookup::answers [10,7]")
+            assert await db.request("peek lookup::answers as-of [10,7] as corgi") == [Update(7, (0, "4"))]
+            assert await ask(12, 8, west) == [Update(8, (0, "5"))]
+            with pytest.raises(ServerError):
+                await db.request("peek lookup::answers as-of [10,6] as corgi")
             await db.request("drop lookup")
             await db.request("trim mw::rows 10")
             await db.request("trim mw::blocked 10")

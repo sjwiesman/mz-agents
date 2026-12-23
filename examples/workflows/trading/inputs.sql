@@ -15,7 +15,7 @@ CROSS JOIN (VALUES ('/buy'), ('/sell')) AS sides(suffix);
 CREATE INDEX ON app.limits (side);
 
 -- Only the head of each queue can be evaluated. A pending admission
--- has already reserved capacity and must let the next request proceed.
+-- has already reserved room and must let the next request proceed.
 -- Order by source time among visible requests. The upstream ID breaks
 -- ties. A late arrival cannot displace an already admitted order.
 CREATE VIEW app.next_requests AS

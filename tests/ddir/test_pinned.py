@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from mz_workflows import App, Budget, Ctx, EffectFailed
+from mz_workflows import App, Ctx, EffectFailed
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.codec import Update
@@ -33,7 +33,8 @@ let settled = external + local_records + (injected
     + """
 output "dependencies" = wire_intents | map((_, (_, v : WireIntent)) -> (v.resource, (v.awaited, v.observed)));
 output "consumed" = wire_receipt_uses | map((_, (_, op)) -> (op, ()));
-output "costs_at" = wire_costs | map((_, (_, p : Price)) -> (p.resource, p.units));
+output "costs_at" = wire_rules | flatmap((_, (_, v : RuleInput)) -> (v.resource, v.policy.terms) cap_list)
+    | filter((_, rule : Rule) -> (rule.event, "held") eq) | map((r, rule : Rule) -> (r, rule.units));
 """
 )
 
@@ -102,13 +103,13 @@ class Capture(Relay):
 def test_mixed_wait_at_pin(missing):
     app = App("waits")
     orders = app.view("orders", "id", Order)
-    cap = Budget("lookup", 10, 1000, partition=lambda *_: "x", units=lambda *_: 1)
+    cap = app.pool("lookup", limit=10, window_ms=1000)
 
     @app.action(key=str)
     async def buy(name: str) -> str:
         return name
 
-    @app.observable(calls=cap)
+    @app.observable(rules=lambda zone: [cap.take("x", 1)])
     async def ask(zone: str) -> str:
         return zone
 
@@ -126,7 +127,7 @@ def test_mixed_wait_at_pin(missing):
     job = pb.Invoke(fn="work", owner="work:1", args='{"boxes":1,"zone":"west"}')
     policy = Policy(app, job.owner)
     q = policy.question(work, pb.Query(name="ask", args='["west"]'))
-    resources = {k: buy.bind(job.owner, f'"{k}"')[0] for k in ("a", "b")}
+    resources = {k: buy.bind(f'"{k}"')[0] for k in ("a", "b")}
     resources["obs"] = q.fingerprint
     records = {
         "a": (("work", "other"), COMMIT, "buy", '"a"', 1, '"shared"', 0),
@@ -278,7 +279,7 @@ def test_only_the_acquiring_saga_gets_a_grant():
         owner = ("work", "1")
         other = ("work", "2")
         target = '"a"'
-        resource = buy.bind("work:1", target)[0]
+        resource = buy.bind(target)[0]
         async with server(PROBE, (*INPUTS, "inject_record")) as db:
             initial = list(registration(app))
             for r, name, ok in [(resource, "buy", 1), ("reversal", "buy$compensate", 1), ("declined", "buy", 0)]:

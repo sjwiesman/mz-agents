@@ -5,9 +5,10 @@ from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 from uuid import uuid4
 
+from mz_workflows.sdk.rules import Compiled, fact
 from mz_workflows.sdk.spans import Boundary
 
-from .codec import Change, Update
+from .codec import Change, Items, Update
 from .server import pulse
 
 # These tags cross the boundary as the Operation enum in receipts.ddp. Undo appears in
@@ -102,8 +103,10 @@ def source_change(
     match channel:
         case "rows":
             value = payload
-        case "limits" | "members" if n is not None and p is not None:
+        case "members" if n is not None and p is not None:
             value = (payload, n, p)
+        case "facts" if label is not None and n is not None:
+            value = (fact(source, label, key), n)
         case "labels" if label is not None:
             value = (label, payload)
         case _:
@@ -131,13 +134,6 @@ class Review(NamedTuple):
     source: str
     accept: str
     request: str
-
-
-class LegInput(NamedTuple):
-    position: int
-    lane: tuple[str, str]
-    units: int
-    credit: int
 
 
 class NodeInput(NamedTuple):
@@ -177,12 +173,13 @@ class ReadInput(NamedTuple):
     blocked: int
 
 
-class QuoteInput(NamedTuple):
-    position: int
+class StockInput(NamedTuple):
+    """A sampled pool that one allocation takes from, and the provider resource that uses it."""
+
     resource: str
     target: str
-    lane: tuple[str, str]
-    units: int
+    pool: str
+    key: str
     provider: str
 
 
@@ -221,9 +218,12 @@ class Intent(NamedTuple):
     observed: int = 0
 
 
-class Price(NamedTuple):
+class RuleInput(NamedTuple):
     resource: str
     kind: int
     target: str
-    lane: tuple[int, str, str]
-    units: int
+    policy: Compiled
+
+    @classmethod
+    def of(cls, resource: str, kind: int, target: str, policy: Compiled):
+        return cls(resource, kind, target, policy._replace(terms=Items(policy.terms)))

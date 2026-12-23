@@ -23,7 +23,7 @@ async def available(sku: str) -> int:
     return warehouse[sku]
 
 
-inventory = app.capacity(over=available)
+inventory = app.pool("stock", over=available)
 
 
 @app.action(key=lambda order: order.order_id)
@@ -36,7 +36,7 @@ async def purchase(order: Order) -> str:
 
 @app.allocation(applied_by=purchase)
 def stock(order: Order):
-    yield inventory.consume(order.sku, order.units)
+    yield inventory.take(order.sku, order.units)
 
 
 @app.workflow(over=orders, commit=[stock, purchase])

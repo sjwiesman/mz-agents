@@ -158,7 +158,7 @@ function ticket() {
   $("#hint").textContent = !valid
     ? "Enter 1 to 1,000,000 whole shares"
     : over
-      ? "Exceeds available capacity at this price"
+      ? "Exceeds the available room at this price"
       : review
         ? `Approval required · ${p.window / 1000}s to review`
         : `Auto-book up to ${money(p.threshold).slice(0, -3)} within limit`;
@@ -305,7 +305,7 @@ $(".help").onclick = () => {
   $("#details").innerHTML =
     `<p>Play both trader and reviewer. All prices and fills are simulated. No orders leave this demo.</p>
     <p>${html(p.symbol)} has a <b>${money(p.limit)} limit</b> in either direction. Larger orders above ${money(p.threshold)} reserve room while you have ${p.window / 1000} seconds to decide.</p>
-    <p>The admission price stays fixed. Pending orders hold their original value. Booked shares use the latest mark for capacity. The table shows booked exposure only. Profit uses FIFO cost basis.</p>
+    <p>The admission price stays fixed. Pending orders hold their original value. The room that booked shares use follows the latest mark. The table shows booked exposure only. Profit uses FIFO cost basis.</p>
     <p>Select any trade in history for its receipt.</p>`;
   dialog.showModal();
 };

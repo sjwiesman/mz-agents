@@ -8,6 +8,10 @@ Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) on `ddir-r
 
 [Resolve pinned questions in DDIR](docs/plans/2026-12-17-ddir-pinned-queries.md) separates the indexed answers needed by the worker from the dependency decisions at finish. The [tests](tests/ddir/test_pinned.py) exercise the same scalar program at interleaved assignment pins. The [wait query](src/mz_workflows/runtime/ddp/waits.ddp) imports receipts for two or more members. One member still uses direct peeks. [Measurements](docs/ddir-ephemeral-queries.md) and [lifecycle tests](tests/ddir/test_waits.py) cover the tradeoff and slot reuse. The remaining pump work includes quiescence, usage enforcement and publication.
 
+### Admission over one ledger
+
+The [implementation plan](docs/plans/2026-12-22-ledger-implementation.md) gives every kind of request one rule over shared balances. The [design](docs/plans/2026-12-22-ledger-admission.md) gives the API. Final decisions, allocations and provider calls use it through [ledger.ddp](src/mz_workflows/runtime/ddp/program/ledger.ddp). Run `uv run pytest -q tests/ddir/test_ledger.py tests/ddir/test_calls.py` for the runtime behavior. Run `uv run pytest -q tests/ddir/test_mixed.py` to compare random runs of the whole program with a model of the contract. Run `uv run pytest -q tests/ddir/functions/test_ledger.py` to compare the rule with a serial interpreter.
+
 ### Worker protocol v2
 
 [Implementation and measurements](docs/plans/2026-12-17-ddir-fact-stream.md) cover the breaking [worker protocol](docs/protocol.md), staged facts, assignment identity and delivery dispositions. The Python runtime and DDIR program share [one package](src/mz_workflows/runtime/). The synchronous read API is unchanged.
@@ -32,7 +36,7 @@ The [CLI test](tests/ddir/test_cli.py) runs install, run, serve and maintain in 
 
 ### Stage 4
 
-[Receipts](src/mz_workflows/runtime/ddp/program/receipts.ddp) attach observations and actions to the graph. [Offers](src/mz_workflows/runtime/ddp/program/providers.ddp) require current authority at dispatch and a second check before send. [Delivery tests](tests/ddir/test_providers.py) withdraw an owner on both sides of that check, share a rolling budget across two workers and expire a cached observation on an idle source. Run the [invoices demo](examples/workflows/invoices/demo.py) to exercise timer moves and receipt reuse. The [README](README.md#where-ddir-differs-from-sql) describes conservative budget arbitration and the remaining gaps.
+[Receipts](src/mz_workflows/runtime/ddp/program/receipts.ddp) attach observations and actions to the graph. [Offers](src/mz_workflows/runtime/ddp/program/providers.ddp) require current authority at dispatch and a second check before send. [Delivery tests](tests/ddir/test_providers.py) withdraw an owner on both sides of that check, share a pool across two workers, raise a live limit under a waiting call and expire a cached observation on an idle source. Run the [invoices demo](examples/workflows/invoices/demo.py) to exercise timer moves and receipt reuse. The [README](README.md#where-ddir-differs-from-sql) describes the order in which calls start and the remaining gaps.
 
 ### Stage 5
 
@@ -52,7 +56,7 @@ The [pump](src/mz_workflows/runtime/engine.py) closes DDIR through Materialize s
 
 ## Python runtime boundary
 
-The [implementation plan and replay](docs/plans/2026-12-17-ddir-runtime-boundary.md) cover typed source guards, registrations, admission, proof edges, receipt visibility, spending, settlement and promotion. Handwritten DDP owns the fixed engine records. Application values stay JSON. The runtime validates wire requests once before lookup and binds trusted application callbacks to each invocation. DDIR checks page eligibility and credit backing. The [deployment](src/mz_workflows/runtime/deployment.py) supplies persistent DDIR inputs with the first closed snapshot. The [input encoder](src/mz_workflows/runtime/inputs.py) translates source changes and worker events. The pump forwards verified terms without access to the application registry. The SDK discovers new loop children. Provision a fresh scratch schema for the typed mirror and input projections.
+The [implementation plan and replay](docs/plans/2026-12-17-ddir-runtime-boundary.md) cover typed source guards, registrations, admission, proof edges, receipt visibility, spending, settlement and promotion. Handwritten DDP owns the fixed engine records. Application values stay JSON. The runtime validates wire requests once before lookup and binds trusted application callbacks to each invocation. DDIR checks page eligibility and every balance. The [deployment](src/mz_workflows/runtime/deployment.py) supplies persistent DDIR inputs with the first closed snapshot. The [input encoder](src/mz_workflows/runtime/inputs.py) translates source changes and worker events. The pump forwards verified terms without access to the application registry. The SDK discovers new loop children. Provision a fresh scratch schema for the typed mirror and input projections.
 
 ## Proposed next steps
 

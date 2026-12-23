@@ -27,17 +27,17 @@ class Order(BaseModel):
 
 app = App("checkout")
 orders = app.view("app.orders", "id", Order)
-inventory = app.view("app.inventory", "sku", Inventory)
-accounts = app.view("app.accounts", "buyer", Account)
-stock = app.capacity(over=inventory, limit="units")
-credit = app.capacity(over=accounts, limit="credit_cents")
+inventory = app.view("app.inventory", "sku", Inventory, live=["units"])
+accounts = app.view("app.accounts", "buyer", Account, live=["credit_cents"])
+stock = app.pool("stock", over=inventory, limit="units")
+credit = app.pool("credit", over=accounts, limit="credit_cents")
 
 
 @app.allocation(key=lambda cart: cart.id)
 def checkout(cart: Cart):
     for sku, units in cart.lines.items():
-        yield stock.consume(sku, units)
-    yield credit.consume(cart.buyer, cart.total_cents)
+        yield stock.take(sku, units)
+    yield credit.take(cart.buyer, cart.total_cents)
 
 
 @app.workflow(over=orders, maintain=[checkout], commit=[checkout])

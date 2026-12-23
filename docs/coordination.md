@@ -7,19 +7,20 @@ A workflow still has one owner per driver key. Changing how you key the inputs c
 The [seat example](../examples/workflows/claims/app.py) reads two indexed views. Each checkout has an immutable request ID and names a seat generation. Each seat generation has one available slot. The [demo](../examples/workflows/claims/demo.py) collapses identical retries in its input view. The source must prevent reuse of an ID for a different request.
 
 ```python
-inventory = app.capacity(over=seats, limit="slots")
+seats = app.view("app.seats", "seat", Seat, live=["slots"])
+inventory = app.pool("seats", over=seats, limit="slots")
 
 
 def claim_one(request: Request):
-    yield inventory.consume(request.seat, 1)
+    yield inventory.take(request.seat, 1)
 
 
-@app.workflow(over=requests, final=True, allocation=claim_one)
+@app.workflow(over=requests, final=True, rules=claim_one)
 async def claim(ctx: Ctx, request: Request) -> str:
     return ctx.finalize("won", otherwise="lost")
 ```
 
-The first valid proposal in resolver order consumes the slot. Every later eligible request gets its own permanent loss. Both answers survive a retry and remain queryable in `mw.final_outputs` by workflow and request ID. To sell a released seat again, authorize a new generation and retire the old one.
+The first valid proposal in resolver order takes the slot. Every later eligible request gets its own permanent loss. Both answers survive a retry and remain queryable in `mw.final_outputs` by workflow and request ID. To sell a released seat again, authorize a new generation and retire the old one. To keep a waiting list instead, set [`wait=True`](../README.md#wait-instead-of-refusing).
 
 Concurrent workers may finish in any order. If checkout order matters, the source must assign stable positions and the driver must expose only the next eligible request. If an external box office owns inventory, it must arbitrate the sale. For a continuously revisable ranking, use [Studios](../examples/workflows/studios/app.py).
 
@@ -87,14 +88,14 @@ async def book(saga: Saga, order: Order) -> list[str]:
 
 The [orders view](../examples/workflows/saga/demo.py) exposes one immutable row per trip. The application must keep it present and unchanged through resolution and use a fresh trip ID for each new command. Scope each action key by command and stage, especially when another consumer would be harmed by cancellation. The saga context exposes only sequential `commit`. Use ordinary workflows for mutable reads, parallel awaits and reversible state.
 
-An action must supply `compensate(receipt)` or `undo(receipt)`. A custom compensation takes precedence during saga reversal. For example, cancelling a purchase can require a refund even when releasing a temporary hold is free. The inverse receives the original receipt and may take an `ActionCtx` with a fresh operation ID and the original business key. It uses the provider call budget for the original target and incurs no second business charge.
+An action must supply `compensate(receipt)` or `undo(receipt)`. A custom compensation takes precedence during saga reversal. For example, cancelling a purchase can require a refund even when releasing a temporary hold is free. The inverse receives the original receipt and may take an `ActionCtx` with a fresh operation ID and the original business key. It follows the `rules=` of the original target, but draws on a separate balance so that a used-up pool cannot block it.
 
 | Typed output | Meaning |
 | --- | --- |
 | `Succeeded(value)` | All requested commits succeeded. The workflow output contains the typed return under `value`. |
 | `Compensated(failed_action, reason)` | A forward provider refused. All earlier acquisitions owned by this command have confirmed inverses. |
 | `Blocked(failed_action, compensation, reason)` | An inverse refused. The named compensation needs intervention. Earlier acquisitions stay in place. |
-| No current output | The saga may be waiting for a receipt, capacity or another owner's hold. |
+| No current output | The saga may be waiting for a receipt, a pool or another owner's hold. `mw.waiting_requests` lists what its calls wait for. |
 
 Each replay reconstructs the prefix from permanent receipts. A matching commit acquired elsewhere is reusable but gives the saga no right to reverse it. Sagas cannot promote holds. The first definitive refusal starts compensation in reverse order, one awaited commit per original operation. A suspension, an application exception or an uncertain provider response never starts reversal. Compensation is a new business operation. It cannot change history or isolate other consumers from intermediate results. A permanent receipt proves what was committed, even after a separate compensation.
 
@@ -112,7 +113,7 @@ The limit admits connections. It does not spawn processes. Each active connectio
 
 Use one driver per independent job. The [batch demo](../examples/workflows/batch/demo.py) uses two local WebSocket workers and an indexed aggregate. An edit to one page requires just one new provider answer. An individual loop's dependent transitions remain ordered. `ctx.all` still describes a wait set within one owner. It gives no guarantee of simultaneous dispatch.
 
-One runtime consumes the ordering feed and dispatches each authorized operation once. Independent owners and provider calls can overlap. Materialize selects a compatible set of reservations across all their resources and quotas. See [the protocol](protocol.md#worker-concurrency).
+One runtime consumes the ordering feed and dispatches each authorized operation once. Independent owners and provider calls can overlap. The engine starts every call whose rules pass, across all the pools they share. See [the protocol](protocol.md#worker-concurrency).
 
 ## Human review inbox
 
