@@ -374,6 +374,83 @@ def test_owners_that_commit_the_same_thing_pay_once():
     drive(scenario)
 
 
+@pytest.mark.parametrize("taken", ["resource", "key", "absent key", "closed resource"])
+def test_a_waiter_leaves_the_line_when_a_later_request_takes_what_it_needs(taken):
+    app = App("overtaken")
+    pool, other = app.pool("seats", limit=10), app.pool("desks", limit=10)
+
+    async def scenario(desk):
+        desk.decide("review", [pool.take("h", 6)], review=("yes", "no"))
+        await desk.cut()
+        # The first request needs 5 and reserves them. The second takes 3 of something else.
+        first, second = [pool.take("h", 5)], [other.take("h", 3)]
+        if "resource" in taken:
+            closed = taken == "closed resource"
+            desk.allocate("a", first, resource="r", commit=True, wait=True)
+            desk.allocate(
+                "b", [other.take("h", 11)] if closed else second, resource="r", commit=True, wait=not closed, defer_ms=2
+            )
+        elif taken == "key":
+            desk.decide("a", first, wait=True, page=("k", "l"))
+            desk.decide("b", second, page=("k", "m"), defer_ms=2)
+        else:
+            desk.decide("a", first, wait=True, absent=("b",))
+            desk.decide("b", second, defer_ms=2)
+        # The waiter still had its place when this one was tested.
+        desk.decide("between", [pool.take("h", 3)], defer_ms=1)
+        desk.decide("behind", [pool.take("h", 3)], defer_ms=3)
+        ahead = await desk.cut()
+        assert "behind" in ahead and "between" in desk.refused and "behind" not in desk.refused
+        assert await published(desk) == {}
+        await desk.cut()
+        assert await desk.balance("seats/h") == 9
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("kind", ["decision", "commit"])
+@pytest.mark.parametrize("place", [None, 0])
+def test_nobody_is_refused_because_of_a_call_without_a_worker_or_a_place(kind, place):
+    pool = seats()
+
+    async def scenario(desk):
+        desk.ask("busy", lambda: [])
+        assert await desk.cut() == ["busy"]
+        desk.ask("call", lambda: [pool.take("h", 8)], reserve_after_ms=place)
+        await desk.cut()
+        if kind == "decision":
+            desk.decide("buy", [pool.take("h", 6)])
+        else:
+            desk.allocate("buy", [pool.take("h", 6)], commit=True)
+        for _ in range(3):
+            assert await desk.cut() == []
+            if place is not None:
+                assert desk.refused == ["buy"]
+                return
+            assert desk.refused == []
+        assert await published(desk) == {"buy": [("balance", "seats/h", 6)], "call": [("worker", "", 0)]}
+        # Once the call takes the units, the answer is final.
+        desk.settle("busy")
+        assert await desk.cut() == ["call"]
+        assert desk.refused == [] and await desk.cut() == [] and desk.refused == ["buy"]
+
+    drive(scenario, workers=1)
+
+
+def test_a_pool_and_a_live_field_can_share_a_name():
+    app = App("names")
+    items = app.view("items", "sku", Limit, live=["units"])
+    pool = app.pool("items.units", limit=10)
+
+    async def scenario(desk):
+        desk.live(items, "h", units=1)
+        desk.decide("a", [wait_for(items.live("h").units <= 0), pool.take("h", 11)], wait=True)
+        assert await desk.cut() == []
+        assert await published(desk) == {"a": [("balance", "items.units/h", 11), ("field", "items.units/h", 0)]}
+
+    drive(scenario)
+
+
 async def published(desk):
     """The reasons to wait, once the mirror has accepted them."""
     rows = await desk.db.peek("waiting", desk.db.epoch)

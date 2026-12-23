@@ -176,7 +176,8 @@ A condition is a signed sum of facts and balances that must be at most zero. A p
 | Only the rule that failed adds its penalty, and the first settlement wins | TLC `Blame`, `Accounting` |
 | A hold with a timeout ends even if its reply is lost | TLC `Drains` |
 | One decision binds a business key, and a later proposal for it leaves no trace | TLC `OneAnswer`, `Quiet` |
-| One owner wins a resource, a refusal leaves it to the others, and a loser causes no refusal elsewhere | TLC `OneWinner`, `Drains`, `Fair` |
+| One owner wins a resource, and a refusal leaves it to the others | TLC `OneWinner`, `Drains` |
+| A final refusal rests on units that somebody has, or on the place of a request that is still in line | TLC `Fair` |
 | A missing or negative price decides nothing, and a hold keeps the price it was granted at | TLC `Known`, `Accounting` |
 | A call that is cleared but finds no worker holds nothing and stays cleared, even if a worker takes a later call first | TLC `StaysClear` |
 | A resize that moves only the difference leaves the whole target within the limit | Lean `resize` |
@@ -189,7 +190,11 @@ A condition is a signed sum of facts and balances that must be at most zero. A p
 - What a request uses never rises after its grant. A report cannot exceed the estimate.
 - The time from a grant to its settlement does not depend on other requests.
 
-Every cut goes through the line once, whatever the kind of request. Units that an allocation gives back count before anyone is tested. A call needs a worker as well. If it goes ahead and finds none, it takes nothing, but requests behind it have already been tested as if it did. A workflow that reads a final decision learns of it at the next cut, so its own requests join a later line. The [random comparison](../tests/ddir/test_ledger.py) mixes all three kinds with deferrals, late reservations and withdrawals, and matches a serial interpreter at every cut. A price move can still put an approved position over its limit.
+Every cut goes through the line once, whatever the kind of request. Units that an allocation gives back count before anyone is tested. A call needs a worker as well. If it goes ahead and finds none, it takes nothing, but requests behind it have already been tested as if it did. A call that holds no place yet cannot cause a refusal that way. The request behind it has no answer and is tested again at the next cut. A workflow that reads a final decision learns of it at the next cut, so its own requests join a later line.
+
+A waiting request leaves the line as soon as a later one takes the resource or key it needs. It held its place until then, so a request between the two can still be refused because of it. One behind both cannot.
+
+The [mixed comparison](../tests/ddir/test_mixed.py) drives the whole program with rival owners, shared keys, live amounts, missing numbers, reviews and too few workers. A model that knows only the contract predicts every verdict, reason and balance, and the mirror must accept every row. A price move can still put an approved position over its limit.
 
 TLC runs the waiting rule for every mix of five bundles, three durations and three arrival times for three requests over two pools. The rule fails if nobody reserves, if a request reserves only the pool that is short, if an impossible request reserves, if a reservation binds requests ahead of it, or if finished work keeps its units. Neither tool reads the DDIR program. The tests compare it with a serial interpreter.
 

@@ -56,7 +56,9 @@ func decide<I, O, A, F, K, R> {
     input lasting : (A, int);                 -- the part of each balance that waiting cannot reduce
     input claims : (K, I);                    -- keys a decision would bind
     input absence : (K, I);                   -- keys the request read as missing
-    input contests : (R, I);                  -- prizes that only one granted request can win
+    input contests : (R, (I, int));           -- prizes that only one granted request can win. The bit
+                                              -- says that a refusal of this request ends the contest.
+    input tentative : (I, ());                -- requests that may take nothing even if granted
 
     -- A move has one of three causes.
     --
@@ -118,7 +120,7 @@ func decide<I, O, A, F, K, R> {
         | map((lane, (w, o, i, n)) -> ((i, w), (lane, o, n)));
     let own_claims = claims | map((k, i) -> (i, k)) | join(known, (i, (k, o)) -> (k, (o, i)));
     let own_absence = absence | map((k, i) -> (i, k)) | join(known, (i, (k, o)) -> (k, (o, i)));
-    let own_contests = contests | map((r, i) -> (i, r)) | join(known, (i, (r, o)) -> (r, (o, i)));
+    let own_contests = contests | map((r, (i, last)) -> (i, (r, last))) | join(known, (i, ((r, last), o)) -> (r, (o, i, last)));
 
     -- 4. Settle everyone in order.
     --
@@ -136,23 +138,17 @@ func decide<I, O, A, F, K, R> {
     --
     -- An answer depends only on strictly earlier requests. Once a prefix stops
     -- changing the next request does too, so the rounds end.
+    --
+    -- A tentative request may be granted and still take nothing, such as a call
+    -- that finds no worker. Everyone behind it must leave room for it. But a
+    -- refusal can be permanent, so it cannot rest on units that may never be
+    -- taken. Work out each sum again without them. If every firm condition then
+    -- passes, the request has no answer yet. It holds no place and asks again
+    -- at the next cut.
     let rounds = loop {
         let turned_away = refused + stalled + retry | distinct;
         let going = known(i, _) * !turned_away(i, _) |- (i, ());
         let denied = refused(i, ()) * !retry(i, _) |- (i, ());
-
-        let holding = stalled(i, ()) * !retry(i, _) * ?able(i, _) |- (i, ());
-        let acts = (going | map((i, _) -> ((i, (0, 0)), ()))) + (holding | map((i, _) -> ((i, (1, 0)), ())))
-            + (broken | join(denied, (i, (c, _)) -> ((i, (2, c)), ())));
-        let fired = useful_moves | join(acts, ((i, _), ((lane, o, n), _)) -> ((lane, (o, i)), n)) | sum;
-        let seen = call earlier_moves { reads = reads, fired = fired };
-        let failing = opening + seen::shift | sum | filter((_, n) -> (n, 0) gt);
-        let firm_rules = failing | filter(((_, _, firm), _) -> firm) | map(((i, c, _), _) -> (i, c));
-        let firm_failures = firm_rules | map((i, _) -> (i, ())) | distinct;
-        let other_failures = failing | filter(((_, _, firm), _) -> (firm, 0) eq) | map(((i, _, _), _) -> (i, ())) | distinct;
-        set refused = firm_failures;
-        set broken = firm_rules;
-        set stalled = other_failures(i, ()) * !firm_failures(i, _) |- (i, ());
 
         -- A grant and a refusal both bind their keys. A waiting request binds
         -- nothing. The later of two decisions about one key starts over.
@@ -165,26 +161,73 @@ func decide<I, O, A, F, K, R> {
         --     A      10          5        refused
         --     B       5          5        granted, wins R
         --     C       5          0        starts over, neither refused nor waiting
+        --
+        --   losing   (order, request) -> (order, request) that took its key or prize
         let silent = stalled + retry | distinct;
         let writes = own_claims | map((k, (o, i)) -> (i, (k, o)));
         let bound = writes(i, (k, o)) * !silent(i, _) |- (k, (o, i));
-        let entries = own_contests | map((r, (o, i)) -> (i, (r, o)));
-        let won = entries(i, (r, o)) * going(i, _) |- (r, (o, i)) | min;
-        set retry = (own_claims + own_absence | join(bound, (_, pair) -> pair))
-                + (own_contests | join(won, (_, pair) -> pair))
-            | filter((mine, earlier) -> (earlier, mine) lt) | map(((_, i), _) -> (i, ())) | distinct;
+        let entries = own_contests | map((r, (o, i, last)) -> (i, (r, o, last)));
+        let won = entries(i, (r, o, _)) * going(i, _) |- (r, (o, i)) | min;
+        let losing = (own_claims + own_absence | join(bound, (_, pair) -> pair))
+            + (own_contests | join(won, (_, ((o, i, _), winner)) -> ((o, i), winner)));
+        set retry = losing | filter((mine, taker) -> (taker, mine) lt) | map(((_, i), _) -> (i, ())) | distinct;
+
+        -- A waiting request can lose to a later one. It held its place until
+        -- then, so requests between the two still see its units as spent. Those
+        -- behind the taker do not. A refusal that ends the contest counts as a
+        -- taker too.
+        --
+        --   10 seats, 6 in use   asks for         verdict
+        --     A                  5 seats and R    waits and reserves 5
+        --     B                  R                granted, so A leaves the line
+        --     C                  3 seats          granted
+        --
+        --   overtaken   request -> the first later request that took what it needs
+        let ended = entries(i, (r, o, 1)) * denied(i, _) |- (r, (o, i));
+        let waits = stalled(i, ()) * !retry(i, _) |- (i, ());
+        let overtaken = losing + (own_contests | join(ended, (_, ((o, i, _), taker)) -> ((o, i), taker)))
+            | filter((mine, taker) -> (mine, taker) lt) | map(((_, i), taker) -> (i, taker))
+            | join(waits, (i, (taker, _)) -> (i, taker)) | min;
+
+        let holding = waits(i, _) * ?able(i, _) * !unsettled(i, _) |- (i, ());
+        let acts = (going | map((i, _) -> ((i, (0, 0)), ()))) + (holding | map((i, _) -> ((i, (1, 0)), ())))
+            + (broken | join(denied, (i, (c, _)) -> ((i, (2, c)), ())));
+        let made = useful_moves | join(acts, ((i, w), ((lane, o, n), _)) -> (i, (w, lane, o, n)));
+        let undone = made | filter((_, (w, _, _, _)) -> (w, (1, 0)) eq)
+            | join(overtaken, (_, ((_, lane, _, n), taker)) -> ((lane, taker), (0, n) sub));
+        let fired = (made | map((i, (_, lane, o, n)) -> ((lane, (o, i)), n))) + undone | sum;
+        let seen = call earlier_moves { reads = reads, fired = fired };
+        let failing = opening + seen::shift | sum | filter((_, n) -> (n, 0) gt);
+
+        --   maybe     what granted requests take, if they are tentative
+        --   surely    how far each firm condition is from passing without that
+        let maybe = made(i, ((0, 0), lane, o, n)) * tentative(i, _) |- ((lane, (o, i)), n)
+            | filter((_, n) -> (n, 0) gt) | sum;
+        let maybe_lanes = maybe | map(((lane, _), _) -> (lane, ())) | distinct;
+        let above = call earlier_moves { reads = reads(lane, v) * maybe_lanes(lane, _) |- (lane, v), fired = maybe };
+        let extra = above::shift | filter((_, n) -> (n, 0) gt);
+        let firm_failing = failing | filter(((_, _, firm), _) -> firm);
+        let surely = firm_failing + (firm_failing(k, _) * extra(k, n) |- (k, n) | map((k, n) -> (k, (0, n) sub)))
+            | sum | filter((_, n) -> (n, 0) gt);
+        let firm_rules = surely | map(((i, c, _), _) -> (i, c));
+        let firm_failures = firm_rules | map((i, _) -> (i, ())) | distinct;
+        let all_failures = failing | map(((i, _, _), _) -> (i, ())) | distinct;
+        set refused = firm_failures;
+        set broken = firm_rules;
+        set stalled = all_failures(i, ()) * !firm_failures(i, _) |- (i, ());
+        set unsettled = firm_failing | map(((i, _, _), _) -> (i, ())) | distinct;
     };
 
     output granted = rounds::going;
     output refused = rounds::denied;
     output failed = rounds::broken | join(refused, (i, (c, _)) -> (i, c));
-    output conflicted = rounds::retry;
+    output conflicted = rounds::retry + (rounds::overtaken | map((i, _) -> (i, ())));
 
     -- 5. What is everyone else waiting for?
     --
     -- Report each failed condition and how far it was from passing when its
     -- turn came.
     output waiting = rounds::stalled(i, ()) * !conflicted(i, _) |- (i, ());
-    output reserving = waiting(i, ()) * ?able(i, _) |- (i, ());
+    output reserving = rounds::holding(i, ()) * !conflicted(i, _) |- (i, ());
     output reasons = rounds::failing | map(((i, c, _), n) -> (i, (c, n)));
 }

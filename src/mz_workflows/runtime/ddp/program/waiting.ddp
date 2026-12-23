@@ -87,17 +87,17 @@ let request_names = (entries(b, v) * left_bids(b, _) |- (b, v)
 let request_places = places + (unruled | map((r, _) -> (r inject Calling, 0)));
 
 --   why_waiting   request -> (reason, name, units needed)
---   waiting       (lasting name, name) -> what the mirror publishes
+--   waiting       (lasting name, reason:name) -> what the mirror publishes
 --
--- A name appears once for each request. It cannot be both short and missing,
--- because a request with a missing number is not tested at all.
+-- A pool can have the same name as a live field, and one request can be short
+-- of the one and wait for the other. The reason keeps their rows apart.
 let why_waiting = (why_balance | map(((p, a), n) -> (p, ("balance", a, n))))
     + (short_fields | map(((p, name), _) -> (p, ("field", name, 0))))
     + (missing_number | map(((p, name), _) -> (p, ("missing", name, 0))))
     + (unstaffed | map((p, _) -> (p, ("worker", "", 0))));
 output "waiting" = why_waiting | join(request_names, (p, (why, who)) -> (p, (why, who)))
     | join(request_places, (_, (((reason, name, n), (id, owner, action, key)), at)) ->
-        ((id, name), (owner, action, key, reason, n, at)));
+        ((id, ((reason, ":") append, name) append), (owner, action, key, reason, name, n, at)));
 
 -- Place in the program
 --   ledger                          supplies the verdicts, rules and places

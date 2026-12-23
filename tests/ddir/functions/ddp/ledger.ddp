@@ -183,7 +183,8 @@ let verdict = call decide {
         + (claimed | map((i, (a, n)) -> (i, ((1, 0), a, (n, 0) lt, n)))),
     claims = asks | filter((_, _) -> 0) | map((i, _) -> (i, i)),
     absence = asks | filter((_, _) -> 0) | map((i, _) -> (i, i)),
-    contests = asks | filter((_, _) -> 0) | map((i, _) -> (i, i))
+    contests = asks | filter((_, _) -> 0) | map((i, _) -> (i, (i, 0))),
+    tentative = asks | filter((_, _) -> 0) | map((i, _) -> (i, ()))
 };
 
 -- 6. What does the next cut need to remember?

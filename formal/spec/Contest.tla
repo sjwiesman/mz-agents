@@ -1,45 +1,85 @@
 ------------------------------ MODULE Contest ------------------------------
-\* Three owners want one resource and a fourth request wants something else.
-\* All of them take units from one pool of three. A cut goes through them in
-\* order. Whoever goes ahead keeps its units.
+\* Three requests share one pool of three units. Some of them also want the same
+\* thing, which only one can have. It stands for a resource, or for a business key
+\* that one request claims or read as missing. A cut goes through them in order,
+\* and whoever goes ahead keeps its units.
 \*
-\*   1, 2, 3   one resource, asked for again at every cut until it is taken
-\*   4         a decision that is final once it is refused
+\*   hold     wants the thing. If it is short it asks again at the next cut.
+\*   waiter   wants the thing. If it is short it reserves what it needs, unless it can never fit.
+\*   commit   wants the thing. A refusal is final and closes the contest.
+\*   call     takes its units only if it finds a worker.
+\*   sale     a decision that is final once it is refused
 \*
-\* An owner that comes too late starts over. It must leave no trace, because
-\* request 4 cannot take back an answer that rested on units nobody has.
+\* A final refusal cannot be taken back, so it must rest on units that somebody
+\* has, or on the place of a request that is still in line. Units in use when
+\* the first cut opens are gone at the second.
 EXTENDS Integers, FiniteSets
 CONSTANT Off
-Reqs == 1..4
-Rivals == 1..3
+Reqs == 1..3
 Limit == 3
-VARIABLES take, turn, state, units, reserved, taken, fair
-vars == <<take, turn, state, units, reserved, taken, fair>>
+Wants == {"hold", "waiter", "commit"}
+VARIABLES kind, take, turn, state, busy, units, maybe, reserved, winner, closed, fair
+vars == <<kind, take, turn, state, busy, units, maybe, reserved, winner, closed, fair>>
+
+RECURSIVE Sum(_,_)
+Sum(f, S) == IF S = {} THEN 0 ELSE LET i == CHOOSE x \in S : TRUE IN f[i] + Sum(f, S \ {i})
+Rivals == {r \in Reqs : kind[r] \in Wants}
+Waiting == {r \in Reqs : state[r] = "waits"}
 
 Init ==
-    /\ take \in [Reqs -> 1..4] /\ turn = 1 /\ state = [r \in Reqs |-> "new"]
-    /\ units = 0 /\ reserved = 0 /\ taken = FALSE /\ fair = TRUE
+    /\ kind \in [Reqs -> Wants \cup {"call", "sale"}] /\ take \in [Reqs -> {0, 2, 3}]
+    /\ busy \in {0, 2} /\ turn = 1 /\ state = [r \in Reqs |-> "new"]
+    /\ units = 0 /\ maybe = 0 /\ reserved = [r \in Reqs |-> 0]
+    /\ winner = 0 /\ closed = FALSE /\ fair = TRUE
+
+Settled(r) == state[r] \in {"granted", "refused"} \/ (r \in Rivals /\ state[r] = "late")
 
 Decide(r) ==
-    /\ turn = r /\ turn' = r + 1 /\ UNCHANGED take
-    /\ IF state[r] = "granted" \/ (r = 4 /\ state[r] = "refused")
-       THEN UNCHANGED <<state, units, reserved, taken, fair>>
-       ELSE LET late == r \in Rivals /\ taken /\ "prize" \notin Off
-                fits == units + reserved + take[r] <= Limit
-                next == IF late THEN "late" ELSE IF fits THEN "granted" ELSE "refused"
-            IN /\ state' = [state EXCEPT ![r] = next]
+    /\ turn = r /\ turn' = r + 1 /\ UNCHANGED <<kind, take, busy, closed>>
+    /\ IF Settled(r) THEN UNCHANGED <<state, units, maybe, reserved, winner, fair>>
+       ELSE LET late == r \in Rivals /\ winner # 0 /\ "prize" \notin Off
+                seen == busy + units + Sum(reserved, Reqs) + take[r]
+                fits == seen + maybe <= Limit
+                sure == seen + (IF "maybe" \in Off THEN maybe ELSE 0) > Limit
+                next == IF late THEN "late"
+                        ELSE IF fits THEN IF kind[r] = "call" THEN "cleared" ELSE "granted"
+                        ELSE IF kind[r] = "waiter" /\ units + take[r] <= Limit THEN "waits"
+                        ELSE IF kind[r] \in {"commit", "sale"} /\ sure THEN "refused"
+                        ELSE "again"
+                \* A win leaves nothing for those who wait. So does a refusal that ends the contest.
+                over == (next = "granted" /\ r \in Rivals) \/ (next = "refused" /\ kind[r] = "commit")
+                out == IF over THEN {j \in Waiting : j < r} ELSE {}
+                \* A place counts only while its owner is in line.
+                real == busy + units + Sum(take, Waiting) + take[r]
+            IN /\ state' = [j \in Reqs |-> IF j = r THEN next ELSE IF j \in out THEN "late" ELSE state[j]]
                /\ units' = units + (IF next = "granted" THEN take[r] ELSE 0)
-               /\ reserved' = reserved + (IF late /\ "trace" \in Off THEN take[r] ELSE 0)
-               /\ taken' = (taken \/ (r \in Rivals /\ (next = "granted" \/ (next = "refused" /\ "refusal" \in Off))))
-               /\ fair' = (fair /\ (next = "refused" => units + take[r] > Limit))
-Close == turn = 5 /\ turn' = 1 /\ reserved' = 0 /\ UNCHANGED <<take, state, units, taken, fair>>
+               /\ maybe' = maybe + (IF next = "cleared" THEN take[r] ELSE 0)
+               /\ reserved' = [j \in Reqs |->
+                    IF j = r /\ (next = "waits" \/ (late /\ "trace" \in Off)) THEN take[r]
+                    ELSE IF j \in out /\ "place" \notin Off THEN 0 ELSE reserved[j]]
+               /\ winner' = IF next = "granted" /\ r \in Rivals THEN r
+                            ELSE IF next = "refused" /\ r \in Rivals /\ "refusal" \in Off THEN r ELSE winner
+               /\ fair' = (fair /\ (next = "refused" => real > Limit))
+
+\* One worker takes one of the calls that were cleared. The others took nothing.
+Close ==
+    /\ turn = 4 /\ turn' = 1 /\ busy' = 0 /\ maybe' = 0 /\ reserved' = [r \in Reqs |-> 0]
+    /\ closed' = (closed \/ (winner = 0 /\ \E r \in Reqs : kind[r] = "commit" /\ state[r] = "refused"))
+    /\ LET cleared == {r \in Reqs : state[r] = "cleared"}
+       IN \E run \in SUBSET cleared :
+            /\ Cardinality(run) = IF cleared = {} THEN 0 ELSE 1
+            /\ units' = units + Sum(take, run)
+            /\ state' = [r \in Reqs |->
+                IF r \in run THEN "granted"
+                ELSE IF Settled(r) THEN state[r]
+                ELSE IF r \in Rivals /\ (winner # 0 \/ closed') THEN "late" ELSE "new"]
+    /\ UNCHANGED <<kind, take, winner, fair>>
 Next == Close \/ \E r \in Reqs : Decide(r)
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 
 OneWinner == Cardinality({r \in Rivals : state[r] = "granted"}) <= 1
-Bounded == units <= Limit
-\* A refusal rests on units that somebody has.
+Bounded == busy + units <= Limit
 Fair == fair
-\* An owner that asks for too much does not keep the resource from the others.
-Drains == <>((\E r \in Rivals : state[r] = "granted") \/ (\A r \in Rivals : units + take[r] > Limit))
+\* An owner that asks for too much does not keep the thing from the others.
+Drains == <>(closed \/ (\E r \in Rivals : state[r] = "granted") \/ (\A r \in Rivals : units + take[r] > Limit))
 ===========================================================================

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections import Counter as Bag, defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import NamedTuple, Protocol
 
 # The unit fact makes a constant one more term in the sum.
@@ -40,16 +40,20 @@ RELEASE = "release:"
 
 @dataclass(frozen=True, eq=False)
 class Amount:
-    """A sum of whole-number multiples of facts and balances. It remembers whose balances they are."""
+    """A sum of whole-number multiples of facts and balances.
+
+    sources says whose balances they are, once for each account. Another app can have a pool
+    of the same name, so the key also identifies the object.
+    """
 
     facts: dict[str, int]
     accounts: dict[str, int]
-    sources: tuple[Pool | Counter, ...] = ()
+    sources: dict[tuple[str, int], tuple[Pool | Counter, str]] = field(default_factory=dict)
 
     def __add__(self, other: Amount | int) -> Amount:
         other = amount(other)
         return Amount(
-            merge(self.facts, other.facts), merge(self.accounts, other.accounts), self.sources + other.sources
+            merge(self.facts, other.facts), merge(self.accounts, other.accounts), self.sources | other.sources
         )
 
     def __mul__(self, n: int) -> Amount:
@@ -97,10 +101,11 @@ class Test:
 
 
 def merge(a: dict[str, int], b: dict[str, int]) -> dict[str, int]:
-    total = defaultdict(int, a)
+    total = dict(a)
     for k, v in b.items():
-        total[k] += v
-    return {k: v for k, v in total.items() if v}
+        if n := total.pop(k, 0) + v:
+            total[k] = n
+    return total
 
 
 def amount(value: Amount | int) -> Amount:
@@ -115,6 +120,11 @@ def account(name: str, key: str) -> str:
     if not isinstance(key, str):
         raise ValueError("pool and counter keys must be text")
     return f"{name}/{key}"
+
+
+def balance(source: Pool | Counter, key: str) -> Amount:
+    name = account(source.name, key)
+    return Amount({}, {name: 1}, {(name, id(source)): (source, key)})
 
 
 class Source(Protocol):
@@ -251,7 +261,7 @@ class Pool:
 
     def used(self, key: str) -> Amount:
         """What requests have taken, less what they have added, before this request moves anything."""
-        return Amount({}, {self.id(key): 1}, (self,))
+        return balance(self, key)
 
     def left(self, key: str) -> Amount:
         if self.sampled:
@@ -276,7 +286,7 @@ class Counter:
 
     def count(self, key: str) -> Amount:
         """The count before this request adds anything."""
-        return Amount({}, {account(self.name, key): 1}, (self,))
+        return balance(self, key)
 
     def add(self, key: str, n: int = 1, *, when: str | None = None) -> Move:
         """Count now, or when a held request reaches the named outcome."""
@@ -293,7 +303,7 @@ def sources(rules: Iterable[Rule]) -> Iterable[Pool | Counter]:
     for rule in rules:
         match rule:
             case Check(test=test, failure=failure):
-                yield from test.excess.sources
+                yield from (source for source, _ in test.excess.sources.values())
                 yield from sources(failure)
             case Take(pool=pool, failure=failure):
                 yield pool
@@ -358,11 +368,10 @@ class Terms:
         event = REFUSE if firm else ""
         for name, n in excess.facts.items():
             self.rows[Term(FACT, condition, name, n, event, taken)] += 1
-        for pool in excess.sources:
-            if isinstance(pool, Pool) and pool.price:
+        for (name, _), (pool, key) in excess.sources.items():
+            if isinstance(pool, Pool) and pool.price and name in excess.accounts:
                 # The balance is worth nothing without a price, even while nobody uses the pool.
-                for key in (name.removeprefix(pool.id("")) for name in excess.accounts if name.startswith(pool.id(""))):
-                    self.size(pool.field(pool.price, key), taken)
+                self.size(pool.field(pool.price, key), taken)
         for name, n in excess.accounts.items():
             self.rows[Term(ACCOUNT, condition, self.prefix + name, n, event, taken)] += 1
 

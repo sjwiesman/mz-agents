@@ -169,8 +169,8 @@ SELECT request, workflow, row_key, action, action_key, undo, reason, name, needs
 FROM (
     SELECT workflow AS request, encoded::jsonb->'owner'->>0 AS workflow, encoded::jsonb->'owner'->>1 AS row_key,
            nullif(encoded::jsonb->>'action', '') AS action, nullif(encoded::jsonb->>'action_key', '') AS action_key,
-           encoded::jsonb->>'reason' AS reason, nullif(regexp_replace(row_key, '^release:', ''), '') AS name,
-           row_key LIKE 'release:%' AS undo,
+           encoded::jsonb->>'reason' AS reason, nullif(regexp_replace(encoded::jsonb->>'name', '^release:', ''), '') AS name,
+           encoded::jsonb->>'name' LIKE 'release:%' AS undo,
            nullif((encoded::jsonb->>'needs')::bigint, 0) AS needs,
            nullif((encoded::jsonb->>'place')::bigint, 0) AS place
     FROM mirror_heads WHERE kind = 'waiting' AND encoded IS NOT NULL

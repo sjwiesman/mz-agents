@@ -78,6 +78,7 @@ class Waiting(NamedTuple):
     action: str
     action_key: str
     reason: str
+    name: str
     needs: int
     place: int
 

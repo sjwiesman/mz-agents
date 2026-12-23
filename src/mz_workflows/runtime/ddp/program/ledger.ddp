@@ -106,7 +106,8 @@ let opening = (value_open | map((a, n) -> ((a, 0), n))) + (value_open | map((a, 
 --
 -- A call goes ahead before it has a worker. If none is free it takes nothing
 -- and asks again, but requests behind it have already seen its units as spent
--- in this cut.
+-- in this cut. That is fair if the call holds a place by now. Until then it is
+-- tentative, and nobody is refused because of it.
 --
 -- What an allocation gives back counts from the start of the cut. A workflow
 -- that reads a final decision learns of it at the next cut. Its own requests
@@ -122,7 +123,9 @@ let ruling = call decide {
     reservers = bids_due + allocations_due + calls_due, lasting = lasting + given_back | sum,
     claims = claims(k, b) * possible(b, _) |- (k, b inject Proposed),
     absence = absence(k, b) * possible(b, _) |- (k, b inject Proposed),
-    contests = allocation_offers | map((k : Applicant, _) -> (k.resource, k inject Allocating))
+    contests = allocation_offers | map((k : Applicant, offer : Offer) ->
+        (k.resource, (k inject Allocating, (offer.request.kind, () inject Commit) eq))),
+    tentative = call_places(p, _) * !calls_due(p, _) |- (p, ())
 };
 
 -- 5. What does the next cut start from?

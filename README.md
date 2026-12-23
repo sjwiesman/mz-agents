@@ -451,7 +451,8 @@ async def pay(ctx: Ctx, payment: Payment) -> str:
 
 - **The worker runs once.** The engine keeps the result and tests it again as balances and prices change. If a row that the worker read changes, the worker runs again.
 - **At the deadline** the workflow publishes `otherwise`. Without one it can wait forever.
-- **Requests line up in order of arrival**, and decisions, allocations and calls share the line. A waiting request holds its place, so later ones cannot take the units it needs. A decision keeps its place when its worker runs again. A request too large for its pool holds nothing up. A call that only lacks a worker counts as going ahead, so a later request may find the pool short even though the call has not started.
+- **Requests line up in order of arrival**, and decisions, allocations and calls share the line. A waiting request holds its place, so later ones cannot take the units it needs. A decision keeps its place when its worker runs again. A request too large for its pool holds nothing up. A waiting request leaves the line as soon as a later one takes the resource or the decision key it needs. A decision that is short is refused even if only a waiting request ahead of it wants the units.
+- **A call that only lacks a worker keeps its place too**, so a later request may find the pool short before the call has started. If the call holds no place, because of `reserve_after_ms`, nobody is refused because of it. A request that would be is tested again until the call starts or steps aside.
 - **`defer_ms`** lines a request up as if it arrived that much later. Use it to let urgent work pass. **`reserve_after_ms`** lets others pass for that long first, and `None` never holds a place.
 
 To see what holds a request up, query `mw.waiting_requests`. It has one row per reason.

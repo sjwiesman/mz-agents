@@ -182,3 +182,12 @@ Decisions take as long as before. Allocations got about 5% slower, because each 
 | 1 allocation | 26 ms | 27 ms |
 | 100 allocations | 64 ms | 67 ms |
 | 400 allocations | 172 ms | 183 ms |
+
+A fourth review found four more, and each stood for a wider pattern.
+
+- **Refusals nobody can explain.** A waiting request kept its place after a later one won the resource it wanted. The same happened with a business key it claimed or had read as missing. It now leaves the line at that point. A call that found no worker and held no place could cause a refusal too. The request behind it now asks again.
+- **Names in the mirror.** A pool can share its name with a live field, so the key of a waiting row now starts with the reason. A view name cannot contain a slash or a colon.
+- **Duplicate live fields** are refused when the view is declared.
+- **Compile time.** An amount indexes the balances it reads. A sum over 800 keys of a priced pool took 0.9 s to compile and takes 4 ms.
+
+Earlier random tests never combined rivals, shared keys, live amounts, missing numbers and a full set of workers. [test_mixed.py](../../tests/ddir/test_mixed.py) does, and compares the whole program with a model of the contract at every cut. It catches the first two kinds of fault above, and each one from the two reviews before, when they are put back.

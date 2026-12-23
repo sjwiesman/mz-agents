@@ -529,7 +529,8 @@ def test_conflicted_request_moves_nothing(firm, channel):
         fact_terms = needs | map((i, _) -> (i, (0, {firm}, 0, -2))) + (needs | map((i, n) -> (i, (0, {firm}, 0, n)))),
         account_terms = needs | map((i, _) -> (i, (0, {firm}, 0, 1))),
         moves = (needs | map((i, n) -> (i, ((0, 0), 0, 0, n)))) + (needs | map((i, n) -> (i, ({cause}, 0, 0, n)))),
-        claims = claims, absence = claims | filter((_, _) -> 0), contests = contests,
+        claims = claims, absence = claims | filter((_, _) -> 0), contests = contests | map((r, i) -> (r, (i, 0))),
+        tentative = asks | filter((_, _) -> 0) | map((i, _) -> (i, ())),
         reservers = asks | map((i, _) -> (i, ())), lasting = asks | filter((_, _) -> 0)
     }};
     output "granted" = answer::granted;

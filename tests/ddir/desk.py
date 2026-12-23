@@ -28,6 +28,10 @@ output "granted_now" = (paid_entries | map((_, e : Entry) -> (e.key.key, ()))) +
 output "refused_now" = (entries | join(losses, (_, (e : Entry, _)) -> (e.key.key, ())))
     + (local_losses | map((r, _) -> (r, ())));
 output "unknown_now" = entries | join(unpriced_bids, (_, (e : Entry, _)) -> (e.key.key, ()));
+output "settled_now" = selected_local | map((r, offer : Offer) ->
+    ((r, offer.owner.key), (offer.request.kind, () inject Undo) eq));
+output "won_now" = local_wins | map((r, offer : Offer) ->
+    ((r, offer.owner.key), (offer.request.kind, () inject Undo) eq));
 output "refusals" = failures | map((r, record : Record) -> (r, record.request.target));
 """
 
@@ -40,7 +44,7 @@ class Desk:
         self.refused: list[str] = []
         self.rerun: list[str] = []
         self.owners: set[str] = set()
-        self.proposed: set[str] = set()
+        self.proposed: dict[str, tuple[str, ...]] = {}
         self.fields: dict[tuple[str, str], dict[str, int | None]] = {}
         self.pulses: list[tuple] = []
         self.pending = [
@@ -49,6 +53,9 @@ class Desk:
             ("bindings", Update("orders", ("claim", "@claim"))),
             ("bindings", Update("requests", ("book", "@book"))),
             ("final_names", Update("book")),
+            ("bindings", Update("pages", ("review", "@review"))),
+            ("final_names", Update("review")),
+            ("pages", Update("review", 9)),
             ("local_names", Update("seat")),
             ("capabilities", Update((0, "hold"), (0, -1))),
             ("capabilities", Update((0, "seat"), (1, -1))),
@@ -65,37 +72,44 @@ class Desk:
         deadline: int = 0,
         reads: tuple[tuple[str, str], ...] = (),
         absent: tuple[str, ...] = (),
+        page: tuple[str, ...] = (),
         **line,
     ):
         """Propose a final decision. The first review label accepts and the others release.
 
-        The worker read the rows in reads, and saw no decision yet for the names in absent.
+        The worker read the rows in reads, and saw no decision yet for the names in absent. A page
+        decides all of its keys together, and two pages can share a key.
         """
         ticket = next(self.tickets)
         accept, *release = review or ("",)
         if name not in self.proposed:
-            self.appear(name)
+            self.appear(name, page)
         for key, missing in [*((key, 0) for key in reads), *((("@book", key), 1) for key in absent)]:
             self.pulse("final_reads", ticket, (key, missing))
         self.pulse("done", (99, ticket), ())
-        self.pulse("replies", ticket, ("book", name))
+        self.pulse("replies", ticket, ("review" if page else "book", name))
         terms = ("votes", accept, "{}") if review else ("", "", "")
-        self.pulse("proposals", ticket, (name, self.db.epoch, 1, terms, "no", deadline, timeout_ms))
-        self.pulse("results", ticket, (1, "yes"))
+        self.pulse("proposals", ticket, (name, self.db.epoch, len(page) or 1, terms, "no", deadline, timeout_ms))
+        for position in range(1, (len(page) or 1) + 1):
+            self.pulse("results", ticket, (position, "yes"))
         for label in release:
             self.pulse("branches", ticket, (label, label))
         if found := decision_policy(rules, accept=accept, release=release, **line):
             self.pulse("decision_rules", ticket, found._replace(terms=Items(found.terms)))
 
-    def appear(self, name: str):
+    def appear(self, name: str, page: tuple[str, ...] = ()):
         """Add the row that a decision is about."""
-        self.proposed.add(name)
-        self.pending.append(("rows", Update(("requests", name), "1")))
+        self.proposed[name] = page
+        self.subject(name, page, 1)
+
+    def subject(self, name: str, page: tuple[str, ...], diff: int):
+        self.pending.append(("rows", Update(("pages" if page else "requests", name), "1", diff)))
+        for position, key in enumerate(page, 1):
+            self.pending.append(("members", Update(("review", name), (key, position, len(page)), diff)))
 
     def forget(self, name: str):
         """Remove the row that a decision is about."""
-        self.proposed.remove(name)
-        self.pending.append(("rows", Update(("requests", name), "1", -1)))
+        self.subject(name, self.proposed.pop(name), -1)
 
     def vote(self, name: str, label: str):
         self.pending += [
@@ -206,7 +220,7 @@ class Desk:
         """The reasons each request is still waiting, by the name of its owner."""
         found: dict[str, list[tuple[str, str, int]]] = {}
         for row in await self.db.peek("waiting", self.db.epoch):
-            (_, name), ((_, owner), _, _, reason, needs, _) = row.key, row.value
+            (_, owner), _, _, reason, name, needs, _ = row.value
             found.setdefault(owner, []).append((reason, name, needs))
         return {owner: sorted(rows) for owner, rows in found.items()}
 

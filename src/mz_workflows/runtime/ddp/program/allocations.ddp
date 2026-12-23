@@ -180,13 +180,15 @@ let short = ruling::refused(Allocating(r), _) |- (r, ());
 -- A refusal that repeats an earlier one is not news. A refusal belongs to the
 -- owner whose rules failed. The operation is named after its resource and the
 -- time, so a resource settles once in a cut. A winner comes first and the
--- other owners then have nothing left to ask for. Without a winner the
+-- other owners then have nothing left to ask for. Without a winner a refused
+-- commit goes first, because it closes the resource for everyone. Otherwise the
 -- smallest refusal goes first and the others are tested again at the next cut.
 -- Everything from here on goes by resource.
 let winners = allocation_offers(k, offer) * fits(k, _) |- (k, offer);
 let local_wins = winners | map((k : Applicant, offer) -> (k.resource, offer));
-let losers = local_offers(k, offer) * short(k, _) |- (k, offer) | map((k : Applicant, offer) -> (k.resource, offer));
-let local_losses = losers(r, offer) * !local_wins(r, _) |- (r, offer) | min;
+let losers = local_offers(k, offer) * short(k, _) |- (k, offer) | map((k : Applicant, offer : Offer) ->
+        (k.resource, ((offer.request.kind, () inject Commit) ne, offer)));
+let local_losses = losers(r, v) * !local_wins(r, _) |- (r, v) | min | map((r, (_, offer)) -> (r, offer));
 let selected_local = local_wins + local_losses;
 
 -- 8. What happens to the balances?

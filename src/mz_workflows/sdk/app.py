@@ -263,9 +263,12 @@ class App:
         live: Iterable[str] = (),
     ) -> View:
         """Declare a view. A rule can use its live fields at the moment the engine decides."""
-        if name.startswith("@") or name in self.views or not name or not model.model_fields:
+        # The engine calls a live field view.field/key, and the prefix before a colon marks an undo.
+        if not name or name[0] == "@" or "/" in name or ":" in name or name in self.views or not model.model_fields:
             raise ValueError(f"invalid or duplicate input: {name}")
         fields = tuple(live)
+        if len(set(fields)) != len(fields):
+            raise ValueError("live names a field twice")
         for field in fields:
             self._whole(model, field)
         view = View(name, key, model, readiness, fields)

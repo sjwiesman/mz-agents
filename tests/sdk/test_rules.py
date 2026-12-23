@@ -4,7 +4,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, Ctx, require, wait_for
-from mz_workflows.sdk.rules import RELEASE, USAGE, call_policy
+from mz_workflows.sdk.rules import RELEASE, SIZE, USAGE, Pool, call_policy, decision_policy
 
 
 class Plan(BaseModel):
@@ -180,3 +180,26 @@ def test_the_manifest_covers_pools_and_places():
 
     assert build() == build()
     assert len({build(), build(limit=2), build(defer_ms=5), build(reserve_after_ms=None)}) == 4
+
+
+def test_view_names_and_live_fields_are_checked():
+    """A live field is called view.field/key, so a view must not contain what separates the parts."""
+    app = App("names")
+    for name in ("", "@items", "items.units/x", "release:items"):
+        with pytest.raises(ValueError, match="invalid or duplicate input"):
+            app.view(name, "team", Plan, live=["tokens"])
+    with pytest.raises(ValueError, match="twice"):
+        app.view("items", "team", Plan, live=["tokens", "tokens"])
+
+
+def test_a_long_sum_checks_each_price_once(monkeypatch):
+    app = App("sum")
+    plans = app.view("plans", "team", Plan, live=["tokens"])
+    pool = app.pool("room", over=plans, limit=9, price="tokens")
+    looked_up = []
+    field = Pool.field
+    monkeypatch.setattr(Pool, "field", lambda *args: looked_up.append(args) or field(*args))
+    total = sum((pool.used(str(i % 50)) for i in range(200)), start=pool.used("0"))
+    policy = decision_policy([require(total <= 5000)])
+    assert policy and len(looked_up) == 50
+    assert sum(term.event == SIZE for term in policy.terms) == 50
