@@ -49,7 +49,7 @@
 //! - `| flatmap((k, v) -> list)` — any number of complete `(key, val)` rows.
 //!   For positions, write `((0, l len) range, l) zip`; keys are chosen by the lambda.
 //! - `| negate` · `| arrange` · `| inspect(label)`.
-//! - `| scale` — take `(key, (value, factor))` to `(key, value)`, multiplying the diff by the integer factor.
+//! - `| scale` — take `(key, (value, factor))` to `(key, value)`, multiplying the diff by a factor. One operand must be an integer, the other an integer or nested product of integers. Reduce product diffs before publication.
 //! - `| lift` — pair each value with its whole time, `(key, (val, time))`, the time a tuple
 //!   of the root coordinates and every enclosing loop coordinate.
 //! - `| join_function((k, v) -> list)` — replace each row by the lambda's list of
@@ -163,6 +163,7 @@ use super::*;
 use crate::ir::Lambda;
 
 mod fragment;
+pub mod located;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
@@ -288,15 +289,16 @@ fn corgi_text(text: &str, keep_comments: bool) -> String {
 }
 
 fn tokenize(input: &str) -> Vec<Token> {
-    let mut tokens = lex(input);
+    let mut tokens = lex(input, 0, &mut |_| {});
     tokens.push(Token::Eof);
     tokens
 }
 
-fn lex(input: &str) -> Vec<Token> {
+fn lex(input: &str, base: usize, span: &mut impl FnMut(std::ops::Range<usize>)) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut chars = Chars { src: input, at: 0, peeked: None };
     while let Some(&ch) = chars.peek() {
+        let (at, count) = (chars.at, tokens.len());
         match ch {
             ' ' | '\t' | '\n' | '\r' => { chars.next(); },
             '-' if chars.clone().nth(1).map_or(false, |c| c == '-') => {
@@ -310,6 +312,7 @@ fn lex(input: &str) -> Vec<Token> {
                     assert!(commas == 1 && group.lambda.is_none(), "a fragment head must be a tuple `|- (key, value)`");
                     tokens.push(Token::Head(corgi_text(&input[chars.at - 1..=group.close], true)));
                     chars.at = group.close + 1;
+                    span(base + at..base + chars.at);
                     continue;
                 }
                 if matches!(&tokens[..], [.., Token::At, Token::Ident(_)]) {
@@ -323,17 +326,22 @@ fn lex(input: &str) -> Vec<Token> {
                     if !args.is_empty() || !last.trim().is_empty() { args.push(last); }
                     tokens.push(Token::RelationArgs(args));
                     chars.at = group.close + 1;
+                    span(base + at..base + chars.at);
                     continue;
                 }
                 tokens.push(Token::LParen);
                 // The last top-level comma before an arrow separates a lambda from
                 // preceding arguments, as in join.
                 if let Some(CorgiGroup { close, lambda: Some((start, arrow)), .. }) = corgi_group(input, chars.at, |_| {}) {
-                    tokens.extend(lex(&input[chars.at..start]));
+                    span(base + at..base + chars.at);
+                    tokens.extend(lex(&input[chars.at..start], base + chars.at, span));
                     let (pat, body) = (corgi_text(input[start..arrow].trim(), true), corgi_text(input[arrow + 2..close].trim(), true));
                     tokens.push(Token::Lambda { pat, body });
                     tokens.push(Token::RParen);
+                    span(base + arrow + 2..base + close);
+                    span(base + close..base + close + 1);
                     chars.at = close + 1;
+                    continue;
                 }
             },
             ')' => { chars.next(); tokens.push(Token::RParen); },
@@ -392,6 +400,7 @@ fn lex(input: &str) -> Vec<Token> {
             },
             other => panic!("Unexpected character: {:?}", other),
         }
+        if tokens.len() > count { span(base + at..base + chars.at); }
     }
     tokens
 }
@@ -414,6 +423,7 @@ fn keyword(ident: &str) -> Option<Token> {
 }
 
 struct Parser {
+    locations: Option<Box<located::Locations>>,
     params: Option<Vec<String>>,
     tokens: Vec<Token>,
     pos: usize,
@@ -442,7 +452,7 @@ struct Parser {
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
         let written = tokens.iter().filter_map(|t| match t { Token::Ident(name) => Some(name.clone()), _ => None }).collect();
-        Parser { params: None, tokens, pos: 0, types: Default::default(), aliases: Default::default(), structs: Default::default(), type_order: Vec::new(), scope: None, hoisted: Vec::new(), fresh: 0, written }
+        Parser { locations: None, params: None, tokens, pos: 0, types: Default::default(), aliases: Default::default(), structs: Default::default(), type_order: Vec::new(), scope: None, hoisted: Vec::new(), fresh: 0, written }
     }
 
     /// The corgi scope of this program's lambdas: the registered functions and the base words
@@ -523,14 +533,21 @@ impl Parser {
         for index in 0..decls.len() {
             declare_type(index, &decls, &indices, &mut states, &mut stack, self);
         }
-        for (start, end) in ranges.into_iter().rev() { self.tokens.drain(start..end); }
+        for (start, end) in ranges.into_iter().rev() {
+            self.tokens.drain(start..end);
+            if let Some(loc) = &mut self.locations { loc.spans.drain(start..end); }
+        }
         self.pos = 0;
     }
 
     fn parse_program(&mut self) -> Vec<Stmt> {
         let mut stmts = Vec::new();
         while *self.peek() != Token::Eof && *self.peek() != Token::RBrace {
+            let start = self.pos;
             let stmt = self.parse_stmt();
+            if let Some(loc) = &mut self.locations {
+                loc.statement(start..self.pos, &stmt, &self.hoisted, &self.tokens);
+            }
             stmts.append(&mut self.hoisted);
             stmts.push(stmt);
         }
@@ -764,12 +781,20 @@ impl Parser {
         let mut expr = self.parse_product();
         let mut concat = false;
         loop {
+            let start = self.pos;
             let part = match self.peek() {
-                Token::Pipe => { self.next(); expr = self.parse_pipe_op(expr); concat = false; continue },
+                Token::Pipe => {
+                    self.next();
+                    expr = self.parse_pipe_op(expr);
+                    if let Some(loc) = &mut self.locations { loc.stage(start..self.pos); }
+                    concat = false;
+                    continue
+                },
                 Token::Plus => { self.next(); self.parse_product() },
                 Token::Minus => { self.next(); Expr::Negate(Box::new(self.parse_product())) },
                 _ => break,
             };
+            if let Some(loc) = &mut self.locations { loc.stage(start..self.pos); }
             expr = match expr {
                 Expr::Concat(mut parts) if concat => { parts.push(part); Expr::Concat(parts) },
                 lhs => Expr::Concat(vec![lhs, part]),

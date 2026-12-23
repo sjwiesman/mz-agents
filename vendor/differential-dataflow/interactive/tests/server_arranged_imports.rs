@@ -83,7 +83,7 @@ fn scenario(passes: Config) -> Vec<Snapshot> {
             server.seal(name, &0.into(), &Antichain::from_elem(host_time(3))).unwrap();
         }
         server.spin(worker);
-        server.trim(worker, "prod::edges", Some(&host_time(2))).unwrap();
+        server.trim("prod::edges", Some(&host_time(2))).unwrap();
         take(&mut server, worker, &exports, &mut snapshots);
 
         // An importer installed after the trace has history.
@@ -175,6 +175,31 @@ fn two_readers_reuse_the_producers_index() {
                     assert_eq!(server.snapshot(worker, name).unwrap().rows(), vec![("1".into(), value.into(), 1)]);
                 }
             }
+        });
+    }
+}
+
+#[test]
+fn concat_reads_each_occurrence_of_an_arranged_input() {
+    let flat = "output rows = x + x + x - x;";
+    let tree = "let a = x + x; let b = x - x; output rows = a + b;";
+    for (body, passes, expected) in [
+        (flat, Config::none(), 1),
+        (tree, Config::none(), 3),
+        (tree, Config::default(), 1),
+    ] {
+        timely::execute_directly(move |worker| {
+            let mut server = Server::new();
+            install(&mut server, worker, "prod", PRODUCER);
+            server.set_passes(passes);
+            let text = format!(r#"let x = input "edges" : (int, int); {body}"#);
+            let p = lower::lower_tree_with_bindings(parse::pipe::parse(&text), [("edges", "prod::edges")]).unwrap();
+            let ops = install_operators(&mut server, worker, &p);
+            assert_eq!(ops.iter().filter(|n| *n == "Concatenate").count(), expected, "{ops:?}");
+            assert_eq!(ops.iter().filter(|n| *n == "CorgiAsCollection").count(), 1);
+            edge(&mut server, 1, 2, 1, 0);
+            server.advance_input("prod", &0.into(), &host_time(1)).unwrap();
+            assert_eq!(server.snapshot(worker, "q::rows").unwrap().rows(), [("1".into(), "2".into(), 2)]);
         });
     }
 }

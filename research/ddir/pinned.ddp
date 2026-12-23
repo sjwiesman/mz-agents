@@ -7,7 +7,8 @@
 --
 -- West costs 4 at 10 and 5 at 12. A request at [12,6] sees 5. The next
 -- request at [10,7] sees 4. Increasing the request sequence need not move
--- the source pin. The same test exercises the resulting trim restriction.
+-- the source pin. The same test trims answered requests while both pins stay
+-- readable.
 
 -- 1. Which indexes are available?
 --

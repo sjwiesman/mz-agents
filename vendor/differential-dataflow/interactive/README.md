@@ -1,6 +1,6 @@
 # DDIR
 
-[Language reference](LANGUAGE.md) · [Recipes](examples/recipes/README.md) · [Server command reference](server/README.md#server-command-reference)
+[Language reference](LANGUAGE.md) · [Recipes](examples/recipes/README.md) · [Server command reference](server/README.md#server-command-reference) · [Mutation testing](mutate/README.md)
 
 
 An interpreted language (and runtime) for computation over continually changing collections.
@@ -365,6 +365,10 @@ Exports, inspections, and feedback bindings in retained scopes are roots. Root
 program inputs remain available to clients. The pass is on by default; use
 `--passes all,-projection,-dead-code` or the same list in `DDIR_PASSES` to disable
 this cleanup. Structural optimization performs no liveness pruning of its own.
+
+Each sum of collections such as `a + b + c` renders as one Timely `Concatenate` operator.
+The `structural` pass also flattens nested sums within a scope when the inner sum has a single use.
+Shared sums stay separate.
 
 The stack aims to stay generic over two things: the expression language and the backend.
 - **The expression language** is corgi today. Slots are corgi lambdas, typed and compiled to corgi

@@ -3,6 +3,7 @@
 import struct
 from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import pairwise
 
 # DDIR commands and binary replies share this vocabulary. Struct fields cross in declaration
 # order. Text and JSON cross as UTF-8 bytes so equality includes the exact encoding the worker
@@ -34,9 +35,13 @@ class Update:
 
 type Change = tuple[str, Update]
 
+# Integer lanes hold unsigned offsets at the narrowest width that fits. Code 0 is a plain byte
+# and code 1 a plain word.
+WIDTHS = {0: "B", 1: "Q", 5: "B", 6: "H", 7: "I", 8: "Q"}
+
 
 class Image:
-    """Read a server column using the breadth-first CORGIAR1 descriptors."""
+    """Read a server column using the breadth-first CORGIAR2 descriptors."""
 
     def __init__(self, data: bytes):
         self.data = data
@@ -44,17 +49,14 @@ class Image:
 
     def take(self, n: int, fmt: str = "Q") -> tuple:
         values = struct.unpack_from(f"<{n}{fmt}", self.data, self.offset)
-        self.offset += n * 8
+        # Every lane is padded to a whole word.
+        size = n * struct.calcsize(f"<{fmt}")
+        self.offset += size + (-size % 8)
         return values
-
-    def narrow(self, n: int) -> bytes:
-        start = self.offset
-        self.offset += n + (-n % 8)
-        return self.data[start : start + n]
 
     def column(self, size: int, rows: int) -> list:
         end = self.offset + size
-        if self.take(2) != (int.from_bytes(b"CORGIAR1", "little"), rows):
+        if self.take(2) != (int.from_bytes(b"CORGIAR2", "little"), rows):
             raise ValueError("invalid column header")
         # A column can contain nested tuples and variable-length lists. The descriptors give
         # their shape before any values arrive. Each child belongs to exactly one parent in that
@@ -63,17 +65,20 @@ class Image:
         count = 1
         while len(nodes) < count:
             kind, arg = self.take(2)
-            extra = ()
-            if kind == 0 and arg in (3, 4):
-                extra = self.take(2, "q")
+            # An integer leaf can name the base of its offsets. A list whose rows all have the
+            # same length states it once.
+            extra = 0
+            if kind == 0 and arg in (5, 6, 7, 8, 9):
+                (extra,) = self.take(1, "q")
             elif kind == 2 and arg == 2:
-                extra = self.take(1)
+                (extra,) = self.take(1)
             children = (0, arg, 1)[kind]
             nodes.append((kind, arg, extra, range(count, count + children)))
             count += children
 
         # Tuple fields have one entry per parent. A list's child has one entry per item across
-        # all parents. The lengths tell us how many bytes belong to each UTF-8 value.
+        # all parents. Each list row records where it ends in the child, so the difference from the
+        # previous end tells us how many bytes belong to each UTF-8 value.
         counts = [rows]
         lengths = {}
         for i, (kind, arg, extra, _) in enumerate(nodes):
@@ -81,19 +86,22 @@ class Image:
             if kind == 1:
                 counts.extend([n] * arg)
             elif kind == 2:
-                lengths[i] = self.narrow(n) if arg == 0 else self.take(n) if arg == 1 else extra * n
+                if arg == 2:
+                    lengths[i] = [extra] * n
+                elif arg in (5, 6, 7, 8):
+                    ends = self.take(n, WIDTHS[arg])
+                    lengths[i] = [end - start for start, end in pairwise((0, *ends))]
+                else:
+                    raise ValueError("unknown list encoding")
                 counts.append(sum(lengths[i]))
         columns = {}
         for i, (kind, arg, extra, _) in enumerate(nodes):
             n = counts[i]
             if kind == 0:
-                if extra:
-                    start, step = extra
-                    columns[i] = [start + j * step for j in range(n)]
-                elif arg == 0:
-                    columns[i] = self.narrow(n)
-                elif arg == 1:
-                    columns[i] = self.take(n, "q")
+                if arg == 9:
+                    columns[i] = [extra] * n
+                elif arg in WIDTHS:
+                    columns[i] = [extra + x for x in self.take(n, WIDTHS[arg])]
                 else:
                     raise ValueError("expected integer leaf")
         # A wrong size would shift every subsequent column, potentially pairing a valid key with

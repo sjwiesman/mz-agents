@@ -18,6 +18,7 @@ use timely::dataflow::Scope;
 use timely::progress::{PathSummary, Timestamp};
 use differential_dataflow::{AsCollection, Collection};
 use differential_dataflow::operators::iterate::Variable;
+use crate::coordinate::Coord;
 use differential_dataflow::dynamic::pointstamp::PointStampSummary;
 use differential_dataflow::dynamic::feedback_summary;
 use differential_dataflow::collection::containers::{Enter, Leave, ResultsIn};
@@ -42,26 +43,27 @@ pub(crate) trait Backend {
 
     /// `shape` is the input's row shape, as install inferred it.
     fn linear<'s>(c: Collection<'s, Time, Self::Container>, ops: Vec<LinearOp>, level: Level, shape: st::RowShape) -> Collection<'s, Time, Self::Container>;
-    fn arrange<'s>(c: Collection<'s, Time, Self::Container>) -> Self::Arr<'s>;
+    /// `level` fixes the width of the arrangement's times.
+    fn arrange<'s>(c: Collection<'s, Time, Self::Container>, level: Level) -> Self::Arr<'s>;
     /// Bring an arrangement into a child region. Regions share the timestamp, so this shares
     /// the trace rather than rebuilding it.
     fn enter_region<'s, 'r>(a: Self::Arr<'s>, region: Scope<'r, Time>) -> Self::Arr<'r>;
     fn leave_region<'s, 'r>(a: Self::Arr<'s>, outer: Scope<'r, Time>) -> Self::Arr<'r>;
     fn as_collection<'s>(a: Self::Arr<'s>) -> Collection<'s, Time, Self::Container>;
     /// `shapes` are the two inputs' row shapes.
-    fn join<'s>(l: Self::Arr<'s>, r: Self::Arr<'s>, projection: &Lambda, shapes: (st::RowShape, st::RowShape)) -> Collection<'s, Time, Self::Container>;
+    fn join<'s>(l: Self::Arr<'s>, r: Self::Arr<'s>, projection: &Lambda, level: Level, shapes: (st::RowShape, st::RowShape)) -> Collection<'s, Time, Self::Container>;
     /// See `scope_ir::Node::HalfJoin`. `level` counts the enclosing loops, which fixes the width of a time
     /// as data; `shapes` are the stream's and the arrangement's row shapes.
     fn half_join<'s>(stream: Collection<'s, Time, Self::Container>, arrangement: Self::Arr<'s>, strict: bool, projection: &Lambda, level: Level, shapes: (st::RowShape, st::RowShape)) -> Collection<'s, Time, Self::Container>;
     /// See `scope_ir::Node::Reduce`; `shape` is the input's row shape.
-    fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, shape: st::RowShape) -> Self::Arr<'s>;
+    fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, level: Level, shape: crate::shapes::CollShape) -> Self::Arr<'s>;
     fn inspect<'s>(c: Collection<'s, Time, Self::Container>, label: String) -> Collection<'s, Time, Self::Container>;
 }
 
 /// Apply `step` to capabilities and rows, advertising the same summary to progress tracking.
-fn retime<'s, C>(c: Collection<'s, Time, C>, step: PointStampSummary<u64>, name: &str) -> Collection<'s, Time, C>
+fn retime<'s, C>(c: Collection<'s, Time, C>, step: PointStampSummary<Coord>, name: &str) -> Collection<'s, Time, C>
 where
-    C: Container + ResultsIn<PointStampSummary<u64>>,
+    C: Container + ResultsIn<PointStampSummary<Coord>>,
 {
     use timely::dataflow::channels::pact::Pipeline;
     use timely::dataflow::operators::generic::{builder_rc::OperatorBuilder, OutputBuilder};
@@ -160,9 +162,9 @@ impl<'s, B: Backend> Rendered<'s, B> {
         }
     }
     /// Only explicit Arrange and root publication can request a build here.
-    fn ensure_index(self) -> Self {
+    fn ensure_index(self, level: Level) -> Self {
         match self {
-            Self::Collection(c) => Self::Arrangement(B::arrange(c)),
+            Self::Collection(c) => Self::Arrangement(B::arrange(c, level)),
             indexed => indexed, // Preserve any shared row stream on reuse.
         }
     }
@@ -236,7 +238,7 @@ pub(crate) fn render_tree<'s, B: Backend>(
     let mut var_handles: Vec<Option<Variable<'s, Time, B::Container>>> = Vec::new();
     let mut var_cols: Vec<Collection<'s, Time, B::Container>> = Vec::new();
     for _ in &s.vars {
-        let step = feedback_summary::<u64>(level.width(), 1);
+        let step = feedback_summary::<Coord>(level.width(), Coord::ONE);
         let (var, col) = Variable::new(scope, step);
         var_handles.push(Some(var));
         var_cols.push(col);
@@ -255,15 +257,17 @@ pub(crate) fn render_tree<'s, B: Backend>(
                         Rendered::Collection(B::linear(c, ops.clone(), level, shape_of(input)))
                     },
                     st::Node::Concat(refs) => {
-                        let mut c = resolve(&items, &imports, &var_cols, &refs[0]).collection();
-                        for r in &refs[1..] { c = c.concat(resolve(&items, &imports, &var_cols, r).collection()); }
-                        Rendered::Collection(c)
+                        let collection = |r| resolve(&items, &imports, &var_cols, r).collection();
+                        Rendered::Collection(match refs.as_slice() {
+                            [one] => collection(one),
+                            _ => differential_dataflow::collection::concatenate(scope, refs.iter().map(collection)),
+                        })
                     },
-                    st::Node::Arrange(r) => resolve(&items, &imports, &var_cols, r).ensure_index(),
+                    st::Node::Arrange(r) => resolve(&items, &imports, &var_cols, r).ensure_index(level),
                     st::Node::Join { left, right, projection } => {
                         let l = resolve(&items, &imports, &var_cols, left).index();
                         let r = resolve(&items, &imports, &var_cols, right).index();
-                        Rendered::Collection(B::join(l, r, projection, (shape_of(left), shape_of(right))))
+                        Rendered::Collection(B::join(l, r, projection, level, (shape_of(left), shape_of(right))))
                     },
                     st::Node::HalfJoin { stream, arrangement, strict, projection } => {
                         let c = resolve(&items, &imports, &var_cols, stream).collection();
@@ -272,7 +276,7 @@ pub(crate) fn render_tree<'s, B: Backend>(
                     },
                     st::Node::Reduce { input, reducer, limit } => {
                         let a = resolve(&items, &imports, &var_cols, input).index();
-                        Rendered::Arrangement(B::reduce(a, reducer, *limit, shape_of(input)))
+                        Rendered::Arrangement(B::reduce(a, reducer, *limit, level, shapes.of(input).expect("installed input shape")))
                     },
                     st::Node::Inspect { input, label } => {
                         let c = resolve(&items, &imports, &var_cols, input).collection();
@@ -319,7 +323,7 @@ pub(crate) fn render_tree<'s, B: Backend>(
         // could both circulate at every later step along the last coordinate.
         // Arranging the bound value nets them first.
         if level.depth == 0 {
-            c = B::as_collection(B::arrange(c));
+            c = B::as_collection(B::arrange(c, level));
         }
         var_handles[bind.var].take().expect("bind: variable already bound").set(c);
     }

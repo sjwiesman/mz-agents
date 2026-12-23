@@ -1,26 +1,29 @@
 //! Reading published traces: snapshots, keyed peeks, and export taps' change streams.
 
+use crate::level::Level;
+use crate::runtime::times::Times;
 use super::*;
-use timely::PartialOrder;
 
 impl Server {
     /// Read this worker's share of a trace with at most one time coordinate directly from its batches.
     /// Consolidate at its latest readable point using the same read checks as [`Server::snapshot`].
-    pub(crate) fn snapshot_local(&self, name: &str) -> Result<Updates, String> {
+    pub(crate) fn snapshot_local(&self, worker: &mut Worker, name: &str) -> Result<Updates, String> {
         use differential_dataflow::trace::TraceReader;
         let point = self.latest_readable(name)?;
         let Some(point) = point else { return Ok(Updates::consolidate(Vec::new(), &self.shapes[name])); };
         self.readable(name, &point)?;
         let output = &self.outputs[name];
-        if output.probe.less_equal(&point) { return Err(format!("trace {name:?} is not complete at {}", progress::coordinates(&point))); }
+        // The seal is shared, but probes can lag on different workers.
+        while output.probe.less_equal(&point) { worker.step_or_park(None); }
         let mut trace = self.traces[name].clone();
-        let upper = output.probe.with_frontier(|f| f.to_owned());
-        let batches = trace.batches_through(upper.borrow()).ok_or_else(|| format!("trace {name:?} has no readable cut"))?;
+        // The probe establishes completeness at point, but can fall inside a batch
+        // already committed to the trace. Read all batches and filter by time.
+        let batches = trace.batches_through(Antichain::new().borrow()).ok_or_else(|| format!("trace {name:?} has no readable cut"))?;
         let parts = crate::backend::corgi::batch_containers(batches)
             .into_iter()
             .map(|HostContainer { keys, vals, times, diffs }| {
                 let part = Updates { keys, vals, diffs };
-                let before: Vec<usize> = (0..times.len()).filter(|&i| times.get(i).less_equal(&point)).collect();
+                let before = times.through(&point);
                 if before.len() == part.len() { part } else { part.select(&before) }
             })
             .collect();
@@ -64,6 +67,7 @@ impl Server {
         let Some(point) = point else { return Ok(Updates::consolidate(Vec::new(), &shape)); };
         let mut published = self.published(name).expect("validated snapshot trace");
         let as_of = self.trace_since(name).expect("point is readable").clone();
+        let level = Level::root(self.outputs[name].width);
         let parts: Rc<RefCell<Vec<Updates>>> = Rc::new(RefCell::new(Vec::new()));
         let parts_in = parts.clone();
         let mut probe = ProbeHandle::new();
@@ -72,7 +76,7 @@ impl Server {
             let point = point.clone();
             // The dataflow is dropped once drained, which releases the import.
             let containers = if let Some(request) = request {
-                published.lookup(scope, request, &point, &shape)
+                published.lookup(scope, request, &point, level, &shape)
             } else {
                 published.import_containers(scope, "SnapshotImport", as_of).0
             };
@@ -83,7 +87,7 @@ impl Server {
                         input.for_each(|_cap, data| {
                             let HostContainer { keys, vals, times, diffs } = std::mem::take(data);
                             let part = Updates { keys, vals, diffs };
-                            let before: Vec<usize> = (0..times.len()).filter(|&i| times.get(i).less_equal(&point)).collect();
+                            let before = times.through(&point);
                             parts_in.borrow_mut().push(if before.len() == part.len() { part } else { part.select(&before) });
                         });
                     }
@@ -110,13 +114,13 @@ impl Server {
         let frontier = self.target(name)?;
         let Some(upper) = frontier.elements().first() else {
             // With no future writes, the greatest point is the tuple of coordinate maxima.
-            return Ok(Some(HostTime::new(smallvec::smallvec![OuterTime::MAX; output.width])));
+            return Ok(Some(HostTime::new(smallvec::smallvec![Coord::MAX; output.width])));
         };
         let Some(&epoch) = upper.first() else { return Ok(None); };
         // A program that imports other traces starts where they are read from, and has
         // nothing complete to read until its own inputs have moved past that.
-        if !output.since.less_equal(&host_time(epoch - 1)) { return Ok(None); }
-        Ok(Some(host_time(epoch - 1)))
+        let latest = HostTime::from(epoch.predecessor());
+        Ok(output.since.less_equal(&latest).then_some(latest))
     }
 
     fn readable(&self, name: &str, point: &HostTime) -> Result<(), String> {
@@ -151,6 +155,7 @@ impl Published {
         scope: timely::dataflow::Scope<'s, HostTime>,
         request: Updates,
         point: &HostTime,
+        level: Level,
         shape: &RowShape,
     ) -> differential_dataflow::Collection<'s, HostTime, HostContainer> {
         use crate::backend::{Backend, corgi::{Arr, CorgiBackend}};
@@ -159,7 +164,7 @@ impl Published {
         use timely::dataflow::operators::generic::operator::source;
 
         let Updates { keys, vals, diffs } = request;
-        let row = HostContainer { keys, vals, times: std::iter::once(point).collect(), diffs };
+        let row = HostContainer { keys, vals, times: Times::constant(point, level.width(), 1), diffs };
         let stream = source::<_, CapacityContainerBuilder<HostContainer>, _, _>(scope, "PeekKey", |cap, _| {
             let mut request = (scope.worker().index() == 0).then_some((cap, row));
             move |output| {
@@ -168,9 +173,9 @@ impl Published {
                 }
             }
         });
-        let keys = CorgiBackend::arrange(stream.as_collection());
+        let keys = CorgiBackend::arrange(stream.as_collection(), level);
         let target = Arr { arranged: self.0.import_named(scope, "PeekImport"), since: point.clone() };
         let project = crate::ir::Lambda::new("let (k, (_, v)) = input in (k, v)".into(), &corgi::Scope::default());
-        CorgiBackend::join(keys, target, &project, ((shape.0.clone(), corgi::Shape::Unit), shape.clone()))
+        CorgiBackend::join(keys, target, &project, level, ((shape.0.clone(), corgi::Shape::Unit), shape.clone()))
     }
 }

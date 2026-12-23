@@ -62,7 +62,7 @@ type Point = [u64; 3];
 type Edge = (usize, usize);
 type Rows = Vec<(String, String, i64)>;
 
-fn at(point: Point) -> HostTime { HostTime::new(point.to_vec().into()) }
+fn at(point: Point) -> HostTime { interactive::server::host_point(point).unwrap() }
 fn visible(time: Point, point: Point) -> bool { (0..3).all(|i| time[i] <= point[i]) }
 fn sorted(mut rows: Rows) -> Rows { rows.sort(); rows }
 
@@ -190,18 +190,16 @@ fn run(steps: Vec<Step>, workers: usize) -> Checks {
                     server.seal(input.program(), &0.into(), &Antichain::from_elem(at(*point))).unwrap();
                     // Each advance moves exactly one coordinate, and feeds below that
                     // input's own frontier must be refused even if other inputs lag.
-                    assert_eq!((0..3).filter(|&i| previous.get(i).copied().unwrap_or(0) != point[i]).count(), 1);
+                    assert_eq!((0..3).filter(|&i| previous.get(i).copied().map_or(0, u64::from) != point[i]).count(), 1);
                     let row = match input { Input::Edges => "1,2", Input::Allowed => "1" };
                     assert!(server.feed_at(input.program(), &0.into(), row, &previous).is_err());
                     if matches!(input, Input::Allowed) { server.wait_for(worker, "allow::allowed", &at(*point)).unwrap(); }
                 }
                 Step::Compact(since) => {
                     for export in EXPORTS {
-                        // A scalar import can only promise [s, 0, 0]. The wire-style trim
-                        // refuses a floor with positive event coordinates. Exercise the
-                        // independent logical hold through the lower-level Rust API.
-                        assert!(server.trim(worker, export, Some(&at(*since))).is_err());
-                        server.compact(export, &at(*since)).unwrap();
+                        // A scalar import can only promise [s, 0, 0], which is incomparable with
+                        // this floor. Trim sets the floor without waiting for the output to pass it.
+                        server.trim(export, Some(&at(*since))).unwrap();
                         assert_eq!(server.trace_since(export), Some(&at(*since)));
                         // Below the floor in each coordinate, plus an incomparable point.
                         for point in [[1, 1, 1], [2, 0, 1], [2, 1, 0], [5, 0, 3]] {
@@ -211,19 +209,19 @@ fn run(steps: Vec<Step>, workers: usize) -> Checks {
                             assert!(error.contains("read floor"), "{error}");
                             if w0 { checks.refused_reads += 2; }
                         }
-                        assert!(server.compact(export, &at([1, 1, 1])).is_err());
+                        assert!(server.trim(export, Some(&at([1, 1, 1]))).is_err());
                     }
                     compacted = true;
                 }
             }
             let edge_frontier = server.input_time("graph", &0.into()).unwrap().clone();
             let allow_frontier = server.input_time("allow", &0.into()).unwrap().clone();
-            let system = edge_frontier.get(0).copied().unwrap_or(0).min(allow_frontier.get(0).copied().unwrap_or(0));
+            let system = edge_frontier.get(0).copied().map_or(0, u64::from).min(allow_frontier.get(0).copied().map_or(0, u64::from));
             for export in EXPORTS { server.wait_for(worker, export, &at([system, 0, 0])).unwrap(); }
             let mut peeked = false;
             for s in 0..=6 {
-                for a in [0, 1, 2, 3, u64::MAX] {
-                    for b in [0, 1, 2, 3, u64::MAX] {
+                for a in [0, 1, 2, 3, i64::MAX as u64] {
+                    for b in [0, 1, 2, 3, i64::MAX as u64] {
                         let point = [s, a, b];
                         let time = at(point);
                         if edge_frontier.less_equal(&time) || allow_frontier.less_equal(&time)

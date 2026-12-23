@@ -24,11 +24,12 @@ use differential_dataflow::operators::arrange::{Arranged, TraceAgent};
 use differential_dataflow::trace::chunk::{Chunk, ChunkBatcher};
 
 use corgi::{Heap, publish};
+use crate::runtime::diffs::Diffs;
+use crate::runtime::times::{self, Times};
 use crate::runtime::feed::Column;
 
 use crate::backend::Backend;
 use crate::runtime::chunk::{CorgiChunk, CorgiChunker};
-use crate::runtime::col_times::ColTime;
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::exchange::CorgiPact;
 use crate::runtime::half_join::{CorgiHalfJoinTactic, HalfJoinBatcher};
@@ -37,13 +38,13 @@ use differential_dogs3::operators::half_join::half_join_with_tactic;
 use crate::runtime::reduce::CorgiReduceTactic;
 use crate::lambda::{compile_flatmap, compile_join_function, compile_predicate, compile_projection};
 use corgi::{Graph, NumOp, Shape};
-use crate::ir::{Diff, Lambda, LinearOp, Reducer, Time};
+use crate::ir::{Lambda, LinearOp, Reducer, Time};
 use crate::scope_ir as st;
 
 /// The corgi container on dataflow edges, and the columnar trace — the shorthands the `Backend`
 /// methods below are written in terms of.
-type CC = CorgiContainer<Time, Diff>;
-type CTrace = differential_dataflow::trace::chunk::ChunkSpine<CorgiChunk<Time, Diff>>;
+type CC = CorgiContainer;
+type CTrace = differential_dataflow::trace::chunk::ChunkSpine<CorgiChunk>;
 
 /// The compiled form of one `LinearOp`, at the shapes of the batches it reads, which install
 /// inferred. A chain compiles once, when the operator is built; every batch reuses the graph, and
@@ -79,19 +80,12 @@ impl Plan {
     }
 }
 
-/// Apply the integer factors from `scale` or `join_function` to the corresponding updates.
-fn scale_diffs(diffs: &mut [Diff], factors: &[Diff]) {
-    debug_assert_eq!(diffs.len(), factors.len());
-    for (d, factor) in diffs.iter_mut().zip(factors) { *d *= factor; }
-}
-
 /// Apply a `LinearOp` chain to one corgi container (the corgi-native compute per batch).
 /// Project = corgi `Heap::eval`; Filter = corgi mask + `gather`; FlatMap = `Heap::eval` to a list
-/// column + a structural explode; Negate = Rust. Every slot is columnar — there is no row-wise
-/// path inside the dataflow — and each op's graph was compiled when the operator was built
-/// (`plans`). An empty batch passes through untouched: it has no rows to compute.
-/// The data<->time ops are columnar and total: Lift reads every lane of `times` into `vals`; JoinFunction
-/// explodes its list column as FlatMap does and joins each element's time lanes into `times`.
+/// column + a structural explode. Negate and Scale operate on the integer leaves of the diff.
+/// Each slot's graph was compiled when the operator was built (`plans`). Empty batches pass through.
+/// The data<->time ops are columnar and total: Lift shares `times` with `vals`; JoinFunction
+/// explodes its list column as FlatMap does and joins each element's time into `times`.
 /// `level` locates the iteration coordinate and fixes the number of lanes as data.
 fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
     // A container with no rows may have no SHAPE either, and each op below checks its batch's
@@ -102,13 +96,20 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
     // the next op in the same `ops` slice must not check the erased container.
     if c.times.is_empty() { return c; }
     if ops.iter().all(|op| matches!(op, LinearOp::Negate)) {
-        if ops.len() % 2 != 0 { for d in &mut c.diffs { *d = -*d; } }
+        if ops.len() % 2 != 0 { c.diffs = c.diffs.negate(); }
         return c;
     }
     let mut h = Heap::new();
     let (mut keys, mut vals) = (c.keys.import(&mut h), c.vals.import(&mut h));
+    // Keep changed diffs on the same heap through the whole chain. A map
+    // or a filter that keeps every row can pass on the original frame.
+    let mut diffs = c.diffs.frame().import(&mut h);
+    let mut changed = false;
+    // Times likewise, at the scope's width.
+    let mut times = c.times.import(&mut h, level.width());
+    let mut retimed = false;
     for (op, plan) in ops.iter().zip(plans) {
-        if c.times.is_empty() { return CC::default(); }
+        if h.rows(&times) == 0 { return CC::default(); }
         let (kshape, vshape) = (h.logical_shape(&keys), h.logical_shape(&vals));
         match op {
             LinearOp::Project(_) => {
@@ -123,26 +124,33 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 let mask = h.eval(plan.graph(&kshape, &vshape), input).unwrap();
                 let keep: Vec<_> = h.mask(&mask).iter().enumerate().filter_map(|(i,&m)| (m != 0).then_some(i)).collect();
                 h.release(mask);
-                if keep.len() == c.times.len() { continue; }
+                if keep.len() == h.rows(&times) { continue; }
                 let selected = (h.gather_rows(&keys, &keep), h.gather_rows(&vals, &keep));
                 h.release(keys);
                 h.release(vals);
                 (keys, vals) = selected;
-                c.times = c.times.gather(&keep);
-                c.diffs = keep.iter().map(|&i| c.diffs[i]).collect();
+                let selected_times = h.gather_rows(&times, &keep);
+                h.release(times);
+                times = selected_times;
+                retimed = true;
+                let selected_diffs = h.gather_rows(&diffs, &keep);
+                h.release(diffs);
+                diffs = selected_diffs;
+                changed = true;
             }
-            LinearOp::Negate => for d in &mut c.diffs { *d = -*d; },
+            LinearOp::Negate => {
+                diffs = Diffs::negate_column(&mut h, diffs);
+                changed = true;
+            }
             LinearOp::Scale => {
                 let (values, factors) = h.unpair(vals);
-                scale_diffs(&mut c.diffs, &h.ints(&factors));
-                h.release(factors);
+                diffs = Diffs::scale_column(&mut h, diffs, factors);
+                changed = true;
                 vals = values;
             }
-            // A time as data is the root coordinates and one per loop: level.width()
-            // lanes, zero where the column is narrower.
+            // A time as data is the root coordinates and one per loop, as the column is.
             LinearOp::Lift => {
-                let lanes: Vec<_> = (0..level.width()).map(|j| h.i64(c.times.lane(j).into_iter().map(|x| x as i64).collect())).collect();
-                let time = crate::runtime::col_times::time_column(&mut h, lanes, c.times.len());
+                let time = h.share(&times);
                 vals = h.prod([vals, time]);
             }
             LinearOp::JoinFunction(_) | LinearOp::FlatMap(_) => {
@@ -151,31 +159,42 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 let (bounds, elems) = h.split_list(list);
                 // Enlist's uniform 1:1 case can retain the original metadata columns.
                 if let Some(reps) = bounds.parents() {
-                    c.times = c.times.gather(&reps);
-                    c.diffs = reps.iter().map(|&r| c.diffs[r]).collect();
+                    let selected = h.gather_rows(&times, &reps);
+                    h.release(times);
+                    times = selected;
+                    retimed = true;
+                    let selected = h.gather_rows(&diffs, &reps);
+                    h.release(diffs);
+                    diffs = selected;
+                    changed = true;
                 }
                 let row = if matches!(op, LinearOp::JoinFunction(_)) {
                     let row = h.field_of(&elems, 0);
                     let time = h.field_of(&elems, 1);
                     let diff = h.field_of(&elems, 2);
                     h.release(elems);
-                    scale_diffs(&mut c.diffs, &h.ints(&diff));
-                    h.release(diff);
-                    // Negative coordinates clamp to zero, the minimum, which lane_max leaves alone.
-                    for j in 0..level.width() {
-                        let lane = h.field_of(&time, j);
-                        let values: Vec<_> = h.ints(&lane).iter().map(|&x| x.max(0) as u64).collect();
-                        c.times.lane_max(j, &values);
-                        h.release(lane);
-                    }
-                    h.release(time);
+                    diffs = Diffs::scale_column(&mut h, diffs, diff);
+                    changed = true;
+                    // A negative coordinate changes nothing: every time is at least zero.
+                    times = times::join(&mut h, times, time);
+                    retimed = true;
                     row
                 } else { elems };
                 (keys, vals) = h.unpair(row);
             }
         }
     }
-    CorgiContainer { keys: publish(&mut h, keys).unwrap(), vals: publish(&mut h, vals).unwrap(), times: c.times, diffs: c.diffs }
+    let diffs = if changed {
+        Diffs::from_frame(publish(&mut h, diffs).unwrap())
+    } else {
+        h.release(diffs);
+        c.diffs.clone()
+    };
+    let times = if retimed { Times::publish(&mut h, times) } else {
+        h.release(times);
+        c.times.clone()
+    };
+    CorgiContainer { keys: publish(&mut h, keys).unwrap(), vals: publish(&mut h, vals).unwrap(), times, diffs }
 }
 
 /// The corgi backend's arrangement: one a program built, or a published export it imported.
@@ -206,23 +225,22 @@ impl<'scope> Arr<'scope> {
 /// arrangement. Every later stream time is at or beyond some such frontier element, and advancing
 /// arranged times to it keeps their order against those stream times, strict and not.
 fn step_back(t: &Time, out: &mut Antichain<Time>) {
-    out.insert(Time::new(t.iter().map(|x| x.saturating_sub(1)).collect()));
+    out.insert(Time::new(t.iter().map(|x| x.predecessor()).collect()));
 }
 
 /// The updates of a stream of columnar batches, as corgi containers, read as of `since`.
 ///
-/// Each chunk already IS a columnar container: its key/val columns clone by Arc bump,
-/// so a chunk becomes a `CorgiContainer` for the price of copying its time lanes and
-/// its diffs. One container per chunk — no concatenation, no gather, no
-/// columns→rows→columns round-trip. The copied time lanes are advanced to `since` in
-/// place, one lane-wise max; a container's rows may then coincide, which the arrange
+/// Each chunk already IS a columnar container: its frames are shared.
+/// One container per chunk — no concatenation, no gather, no
+/// columns→rows→columns round-trip. Reading as of a later `since` writes new times, one
+/// lane-wise max; a container's rows may then coincide, which the arrange
 /// that reads them consolidates.
-fn chunk_containers<'s, T: ColTime>(
-    stream: timely::dataflow::Stream<'s, T, Vec<Span<T, std::rc::Rc<ChunkBatch<CorgiChunk<T, Diff>>>>>>,
+fn chunk_containers<'s>(
+    stream: timely::dataflow::Stream<'s, Time, Vec<Span<Time, std::rc::Rc<ChunkBatch<CorgiChunk>>>>>,
     name: &str,
-    since: T,
-) -> Collection<'s, T, CorgiContainer<T, Diff>> {
-    let since = (since != T::minimum()).then(|| Antichain::from_elem(since));
+    since: Time,
+) -> Collection<'s, Time, CorgiContainer> {
+    let since = (since != Time::minimum()).then_some(since);
     stream
         .unary(Pipeline, name, move |_, _| {
             move |input, output| {
@@ -231,18 +249,8 @@ fn chunk_containers<'s, T: ColTime>(
                     for batch in data.iter() {
                         let Some(payload) = batch.inner.clone() else { continue };
                         for ch in payload.chunks.iter().filter(|c| c.len() > 0) {
-                            let mut times = ch.times().clone();
-                            if let Some(since) = &since {
-                                times.advance_by(since.borrow(), times.len());
-                            }
-                            let mut c = CorgiContainer {
-                                // Drop the arrangement's leading identifier lane: edges carry
-                                // the key the program wrote, so `$0` indexes what it always did.
-                                keys: ch.keys().clone(),
-                                vals: ch.vals().clone(),
-                                times,
-                                diffs: ch.diffs().to_vec(),
-                            };
+                            let mut c = ch.pin(None).unwrap().container();
+                            if let Some(since) = &since { c.times = c.times.advanced(since); }
                             session.give_container(&mut c);
                         }
                     }
@@ -280,23 +288,29 @@ impl Backend for CorgiBackend {
             .as_collection()
     }
 
-    fn arrange<'s>(c: Collection<'s, Time, CC>) -> Self::Arr<'s> {
-        // This is the backend's ONE inter-worker data movement. `CorgiPact` partitions each
-        // container by the structural hash of its key column and gathers each destination's rows
-        // into fresh contiguous columns, so every update for a key reaches one worker and both
-        // sides of a join agree which. Every other operator here is key-local given correctly
-        // placed arrangements, which is why substituting this for `Pipeline` is the whole of
-        // multi-worker support. At one worker timely's `Exchange` short-circuits to a direct
-        // push, so the single-worker path costs nothing.
-        //
-        // Column-native ingest: `CorgiChunker` sort-consolidates each input `CorgiContainer`'s
-        // columns straight into a `CorgiChunk` (no drain-to-rows), then the standard chunk batcher +
-        // builder. No columns→rows→columns round-trip at the arrangement boundary.
+    fn arrange<'s>(c: Collection<'s, Time, CC>, level: Level) -> Self::Arr<'s> {
+        // Consolidation changes record counts. Do it before Timely accounts
+        // for messages at exchange, and also when one worker bypasses exchange.
+        // Rows that entered from an outer scope take this scope's width here, so that every chunk
+        // of the arrangement has it.
+        let width = level.width();
+        let combined = c.inner.unary(Pipeline, "CorgiCombine", move |_, _| {
+            move |input, output| {
+                input.for_each(|cap, data| {
+                    data.times = std::mem::take(&mut data.times).widened(width);
+                    if let Some(mut local) = crate::runtime::chunk::precombine(data) {
+                        if !local.times.is_empty() { output.session(&cap).give_container(&mut local); }
+                    } else {
+                        output.session(&cap).give_container(data);
+                    }
+                });
+            }
+        });
         Arr::built(arrange_core::<_, CC, _, CTrace>(
-            c.inner,
+            combined,
             CorgiPact,
             "CorgiArrange",
-            ChunkBatcher::<CorgiChunker<Time, Diff>, _>::new,
+            ChunkBatcher::<CorgiChunker, _>::new,
         ))
     }
 
@@ -304,7 +318,7 @@ impl Backend for CorgiBackend {
         chunk_containers(a.arranged.stream, "CorgiAsCollection", a.since)
     }
 
-    fn join<'s>(l: Self::Arr<'s>, r: Self::Arr<'s>, projection: &Lambda, ((k, v0), (_, v1)): (st::RowShape, st::RowShape)) -> Collection<'s, Time, CC> {
+    fn join<'s>(l: Self::Arr<'s>, r: Self::Arr<'s>, projection: &Lambda, level: Level, ((k, v0), (_, v1)): (st::RowShape, st::RowShape)) -> Collection<'s, Time, CC> {
         // The join tactic works a block of keys at a time under the driver's fuel. It compiles
         // the projection once, now, at both inputs' shapes, and emits corgi columns directly as
         // `CorgiContainer`s: column-native, no row round-trip.
@@ -316,7 +330,7 @@ impl Backend for CorgiBackend {
         // Arrangements the program built have `since` at the minimum, where reading as of it
         // changes no time, so every join compiles to one operator.
         let since = differential_dataflow::lattice::Lattice::join(&l.since, &r.since);
-        let tactic = CorgiJoinTactic::new(&projection.on_join_columns(), [k, v0, v1], since);
+        let tactic = CorgiJoinTactic::new(&projection.on_join_columns(), [k, v0, v1], since, level.width());
         join_with_tactic::<_, _, _, CC>(l.arranged, r.arranged, "Join", tactic).as_collection()
     }
 
@@ -340,10 +354,10 @@ impl Backend for CorgiBackend {
         let yielding = |_timer: std::time::Instant, count: usize| count > 1_000_000;
         half_join_with_tactic(stream.inner, arranged, CorgiPact, step_back, yielding, HalfJoinBatcher::new(strict, level.width()), tactic).as_collection()
     }
-    fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, shape: st::RowShape) -> Self::Arr<'s> {
+    fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, level: Level, shape: crate::shapes::CollShape) -> Self::Arr<'s> {
         // An import is read as of its time; the output is the program's own, read as it is.
         let Arr { arranged, since } = a;
-        let tactic = CorgiReduceTactic::new(reducer.clone(), limit, shape, since);
+        let tactic = CorgiReduceTactic::new(reducer.clone(), limit, (shape.key, shape.val), shape.diff, since, level.width());
         Arr::built(reduce_with_tactic::<_, CTrace, _>(arranged, "CorgiReduce", tactic))
     }
 
@@ -360,7 +374,7 @@ impl Backend for CorgiBackend {
                             // stderr's lock: nested Debug output otherwise writes many small
                             // fragments while holding it.
                             line.clear();
-                            writeln!(&mut line, "  [{label}] keys={:?} vals={:?} times={:?} diffs={:?}", Column(cont.keys.root()), Column(cont.vals.root()), cont.times.to_vec(), cont.diffs).unwrap();
+                            writeln!(&mut line, "  [{label}] keys={:?} vals={:?} times={:?} diffs={:?}", Column(cont.keys.root()), Column(cont.vals.root()), cont.times, cont.diffs).unwrap();
                             eprint!("{line}");
                         }
                         output.session(&cap).give_container(&mut cont);
@@ -404,7 +418,8 @@ pub(crate) fn render_program<'s>(
         CorgiImport::Columns(c) => crate::backend::Rendered::Collection(c),
         CorgiImport::Export(a) => crate::backend::Rendered::Arrangement(a),
     }).collect();
-    let rendered = crate::backend::render_tree::<CorgiBackend>(s, scope, Level::root(program.root_width()), imports, shapes);
+    let level = Level::root(program.root_width());
+    let rendered = crate::backend::render_tree::<CorgiBackend>(s, scope, level, imports, shapes);
     // An export that is not already an arrangement is arranged here, after its statement has
     // rendered: label those operators with the export, for diagnostics.
     let logger = scope.worker().logger_for::<crate::backend::LabelEventBuilder>("ddir/labels");
@@ -412,7 +427,7 @@ pub(crate) fn render_program<'s>(
         let first = scope.worker().peek_identifier();
         // Re-export the producer's arrangement when supplied. Its own readers
         // import it as of the times they start.
-        let arranged = r.ensure_index().index().arranged;
+        let arranged = r.ensure_index(level).index().arranged;
         if let Some(logger) = &logger {
             let end = scope.worker().peek_identifier();
             logger.log(crate::backend::LabelEvent { first, end, label: format!("output {}", export.name) });
@@ -427,8 +442,8 @@ pub(crate) fn render_program<'s>(
 pub(crate) type ExportTrace = TraceAgent<CTrace>;
 
 /// Arrange a collection as a published trace.
-pub(crate) fn arrange_export<'s>(c: Collection<'s, Time, CC>) -> Arranged<'s, ExportTrace> {
-    CorgiBackend::arrange(c).arranged
+pub(crate) fn arrange_export<'s>(c: Collection<'s, Time, CC>, level: Level) -> Arranged<'s, ExportTrace> {
+    CorgiBackend::arrange(c, level).arranged
 }
 
 /// The batches an export's arrangement has produced on this worker, not yet taken.
@@ -437,12 +452,7 @@ pub(crate) type ExportTap = std::rc::Rc<std::cell::RefCell<Vec<<ExportTrace as d
 /// The updates in `batches`, one container per non-empty chunk. A chunk's key and value columns
 /// are shared with the container, not copied.
 pub(crate) fn batch_containers(batches: Vec<<ExportTrace as differential_dataflow::trace::TraceReader>::Batch>) -> Vec<CC> {
-    batches.iter().flat_map(|batch| batch.chunks.iter().filter(|c| c.len() > 0)).map(|ch| CorgiContainer {
-        keys: ch.keys().clone(),
-        vals: ch.vals().clone(),
-        times: ch.times().clone(),
-        diffs: ch.diffs().to_vec(),
-    }).collect()
+    batches.iter().flat_map(|batch| batch.chunks.iter().filter(|c| c.len() > 0)).map(|ch| ch.pin(None).unwrap().container()).collect()
 }
 
 /// Record each batch the arrangement emits into `tap`, passing the stream through.

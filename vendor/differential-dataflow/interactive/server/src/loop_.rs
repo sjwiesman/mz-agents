@@ -33,8 +33,13 @@ struct Tail {
 }
 
 fn wire_time(point: &HostTime) -> String {
-    if point.len() <= 1 { point.first().copied().unwrap_or(0).to_string() }
+    if point.len() <= 1 { point.first().copied().unwrap_or_default().to_string() }
     else { serde_json::to_string(&point[..]).expect("u64 coordinates serialize") }
+}
+
+/// Both `peek` and `feed … from` distinguish an empty snapshot from no readable snapshot.
+fn latest_snapshot_time(server: &Server, name: &str) -> Result<HostTime, String> {
+    server.latest_readable(name)?.ok_or_else(|| format!("trace {name:?} has no closed time in its retained history"))
 }
 
 type TailKey = (ConnectionId, String);
@@ -179,6 +184,9 @@ pub fn run_worker(
     let mut admitted = Vec::new();
 
     while !shutdown {
+        // Let published traces merge. Every path through this loop passes here, so sustained
+        // work or intake cannot defer it.
+        server.follow_physical();
         let next_work = { work_queue.borrow_mut().pop_front() };
         if let Some(work) = next_work {
             match work {
@@ -364,11 +372,11 @@ fn execute(
         Ok(PreparedCommand::Server(command)) => match command {
             ServerCommand::Install { name, program } => {
                 let result = server.install(worker, &name, &program);
-                if let Some(catalog) = catalog { catalog.loaded(&name, result.is_ok()); }
+                if let Some(catalog) = catalog { catalog.completed(&name, result.is_ok()); }
                 result.map(|()| format!("installed {name:?} ({} ops)", program.op_count()))
             }
             ServerCommand::Drop { name } => {
-                if tails.values().any(|tail| {
+                let result = if tails.values().any(|tail| {
                     server
                         .program_info()
                         .iter()
@@ -384,10 +392,10 @@ fn execute(
                     // does not physically rendezvous. The typed process
                     // allocator safely orphans any in-flight channel data;
                     // re-check this assumption for zero-copy allocators.
-                    server.drop_program(worker, &name)?;
-                    if let Some(catalog) = catalog { catalog.dropped(&name); }
-                    Ok(format!("dropped {:?}", name))
-                }
+                    server.drop_program(worker, &name)
+                };
+                if let Some(catalog) = catalog { catalog.completed(&name, result.is_ok()); }
+                result.map(|()| format!("dropped {:?}", name))
             }
             ServerCommand::Feed { prog, input, columns, time }
             | ServerCommand::FeedBatch { prog, input, columns, times: FeedTimes::Shared(time) } => {
@@ -409,7 +417,7 @@ fn execute(
             }
             ServerCommand::FeedBatch { prog, input, columns, times: FeedTimes::PerRow { lanes, least, width } } => server.has_input(&prog, &input).and_then(|()| {
                 server.validate_batch(&prog, &input, &least, width)?;
-                let times = interactive::runtime::col_times::ColTimes::from_raw_lanes(lanes, columns.len());
+                let times = interactive::runtime::times::Times::from_lanes(lanes, columns.len())?;
                 let interactive::runtime::container::Updates { keys, vals, diffs } = columns;
                 server.feed_container(&prog, &input, HostContainer { keys, vals, times, diffs })?;
                 Ok(format!("fed {} rows to {prog:?} input {input} at their times",
@@ -425,7 +433,7 @@ fn execute(
                 };
                 Ok(format!("sealed {prog:?} input {input} to {text}"))
             }),
-            ServerCommand::Trim { trace, frontier } => server.trim(worker, &trace, frontier.as_ref()).map(|()| format!("trimmed {trace:?}")),
+            ServerCommand::Trim { trace, frontier } => server.trim(&trace, frontier.as_ref()).map(|()| format!("trimmed {trace:?}")),
             // Collective: outputs and tails must reach or pass their commanded targets.
             ServerCommand::Spin => {
                 server.spin(worker);
@@ -436,8 +444,7 @@ fn execute(
             ServerCommand::Load { prog, input, source, diff, time } => server.has_input(&prog, &input).and_then(|()| {
                 let local = server.loads_from_trace(&source);
                 if local {
-                    // A seal may have returned before every shard reached the snapshot cut.
-                    server.wait_for_frontier(worker, &source, &server.target(&source)?)?;
+                    latest_snapshot_time(server, &source)?;
                 }
                 let time = match time {
                     Some(point) => point,
@@ -510,7 +517,7 @@ fn execute(
         Ok(PreparedCommand::Peek { name, key, as_of, format }) => (|| {
             let time = match as_of {
                 Some(time) => time,
-                None => server.latest_readable(&name)?.ok_or_else(|| format!("trace {name:?} has no closed time in its retained history"))?,
+                None => latest_snapshot_time(server, &name)?,
             };
             let updates = server.peek_as_of(worker, &name, key.as_deref(), &time)?;
             if let Some(response) = response.as_ref() {
@@ -582,7 +589,7 @@ fn progress_bytes(frontier: &[HostTime], width: usize) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(frontier.len() * width * 8);
     for time in frontier {
         assert!(time.len() <= width);
-        for x in time.iter() { bytes.extend_from_slice(&x.to_le_bytes()); }
+        for x in time.iter() { bytes.extend_from_slice(&u64::from(*x).to_le_bytes()); }
         bytes.resize(bytes.len() + (width - time.len()) * 8, 0);
     }
     bytes
@@ -655,14 +662,14 @@ fn start_tail(
                         let HostContainer { keys, vals, times, diffs } = std::mem::take(data);
                         let updates = Updates { keys, vals, diffs };
                         // Stored times can omit trailing zeros. Every change on the wire carries its full time.
-                        let lanes = times.raw_lanes();
+                        let lanes = times.to_lanes();
                         match format {
-                            ReadFormat::Corgi => out("data", frame::encode_at_width(&updates, lanes, width)),
+                            ReadFormat::Corgi => out("data", frame::encode_at_width(&updates, &lanes, width)),
                             ReadFormat::Columns => {
                                 let mut points = String::from("[");
                                 for i in 0..times.len() {
                                     if i > 0 { points.push_str(", "); }
-                                    write_tail_time(&mut points, lanes, width, i);
+                                    write_tail_time(&mut points, &lanes, width, i);
                                 }
                                 points.push(']');
                                 send(response, &tag, "data", format!("times={points} diffs={:?} keys={:?} vals={:?}", updates.diffs, Column(updates.keys.root()), Column(updates.vals.root())));
@@ -670,7 +677,7 @@ fn start_tail(
                             ReadFormat::Rows => {
                                 let lines = render_rows_with(&updates, |line, i| {
                                     line.push_str(" time=");
-                                    write_tail_time(line, lanes, width, i);
+                                    write_tail_time(line, &lanes, width, i);
                                 });
                                 for line in lines { send(response, &tag, "data", line); }
                             }
@@ -858,7 +865,7 @@ mod tests {
                 assert_eq!((lanes[0][i], lanes[1][i]), (times[0][rows[i]], times[1][rows[i]]));
             }
             assert_eq!(width, 2);
-            assert_eq!(least, [HostTime::new([0, 7].into_iter().collect()), host_time(8)]);
+            assert_eq!(least, [interactive::server::host_point([0, 7]).unwrap(), host_time(8)]);
         }
     }
 }

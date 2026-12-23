@@ -1,0 +1,2 @@
+let x = input 0 : (int, int);
+output "kept" = x | filter((_, n) -> (n, 0) gt) | distinct;

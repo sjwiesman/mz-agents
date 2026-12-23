@@ -4,14 +4,14 @@ use super::*;
 
 /// A time as a client writes it: its first coordinate alone when the others are zero.
 pub(super) fn coordinates(time: &HostTime) -> String {
-    if time.len() <= 1 { time.get(0).copied().unwrap_or(0).to_string() } else { format!("[{}]", time.iter().map(u64::to_string).collect::<Vec<_>>().join(",")) }
+    if time.len() <= 1 { time.first().copied().unwrap_or_default().to_string() } else { format!("[{}]", time.iter().map(Coord::to_string).collect::<Vec<_>>().join(",")) }
 }
 
 pub(super) fn frontier_text<'a>(times: impl Iterator<Item = &'a HostTime>) -> String {
     let points: Vec<_> = times.collect();
     match points.as_slice() {
         [t] => coordinates(t),
-        ts => format!("[{}]", ts.iter().map(|t| format!("[{}]", t.iter().map(u64::to_string).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(",")),
+        ts => format!("[{}]", ts.iter().map(|t| format!("[{}]", t.iter().map(Coord::to_string).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(",")),
     }
 }
 
@@ -100,27 +100,18 @@ impl Server {
         for trace in &installed.imports { self.collect_frontier(&self.outputs[trace].owner, seen, frontier); }
     }
 
-    /// Discard distinctions before this point in one published trace. Collective and monotone.
-    /// This low-level logical hold can move ahead of writes. Physical compaction is limited
-    /// to batches already in the trace. Readers and importers retain their own holds.
-    pub fn compact(&mut self, trace: &str, since: &HostTime) -> Result<(), String> {
-        self.output(trace, since)?;
-        self.compact_to(trace, Antichain::from_elem(since.clone()))
-    }
-
-    /// Advance the published read floor after this output reaches the point. Its inputs and
-    /// imports must already have promised enough progress. None releases this handle immediately.
-    pub fn trim(&mut self, worker: &mut Worker, trace: &str, since: Option<&HostTime>) -> Result<(), String> {
-        if let Some(point) = since {
-            let target = self.target(trace)?;
-            if !target.iter().all(|t| point.less_equal(t)) {
-                return Err(format!("cannot trim trace {trace:?} to {}: commanded write frontier is {}; seal its contributing inputs first",
-                    coordinates(point), frontier_text(target.iter())));
+    /// Advance the published read floor, discarding distinctions before it in one published
+    /// trace. Collective and monotone. It does not wait for the output: the floor may be ahead
+    /// of writes, or incomparable with the write frontier, as when a wider program imports a
+    /// narrower trace. Physical compaction is limited to batches already in the trace. Readers
+    /// and importers retain their own holds. None releases this handle immediately.
+    pub fn trim(&mut self, trace: &str, since: Option<&HostTime>) -> Result<(), String> {
+        match since {
+            Some(point) => {
+                self.output(trace, point)?;
+                self.compact_to(trace, Antichain::from_elem(point.clone()))
             }
-            self.wait_for(worker, trace, point)?;
-            self.compact(trace, point)
-        } else {
-            self.compact_to(trace, Antichain::new())
+            None => self.compact_to(trace, Antichain::new()),
         }
     }
 
@@ -130,16 +121,28 @@ impl Server {
         if !PartialOrder::less_equal(&output.since, &frontier) { return Err("compaction must advance monotonically".into()); }
         let trace = self.traces.get_mut(&name).unwrap();
         trace.set_logical_compaction(frontier.borrow());
-        // A new join starts by replaying the committed batches. Its physical hold must
-        // never pass their upper, even when a Rust caller moves its logical hold ahead.
+        // The read floor needs no batch boundary, even if it is ahead of writes.
+        // A later join inherits this hold and replays up to the trace upper.
         let mut physical = Antichain::new();
-        if let [floor] = frontier.elements() {
+        if !frontier.is_empty() {
             trace.read_upper(&mut physical);
-            physical.insert(floor.clone());
         }
         trace.set_physical_compaction(physical.borrow());
         output.since = frontier;
         Ok(())
+    }
+
+    /// Advance each published trace's physical hold to its upper so the trace can merge its batches.
+    /// Peeks and trace feeds read through the whole trace and filter updates by time.
+    /// A handle released with `trim []` stays released.
+    pub fn follow_physical(&mut self) {
+        let mut hold = Antichain::new();
+        for trace in self.traces.values_mut() {
+            trace.read_upper(&mut hold);
+            if !PartialOrder::less_equal(&hold.borrow(), &trace.get_physical_compaction()) {
+                trace.set_physical_compaction(hold.borrow());
+            }
+        }
     }
 
     /// The declared width and readable history are independent of the stored point's length.
@@ -155,5 +158,39 @@ impl Server {
         let output = self.outputs.get(name).ok_or_else(|| format!("no trace {name:?}"))?;
         if point.len() > output.width { return Err(format!("point {} exceeds trace {name:?}'s width {}", coordinates(point), output.width)); }
         Ok(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The trace reaches 3 while the probe is at 2 and the other input keeps the readable point at 1.
+    /// Trim can allow merges up to 3 and the load must still exclude the row at 2.
+    #[test]
+    fn a_trim_while_the_probe_trails_the_upper_keeps_the_trace_loadable() {
+        timely::execute_directly(|worker| {
+            let mut server = Server::new();
+            let text = "let x = input 0 : ((int), ()); let y = input 1 : ((int), ()); output \"x\" = x; output \"y\" = y;";
+            let mut program = crate::lower::lower_tree(crate::parse::pipe::parse(text));
+            crate::passes::optimize(&mut program);
+            server.install(worker, "p", &program).unwrap();
+            for input in [0, 1] { server.seal("p", &input.into(), &Antichain::from_elem(host_time(2))).unwrap(); }
+            server.spin(worker);
+            // The batch sealed at 3 carries this row, and reaches the probe one step after the trace.
+            server.feed("p", &0.into(), "1", 2).unwrap();
+            server.seal("p", &0.into(), &Antichain::from_elem(host_time(3))).unwrap();
+            let mut upper = Antichain::new();
+            while upper != Antichain::from_elem(host_time(3)) {
+                worker.step();
+                server.traces.get_mut("p::x").unwrap().read_upper(&mut upper);
+            }
+            let probe = server.outputs["p::x"].probe.with_frontier(|f| f.to_owned());
+            assert_eq!(probe, Antichain::from_elem(host_time(2)), "the probe should trail the upper");
+            server.trim("p::x", Some(&host_time(1))).unwrap();
+            assert_eq!(server.traces.get_mut("p::x").unwrap().get_physical_compaction(), upper.borrow());
+            server.spin(worker);
+            assert_eq!(server.load(worker, "p", &1.into(), "p::x", 1), Ok(0));
+        });
     }
 }

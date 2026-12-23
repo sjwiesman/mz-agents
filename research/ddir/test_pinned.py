@@ -48,8 +48,12 @@ def test_read_at_pin():
             await db.advance([("rows", Update(west, "4", -1)), ("rows", Update(west, "5"))], 12)
             assert await ask(12, 6, west) == [Update(6, (0, "5"))]
             assert await ask(10, 7, west) == [Update(7, (0, "4"))]
-            with pytest.raises(ServerError, match="cannot trim"):
-                await db.request("trim lookup::answers [10,7]")
+            # The scalar imports hold the sequence coordinate at zero. The floor can still pass them.
+            await db.request("trim lookup::answers [10,7]")
+            with pytest.raises(ServerError, match="read floor"):
+                await db.request("peek lookup::answers as-of [10,4] as corgi")
+            assert await ask(10, 8, west) == [Update(8, (0, "4"))]
+            assert await ask(12, 9, west) == [Update(9, (0, "5"))]
             await db.request("drop lookup")
             await db.request("trim mw::rows 10")
             await db.request("trim mw::blocked 10")

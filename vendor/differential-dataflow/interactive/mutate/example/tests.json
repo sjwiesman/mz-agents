@@ -1,0 +1,4 @@
+{
+  "boundary": ["python3", "interactive/mutate/example/check.py", "boundary"],
+  "duplicates": ["python3", "interactive/mutate/example/check.py", "duplicates"]
+}

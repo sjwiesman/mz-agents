@@ -1,0 +1,16 @@
+[package]
+name = "ddir-mutate"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+description = "Source-level mutation testing for DDP programs"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+interactive = { path = ".." }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

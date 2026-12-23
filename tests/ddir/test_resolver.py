@@ -82,6 +82,27 @@ def test_bounds():
             term(invalid)
 
 
+def test_column_widths():
+    async def check():
+        program = 'output "copy" = input "rows" : (int, (int, List(int)));'
+        # The server picks the narrowest offsets for each column. These batches cross every width,
+        # with negative bases, a constant column and lists of equal and unequal lengths.
+        batches = [
+            [(5, (7, "ab")), (6, (7, "cd"))],
+            [(-3, (0, "")), (250, (1, "x" * 200))],
+            [(-1000, (-1, "x" * 300)), (1000, (40000, "北"))],
+            [(-(2**31), (2**31, "x" * 70000)), (2**31 - 1, (0, "y"))],
+            [(-(2**63), (2**63 - 1, "")), (2**63 - 1, (-(2**63), "z"))],
+        ]
+        async with server(program, ("rows",)) as db:
+            for epoch, batch in enumerate(batches, 1):
+                rows = [Update(k, v, 1, epoch) for k, v in batch]
+                await db.advance(change for row in rows for change in pulse("rows", row.key, row.value, epoch))
+                assert set(await db.peek("copy", epoch)) == {Update(r.key, r.value) for r in rows}
+
+    asyncio.run(check())
+
+
 def test_dependencies_and_compaction():
     async def check():
         async with server(GENERAL, ("accesses",)) as db:

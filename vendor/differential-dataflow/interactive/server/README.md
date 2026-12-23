@@ -16,19 +16,19 @@ For a first session, load a program, feed timestamped updates, seal the contribu
 | `feed P I KEY [val=V] time=T [diff=D]` | Supply a signed update at T. Text batches and binary frames accept per-row times or one shared header time. Feeding leaves the write frontier in place, so updates may arrive out of time order. |
 | `seal P I F` | Advance one input’s write frontier. Every new frontier element must be reachable from the old frontier. A scalar seal to 8 still permits writes at 8. `[]` finishes the input permanently. The reply acknowledges the promise immediately. |
 | `spin` | Wait for each output and active tail to reach or pass the meet of its program’s input and import write frontiers. An open input can limit this target. Use this to flush active tails, measure completion time, or sequence work across outputs. A peek waits for its own read. |
-| `peek P::OUT [KEY] [as-of T]` | Return a consolidated snapshot of the updates through T, optionally filtered to one key. T must be complete and retained. A successful read replies `ok as-of=T`, even for zero rows. A default scalar peek selects the latest complete retained time, or reports `err` if none exists. After all contributing inputs finish, a default scalar peek reads at `18446744073709551615` (the largest scalar timestamp). The returned point can be supplied to another peek. Multidimensional outputs require a point. |
+| `peek P::OUT [KEY] [as-of T]` | Return a consolidated snapshot of the updates through T, optionally filtered to one key. T must be complete and retained. A successful read replies `ok as-of=T`, even for zero rows. A default scalar peek selects the latest complete retained time, or reports `err` if none exists. After all contributing inputs finish, a default scalar peek reads at `9223372036854775807` (the largest scalar timestamp). The returned point can be supplied to another peek. Multidimensional outputs require a point. |
 | `tail P::OUT` | Subscribe to an output at any time width. Replay starts at its retained read floor and continues with timestamped changes, including retractions. Use `as corgi` for binary data and progress frames. |
 | `stop ID` | Cancel the tail started under request ID on this connection. |
 | `open` … `shut` | Run the commands between as one request, back to back, with one answer. A group holds `feed`, `seal`, `trim` and `spin`. [Groups](#groups-open-and-shut) |
-| `trim P::OUT T` | The floor T must be at or before every point of the output’s commanded write frontier. Seal the contributing inputs first. While a narrower import is open, the wider program sees zeros in the coordinates absent from that import, so the floor can advance only in coordinates the import shares. The server waits for this output to reach T, then releases reads before T. Existing importers retain independent holds. `[]` releases all future reads through this handle. |
-| `feed P I time=T from SOURCE [diff=D]` | Stamp the file rows or latest complete scalar trace snapshot with destination time T. T can be a product point. |
+| `trim P::OUT T` | Release reads before T. The server does not wait for the output to reach T. T may be ahead of the output's progress, or incomparable with its write frontier, as when a wider program imports a narrower trace whose changes arrive with zeros in the coordinates it lacks. Reads at or after T still see every update, including ones written later at times before T. Existing importers retain independent holds. `[]` releases all future reads through this handle. |
+| `feed P I time=T from SOURCE [diff=D]` | Stamp the file rows or latest complete retained scalar trace snapshot with destination time T. As with `peek`, an empty snapshot succeeds and a trace with no complete retained time returns `err`. T can be a product point. |
 | `feed P I time=now …` | Stage an untimed row, batch, zero-lane frame, or `from SOURCE` load at the input’s sole frontier element. With zero or multiple capabilities there is no unique write time and the command fails. |
 
 A keyed `peek` joins a single request row against the published arrangement and gathers matching updates on worker 0. Each peek builds a temporary dataflow. For repeated requests or a standing watch, keep a request input joined to the data and tail its answers. [Read implementation](../src/server/read.rs) · [Requests as input rows](#requests-as-input-rows)
 
 Each row carries **one update time**. That time determines which snapshots include its diff. A container carries a separate **Timely message stamp**, the full set of capabilities held by the input when it sends the container. For example, a message stamped with `[[2,0],[0,2]]` can carry one row at `[2,0]` and another at `[0,2]`. The stamp cannot tell a reader which time belongs to which row. `feed` takes that information from the caller.
 
-A write frontier is the set of minimal times at which future writes are possible. Each row’s time must be at or beyond at least one frontier element. Scalars use unsigned 64-bit times. For product time, write coordinates as `[x,y]` and an antichain as `[[x1,y1],[x2,y2]]`, without spaces. Coordinates compare component by component. An explicit peek at T is complete once no contributing frontier element is at or before T. A complete, retained time can yield an empty snapshot. An open or discarded point yields an error.
+A write frontier is the set of minimal times at which future writes are possible. Each row’s time must be at or beyond at least one frontier element. Each time coordinate ranges from zero through `9223372036854775807` inclusive. For product time, write coordinates as `[x,y]` and an antichain as `[[x1,y1],[x2,y2]]`, without spaces. Coordinates compare component by component. An explicit peek at T is complete once no contributing frontier element is at or before T. A complete, retained time can yield an empty snapshot. An open or discarded point yields an error.
 
 ### Programs and sessions
 
@@ -174,7 +174,9 @@ on WebSocket it is one binary message holding both. The kinds:
 | `progress` | a tail's frontier advances | the full frontier, one point after another |
 
 A `data` payload is `u64 rows | u64 lanes | u64 key_bytes | u64 val_bytes | keys | vals | i64*rows diffs | u64*rows*lanes times`, all little-endian.
-`keys` and `vals` are each one column in Corgi's self-describing byte encoding (`CORGIAR1`), so a client reads their shapes from the bytes.
+`keys` and `vals` are each one column in Corgi's self-describing byte encoding (`CORGIAR2`), so a client reads their shapes from the bytes.
+Clients sending integer columns must encode unsigned offsets from a base no greater than any value.
+For signed words, use `i64::MIN` as the base and flip the high bit of each word. The separate `diffs` section still holds plain signed words.
 A `peek` frame has no times (`lanes` is 0).
 A `tail` frame has one column of `rows` words per time coordinate.
 The tail schema includes `width=<n>` for widths greater than one.
@@ -227,7 +229,7 @@ A program that already has the updates as columns can skip the text:
     feed <prog> <in> frame <nbytes>
 
 is followed by exactly `nbytes` bytes. Each row has its own timestamp. The layout is `rows | lanes | key_bytes | val_bytes | keys | vals | diffs | times`,
-with one column of unsigned 64-bit integers per coordinate. Wire loads and frames
+with one column of unsigned 64-bit integers per coordinate. The high bit must be zero. Wire loads and frames
 support up to 64 coordinates. A frame without time lanes needs a header time, either `time=T` or `time=now`. On WebSocket the header line and its bytes are one binary message. The
 session checks that the keys and values have the input's declared shapes (any
 integer storage will do) and admits the columns as one feed, as above. A frame
@@ -268,7 +270,7 @@ g shut
 
 The commands between `open` and `shut` reach the workers as one request and run back to back.
 A group may hold `feed`, `seal`, `trim` and `spin`.
-No other session's command runs between them, and no worker steps its dataflows between them, other than where a command waits (`spin`, `trim`, `feed … from` a trace).
+No other session's command runs between them, and no worker steps its dataflows between them, other than where a command waits (`spin`, `feed … from` a trace).
 The group answers once, on the reqid of its `open`, with `ok ran N commands`.
 Its commands' own reqids receive no answer.
 A `shut` may repeat the reqid of its `open`.
