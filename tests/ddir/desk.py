@@ -32,6 +32,7 @@ output "settled_now" = selected_local | map((r, offer : Offer) ->
     ((r, offer.owner.key), (offer.request.kind, () inject Undo) eq));
 output "won_now" = local_wins | map((r, offer : Offer) ->
     ((r, offer.owner.key), (offer.request.kind, () inject Undo) eq));
+output "started_now" = starting_calls | map((k : Applicant, _) -> (k.resource, k.owner.key));
 output "refusals" = failures | map((r, record : Record) -> (r, record.request.target));
 """
 
@@ -41,6 +42,8 @@ class Desk:
 
     def __init__(self, db, workers: int):
         self.db, self.tickets, self.running = db, count(1), {}
+        # The owner that each running call works for, by resource.
+        self.callers: dict[str, str] = {}
         self.refused: list[str] = []
         self.rerun: list[str] = []
         self.owners: set[str] = set()
@@ -131,12 +134,13 @@ class Desk:
         for stock in binding.stock:
             self.pulse("stock", ticket, (ROOT, stock))
 
-    def ask(self, name: str, policy, **line):
-        """Declare a provider call. Withdrawing it later runs its undo."""
-        ticket = self.declare(name, "hold", MAINTAIN, "1")
+    def ask(self, name: str, policy, *, resource: str = "", **line):
+        """Declare a provider call. Withdrawing it later runs its undo. A call runs under the name of its resource."""
+        resource = resource or name
+        ticket = self.declare(name, "hold", MAINTAIN, "1", resource)
         for kind, release in (MAINTAIN, False), (UNDO, True):
             if found := call_policy(policy(), **line, release=release):
-                self.pulse("rules", ticket, (ROOT, RuleInput.of(name, kind, "1", found)))
+                self.pulse("rules", ticket, (ROOT, RuleInput.of(resource, kind, "1", found)))
 
     def declare(self, name: str, action: str, kind: int, target: str, resource: str = "") -> int:
         resource = resource or name
@@ -195,6 +199,7 @@ class Desk:
         ahead = await self.names("granted_now")
         self.refused = await self.names("refused_now")
         self.rerun = []
+        self.callers |= {row.key: row.value for row in await self.db.peek("started_now", t)}
         for row in await self.db.peek("assigned", t):
             (workflow, name), _ = row.value
             if workflow:

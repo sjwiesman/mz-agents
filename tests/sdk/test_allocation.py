@@ -3,13 +3,13 @@
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, Saga
+from mz_workflows import App, Ctx, Saga, wait_for
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.evidence import Policy
 from mz_workflows.runtime.inputs import MAINTAIN, StockInput
 from mz_workflows.sdk.app import encode
-from mz_workflows.sdk.rules import POST, Compiled
+from mz_workflows.sdk.rules import MOST, POST, Compiled
 
 
 class Limit(BaseModel):
@@ -41,8 +41,8 @@ def test_allocation_rules():
     for invalid, message in (
         ([], "empty"),
         ([foreign.take("a", 1)], "unknown pool"),
-        ([stock.take("a", 2**63)], "bigint"),
-        ([stock.take("a", 2**62), stock.take("a", 2**62)], "bigint"),
+        ([stock.take("a", MOST + 1)], "at most"),
+        ([stock.take("a", MOST), stock.take("a", 1)], "at most"),
         ([stock.add("a", 1)], None),
         ([drawers.take("a", 1)], None),
         ([seen.add("a")], None),
@@ -56,6 +56,45 @@ def test_allocation_rules():
     assert taken(app.allocation_policy(request, 1)) == {"stock/a": 4}
     with pytest.raises(ValueError):
         request.undo(lambda _: None)
+
+
+def test_only_an_allocation_can_use_a_sampled_pool():
+    app = App("sampled")
+    items = app.view("app.items", "sku", Limit, live=["units"])
+
+    @app.observable(ttl_ms=50)
+    async def count(key: str) -> int:
+        return 0
+
+    stock = app.pool("stock", over=count)
+
+    @app.action(key=str)
+    async def buy(n: int) -> int:
+        return n
+
+    @app.allocation(applied_by=buy)
+    def take(n: int):
+        yield stock.take("a", 0)
+        yield stock.take("b", n)
+
+    @app.workflow(over=items, commit=[take, buy])
+    async def go(ctx: Ctx, row: Limit) -> str:
+        return ""
+
+    # A line of zero units still needs the count, because its test reads it.
+    declared = pb.Declaration(action="take", kind="commit", payload="2")
+    bound = Policy(app, "go:k").bind(go, declared)
+    assert [(row.pool, row.key) for row in bound.stock] == [("stock", "a"), ("stock", "b")]
+
+    for number, rule in enumerate((wait_for(stock.left("a") >= 1), stock.add("a", 1))):
+
+        async def ask(key: str) -> str:
+            return key
+
+        ask.__name__ = f"ask{number}"
+        call = app.observable(rules=lambda key, rule=rule: [rule])(ask)
+        with pytest.raises(ValueError, match="only an allocation"):
+            app.call_policy(call, "k")
 
 
 def test_local_grants_and_guard_coverage():

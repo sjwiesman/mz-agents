@@ -265,21 +265,19 @@ let refused_holds = indexed(key, offer) * denied(key, _) |- (key, offer)
 -- Local action names come from deployment. allocations.ddp settles those
 -- inside DDIR. All others go to a provider.
 --
---   options        resource -> minimum open Offer for a provider
+--   options        applicant -> an open Offer for a provider
 --   local_offers   applicant -> an open Offer for allocations.ddp
 --   backorders     applicant -> a refused hold for allocations.ddp
 --
--- Two owners can claim an unused resource. A provider gets one operation at a
--- time, so the ordered minimum chooses a single complete record. Choosing the
--- owner and target independently could build a request nobody actually made.
---
--- allocations.ddp tests every owner instead. One that asks for more than there
--- will ever be must not hide another whose request fits. It keeps testing the
--- refused holds too, without a new decision from the workflow. Each owner still
--- has one offer for a resource, because its rules are looked up by applicant.
+-- Several owners can claim an unused resource, and only one can have it. Test
+-- them all. One that asks for more than there will ever be must not hide
+-- another whose request fits. calls.ddp and allocations.ddp choose a winner. The
+-- refused holds stay in the running without a new decision from the workflow.
+-- Each owner has one offer for a resource, because its rules are looked up by
+-- applicant.
 let local_names = input "local_names" : (Text, ());
 let options = open_offers(name, v) * !local_names(name, _) |- (name, v)
-    | map((_, (k : Applicant, offer)) -> (k.resource, offer)) | min;
+    | map((_, row) -> row) | min;
 let local_offers = open_offers(name, v) * local_names(name, _) |- (name, v) | map((_, row) -> row) | min;
 let backorders = refused_holds(name, v) * local_names(name, _) |- (name, v) | map((_, row) -> row) | min;
 

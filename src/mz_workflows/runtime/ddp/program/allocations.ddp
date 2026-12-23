@@ -362,8 +362,9 @@ let ask = needed_counts(k, v) * !unavailable_counts(k, _) |- (k, v);
 -- A synthetic owner lets the count travel through the normal service path.
 let sampling = ask | map(((pool, key), (name, args, ttl)) ->
     let resource = ((pool, "/") append, key) append in
-    (resource, Offer {
-    owner = ((0, 0) range, resource),
+    let owner = ((0, 0) range, resource) in
+    (Applicant { resource, owner }, Offer {
+    owner,
     request = Request { kind = () inject Sample, name, key = pool, target = args, update = 0, delay = ttl },
     old = (0, 0) range, receipt = (0, 0) range, prior = (0, 0) range, since = 0
 }));

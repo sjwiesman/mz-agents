@@ -36,6 +36,48 @@ def test_a_waiting_call_keeps_later_calls_behind_it():
     drive(scenario)
 
 
+@pytest.mark.parametrize("size", [{"a": 99, "b": 5}, {"a": 5, "b": 99}])
+def test_an_impossible_call_does_not_hide_a_rival(size):
+    pool = App("rivals").pool("tokens", limit=10)
+    fits = min(size, key=lambda owner: size[owner])
+
+    async def scenario(desk):
+        for owner, units in size.items():
+            desk.ask(owner, lambda units=units: [pool.take("t", units)], resource="R")
+        assert await desk.cut() == ["R"]
+        assert desk.callers["R"] == fits
+        await desk.cut()
+        assert await desk.balance("tokens/t") == 5
+
+    drive(scenario)
+
+
+def test_rival_calls_start_once_and_all_say_why_they_wait():
+    pool = App("rivals").pool("tokens", limit=10)
+
+    async def scenario(desk):
+        desk.ask("busy", lambda: [])
+        assert await desk.cut() == ["busy"]
+        desk.ask("a", lambda: [pool.take("t", 6)], resource="R", defer_ms=5)
+        desk.ask("b", lambda: [pool.take("t", 6)], resource="R")
+        desk.ask("c", lambda: [pool.take("t", 11)], resource="R")
+        for _ in range(2):
+            assert await desk.cut() == []
+            why = await desk.why()
+            assert why == {owner: [("worker", "", 0)] for owner in "abc"}
+        # A new owner has a place of its own, even if it replaces the first in line.
+        desk.withdraw("b")
+        desk.ask("d", lambda: [pool.take("t", 6)], resource="R", defer_ms=9)
+        await desk.cut()
+        desk.settle("busy")
+        assert await desk.cut() == ["R"]
+        assert desk.callers["R"] == "a"
+        await desk.cut()
+        assert await desk.balance("tokens/t") == 6
+
+    drive(scenario, workers=1)
+
+
 def test_a_call_without_a_worker_holds_nothing():
     pool = App("slots").pool("sessions", limit=2, reusable=True)
 

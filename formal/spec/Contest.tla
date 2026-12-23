@@ -8,6 +8,7 @@
 \*   waiter   wants the thing. If it is short it reserves what it needs, unless it can never fit.
 \*   commit   wants the thing. A refusal is final and closes the contest.
 \*   call     takes its units only if it finds a worker.
+\*   racer    a call that wants the thing. It has it for this cut, and keeps it if it finds a worker.
 \*   sale     a decision that is final once it is refused
 \*
 \* A final refusal cannot be taken back, so it must rest on units that somebody
@@ -17,7 +18,7 @@ EXTENDS Integers, FiniteSets
 CONSTANT Off
 Reqs == 1..3
 Limit == 3
-Wants == {"hold", "waiter", "commit"}
+Wants == {"hold", "waiter", "commit", "racer"}
 VARIABLES kind, take, turn, state, busy, units, maybe, reserved, winner, closed, fair
 vars == <<kind, take, turn, state, busy, units, maybe, reserved, winner, closed, fair>>
 
@@ -42,12 +43,13 @@ Decide(r) ==
                 fits == seen + maybe <= Limit
                 sure == seen + (IF "maybe" \in Off THEN maybe ELSE 0) > Limit
                 next == IF late THEN "late"
-                        ELSE IF fits THEN IF kind[r] = "call" THEN "cleared" ELSE "granted"
+                        ELSE IF fits THEN IF kind[r] \in {"call", "racer"} THEN "cleared" ELSE "granted"
                         ELSE IF kind[r] = "waiter" /\ units + take[r] <= Limit THEN "waits"
                         ELSE IF kind[r] \in {"commit", "sale"} /\ sure THEN "refused"
                         ELSE "again"
                 \* A win leaves nothing for those who wait. So does a refusal that ends the contest.
-                over == (next = "granted" /\ r \in Rivals) \/ (next = "refused" /\ kind[r] = "commit")
+                wins == r \in Rivals /\ (next = "granted" \/ (next = "cleared" /\ "racer" \notin Off))
+                over == wins \/ (next = "refused" /\ kind[r] = "commit")
                 out == IF over THEN {j \in Waiting : j < r} ELSE {}
                 \* A place counts only while its owner is in line.
                 real == busy + units + Sum(take, Waiting) + take[r]
@@ -57,23 +59,25 @@ Decide(r) ==
                /\ reserved' = [j \in Reqs |->
                     IF j = r /\ (next = "waits" \/ (late /\ "trace" \in Off)) THEN take[r]
                     ELSE IF j \in out /\ "place" \notin Off THEN 0 ELSE reserved[j]]
-               /\ winner' = IF next = "granted" /\ r \in Rivals THEN r
+               /\ winner' = IF wins THEN r
                             ELSE IF next = "refused" /\ r \in Rivals /\ "refusal" \in Off THEN r ELSE winner
                /\ fair' = (fair /\ (next = "refused" => real > Limit))
 
-\* One worker takes one of the calls that were cleared. The others took nothing.
+\* Some workers take calls that were cleared. The others took nothing.
 Close ==
     /\ turn = 4 /\ turn' = 1 /\ busy' = 0 /\ maybe' = 0 /\ reserved' = [r \in Reqs |-> 0]
-    /\ closed' = (closed \/ (winner = 0 /\ \E r \in Reqs : kind[r] = "commit" /\ state[r] = "refused"))
     /\ LET cleared == {r \in Reqs : state[r] = "cleared"}
        IN \E run \in SUBSET cleared :
-            /\ Cardinality(run) = IF cleared = {} THEN 0 ELSE 1
+            /\ (run = {} => cleared = {})
+            /\ winner' = IF winner \in cleared \ run THEN 0
+                        ELSE IF run \cap Rivals # {} THEN CHOOSE r \in run \cap Rivals : TRUE ELSE winner
+            /\ closed' = (closed \/ (winner' = 0 /\ \E r \in Reqs : kind[r] = "commit" /\ state[r] = "refused"))
             /\ units' = units + Sum(take, run)
             /\ state' = [r \in Reqs |->
                 IF r \in run THEN "granted"
                 ELSE IF Settled(r) THEN state[r]
-                ELSE IF r \in Rivals /\ (winner # 0 \/ closed') THEN "late" ELSE "new"]
-    /\ UNCHANGED <<kind, take, winner, fair>>
+                ELSE IF r \in Rivals /\ (winner' # 0 \/ closed') THEN "late" ELSE "new"]
+    /\ UNCHANGED <<kind, take, fair>>
 Next == Close \/ \E r \in Reqs : Decide(r)
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 

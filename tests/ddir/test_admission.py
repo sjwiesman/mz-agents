@@ -385,16 +385,16 @@ def test_source_projections(mz):
         db.execute("CREATE TABLE app.pages(symbol text, orders jsonb)")
         db.execute("CREATE TABLE app.inventory(id text, units jsonb, price jsonb)")
         db.execute("""INSERT INTO app.inventory VALUES
-            ('max','9223372036854775807','1'), ('over','9223372036854775808','1'),
+            ('max','1000000000000000','1'), ('over','1000000000000001','1'),
             ('zero','0','2'), ('negative','-1','1'), ('fraction','3.5','1'),
             ('string','"1"','1'), ('boolean','true','1'), ('null','null','1'),
-            ('bad price','1','0'), ('absent','1',NULL), ('large','1','9223372036854775808')""")
+            ('bad price','1','0'), ('absent','1',NULL), ('large','1','1000000000000001')""")
         db.execute("""INSERT INTO app.pages VALUES
             ('a','[{"id":"x"}, {}, {"id":2}]'), ('b','{}'), ('c',NULL)""")
         install(db, app)
         facts = db.execute("SELECT label,k,n FROM source_events WHERE channel='facts'").fetchall()
         assert {key: n for field, key, n in facts if field == "units"} == {
-            "max": 2**63 - 1,
+            "max": 10**15,
             "zero": 0,
             "negative": -1,
             "bad price": 1,

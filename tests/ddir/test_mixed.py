@@ -33,6 +33,8 @@ POOLS = {
     "rooms": APP.pool("rooms", over=ITEMS, limit="units"),
     "cash": APP.pool("cash", limit=40, over=ITEMS, price="price"),
 }
+# Only calls use this one, because the reply can replace an estimate.
+WINDOW = APP.pool("win", limit=12, window_ms=4)
 STRIKES, LOAD = APP.counter("strikes", window_ms=4), APP.counter("load")
 COUNTERS = {"strikes": STRIKES, "load": LOAD}
 SKUS = "gh"
@@ -50,6 +52,7 @@ class Take(NamedTuple):
     pool: str
     key: str
     size: Size
+    estimate: bool = False
 
 
 class Add(NamedTuple):
@@ -92,6 +95,8 @@ def rules(spec, *, reusable=False):
 
     for rule in spec:
         match rule:
+            case Take(pool="win"):
+                yield WINDOW.take(rule.key, rule.size.base, estimate=rule.estimate)
             case Take():
                 pool = POOLS[rule.pool]
                 yield (replace(pool, reusable=True) if reusable else pool).take(rule.key, units(rule.size))
@@ -174,6 +179,9 @@ class Reading:
 class Model:
     def __init__(self, workers):
         self.workers = workers
+        self.granted: list[str] = []
+        self.caller: dict[str, str] = {}  # the call that has a resource, or had it and succeeded
+        self.sized: dict[str, list] = {}  # what each rule of a cleared call comes to
         self.facts: dict[str, int] = {}
         self.booked: Bag = Bag()  # (account, rate) -> units
         self.timed: list = []  # (account, units, end)
@@ -242,7 +250,7 @@ class Model:
                 if limit is None:
                     out.missing.add(name)
             else:
-                limit = 40 if pool == "cash" else 14
+                limit = {"cash": 40, "win": 12}.get(pool, 14)
             back = (units - change) * price if request.kind == "group" else 0
             firm = not request.wait and request.kind != "call"
             out.conditions.append(Condition(firm, wanted - back - (limit or 0), {account: 1}))
@@ -290,8 +298,10 @@ class Model:
 
     def offered(self, request):
         """An owner asks for a resource that nobody holds, or for a change to what it holds."""
-        if request.kind != "group":
+        if request.kind == "sale":
             return request.open
+        if request.kind == "call":
+            return request.resource not in self.caller
         held = self.holder.get(request.resource)
         if request.resource in self.closed:
             return False
@@ -307,9 +317,18 @@ class Model:
             for leg in legs if label == "yes" else ():
                 self.post(leg, now)
             self.count(request, label, now)
-        for name, ok in settled.items():
+        for name, (ok, usage) in settled.items():
             del self.held[name]
             request = self.later.pop(name)
+            if not ok:
+                del self.caller[request.resource]
+            for rule, units in self.sized[name]:
+                match rule:
+                    case Take(pool="win"):
+                        self.post(Leg(f"win/{rule.key}", "", usage if rule.estimate and usage >= 0 else units), now)
+                    case Add():
+                        rate = fact("price", rule.key) if rule.pool == "cash" else ""
+                        self.post(Leg(f"{rule.pool}/{rule.key}", rate, -units), now)
             # What a call counts stands however it ends. What it took from a reusable pool comes back.
             self.count(request, "", now)
             self.count(request, "done" if ok else "failed", now)
@@ -326,7 +345,7 @@ class Model:
                 self.leaving.add(request.resource)
 
     def post(self, leg, now):
-        if leg.account.startswith("strikes"):
+        if leg.account.startswith(("strikes", "win")):
             self.timed.append((leg.account, leg.units, now + 4))
         else:
             self.booked[leg.account, leg.rate] += leg.units
@@ -342,13 +361,19 @@ class Model:
         self.waiting, self.refused, self.granted, self.rerun = {}, [], [], set()
         self.unlisted = {r.name for r in self.requests.values() if r.refused}
         line = []
+        calls = [r for r in self.requests.values() if r.kind == "call" and self.offered(r)]
+        # A call without rules goes first, and its rivals are not tested.
+        free = {r.resource: r.name for r in sorted(calls, key=lambda r: r.name, reverse=True) if not r.spec}
         for request in list(self.requests.values()):
             if request.resource in self.leaving:
                 request.arrived = request.arrived if request.refusal else 0
                 continue
             if not self.offered(request):
-                if request.kind == "group" and not request.refusal:
+                if request.kind != "sale" and not request.refusal:
                     request.arrived = 0
+                continue
+            if request.kind == "call" and free.get(request.resource, request.name) != request.name:
+                request.arrived = 0
                 continue
             request.arrived = request.arrived or now
             taken = any(key in self.decided for key in request.keys)
@@ -358,7 +383,8 @@ class Model:
             line.append(request)
         high: Bag = Bag()
         low: Bag = Bag()
-        doubt: Bag = Bag()
+        doubt_high: Bag = Bag()
+        doubt_low: Bag = Bag()
         for legs in self.held.values():
             for leg in legs:
                 (high if leg.units > 0 else low)[leg.account] += leg.units
@@ -417,7 +443,7 @@ class Model:
                 total, unsure, last = condition.constant, 0, condition.constant
                 for account, n in condition.accounts.items():
                     total += n * (high if n > 0 else low)[account]
-                    unsure += n * doubt[account] if n > 0 else 0
+                    unsure += n * (doubt_high if n > 0 else doubt_low)[account]
                     last += n * lasting.get(account, 0)
                 rests = rests and last <= 0
                 if total > 0:
@@ -458,8 +484,20 @@ class Model:
                 move(reading.legs, "one")
                 if request.reserve is None or now < request.arrived + request.reserve:
                     for leg in reading.legs:
-                        doubt[leg.account] += max(self.amount(leg), 0)
+                        n = self.amount(leg)
+                        (doubt_high if n > 0 else doubt_low)[leg.account] += n
                 self.cleared[request.name] = reading.legs
+                self.sized[request.name] = [
+                    (
+                        rule,
+                        rule.size.base
+                        + (rule.size.factor and rule.size.factor * self.facts[fact("size", rule.size.sku)]),
+                    )
+                    for rule in request.spec
+                    if isinstance(rule, Take | Add)
+                ]
+                overtake(resource=request.resource)
+                won.add(request.resource)
             elif request.kind == "sale":
                 move(reading.legs, "one" if request.review else "both")
                 self.bind(request, "yes", "pending" if request.review else "direct")
@@ -534,13 +572,32 @@ class Model:
     def started(self, names):
         for name in names:
             request = self.requests.pop(name)
+            self.caller[request.resource] = name
             self.held[name] = [Leg(leg.account, "", self.amount(leg)) for leg in self.cleared[name]]
             self.later[name] = request
         unstaffed = set(self.granted) & {n for n, r in self.requests.items() if r.kind == "call"}
-        for name in unstaffed:
-            self.waiting[name] = {("worker", "")}
+        short = {self.requests[name].resource for name in unstaffed}
+        for name, request in self.requests.items():
+            if request.kind == "call" and request.resource in short:
+                # Its rivals need the same worker.
+                self.waiting.setdefault(name, {("worker", "")})
+                self.seen["rival call"] += name not in unstaffed
         self.seen["unstaffed"] += len(unstaffed)
         return unstaffed
+
+    def returns(self):
+        """Tests that fail once a call that has permission but no worker puts units back."""
+        found = []
+        for name in self.granted:
+            request = self.requests.get(name)
+            for rule in request.spec if request and request.kind == "call" else ():
+                if isinstance(rule, Add):
+                    account = f"{rule.pool}/{rule.key}"
+                    held = sum(
+                        min(leg.units, 0) for legs in self.held.values() for leg in legs if leg.account == account
+                    )
+                    found.append(Test(True, "pool", rule.pool, rule.key, -1, -self.worth(account) - held))
+        return found
 
     def used(self):
         total: Bag = Bag()
@@ -575,14 +632,17 @@ def pick(random, kind, review=False, commit=False):
         roll = random.random()
         firm = kind != "call" and random.random() < 0.6
         penalty = Count("strikes", key, 1) if kind == "sale" and firm and random.random() < 0.6 else None
-        if roll < 0.6:
+        if kind == "call" and random.random() < 0.15:
+            estimate = not any(isinstance(rule, Take) and rule.estimate for rule in spec)
+            spec.append(Take("win", key, Size(random.choice([2, 3, 5])), estimate and random.random() < 0.6))
+        elif roll < 0.6:
             spec.append(Take(pool, key, size))
-        elif roll < 0.75 and kind == "sale":
+        elif roll < 0.75 and kind != "group":
             spec.append(Add(pool, key, size))
         elif roll < 0.8:
             when = random.choice(["", "no"]) if review else random.choice(["", "failed"]) if kind == "call" else ""
             counter = "load" if kind == "group" else "strikes"
-            spec.append(Count(counter, key, 1, when))
+            spec.append(Count(counter, key, 1 if kind == "group" else random.choice([1, 1, 1, 2, -1]), when))
         elif roll < 0.87:
             spec.append(Test(firm, "field", random.choice(["units", "size", "price"]), key, 1, 4, penalty))
         elif roll < 0.94:
@@ -637,10 +697,15 @@ def check_everything(seed, cuts):
             for name, label in votes.items():
                 del reviews[name]
                 desk.vote(name, label)
-            settled = {n: random.random() < 0.6 for n, at in running.items() if at < t - 1 and random.random() < 0.4}
-            for name, ok in settled.items():
+            settled = {
+                n: (random.random() < 0.6, random.choice([-1, 0, 1]))
+                for n, at in running.items()
+                if at < t - 1 and random.random() < 0.4
+            }
+            for name, (ok, usage) in settled.items():
                 del running[name]
-                desk.settle(name, success=int(ok))
+                metered = any(isinstance(rule, Take) and rule.estimate for rule in kinds[name].spec)
+                desk.settle(kinds[name].resource, success=int(ok), usage=usage if metered else -1)
             withdrawn = [
                 n for n, r in model.requests.items() if r.kind != "sale" and random.random() < (0.2 if plain else 0.08)
             ]
@@ -664,6 +729,9 @@ def check_everything(seed, cuts):
                 if plain and full and kind == "sale" and not review:
                     # Restock, so that the pool does not fill up for good.
                     request.spec = tuple(Add("items.units", key, Size(5)) for key in full)
+                if returns := model.returns() if kind == "sale" and random.random() < 0.3 else []:
+                    # It needs every unit in use, and a call without a worker would put some back.
+                    request.spec = (random.choice(returns),)
                 line: dict = {"defer_ms": request.defer, "reserve_after_ms": request.reserve}
                 if kind == "sale":
                     request.deadline = random.choice([0, 0, t + 5])
@@ -684,8 +752,10 @@ def check_everything(seed, cuts):
                     if random.random() < 0.15:
                         request.spec = ()
                     spec = request.spec
-                    desk.ask(name, lambda spec=spec: list(rules(spec, reusable=True)), **line)
-                    request.resource = ""
+                    request.resource = f"c{random.randrange(t // 4, t // 4 + 4):02}" if random.random() < 0.5 else name
+                    desk.ask(
+                        name, lambda spec=spec: list(rules(spec, reusable=True)), resource=request.resource, **line
+                    )
                 model.requests[name] = request
                 kinds[name] = request
             old = set(desk.running)
@@ -716,7 +786,7 @@ def check_everything(seed, cuts):
                 story += [f"ran {set(desk.running) - old} rerun {desk.rerun} withdrawn {withdrawn} votes {votes}"]
                 error.add_note("\n".join(story))
                 raise
-            for name in set(desk.running) - old:
+            for name in {desk.callers[resource] for resource in set(desk.running) - old}:
                 running[name] = t
             for name in model.held:
                 if name in model.later and model.later[name].kind == "sale":
@@ -758,7 +828,7 @@ async def compare(desk, model, t, old, busy):
     lost = {row.key for row in await peek("settled_now") if not row.value} - won
     assert lost == model.losses, t
     assert wins == won, t
-    started = set(desk.running) - old
+    started = {desk.callers[resource] for resource in set(desk.running) - old}
     calls = {n for n in model.granted if n in model.requests and model.requests[n].kind == "call"}
     assert started <= calls, t
     unstaffed = model.started(started)

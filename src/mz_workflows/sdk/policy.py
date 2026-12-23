@@ -7,7 +7,7 @@ from typing import Any, get_args, get_origin
 
 from pydantic import TypeAdapter
 
-from mz_workflows.sdk.rules import Rule
+from mz_workflows.sdk.rules import MOST, Rule
 
 
 class ObservationFailed(Exception):
@@ -29,8 +29,8 @@ def receipt_type(annotation: Any) -> Any:
 
 
 def integer(value: int, *, minimum: int = 0) -> int:
-    if type(value) is not int or not minimum <= value < 2**63:
-        raise ValueError("expected a nonnegative bigint in range")
+    if type(value) is not int or not minimum <= value <= MOST:
+        raise ValueError(f"expected a whole number from {minimum} to 10**15")
     return value
 
 

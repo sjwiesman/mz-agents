@@ -343,13 +343,15 @@ strikes = app.counter("strikes", window_ms=60_000)
 | Rule | What it does |
 | --- | --- |
 | `seats.take("west", 3)` | Takes three units. They must fit under the limit. |
-| `seats.add("west", 3)` | Puts units back, or tops the pool up. |
+| `seats.add("west", 3)` | Puts units back, or tops the pool up. A pool with a window refuses it, because its units come back on their own. |
 | `strikes.add("ann")` | Counts something. `when="failed"` counts it only if the request ends that way. |
 | `require(strikes.count("ann") <= 2)` | Refuses the request if the test fails. |
 | `wait_for(rates.live("EUR").ask <= 120)` | Makes the request wait until the test passes. |
 | `.otherwise(strikes.add("ann"))` | Added to a `take` or a `require`. Counts something if that rule is the one that fails. |
 
 Tests can use `pool.left(key)`, `pool.used(key)`, `counter.count(key)` and `view.live(key).field`. The limit of a pool is a number, or a field of a view listed in `live=`. The engine subtracts what workflows use, so publish the gross supply. An amount can be a live field too. While a live amount or price is negative, the request waits. `window_ms` gives units back after a while, and `reusable=True` gives them back when the request ends.
+
+No number may exceed 10^15 in size, including limits, live fields and durations. A live field outside that range counts as missing. Units times their price stop short of 2 × 10^15, so they still exceed every limit.
 
 | Who has rules | How to attach them | If a pool is short |
 | --- | --- | --- |
@@ -469,6 +471,7 @@ ORDER BY place;
 | `field` | A live field of a view that fails a test, or that makes an amount or a price negative. |
 | `missing` | A price or limit with no value. |
 | `worker` | Empty. The call only needs a free worker. |
+| `never` | Empty. The rule compares nothing but constants, such as a pool with itself, and can never pass. |
 
 `place` is a time in milliseconds, and a lower one goes first. A refused hold has its answer, so it is not listed. `undo` marks a row about the [separate balance for undoing](#limit-provider-calls), and `available` then says what is left there. `mw.pool_balances` gives the limit, use and availability of each pool key, with `undo_used` for that separate balance, and `mw.counter_values` gives each counter.
 
@@ -482,7 +485,7 @@ room = app.pool("room", over=limits, limit="ceiling", price="price")
 
 Now `room.take("ABC/buy", 5)` asks for five shares at their current price. With a ceiling of 1,000 cents and a price of 150 cents, six shares fit. Buying five leaves 250 cents available. If the price rises to 180 cents, the engine revalues those shares and leaves 100 cents available. The workflow does not need to run again.
 
-Allocations and booked decisions follow the current price. A pending review holds its original value until answered. When the price is missing or negative, the balance is unknown. New requests wait and `mw.pool_balances` has no row for that key, while a release can still proceed.
+Allocations and booked decisions follow the current price. A pending review holds its original value until answered. When the price is missing or negative, the balance is unknown. New requests wait and `mw.pool_balances` has no row for that key, while releasing an allocation can still proceed.
 
 ### Wait for a view before publishing a decision
 
@@ -590,10 +593,10 @@ def call_rules(team: str, prompt: str):
 
 - All rules must pass together, and then the call takes everything at once. It holds that amount from the moment a worker starts it.
 - `estimate=True` reserves an upper bound. The usage the provider reports with `Measured` replaces it, and a missing report bills the whole estimate. All estimates of one call must be equal, because a reply reports one number. Any other take stands even if the call fails.
-- Calls line up in order of arrival. A waiting call keeps its place, so later calls cannot starve it. A call that could never fit holds no place. [`defer_ms` and `reserve_after_ms`](#wait-instead-of-refusing) work here too.
+- Calls line up in order of arrival. A waiting call keeps its place, so later calls cannot starve it. A call that could never fit holds no place. If several owners want the same thing, the first whose rules pass gets it. [`defer_ms` and `reserve_after_ms`](#wait-instead-of-refusing) work here too.
 - A provider call waits until its rules pass. It cannot be refused, so `require` and `otherwise` are errors here. Use `wait_for`.
 - Raising a limit starts waiting calls without running the workflow again. A missing or malformed limit makes calls wait.
-- Releasing a hold must work even if the pool is used up. An undo draws on a separate balance with the same limit and window. It takes nothing from a pool that never gives anything back.
+- Releasing a hold must work even if the pool is used up. An undo draws on a separate balance with the same limit and window. It takes nothing from a pool that never gives anything back. It is a call like any other, so it waits while a price or limit is missing, or while the hold is worth more than the limit.
 
 Cache hits and skipped deliveries cost nothing. Return `Measured(value, units)` with annotation `Measured[T]` to settle actual usage. A provider must stay within its reservation. The window of a completed call starts when it settles.
 

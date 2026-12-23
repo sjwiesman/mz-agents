@@ -191,3 +191,15 @@ A fourth review found four more, and each stood for a wider pattern.
 - **Compile time.** An amount indexes the balances it reads. A sum over 800 keys of a priced pool took 0.9 s to compile and takes 4 ms.
 
 Earlier random tests never combined rivals, shared keys, live amounts, missing numbers and a full set of workers. [test_mixed.py](../../tests/ddir/test_mixed.py) does, and compares the whole program with a model of the contract at every cut. It catches the first two kinds of fault above, and each one from the two reviews before, when they are put back.
+
+A separate review of the whole branch then found seven more.
+
+- **Rival calls.** Every owner that wants the same provider call is tested, as with allocations, and at most one starts. Before, only the smallest request was tested, and one that could never fit hid the others. Each owner has a place of its own.
+- **Calls that put units back.** Without a place, they no longer cause a refusal either.
+- **Range.** Every number in a rule is at most 10^15, and a product with a price stops before it can wrap. Before, a large price could turn into free room, and the longest delay came first.
+- **Rules that compare constants** show the reason `never`. Before, they waited without any.
+- **`add` on a pool with a window** is an error. The units would come back twice.
+- **Views of another app** are refused in rules, as its pools are.
+- **Sampled pools** accept a line of zero units. A decision or call that reads one is an error, because it would wait for a count that nobody asks for.
+
+The mixed test now also has rival calls, windows, estimates and calls that put units back.

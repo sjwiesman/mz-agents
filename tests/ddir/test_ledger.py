@@ -12,7 +12,7 @@ from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.runtime.bridge import publish
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.evidence import Policy
-from mz_workflows.sdk.rules import UNIT, Pool, allocation_policy
+from mz_workflows.sdk.rules import MOST, UNIT, Pool, allocation_policy
 
 from .desk import drive
 from .functions.serial import Serial, request
@@ -435,6 +435,80 @@ def test_nobody_is_refused_because_of_a_call_without_a_worker_or_a_place(kind, p
         assert desk.refused == [] and await desk.cut() == [] and desk.refused == ["buy"]
 
     drive(scenario, workers=1)
+
+
+@pytest.mark.parametrize("place", [None, 0])
+def test_nobody_is_refused_because_a_call_would_put_units_back(place):
+    app = App("low")
+    pool, count = app.pool("seats", limit=10), app.counter("signed")
+
+    async def scenario(desk):
+        desk.decide("stock", [pool.take("h", 3), count.add("k", 3)])
+        desk.ask("busy", lambda: [])
+        assert await desk.cut() == ["busy", "stock"]
+        desk.ask("call", lambda: [pool.add("h", 2), count.add("k", -2)], reserve_after_ms=place)
+        await desk.cut()
+        desk.decide("pool", [require(pool.used("h") >= 3)])
+        desk.decide("counter", [require(count.count("k") >= 3)])
+        assert await desk.cut() == []
+        if place is not None:
+            assert desk.refused == ["counter", "pool"]
+            return
+        assert desk.refused == []
+        desk.withdraw("call")
+        assert await desk.cut() == ["counter", "pool"]
+
+    drive(scenario, workers=1)
+
+
+def test_products_beyond_the_range_leave_no_room():
+    app = App("wide")
+    view = app.view("app.limits", "side", Limit, live=["units", "price"])
+    cash = app.pool("cash", over=view, limit="units", price="price")
+
+    async def scenario(desk):
+        desk.live(view, "k", units=MOST, price=1)
+        desk.decide("first", [cash.take("k", 3_000_000_000)])
+        assert await desk.cut() == ["first"]
+        # The units in use are now worth 12 * 10**18, more than a 64-bit integer holds.
+        desk.live(view, "k", price=4_000_000_000)
+        desk.decide("one", [cash.take("k", 1)])
+        desk.decide("many", [cash.take("k", MOST)])
+        assert await desk.cut() == [] and desk.refused == ["many", "one"]
+        assert MOST < await desk.balance("cash/k") <= 2 * MOST
+        desk.live(view, "k", price=1)
+        desk.decide("again", [cash.take("k", 1)])
+        assert await desk.cut() == ["again"]
+        assert await published(desk) == {}
+
+    drive(scenario)
+
+
+def test_the_longest_delays_keep_their_order():
+    pool = App("late").pool("seats", limit=5, window_ms=MOST)
+
+    async def scenario(desk):
+        desk.decide("last", [pool.take("h", 5)], wait=True, defer_ms=MOST)
+        desk.decide("first", [pool.take("h", 5)], wait=True, reserve_after_ms=MOST)
+        assert await desk.cut() == ["first"]
+        desk.decide("more", [pool.take("h", 1)])
+        assert await desk.cut() == [] and desk.refused == ["more"]
+
+    drive(scenario)
+
+
+def test_a_test_that_compares_only_constants_says_so():
+    pool = seats()
+    never = wait_for(pool.left("h") - pool.left("h") >= 1)
+
+    async def scenario(desk):
+        desk.decide("sale", [never], wait=True)
+        desk.allocate("group", [never, pool.take("h", 1)], wait=True)
+        desk.ask("call", lambda: [never])
+        assert await desk.cut() == []
+        assert await published(desk) == {name: [("never", "", 0)] for name in ("sale", "group", "call")}
+
+    drive(scenario)
 
 
 def test_a_pool_and_a_live_field_can_share_a_name():

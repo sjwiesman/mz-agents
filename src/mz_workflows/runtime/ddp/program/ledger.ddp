@@ -84,12 +84,17 @@ let booked_open = booked + reconcile
 -- it counts as missing. Without a price the balance here is too low. Nobody
 -- reads it, because a rule about a priced pool also depends on the price. A
 -- rule that only tests a fact still sees a negative one.
--- Allocations can last for months, so lasting includes them.
+-- Allocations can last for months, so lasting includes them. The products are
+-- capped as in functions/rules.ddp, so units whose price soars leave no room.
 let units_open = booked_open + (timed_open | map((k, (n, _)) -> (k, n))) | sum | map(((a, rate), n) -> (rate, (a, n)));
 let prices = facts | filter((_, v) -> (v, 0) ge);
-let value_open = units_open | join(prices, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+let value_open = units_open | join(prices, (_, ((a, n), v)) ->
+    let room = (2000000000000000, (v, 1) max) div in
+    (a, (((n, room neg) max, room) min, v) mul)) | sum;
 let lasting = booked_open | map(((a, rate), n) -> (rate, (a, n)))
-    | join(prices, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+    | join(prices, (_, ((a, n), v)) ->
+        let room = (2000000000000000, (v, 1) max) div in
+        (a, (((n, room neg) max, room) min, v) mul)) | sum;
 let opening = (value_open | map((a, n) -> ((a, 0), n))) + (value_open | map((a, n) -> ((a, 1), n)))
     + (open_amounts | map((_, (a, n)) -> ((a, (n, 0) lt), n))) | sum;
 
@@ -112,7 +117,7 @@ let opening = (value_open | map((a, n) -> ((a, 0), n))) + (value_open | map((a, 
 -- What an allocation gives back counts from the start of the cut. A workflow
 -- that reads a final decision learns of it at the next cut. Its own requests
 -- would otherwise have to join a line that is already being decided.
-enum Party = Proposed Bid | Allocating Applicant | Calling Text;
+enum Party = Proposed Bid | Allocating Applicant | Calling Applicant;
 let places = decision_line + allocation_places + call_places;
 let rules_now = decision_rules + resize_rules + call_rules;
 let terms = call read_rules { asked = rules_now, facts = facts };
@@ -124,7 +129,8 @@ let ruling = call decide {
     claims = claims(k, b) * possible(b, _) |- (k, b inject Proposed),
     absence = absence(k, b) * possible(b, _) |- (k, b inject Proposed),
     contests = allocation_offers | map((k : Applicant, offer : Offer) ->
-        (k.resource, (k inject Allocating, (offer.request.kind, () inject Commit) eq))),
+        (k.resource, (k inject Allocating, (offer.request.kind, () inject Commit) eq)))
+        + (asking | map((k : Applicant, _) -> (k.resource, (k inject Calling, 0)))),
     tentative = call_places(p, _) * !calls_due(p, _) |- (p, ())
 };
 
@@ -166,7 +172,9 @@ let from_views = ready
 let units_close = booked_close + (timed_close | map((k, (n, _)) -> (k, n))) | sum
     | map(((a, rate), n) -> (rate, (a, n)));
 let held_close = amounts_close | map((_, (a, n)) -> (a, n)) | filter((_, n) -> (n, 0) gt) | sum;
-let used_close = held_close + (units_close | join(prices, (_, ((a, n), v)) -> (a, (n, v) mul))) | sum;
+let used_close = held_close + (units_close | join(prices, (_, ((a, n), v)) ->
+    let room = (2000000000000000, (v, 1) max) div in
+    (a, (((n, room neg) max, room) min, v) mul))) | sum;
 output "balances" = from_views + (sampled | map((a, n) -> (("limit", a), n))) + (used_close | map((a, n) -> (("used", a), n)))
     + (held_close | map((a, n) -> (("held", a), n)));
 

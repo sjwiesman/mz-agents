@@ -10,6 +10,8 @@
 --   pay       wait until the rate is <= 120  field     rates.ask/EUR
 --   group     take seats in East             missing   halls.seats/East
 --   call      none, but no worker is free    worker
+--
+-- One more reason is never, for a rule that compares constants and fails.
 
 -- 1. Who was left over?
 --
@@ -35,10 +37,17 @@ let failing_now = (ruling::reasons | map((p, (c, _)) -> ((p, c), ()))) + (terms:
 let terms_by_condition = their_rules | filter((_, rule : Rule) -> (rule.part, 1) le)
     | map((p, rule : Rule) -> ((p, rule.condition), (rule.part, rule.name)));
 let terms_failing = terms_by_condition(k, v) * failing_now(k, _) |- (k, v);
+let about_something = terms_failing | filter((_, (_, name)) -> (name len, 0) gt) | map((k, _) -> (k, ())) | distinct;
 let about_balances = terms_failing(k, (1, a)) |- (k, a);
 let short_balances = about_balances | map(((p, _), a) -> ((p, a), ())) | distinct;
 let short_fields = terms_failing(k, (0, name)) * !about_balances(k, _) |- (k, name)
     | filter((_, name) -> (name len, 0) gt) | map(((p, _), name) -> ((p, name), ())) | distinct;
+
+--   hopeless   request -> () if a condition compares nothing but constants
+--
+-- The live parts of a rule can cancel out, such as what is left of a pool less
+-- what is left of the same pool. Nothing that happens later can make it pass.
+let hopeless = failing_now((p, c), _) * left_behind(p, _) * !about_something((p, c), _) |- (p, ()) | distinct;
 
 --   units_wanted   (request, account) -> what it would take from that account
 --
@@ -65,26 +74,30 @@ let missing_number = numbers_cited(name, p) * !facts(name, _) |- ((p, name), ())
 -- 4. Is it only waiting for a worker?
 --
 -- A call whose rules pass, or that has none, still needs a free worker.
-let unstaffed = services(Service(r), _) * !started(r, _) |- (r inject Calling, ());
+--
+-- Rivals of a call that got no worker have to wait for the same worker.
+let short_staffed = ready_calls(r, _) * !started(r, _) |- (r, ());
+let call_applicants = offers | map((k : Applicant, _) -> (k.resource, k inject Calling));
+let unstaffed = call_applicants(r, p) * short_staffed(r, _) * !left_behind(p, _) |- (p, ());
 
 -- 5. Whose request is it?
 --
 --   request_names   request -> (lasting name, owner, action, action key)
---   request_places  request -> its place, 0 without rules
+--   request_places  request -> its place, 0 for a call that is not in line
 --
--- A bid is named by its proposal and a call by its resource. All members of a
--- page wait together under one name. Several owners can wait for one resource,
--- so an allocation adds the owner. The resource is a digest and the workflow an
+-- A bid is named by its proposal. All members of a page wait together under one
+-- name. Several owners can wait for one resource, so an allocation or a call is
+-- named by its resource and owner. The resource is a digest and the workflow an
 -- identifier, so a colon in the key is never ambiguous. A refused hold has no
 -- name here, which keeps it out of the list even while nobody could decide it
 -- again.
 let request_names = (entries(b, v) * left_bids(b, _) |- (b, v)
         | map((b, v : Entry) -> (b inject Proposed, (v.id, v.body.owner, "", ""))) | distinct)
-    + (local_offers | map((k : Applicant, offer : Offer) ->
+    + ((local_offers | map((k, offer) -> (k, (k inject Allocating, offer))))
+        + (offers | map((k, offer) -> (k, (k inject Calling, offer)))) | map((k : Applicant, (p, offer : Offer)) ->
         let who = ((k.owner.workflow, ":") append, k.owner.key) append in
-        (k inject Allocating, (((k.resource, ":") append, who) append, k.owner, offer.request.name, offer.request.key))))
-    + (offers | map((r, offer : Offer) -> (r inject Calling, (r, offer.owner, offer.request.name, offer.request.key))));
-let request_places = places + (unruled | map((r, _) -> (r inject Calling, 0)));
+        (p, (((k.resource, ":") append, who) append, k.owner, offer.request.name, offer.request.key))));
+let request_places = places + (offers(k, _) * !call_line(k, _) |- (k inject Calling, 0));
 
 --   why_waiting   request -> (reason, name, units needed)
 --   waiting       (lasting name, reason:name) -> what the mirror publishes
@@ -94,6 +107,7 @@ let request_places = places + (unruled | map((r, _) -> (r inject Calling, 0)));
 let why_waiting = (why_balance | map(((p, a), n) -> (p, ("balance", a, n))))
     + (short_fields | map(((p, name), _) -> (p, ("field", name, 0))))
     + (missing_number | map(((p, name), _) -> (p, ("missing", name, 0))))
+    + (hopeless | map((p, _) -> (p, ("never", "", 0))))
     + (unstaffed | map((p, _) -> (p, ("worker", "", 0))));
 output "waiting" = why_waiting | join(request_names, (p, (why, who)) -> (p, (why, who)))
     | join(request_places, (_, (((reason, name, n), (id, owner, action, key)), at)) ->

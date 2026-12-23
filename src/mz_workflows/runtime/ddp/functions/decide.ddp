@@ -87,7 +87,9 @@ func decide<I, O, A, F, K, R> {
             (((a, (n, 0) lt), (o, i, c, firm)), n))
         | sum | map(((lane, (o, i, c, firm)), n) -> (lane, (o, i, c, firm, n)));
     let quoted = needed | join(known, (i, ((c, firm, f, n), _)) -> (f, (i, c, firm, n)))
-        | join(facts, (_, ((i, c, firm, n), v)) -> ((i, c, firm), (n, v) mul));
+        | join(facts, (_, ((i, c, firm, n), v)) ->
+            let room = (2000000000000000, ((v, v neg) max, 1) max) div in
+            ((i, c, firm), (((n, room neg) max, room) min, v) mul));
     let carried = reads | join(balances, (_, ((_, i, c, firm, n), v)) -> ((i, c, firm), (n, v) mul));
     let opening = quoted + carried | sum;
 
@@ -199,10 +201,10 @@ func decide<I, O, A, F, K, R> {
         let seen = call earlier_moves { reads = reads, fired = fired };
         let failing = opening + seen::shift | sum | filter((_, n) -> (n, 0) gt);
 
-        --   maybe     what granted requests take, if they are tentative
+        --   maybe     what granted requests move, if they are tentative
+        --   extra     how much closer to failing that brings a condition
         --   surely    how far each firm condition is from passing without that
-        let maybe = made(i, ((0, 0), lane, o, n)) * tentative(i, _) |- ((lane, (o, i)), n)
-            | filter((_, n) -> (n, 0) gt) | sum;
+        let maybe = made(i, ((0, 0), lane, o, n)) * tentative(i, _) |- ((lane, (o, i)), n) | sum;
         let maybe_lanes = maybe | map(((lane, _), _) -> (lane, ())) | distinct;
         let above = call earlier_moves { reads = reads(lane, v) * maybe_lanes(lane, _) |- (lane, v), fired = maybe };
         let extra = above::shift | filter((_, n) -> (n, 0) gt);

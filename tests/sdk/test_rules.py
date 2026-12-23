@@ -4,7 +4,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, Ctx, require, wait_for
-from mz_workflows.sdk.rules import RELEASE, SIZE, USAGE, Pool, call_policy, decision_policy
+from mz_workflows.sdk.rules import MOST, RELEASE, SIZE, USAGE, Pool, call_policy, decision_policy
 
 
 class Plan(BaseModel):
@@ -136,7 +136,7 @@ def test_another_app_cannot_lend_its_pools(app):
     ):
         rules[:] = [ours.take("a", 1), bad]
         for policy in compile_each():
-            with pytest.raises(ValueError, match="unknown pool or counter"):
+            with pytest.raises(ValueError, match="unknown pool, counter or view"):
                 policy()
     rules[:] = [ours.take("a", 1), wait_for(count.count("a") <= 1), count.add("a")]
     for policy in compile_each():
@@ -203,3 +203,42 @@ def test_a_long_sum_checks_each_price_once(monkeypatch):
     policy = decision_policy([require(total <= 5000)])
     assert policy and len(looked_up) == 50
     assert sum(term.event == SIZE for term in policy.terms) == 50
+
+
+def test_a_rule_reads_only_views_of_its_own_app():
+    app, other = App("mine"), App("yours")
+    pool = app.pool("p", limit=1)
+    for owner in (app, other):
+        owner.view("plans", "team", Plan, live=["tokens"])
+    mine, yours = (owner.views["plans"].live("k").tokens for owner in (app, other))
+
+    rules: list = []
+
+    @app.observable(rules=lambda key: rules)
+    async def ask(key: str) -> str:
+        return key
+
+    for number in (mine, yours):
+        for rule in (wait_for(number <= 5), pool.take("k", number), pool.add("k", number)):
+            rules[:] = [rule]
+            if number is mine:
+                assert app.call_policy(ask, "k")
+            else:
+                with pytest.raises(ValueError, match="view: plans"):
+                    app.call_policy(ask, "k")
+
+
+def test_numbers_have_a_range(app):
+    pool, counter = app.pool("p", limit=MOST), app.counter("c", window_ms=MOST)
+    assert decision_policy([pool.take("a", MOST), require(counter.count("a") * 1000 <= MOST)])
+    for rule in (pool.take("a", MOST + 1), counter.add("a", MOST + 1), require(counter.count("a") * 1001 <= 1)):
+        with pytest.raises(ValueError, match="at most"):
+            decision_policy([rule])
+    for options in ({"limit": MOST + 1}, {"window_ms": MOST + 1}):
+        with pytest.raises(ValueError, match="whole number"):
+            app.pool("q", **options)
+
+
+def test_a_pool_with_a_window_takes_nothing_back(app):
+    with pytest.raises(ValueError, match="window"):
+        app.pool("w", limit=5, window_ms=10).add("a", 1)

@@ -7,7 +7,7 @@ from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.app import Action, App, FinalPage, Function, encode
-from mz_workflows.sdk.rules import POST, Compiled
+from mz_workflows.sdk.rules import FACT, Compiled
 
 from .inputs import COMMIT, MAINTAIN, OBSERVE, UNDO, DeclarationInput, Intent, StockInput
 
@@ -94,9 +94,9 @@ class Policy:
         if provider := action.applied_by:
             # The engine counts again once this provider call has settled.
             applied = digest("resource", [provider.name, key])
-            for name in sorted({term.name for _, policy in policies for term in policy.terms if term.part == POST}):
-                pool, _, part = name.partition("/")
-                if pool in self.app.samplers:
+            for name in sorted({term.name for _, policy in policies for term in policy.terms if term.part == FACT}):
+                if name.startswith("@"):
+                    pool, _, part = name[1:].partition("/")
                     stock.append(StockInput(resource, declaration.payload, pool, part, applied))
         return Binding(Intent(pos, resource, request, 0, ""), policies, stock)
 

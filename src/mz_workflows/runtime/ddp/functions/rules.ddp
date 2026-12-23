@@ -34,6 +34,11 @@
 -- not hold 15 while giving back 10. Part 2 raises the balance and part 4
 -- lowers it, so what a request may add never makes up for what it takes.
 --
+-- Every number is at most 10^15 in size, but a quantity times a price can be
+-- far more, and integers wrap. A product here and in decide.ddp and ledger.ddp
+-- therefore stops short of 2 * 10^15. It still exceeds every limit. The factor
+-- room is how many units reach that at this price.
+--
 --   event       the posting counts
 --   grant       from the moment the request goes ahead
 --   held        from then until the request ends
@@ -86,7 +91,9 @@ func read_rules<I> {
     let posts = asked | filter((_, rule : Rule) -> (rule.part, 1) gt);
     let metered = posts | filter((_, rule : Rule) -> (rule.rate, "@usage") eq);
     let rated = posts - metered | map((i, rule : Rule) -> (rule.rate, (i, rule)));
-    let priced = rated | join(facts, (_, ((i, rule : Rule), v)) -> (i, (rule, (rule.units, v) mul)));
+    let priced = rated | join(facts, (_, ((i, rule : Rule), v)) ->
+        let room = (2000000000000000, ((v, v neg) max, 1) max) div in
+        (i, (rule, (((rule.units, room neg) max, room) min, v) mul)));
     let live = priced | filter((_, (rule : Rule, _)) -> (rule.part, 3) eq);
     let fixed = priced - live
         | map((i, (Rule { part, condition, name, event, lasts, .. }, n)) -> ((i, part, condition, name, event, lasts), n)) | sum
@@ -111,6 +118,8 @@ func read_rules<I> {
     let unknown = cited(name, i) * !facts(name, _) |- (i, ()) | distinct;
     let measured = sizes(i, v) * !unknown(i, _) |- (i, v);
     output negative = measured | map((i, rule : Rule) -> (rule.name, ((i, rule.condition), rule.units)))
-        | join(facts, (_, ((k, n), v)) -> (k, (n, v) mul)) | sum | filter((_, n) -> (n, 0) lt) | map((k, _) -> k);
+        | join(facts, (_, ((k, n), v)) ->
+            let room = (2000000000000000, ((v, v neg) max, 1) max) div in
+            (k, (((n, room neg) max, room) min, v) mul)) | sum | filter((_, n) -> (n, 0) lt) | map((k, _) -> k);
     output blocked = unknown + (negative | map((i, _) -> (i, ()))) | distinct;
 }

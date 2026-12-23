@@ -32,11 +32,14 @@ set rules_saved = current_rules;
 -- kind and target, so the rules for a different target never apply. Two
 -- calls that make the same request bring the same rules. allocations.ddp uses
 -- the same index.
+--
+--   requested_calls   (resource, owner, kind, target) -> ()
+--   quoted            applicant -> Policy
 let rule_index = current_rules | map(((o, _), (r, kind, v, policy)) ->
     ((r, o, ((), kind) branch Operation, v), policy)) | distinct;
-let requested_calls = offers | map((r, offer : Offer) ->
-    ((r, offer.owner, offer.request.kind, offer.request.target), ()));
-let quoted = requested_calls | join(rule_index, ((r, _, _, _), (_, policy)) -> (r, policy));
+let requested_calls = offers | map((k : Applicant, offer : Offer) ->
+    ((k.resource, k.owner, offer.request.kind, offer.request.target), ()));
+let quoted = requested_calls | join(rule_index, ((r, owner, _, _), (_, policy)) -> (Applicant { resource = r, owner }, policy));
 
 -- 2. Who pays for a future undo?
 --
@@ -45,7 +48,7 @@ let quoted = requested_calls | join(rule_index, ((r, _, _, _), (_, policy)) -> (
 -- rules for undoing it, under kind Undo. They read accounts of their own, so
 -- a pool that is used up never prevents giving something back.
 --
---   undo_quoted    resource -> rules for undoing what is offered now
+--   undo_quoted    applicant -> rules for undoing what is offered now
 --   undo_started   assignment -> the same, once the call has a worker
 --   undo_rules     resource -> rules of the hold that exists
 --
@@ -54,42 +57,50 @@ let quoted = requested_calls | join(rule_index, ((r, _, _, _), (_, policy)) -> (
 -- An undo that the provider refused for good has nothing left to send, and
 -- would keep the worker it was given.
 let undo_quoted = offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq)
-    | map((r, offer : Offer) -> ((r, offer.owner, () inject Undo, offer.request.target), ()))
-    | join(rule_index, ((r, _, _, _), (_, policy)) -> (r, policy));
+    | map((k : Applicant, offer : Offer) -> ((k.resource, k.owner, () inject Undo, offer.request.target), ()))
+    | join(rule_index, ((r, owner, _, _), (_, policy)) -> (Applicant { resource = r, owner }, policy));
 var undo_started : (AssignmentId, (Text, Policy));
 var undo_rules : (Text, Policy);
 let kept_undo = undo_started | join(done, (_, ((r, policy), _)) -> (r, policy))
     | join(applied, (r, (policy, record : Record)) -> ((record.request.kind, () inject Maintain) eq, (r, policy)))
     | filter((held, _) -> held) | map((_, row) -> row);
 set undo_rules = (undo_rules - (undo_rules(r, v) * applied(r, _) |- (r, v))) + kept_undo;
-let undoing = offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Undo) eq);
-let policies = quoted + (undoing | join(undo_rules, (r, (_, policy)) -> (r, policy)));
+let undoing = offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Undo) eq)
+    | map((k : Applicant, _) -> (k.resource, k));
+let policies = quoted + (undoing | join(undo_rules, (_, (k, policy)) -> (k, policy)));
 
 -- 3. Who is in line?
 --
 -- in_flight_calls already have a worker and hold their amounts. Every other
 -- offer with rules asks again at each cut until it gets a worker.
 --
---   call_since   resource -> time it first asked, kept while it asks
---   call_line    resource -> (arrival, deferral, reserve delay)
+--   unruled      applicants for a call without rules
+--   asking       applicant -> () for a call with rules and without a worker
+--   call_since   applicant -> time it first asked, kept while it asks
+--   call_line    applicant -> (arrival, deferral, reserve delay)
 --   call_places  request -> arrival plus deferral
 --   calls_due    requests that hold their place by now
 --
 -- A new target for the same resource keeps the place. A started or withdrawn
--- call gives it up.
+-- call gives it up. Several owners can want one resource. All of
+-- them are tested, and ledger.ddp lets at most one go ahead. If one needs no
+-- rules it goes first, and the others are not tested until it is gone.
 let in_flight_calls = held(_, Service(resource)) |- (resource, ());
-let ruled = policies | map((r, _) -> (r, ())) | distinct;
-let asking = ruled(r, _) * !in_flight_calls(r, _) |- (r, ());
-let asked = policies(r, policy) * asking(r, _) |- (r, policy);
+let ruled = policies | map((k, _) -> (k, ())) | distinct;
+let ruled_calls = ruled | map((k : Applicant, _) -> (k.resource, k));
+let unruled = offers(k, _) * !ruled(k, _) |- (k, ());
+let taken_calls = in_flight_calls + (unruled | map((k : Applicant, _) -> (k.resource, ()))) | distinct;
+let asking = ruled_calls(r, k) * !taken_calls(r, _) |- (k, ());
+let asked = policies(k, policy) * asking(k, _) |- (k, policy);
 let call_rules = asked | flatmap((r, p : Policy) -> (r, p.terms) cap_list) | map((r, rule) -> (r inject Calling, rule));
-var call_since : (Text, Millis);
-let newcomers = asking - (asking(r, ()) * call_since(r, _) |- (r, ()));
+var call_since : (Applicant, Millis);
+let newcomers = asking - (asking(k, ()) * call_since(k, _) |- (k, ()));
 let newcomers_at = newcomers | lift;
 let arrival_time = newcomers_at - (newcomers_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
-let call_times = (call_since(r, t) * asking(r, _) |- (r, t))
-    + (newcomers | map((r, _) -> ((), r)) | join(arrival_time, (_, (r, t)) -> (r, t)));
-let call_line = asked | join(call_times, (r, (p : Policy, t)) -> (r, (t, p.defer_ms, p.reserve_ms)));
+let call_times = (call_since(k, t) * asking(k, _) |- (k, t))
+    + (newcomers | map((k, _) -> ((), k)) | join(arrival_time, (_, (k, t)) -> (k, t)));
+let call_line = asked | join(call_times, (k, (p : Policy, t)) -> (k, (t, p.defer_ms, p.reserve_ms)));
 let call_places = call_line | map((r, (t, defer, _)) -> (r inject Calling, (t, defer) add));
 let calls_due = call_line | filter((_, (_, _, after)) -> (after, 0) ge)
     | delay((_, (t, _, after)) -> ((t, after) add)) | map((r, _) -> (r inject Calling, ()));
@@ -98,17 +109,19 @@ let calls_due = call_line | filter((_, (_, _, after)) -> (after, 0) ge)
 --
 -- The second call at 8 sees 60 + 50 - 100 = 10 over and waits. At 12 it sees
 -- 35 + 50 - 100 and goes.
-let cleared = ruling::granted(Calling(r), _) |- (r, ());
+let cleared = ruling::granted(Calling(k), _) |- (k, ());
 
---   demand   Job -> payload
+--   chosen_calls   resource -> an applicant that may start
+--   ready_calls    the same without resources that already have a worker
+--   demand         Job -> payload
 --
 -- A call without rules goes straight to the queue. A granted call without a
 -- free worker holds nothing yet. It asks again at the next cut, still ahead
 -- of everyone who arrived after it. The services payload has an empty
 -- function name in place of a question.
-let unruled = offers(r, _) * !ruled(r, _) |- (r, ());
-let services = (unruled(r, _) * !in_flight_calls(r, _) |- (r, ())) + cleared
-    | map((r, _) -> (r inject Service, ("", r)));
+let chosen_calls = unruled + cleared | map((k : Applicant, _) -> (k.resource, k)) | min;
+let ready_calls = chosen_calls(r, k) * !in_flight_calls(r, _) |- (r, k);
+let services = ready_calls | map((r, _) -> (r inject Service, ("", r)));
 let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call))) + services;
 
 -- 5. What does a started call remember?
@@ -121,14 +134,15 @@ let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call)))
 --   call_endings   holder -> postings for the ways it can end
 let starting = assigned(id, (Service(r), _)) |- (r, id);
 let started = starting | map((r, _) -> (r, ())) | distinct;
-let holders = starting | map((r, id) -> (r inject Calling, id inject Running));
+let starting_calls = starting | join(ready_calls, (_, (id, k)) -> (k, id));
+let holders = starting_calls | map((k, id) -> (k inject Calling, id inject Running));
 let call_holds = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") eq)
     | join(holders, (_, ((rule : Rule, n), h)) -> (h, (rule.name, n)));
 let call_endings = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") ne)
     | join(holders, (_, ((rule, _), h)) -> (h, rule));
-set call_since = call_times - (call_times(r, t) * started(r, _) |- (r, t));
+set call_since = call_times - (call_times(k, t) * starting_calls(k, _) |- (k, t));
 set undo_started = (undo_started(id, v) * !done(id, _) |- (id, v))
-    + (starting | join(undo_quoted, (r, (id, policy)) -> (id, (r, policy))));
+    + (starting_calls | join(undo_quoted, (k : Applicant, (id, policy)) -> (id, (k.resource, policy))));
 
 -- Place in the program
 --   intake       supplies the rules attached to each declaration

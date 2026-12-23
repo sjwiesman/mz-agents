@@ -38,7 +38,7 @@ class View:
     name: str
 
     def live(self, key: str) -> Row:
-        return Row(self.name, key)
+        return Row(self, key)
 
 
 def request(

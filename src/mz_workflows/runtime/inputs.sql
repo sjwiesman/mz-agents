@@ -6,13 +6,13 @@ CREATE VIEW policy_rows AS
 SELECT source, k, payload, CASE WHEN source <> '' AND k IS NOT NULL THEN payload::jsonb END AS fields
 FROM input_rows WHERE source <> '' AND k IS NOT NULL;
 
--- Validate the JSON type and the integer range before casting. There is one
+-- Validate the JSON type and the range of numbers in rules before casting. There is one
 -- row for each live field that holds a whole number in range. A value
 -- that is missing or malformed leaves the requests that need it waiting.
 CREATE VIEW live_facts AS
 SELECT source, k, field,
        CASE WHEN CASE WHEN v::text ~ '^-?[0-9]{1,19}$'
-                      THEN v::text::numeric BETWEEN -9223372036854775808 AND 9223372036854775807 END
+                      THEN v::text::numeric BETWEEN -1000000000000000 AND 1000000000000000 END
             THEN v::text::bigint END AS n
 FROM (
     SELECT source, k, field, fields -> field AS v FROM policy_rows JOIN live_fields USING (source)

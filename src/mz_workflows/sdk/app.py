@@ -14,16 +14,18 @@ from mz_workflows.sdk.policy import NO_RULES, Observable, RuleSet, integer, rece
 from mz_workflows.sdk.rules import (
     EXPIRED,
     FACT,
-    LIVE_POST,
-    POST,
+    MOST,
     Compiled,
     Counter,
+    Move,
     Pool,
     Row,
     Rule,
+    Take,
     allocation_policy,
     call_policy,
     decision_policy,
+    sample,
     sources,
 )
 from mz_workflows.sdk.spans import Transition
@@ -51,7 +53,7 @@ class View:
 
     def live(self, key: str) -> Row:
         """The row's live fields when the engine decides, which may differ from what the worker read."""
-        return Row(self.name, key, self.fields)
+        return Row(self, key, self.fields)
 
 
 class EffectFailed(Exception):
@@ -231,7 +233,7 @@ class Function:
             and isinstance(accept, str)
             and bool(accept.strip())
             and all(isinstance(k, str) and k.strip() and k != accept for k in release)
-            and (timeout_ms is None or (type(timeout_ms) is int and 0 < timeout_ms < 2**63 and EXPIRED in release))
+            and (timeout_ms is None or (type(timeout_ms) is int and 0 < timeout_ms <= MOST and EXPIRED in release))
         )
 
     def arguments(self, raw: str) -> tuple:
@@ -367,22 +369,30 @@ class App:
         """Evaluate the rules of one exact allocation."""
         rules = action.rules
         assert rules.policy
-        policy = allocation_policy(self._own(rules.policy(target)), wait=rules.wait, **rules.line)
-        pools = {t.name.split("/", 1)[0] for t in policy.terms if t.part in (POST, LIVE_POST)} & set(self.pools)
-        sampled = {name in self.samplers for name in pools}
+        found = self._own(rules.policy(target), sampled=True)
+        policy = allocation_policy(found, wait=rules.wait, **rules.line)
+        taken = [rule.pool for rule in found if isinstance(rule, Take)]
+        added = [rule.source for rule in found if isinstance(rule, Move)]
+        sampled = {pool.sampled for pool in taken} | {True for pool in added if isinstance(pool, Pool) and pool.sampled}
         if sampled and sampled != {action.applied_by is not None}:
             raise ValueError("sampled pools require applied_by and cannot mix with other pools")
         counted = {t.name for t in policy.terms if t.part == FACT and t.name.startswith("@")}
-        if counted - {"@" + t.name for t in policy.terms if t.part == POST}:
+        if counted - {sample(rule.pool.name, rule.key) for rule in found if isinstance(rule, Take)}:
             raise ValueError("take from a sampled pool to learn its count")
         return policy
 
-    def _own(self, rules: Iterable[Rule]) -> list[Rule]:
-        """Check that the rules use this app's pools and counters. Another app may use the same names."""
+    def _own(self, rules: Iterable[Rule], *, sampled: bool = False) -> list[Rule]:
+        """Check that the rules read and change what belongs to this app. Another app may use the same names.
+
+        Only an allocation makes the engine count a sampled pool. Others would wait for a count forever.
+        """
         rules = list(rules)
+        known = {id(source) for part in (self.pools, self.counters, self.views) for source in part.values()}
         for source in sources(rules):
-            if (self.pools | self.counters).get(source.name) is not source:
-                raise ValueError(f"unknown pool or counter: {source.name}")
+            if id(source) not in known:
+                raise ValueError(f"unknown pool, counter or view: {source.name}")
+            if isinstance(source, Pool) and source.sampled and not sampled:
+                raise ValueError(f"only an allocation can use a sampled pool: {source.name}")
         return rules
 
     def allocation(

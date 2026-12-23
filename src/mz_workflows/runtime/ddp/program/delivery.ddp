@@ -25,7 +25,7 @@
 -- from the current cut enter the next checking state as fresh reservations.
 struct Reservation = { resource: Text, offer: Offer };
 var checking : (AssignmentId, Reservation);
-let reserved = assigned(id, (Service(r), _)) * offers(r, offer) |- (id, (r, offer));
+let reserved = starting_calls | join(offers, (k : Applicant, (id, offer)) -> (id, (k.resource, offer)));
 let authorize = input "authorize" : (AssignmentId, Text);
 
 -- unchecked carries only earlier reservations still waiting for a check.
@@ -43,7 +43,8 @@ set checking = unchecked + reserved;
 --
 -- After grant the provider may have acted. Retain the exact authorized
 -- terms until completion, even if demand changes a second time.
-let matching = checking(id, (r, expected)) * offers(r, expected) |- (id, (r, expected));
+let current_offers = offers | map((k : Applicant, offer) -> (k.resource, offer));
+let matching = checking(id, (r, expected)) * current_offers(r, expected) |- (id, (r, expected));
 let granted = authorize(id, op) * matching(id, v) |- (id, (op, v));
 var authorized : (AssignmentId, (Text, Reservation));
 let open_orders = authorized(id, v) * !done(id, _) |- (id, v);

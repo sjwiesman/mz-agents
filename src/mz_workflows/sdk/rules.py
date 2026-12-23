@@ -30,6 +30,10 @@ BUILT_IN = ("held", "grant", "refuse")
 # A fact term of an amount that must not be negative. The engine does nothing until it is not.
 SIZE = "size"
 CALL = ("done", "failed")
+# No number in a rule is larger. The engine multiplies and adds in 64 bits.
+MOST = 10**15
+# How many times one condition can count the same balance.
+MOST_COUNTED = 1_000
 # Releasing a hold must work even if the pool it came from is used up. The release
 # therefore tests a balance of its own with the same limit.
 RELEASE = "release:"
@@ -42,13 +46,13 @@ RELEASE = "release:"
 class Amount:
     """A sum of whole-number multiples of facts and balances.
 
-    sources says whose balances they are, once for each account. Another app can have a pool
-    of the same name, so the key also identifies the object.
+    sources says whose they are, once for each fact and account. Another app can have a pool
+    or a view of the same name, so the key also identifies the object.
     """
 
     facts: dict[str, int]
     accounts: dict[str, int]
-    sources: dict[tuple[str, int], tuple[Pool | Counter, str]] = field(default_factory=dict)
+    sources: dict[tuple[str, int], tuple[Pool | Counter | Source, str]] = field(default_factory=dict)
 
     def __add__(self, other: Amount | int) -> Amount:
         other = amount(other)
@@ -148,7 +152,7 @@ def sample(pool: str, key: str) -> str:
 class Row:
     """One row of a view at the moment of the decision. Each attribute is a declared live field."""
 
-    def __init__(self, view: str, key: str, fields: Iterable[str] | None = None):
+    def __init__(self, view: Source, key: str, fields: Iterable[str] | None = None):
         if not isinstance(key, str) or not key:
             raise ValueError("expected a nonempty key")
         self._view, self._key, self._fields = view, key, fields
@@ -157,8 +161,9 @@ class Row:
         if field.startswith("_"):
             raise AttributeError(field)
         if self._fields is not None and field not in self._fields:
-            raise ValueError(f"{self._view}.{field} is not declared in live=")
-        return Amount({fact(self._view, field, self._key): 1}, {})
+            raise ValueError(f"{self._view.name}.{field} is not declared in live=")
+        name = fact(self._view.name, field, self._key)
+        return Amount({name: 1}, {}, {(name, id(self._view)): (self._view, self._key)})
 
 
 # Rules a policy can yield.
@@ -274,6 +279,9 @@ class Pool:
         return Take(self, key, self.value(key, units), estimate)
 
     def add(self, key: str, units: Amount | int) -> Move:
+        """Put units back, or top the pool up."""
+        if self.window_ms:
+            raise ValueError("a pool with a window gets its units back when the window ends")
         return Move(self, self.id(key), self.value(key, units) * -1, live=self.price is not None)
 
 
@@ -298,18 +306,20 @@ class Counter:
 type Rule = Check | Take | Move
 
 
-def sources(rules: Iterable[Rule]) -> Iterable[Pool | Counter]:
-    """Every pool and counter that the rules test or change."""
+def sources(rules: Iterable[Rule]) -> Iterable[Pool | Counter | Source]:
+    """Every pool, counter and view that the rules read or change."""
     for rule in rules:
         match rule:
             case Check(test=test, failure=failure):
                 yield from (source for source, _ in test.excess.sources.values())
                 yield from sources(failure)
-            case Take(pool=pool, failure=failure):
+            case Take(pool=pool, units=units, failure=failure):
                 yield pool
+                yield from (source for source, _ in units.sources.values())
                 yield from sources(failure)
-            case Move(source=source):
+            case Move(source=source, units=units):
                 yield source
+                yield from (view for view, _ in units.sources.values())
 
 
 # What the engine stores.
@@ -422,8 +432,8 @@ class Terms:
             for name, n in units:
                 self.rows[Term(FACT, condition, name, n, SIZE, taken)] += 1
         rows = sorted(term._replace(units=term.units * n) for term, n in self.rows.items())
-        if any(not -(2**63) <= term.units < 2**63 for term in rows):
-            raise ValueError("amounts must fit in a bigint")
+        if any(abs(term.units) > (MOST_COUNTED if term.part == ACCOUNT else MOST) for term in rows):
+            raise ValueError("a number in a rule is at most 10**15, and a balance counts at most 1000 times")
         if not rows:
             return None
         return Compiled(defer_ms, -1 if reserve_after_ms is None else reserve_after_ms, tuple(rows))
