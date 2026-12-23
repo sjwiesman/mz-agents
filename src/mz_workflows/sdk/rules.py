@@ -351,26 +351,32 @@ class Terms:
 
     def __init__(self, prefix: str = ""):
         self.rows: Bag[Term] = Bag()
-        self.sizes: list[tuple[Amount, str]] = []
+        self.sizes: set[tuple[frozenset[tuple[str, int]], str]] = set()
         self.prefix = prefix
 
     def test(self, condition: int, excess: Amount, *, firm: bool, taken: str = ""):
         event = REFUSE if firm else ""
         for name, n in excess.facts.items():
             self.rows[Term(FACT, condition, name, n, event, taken)] += 1
+        for pool in excess.sources:
+            if isinstance(pool, Pool) and pool.price:
+                # The balance is worth nothing without a price, even while nobody uses the pool.
+                for key in (name.removeprefix(pool.id("")) for name in excess.accounts if name.startswith(pool.id(""))):
+                    self.size(pool.field(pool.price, key), taken)
         for name, n in excess.accounts.items():
             self.rows[Term(ACCOUNT, condition, self.prefix + name, n, event, taken)] += 1
 
     def take(self, condition: int, pool: Pool, key: str, group: list[Take], *, firm: bool, taken: str = ""):
         self.test(condition, sum((take.units for take in group), amount(0)) - pool.left(key), firm=firm, taken=taken)
-        for take in group:
+        if not pool.price:
             # A smaller allocation is welcome at any price, but not at an unknown size.
-            self.size(take.units, taken if pool.price else "")
+            for take in group:
+                self.size(take.units)
 
     def size(self, units: Amount, taken: str = ""):
         """Only the engine can tell whether a live amount is negative."""
         if set(units.facts) - {UNIT}:
-            self.sizes.append((units, taken))
+            self.sizes.add((frozenset(units.facts.items()), taken))
 
     def move(self, move: Move, events: Iterable[str], condition: int = 0):
         adds = isinstance(move.source, Pool)
@@ -403,8 +409,8 @@ class Terms:
 
     def finish(self, defer_ms: int = 0, reserve_after_ms: int | None = 0) -> Compiled | None:
         free = max((term.condition for term in self.rows), default=0) + 1
-        for condition, (units, taken) in enumerate(self.sizes, free):
-            for name, n in units.facts.items():
+        for condition, (units, taken) in enumerate(sorted((sorted(units), taken) for units, taken in self.sizes), free):
+            for name, n in units:
                 self.rows[Term(FACT, condition, name, n, SIZE, taken)] += 1
         rows = sorted(term._replace(units=term.units * n) for term, n in self.rows.items())
         if any(not -(2**63) <= term.units < 2**63 for term in rows):

@@ -22,7 +22,7 @@
 --
 -- A refused hold asks again at every cut. Nothing is recomputed while the
 -- numbers it reads stay the same. Once it fits, the grant replaces the
--- refusal. Several owners can want one resource. They all ask, and section 5
+-- refusal. Several owners can want one resource. They all ask, and section 7
 -- lets one of them win.
 let allocation_offers = local_offers + backorders;
 let allocation_rules = allocation_offers | map((k : Applicant, offer : Offer) ->
@@ -64,8 +64,9 @@ let undo_legs = reversing | map((r, (key, _)) -> (key, r))
 --   leg_changes   (R, seats/West, price) -> 1, (R, seats/East, price) -> 1
 --
 -- A policy may mention West twice. Add the amounts before comparing. Units
--- with a live price keep its name. Any other price is multiplied in now, and
--- the request waits if it is missing. A promotion changes nothing. An undo
+-- with a live price keep its name. Any other price is multiplied in now. If it
+-- is missing the request waits and these legs go unused, see
+-- functions/rules.ddp. A promotion changes nothing. An undo
 -- has no rules, so everything it had goes back.
 --
 -- Only the holder can have prior legs, because a held resource is on offer to
@@ -76,7 +77,6 @@ let wanted_units = allocation_rules | flatmap((k, p : Policy) -> (k, p.terms) ca
     | filter((_, rule : Rule) -> (rule.part, 1) gt);
 let fixed_units = wanted_units | filter((_, rule : Rule) -> (rule.part, 2) eq)
     | map((r, rule : Rule) -> (rule.rate, (r, rule.name, rule.units)));
-let unpriced_units = (fixed_units - (fixed_units(p, v) * facts(p, _) |- (p, v))) | map((_, (r, _, _)) -> (r, ()));
 let target_legs = (wanted_units | filter((_, rule : Rule) -> (rule.part, 3) eq)
         | map((r, rule : Rule) -> ((r, rule.name, rule.rate), rule.units)))
     + (fixed_units | join(facts, (_, ((r, a, n), v)) -> ((r, a, ""), (n, v) mul))) | sum;
@@ -134,34 +134,17 @@ let returned_unpriced = by_price(p, v) * !prices(p, _) |- (p, v) | filter((_, (_
 let change_rules = by_price - returned_unpriced | map((rate, (r, a, n)) ->
     (r, Rule { part = 3, condition = 0, name = a, units = n, event = "grant", rate, lasts = 0 }));
 
--- Several owners of one resource can fit in the same cut, and they need not
--- share a pool. Give the resource an account of its own that no pool can be
--- named after. Every rival requires it to be empty and adds one. The first in
--- line wins, and one that is refused takes nothing from the others. The
--- account lasts for the cut, because allocation_changes leaves it out.
---
---   rival   asks for   seats left   resource:R before   verdict
---   A         10           5                0            refused
---   B          5           5                0            wins
---   C          5           5                1            refused
---
--- An owner that nobody has refused waits instead of failing here. It lost to a
--- rival and not to its own rules, so it must not be told that they failed.
-let contested = allocation_offers | map((k : Applicant, _) -> (k.resource, 1)) | sum | filter((_, n) -> (n, 1) gt);
-let rivals = (backorders | map((k : Applicant, _) -> (k.resource, (k, "refuse"))))
-        + (local_offers | map((k : Applicant, _) -> (k.resource, (k, ""))))
-    | join(contested, (r, ((k, event), _)) -> (k, (("resource:", r) append, event)));
-let rival_rules = (rivals | map((k, (name, event)) ->
-        (k, Rule { part = 1, condition = (0, 1) sub, name, units = 1, event, rate = "", lasts = 0 })))
-    + (rivals | map((k, (name, _)) ->
-        (k, Rule { part = 3, condition = 0, name, units = 1, event = "grant", rate = "", lasts = 0 })));
-let resize_rules = conditions + credits + change_rules + rival_rules | map((k, rule) -> (k inject Allocating, rule));
+let resize_rules = conditions + credits + change_rules | map((k, rule) -> (k inject Allocating, rule));
 
 -- 6. Where does each one stand in line?
 --
 --   allocation_line     applicant -> (arrival, deferral, reserve delay)
 --   allocation_places   request -> arrival plus deferral
 --   allocations_due     requests that hold their place by now
+--
+-- The offer supplies the time of the arrival. R can win at 10 and ask for more
+-- at 11. Its name stays in new_allocations, so nothing changes there to take a
+-- time from, but its offer is a different one.
 --
 -- A refused hold keeps its arrival while the refusal stands, even if its
 -- owner is busy running again. It holds no place against anyone, because
@@ -170,7 +153,7 @@ var allocation_since : (Applicant, Millis);
 let refused_owners = failures | map((r, record : Record) -> (Applicant { resource = r, owner = record.owner }, ()));
 let in_line = (allocation_rules | map((k, _) -> (k, ()))) + (allocation_since(k, _) * ?refused_owners(k, _) |- (k, ())) | distinct;
 let new_allocations = in_line - (in_line(r, ()) * allocation_since(r, _) |- (r, ()));
-let allocations_entering = new_allocations | lift;
+let allocations_entering = allocation_offers(k, offer) * new_allocations(k, _) |- (k, offer) | lift;
 let allocation_time = allocations_entering - (allocations_entering | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
 let allocation_times = (allocation_since(r, t) * in_line(r, _) |- (r, t))
@@ -188,9 +171,9 @@ let allocations_due = allocation_line | filter((_, (_, _, after)) -> (after, 0) 
 --   unknown    West passes        yes       neither, R waits
 --
 -- A policy that waits has no refusals. If its pool is short it keeps its
--- place, and later requests cannot take the room it needs.
---   unpriced_changes   requests whose amount depends on a missing field
-let unpriced_changes = unpriced_units | map((r, _) -> (r inject Allocating, ()));
+-- place, and later requests cannot take the room it needs. Several owners of
+-- one resource can fit in the same cut, and they need not share a pool. The
+-- first in line wins. The others start over and take nothing.
 let fits = (ruling::granted(Allocating(r), _) |- (r, ())) + releasing;
 let short = ruling::refused(Allocating(r), _) |- (r, ());
 

@@ -364,12 +364,21 @@ def test_owners_that_commit_the_same_thing_pay_once():
     async def scenario(desk):
         for owner in "ab":
             desk.allocate(owner, [pool.take("h", 4)], resource="r", commit=True)
-        assert await desk.cut() == ["r"] and desk.refused == [] and await desk.settled() == ["r"]
+        # Only one of the two pays, so there is room for 5 more in the same cut.
+        desk.allocate("c", [pool.take("h", 5)], resource="z", commit=True)
+        assert await desk.cut() == ["r", "z"] and desk.refused == [] and await desk.settled() == ["r", "z"]
         for _ in range(3):
             assert await desk.cut() == [] and await desk.settled() == []
-        assert await desk.balance("seats/h") == 4
+        assert await desk.balance("seats/h") == 9
 
     drive(scenario)
+
+
+async def published(desk):
+    """The reasons to wait, once the mirror has accepted them."""
+    rows = await desk.db.peek("waiting", desk.db.epoch)
+    await publish(AsyncMock(), desk.db.epoch, {"waiting": [replace(row, time=desk.db.epoch) for row in rows]})
+    return await desk.why()
 
 
 @pytest.mark.parametrize("wait", [False, True])
@@ -377,11 +386,6 @@ def test_rival_owners_have_separate_rows_in_the_mirror(wait):
     app = App("mirror")
     limits = app.view("limits", "side", Limit, live=["units"])
     pool = app.pool("seats", over=limits, limit="units")
-
-    async def published(desk):
-        rows = await desk.db.peek("waiting", desk.db.epoch)
-        await publish(AsyncMock(), desk.db.epoch, {"waiting": [replace(row, time=desk.db.epoch) for row in rows]})
-        return await desk.why()
 
     async def scenario(desk):
         desk.live(limits, "h", units=1)
@@ -406,6 +410,76 @@ def test_rival_owners_have_separate_rows_in_the_mirror(wait):
     drive(scenario)
 
 
+@pytest.mark.parametrize("kind", ["sale", "group", "call"])
+def test_part_of_an_amount_says_nothing_about_its_sign(kind):
+    app = App("partial")
+    items = app.view("items", "sku", Limit, live=["units"])
+    pool = app.pool("seats", limit=10)
+
+    async def scenario(desk):
+        rules = [pool.take("h", items.live("x").units - 5)]
+        if kind == "sale":
+            desk.decide("a", rules)
+        elif kind == "group":
+            desk.allocate("a", rules)
+        else:
+            desk.ask("a", lambda: rules)
+        for units, reason in (None, "missing"), (3, "field"):
+            if units:
+                desk.live(items, "x", units=units)
+            assert await desk.cut() == [] and desk.refused == []
+            assert await published(desk) == {"a": [(reason, "items.units/x", 0)]}
+        desk.live(items, "x", units=9)
+        assert await desk.cut() == ["a"]
+        await desk.cut()
+        assert await desk.balance("seats/h") == 4
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("gap", [1, 2])
+def test_a_hold_can_change_in_the_next_millisecond(gap):
+    pool = seats()
+
+    async def scenario(desk):
+        desk.allocate("a", [pool.take("h", 1)], resource="r", target="1")
+        assert await desk.cut(10) == ["r"]
+        desk.allocate("a", [pool.take("h", 3)], resource="r", target="3")
+        assert await desk.cut(10 + gap) == ["r"]
+        await desk.cut()
+        assert await desk.balance("seats/h") == 3
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("price", [-1, None])
+@pytest.mark.parametrize("booked", [False, True])
+def test_an_empty_pool_needs_its_price_too(price, booked):
+    app = App("empty")
+    limits = app.view("limits", "side", Limit, live=["units", "price"])
+    pool = app.pool("room", over=limits, limit="units", price="price")
+
+    async def scenario(desk):
+        desk.live(limits, "h", units=10, price=1)
+        if booked:
+            desk.allocate("hold", [pool.take("h", 2)])
+            assert await desk.cut() == ["hold"]
+            await desk.cut()
+            desk.withdraw("hold")
+            assert await desk.cut() == ["hold"]
+        desk.live(limits, "h", price=price)
+        desk.decide("reader", [require(pool.left("h") >= 10)])
+        desk.allocate("taker", [pool.take("h", 1)])
+        for _ in range(2):
+            assert await desk.cut() == [] and desk.refused == []
+        reason = [("field" if price else "missing", "limits.price/h", 0)]
+        assert await published(desk) == {"reader": reason, "taker": reason}
+        desk.live(limits, "h", price=1)
+        assert await desk.cut() == ["reader", "taker"]
+
+    drive(scenario)
+
+
 def test_a_negative_price_makes_a_balance_unknown():
     """Units already booked would otherwise count as room that nobody has."""
     app = App("position")
@@ -414,7 +488,7 @@ def test_a_negative_price_makes_a_balance_unknown():
 
     async def used(desk):
         rows = await desk.db.peek("balances", desk.db.epoch)
-        return {row.key[0]: row.value for row in rows if row.key[1] == "room/h" and row.key[0] in ("used", "unpriced")}
+        return {row.key[0]: row.value for row in rows if row.key == ("used", "room/h")}
 
     async def scenario(desk):
         desk.live(limits, "h", units=10, price=1)
@@ -428,8 +502,8 @@ def test_a_negative_price_makes_a_balance_unknown():
         # The price is an ordinary number to a rule that only tests it.
         desk.decide("rate", [require(limits.live("h").price <= 0)])
         assert await desk.cut() == ["rate"] and desk.refused == []
-        assert await desk.why() == {"reader": [("missing", "room/h", 0)]}
-        assert await used(desk) == {"unpriced": 1}
+        assert await desk.why() == {"reader": [("field", "limits.price/h", 0)]}
+        assert await used(desk) == {}
         desk.withdraw("hold")
         assert await desk.cut() == ["hold"] and desk.refused == []
         desk.live(limits, "h", price=1)

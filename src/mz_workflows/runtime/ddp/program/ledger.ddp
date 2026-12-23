@@ -76,18 +76,17 @@ let booked_open = booked + reconcile
     + (landed | filter((_, (_, end)) -> (end, 0) eq) | map((k, (n, _)) -> (k, n))) | sum;
 
 --   prices     facts that can value a unit
---   unpriced   accounts with a unit whose price is unknown
 --   lasting    account -> balance if every hold and window were over
 --   opening    (account, 0) -> high side, every held charge counted
 --              (account, 1) -> low side, only held reductions counted
 --
--- Without a price the account has no known balance, so its readers wait. The
--- same goes for a negative price. It would turn the units in use into room
--- that nobody has. A rule that only tests a fact still sees a negative one.
+-- A negative price would turn the units in use into room that nobody has, so
+-- it counts as missing. Without a price the balance here is too low. Nobody
+-- reads it, because a rule about a priced pool also depends on the price. A
+-- rule that only tests a fact still sees a negative one.
 -- Allocations can last for months, so lasting includes them.
 let units_open = booked_open + (timed_open | map((k, (n, _)) -> (k, n))) | sum | map(((a, rate), n) -> (rate, (a, n)));
 let prices = facts | filter((_, v) -> (v, 0) ge);
-let unpriced = (units_open - (units_open(p, v) * prices(p, _) |- (p, v))) | map((_, (a, _)) -> (a, ())) | distinct;
 let value_open = units_open | join(prices, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
 let lasting = booked_open | map(((a, rate), n) -> (rate, (a, n)))
     | join(prices, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
@@ -115,14 +114,15 @@ let opening = (value_open | map((a, n) -> ((a, 0), n))) + (value_open | map((a, 
 enum Party = Proposed Bid | Allocating Applicant | Calling Text;
 let places = decision_line + allocation_places + call_places;
 let rules_now = decision_rules + resize_rules + call_rules;
-let terms = call read_rules { asked = rules_now, facts = facts, unpriced = unpriced };
+let terms = call read_rules { asked = rules_now, facts = facts };
 let ruling = call decide {
-    asks = places, blocked = terms::blocked + unpriced_changes | distinct, facts = facts,
+    asks = places, blocked = terms::blocked, facts = facts,
     balances = opening + (given_back | map((a, n) -> ((a, 0), n))) + (given_back | map((a, n) -> ((a, 1), n))) | sum,
     fact_terms = terms::fact_terms, account_terms = terms::account_terms, moves = terms::moves,
     reservers = bids_due + allocations_due + calls_due, lasting = lasting + given_back | sum,
     claims = claims(k, b) * possible(b, _) |- (k, b inject Proposed),
-    absence = absence(k, b) * possible(b, _) |- (k, b inject Proposed)
+    absence = absence(k, b) * possible(b, _) |- (k, b inject Proposed),
+    contests = allocation_offers | map((k : Applicant, _) -> (k.resource, k inject Allocating))
 };
 
 -- 5. What does the next cut start from?
@@ -151,23 +151,21 @@ set later = open_later + decision_endings + call_endings;
 -- This is the state after the cut, so a reader never sees a decision without
 -- its charge. The limit and price come from the view. used is the high side and includes held. A zero has no row.
 --
---   account     limit   used   held   unpriced
---   seats/42     100     110    60       .       the limit just fell
---   seats/43     100      .      .       .       nobody has asked yet
---   strikes/A     .       2      .       .       a counter has no limit
---   euros/B       50      .      .       1       the used amount is unknown
+--   account     limit   price   used   held
+--   seats/42     100      .      110    60     the limit just fell
+--   seats/43     100      .       .      .     nobody has asked yet
+--   strikes/A     .       .       2      .     a counter has no limit
+--   euros/B       50     -1       .      .     bridge.sql hides the pool
 let pools = input "pools" : (Text, (Text, Text, Text));
 let from_views = ready
     | join(pools, (_, ((k, _), (measure, account, field))) -> ((field, k) append, (measure, (account, k) append)))
     | join(facts, (_, (key, n)) -> (key, n));
 let units_close = booked_close + (timed_close | map((k, (n, _)) -> (k, n))) | sum
     | map(((a, rate), n) -> (rate, (a, n)));
-let unknown_close = (units_close - (units_close(p, v) * prices(p, _) |- (p, v))) | map((_, (a, _)) -> (a, ())) | distinct;
 let held_close = amounts_close | map((_, (a, n)) -> (a, n)) | filter((_, n) -> (n, 0) gt) | sum;
 let used_close = held_close + (units_close | join(prices, (_, ((a, n), v)) -> (a, (n, v) mul))) | sum;
-let known_used = used_close(a, n) * !unknown_close(a, _) |- (a, n);
-output "balances" = from_views + (sampled | map((a, n) -> (("limit", a), n))) + (known_used | map((a, n) -> (("used", a), n)))
-    + (held_close | map((a, n) -> (("held", a), n))) + (unknown_close | map((a, _) -> (("unpriced", a), 1)));
+output "balances" = from_views + (sampled | map((a, n) -> (("limit", a), n))) + (used_close | map((a, n) -> (("used", a), n)))
+    + (held_close | map((a, n) -> (("held", a), n)));
 
 -- Place in the program
 --   inputs        ready rows and the time of each reply

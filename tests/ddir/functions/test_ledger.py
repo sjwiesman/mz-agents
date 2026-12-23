@@ -511,14 +511,16 @@ def test_withdrawing_gives_up_the_place():
     run(scenario)
 
 
+@pytest.mark.parametrize("channel", ["claims", "contests"])
 @pytest.mark.parametrize("firm", [0, 1])
-def test_conflicted_request_moves_nothing(firm):
+def test_conflicted_request_moves_nothing(firm, channel):
     """A request that must start over neither holds a place nor pays a penalty. One unit is free."""
     # A request that waits reserves its units. One that is refused loses them as a penalty.
     cause = "(2, 0)" if firm else "(1, 0)"
     program = f"""
     let asks = input "asks" : (int, int);
     let claims = input "claims" : (int, int);
+    let contests = input "contests" : (int, int);
     let needs = input "needs" : (int, int);
     let answer = call decide {{
         asks = asks, blocked = asks | filter((_, _) -> 0) | map((i, _) -> (i, ())),
@@ -527,7 +529,7 @@ def test_conflicted_request_moves_nothing(firm):
         fact_terms = needs | map((i, _) -> (i, (0, {firm}, 0, -2))) + (needs | map((i, n) -> (i, (0, {firm}, 0, n)))),
         account_terms = needs | map((i, _) -> (i, (0, {firm}, 0, 1))),
         moves = (needs | map((i, n) -> (i, ((0, 0), 0, 0, n)))) + (needs | map((i, n) -> (i, ({cause}, 0, 0, n)))),
-        claims = claims, absence = claims | filter((_, _) -> 0),
+        claims = claims, absence = claims | filter((_, _) -> 0), contests = contests,
         reservers = asks | map((i, _) -> (i, ())), lasting = asks | filter((_, _) -> 0)
     }};
     output "granted" = answer::granted;
@@ -537,18 +539,18 @@ def test_conflicted_request_moves_nothing(firm):
     """
 
     async def main():
-        async with server(source("functions/decide") + program, ("asks", "claims", "needs")) as db:
+        async with server(source("functions/decide") + program, ("asks", "claims", "contests", "needs")) as db:
 
             async def keys(name):
                 return {r.key for r in await db.peek(name, db.epoch)}
 
             # 1 binds key 7. 2 wants two units and the same key. 3 wants the free unit.
             rows = [("asks", Update(i, i)) for i in (1, 2, 3)] + [("needs", Update(i, n)) for i, n in ((2, 2), (3, 1))]
-            await db.advance([*rows, ("claims", Update(7, 1)), ("claims", Update(7, 2))])
+            await db.advance([*rows, (channel, Update(7, 1)), (channel, Update(7, 2))])
             assert await keys("granted") == {1, 3} and await keys("conflicted") == {2}
             assert not await keys("reserving") and not await keys("failed")
             # Without the conflict it keeps 3 out.
-            await db.advance([("claims", Update(7, 2, -1))])
+            await db.advance([(channel, Update(7, 2, -1))])
             assert await keys("granted") == {1}
             assert await keys("failed" if firm else "reserving") == {2, 3}
 

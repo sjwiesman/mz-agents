@@ -21,7 +21,8 @@
 -- The event size marks an amount instead of a condition. A live quantity or
 -- price can turn out negative, and taking -5 would put 5 units into a pool.
 -- The terms of a size add up to the amount. While that is below zero nobody
--- knows what the request means, so it waits as if a number were missing.
+-- knows what the request means, so it waits as if a number were missing. The
+-- price of a pool is a size of its own in every rule that reads the pool.
 --
 -- The other parts are postings, which change a balance at an event. The amount
 -- is units times a price. Parts 2 and 4 fix the price when the request goes
@@ -74,7 +75,6 @@ struct RuleInput = { resource: Text, kind: int, target: Json, policy: Policy };
 func read_rules<I> {
     input asked : (I, Rule);
     input facts : (Text, int);
-    input unpriced : (Text, ());
 
     let numbers = asked | filter((_, rule : Rule) -> (rule.part, 0) eq);
     let sizes = numbers | filter((_, rule : Rule) -> (rule.event, "size") eq);
@@ -105,11 +105,10 @@ func read_rules<I> {
             | map((i, (_, a, n)) -> (i, ((0, 0), a, (n, 0) lt, n))))
         + (taken | map((i, (_, a, n)) -> (i, ((1, 0), a, (n, 0) lt, n))));
 
-    -- A missing price blocks the request that needs it. So does an account
-    -- with units nobody can price, because its balance is unknown.
-    let unrated = (rated - (rated(p, v) * facts(p, _) |- (p, v))) | map((_, (i, _)) -> (i, ()));
-    let unreadable = account_terms | map((i, (_, _, a, _)) -> (a, i)) | join(unpriced, (_, (i, _)) -> (i, ()));
-    let unknown = unrated + unreadable | distinct;
+    -- A missing number blocks the request that needs it. Part of a size says
+    -- nothing about its sign, so test only the requests with every number.
+    let cited = (rated | map((rate, (i, _)) -> (rate, i))) + (sizes | map((i, rule : Rule) -> (rule.name, i)));
+    let unknown = cited(name, i) * !facts(name, _) |- (i, ()) | distinct;
     let measured = sizes(i, v) * !unknown(i, _) |- (i, v);
     output negative = measured | map((i, rule : Rule) -> (rule.name, ((i, rule.condition), rule.units)))
         | join(facts, (_, ((k, n), v)) -> (k, (n, v) mul)) | sum | filter((_, n) -> (n, 0) lt) | map((k, _) -> k);

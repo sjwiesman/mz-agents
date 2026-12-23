@@ -130,6 +130,38 @@ def test_a_waiting_request_can_be_queried(mz):
     asyncio.run(run())
 
 
+def test_an_empty_pool_is_hidden_without_a_price(mz):
+    async def run():
+        app = App("empty")
+        orders = app.view("app.orders", "id", Order)
+        rates = app.view("app.rates", "zone", Rate, live=["price"])
+        room = app.pool("room", over=rates, limit=10, price="price")
+
+        def empty(order: Order):
+            yield wait_for(room.left(order.zone) >= 10)
+
+        @app.workflow(over=orders, final=True, rules=empty)
+        async def check(ctx: Ctx, order: Order) -> str:
+            return ctx.finalize("empty", otherwise="late")
+
+        def negative(db):
+            db.execute("UPDATE app.rates SET price=-1 WHERE zone='West'")
+
+        async with running(mz, app, extra=negative) as db:
+            pools = "SELECT pool_key,available FROM mw.pool_balances ORDER BY pool_key"
+            why = "SELECT row_key,reason,name FROM mw.waiting_requests"
+            await wait(db, why, [("A17", "field", "app.rates.price/West")])
+            await wait(db, pools, [("East", 10)])
+            db.execute("UPDATE app.rates SET price=NULL WHERE zone='West'")
+            await wait(db, why, [("A17", "missing", "app.rates.price/West")])
+            assert db.execute(pools).fetchall() == [("East", 10)]
+            db.execute("UPDATE app.rates SET price=2 WHERE zone='West'")
+            await wait(db, "SELECT row_key,value FROM mw.final_outputs", [("A17", "empty")])
+            await wait(db, pools, [("East", 10), ("West", 10)])
+
+    asyncio.run(run())
+
+
 def test_a_waiting_undo_names_its_pool(mz):
     async def run():
         app = App("undo")

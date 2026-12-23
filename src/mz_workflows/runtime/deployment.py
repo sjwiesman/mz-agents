@@ -30,7 +30,7 @@ def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Conn
             conn.execute(cast(LiteralString, statement))
     for pool in app.pools.values():
         limit = pool.limit if isinstance(pool.limit, int) and not pool.sampled else None
-        conn.execute("INSERT INTO pools VALUES (%s,%s)", (pool.name, limit))
+        conn.execute("INSERT INTO pools VALUES (%s,%s,%s)", (pool.name, limit, pool.price is not None))
     for counter in app.counters.values():
         conn.execute("INSERT INTO counters VALUES (%s)", (counter.name,))
     for view in app.views.values():

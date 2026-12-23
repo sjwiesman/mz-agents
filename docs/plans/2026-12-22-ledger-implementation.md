@@ -167,6 +167,13 @@ A second review found five more, and each has a regression test too.
 - **Rival newcomers.** Every owner is tested, refused or not, so one that waits for more than there will ever be hides nobody.
 - **Amounts with several live terms.** The engine holds their sum. Before, 15 less a live 10 held 15 until the review ended.
 
+A third review found four more. Fixing them removed the account that rival owners competed for and the list of balances without a price.
+
+- **Losing a resource.** An owner that loses starts over, as a later decision about the same key does. Before, it reserved units it would never take, and another commit could be refused for good.
+- **Partial amounts.** The sign of an amount counts only when every number in it is known. Before, the mirror got two rows for one key and stopped.
+- **Changes in the next millisecond.** A hold that changes one millisecond after its grant gets a place in line. Before, it waited for some other allocation to arrive.
+- **Empty pools.** Every rule that reads a pool needs its price, whether or not anything is booked. Before, an empty pool showed room at a negative price.
+
 Decisions take as long as before. Allocations got about 5% slower, because each request now carries its owner. The table gives the mean of two runs on each side, taken in turn on the same day.
 
 | New requests per cut | Before the review | After |

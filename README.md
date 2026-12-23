@@ -465,7 +465,7 @@ ORDER BY place;
 | `reason` | What `name` is |
 | --- | --- |
 | `balance` | A pool that is short or a counter that is too high. `needs` is what the request would take. If `available` covers it, an earlier request holds the difference. |
-| `field` | A live field of a view that fails a test, or that makes an amount negative. |
+| `field` | A live field of a view that fails a test, or that makes an amount or a price negative. |
 | `missing` | A price or limit with no value. |
 | `worker` | Empty. The call only needs a free worker. |
 

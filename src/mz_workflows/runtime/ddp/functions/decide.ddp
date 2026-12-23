@@ -21,8 +21,8 @@
 -- sign reads the high side and a minus sign reads the low side. The test
 -- is then safe however the outstanding work turns out.
 --
--- I, O, A, F and K are the caller's identities for requests, their order,
--- accounts, facts and business keys. Smaller (O, I) pairs go first.
+-- I, O, A, F, K and R are the caller's identities for requests, their order,
+-- accounts, facts, business keys and prizes. Smaller (O, I) pairs go first.
 --
 -- First, how much has each lane moved by the time a request reads it?
 --
@@ -44,7 +44,7 @@ func earlier_moves<I, O, L> {
         | map((_, row) -> row);
 }
 
-func decide<I, O, A, F, K> {
+func decide<I, O, A, F, K, R> {
     input asks : (I, O);                      -- request -> order
     input blocked : (I, ());                  -- requests the caller cannot price
     input facts : (F, int);                   -- fact -> value, one row each
@@ -56,6 +56,7 @@ func decide<I, O, A, F, K> {
     input lasting : (A, int);                 -- the part of each balance that waiting cannot reduce
     input claims : (K, I);                    -- keys a decision would bind
     input absence : (K, I);                   -- keys the request read as missing
+    input contests : (R, I);                  -- prizes that only one granted request can win
 
     -- A move has one of three causes.
     --
@@ -117,6 +118,7 @@ func decide<I, O, A, F, K> {
         | map((lane, (w, o, i, n)) -> ((i, w), (lane, o, n)));
     let own_claims = claims | map((k, i) -> (i, k)) | join(known, (i, (k, o)) -> (k, (o, i)));
     let own_absence = absence | map((k, i) -> (i, k)) | join(known, (i, (k, o)) -> (k, (o, i)));
+    let own_contests = contests | map((r, i) -> (i, r)) | join(known, (i, (r, o)) -> (r, (o, i)));
 
     -- 4. Settle everyone in order.
     --
@@ -154,11 +156,23 @@ func decide<I, O, A, F, K> {
 
         -- A grant and a refusal both bind their keys. A waiting request binds
         -- nothing. The later of two decisions about one key starts over.
+        --
+        -- A prize goes to the first request that is granted. Anyone behind it
+        -- starts over and holds no place, because what it asked for is gone.
+        -- A refusal leaves the prize to the next in line.
+        --
+        --   for R   takes   seats left   verdict
+        --     A      10          5        refused
+        --     B       5          5        granted, wins R
+        --     C       5          0        starts over, neither refused nor waiting
         let silent = stalled + retry | distinct;
         let writes = own_claims | map((k, (o, i)) -> (i, (k, o)));
         let bound = writes(i, (k, o)) * !silent(i, _) |- (k, (o, i));
-        set retry = own_claims + own_absence | join(bound, (_, ((o, i), earlier)) -> (i, ((o, i), earlier)))
-            | filter((_, (mine, earlier)) -> (earlier, mine) lt) | map((i, _) -> (i, ())) | distinct;
+        let entries = own_contests | map((r, (o, i)) -> (i, (r, o)));
+        let won = entries(i, (r, o)) * going(i, _) |- (r, (o, i)) | min;
+        set retry = (own_claims + own_absence | join(bound, (_, pair) -> pair))
+                + (own_contests | join(won, (_, pair) -> pair))
+            | filter((mine, earlier) -> (earlier, mine) lt) | map(((_, i), _) -> (i, ())) | distinct;
     };
 
     output granted = rounds::going;

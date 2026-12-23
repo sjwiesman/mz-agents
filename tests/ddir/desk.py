@@ -41,7 +41,7 @@ class Desk:
         self.rerun: list[str] = []
         self.owners: set[str] = set()
         self.proposed: set[str] = set()
-        self.fields: dict[tuple[str, str], dict[str, int]] = {}
+        self.fields: dict[tuple[str, str], dict[str, int | None]] = {}
         self.pulses: list[tuple] = []
         self.pending = [
             ("constants", Update("", 1)),
@@ -141,8 +141,8 @@ class Desk:
         self.owners.remove(name)
         self.pending.append(("rows", Update(("orders", name), "1", -1)))
 
-    def live(self, view: View, key: str, **fields: int):
-        """Set live fields of one row. The others keep their values."""
+    def live(self, view: View, key: str, **fields: int | None):
+        """Set live fields of one row. None makes a value missing, and the other fields keep theirs."""
         old = self.fields.get((view.name, key), {})
         new = self.fields[view.name, key] = old | fields
         for values, diff in ((old, -1), (new, 1)):
@@ -151,6 +151,7 @@ class Desk:
             self.pending += [
                 ("facts", Update((view.name, key), (fact(view.name, field, key), value), diff))
                 for field, value in values.items()
+                if value is not None
             ]
 
     def settle(self, name: str, success: int = 1, usage: int = -1):

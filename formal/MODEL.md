@@ -160,7 +160,7 @@ The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) 
 
 ### Shared balances
 
-[Design](../docs/plans/2026-12-22-ledger-admission.md) · [Rule](../src/mz_workflows/runtime/ddp/functions/decide.ddp) · [Lean rule](lean/Ledger.lean) · [Lean waiting](lean/Line.lean) · [TLC rule](spec/Ledger.tla) · [TLC waiting](spec/Line.tla) · [TLC workers](spec/Slots.tla) · [TLC keys and prices](spec/Book.tla) · [Tests](../tests/ddir/functions/test_ledger.py)
+[Design](../docs/plans/2026-12-22-ledger-admission.md) · [Rule](../src/mz_workflows/runtime/ddp/functions/decide.ddp) · [Lean rule](lean/Ledger.lean) · [Lean waiting](lean/Line.lean) · [TLC rule](spec/Ledger.tla) · [TLC waiting](spec/Line.tla) · [TLC workers](spec/Slots.tla) · [TLC keys and prices](spec/Book.tla) · [TLC rival owners](spec/Contest.tla) · [Tests](../tests/ddir/functions/test_ledger.py)
 
 Final decisions, allocations and provider calls all follow this rule.
 
@@ -176,6 +176,7 @@ A condition is a signed sum of facts and balances that must be at most zero. A p
 | Only the rule that failed adds its penalty, and the first settlement wins | TLC `Blame`, `Accounting` |
 | A hold with a timeout ends even if its reply is lost | TLC `Drains` |
 | One decision binds a business key, and a later proposal for it leaves no trace | TLC `OneAnswer`, `Quiet` |
+| One owner wins a resource, a refusal leaves it to the others, and a loser causes no refusal elsewhere | TLC `OneWinner`, `Drains`, `Fair` |
 | A missing or negative price decides nothing, and a hold keeps the price it was granted at | TLC `Known`, `Accounting` |
 | A call that is cleared but finds no worker holds nothing and stays cleared, even if a worker takes a later call first | TLC `StaysClear` |
 | A resize that moves only the difference leaves the whole target within the limit | Lean `resize` |
@@ -212,10 +213,10 @@ keys together. A refusal binds its fallback and posts only the moves of the
 rule that failed. A missing price or limit makes the request wait. Allocations
 and calls stand in the same line. If several
 owners ask for one resource, all of them are tested and the first in line that
-fits wins. A refusal belongs to the owner whose rules failed, and a resource
+fits wins. The rest start over and hold nothing. A refusal belongs to the owner whose rules failed, and a resource
 settles at most once per cut. An amount that is negative at the moment of the
-decision makes the request wait, like a missing price. So does a balance that
-values units at a negative price. An amount with several live terms is held as
+decision makes the request wait, like a missing price. So does reading a
+pool whose price is negative, even an empty one. An amount with several live terms is held as
 their sum. Receipts and
 final results reach other workflows with the source changes of the next
 millisecond.

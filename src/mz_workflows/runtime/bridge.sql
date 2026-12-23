@@ -117,7 +117,7 @@ CREATE TABLE live_fields (source text, field text);
 
 -- The deployment lists its pools. A pool whose limit is a field of a view, or
 -- comes from a provider, has no fixed limit here.
-CREATE TABLE pools (pool text, fixed_limit bigint);
+CREATE TABLE pools (pool text, fixed_limit bigint, priced boolean);
 CREATE TABLE counters (counter text);
 
 -- The balance and the decision that changed it share one mirror commit. Undoing
@@ -129,23 +129,22 @@ SELECT workflow AS measure, row_key LIKE 'release:%' AS undo,
 FROM mirror_heads WHERE kind = 'balances' AND amount IS NOT NULL;
 
 -- used includes held, which is what reviews and running calls might still
--- take. A pool with a price shows its value now. It has no row while any
--- price it needs is missing or negative. A key of a pool with a fixed limit appears once
+-- take. A pool with a price shows its value now. It has no row while that
+-- price is missing or negative. A key of a pool with a fixed limit appears once
 -- something uses it. undo_used is what undoing holds takes. It has the same
 -- limit and does not lower available.
 CREATE VIEW pool_balances AS
 SELECT pool, pool_key, pool_limit, price, used, held, pool_limit - used AS available, undo_used
 FROM (
-    SELECT name AS pool, k AS pool_key,
+    SELECT name AS pool, k AS pool_key, priced,
            coalesce(fixed_limit, max(amount) FILTER (WHERE measure = 'limit'))::numeric AS pool_limit,
            max(amount) FILTER (WHERE measure = 'price') AS price,
            coalesce(max(amount) FILTER (WHERE measure = 'used' AND NOT undo), 0)::numeric AS used,
            coalesce(max(amount) FILTER (WHERE measure = 'held' AND NOT undo), 0)::numeric AS held,
-           coalesce(max(amount) FILTER (WHERE measure = 'used' AND undo), 0)::numeric AS undo_used,
-           count(*) FILTER (WHERE measure = 'unpriced') AS unpriced
-    FROM balances JOIN pools ON pool = name GROUP BY name, k, fixed_limit
+           coalesce(max(amount) FILTER (WHERE measure = 'used' AND undo), 0)::numeric AS undo_used
+    FROM balances JOIN pools ON pool = name GROUP BY name, k, fixed_limit, priced
 ) totals
-WHERE unpriced = 0 AND pool_limit IS NOT NULL;
+WHERE pool_limit IS NOT NULL AND (NOT priced OR price >= 0);
 CREATE INDEX pool_key_idx ON pool_balances (pool, pool_key);
 
 CREATE VIEW counter_values AS
