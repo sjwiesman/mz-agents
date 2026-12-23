@@ -1,30 +1,38 @@
-"""Shared configuration for the live OpenAI examples."""
+"""Choose who answers the agent examples.
+
+They play a script by default, so they run without a key. To ask a real model, install the extra
+and set EXAMPLE_MODEL to claude or openai. The demos check the scripted story, so a real model
+that takes another valid path can fail a check.
+"""
 
 import os
+from collections.abc import Callable
+from typing import Any
 
-from mz_workflows.agents import Call, Reply, Request
-from mz_workflows.agents.openai import respond
-
-MODEL = "gpt-4.1-mini"
-OUTPUT_TOKENS = 256
-VERSION = f"{MODEL}-{OUTPUT_TOKENS}"
-TIMEOUT_MS = 30_000
+from mz_workflows.agents import Adapter, Reply, Request
+from mz_workflows.agents.testing import Scripted
 
 
-def api_key() -> str:
-    key = os.getenv("OPENAI_API_KEY") or os.getenv("OPEN_AI")
-    if not key:
-        raise SystemExit("Set OPENAI_API_KEY and run with uv run --extra openai --env-file .env")
-    return key
+def adapter(script: Callable[[Request], Reply]) -> Adapter:
+    match os.getenv("EXAMPLE_MODEL", "scripted"):
+        case "claude":
+            from mz_workflows.agents.anthropic import Claude
+
+            return Claude("claude-opus-5-6")
+        case "openai":
+            from mz_workflows.agents.openai import OpenAI
+
+            return OpenAI("gpt-4.1-mini")
+        case "scripted":
+            return Scripted(script)
+        case other:
+            raise SystemExit(f"EXAMPLE_MODEL is {other}. Use claude, openai or scripted")
 
 
-async def complete(request: Request) -> Reply:
-    try:
-        reply = await respond(request, model=MODEL, max_output_tokens=OUTPUT_TOKENS, api_key=api_key())
-    except Exception as exc:
-        # Provider messages can contain credentials or prompt data.
-        print(f"OpenAI turn {request.turn} failed with {type(exc).__name__}.", flush=True)
-        raise
-    choice = f"tool {reply.answer.tool}" if isinstance(reply.answer, Call) else "final answer"
-    print(f"OpenAI turn {request.turn} chose {choice} and used {reply.units} tokens.", flush=True)
-    return reply
+def tried(request: Request) -> list[tuple[str, Any, bool, Any]]:
+    """What a script has done so far, as tool, arguments, success and result."""
+    return [
+        (call.tool, call.arguments, not result.error, result.content)
+        for turn in request.history
+        for call, result in zip(turn.reply.calls, turn.results, strict=True)
+    ]

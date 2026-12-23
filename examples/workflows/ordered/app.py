@@ -25,8 +25,9 @@ async def deliver(op: ActionCtx, target: Scan) -> int:
     return target.ordinal
 
 
+@app.loop(uses=[scans])
 async def archive(ctx: Ctx, i: int, acknowledged: int, parcel: str) -> Continue[int] | Stop[int]:
-    scan = ctx.rows(scans).get(f"{parcel}/{i + 1}")
+    scan = ctx.read(scans, f"{parcel}/{i + 1}")
     if scan is None:
         return Stop(acknowledged)
     receipt = await ctx.commit(deliver, scan)
@@ -35,6 +36,6 @@ async def archive(ctx: Ctx, i: int, acknowledged: int, parcel: str) -> Continue[
     return Continue(receipt)
 
 
-@app.workflow(over=parcels, reads=[scans], loops=[archive], commit=[deliver])
+@app.workflow(over=parcels, uses=[archive], commit=[deliver])
 async def progress(ctx: Ctx, row: Parcel) -> int:
-    return await ctx.loop("archive", init=0, inputs=row.parcel, transition=archive)
+    return await ctx.loop(archive, init=0, inputs=row.parcel)

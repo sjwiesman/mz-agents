@@ -6,7 +6,7 @@ from typing import Any, NamedTuple
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.sdk.app import Action, App, FinalPage, Function, encode
+from mz_workflows.sdk.app import Action, App, Function, Page, encode
 from mz_workflows.sdk.rules import FACT, Compiled
 
 from .inputs import COMMIT, MAINTAIN, OBSERVE, UNDO, DeclarationInput, Intent, StockInput
@@ -53,7 +53,7 @@ def final_values(fn: Function, final: pb.Final, driver_args: str) -> list[str]:
         canonical_result(fn, raw)
     typed = canonical_result(fn, final.result)
     values = [final.result]
-    if isinstance(page := fn.final, FinalPage):
+    if isinstance(page := fn.final, Page):
         # DDIR only assigns complete pages with distinct keys. A custom
         # SDK decoder must preserve the order of those pinned identities.
         assert fn.element

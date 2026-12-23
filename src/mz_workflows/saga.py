@@ -7,7 +7,7 @@ from typing import Literal, get_type_hints
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, View
+from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, View, Workflow
 from mz_workflows.sdk.worker import Ctx, EffectHandle
 
 
@@ -112,6 +112,6 @@ def register_saga(app: App, over: View, actions: tuple[Action, ...]):
                 return await saga._unwind(failure, inverses)
 
         run.__annotations__ = {**hints, "return": success | Compensated | Blocked}
-        return app._register(over, (), (), (), (), commit=(*actions, *inverses.values()))(run)
+        return app._register(Workflow, over, (), commit=(*actions, *inverses.values()))(run)
 
     return register

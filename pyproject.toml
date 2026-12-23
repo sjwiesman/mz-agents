@@ -15,6 +15,9 @@ dependencies = [
 mz-workflows = "mz_workflows.cli:main"
 
 [project.optional-dependencies]
+anthropic = [
+    "anthropic>=2.14,<3",
+]
 openai = [
     "openai>=2,<3",
 ]

@@ -1,7 +1,8 @@
 """Provider contracts shared by registration, evidence verification and dispatch."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
+from datetime import timedelta
 from inspect import isasyncgenfunction, iscoroutinefunction
 from typing import Any, get_args, get_origin
 
@@ -34,6 +35,27 @@ def integer(value: int, *, minimum: int = 0) -> int:
     return value
 
 
+def milliseconds(duration: timedelta | None, *, minimum: int = 0) -> int:
+    """The engine counts whole milliseconds. No duration means zero."""
+    if duration is None:
+        return integer(0, minimum=minimum)
+    if not isinstance(duration, timedelta) or duration % timedelta(milliseconds=1):
+        raise ValueError("expected a timedelta of whole milliseconds")
+    return integer(duration // timedelta(milliseconds=1), minimum=minimum)
+
+
+@dataclass(frozen=True)
+class Place:
+    """Where a request stands in line for the numbers its rules read.
+
+    It lines up as if it arrived defer later. Once it has waited reserve_after, later requests
+    cannot take the room it needs. None never holds a place.
+    """
+
+    defer: timedelta = timedelta(0)
+    reserve_after: timedelta | None = timedelta(0)
+
+
 @dataclass(frozen=True)
 class RuleSet:
     """What a request needs before it can go ahead, and its place in line."""
@@ -53,6 +75,15 @@ class RuleSet:
         elif not callable(self.policy) or iscoroutinefunction(self.policy) or isasyncgenfunction(self.policy):
             raise ValueError("rules must be a synchronous function")
 
+    @classmethod
+    def of(cls, policy: Callable[..., Iterable[Rule]] | None, place: Place | None, wait: bool = False) -> "RuleSet":
+        if place is None:
+            return cls(policy, wait=wait)
+        if policy is None:
+            raise ValueError("a place in line needs rules")
+        reserve = None if place.reserve_after is None else milliseconds(place.reserve_after)
+        return cls(policy, milliseconds(place.defer), reserve, wait)
+
     @property
     def line(self) -> dict[str, Any]:
         """Where a request with these rules stands in line."""
@@ -68,12 +99,14 @@ NO_RULES = RuleSet()
 
 
 @dataclass(eq=False)
-class Observable[R]:
+class Observable[**P, R]:
     name: str
-    body: Callable[..., Any]
+    body: Callable[P, Awaitable[R | Measured[R]]]
     version: str
     args: TypeAdapter
     result: TypeAdapter[R]
     ttl_ms: int | None
     timeout_ms: int
     rules: RuleSet = NO_RULES
+    # A worker calls this before it connects, so a missing credential fails at once.
+    start: Callable[[], None] | None = None

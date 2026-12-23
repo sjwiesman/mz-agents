@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from mz_workflows import App, Continue, Ctx, Stop
+from mz_workflows import App, Continue, Ctx, HelperCtx, Stop
 from tests.ddir.test_quote import OUTPUT, Order, Rate, running, wait
 
 
@@ -15,19 +15,22 @@ def test_cutoff_and_output_read(mz):
         rates = app.view("app.rates", "zone", Rate)
         calls = []
 
-        @app.compute(reads=[rates])
-        async def low(ctx: Ctx, zone: str) -> bool:
+        @app.helper(uses=[rates])
+        async def low(ctx: HelperCtx, zone: str) -> bool:
             calls.append("low")
-            return ctx.rows(rates)[zone].price <= 5
+            rate = ctx.read(rates, zone)
+            assert rate
+            return rate.price <= 5
 
-        @app.workflow(over=orders, calls=[low])
+        @app.workflow(over=orders, uses=[low])
         async def quote(ctx: Ctx, order: Order) -> int:
             calls.append("quote")
-            return 1 if await ctx.compute(low, order.zone) else 2
+            return 1 if await ctx.call(low, order.zone) else 2
 
-        @app.workflow(over=orders, reads=[quote])
+        @app.workflow(over=orders, uses=[quote])
         async def report(ctx: Ctx, order: Order) -> int:
-            value = ctx.rows(quote)["A17"]
+            value = ctx.read(quote, "A17")
+            assert value
             calls.append("report")
             return value * 10
 
@@ -53,14 +56,16 @@ def test_step_and_live_use(mz):
         orders = app.view("app.orders", "id", Order)
         rates = app.view("app.rates", "zone", Rate)
 
-        @app.compute(reads=[rates])
-        async def rate(ctx: Ctx, zone: str) -> int:
-            return ctx.rows(rates)[zone].price
+        @app.helper(uses=[rates])
+        async def rate(ctx: HelperCtx, zone: str) -> int:
+            found = ctx.read(rates, zone)
+            assert found
+            return found.price
 
-        @app.workflow(over=orders, calls=[rate])
+        @app.workflow(over=orders, uses=[rate])
         async def price(ctx: Ctx, order: Order) -> int:
-            live = await ctx.compute(rate, order.zone)
-            frozen = await ctx.step(rate, order.zone)
+            live = await ctx.call(rate, order.zone)
+            frozen = await ctx.freeze(rate, order.zone)
             return live * 10 + frozen
 
         async with running(mz, app) as db:
@@ -81,15 +86,18 @@ cells = forest.view("app.cells", "id", Rate)
 turns = []
 
 
+@forest.loop(uses=[cells])
 async def weigh(ctx: Ctx, i: int, state: int, limit: int) -> Continue[int] | Stop[int]:
     turns.append(i)
-    total = state + int(ctx.rows(cells)[str(i)].price > 5)
+    cell = ctx.read(cells, str(i))
+    assert cell
+    total = state + int(cell.price > 5)
     return Stop(total) if i + 1 == limit else Continue(total)
 
 
-@forest.workflow(over=orders, reads=[cells], loops=[weigh])
+@forest.workflow(over=orders, uses=[weigh])
 async def boxes(ctx: Ctx, order: Order) -> int:
-    return await ctx.loop("boxes", init=0, inputs=8, transition=weigh)
+    return await ctx.loop(weigh, init=0, inputs=8)
 
 
 def setup_cells(db):
@@ -124,14 +132,16 @@ def test_blocked_child_and_driver_switch(mz):
         rates = app.view("app.rates", "zone", Rate)
         calls = []
 
-        @app.compute(reads=[rates])
-        async def price(ctx: Ctx, zone: str) -> int:
+        @app.helper(uses=[rates])
+        async def price(ctx: HelperCtx, zone: str) -> int:
             calls.append(zone)
-            return ctx.rows(rates)[zone].price
+            found = ctx.read(rates, zone)
+            assert found
+            return found.price
 
-        @app.workflow(over=orders, calls=[price])
+        @app.workflow(over=orders, uses=[price])
         async def route(ctx: Ctx, order: Order) -> int:
-            return await ctx.compute(price, order.zone)
+            return await ctx.call(price, order.zone)
 
         async with running(mz, app) as db:
             await wait(db, OUTPUT, [("A17", 4)])

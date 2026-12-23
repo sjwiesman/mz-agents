@@ -1,12 +1,14 @@
 """Allocate a lane's single standby trailer across loads missing the rail cutoff."""
 
+from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from examples.agents import provider
-from mz_workflows import App, Continue, Ctx, Stop
-from mz_workflows.agents import Agent, Limits, Reply, Request, run_agent
+from examples.agents.freight.script import reply
+from mz_workflows import App, Continue, Ctx, HelperCtx, Stop
+from mz_workflows.agents import Turn
 
 
 class Lane(BaseModel):
@@ -51,42 +53,33 @@ lanes = app.view("app.lanes", "lane", Lane)
 queue = app.view("app.ranked_loads", "position_key", Candidate)
 
 
-requests = app.pool("requests", limit=8, window_ms=600_000)
+requests = app.pool("requests", limit=8, window=timedelta(minutes=10))
 
 
-def one_request(request: Request):
-    yield requests.take("carrier_terms", 1)
+def one_request(turn: Turn):
+    yield requests.take(turn.agent, 1)
 
 
-@app.observable(version=provider.VERSION, rules=one_request, timeout_ms=provider.TIMEOUT_MS)
-async def model(request: Request) -> Reply:
-    return await provider.complete(request)
-
-
-screen = Agent(
+model = app.model("model", provider.adapter(reply), rules=one_request)
+screen = app.agent(
     "screen",
-    model,
-    Terms,
-    Clearance,
-    "Assess handling compatibility for a freight transfer. A mandatory shipper restriction overrides "
+    case=Terms,
+    model=model,
+    output=Clearance,
+    instructions="Assess handling compatibility for a freight transfer. A mandatory shipper restriction overrides "
     "carrier preferences. Classify missing evidence for a required capability as uncertain.",
-    limits=Limits(turns=1, calls=0),
 )
 
 
-@app.compute(loops=[screen])
-async def assess(ctx: Ctx, terms: Terms) -> Clearance:
-    return (await run_agent(ctx, screen, terms.model_dump_json(), bindings=terms)).output
-
-
-async def select_load(ctx: Ctx, i: int, state: Selection, lane: str) -> Continue[Selection] | Stop[Selection]:
-    candidate = ctx.rows(queue).get(f"{lane}/{i + 1}")
+@app.loop(uses=[queue, screen])
+async def select_load(ctx: HelperCtx, i: int, state: Selection, lane: str) -> Continue[Selection] | Stop[Selection]:
+    candidate = ctx.read(queue, f"{lane}/{i + 1}")
     if candidate is None:
         return Stop(state)
 
     # Time, weight and cost affect rank. Only changes to handling terms need a new assessment.
     terms = Terms(shipping_instructions=candidate.instructions, carrier_service=candidate.service)
-    result = await ctx.compute(assess, terms)
+    result = (await ctx.call(screen, terms, terms.model_dump_json())).output
     if result.disposition != "compatible":
         # Retain the highest-value exception without growing the loop state with the queue.
         exception = state.first_exception or ExceptionDetail(load_id=candidate.load_id, reason=result.reason)
@@ -117,9 +110,9 @@ async def release(reservation: Reservation) -> None:
     print("Release standby trailer", reservation.lane)
 
 
-@app.workflow(over=lanes, reads=[queue], loops=[select_load], calls=[assess], maintain=[standby])
+@app.workflow(over=lanes, uses=[select_load], maintain=[standby])
 async def recover(ctx: Ctx, row: Lane) -> Selection:
-    winner = await ctx.loop("ranked", init=Selection(), inputs=row.lane, transition=select_load)
+    winner = await ctx.loop(select_load, init=Selection(), inputs=row.lane)
     if winner.load_id is not None:
         await ctx.maintain(standby, Reservation(lane=row.lane, load_id=winner.load_id))
     return winner

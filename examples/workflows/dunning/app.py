@@ -60,9 +60,11 @@ async def reinstate(hold: Suspension) -> None:
     print(f"Release the hold on {hold.customer_id} for {hold.invoice_id}")
 
 
-@app.workflow(over=unpaid, reads=[policy], commit=[send_reminder], maintain=[suspend])
+@app.workflow(over=unpaid, uses=[policy], commit=[send_reminder], maintain=[suspend])
 async def dun(ctx: Ctx, invoice: Invoice) -> str:
-    schedule = ctx.rows(policy)["default"]
+    schedule = ctx.read(policy, "default")
+    if schedule is None:
+        return "no policy"
     # The reminder number stays the same when finance moves its deadline.
     for number, days in enumerate(schedule.reminder_days, start=1):
         await ctx.sleep_until(invoice.due_at + timedelta(days=days))

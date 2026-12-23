@@ -1,11 +1,12 @@
 import asyncio
 import json
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
 from pydantic import BaseModel, TypeAdapter
 
-from mz_workflows import App, Ctx
+from mz_workflows import App, Ctx, HelperCtx
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import same
 from mz_workflows.protocol.session import ProtocolError, decode
@@ -43,13 +44,13 @@ def test_reject_forged_evidence() -> None:
     app = App("test")
     view = app.view("a.v", "id", Row)
 
-    @app.compute(reads=[view])
-    async def helper(ctx: Ctx, n: int) -> bool:
+    @app.helper(uses=[view])
+    async def helper(ctx: HelperCtx, n: int) -> bool:
         return n > 0
 
-    @app.workflow(over=view, calls=[helper])
+    @app.workflow(over=view, uses=[helper])
     async def root(ctx: Ctx, row: Row) -> bool:
-        return await ctx.compute(helper, row.qty)
+        return await ctx.call(helper, row.qty or 0)
 
     job = pb.Invoke(owner="root:k", fn="root", args='{"qty":1}')
 
@@ -85,10 +86,11 @@ def test_unknown_absent_and_present_null() -> None:
     app = App("test")
     v = app.view("a.v", "id", Row)
 
-    @app.workflow(over=v, reads=[v])
+    @app.workflow(over=v, uses=[v])
     async def root(ctx: Ctx, row: Row) -> bool:
-        assert ctx.rows(v).get("missing", "default") == "default"
-        return ctx.rows(v)["present"].qty is None
+        assert ctx.read(v, "missing") is None
+        present = ctx.read(v, "present")
+        return present is not None and present.qty is None
 
     invoke = pb.Invoke(owner="root:1", fn="root", args='{"qty":1}')
     from mz_workflows.runtime.codec import Update
@@ -110,14 +112,14 @@ def test_nested_helpers_cannot_declare_writes() -> None:
     async def forbidden(target: str) -> str:
         return "sent"
 
-    @app.compute()
-    async def unsafe(ctx: Ctx) -> bool:
+    @app.helper()
+    async def unsafe(ctx) -> bool:
         ctx.commit(forbidden, "key")
         return True
 
-    @app.workflow(over=view, calls=[unsafe])
+    @app.workflow(over=view, uses=[unsafe])
     async def root(ctx: Ctx, row: Row) -> bool:
-        return await ctx.compute(unsafe)
+        return await ctx.call(unsafe)
 
     async def exchange(request):
         return pb.Frame(found=pb.Found())
@@ -194,13 +196,13 @@ def test_private_observations_and_seal_handles():
     async def price(tenant: str) -> int:
         return 1
 
-    @app.compute(observes=[price])
-    async def private(ctx: Ctx, tenant: str) -> int:
-        return await ctx.observe(price, tenant)
+    @app.helper(uses=[price])
+    async def private(ctx: HelperCtx, tenant: str) -> int:
+        return await ctx.call(price, tenant)
 
-    @app.workflow(over=driver, calls=[private])
+    @app.workflow(over=driver, uses=[private])
     async def root(ctx: Ctx, row: Row) -> int:
-        return await ctx.step(private, "a")
+        return await ctx.freeze(private, "a")
 
     job = pb.Invoke(fn="root", owner="root:i", args='{"qty":1}')
 
@@ -235,14 +237,14 @@ def test_policy_validation_and_timeout():
     from mz_workflows.sdk.worker import call_provider
 
     with pytest.raises(ValueError):
-        App("test").action(key=str, timeout_ms=0)
+        App("test").action(key=str, timeout=timedelta(milliseconds=0))
     with pytest.raises(ValueError):
-        App("test").observable(timeout_ms=True)
+        App("test").observable(timeout=timedelta(microseconds=1))
     with pytest.raises(ValueError):
         App("test").pool("calls", limit=True)
     app = App("timeout")
 
-    @app.observable(timeout_ms=10)
+    @app.observable(timeout=timedelta(milliseconds=10))
     async def slow() -> int:
         await asyncio.sleep(1)
         return 0
@@ -256,7 +258,7 @@ def test_limits_and_backpressure():
     app = App("bounded")
     source = app.view("a.v", "id", Row)
 
-    @app.workflow(over=source, reads=[source])
+    @app.workflow(over=source, uses=[source])
     async def read(ctx: Ctx, row: Row) -> bool:
         return True
 

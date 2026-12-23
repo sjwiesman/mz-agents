@@ -2,13 +2,16 @@
 
 import asyncio
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 
+from mz_workflows import App, Ctx, Stop
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.deployment import registration
 from mz_workflows.runtime.engine import INPUTS, program
 from mz_workflows.runtime.server import pulse, server
+from tests.protocol.test_contract import Row
 
 PROBE = (
     program(1)
@@ -179,7 +182,7 @@ def test_blocked_final_cannot_supply_a_result():
     from tests.protocol.relay import Relay
     from tests.sdk.test_finalize import application
 
-    app, _ = application(True)
+    app, _ = application()
     job = pb.Invoke(fn="review", owner="review:x", args='{"orders":[]}')
 
     async def run():
@@ -294,31 +297,30 @@ def test_reject_skipping_an_earned_inverse():
     asyncio.run(run())
 
 
-async def wait_in_leaf(ctx, i: int, state: int, inputs: int):
-    from datetime import UTC, datetime
+timer = App("timer")
+timed_orders = timer.view("app.orders", "id", Row)
 
-    from mz_workflows import Stop
 
+@timer.loop()
+async def wait_in_leaf(ctx: Ctx, i: int, state: int, inputs: int) -> Stop[int]:
     await ctx.sleep_until(datetime.fromtimestamp(inputs / 1000, UTC))
     return Stop(state)
 
 
+@timer.workflow(over=timed_orders, uses=[wait_in_leaf])
+async def timed_quote(ctx: Ctx, row: Row) -> int:
+    return await ctx.loop(wait_in_leaf, init=1, inputs=row.qty or 0)
+
+
 def test_leaf_deadline_survives_staging():
-    from mz_workflows import App, Ctx
     from mz_workflows.protocol import runtime_pb2 as pb
     from tests.protocol.relay import Relay
-    from tests.protocol.test_contract import Row
 
-    app = App("timer")
-    orders = app.view("app.orders", "id", Row)
-
-    @app.workflow(over=orders, loops=[wait_in_leaf])
-    async def quote(ctx: Ctx, row: Row) -> int:
-        return await ctx.loop("sleep", init=1, inputs=row.qty, transition=wait_in_leaf)
+    app = timer
 
     async def run():
         async with server(PROBE, INPUTS) as db:
-            job = pb.Invoke(fn="quote", owner="quote:a", args='{"qty":50}')
+            job = pb.Invoke(fn="timed_quote", owner="timed_quote:a", args='{"qty":50}')
             await db.advance(
                 [*registration(app), ("slots", Update(1)), ("rows", Update(("app.orders", "a"), job.args))]
             )

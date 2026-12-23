@@ -20,9 +20,9 @@
 -- The workflow looks up the rate for the order's zone and multiplies
 -- it by the number of boxes. In this example a missing rate means $0.
 --
---   @app.workflow(over=orders, reads=[rates])
+--   @app.workflow(over=orders, uses=[rates])
 --   async def quote(ctx: Ctx, order: Order) -> int:
---       rate = ctx.rows(rates).get(order.zone)
+--       rate = ctx.read(rates, order.zone)
 --       return order.boxes * rate.price if rate else 0
 --
 -- The @app.workflow line tells the engine to run quote for each row in orders.
@@ -170,8 +170,8 @@ type Millis = int;
 type Epoch = Millis;
 
 -- A shipping quote can change. A booking often needs a decision that
--- lasts. A final workflow returns ctx.finalize(...) to propose such a
--- decision. We call its reply a proposal. The engine checks that the
+-- lasts. A function registered with @app.decision proposes one.
+-- We call its reply a proposal. The engine checks that the
 -- data it used is still current and decides which proposals can claim
 -- keys and spend limited resources. We call this process admission.
 --

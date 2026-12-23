@@ -1,18 +1,18 @@
 """A payment waits for its exchange rate, and an overdraft starts a cooldown."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from pydantic import BaseModel, PositiveInt
 
-from mz_workflows import App, Ctx, require, wait_for
+from mz_workflows import App, Live, Proposal, ReadCtx, require, wait_for
 
 
 class Account(BaseModel):
-    pence: int
+    pence: Live
 
 
 class Rate(BaseModel):
-    cents: int
+    cents: Live
 
 
 class Payment(BaseModel):
@@ -24,11 +24,11 @@ class Payment(BaseModel):
 
 
 app = App("payments")
-accounts = app.view("app.accounts", "name", Account, live=["pence"])
-rates = app.view("app.rates", "pair", Rate, live=["cents"])
+accounts = app.view("app.accounts", "name", Account)
+rates = app.view("app.rates", "pair", Rate)
 payments = app.view("app.payments", "id", Payment)
 wallet = app.pool("wallet", over=accounts, limit="pence")
-strikes = app.counter("strikes", window_ms=6_000)
+strikes = app.counter("strikes", window=timedelta(seconds=6))
 
 
 def affordable(payment: Payment):
@@ -39,6 +39,6 @@ def affordable(payment: Payment):
     yield wallet.take(payment.payer, payment.pence).otherwise(strikes.add(payment.payer))
 
 
-@app.workflow(over=payments, final=True, rules=affordable)
-async def pay(ctx: Ctx, payment: Payment) -> str:
-    return ctx.finalize("paid", otherwise="not paid", deadline=payment.pay_by)
+@app.decision(over=payments, rules=affordable)
+def pay(ctx: ReadCtx, payment: Payment) -> Proposal[str]:
+    return Proposal("paid", otherwise="not paid", deadline=payment.pay_by)

@@ -1,162 +1,248 @@
-"""Scripted turns with the same typed bindings as a connected worker."""
+"""What a model may do, and what it hears when something goes wrong."""
 
 import asyncio
+import json
 from dataclasses import replace
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
-from mz_workflows import App
-from mz_workflows.agents import Agent, Call, Final, Limits, Reply, Request, Tool, run_agent
+from mz_workflows import App, Ctx, HelperCtx, ObservationFailed, ReadCtx
+from mz_workflows.agents import AgentStopped, Limits, Reply, Request, Run, ToolError
+from mz_workflows.agents.testing import Scripted, answer, call, calls
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.runtime.codec import Update
+from mz_workflows.sdk.app import Function
 from mz_workflows.sdk.worker import evaluate
 from tests.protocol.relay import Relay
 
 
 class Ticket(BaseModel):
     id: str
+    secret: str = "hidden"
 
 
-class Reason(BaseModel):
-    reason: str
+class Refund(BaseModel):
+    ticket: str
+    cents: int
 
 
 class Answer(BaseModel):
     approved: bool
 
 
-def play(replies, limits=None):
+def play(replies, limits=None, output=Answer):
+    """Run one agent over a ticket. Its model answers from the script."""
     app = App("agent")
-    driver = app.view("app.ticket", "id", Ticket)
-    seen = []
+    tickets = app.view("app.tickets", "id", Ticket)
+    script = Scripted(replies)
+    model = app.model("model", script)
 
-    @app.observable()
-    async def model(request: Request) -> Reply:
-        seen.append(request)
-        return replies[len(seen) - 1]
+    @app.action(key=lambda r: r.ticket)
+    async def refund(r: Refund) -> str:
+        return "paid"
 
-    agent = Agent("support", model, Ticket, Answer, "answer", tools=(Tool("hold", Reason),), limits=limits or Limits())
+    @app.tool(proposes=refund)
+    def propose(case: Ticket, cents: int) -> Refund:
+        """Propose a refund."""
+        if cents > 100:
+            raise ToolError("At most 100 cents.")
+        return Refund(ticket=case.id, cents=cents)
 
-    @app.workflow(over=driver, loops=[agent])
-    async def decide(ctx, row: Ticket) -> Answer:
-        answer = await run_agent(ctx, agent, "help", bindings=row)
-        assert answer.turns == len(seen)
-        assert answer.units == sum(r.units for r in replies)
-        assert all(isinstance(p.arguments, Reason) for p in answer.proposals)
-        return answer.output
+    @app.tool()
+    def divide(ctx: ReadCtx, by: int) -> int:
+        """Divide twelve."""
+        return 12 // by
 
-    job = pb.Invoke(fn=decide.name, owner="decide:1", args='{"id":"private"}')
+    agent = app.agent(
+        "support",
+        over=tickets,
+        prompt=lambda ticket: f"Ticket {ticket.id}",
+        model=model,
+        output=output,
+        instructions="Answer.",
+        tools=[propose, divide],
+        limits=limits,
+    )
+    job = pb.Invoke(fn=agent.name, owner="support:1", args='{"id":"1","secret":"hidden"}')
     relay = Relay(app, job)
 
     async def exchange(batch):
         ask = batch.facts[-1]
         if ask.HasField("fetch"):
-            q = ask.fetch.observations[0]
-            answer = await model.body(*model.args.validate_json(q.args))
+            [query] = ask.fetch.observations
+            try:
+                request = model.args.validate_json(query.args)
+                result, refusal = (await script.turn(*request)).model_dump_json(), None
+            except ObservationFailed as exc:
+                result, refusal = None, str(exc)
+            receipt = ("op", 1, result, ("support", "1")) if result else None
             relay.db.peek.side_effect = lambda name, epoch, key: (
-                [Update(key, ("op", 1, answer.model_dump_json(), ("decide", "1")))]
-                if name == "receipts" and key[-1] == ("decide", "1")
-                else []
+                [Update(key, receipt)] if receipt and name == "receipts" and key[-1] == ("support", "1") else []
             )
+            assert refusal is None
         return await relay.exchange(batch)
 
     asyncio.run(evaluate(app, job, exchange))
-    assert all(not f.HasField("declare") for f in relay.facts)
-    return seen
+    assert not any(fact.HasField("declare") for fact in relay.facts)
+    ends = [fact.end for fact in relay.facts if fact.HasField("end") and not fact.end.suspended]
+    run = agent.result.validate_json(ends[-1].result, strict=True)
+    assert isinstance(run, Run)
+    return run, script.requests, refund
 
 
-stage = Reply(answer=Call(tool="hold", arguments={"reason": "review"}), units=2)
-finish = Reply(answer=Final(output={"approved": True}), units=1)
+DONE = answer(approved=True)
 
 
-def test_staged_last_turn_and_window():
-    requests = play([stage, stage, finish], Limits(turns=3, history=1))
-    assert [len(r.history) for r in requests] == [0, 1, 1]
-    assert requests[-1].history[0].result == {"staged": True}
-    assert "private" not in requests[0].model_dump_json()
-    assert len(play([stage, stage, finish])[-1].history) == 2
+def results(request: Request):
+    return [(r.error, r.content) for r in request.history[-1].results]
 
 
-@pytest.mark.parametrize("change", [dict(turns=1), dict(calls=0), dict(proposals=0), dict(request_bytes=10)])
-def test_limit(change):
-    with pytest.raises(ValueError, match="limit"):
-        play([stage, finish], replace(Limits(), **change))
+def test_a_run_answers_and_proposes():
+    run, requests, refund = play([calls(("divide", {"by": 4}), ("propose", {"cents": 5})), DONE])
+    assert run.output == Answer(approved=True) and run.stopped is None
+    assert run.proposed(refund) == [Refund(ticket="1", cents=5)]
+    assert results(requests[1]) == [(False, 3), (False, "Proposed. Not carried out.")]
+    # The model gets the prompt and its own turns. The case stays with the tools.
+    assert all("hidden" not in request.model_dump_json() for request in requests)
+    assert requests[0].account == "support"
+    assert "case" not in json.dumps([tool.model_dump() for tool in requests[0].tools])
 
 
-def test_untrusted_answers():
-    with pytest.raises(ValidationError):
-        play([Reply(answer=Final(output={"approved": "true"}))])
-    with pytest.raises(ValidationError):
-        play([Reply(answer=Call(tool="hold", arguments={"reason": "x", "id": "other"})), finish])
-    with pytest.raises(ValueError, match="unknown tool"):
-        play([Reply(answer=Call(tool="send", arguments={})), finish])
+def test_a_later_proposal_replaces_an_earlier_one():
+    run, requests, refund = play([call("propose", cents=5), call("propose", cents=7), DONE])
+    assert run.proposed(refund) == [Refund(ticket="1", cents=7)]
+    assert "replaces" in requests[2].history[1].results[0].content
 
 
-def test_adapter_sends_only_exposed_context(monkeypatch):
-    from types import SimpleNamespace
-
-    from mz_workflows import ObservationFailed
-    from mz_workflows.agents import openai
-
-    request = play([stage, finish])[0]
-    seen = []
-    call = SimpleNamespace(type="function_call", name="hold", arguments='{"reason":"review"}')
-    response = SimpleNamespace(
-        status="completed", output=[call], output_text="", usage=SimpleNamespace(total_tokens=42)
-    )
-
-    class Client:
-        def __init__(self, *, api_key, max_retries):
-            assert max_retries == 0
-            self.responses = self
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            pass
-
-        async def create(self, **kwargs):
-            seen.append(kwargs)
-            return response
-
-    monkeypatch.setattr(openai, "import_module", lambda _: SimpleNamespace(AsyncOpenAI=Client))
-
-    def turn():
-        return asyncio.run(openai.respond(request, model="scripted", max_output_tokens=256))
-
-    assert turn() == Reply(answer=stage.answer, units=42)
-    assert request.scope not in str(seen)
-    assert not seen[0]["store"] and not seen[0]["parallel_tool_calls"]
-    assert "later review" in seen[0]["tools"][0]["description"]
-    response.output = [call, call]
-    with pytest.raises(ObservationFailed):
-        turn()
-    response.output = []
-    response.output_text = '{"approved":true}'
-    assert turn() == Reply(answer=finish.answer, units=42)
-    response.status = "incomplete"
-    with pytest.raises(ObservationFailed):
-        turn()
+@pytest.mark.parametrize(
+    "turn, message",
+    [
+        (call("send"), "There is no tool send."),
+        (call("propose", cents="5"), "Invalid arguments. cents"),
+        (call("propose", cents=5, ticket="2"), "Invalid arguments. ticket"),
+        (call("propose", cents=101), "At most 100 cents."),
+        (call("divide", by=0), "The tool failed with ZeroDivisionError."),
+    ],
+    ids=["unknown", "type", "extra", "tool-error", "bug"],
+)
+def test_the_model_hears_about_its_mistakes(turn, message):
+    run, requests, refund = play([turn, DONE])
+    [(error, content)] = results(requests[1])
+    assert error and content.startswith(message)
+    assert run.output.approved and not run.proposed(refund)
 
 
-def test_agent_grants_only_its_registered_model():
+def test_a_wrong_answer_can_be_corrected():
+    run, requests, _ = play([Reply(output="maybe"), answer(approved="yes"), DONE])
+    assert run.output.approved
+    assert "not a valid answer" in requests[1].history[0].note
+
+
+@pytest.mark.parametrize(
+    "replies, limits, stopped",
+    [
+        ([call("divide", by=1)] * 3, dict(turns=2), "limit"),
+        ([DONE], dict(request_bytes=10), "limit"),
+        ([Reply(output=1)] * 2, dict(turns=2), "schema"),
+        ([Reply(stopped="refused", detail="policy")], {}, "refused"),
+        ([Reply(stopped="truncated")], {}, "truncated"),
+    ],
+)
+def test_a_run_that_cannot_finish_says_so(replies, limits, stopped):
+    run, _, _ = play(replies, replace(Limits(), **limits))
+    assert run.stopped == stopped
+    with pytest.raises(AgentStopped, match=stopped):
+        _ = run.output
+
+
+def test_proposals_of_a_stopped_run_do_not_count():
+    run, _, refund = play([call("propose", cents=5), Reply(stopped="refused")])
+    assert run.proposals and run.proposed(refund) == []
+
+
+@pytest.mark.parametrize(
+    "limits, message", [(dict(calls=0), "limit on tool calls"), (dict(proposals=0), "0 proposals")]
+)
+def test_the_model_can_still_answer_at_a_limit(limits, message):
+    run, requests, refund = play([call("propose", cents=5), DONE], replace(Limits(), **limits))
+    assert run.output.approved and not run.proposed(refund)
+    assert message in requests[1].history[0].results[0].content
+
+
+def test_registration():
     app = App("agent")
-    driver = app.view("app.ticket", "id", Ticket)
+    tickets = app.view("app.tickets", "id", Ticket)
+    model = app.model("model", Scripted([DONE]))
 
-    async def model(request: Request) -> Reply:
-        return finish
+    @app.action(key=str)
+    async def pay(ticket: str) -> str:
+        return ticket
 
-    local = app.observable()(model)
-    other = App("other").observable()(model)
-    agent = Agent("support", local, Ticket, Answer, "answer")
+    @app.action(key=str)
+    async def other(ticket: str) -> str:
+        return ticket
 
-    async def decide(ctx, ticket: Ticket) -> Answer:
-        return (await run_agent(ctx, agent, "help", bindings=ticket)).output
+    @app.tool(commit=[pay])
+    async def act(ctx: Ctx, case: Ticket) -> str:
+        """Pay."""
+        return await ctx.commit(pay, case.id)
 
-    with pytest.raises(ValueError, match="unregistered observation"):
-        app.workflow(over=driver, loops=[replace(agent, model=other)])(decide)
-    fn = app.workflow(over=driver, loops=[agent], observes=[local])(decide)
-    assert fn.observes == (local,)
-    assert not (fn.reads or fn.committed or fn.maintained or fn.calls)
+    def agent(name, **options):
+        shared = dict(model=model, output=Answer, instructions="Answer.")
+        return app.agent(name, **{**shared, **options})  # ty: ignore[no-matching-overload]
+
+    row = dict(over=tickets, prompt=lambda ticket: ticket.id)
+    with pytest.raises(ValueError, match="must list pay in commit="):
+        agent("a", **row, tools=[act], commit=[other])
+    with pytest.raises(ValueError, match="over= with prompt=, or case="):
+        agent("b", over=tickets)
+    with pytest.raises(ValueError, match="tool names"):
+        agent("c", **row, tools=[act, act], commit=[pay])
+    with pytest.raises(ValueError, match="takes a Ticket"):
+        agent("d", case=Answer, tools=[act])
+    with pytest.raises(ValueError, match="workflow that runs it"):
+        agent("e", case=Ticket, tools=[act], commit=[pay])
+
+    acting = agent("acting", case=Ticket, tools=[act])
+    reading = agent("reading", case=Ticket)
+    with pytest.raises(ValueError, match="must list pay in commit="):
+
+        @app.workflow(over=tickets, uses=[acting], commit=[other])
+        async def forgets(ctx: Ctx, ticket: Ticket) -> bool:
+            return (await ctx.call(acting, ticket, "")).output.approved
+
+    with pytest.raises(ValueError, match="only a workflow"):
+        app.helper(uses=[acting])
+
+    @app.helper(uses=[reading])
+    async def ask(ctx: HelperCtx, ticket: Ticket) -> bool:
+        return (await ctx.call(reading, ticket, "")).output.approved
+
+    assert isinstance(ask, Function)
+
+    for body in (lambda case: case, act.body):
+        body.__doc__ = None
+        with pytest.raises(ValueError, match="docstring"):
+            app.tool()(body)
+
+
+def test_settings_and_tools_are_part_of_the_manifest():
+    def build(instructions="a", version="1", turns=3):
+        app = App("one")
+
+        class Versioned(Scripted):
+            version = property(lambda self: version)
+
+        app.agent(
+            "support",
+            case=Ticket,
+            model=app.model("model", Versioned([DONE])),
+            output=Answer,
+            instructions=instructions,
+            limits=Limits(turns=turns),
+        )
+        return app.manifest
+
+    assert build() == build()
+    assert len({build(), build(instructions="b"), build(version="2"), build(turns=4)}) == 4

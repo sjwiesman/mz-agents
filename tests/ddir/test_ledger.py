@@ -1,13 +1,14 @@
 """One ledger decides final decisions, local allocations and provider calls."""
 
 from dataclasses import replace
+from datetime import timedelta
 from random import Random
 from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, require, wait_for
+from mz_workflows import App, Ctx, Live, require, wait_for
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.runtime.bridge import publish
 from mz_workflows.runtime.codec import Update
@@ -20,8 +21,8 @@ from .functions.serial import Serial, request
 
 class Limit(BaseModel):
     side: str
-    units: int
-    price: int
+    units: Live
+    price: Live
 
 
 def seats(limit: int = 10):
@@ -84,7 +85,7 @@ def test_an_impossible_request_blocks_no_decision():
 
 def test_a_review_holds_until_the_vote():
     app = App("desk")
-    limits = app.view("limits", "side", Limit, live=["units", "price"])
+    limits = app.view("limits", "side", Limit)
     room = app.pool("room", over=limits, limit="units", price="price")
 
     def trade(shares):
@@ -114,7 +115,7 @@ def test_a_review_holds_until_the_vote():
 
 def test_a_refusal_posts_only_its_own_penalty():
     app = App("bank")
-    wallet, strikes = app.pool("wallet"), app.counter("strikes", window_ms=20)
+    wallet, strikes = app.pool("wallet"), app.counter("strikes", window=timedelta(milliseconds=20))
 
     def pay(cents):
         yield require(strikes.count("ann") <= 0)
@@ -192,7 +193,7 @@ def test_a_refusal_ends_when_its_owner_leaves():
 
 def test_an_impossible_refused_hold_does_not_block_another_owner():
     app = App("stock")
-    limits = app.view("limits", "side", Limit, live=["units"])
+    limits = app.view("limits", "side", Limit)
     pool = app.pool("seats", over=limits, limit="units")
 
     async def scenario(desk):
@@ -220,7 +221,7 @@ def test_an_impossible_refused_hold_does_not_block_another_owner():
 @pytest.mark.parametrize("stuck", ["missing", "large"])
 def test_a_stuck_newcomer_does_not_block_a_refused_hold(stuck):
     app = App("stuck")
-    limits = app.view("limits", "side", Limit, live=["units"])
+    limits = app.view("limits", "side", Limit)
     pool = app.pool("seats", over=limits, limit="units")
 
     async def scenario(desk):
@@ -246,7 +247,7 @@ def test_a_stuck_newcomer_does_not_block_a_refused_hold(stuck):
 def test_one_refused_hold_wins_a_resource(first):
     """Rivals can fit together, use different pools and ask for the same target. The first in line wins."""
     app = App("rivals")
-    limits = app.view("limits", "side", Limit, live=["units"])
+    limits = app.view("limits", "side", Limit)
     pool = app.pool("seats", over=limits, limit="units")
     second = "ab".replace(first, "")
 
@@ -270,7 +271,7 @@ def test_one_refused_hold_wins_a_resource(first):
 def test_a_newcomer_that_loses_a_resource_is_not_refused():
     """Both would fit. The refused hold was here first, and the newcomer's own rules passed."""
     app = App("newcomer")
-    limits = app.view("limits", "side", Limit, live=["units"])
+    limits = app.view("limits", "side", Limit)
     pool = app.pool("seats", over=limits, limit="units")
 
     async def scenario(desk):
@@ -292,7 +293,7 @@ def test_a_newcomer_that_loses_a_resource_is_not_refused():
 @pytest.mark.parametrize("size", ["fits", "missing"])
 def test_a_refusal_belongs_to_the_owner_whose_rules_failed(size):
     app = App("blame")
-    items = app.view("items", "sku", Limit, live=["units"])
+    items = app.view("items", "sku", Limit)
     pool = app.pool("seats", limit=10)
 
     async def scenario(desk):
@@ -316,7 +317,7 @@ def test_a_refusal_belongs_to_the_owner_whose_rules_failed(size):
 def test_a_resource_settles_once_in_a_cut():
     """Every operation needs its own entry in the history, so two owners take turns to be refused."""
     app = App("turns")
-    limits = app.view("limits", "side", Limit, live=["units"])
+    limits = app.view("limits", "side", Limit)
     pool = app.pool("seats", over=limits, limit="units")
 
     async def scenario(desk):
@@ -463,7 +464,7 @@ def test_nobody_is_refused_because_a_call_would_put_units_back(place):
 
 def test_products_beyond_the_range_leave_no_room():
     app = App("wide")
-    view = app.view("app.limits", "side", Limit, live=["units", "price"])
+    view = app.view("app.limits", "side", Limit)
     cash = app.pool("cash", over=view, limit="units", price="price")
 
     async def scenario(desk):
@@ -485,7 +486,7 @@ def test_products_beyond_the_range_leave_no_room():
 
 
 def test_the_longest_delays_keep_their_order():
-    pool = App("late").pool("seats", limit=5, window_ms=MOST)
+    pool = App("late").pool("seats", limit=5, window=timedelta(milliseconds=MOST))
 
     async def scenario(desk):
         desk.decide("last", [pool.take("h", 5)], wait=True, defer_ms=MOST)
@@ -513,7 +514,7 @@ def test_a_test_that_compares_only_constants_says_so():
 
 def test_a_pool_and_a_live_field_can_share_a_name():
     app = App("names")
-    items = app.view("items", "sku", Limit, live=["units"])
+    items = app.view("items", "sku", Limit)
     pool = app.pool("items.units", limit=10)
 
     async def scenario(desk):
@@ -535,7 +536,7 @@ async def published(desk):
 @pytest.mark.parametrize("wait", [False, True])
 def test_rival_owners_have_separate_rows_in_the_mirror(wait):
     app = App("mirror")
-    limits = app.view("limits", "side", Limit, live=["units"])
+    limits = app.view("limits", "side", Limit)
     pool = app.pool("seats", over=limits, limit="units")
 
     async def scenario(desk):
@@ -564,7 +565,7 @@ def test_rival_owners_have_separate_rows_in_the_mirror(wait):
 @pytest.mark.parametrize("kind", ["sale", "group", "call"])
 def test_part_of_an_amount_says_nothing_about_its_sign(kind):
     app = App("partial")
-    items = app.view("items", "sku", Limit, live=["units"])
+    items = app.view("items", "sku", Limit)
     pool = app.pool("seats", limit=10)
 
     async def scenario(desk):
@@ -607,7 +608,7 @@ def test_a_hold_can_change_in_the_next_millisecond(gap):
 @pytest.mark.parametrize("booked", [False, True])
 def test_an_empty_pool_needs_its_price_too(price, booked):
     app = App("empty")
-    limits = app.view("limits", "side", Limit, live=["units", "price"])
+    limits = app.view("limits", "side", Limit)
     pool = app.pool("room", over=limits, limit="units", price="price")
 
     async def scenario(desk):
@@ -634,7 +635,7 @@ def test_an_empty_pool_needs_its_price_too(price, booked):
 def test_a_negative_price_makes_a_balance_unknown():
     """Units already booked would otherwise count as room that nobody has."""
     app = App("position")
-    limits = app.view("limits", "side", Limit, live=["units", "price"])
+    limits = app.view("limits", "side", Limit)
     pool = app.pool("room", over=limits, limit="units", price="price")
 
     async def used(desk):
@@ -667,7 +668,7 @@ def test_a_negative_price_makes_a_balance_unknown():
 @pytest.mark.parametrize("kind", ["review", "call"])
 def test_a_live_expression_holds_what_it_adds_up_to(kind):
     app = App("sum")
-    items = app.view("items", "sku", Limit, live=["units"])
+    items = app.view("items", "sku", Limit)
     pool = app.pool("seats", limit=10)
 
     async def held(desk):
@@ -709,7 +710,7 @@ def test_a_live_expression_holds_what_it_adds_up_to(kind):
 
 def test_equal_takes_with_different_expressions_both_count():
     app = App("equal")
-    items = app.view("items", "sku", Limit, live=["units"])
+    items = app.view("items", "sku", Limit)
     pool = app.pool("seats", limit=10)
 
     async def scenario(desk):
@@ -736,7 +737,7 @@ def test_equal_takes_with_different_expressions_both_count():
 def test_a_negative_amount_moves_nothing(kind, move):
     """A live quantity or price below zero would turn a take into an addition."""
     app = App("negative")
-    limits = app.view("limits", "side", Limit, live=["units", "price"])
+    limits = app.view("limits", "side", Limit)
     pool = app.pool("seats", limit=10)
     priced = app.pool("room", over=limits, limit="units", price="price")
     field = "price" if move == "price" else "units"
@@ -772,7 +773,7 @@ def test_a_negative_amount_moves_nothing(kind, move):
 def test_a_negative_penalty_is_never_added():
     """Nobody knows what the penalty is worth, so the request is not even refused."""
     app = App("penalty")
-    limits = app.view("limits", "side", Limit, live=["units"])
+    limits = app.view("limits", "side", Limit)
     pool = app.pool("seats", limit=10)
 
     async def scenario(desk):
@@ -789,7 +790,7 @@ def test_a_negative_penalty_is_never_added():
 
 def test_a_hold_can_shrink_while_its_price_is_negative():
     app = App("shrink")
-    limits = app.view("limits", "side", Limit, live=["units", "price"])
+    limits = app.view("limits", "side", Limit)
     pool = app.pool("seats", over=limits, limit="units", price="price")
 
     async def scenario(desk):
@@ -817,12 +818,12 @@ def test_a_recount_clears_the_quantity_that_was_booked(held):
 
     class Item(BaseModel):
         sku: str
-        units: int
+        units: Live
 
     app = App("warehouse")
-    items = app.view("items", "sku", Item, live=["units"])
+    items = app.view("items", "sku", Item)
 
-    @app.observable(ttl_ms=1000)
+    @app.observable(ttl=timedelta(seconds=1))
     async def count(sku: str) -> int:
         return 0
 
@@ -900,7 +901,7 @@ def test_a_resize_is_tested_as_if_the_old_target_were_given_back():
 
 def test_a_hold_can_shrink_after_the_limit_falls():
     app = App("shrink")
-    limits = app.view("limits", "side", Limit, live=["units"])
+    limits = app.view("limits", "side", Limit)
     pool = app.pool("seats", over=limits, limit="units")
 
     async def scenario(desk):
@@ -921,7 +922,7 @@ def test_a_hold_can_shrink_after_the_limit_falls():
 
 def test_a_missing_limit_decides_nothing():
     app = App("missing")
-    limits = app.view("limits", "side", Limit, live=["units"])
+    limits = app.view("limits", "side", Limit)
     pool = app.pool("seats", over=limits, limit="units")
 
     async def scenario(desk):
@@ -1008,7 +1009,7 @@ def test_a_deferred_decision_lines_up_later():
 
 def test_a_waiting_decision_stops_at_its_deadline():
     app = App("deadline")
-    limits = app.view("limits", "side", Limit, live=["units"])
+    limits = app.view("limits", "side", Limit)
     priced, strikes = app.pool("seats", over=limits, limit="units"), app.counter("strikes")
 
     async def scenario(desk):
@@ -1035,7 +1036,7 @@ def test_a_waiting_decision_stops_at_its_deadline():
 
 def test_a_price_change_does_not_run_the_worker_again():
     app = App("market")
-    rates = app.view("rates", "side", Limit, live=["price"])
+    rates = app.view("rates", "side", Limit)
 
     async def scenario(desk):
         desk.live(rates, "eur", price=130)
@@ -1175,7 +1176,7 @@ def test_a_call_that_goes_ahead_without_a_worker_counts_for_that_cut():
 
 def test_every_waiting_request_says_why():
     app = App("why")
-    limits = app.view("limits", "side", Limit, live=["units", "price"])
+    limits = app.view("limits", "side", Limit)
     room = app.pool("seats", over=limits, limit="units", price="price")
     fixed, errors = app.pool("desks", limit=4), app.counter("errors")
 

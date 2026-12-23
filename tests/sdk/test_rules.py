@@ -1,28 +1,36 @@
 """Which call rules does the SDK accept, and what does it store for them?"""
 
+from datetime import timedelta
+from typing import Annotated
+
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, require, wait_for
+from mz_workflows import App, Live, Place, Proposal, ReadCtx, require, wait_for
 from mz_workflows.sdk.rules import MOST, RELEASE, SIZE, USAGE, Pool, call_policy, decision_policy
 
 
 class Plan(BaseModel):
     team: str
-    tokens: int
+    tokens: Live
     name: str
+
+
+class Mislabelled(BaseModel):
+    team: str
+    name: Annotated[str, *Live.__metadata__]
 
 
 @pytest.fixture
 def app():
     app = App("rules")
-    app.view("plans", "team", Plan, live=["tokens"])
+    app.view("plans", "team", Plan)
     return app
 
 
 def test_declarations_are_checked(app):
     plans = app.views["plans"]
-    calls = app.pool("calls", limit=1, window_ms=10)
+    calls = app.pool("calls", limit=1, window=timedelta(milliseconds=10))
     assert app.pools == {"calls": calls}
     for declare in (
         lambda: app.pool("calls", limit=1),
@@ -32,9 +40,9 @@ def test_declarations_are_checked(app):
         lambda: app.pool("x", limit="tokens"),
         lambda: app.pool("x", over=plans, limit="name"),
         lambda: app.pool("x", limit=-1),
-        lambda: app.pool("x", limit=1, reusable=True, window_ms=5),
+        lambda: app.pool("x", limit=1, reusable=True, window=timedelta(milliseconds=5)),
         lambda: App("other").pool("x", over=plans, limit="tokens"),
-        lambda: app.view("bad", "team", Plan, live=["name"]),
+        lambda: app.view("bad", "team", Mislabelled),
         lambda: plans.live("a").name,
     ):
         with pytest.raises(ValueError):
@@ -42,8 +50,8 @@ def test_declarations_are_checked(app):
 
 
 def test_a_call_waits_and_makes_one_estimate(app):
-    calls = app.pool("calls", limit=10, window_ms=10)
-    money = app.pool("money", limit=10, window_ms=10)
+    calls = app.pool("calls", limit=10, window=timedelta(milliseconds=10))
+    money = app.pool("money", limit=10, window=timedelta(milliseconds=10))
     sessions = app.pool("sessions", limit=2, reusable=True)
     for rules in (
         [require(calls.left("a") >= 1)],
@@ -60,14 +68,14 @@ def test_a_call_waits_and_makes_one_estimate(app):
 
 
 def test_equal_moves_add_up(app):
-    failures = app.counter("failures", window_ms=10)
+    failures = app.counter("failures", window=timedelta(milliseconds=10))
     twice = call_policy([failures.add("a", when="failed"), failures.add("a", when="failed")])
     assert twice
     assert [(t.event, t.units, t.lasts) for t in twice.terms if t.event] == [("failed", 2, 10)]
 
 
 def test_a_release_keeps_only_what_comes_back(app):
-    calls = app.pool("calls", limit=10, window_ms=10)
+    calls = app.pool("calls", limit=10, window=timedelta(milliseconds=10))
     money = app.pool("money", limit=10)
     failures = app.counter("failures")
     rules = [
@@ -97,7 +105,7 @@ def test_another_app_cannot_lend_its_pools(app):
     """The other app's limit would come with the pool, but the balance would be ours."""
     other = App("other")
     ours, theirs = app.pool("p", limit=10), other.pool("p", limit=100)
-    count, foreign = app.counter("c"), other.counter("c", window_ms=5)
+    count, foreign = app.counter("c"), other.counter("c", window=timedelta(milliseconds=5))
     rules: list = []
 
     @app.observable(rules=lambda key: rules)
@@ -111,9 +119,9 @@ def test_another_app_cannot_lend_its_pools(app):
     def choices(plan: Plan):
         yield from rules
 
-    @app.workflow(over=app.views["plans"], final=True, rules=choices)
-    async def choose(ctx: Ctx, plan: Plan) -> str:
-        return ctx.finalize("yes", otherwise="no")
+    @app.decision(over=app.views["plans"], rules=choices)
+    def choose(ctx: ReadCtx, plan: Plan) -> Proposal[str]:
+        return Proposal("yes", otherwise="no")
 
     row = Plan(team="a", tokens=1, name="a").model_dump_json()
 
@@ -153,9 +161,9 @@ def test_amounts_known_to_be_negative_are_refused(app):
 
 def test_a_place_in_line_needs_rules(app):
     with pytest.raises(ValueError):
-        app.observable(defer_ms=5)
+        app.observable(place=Place(defer=timedelta(milliseconds=5)))
     with pytest.raises(ValueError):
-        app.action(key=str, rules=lambda key: [], defer_ms=-1)
+        app.action(key=str, rules=lambda key: [], place=Place(defer=timedelta(milliseconds=-1)))
 
     async def policy(key):
         return []
@@ -167,7 +175,7 @@ def test_a_place_in_line_needs_rules(app):
 def test_the_manifest_covers_pools_and_places():
     def build(**line):
         app = App("one")
-        pool = app.pool("calls", limit=line.pop("limit", 1), window_ms=10)
+        pool = app.pool("calls", limit=line.pop("limit", 1), window=timedelta(milliseconds=10))
 
         def rules(key):
             yield pool.take(key, 1)
@@ -179,7 +187,17 @@ def test_the_manifest_covers_pools_and_places():
         return app.manifest
 
     assert build() == build()
-    assert len({build(), build(limit=2), build(defer_ms=5), build(reserve_after_ms=None)}) == 4
+    assert (
+        len(
+            {
+                build(),
+                build(limit=2),
+                build(place=Place(defer=timedelta(seconds=1))),
+                build(place=Place(reserve_after=None)),
+            }
+        )
+        == 4
+    )
 
 
 def test_view_names_and_live_fields_are_checked():
@@ -187,14 +205,13 @@ def test_view_names_and_live_fields_are_checked():
     app = App("names")
     for name in ("", "@items", "items.units/x", "release:items"):
         with pytest.raises(ValueError, match="invalid or duplicate input"):
-            app.view(name, "team", Plan, live=["tokens"])
-    with pytest.raises(ValueError, match="twice"):
-        app.view("items", "team", Plan, live=["tokens", "tokens"])
+            app.view(name, "team", Plan)
+    assert app.view("items", "team", Plan).fields == ("tokens",)
 
 
 def test_a_long_sum_checks_each_price_once(monkeypatch):
     app = App("sum")
-    plans = app.view("plans", "team", Plan, live=["tokens"])
+    plans = app.view("plans", "team", Plan)
     pool = app.pool("room", over=plans, limit=9, price="tokens")
     looked_up = []
     field = Pool.field
@@ -209,7 +226,7 @@ def test_a_rule_reads_only_views_of_its_own_app():
     app, other = App("mine"), App("yours")
     pool = app.pool("p", limit=1)
     for owner in (app, other):
-        owner.view("plans", "team", Plan, live=["tokens"])
+        owner.view("plans", "team", Plan)
     mine, yours = (owner.views["plans"].live("k").tokens for owner in (app, other))
 
     rules: list = []
@@ -229,16 +246,19 @@ def test_a_rule_reads_only_views_of_its_own_app():
 
 
 def test_numbers_have_a_range(app):
-    pool, counter = app.pool("p", limit=MOST), app.counter("c", window_ms=MOST)
+    pool, counter = app.pool("p", limit=MOST), app.counter("c", window=timedelta(milliseconds=MOST))
     assert decision_policy([pool.take("a", MOST), require(counter.count("a") * 1000 <= MOST)])
     for rule in (pool.take("a", MOST + 1), counter.add("a", MOST + 1), require(counter.count("a") * 1001 <= 1)):
         with pytest.raises(ValueError, match="at most"):
             decision_policy([rule])
-    for options in ({"limit": MOST + 1}, {"window_ms": MOST + 1}):
+    for options in ({"limit": MOST + 1}, {"window": timedelta(milliseconds=MOST + 1)}):
         with pytest.raises(ValueError, match="whole number"):
             app.pool("q", **options)
+    for window in (timedelta(microseconds=5), 5):
+        with pytest.raises(ValueError, match="timedelta"):
+            app.pool("q", window=window)
 
 
 def test_a_pool_with_a_window_takes_nothing_back(app):
     with pytest.raises(ValueError, match="window"):
-        app.pool("w", limit=5, window_ms=10).add("a", 1)
+        app.pool("w", limit=5, window=timedelta(milliseconds=10)).add("a", 1)

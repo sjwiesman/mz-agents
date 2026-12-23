@@ -7,14 +7,14 @@ Materialize joins each order with its price and limits before dispatch.
 
 from typing import Literal
 
-from pydantic import BaseModel, PositiveInt
+from pydantic import BaseModel, Field, PositiveInt
 
-from mz_workflows import App, Ctx, Until
+from mz_workflows import App, Live, Proposal, ReadCtx, Review
 
 
 class Limit(BaseModel):
-    price: PositiveInt
-    ceiling: int
+    price: Live = Field(gt=0)
+    ceiling: Live
 
 
 type Decision = Literal["booked", "insufficient", "rejected", "expired"]
@@ -51,7 +51,7 @@ app = App("trading")
 # inputs.sql exposes the oldest undecided order per symbol. An admission
 # advances the queue even if a reviewer still needs to answer.
 requests = app.view("app.next_requests", "id", Trade)
-limits = app.view("app.limits", "side", Limit, live=["price", "ceiling"])
+limits = app.view("app.limits", "side", Limit)
 resolutions = app.view("app.trade_resolutions", "admission_id", Resolution)
 
 # Each side has a monetary ceiling and a price per share. Materialize
@@ -75,21 +75,21 @@ def exposure(trade: Trade):
 # Each order ID gets one binding. The engine checks the rules against
 # competing orders at admission. Python never reads a balance and writes
 # back a new one, which would let two buyers spend the same room.
-@app.workflow(over=requests, reads=[resolutions], final=True, rules=exposure)
-async def book(ctx: Ctx, trade: Trade) -> Receipt:
+@app.decision(over=requests, uses=[resolutions], rules=exposure)
+def book(ctx: ReadCtx, trade: Trade) -> Proposal[Receipt]:
     review = None
     if trade.review_ms:
         # Review starts only if the order fits. While pending, it holds the
         # debit at the admission price. The opposite side gets no credit yet.
         # Approval converts the hold into a position valued at the live price.
         # Rejection and expiry both release the hold without booking shares.
-        # inputs.sql owns reviewer eligibility and the deadline. Until
+        # inputs.sql owns reviewer eligibility and the deadline. Review
         # selects a future row by admission ID, even if this order disappears.
-        review = Until(
+        review = Review(
             resolutions,
             accept="approved",
             release={"rejected": trade.receipt("rejected"), "expired": trade.receipt("expired")},
         )
     # A refusal is final for this ID even if room opens up later.
     # A pending review publishes its result only when answered or expired.
-    return ctx.finalize(trade.receipt("booked"), otherwise=trade.receipt("insufficient"), pending=review)
+    return Proposal(trade.receipt("booked"), otherwise=trade.receipt("insufficient"), review=review)

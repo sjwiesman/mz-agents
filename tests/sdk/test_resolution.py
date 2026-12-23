@@ -7,7 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from examples.workflows.trading.app import Trade, app as trading
-from mz_workflows import App, Ctx, FinalPage, Until, wait_for
+from mz_workflows import App, Live, Page, Place, Proposal, ReadCtx, Review, wait_for
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.evidence import final_values
@@ -16,13 +16,13 @@ from tests.protocol.relay import terminal
 
 
 class Item(BaseModel):
-    units: int
-    price: int
+    units: Live
+    price: Live
 
 
-def test_only_a_single_final_takes_rules():
+def test_a_page_takes_no_rules():
     app = App("inventory")
-    source = app.view("app.stock", "sku", Item, live=["units", "price"])
+    source = app.view("app.stock", "sku", Item)
     stock = app.pool("stock", over=source, limit="units", price="price")
     drawers = app.pool("drawers", limit=3, reusable=True)
 
@@ -30,14 +30,12 @@ def test_only_a_single_final_takes_rules():
         yield stock.take("A", row.units)
         yield stock.add("B", row.price)
 
-    async def send(ctx: Ctx, row: Item) -> str:
-        return ctx.finalize("ok", otherwise="short")
+    def send(ctx: ReadCtx, row: Item) -> Proposal[str]:
+        return Proposal("ok", otherwise="short")
 
-    with pytest.raises(ValueError, match="single final"):
-        app.workflow(over=source, rules=transfer)
-    with pytest.raises(ValueError, match="single final"):
-        app.workflow(over=source, rules=transfer, final=FinalPage(items="lines", key="id", limit=4))
-    fn = app.workflow(over=source, final=True, rules=transfer)(send)
+    with pytest.raises(ValueError, match="without a page"):
+        app.decision(over=source, rules=transfer, page=Page(items="lines", key="id", limit=4))
+    fn = app.decision(over=source, rules=transfer)(send)
     raw = Item(units=4, price=5).model_dump_json()
 
     def moves(*review) -> list[tuple]:
@@ -55,7 +53,7 @@ def test_only_a_single_final_takes_rules():
         yield drawers.take("A", 1)
 
     send.__name__ = "rent"
-    leased = app.workflow(over=source, final=True, rules=rent)(send)
+    leased = app.decision(over=source, rules=rent)(send)
     with pytest.raises(ValueError):
         app.decision_policy(leased, raw)
     assert app.decision_policy(leased, raw, "approved", ["rejected"])
@@ -102,10 +100,10 @@ def test_plain_condition():
 
     status = app.view("app.status", "id", Status)
 
-    @app.workflow(over=items, reads=[status], final=True)
-    async def review(ctx: Ctx, item: Item) -> str | None:
-        return ctx.finalize(
-            "received", pending=Until(status, accept="delivered", release={"lost": None, "returned": "closed"})
+    @app.decision(over=items, uses=[status])
+    def review(ctx: ReadCtx, item: Item) -> Proposal[str | None]:
+        return Proposal(
+            "received", review=Review(status, accept="delivered", release={"lost": None, "returned": "closed"})
         )
 
     async def exchange(_):
@@ -131,32 +129,32 @@ def test_condition_requires_authorized_view_and_distinct_labels():
     private = app.view("app.private", "id", Status)
     foreign = App("other").view("app.statuses", "id", Status)
 
-    @app.workflow(over=items, reads=[statuses, items], final=True)
-    async def ship(ctx: Ctx, item: Item) -> str:
-        return ctx.finalize("done", pending=condition)
+    @app.decision(over=items, uses=[statuses, items])
+    def ship(ctx: ReadCtx, item: Item) -> Proposal[str]:
+        return Proposal("done", review=condition)
 
     async def exchange(_):
         raise AssertionError("unexpected lookup")
 
     job = pb.Invoke(owner="ship:item", fn="ship", args=Item(units=1, price=1).model_dump_json())
     for invalid in (
-        Until(private, "yes", {}),
-        Until(foreign, "yes", {}),
-        Until(items, "yes", {}),
-        Until(statuses, "yes", {"yes": "no"}),
-        Until(statuses, "yes", {"": "no"}),
-        Until(statuses, "yes", {"no": "no"}, timeout_ms=5),
-        Until(statuses, "yes", {"expired": "no"}, timeout_ms=0),
-        Until(statuses, "expired", {"no": "no"}, timeout_ms=5),
+        Review(private, "yes", {}),
+        Review(foreign, "yes", {}),
+        Review(items, "yes", {}),
+        Review(statuses, "yes", {"yes": "no"}),
+        Review(statuses, "yes", {"": "no"}),
+        Review(statuses, "yes", {"no": "no"}, timeout=timedelta(milliseconds=5)),
+        Review(statuses, "yes", {"expired": "no"}, timeout=timedelta(milliseconds=0)),
+        Review(statuses, "expired", {"no": "no"}, timeout=timedelta(milliseconds=5)),
     ):
         condition = invalid
-        with pytest.raises(ProtocolError, match="Until"):
+        with pytest.raises(ProtocolError, match="Review"):
             asyncio.run(evaluate(app, job, exchange))
 
 
 def test_a_waiting_decision():
     app = App("waiting")
-    items = app.view("app.items", "id", Item, live=["price"])
+    items = app.view("app.items", "id", Item)
     seats, strikes = app.pool("seats", limit=5), app.counter("strikes")
 
     class Status(BaseModel):
@@ -172,10 +170,16 @@ def test_a_waiting_decision():
     def fine(row: Item):
         yield seats.take("A", row.units).otherwise(strikes.add("A"))
 
-    @app.workflow(over=items, reads=[statuses], final=True, rules=sell, wait=True, defer_ms=7, reserve_after_ms=None)
-    async def sale(ctx: Ctx, row: Item) -> str:
-        review = Until(statuses, accept="yes", release={"expired": "late"}, timeout_ms=50)
-        return ctx.finalize("sold", otherwise="gone", pending=review, deadline=when + timedelta(microseconds=1))
+    @app.decision(
+        over=items,
+        uses=[statuses],
+        rules=sell,
+        wait=True,
+        place=Place(defer=timedelta(milliseconds=7), reserve_after=None),
+    )
+    def sale(ctx: ReadCtx, row: Item) -> Proposal[str]:
+        review = Review(statuses, accept="yes", release={"expired": "late"}, timeout=timedelta(milliseconds=50))
+        return Proposal("sold", otherwise="gone", review=review, deadline=when + timedelta(microseconds=1))
 
     raw = Item(units=4, price=5).model_dump_json()
     policy = app.decision_policy(sale, raw)
@@ -194,15 +198,15 @@ def test_a_waiting_decision():
         with pytest.raises(ProtocolError, match="pending"):
             final_values(sale, trace, raw)
 
-    async def late(ctx: Ctx, row: Item) -> str:
-        return ctx.finalize("sold", deadline=when)
+    def late(ctx: ReadCtx, row: Item) -> Proposal[str]:
+        return Proposal("sold", deadline=when)
 
     with pytest.raises(ValueError, match="place in line"):
-        app.workflow(over=items, final=True, wait=True)
-    app.workflow(over=items, final=True)(late)
+        app.decision(over=items, wait=True)
+    app.decision(over=items)(late)
     with pytest.raises(ProtocolError, match="deadline"):
         terminal(app, pb.Invoke(owner="late:A", fn="late", args=raw))
     late.__name__ = "strict"
-    strict = app.workflow(over=items, final=True, rules=fine, wait=True)(late)
+    strict = app.decision(over=items, rules=fine, wait=True)(late)
     with pytest.raises(ValueError, match="otherwise"):
         app.decision_policy(strict, raw)

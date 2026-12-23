@@ -4,11 +4,11 @@ from typing import Literal
 
 from pydantic import BaseModel, PositiveInt
 
-from mz_workflows import App, Ctx, require
+from mz_workflows import App, Live, Proposal, ReadCtx, require
 
 
 class Trailer(BaseModel):
-    pallets: int
+    pallets: Live
 
 
 class Load(BaseModel):
@@ -18,7 +18,7 @@ class Load(BaseModel):
 
 
 app = App("trailers")
-trailers = app.view("app.trailers", "id", Trailer, live=["pallets"])
+trailers = app.view("app.trailers", "id", Trailer)
 loads = app.view("app.loads", "id", Load)
 space = app.pool("space", over=trailers, limit="pallets")
 aboard = app.counter("aboard")
@@ -31,6 +31,6 @@ def compatible(load: Load):
     yield space.take(load.trailer, load.pallets)
 
 
-@app.workflow(over=loads, final=True, rules=compatible)
-async def assign(ctx: Ctx, load: Load) -> str:
-    return ctx.finalize("loaded", otherwise="left behind")
+@app.decision(over=loads, rules=compatible)
+def assign(ctx: ReadCtx, load: Load) -> Proposal[str]:
+    return Proposal("loaded", otherwise="left behind")

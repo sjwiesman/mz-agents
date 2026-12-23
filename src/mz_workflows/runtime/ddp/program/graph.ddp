@@ -234,7 +234,7 @@ output "standing" = standing;
 
 -- 7. When can the caller freeze a child's answer?
 --
--- A call made with ctx.step asks to keep the first safe answer even if
+-- A call made with ctx.freeze asks to keep the first safe answer even if
 -- the child's inputs change. The permanent record of that answer is a
 -- seal. The caller waits for the seal before it continues.
 --

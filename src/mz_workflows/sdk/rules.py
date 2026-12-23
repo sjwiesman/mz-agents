@@ -3,8 +3,8 @@
 A policy is a function that yields rules. Each rule tests something, moves a number, or does
 both. The engine fills in every live value when it decides, so a policy never sees one.
 
-    tokens = app.pool("tokens", limit=100_000, window_ms=60_000)
-    failures = app.counter("failures", window_ms=10_000)
+    tokens = app.pool("tokens", limit=100_000, window=timedelta(minutes=1))
+    failures = app.counter("failures", window=timedelta(seconds=10))
 
     def call_rules(team, prompt):
         yield tokens.take(team, 2_000, estimate=True)
@@ -161,7 +161,7 @@ class Row:
         if field.startswith("_"):
             raise AttributeError(field)
         if self._fields is not None and field not in self._fields:
-            raise ValueError(f"{self._view.name}.{field} is not declared in live=")
+            raise ValueError(f"annotate {field} as Live in the model of {self._view.name}")
         name = fact(self._view.name, field, self._key)
         return Amount({name: 1}, {}, {(name, id(self._view)): (self._view, self._key)})
 
@@ -230,7 +230,7 @@ class Pool:
 
     The limit is a number or a field of the view, read at the pool's key. A pool without one
     starts empty. A price field values every unit at the current price. What a request takes
-    comes back after window_ms, or when the request ends if the pool is reusable.
+    comes back after its window, or when the request ends if the pool is reusable.
 
     A sampled pool has no limit of its own. The engine asks a provider for the count.
     """
@@ -562,13 +562,13 @@ def allocation_policy(
         if any(take.estimate for take in group):
             raise ValueError("only a provider call reports the usage that replaces an estimate")
         if pool.reusable or pool.window_ms:
-            raise ValueError("an allocation keeps what it takes. Use a pool without window_ms or reusable")
+            raise ValueError("an allocation keeps what it takes. Use a pool without a window or reusable")
         terms.take(i, pool, key, group, firm=not wait, taken=pool.id(key))
         for take in group:
             terms.post(pool.id(key), take.units, ("grant",), live=pool.price is not None)
     for move in moves:
         if move.event != "grant" or move.lasts:
-            raise ValueError("an allocation counts for as long as it exists. Use a counter without window_ms or when")
+            raise ValueError("an allocation counts for as long as it exists. Use a counter without a window or when")
         if isinstance(move.source, Pool) or any(n < 0 for n in move.units.facts.values()):
             raise ValueError("an allocation can be withdrawn, so it cannot add to a pool")
         terms.move(move, ("grant",))

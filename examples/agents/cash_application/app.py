@@ -2,13 +2,15 @@
 
 import hashlib
 import re
+from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from examples.agents import provider
+from examples.agents.cash_application.script import reply
 from mz_workflows import ActionCtx, App, Ctx
-from mz_workflows.agents import Agent, Limits, Reply, Request, run_agent
+from mz_workflows.agents import Turn
 
 
 class Receipt(BaseModel):
@@ -69,32 +71,22 @@ balances = app.view("app.open_items", "document", Balance)
 approvals = app.view("app.approvals", "payment", Approval)
 
 
-requests = app.pool("requests", limit=5, window_ms=600_000)
+requests = app.pool("requests", limit=5, window=timedelta(minutes=10))
 
 
-def one_request(request: Request):
+def one_request(turn: Turn):
     yield requests.take("remittances", 1)
 
 
-@app.observable(version=provider.VERSION, rules=one_request, timeout_ms=provider.TIMEOUT_MS)
-async def model(request: Request) -> Reply:
-    return await provider.complete(request)
-
-
-reader = Agent(
-    "remittance",
-    model,
-    Receipt,
-    References,
-    "Extract the invoice and credit note identifiers settled by this remittance. Preserve complete identifiers. "
-    "Exclude deferred and disputed items. Mark unclear allocations or partial settlements ambiguous.",
-    limits=Limits(turns=1, calls=0),
+model = app.model("model", provider.adapter(reply), rules=one_request)
+reader = app.agent(
+    "reader",
+    case=Receipt,
+    model=model,
+    output=References,
+    instructions="Extract the invoice and credit note identifiers settled by this remittance. Preserve complete "
+    "identifiers. Exclude deferred and disputed items. Mark unclear allocations or partial settlements ambiguous.",
 )
-
-
-@app.compute(loops=[reader])
-async def interpret(ctx: Ctx, receipt: Receipt) -> References:
-    return (await run_agent(ctx, reader, receipt.model_dump_json(include={"memo"}), bindings=receipt)).output
 
 
 @app.action(key=lambda item: item.payment)
@@ -121,9 +113,12 @@ async def submit(op: ActionCtx, allocation: Allocation) -> Submitted:
     return Submitted(request_id=op.id)
 
 
-@app.workflow(over=receipts, reads=[balances, approvals], calls=[interpret], maintain=[review], commit=[submit])
+@app.workflow(over=receipts, uses=[balances, approvals, reader], maintain=[review], commit=[submit])
 async def reconcile(ctx: Ctx, cash: Receipt) -> WorkItem | Submitted:
-    refs = await ctx.step(interpret, cash)
+    run = await ctx.freeze(reader, cash, cash.memo)
+    if run.stopped:
+        return await ctx.maintain(review, WorkItem(payment=cash.payment, reason="manual_match"))
+    refs = run.output
     ids = set(refs.documents)
     mentioned = set(re.findall(r"\b(?:INV|CR)-[0-9]+\b", cash.memo))
     if refs.ambiguous or not ids or len(ids) != len(refs.documents) or not ids <= mentioned:
@@ -131,7 +126,7 @@ async def reconcile(ctx: Ctx, cash: Receipt) -> WorkItem | Submitted:
 
     lines = []
     for document in sorted(ids):
-        item = ctx.rows(balances).get(document)
+        item = ctx.read(balances, document)
         if item is None:
             return await ctx.maintain(review, WorkItem(payment=cash.payment, reason="missing_document"))
         if item.account != cash.account or item.currency != cash.currency:
@@ -151,7 +146,7 @@ async def reconcile(ctx: Ctx, cash: Receipt) -> WorkItem | Submitted:
     )
     # A net-zero correction can change the split across invoices. Approval binds every line and revision.
     fingerprint = hashlib.sha256(allocation.model_dump_json().encode()).hexdigest()
-    approval = ctx.rows(approvals).get(cash.payment)
+    approval = ctx.read(approvals, cash.payment)
     if not approval or approval.reviewer == cash.prepared_by or approval.fingerprint != fingerprint:
         return await ctx.maintain(
             review, WorkItem(payment=cash.payment, reason="approval", proposal=allocation, fingerprint=fingerprint)

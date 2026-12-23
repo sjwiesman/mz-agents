@@ -1,9 +1,11 @@
 """Which allocation rules does the SDK accept, and what does it store for them?"""
 
+from datetime import timedelta
+
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, Saga, wait_for
+from mz_workflows import App, Ctx, HelperCtx, Live, Saga, wait_for
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.evidence import Policy
@@ -13,7 +15,7 @@ from mz_workflows.sdk.rules import MOST, POST, Compiled
 
 
 class Limit(BaseModel):
-    units: int
+    units: Live
     label: str
 
 
@@ -23,10 +25,10 @@ def taken(policy: Compiled) -> dict[str, int]:
 
 def test_allocation_rules():
     app = App("shop")
-    inventory = app.view("app.items", "sku", Limit, live=["units"])
+    inventory = app.view("app.items", "sku", Limit)
     stock = app.pool("stock", over=inventory, limit="units")
     drawers = app.pool("drawers", limit=3, reusable=True)
-    seen = app.counter("seen", window_ms=10)
+    seen = app.counter("seen", window=timedelta(milliseconds=10))
     foreign = App("other").pool("foreign", limit=1)
     with pytest.raises(ValueError):
         stock.take("a", -1)
@@ -60,9 +62,9 @@ def test_allocation_rules():
 
 def test_only_an_allocation_can_use_a_sampled_pool():
     app = App("sampled")
-    items = app.view("app.items", "sku", Limit, live=["units"])
+    items = app.view("app.items", "sku", Limit)
 
-    @app.observable(ttl_ms=50)
+    @app.observable(ttl=timedelta(milliseconds=50))
     async def count(key: str) -> int:
         return 0
 
@@ -99,7 +101,7 @@ def test_only_an_allocation_can_use_a_sampled_pool():
 
 def test_local_grants_and_guard_coverage():
     app = App("guards")
-    source = app.view("app.inventory", "id", Limit, live=["units"])
+    source = app.view("app.inventory", "id", Limit)
     stock = app.pool("stock", over=source, limit="units")
 
     quoted = []
@@ -113,21 +115,21 @@ def test_local_grants_and_guard_coverage():
     async def take(ctx: Ctx, row: Limit) -> Limit:
         return await ctx.maintain(hold, row)
 
-    @app.observable(ttl_ms=100)
+    @app.observable(ttl=timedelta(milliseconds=100))
     async def quote(item: str) -> int:
         return 1
 
-    @app.compute(observes=[quote])
-    async def cost(ctx: Ctx, key: str) -> int:
-        return await ctx.observe(quote, key)
+    @app.helper(uses=[quote])
+    async def cost(ctx: HelperCtx, key: str) -> int:
+        return await ctx.call(quote, key)
 
     async def decide(ctx: Ctx, row: Limit) -> Limit:
         return await ctx.commit(hold, row)
 
     with pytest.raises(ValueError, match="direct view"):
-        app.workflow(over=source, commit=[hold], reads=[take])(decide)
+        app.workflow(over=source, uses=[take], commit=[hold])(decide)
     with pytest.raises(ValueError, match="expiring"):
-        app.workflow(over=source, commit=[hold], calls=[cost])(decide)
+        app.workflow(over=source, uses=[cost], commit=[hold])(decide)
 
     policy = Policy(app, "take:A")
     target = encode(hold.payload, Limit(label="A", units=4))
@@ -149,7 +151,7 @@ def test_local_grants_and_guard_coverage():
 
 def test_inverse_cannot_be_granted_as_an_allocation():
     app = App("inverse")
-    source = app.view("app.quota", "id", Limit, live=["units"])
+    source = app.view("app.quota", "id", Limit)
     quota = app.pool("quota", over=source, limit="units")
 
     @app.allocation(key=str)
@@ -172,7 +174,7 @@ def test_inverse_cannot_be_granted_as_an_allocation():
 def test_sample_contracts():
     app = App("store")
 
-    @app.observable(ttl_ms=1000)
+    @app.observable(ttl=timedelta(seconds=1))
     async def balance(key: str) -> int:
         return 3
 
@@ -180,7 +182,7 @@ def test_sample_contracts():
     async def cached(key: str) -> int:
         return 3
 
-    @app.observable(ttl_ms=1000)
+    @app.observable(ttl=timedelta(seconds=1))
     async def wrong(key: int) -> int:
         return 3
 

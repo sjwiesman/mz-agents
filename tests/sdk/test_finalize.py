@@ -6,7 +6,7 @@ import json
 import pytest
 from pydantic import BaseModel, field_validator
 
-from mz_workflows import App, Ctx, FinalPage
+from mz_workflows import App, Ctx, Page, Proposal, ReadCtx
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.evidence import final_values
@@ -17,70 +17,82 @@ class Item(BaseModel):
     id: str
 
 
-class Page(BaseModel):
+class Orders(BaseModel):
     orders: list[Item]
 
 
-def application(final):
+def application(page=None, *, final=True):
     app = App("final")
-    view = app.view("app.pages", "symbol", Page)
+    view = app.view("app.pages", "symbol", Orders)
 
-    @app.workflow(over=view, reads=[view], final=final)
-    async def review(ctx: Ctx, page: Page) -> list[str]:
-        return ctx.finalize([order.id for order in page.orders])
+    def review(ctx: ReadCtx, page: Orders) -> list[str]:
+        return [order.id for order in page.orders]
 
-    return app, review
+    async def current(ctx: Ctx, page: Orders) -> list[str]:
+        return [order.id for order in page.orders]
+
+    current.__name__ = "review"
+    fn = app.decision(over=view, uses=[view], page=page)(review) if final else app.workflow(over=view)(current)
+    return app, fn
 
 
-contract = FinalPage(items="orders", key="id", limit=2)
+contract = Page(items="orders", key="id", limit=2)
 
 
 def test_registration():
-    assert len({application(final)[0].manifest for final in (True, False, contract)}) == 3
+    assert len({app.manifest for app, _ in (application(), application(final=False), application(contract))}) == 3
     for page in (
-        FinalPage(items="missing", key="id", limit=1),
-        FinalPage(items="orders", key="missing", limit=1),
-        FinalPage(items="orders", key="id", limit=0),
+        Page(items="missing", key="id", limit=1),
+        Page(items="orders", key="missing", limit=1),
+        Page(items="orders", key="id", limit=0),
     ):
         with pytest.raises(ValueError):
             application(page)
-    app, review = application(True)
+    app, review = application()
     view = app.views["app.pages"]
 
-    async def other(ctx, page: Page) -> bool:
+    def other(ctx, page: Orders) -> bool:
         return True
 
     with pytest.raises(ValueError, match="list result"):
-        app.workflow(over=view, final=contract)(other)
-    app.workflow(over=view, reads=[review], final=True)(other)
-    live, producer = application(False)
+        app.decision(over=view, page=contract)(other)
+    app.decision(over=view, uses=[review])(other)
+    live, producer = application(final=False)
     with pytest.raises(ValueError, match="direct view"):
-        live.workflow(over=live.views["app.pages"], reads=[producer], final=True)(other)
+        live.decision(over=live.views["app.pages"], uses=[producer])(other)
+
+    @app.helper()
+    async def helper(ctx) -> int:
+        return 1
+
     with pytest.raises(ValueError, match="direct view"):
-        app.workflow(over=view, calls=[review], final=True)(other)
+        app.decision(over=view, uses=[helper])
+    other.__name__ = "another"
+    with pytest.raises(ValueError, match="plain function"):
+        app.workflow(over=view)(other)
 
 
 def test_marker_and_evidence():
-    app, _ = application(True)
+    app, _ = application()
     job = pb.Invoke(owner="review:X", fn="review", args='{"orders":[]}')
     relay = Relay(app, job)
     asyncio.run(relay.run())
     assert relay.values("item") == [(1, "[]")]
-    ordinary, _ = application(False)
-    with pytest.raises(ProtocolError, match="final workflow"):
-        terminal(ordinary, job)
+    ordinary, _ = application(final=False)
+    assert not terminal(ordinary, job).HasField("final")
     for bad in (pb.End(result="[]"), pb.End(deadline_ms=7)):
         with pytest.raises(ProtocolError):
             asyncio.run(Relay(app, job).stream.batch(pb.Batch(first=1, facts=[pb.Fact(end=bad)])))
     with pytest.raises(ProtocolError):
         asyncio.run(Relay(ordinary, job).stream.batch(pb.Batch(first=1, facts=relay.facts)))
 
-    @app.workflow(over=app.views["app.pages"], final=True)
-    async def bare(ctx: Ctx, page: Page) -> bool:
-        return True
+    @app.decision(over=app.views["app.pages"])
+    def bare(ctx: ReadCtx, page: Orders) -> bool | Proposal[bool]:
+        return Proposal(True) if page.orders else True
 
-    with pytest.raises(ProtocolError, match=r"ctx\.finalize"):
-        terminal(app, pb.Invoke(fn="bare", args=job.args))
+    for args in (job.args, '{"orders":[{"id":"x"}]}'):
+        assert terminal(app, pb.Invoke(fn="bare", args=args)).final.result == "true"
+    assert bare.result.json_schema() == {"type": "boolean"}
 
 
 @pytest.mark.parametrize("values", [[], ["a", "b"]])
@@ -96,9 +108,9 @@ def test_null_is_a_completed_value():
     app = App("void")
     view = app.view("app.requests", "id", Item)
 
-    @app.workflow(over=view, final=True)
-    async def close(ctx: Ctx, item: Item) -> None:
-        return ctx.finalize(None)
+    @app.decision(over=view)
+    def close(ctx: ReadCtx, item: Item) -> Proposal[None]:
+        return Proposal(None)
 
     async def exchange(_):
         raise AssertionError("unexpected fetch")
@@ -108,7 +120,7 @@ def test_null_is_a_completed_value():
 
 
 def test_driver_decoder_cannot_reorder_page():
-    class Reordered(Page):
+    class Reordered(Orders):
         @field_validator("orders")
         @classmethod
         def reverse(cls, orders):
@@ -117,9 +129,9 @@ def test_driver_decoder_cannot_reorder_page():
     app = App("order")
     view = app.view("app.pages", "id", Reordered)
 
-    @app.workflow(over=view, final=contract)
-    async def review(ctx: Ctx, page: Reordered) -> list[str]:
-        return ctx.finalize([item.id for item in page.orders])
+    @app.decision(over=view, page=contract)
+    def review(ctx: ReadCtx, page: Reordered) -> Proposal[list[str]]:
+        return Proposal([item.id for item in page.orders])
 
     job = pb.Invoke(fn="review", owner="review:x", args='{"orders":[{"id":"x"},{"id":"y"}]}')
     trace = pb.Final(result='["y","x"]')

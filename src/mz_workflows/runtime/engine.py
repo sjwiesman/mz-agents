@@ -268,6 +268,9 @@ async def listen(
     validate(app)
     if min(workers, dataflow_workers) < 1:
         raise ValueError("workers must be positive")
+    # A provider call gets the time it was registered with, and some more to reply.
+    longest = max((p.timeout_ms for p in (*app.actions.values(), *app.observables.values())), default=0)
+    patience = max(timeout, longest / 1000 + 5)
     events = asyncio.Queue[Event](maxsize=64)
     connected = 0
     peers = set()
@@ -281,7 +284,7 @@ async def listen(
             job = await slot.jobs.get()
             if slot.closed:
                 raise ProtocolError("worker disconnected")
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(timeout if isinstance(job, Evaluation) else patience):
                 if isinstance(job, Evaluation):
                     completion = await invoke(db, socket, app, events, job)
                 else:

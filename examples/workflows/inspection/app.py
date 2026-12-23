@@ -33,9 +33,10 @@ async def remove(receipt: str) -> None:
     print("Removed", receipt)
 
 
+@app.loop(uses=[readings])
 async def inspect(ctx: Ctx, i: int, state: Progress, batch: str) -> Continue[Progress] | Stop[Progress]:
     key = f"{batch}/{i}"
-    sample = ctx.rows(readings).get(key)
+    sample = ctx.read(readings, key)
     if sample is None:
         return Stop(state)
     if sample.failed and state.previous_failed:
@@ -45,7 +46,7 @@ async def inspect(ctx: Ctx, i: int, state: Progress, batch: str) -> Continue[Pro
     return Continue(Progress(inspected=i + 1, previous_failed=sample.failed))
 
 
-@app.workflow(over=batches, reads=[readings], maintain=[flag], loops=[inspect])
+@app.workflow(over=batches, uses=[inspect], maintain=[flag])
 async def progress(ctx: Ctx, row: Batch) -> int:
-    result = await ctx.loop("checks", init=Progress(), inputs=row.batch, transition=inspect)
+    result = await ctx.loop(inspect, init=Progress(), inputs=row.batch)
     return result.inspected

@@ -4,10 +4,13 @@ import asyncio
 
 import pytest
 
-from examples.agents import provider
 from examples.agents.cash_application import demo as cash_application
+from examples.agents.dispatch import demo as dispatch
 from examples.agents.freight import demo as freight
+from examples.agents.oncall import demo as oncall
 from examples.agents.quality import demo as quality
+from examples.agents.restock import demo as restock
+from examples.agents.support import demo as support
 from examples.workflows.checkout import demo as checkout
 from examples.workflows.dunning import demo as dunning
 from examples.workflows.inspection import demo as inspection
@@ -16,7 +19,6 @@ from examples.workflows.studios import demo as studios
 from examples.workflows.trading import demo as trading
 from examples.workflows.warehouse import demo as warehouse
 from examples.workflows.workspaces import demo as workspaces
-from tests.examples import answers
 
 
 @pytest.mark.parametrize(
@@ -29,10 +31,10 @@ def test_workflow(mz, demo):
 
 
 @pytest.mark.parametrize(
-    "demo, answer",
-    [(quality, answers.quality), (freight, answers.freight), (cash_application, answers.cash_application)],
-    ids=["quality", "freight", "cash_application"],
+    "demo",
+    [quality, freight, cash_application, dispatch, oncall, restock, support],
+    ids=["quality", "freight", "cash_application", "dispatch", "oncall", "restock", "support"],
 )
-def test_agent(mz, monkeypatch, demo, answer):
-    monkeypatch.setattr(provider, "complete", answer)
+def test_agent(mz, monkeypatch, demo):
+    monkeypatch.delenv("EXAMPLE_MODEL", raising=False)
     asyncio.run(demo.main())

@@ -28,32 +28,26 @@ class Stop[T]:
     state: T
 
 
-@dataclass(frozen=True)
-class Transition:
-    body: Callable
-    state: TypeAdapter
-    inputs: TypeAdapter
-
-    @classmethod
-    def register(cls, body: Callable) -> Transition:
-        # A frozen callable can package a static policy with a named
-        # transition. Per-call bindings still travel as explicit inputs.
-        target = body
-        params_type = getattr(type(body), "__dataclass_params__", None)
-        if params_type and params_type.frozen:
-            target = type(body).__call__
-        params = list(inspect.signature(body).parameters.values())
-        if (
-            not inspect.iscoroutinefunction(target)
-            or not inspect.isfunction(target)
-            or not getattr(body, "__name__", "").isidentifier()
-            or target.__closure__
-            or len(params) != 4
-            or any(p.kind != p.POSITIONAL_OR_KEYWORD or p.default is not p.empty for p in params)
-        ):
-            raise ValueError("expected a named async transition(ctx, i, state, inputs) without captured variables")
-        hints = get_type_hints(target)
-        return cls(body, TypeAdapter(hints[params[2].name]), TypeAdapter(hints[params[3].name]))
+def signature(body: Callable) -> tuple[TypeAdapter, TypeAdapter]:
+    """The state and input schemas of a loop step."""
+    # A frozen callable can package a static policy with a named step. Per-call bindings
+    # still travel as explicit inputs.
+    target = body
+    params_type = getattr(type(body), "__dataclass_params__", None)
+    if params_type and params_type.frozen:
+        target = type(body).__call__
+    params = list(inspect.signature(body).parameters.values())
+    if (
+        not inspect.iscoroutinefunction(target)
+        or not inspect.isfunction(target)
+        or not getattr(body, "__name__", "").isidentifier()
+        or target.__closure__
+        or len(params) != 4
+        or any(p.kind != p.POSITIONAL_OR_KEYWORD or p.default is not p.empty for p in params)
+    ):
+        raise ValueError("expected a named async loop(ctx, i, state, inputs) without captured variables")
+    hints = get_type_hints(target)
+    return TypeAdapter(hints[params[2].name]), TypeAdapter(hints[params[3].name])
 
 
 def pack(values: tuple) -> str:

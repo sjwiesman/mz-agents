@@ -27,6 +27,6 @@ async def inspect_page(page: Page) -> int:
     return missing
 
 
-@app.workflow(over=pages, observes=[inspect_page])
+@app.workflow(over=pages, uses=[inspect_page])
 async def check(ctx: Ctx, page: Page) -> int:
-    return await ctx.observe(inspect_page, page)
+    return await ctx.call(inspect_page, page)

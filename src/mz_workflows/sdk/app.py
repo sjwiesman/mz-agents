@@ -3,14 +3,27 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Coroutine, Iterable
-from dataclasses import dataclass
-from typing import Any, get_args, get_origin, get_type_hints
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import timedelta
+from types import UnionType
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Concatenate,
+    Protocol,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+    overload,
+)
 
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol.framed import digest, same
-from mz_workflows.sdk.policy import NO_RULES, Observable, RuleSet, integer, receipt_type
+from mz_workflows.sdk.policy import NO_RULES, Observable, Place, RuleSet, integer, milliseconds, receipt_type
 from mz_workflows.sdk.rules import (
     EXPIRED,
     FACT,
@@ -28,9 +41,17 @@ from mz_workflows.sdk.rules import (
     sample,
     sources,
 )
-from mz_workflows.sdk.spans import Transition
+from mz_workflows.sdk.spans import Continue, Stop, signature
 
-DEFAULT_TIMEOUT_MS = 10_000
+if TYPE_CHECKING:
+    from mz_workflows.agents import Adapter, Agent, Limits, Model, Run, Tool, Turn
+    from mz_workflows.sdk.worker import Ctx, HelperCtx, Proposal, ReadCtx
+
+DEFAULT_TIMEOUT = timedelta(seconds=10)
+
+_LIVE = object()
+# An integer field that a rule can use at the moment the engine decides.
+Live = Annotated[int, _LIVE]
 
 
 def encode(schema: TypeAdapter[Any], value: Any) -> str:
@@ -44,10 +65,10 @@ def encode(schema: TypeAdapter[Any], value: Any) -> str:
 
 
 @dataclass(frozen=True)
-class View:
+class View[M: BaseModel]:
     name: str
     key: str
-    model: type[BaseModel]
+    model: type[M]
     readiness: str | None = None
     fields: tuple[str, ...] = ()
 
@@ -161,7 +182,7 @@ class Action[T, R]:
 
 
 @dataclass(frozen=True, kw_only=True)
-class FinalPage:
+class Page:
     """Bind a result vector positionally to one bounded list of keyed driver records."""
 
     items: str
@@ -186,22 +207,64 @@ class FinalPage:
 
 
 @dataclass(eq=False)
+class Loop[S, I]:
+    """A step that repeats until it returns Stop. A loop that acts can only run inside a workflow."""
+
+    name: str
+    body: Callable[..., Awaitable[Continue[S] | Stop[S]]]
+    state: TypeAdapter[S]
+    inputs: TypeAdapter[I]
+    uses: Uses
+    acts: bool = False
+    maintained: tuple[Action, ...] = ()
+    committed: tuple[Action, ...] = ()
+
+    @property
+    def contract(self) -> list:
+        """What the runtime and its workers must agree on."""
+        signature = getattr(self.body, "signature", None)
+        return [self.name, self.state.json_schema(), self.inputs.json_schema(), signature]
+
+
+@dataclass
+class Uses:
+    """What a function may read or call, sorted by how the engine tracks it.
+
+    Listing a loop brings what the loop itself uses, because its steps run with the grants of
+    the function around it.
+    """
+
+    reads: dict[str, View | Function] = field(default_factory=dict)
+    calls: dict[str, Function] = field(default_factory=dict)
+    observes: dict[str, Observable] = field(default_factory=dict)
+    loops: dict[str, Loop] = field(default_factory=dict)
+
+    def include(self, other: Uses):
+        self.reads |= other.reads
+        self.calls |= other.calls
+        self.observes |= other.observes
+        self.loops |= other.loops
+
+
+@dataclass(eq=False)
 class Function:
     name: str
-    body: Callable[..., Coroutine[Any, Any, Any]]
+    body: Callable[..., Any]
     driver: View | None
     reads: tuple[View | Function, ...]
     calls: tuple[Function, ...]
     observes: tuple[Observable, ...]
-    loops: dict[str, Transition]
+    loops: dict[str, Loop]
     args: TypeAdapter[Any]
     result: TypeAdapter[Any]
 
     maintained: tuple[Action, ...] = ()
     committed: tuple[Action, ...] = ()
-    final: bool | FinalPage = False
+    final: bool | Page = False
     element: TypeAdapter[Any] | None = None
     rules: RuleSet = NO_RULES
+    # An agent that acts runs as this loop of the workflow that calls it.
+    step: Loop | None = None
 
     @property
     def compensating(self) -> bool:
@@ -242,6 +305,51 @@ class Function:
         return self.args.validate_json(raw, strict=True)
 
 
+class Helper[**P, R](Function):
+    """Reusable read-only logic. Equal calls share one answer."""
+
+    if TYPE_CHECKING:
+        body: Callable[Concatenate[Any, P], Awaitable[R]]
+
+
+class Workflow[R](Function):
+    """A result for each row of a view that stays current."""
+
+    if TYPE_CHECKING:
+
+        def _produces(self) -> R: ...
+
+
+class Decision[R](Function):
+    """A result for each row of a view that is decided once."""
+
+    if TYPE_CHECKING:
+
+        def _produces(self) -> R: ...
+
+
+class Decide[M](Protocol):
+    @overload
+    def __call__[R](self, body: Callable[[ReadCtx, M], Proposal[R]]) -> Decision[R]: ...
+    @overload
+    def __call__[R](self, body: Callable[[ReadCtx, M], R]) -> Decision[R]: ...
+
+
+type Use = View | Function | Observable | Loop
+
+
+def result_type(annotation: Any) -> Any:
+    """A decision returns its result directly or inside a Proposal."""
+    from mz_workflows.sdk.worker import Proposal
+
+    if get_origin(annotation) is Proposal:
+        return get_args(annotation)[0]
+    if get_origin(annotation) in (Union, UnionType):
+        members = dict.fromkeys(result_type(member) for member in get_args(annotation))
+        return Union[tuple(members)]  # noqa: UP007
+    return annotation
+
+
 class App:
     def __init__(self, build: str):
         if not build:
@@ -249,39 +357,30 @@ class App:
         self.build = build
         self.views: dict[str, View] = {}
         self.pools: dict[str, Pool] = {}
-        self.samplers: dict[str, Observable[int]] = {}
+        self.samplers: dict[str, Observable[..., int]] = {}
         self.counters: dict[str, Counter] = {}
         self.functions: dict[str, Function] = {}
         self.actions: dict[str, Action] = {}
         self.observables: dict[str, Observable] = {}
+        self.loops: dict[str, Loop] = {}
 
-    def view(
-        self,
-        name: str,
-        key: str,
-        model: type[BaseModel],
-        *,
-        readiness: str | None = None,
-        live: Iterable[str] = (),
-    ) -> View:
-        """Declare a view. A rule can use its live fields at the moment the engine decides."""
+    def view[M: BaseModel](self, name: str, key: str, model: type[M], *, readiness: str | None = None) -> View[M]:
+        """Declare a view. A rule can use the fields annotated Live at the moment the engine decides."""
         # The engine calls a live field view.field/key, and the prefix before a colon marks an undo.
         if not name or name[0] == "@" or "/" in name or ":" in name or name in self.views or not model.model_fields:
             raise ValueError(f"invalid or duplicate input: {name}")
-        fields = tuple(live)
-        if len(set(fields)) != len(fields):
-            raise ValueError("live names a field twice")
-        for field in fields:
-            self._whole(model, field)
+        fields = tuple(k for k, info in model.model_fields.items() if any(m is _LIVE for m in info.metadata))
+        for column in fields:
+            self._whole(model, column)
         view = View(name, key, model, readiness, fields)
         self.views[name] = view
         return view
 
     @staticmethod
-    def _whole(model: type[BaseModel], field: str):
-        info = model.model_fields.get(field)
-        if field.startswith("_") or info is None or info.annotation is not int:
-            raise ValueError(f"{field} must be an integer field of the view")
+    def _whole(model: type[BaseModel], name: str):
+        info = model.model_fields.get(name)
+        if name.startswith("_") or info is None or info.annotation is not int:
+            raise ValueError(f"{name} must be an integer field of the view")
 
     def _name(self, name: str):
         if not name or "/" in name or ":" in name or name in self.pools or name in self.counters:
@@ -291,16 +390,16 @@ class App:
         self,
         name: str,
         *,
-        over: View | Observable[int] | None = None,
+        over: View | Observable[..., int] | None = None,
         limit: str | int = 0,
         price: str | None = None,
-        window_ms: int = 0,
+        window: timedelta | None = None,
         reusable: bool = False,
     ) -> Pool:
         """Declare something that can run out.
 
         The limit is a number, or a field of the view in over that is read at the pool's key.
-        A pool without a limit starts empty. What a request takes comes back after window_ms,
+        A pool without a limit starts empty. What a request takes comes back after window,
         or as soon as the request ends if the pool is reusable.
 
         If over is an observable, the engine calls it with the pool's key to learn how much
@@ -309,12 +408,12 @@ class App:
         self._name(name)
         if isinstance(over, Observable):
             self._sampled(over)
-            if limit or price or window_ms or reusable:
+            if limit or price or window or reusable:
                 raise ValueError("a sampled pool takes no other options")
             self.pools[name] = Pool(name, sampled=True)
             self.samplers[name] = over
             return self.pools[name]
-        integer(window_ms)
+        window_ms = milliseconds(window)
         if reusable and window_ms:
             raise ValueError("a pool is reusable or has a window")
         if over is not None and self.views.get(over.name) is not over:
@@ -323,20 +422,19 @@ class App:
         if over is not None:
             if not fields:
                 raise ValueError("a pool over a view needs a limit or price field")
-            for field in fields:
-                self._whole(over.model, field)
-                if field not in over.fields:
-                    raise ValueError(f"declare {field} in the live= fields of {over.name}")
+            for column in fields:
+                self._whole(over.model, column)
+                if column not in over.fields:
+                    raise ValueError(f"annotate {column} as Live in the model of {over.name}")
         if isinstance(limit, int):
             integer(limit)
         self.pools[name] = Pool(name, over, limit, price, window_ms, reusable)
         return self.pools[name]
 
-    def counter(self, name: str, *, window_ms: int = 0) -> Counter:
-        """Declare something to count. Each addition lasts for window_ms, or forever."""
+    def counter(self, name: str, *, window: timedelta | None = None) -> Counter:
+        """Declare something to count. Each addition lasts for the window, or forever."""
         self._name(name)
-        integer(window_ms)
-        self.counters[name] = Counter(name, window_ms)
+        self.counters[name] = Counter(name, milliseconds(window))
         return self.counters[name]
 
     def _sampled(self, over: Observable):
@@ -395,21 +493,20 @@ class App:
                 raise ValueError(f"only an allocation can use a sampled pool: {source.name}")
         return rules
 
-    def allocation(
+    def allocation[T](
         self,
         *,
         key: Callable[[Any], str] | None = None,
         applied_by: Action | None = None,
         wait: bool = False,
-        defer_ms: int = 0,
-        reserve_after_ms: int | None = 0,
-    ):
+        place: Place | None = None,
+    ) -> Callable[[Callable[[T], Iterable[Rule]]], Action[T, T]]:
         """Register the rules of something the engine sets aside itself.
 
         If a pool is short the allocation fails, or waits if wait is set. A failed hold is
-        tried again when the numbers it reads change. defer_ms and reserve_after_ms work as
-        for observable and apply while it waits. An allocation with applied_by takes its key
-        from the provider action that will use what was set aside.
+        tried again when the numbers it reads change. place applies while it waits. An
+        allocation with applied_by takes its key from the provider action that will use what
+        was set aside.
         """
         if applied_by is not None:
             if (
@@ -443,33 +540,30 @@ class App:
             if applied_by and (not applied_by.types or applied_by.types[0] != payload):
                 raise ValueError("allocation and provider must take the same target")
             target = TypeAdapter(payload)
-            rules = RuleSet(body, defer_ms, reserve_after_ms, wait)
+            rules = RuleSet.of(body, place, wait)
             action = Action(name, key, None, target, target, 0, rules, applied_by=applied_by)
             self.actions[name] = action
             return action
 
         return register
 
-    def observable(
+    def observable[**P, R](
         self,
         *,
         version: str = "1",
-        ttl_ms: int | None = None,
-        timeout_ms: int = DEFAULT_TIMEOUT_MS,
+        ttl: timedelta | None = None,
+        timeout: timedelta = DEFAULT_TIMEOUT,
         rules: Callable[..., Iterable[Rule]] | None = None,
-        defer_ms: int = 0,
-        reserve_after_ms: int | None = 0,
-    ):
+        place: Place | None = None,
+    ) -> Callable[[Callable[P, Awaitable[R]]], Observable[P, R]]:
         """Register a read-only provider call.
 
-        rules takes the same arguments as the call. The call waits until they all pass. It
-        lines up as if it arrived defer_ms later, and holds its place against later calls
-        once it has waited reserve_after_ms. None never holds a place.
+        rules takes the same arguments as the call. The call waits until they all pass, in
+        the place that place gives it. An answer is read again after ttl, or never.
         """
-        policy = RuleSet(rules, defer_ms, reserve_after_ms)
-        if ttl_ms is not None:
-            integer(ttl_ms, minimum=1)
-        integer(timeout_ms, minimum=1)
+        policy = RuleSet.of(rules, place)
+        ttl_ms = None if ttl is None else milliseconds(ttl, minimum=1)
+        timeout_ms = milliseconds(timeout, minimum=1)
         if not version:
             raise ValueError("observations require a version")
 
@@ -502,14 +596,13 @@ class App:
         self,
         *,
         key: Callable[[Any], str],
-        timeout_ms: int = DEFAULT_TIMEOUT_MS,
+        timeout: timedelta = DEFAULT_TIMEOUT,
         rules: Callable[..., Iterable[Rule]] | None = None,
-        defer_ms: int = 0,
-        reserve_after_ms: int | None = 0,
+        place: Place | None = None,
     ):
-        """Register an external write. rules, defer_ms and reserve_after_ms work as for observable."""
-        policy = RuleSet(rules, defer_ms, reserve_after_ms)
-        integer(timeout_ms, minimum=1)
+        """Register an external write. rules takes its target. rules and place work as for observable."""
+        policy = RuleSet.of(rules, place)
+        timeout_ms = milliseconds(timeout, minimum=1)
 
         def register(body) -> Action:
             name = body.__name__
@@ -532,41 +625,50 @@ class App:
 
         return register
 
-    def workflow(
+    def workflow[M: BaseModel, R](
         self,
         *,
-        over: View,
-        reads=(),
-        calls=(),
-        maintain=(),
-        commit=(),
-        observes=(),
-        loops=(),
-        final: bool | FinalPage = False,
-        rules: Callable[..., Iterable[Rule]] | None = None,
-        wait: bool = False,
-        defer_ms: int = 0,
-        reserve_after_ms: int | None = 0,
-    ):
-        """Register a workflow with one result for each row of the view.
+        over: View[M],
+        uses: Iterable[Use] = (),
+        maintain: Iterable[Action] = (),
+        commit: Iterable[Action] = (),
+    ) -> Callable[[Callable[[Ctx, M], Awaitable[R]]], Workflow[R]]:
+        """Register a workflow with one result for each row of the view. The result stays current.
 
-        rules takes the driver of a single final workflow. The engine tests them when it
-        decides, and publishes the otherwise result if one fails.
-
-        If a pool is short the decision fails, or waits if wait is set. A failed wait_for
-        always waits. The engine keeps the result while it waits, and the worker runs again
-        only if something it read changes. That does not lose its place in line. defer_ms and
-        reserve_after_ms work as for observable. ctx.finalize can set a deadline.
+        uses lists every view, result, helper, observable and loop the body reads or calls.
+        maintain and commit list every action it can take, including those its loops take.
         """
-        policy = RuleSet(rules, defer_ms, reserve_after_ms, wait)
         maintain, commit = tuple(maintain), tuple(commit)
         if any(a.inverse_of for a in (*maintain, *commit)):
             raise ValueError("compensation requires a saga")
-        if not isinstance(final, (bool, FinalPage)):
-            raise ValueError("expected a boolean or FinalPage")
+        return self._register(Workflow, over, uses, maintain, commit)
+
+    def decision[M: BaseModel](
+        self,
+        *,
+        over: View[M],
+        uses: Iterable[View | Decision] = (),
+        rules: Callable[[M], Iterable[Rule]] | None = None,
+        wait: bool = False,
+        place: Place | None = None,
+        page: Page | None = None,
+    ) -> Decide[M]:
+        """Register a synchronous function that decides each row of the view once and for all.
+
+        Return the value, or a Proposal if the rules or a reviewer have a say. rules takes the
+        row. The engine tests them when it decides, and publishes the otherwise result if one
+        fails.
+
+        If a pool is short the decision fails, or waits if wait is set. A failed wait_for
+        always waits. The engine keeps the result while it waits, and the worker runs again
+        only if something it read changes. That does not lose its place in line.
+        """
+        policy = RuleSet.of(rules, place, wait)
+        if page is not None and not isinstance(page, Page):
+            raise ValueError("expected a Page")
         if rules is not None:
-            if final is not True or not inspect.isfunction(rules):
-                raise ValueError("rules require a function on a single final workflow")
+            if page is not None or not inspect.isfunction(rules):
+                raise ValueError("rules require a function on a decision without a page")
             params = list(inspect.signature(rules).parameters.values())
             if (
                 len(params) != 1
@@ -574,53 +676,225 @@ class App:
                 or get_type_hints(rules).get(params[0].name) is not over.model
             ):
                 raise ValueError("rules must take the declared driver")
-        return self._register(over, reads, calls, observes, loops, maintain, commit, final, policy)
+        return self._register(Decision, over, uses, final=page or True, rules=policy)
 
     def saga(self, *, over: View, actions):
         from mz_workflows.saga import register_saga
 
         return register_saga(self, over, tuple(actions))
 
-    def compute(self, *, reads=(), calls=(), observes=(), loops=()):
-        return self._register(None, reads, calls, observes, loops)
+    def helper[**P, R](
+        self, *, uses: Iterable[Use] = ()
+    ) -> Callable[[Callable[Concatenate[HelperCtx, P], Awaitable[R]]], Helper[P, R]]:
+        """Register read-only logic that workflows and other helpers can call."""
+        return self._register(Helper, None, uses)
 
-    def _register(self, driver, reads, calls, observes, loops, maintain=(), commit=(), final=False, rules=NO_RULES):
-        reads, calls, observes, loops = tuple(reads), tuple(calls), tuple(observes), tuple(loops)
+    def loop[C, S, I](
+        self, *, uses: Iterable[Use] = ()
+    ) -> Callable[[Callable[[C, int, S, I], Awaitable[Continue[S] | Stop[S]]]], Loop[S, I]]:
+        """Register a step (ctx, i, state, inputs) that returns Continue or Stop.
+
+        Ask for HelperCtx in a loop that only reads. Ask for Ctx in one that maintains or
+        commits. Only a workflow can use that one, and it lists the actions itself.
+        """
+        granted = self._uses(uses)
+
+        def register(body) -> Loop:
+            name, acts = body.__name__, self._acts(body, 2)
+            if name in self.loops:
+                raise ValueError(f"duplicate loop: {name}")
+            if any(loop.acts for loop in granted.loops.values()) and not acts:
+                raise ValueError("a loop that uses one that acts must ask for Ctx")
+            state, inputs = signature(body)
+            self.loops[name] = Loop(name, body, state, inputs, granted, acts)
+            return self.loops[name]
+
+        return register
+
+    def model(
+        self,
+        name: str,
+        adapter: Adapter,
+        *,
+        rules: Callable[[Turn], Iterable[Rule]] | None = None,
+        timeout: timedelta | None = None,
+        place: Place | None = None,
+    ) -> Model:
+        """Register a model that agents can share.
+
+        rules takes a Turn, which has the account, the agent and the most tokens the call can
+        use. All agents with this model share its rules. The timeout is two minutes by default.
+        """
+        from mz_workflows.agents.model import MODEL_TIMEOUT, register_model
+
+        return register_model(self, name, adapter, rules, timeout or MODEL_TIMEOUT, place)
+
+    @overload
+    def tool[T](self, *, proposes: Action[T, Any]) -> Callable[[Callable[..., T]], Tool]: ...
+    @overload
+    def tool(
+        self, *, uses: Iterable[Use] = (), maintain: Iterable[Action] = (), commit: Iterable[Action] = ()
+    ) -> Callable[[Callable[..., Any]], Tool]: ...
+    def tool(self, *, uses=(), maintain=(), commit=(), proposes=None) -> Any:
+        """Let a model call this function.
+
+        Its parameters can start with ctx and then case. The model never sees those two. It
+        fills in the rest from their annotations, and the docstring tells it when to call.
+
+        A tool that lists actions takes Ctx and carries them out during the run. The model hears
+        the receipt or the failure. A tool with uses takes HelperCtx and reads. A tool with
+        proposes returns a target for that action, and the workflow decides what to do with it.
+        """
+        from mz_workflows.agents.tools import build_tool
+
+        return lambda body: build_tool(body, uses, maintain, commit, proposes)
+
+    @overload
+    def agent[M: BaseModel, T: BaseModel](
+        self,
+        name: str,
+        *,
+        over: View[M],
+        prompt: Callable[[M], str],
+        model: Model,
+        output: type[T],
+        instructions: str,
+        tools: Sequence[Tool] = (),
+        maintain: Sequence[Action] = (),
+        commit: Sequence[Action] = (),
+        account: Callable[[M], str] | None = None,
+        limits: Limits | None = None,
+    ) -> Workflow[Run[T]]: ...
+    @overload
+    def agent[B: BaseModel, T: BaseModel](
+        self,
+        name: str,
+        *,
+        case: type[B],
+        model: Model,
+        output: type[T],
+        instructions: str,
+        tools: Sequence[Tool] = (),
+        account: Callable[[B], str] | None = None,
+        limits: Limits | None = None,
+    ) -> Agent[B, T]: ...
+    def agent(
+        self,
+        name: str,
+        *,
+        model: Model,
+        output: Any,
+        instructions: str,
+        over: View | None = None,
+        prompt: Any = None,
+        case: Any = None,
+        tools: Sequence[Tool] = (),
+        maintain: Sequence[Action] = (),
+        commit: Sequence[Action] = (),
+        account: Any = None,
+        limits: Limits | None = None,
+    ) -> Any:
+        """Register an agent.
+
+        With over it is a workflow. Each row of the view gets a run that stays current, and
+        prompt turns the row into the question. maintain and commit list every action its tools
+        can take.
+
+        With case it is a function. Run it with ctx.call(agent, case, prompt) from a workflow
+        that lists it in uses=. If its tools act, that workflow lists their actions.
+
+        account says who pays, for the rules of the model.
+        """
+        from mz_workflows.agents.agent import register_agent
+
+        return register_agent(
+            self,
+            name,
+            model=model,
+            output=output,
+            instructions=instructions,
+            over=over,
+            prompt=prompt,
+            case=case,
+            tools=tools,
+            maintain=maintain,
+            commit=commit,
+            account=account,
+            limits=limits,
+        )
+
+    @staticmethod
+    def _acts(body: Callable, most: int) -> bool:
+        """Check the context a function asks for. Each kind of context has more access than the last."""
+        target = body if inspect.isroutine(body) else type(body).__call__
+        first = next(iter(inspect.signature(body).parameters), None)
+        access = getattr(get_type_hints(target).get(first or ""), "access", None)
+        if access is not None and access > most:
+            raise ValueError(f"{getattr(body, '__name__', body)} asks for a context with more access than it can have")
+        return access == 2
+
+    def _uses(self, uses: Iterable[Use]) -> Uses:
+        """Resolve every grant through this application. Another one may use the same names."""
+        granted = Uses()
+        for item in uses:
+            if isinstance(item, Function) and item.step:
+                item = item.step
+            match item:
+                case View():
+                    known = self.views.get(item.name)
+                    granted.reads[item.name] = item
+                case Observable():
+                    known = self.observables.get(item.name)
+                    granted.observes[item.name] = item
+                case Loop():
+                    known = self.loops.get(item.name)
+                    granted.loops[item.name] = item
+                    granted.include(item.uses)
+                case Function(driver=None):
+                    known = self.functions.get(item.name)
+                    granted.calls[item.name] = item
+                case Function():
+                    known = self.functions.get(item.name)
+                    granted.reads[item.source] = item
+                case _:
+                    raise ValueError(f"cannot use {item!r}. Actions go in maintain= or commit=")
+            if known is not item:
+                raise ValueError(f"not registered with this app: {item.name}")
+        return granted
+
+    def _register(self, kind, driver, uses, maintain=(), commit=(), final: bool | Page = False, rules=NO_RULES):
+        granted = self._uses(uses)
         if final and (
-            calls
-            or observes
-            or loops
-            or maintain
-            or commit
-            or any(not isinstance(v, View) and not (isinstance(v, Function) and v.final) for v in reads)
+            granted.calls
+            or granted.observes
+            or granted.loops
+            or any(not isinstance(v, View) and not v.final for v in granted.reads.values())
         ):
-            raise ValueError("final workflows only support direct views and final outputs")
+            raise ValueError("a decision can only use direct views and other decisions")
+        if driver is None and any(loop.acts for loop in granted.loops.values()):
+            raise ValueError("only a workflow can use a loop that acts")
 
-        def register(body) -> Function:
+        def register(body):
             name = body.__name__
-            if name in self.functions or not name.isidentifier() or not inspect.iscoroutinefunction(body):
-                raise ValueError(f"invalid or duplicate async function: {name}")
+            if name in self.functions or not name.isidentifier() or not callable(body):
+                raise ValueError(f"invalid or duplicate function: {name}")
+            if inspect.iscoroutinefunction(body) == bool(final):
+                raise ValueError(f"{name}: a decision is a plain function and anything else is async")
             if driver is not None and self.views.get(driver.name) is not driver:
                 raise ValueError("unknown driver")
-            # A named transition can bring its own observation dependencies.
-            # Resolve every grant through this application, including implicit ones.
-            models = (o for callback in loops for o in getattr(callback, "observes", ()))
-            allowed = tuple(dict.fromkeys((*observes, *models)))
-            if any(self.observables.get(o.name) is not o for o in allowed):
-                raise ValueError("unregistered observation")
             if any(a.remover is None and not a.local for a in maintain):
                 raise ValueError("maintain requires an undo handler")
             for action in (*maintain, *commit):
                 if self.actions.get(action.name) is not action:
                     raise ValueError("unregistered action")
-            for v in reads:
-                if isinstance(v, View):
-                    if self.views.get(v.name) is not v:
-                        raise ValueError("unknown projection")
-                elif self.functions.get(v.name) is not v or not v.driver:
-                    raise ValueError("only registered workflow outputs are readable")
-            if any(self.functions.get(c.name) is not c or c.driver for c in calls):
-                raise ValueError("only registered helpers are callable")
+            for loop in granted.loops.values():
+                for option, needs, has in (
+                    ("maintain", loop.maintained, maintain),
+                    ("commit", loop.committed, commit),
+                ):
+                    if missing := [action.name for action in needs if action not in has]:
+                        raise ValueError(f"{name} must list {', '.join(missing)} in {option}=, because {loop.name} can")
+            self._acts(body, 0 if final else 2 if driver else 1)
             hints = get_type_hints(body)
             params = list(inspect.signature(body).parameters.values())
             if (
@@ -634,26 +908,21 @@ class App:
             types = tuple(hints[p.name] for p in params[1:])
             if driver and types != (driver.model,):
                 raise ValueError("workflow must take the declared driver model")
-            transitions = {}
-            for callback in loops:
-                transition = Transition.register(callback)
-                if callback.__name__ in transitions:
-                    raise ValueError("duplicate transition")
-                transitions[callback.__name__] = transition
-            fn = Function(
+            result = result_type(hints["return"]) if final else hints["return"]
+            fn = kind(
                 name,
                 body,
                 driver,
-                tuple(reads),
-                tuple(calls),
-                allowed,
-                transitions,
+                tuple(granted.reads.values()),
+                tuple(granted.calls.values()),
+                tuple(granted.observes.values()),
+                granted.loops,
                 TypeAdapter(tuple[types]),  # ty: ignore[invalid-type-form]  # Runtime positional schema.
-                TypeAdapter(hints["return"]),
+                TypeAdapter(result),
                 tuple(maintain),
                 tuple(commit),
                 final,
-                final.element(driver, hints["return"]) if isinstance(final, FinalPage) else None,
+                final.element(driver, result) if isinstance(final, Page) else None,
                 rules,
             )
             if any(a.local for a in (*maintain, *commit)):
@@ -686,7 +955,7 @@ class App:
 
     def finalizers(self) -> list[tuple[str, str | None, str | None, int]]:
         return [
-            (fn.name, page.items, page.key, page.limit) if isinstance(page, FinalPage) else (fn.name, None, None, 1)
+            (fn.name, page.items, page.key, page.limit) if isinstance(page, Page) else (fn.name, None, None, 1)
             for fn in self.functions.values()
             if (page := fn.final)
         ]
@@ -722,7 +991,10 @@ class App:
                 sorted(a.name for a in f.maintained),
                 sorted(a.name for a in f.committed),
                 sorted(o.name for o in f.observes),
-                [[k, t.state.json_schema(), t.inputs.json_schema()] for k, t in sorted(f.loops.items())],
+                [
+                    [k, t.state.json_schema(), t.inputs.json_schema(), getattr(t.body, "signature", None)]
+                    for k, t in sorted(f.loops.items())
+                ],
                 f.args.json_schema(),
                 f.result.json_schema(),
             ]
@@ -767,4 +1039,4 @@ class App:
         if contracts := self.finalizers():
             manifest.append(sorted(contracts))
             manifest.append(sorted((fn.name, fn.rules.signature) for fn in self.functions.values() if fn.rules.policy))
-        return digest("json-v10", manifest)
+        return digest("json-v11", manifest)

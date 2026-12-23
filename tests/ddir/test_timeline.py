@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App
+from mz_workflows import App, Live
 from mz_workflows.runtime.bridge import Cut
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.engine import closed_batches, output_batches
@@ -18,7 +18,7 @@ from .desk import drive
 
 
 class Item(BaseModel):
-    units: int
+    units: Live
 
 
 def test_reply_fences():
@@ -100,7 +100,7 @@ def test_deadlines_inside_a_frontier_jump():
 def test_restock_at_receipt_time():
     """A refusal stands until the restock lets the identical request through."""
     app = App("restock")
-    stock = app.view("stock", "sku", Item, live=["units"])
+    stock = app.view("stock", "sku", Item)
     pool = app.pool("stock", over=stock, limit="units")
 
     async def scenario(desk):

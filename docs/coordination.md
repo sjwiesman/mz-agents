@@ -7,7 +7,7 @@ A workflow still has one owner per driver key. Changing how you key the inputs c
 The [seat example](../examples/workflows/claims/app.py) reads two indexed views. Each checkout has an immutable request ID and names a seat generation. Each seat generation has one available slot. The [demo](../examples/workflows/claims/demo.py) collapses identical retries in its input view. The source must prevent reuse of an ID for a different request.
 
 ```python
-seats = app.view("app.seats", "seat", Seat, live=["slots"])
+seats = app.view("app.seats", "seat", Seat)  # slots: Live
 inventory = app.pool("seats", over=seats, limit="slots")
 
 
@@ -15,9 +15,9 @@ def claim_one(request: Request):
     yield inventory.take(request.seat, 1)
 
 
-@app.workflow(over=requests, final=True, rules=claim_one)
-async def claim(ctx: Ctx, request: Request) -> str:
-    return ctx.finalize("won", otherwise="lost")
+@app.decision(over=requests, rules=claim_one)
+def claim(ctx: ReadCtx, request: Request) -> Proposal[str]:
+    return Proposal("won", otherwise="lost")
 ```
 
 The first valid proposal in resolver order takes the slot. Every later eligible request gets its own permanent loss. Both answers survive a retry and remain queryable in `mw.final_outputs` by workflow and request ID. To sell a released seat again, authorize a new generation and retire the old one. To keep a waiting list instead, set [`wait=True`](../README.md#wait-instead-of-refusing).
@@ -33,8 +33,9 @@ parcels = app.view("app.parcels", "parcel", Parcel)
 scans = app.view("app.scans", "scan_id", Scan)
 
 
+@app.loop(uses=[scans])
 async def archive(ctx: Ctx, i: int, acknowledged: int, parcel: str) -> Continue[int] | Stop[int]:
-    scan = ctx.rows(scans).get(f"{parcel}/{i + 1}")
+    scan = ctx.read(scans, f"{parcel}/{i + 1}")
     if scan is None:
         return Stop(acknowledged)
     receipt = await ctx.commit(deliver, scan)
@@ -43,9 +44,9 @@ async def archive(ctx: Ctx, i: int, acknowledged: int, parcel: str) -> Continue[
     return Continue(receipt)
 
 
-@app.workflow(over=parcels, reads=[scans], loops=[archive], commit=[deliver])
+@app.workflow(over=parcels, uses=[archive], commit=[deliver])
 async def progress(ctx: Ctx, row: Parcel) -> int:
-    return await ctx.loop("archive", init=0, inputs=row.parcel, transition=archive)
+    return await ctx.loop(archive, init=0, inputs=row.parcel)
 ```
 
 The [archive action](../examples/workflows/ordered/app.py) uses the parcel and position as its commit key. If scans 1 and 3 arrive together, the loop commits 1 and records the absence of 2. When 2 arrives, it resumes there and awaits the receipt before exporting 3. An opaque event ID alone cannot reveal a missing predecessor.
@@ -54,7 +55,7 @@ The workflow returns the length of the confirmed prefix. During repair the previ
 
 ## Independent approval of cash allocations
 
-The [cash application workflow](../examples/agents/cash_application/app.py) uses an immutable payment ID as the driver key. `ctx.step` retains the model’s interpretation of the remittance. Every referenced ledger row remains a live keyed read. The model has no access to balances, signoffs or the posting action.
+The [cash application workflow](../examples/agents/cash_application/app.py) uses an immutable payment ID as the driver key. `ctx.freeze` retains the model’s interpretation of the remittance. Every referenced ledger row remains a live keyed read. The model has no access to balances, signoffs or the posting action.
 
 The workflow maintains one exception item per payment. A missing credit can turn into a residual balance and then a balanced allocation awaiting approval. The reviewer sees the document IDs, revisions and signed amounts in cents. The approval feed binds a reviewer to a SHA-256 fingerprint of that exact allocation, including account, currency and payment amount. The source authenticates reviewers and supplies one ordered signoff history per payment. The workflow rejects self-approval by the preparer.
 

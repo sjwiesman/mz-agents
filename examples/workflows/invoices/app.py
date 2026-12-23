@@ -6,7 +6,7 @@ from datetime import datetime
 
 from pydantic import BaseModel
 
-from mz_workflows import ActionCtx, App, Ctx
+from mz_workflows import ActionCtx, App, Ctx, HelperCtx
 
 
 class Invoice(BaseModel):
@@ -52,24 +52,24 @@ async def remind(op: ActionCtx, target: str) -> str:
     return f"sent-{op.key}"
 
 
-@app.compute(reads=[receipts])
-async def fully_received(ctx: Ctx, po: str, qty: int) -> bool:
-    receipt = ctx.rows(receipts).get(po)
+@app.helper(uses=[receipts])
+async def fully_received(ctx: HelperCtx, po: str, qty: int) -> bool:
+    receipt = ctx.read(receipts, po)
     return receipt is not None and receipt.qty >= qty
 
 
-@app.workflow(over=invoices, calls=[fully_received], reads=[terms], maintain=[hold], commit=[remind])
+@app.workflow(over=invoices, uses=[fully_received, terms], maintain=[hold], commit=[remind])
 async def review(ctx: Ctx, invoice: Invoice) -> str:
-    if await ctx.compute(fully_received, invoice.po, invoice.qty):
+    if await ctx.call(fully_received, invoice.po, invoice.qty):
         return "matched"
     ctx.maintain(hold, invoice.id)
     await ctx.sleep_until(invoice.remind_at)
-    permission = ctx.rows(terms).get(invoice.id)
+    permission = ctx.read(terms, invoice.id)
     if permission and permission.allowed:
         return await ctx.commit(remind, invoice.id)
     return "short"
 
 
-@app.workflow(over=invoices, reads=[review])
-async def report(ctx: Ctx, invoice: Invoice) -> str:
-    return ctx.rows(review)[invoice.id]
+@app.workflow(over=invoices, uses=[review])
+async def report(ctx: Ctx, invoice: Invoice) -> str | None:
+    return ctx.read(review, invoice.id)

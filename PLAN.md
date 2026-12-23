@@ -8,6 +8,10 @@ Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) on `ddir-r
 
 [Resolve pinned questions in DDIR](docs/plans/2026-12-17-ddir-pinned-queries.md) separates the indexed answers needed by the worker from the dependency decisions at finish. The [tests](tests/ddir/test_pinned.py) exercise the same scalar program at interleaved assignment pins. The [wait query](src/mz_workflows/runtime/ddp/waits.ddp) imports receipts for two or more members. One member still uses direct peeks. [Measurements](docs/ddir-ephemeral-queries.md) and [lifecycle tests](tests/ddir/test_waits.py) cover the tradeoff and slot reuse. The remaining pump work includes quiescence, usage enforcement and publication.
 
+### Agents and the smaller API
+
+The [design](docs/plans/2026-12-23-agent-api.md) gives the public API, the agent loop and the order of work. The [agent package](src/mz_workflows/agents/) holds the [loop](src/mz_workflows/agents/agent.py), the [tools](src/mz_workflows/agents/tools.py) and the adapters. Run `uv run --all-extras pytest -q tests/protocol/test_agents.py tests/protocol/test_adapters.py` for the loop and the adapters without an engine, and `MZ_REQUIRED=1 uv run pytest -q tests/examples/test_gallery.py -k test_agent` for the seven agents.
+
 ### Admission over one ledger
 
 The [implementation plan](docs/plans/2026-12-22-ledger-implementation.md) gives every kind of request one rule over shared balances. The [design](docs/plans/2026-12-22-ledger-admission.md) gives the API. Final decisions, allocations and provider calls use it through [ledger.ddp](src/mz_workflows/runtime/ddp/program/ledger.ddp). Run `uv run pytest -q tests/ddir/test_ledger.py tests/ddir/test_calls.py` for the runtime behavior. Run `uv run pytest -q tests/ddir/test_mixed.py` to compare random runs of the whole program with a model of the contract. Run `uv run pytest -q tests/ddir/functions/test_ledger.py` to compare the rule with a serial interpreter.

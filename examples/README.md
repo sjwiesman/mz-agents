@@ -2,7 +2,7 @@
 
 Start with [inspection](workflows/inspection/app.py) for a workflow or [freight recovery](agents/freight/app.py) for an agent. Both change an input **after the result is already visible**. Watch which work disappears and which work must run again.
 
-These examples use real Materialize, a WebSocket worker and synthetic business data. Each command creates a fresh database and drops it on exit. The agents use OpenAI. Carrier reservations, ledger submissions, dispatch blocks and other actions use local stand-ins. The demos send synthetic model inputs to OpenAI. They never move money or cargo.
+These examples use real Materialize, a WebSocket worker and synthetic business data. Each command creates a fresh database and drops it on exit. The agents play a script unless you choose a model. Carrier reservations, ledger submissions, dispatch blocks and other actions use local stand-ins. The demos never move money or cargo.
 
 See the [coordination guide](../docs/coordination.md) for the guarantees, installation requirements and failure policies behind each pattern.
 
@@ -56,25 +56,35 @@ uv run python -m examples.workflows.reviews.demo
 
 Claims gives the seat to the first valid proposal in resolver order. The order of checkout submissions alone does not determine the winner. Ordered Archive consumes positions assigned by the scanner. The review service publishes assignments and votes in ticket order. The saga reads one immutable order per trip. Its Python code sets the booking order within each trip.
 
-## Run an agent with an OpenAI API token
+## Run an agent
 
-The agents consume structured records from Materialize. The examples separate decisions that depend on operational facts from judgments that require reading carrier terms, remittance text or lab reports. Each run checks the resulting actions as well as the workflow outputs.
+The agents consume structured records from Materialize. The examples separate decisions that depend on operational facts from judgments that require reading text. Each run checks the resulting actions as well as the workflow outputs.
 
-Follow the [local setup](../README.md#try-it-locally) and put an [OpenAI API key](https://platform.openai.com/api-keys) with access to `gpt-4.1-mini` in the repository’s ignored `.env` file.
-
-```dotenv
-OPENAI_API_KEY=your_api_key_here
-```
-
-Run one scenario at a time. Omit `--env-file .env` if the key is already exported.
+Follow the [local setup](../README.md#try-it-locally), then run one at a time. **No key is needed.** Each example has a `script.py` that answers for the model. The agent, its tools, the ledger, SQL and the actions are real.
 
 ```sh
-uv run --extra openai --env-file .env python -m examples.agents.freight.demo
-uv run --extra openai --env-file .env python -m examples.agents.cash_application.demo
-uv run --extra openai --env-file .env python -m examples.agents.quality.demo
+uv run python -m examples.agents.dispatch.demo
+uv run python -m examples.agents.oncall.demo
+uv run python -m examples.agents.restock.demo
+uv run python -m examples.agents.support.demo
+uv run python -m examples.agents.freight.demo
+uv run python -m examples.agents.cash_application.demo
+uv run python -m examples.agents.quality.demo
 ```
 
-**Each run makes billable requests.** Each [provider request](agents/provider.py) allows 256 output tokens. The limits below cover request attempts per ten minutes in each scratch database. Starting a new demo creates a fresh pool and cache. The demos print actual token usage and check results against synthetic data. A different model decision can fail a scenario check.
+| Agent | What happens | What the demo checks |
+| --- | --- | --- |
+| [Dispatch](agents/dispatch/app.py) · [scenario](agents/dispatch/demo.py) | A dock is full and a carrier refuses. The dock opens later. | The agent takes the next option. A load that got nothing resumes from its refusal. An edit the model cannot see asks nothing. |
+| [On call](agents/oncall/app.py) · [scenario](agents/oncall/demo.py) | Two hosts fail in a cluster that can spare one. The first recovers. | One host is drained and a person is paged about the other. The recovery puts the first back and drains the second. |
+| [Restock](agents/restock/app.py) · [scenario](agents/restock/demo.py) | The model proposes a part at a top price. The price is too high and then the budget is too small. | The purchase waits for both without another model call. An unapproved part goes to a person. |
+| [Support](agents/support/app.py) · [scenario](agents/support/demo.py) | One agent sorts tickets and another pays. A model asks for too much, a card is closed and a team is out of tokens. | The tool caps the refund, credit replaces the closed card, each order is paid once and the ticket over budget waits. |
+
+To ask a real model, set `EXAMPLE_MODEL` to `claude` or `openai`. **Each run then makes billable requests.** The checks follow the scripted story, so a model that takes another valid path can fail one.
+
+```sh
+EXAMPLE_MODEL=claude uv run --extra anthropic python -m examples.agents.dispatch.demo
+EXAMPLE_MODEL=openai uv run --extra openai --env-file .env python -m examples.agents.dispatch.demo
+```
 
 ### Freight recovery
 
@@ -128,9 +138,9 @@ The intake agent extracts the observed defect from a report that also speculates
 
 The source supplies immutable production edges and authorized case releases. The model can route an investigation among three teams. It has no release capability. This demo assumes complete production records for dispatch decisions. A missing edge can hide exposure until the source supplies it.
 
-### Test locally without provider calls
+### Test an agent
 
-The [gallery tests](../tests/examples/test_gallery.py) substitute [model answers](../tests/examples/answers.py) and still run the workflows, tools, SQL, timers and actions on Materialize.
+The [gallery tests](../tests/examples/test_gallery.py) run every demo with its script. In your own tests, register `Scripted([...])` from `mz_workflows.agents.testing` as the model.
 
 ```sh
 MZ_REQUIRED=1 uv run pytest -q tests/examples/test_gallery.py::test_agent tests/examples/test_cash_application.py

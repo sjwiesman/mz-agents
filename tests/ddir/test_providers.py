@@ -1,12 +1,13 @@
 """Delivery needs fresh authority. Settlement belongs to the original assignment."""
 
 import asyncio
+from datetime import timedelta
 
 import pytest
 from pydantic import BaseModel
 
 from examples.sandbox import sandbox
-from mz_workflows import App, Ctx
+from mz_workflows import App, Ctx, Live
 from mz_workflows.runtime import engine
 from research.ddir import direct
 from tests.ddir.test_quote import Order
@@ -67,16 +68,16 @@ def test_pool_window(mz):
         source = app.view("app.orders", "id", Order)
         calls = []
 
-        requests = app.pool("requests", limit=1, window_ms=800)
+        requests = app.pool("requests", limit=1, window=timedelta(milliseconds=800))
 
         @app.observable(rules=lambda zone: [requests.take("all", 1)])
         async def ask(zone: str) -> str:
             calls.append(zone)
             return zone
 
-        @app.workflow(over=source, observes=[ask])
+        @app.workflow(over=source, uses=[ask])
         async def choose(ctx: Ctx, order: Order) -> str:
-            return await ctx.observe(ask, order.zone)
+            return await ctx.call(ask, order.zone)
 
         async with sandbox(app, setup, workers=2) as demo, asyncio.timeout(20):
             demo.db.execute("INSERT INTO app.orders VALUES ('B',1,'East')")
@@ -94,7 +95,7 @@ def test_raising_a_live_limit_starts_a_waiting_call(mz):
 
     class Plan(BaseModel):
         id: str
-        tokens: int
+        tokens: Live
 
     def seed(db):
         setup(db)
@@ -104,8 +105,8 @@ def test_raising_a_live_limit_starts_a_waiting_call(mz):
     async def run():
         app = App("live")
         source = app.view("app.orders", "id", Order)
-        plans = app.view("app.plans", "id", Plan, live=["tokens"])
-        tokens = app.pool("tokens", over=plans, limit="tokens", window_ms=60_000)
+        plans = app.view("app.plans", "id", Plan)
+        tokens = app.pool("tokens", over=plans, limit="tokens", window=timedelta(seconds=60))
         calls, runs = [], []
 
         @app.observable(rules=lambda zone: [tokens.take("free", 6)])
@@ -113,10 +114,10 @@ def test_raising_a_live_limit_starts_a_waiting_call(mz):
             calls.append(zone)
             return zone
 
-        @app.workflow(over=source, observes=[ask])
+        @app.workflow(over=source, uses=[ask])
         async def choose(ctx: Ctx, order: Order) -> str:
             runs.append(order.zone)
-            return await ctx.observe(ask, order.zone)
+            return await ctx.call(ask, order.zone)
 
         async with sandbox(app, seed) as demo, asyncio.timeout(20):
             while not runs:
@@ -149,9 +150,9 @@ def test_group_resumes_once_with_all_answers(mz):
             calls.append("price")
             return boxes * 10
 
-        @app.workflow(over=source, commit=[book], observes=[price])
+        @app.workflow(over=source, uses=[price], commit=[book])
         async def place(ctx: Ctx, order: Order) -> str:
-            quote = ctx.observe(price, order.boxes)
+            quote = ctx.call(price, order.boxes)
             total, zone, repeated = await ctx.all(quote, ctx.commit(book, order.zone), quote)
             return f"{zone}/{total}/{repeated}"
 
@@ -168,14 +169,14 @@ def test_observation_expiry(mz):
         source = app.view("app.orders", "id", Order)
         calls = []
 
-        @app.observable(ttl_ms=800)
+        @app.observable(ttl=timedelta(milliseconds=800))
         async def ask(zone: str) -> int:
             calls.append(zone)
             return len(calls)
 
-        @app.workflow(over=source, observes=[ask])
+        @app.workflow(over=source, uses=[ask])
         async def count(ctx: Ctx, order: Order) -> int:
-            return await ctx.observe(ask, order.zone)
+            return await ctx.call(ask, order.zone)
 
         async with sandbox(app, setup) as demo, asyncio.timeout(20):
             while not demo.rows("SELECT owner FROM workflow_outputs WHERE encoded='2'"):

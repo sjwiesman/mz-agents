@@ -1,24 +1,29 @@
 """Exercise the boundary between model-suggested references and ledger authority."""
 
 import asyncio
-import json
 
-from examples.agents import provider
 from examples.agents.cash_application import demo
 from examples.sandbox import sandbox
-from tests.examples.answers import finish
+from mz_workflows.agents import Request
+from mz_workflows.agents.testing import Scripted, answer
+
+
+def answering(script):
+    async def turn(self, request: Request):
+        return script(request)
+
+    return turn
 
 
 def test_invalid_allocations_stay_in_review(mz, monkeypatch):
-    async def reader(request):
-        memo = json.loads(request.prompt)["memo"]
-        if memo == "no reference":
-            return finish(documents=["INV-481"], ambiguous=False)
-        if memo == "INV-481 duplicate":
-            return finish(documents=["INV-481", "INV-481"], ambiguous=False)
-        return finish(documents=["INV-481"], ambiguous="partial" in memo)
+    def reader(request: Request):
+        if request.prompt == "no reference":
+            return answer(documents=["INV-481"], ambiguous=False)
+        if request.prompt == "INV-481 duplicate":
+            return answer(documents=["INV-481", "INV-481"], ambiguous=False)
+        return answer(documents=["INV-481"], ambiguous="partial" in request.prompt)
 
-    monkeypatch.setattr(provider, "complete", reader)
+    monkeypatch.setattr(Scripted, "turn", answering(reader))
 
     async def run():
         async with sandbox(demo.app, demo.setup) as sim:

@@ -55,10 +55,12 @@ async def main():
     release = asyncio.Event()
     pauses = []
 
-    @app.workflow(over=orders, reads=[rates])
+    @app.workflow(over=orders, uses=[rates])
     async def quote(ctx: Ctx, order: Order) -> int:
         stats["calls"] += 1
-        return ctx.rows(rates)[order.zone].price
+        rate = ctx.read(rates, order.zone)
+        assert rate
+        return rate.price
 
     async def visible(demo, price, n):
         async with asyncio.timeout(90):
@@ -169,15 +171,18 @@ rates = app.view("app.rates", "zone", Rate)
 calls = Counter()
 
 
+@app.loop(uses=[rates])
 async def add(ctx: Ctx, i: int, state: int, size: int) -> Continue[int] | Stop[int]:
     calls[size] += 1
-    total = state + ctx.rows(rates)[f"{size}/{i}"].price
+    rate = ctx.read(rates, f"{size}/{i}")
+    assert rate
+    total = state + rate.price
     return Stop(total) if i + 1 == size else Continue(total)
 
 
-@app.workflow(over=batches, reads=[rates], loops=[add])
+@app.workflow(over=batches, uses=[add])
 async def total(ctx: Ctx, batch: Batch) -> int:
-    return await ctx.loop("sum", init=0, inputs=batch.size, transition=add)
+    return await ctx.loop(add, init=0, inputs=batch.size)
 
 
 async def loops():

@@ -47,7 +47,7 @@ A stale assignment cannot settle a successor. An invalid stream cannot publish a
 
 ## Final returns
 
-A final workflow reads only declared sources and returns `ctx.finalize(...)`. The runtime decodes the result against the registered schema. For a page it also checks that the driver decoder preserves the ordered business identities and that each input has one answer. DDIR checks page membership and resolves the entire page atomically. An edit after the pin can invalidate a permanent proposal even if it restores the same bytes.
+A decision reads only declared sources and returns a value or a `Proposal`. The runtime decodes the result against the registered schema. For a page it also checks that the driver decoder preserves the ordered business identities and that each input has one answer. DDIR checks page membership and resolves the entire page atomically. An edit after the pin can invalidate a permanent proposal even if it restores the same bytes.
 
 ## Final allocations and conditional results
 

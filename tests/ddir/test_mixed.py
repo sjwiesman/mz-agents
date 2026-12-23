@@ -5,6 +5,7 @@ The model states the contract. It knows the rules a request yielded, not how the
 
 from collections import Counter as Bag, defaultdict
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from random import Random
 from typing import NamedTuple
 from unittest.mock import AsyncMock
@@ -12,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, require, wait_for
+from mz_workflows import App, Live, require, wait_for
 from mz_workflows.runtime.bridge import publish
 
 from .desk import drive
@@ -20,13 +21,13 @@ from .desk import drive
 
 class Item(BaseModel):
     sku: str
-    units: int
-    price: int
-    size: int
+    units: Live
+    price: Live
+    size: Live
 
 
 APP = App("mixed")
-ITEMS = APP.view("items", "sku", Item, live=["units", "price", "size"])
+ITEMS = APP.view("items", "sku", Item)
 POOLS = {
     # The name of this pool is also the name of a live field.
     "items.units": APP.pool("items.units", limit=14),
@@ -34,8 +35,8 @@ POOLS = {
     "cash": APP.pool("cash", limit=40, over=ITEMS, price="price"),
 }
 # Only calls use this one, because the reply can replace an estimate.
-WINDOW = APP.pool("win", limit=12, window_ms=4)
-STRIKES, LOAD = APP.counter("strikes", window_ms=4), APP.counter("load")
+WINDOW = APP.pool("win", limit=12, window=timedelta(milliseconds=4))
+STRIKES, LOAD = APP.counter("strikes", window=timedelta(milliseconds=4)), APP.counter("load")
 COUNTERS = {"strikes": STRIKES, "load": LOAD}
 SKUS = "gh"
 

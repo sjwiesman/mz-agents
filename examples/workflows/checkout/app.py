@@ -2,15 +2,15 @@
 
 from pydantic import BaseModel, Field, PositiveInt
 
-from mz_workflows import App, Ctx, EffectFailed
+from mz_workflows import App, Ctx, EffectFailed, Live
 
 
 class Inventory(BaseModel):
-    units: int
+    units: Live
 
 
 class Account(BaseModel):
-    credit_cents: int
+    credit_cents: Live
 
 
 class Cart(BaseModel):
@@ -27,8 +27,8 @@ class Order(BaseModel):
 
 app = App("checkout")
 orders = app.view("app.orders", "id", Order)
-inventory = app.view("app.inventory", "sku", Inventory, live=["units"])
-accounts = app.view("app.accounts", "buyer", Account, live=["credit_cents"])
+inventory = app.view("app.inventory", "sku", Inventory)
+accounts = app.view("app.accounts", "buyer", Account)
 stock = app.pool("stock", over=inventory, limit="units")
 credit = app.pool("credit", over=accounts, limit="credit_cents")
 

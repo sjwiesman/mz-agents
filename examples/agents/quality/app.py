@@ -1,12 +1,14 @@
 """Contain exposed shipments independently of the investigation and its model calls."""
 
+from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from examples.agents import provider
-from mz_workflows import App, Ctx
-from mz_workflows.agents import Agent, Limits, Reply, Request, Tool, run_agent
+from examples.agents.quality.script import reply
+from mz_workflows import App, Ctx, ReadCtx
+from mz_workflows.agents import Turn
 
 
 class Shipment(BaseModel):
@@ -29,10 +31,6 @@ class Defect(BaseModel):
     symptom: str
 
 
-class NoArgs(BaseModel):
-    pass
-
-
 class Route(BaseModel):
     team: Literal["inspection", "supplier_quality", "process_engineering"]
     rationale: str = Field(min_length=1)
@@ -47,11 +45,14 @@ app = App("quality-1")
 exposed = app.view("app.exposed", "shipment", Shipment)
 cases = app.view("app.open_cases", "case_id", Case)
 tests = app.view("app.latest_tests", "lot", TestResult)
-requests = app.pool("requests", limit=10, window_ms=600_000)
+requests = app.pool("requests", limit=10, window=timedelta(minutes=10))
 
 
-def one_request(request: Request):
+def one_request(turn: Turn):
     yield requests.take("quality", 1)
+
+
+model = app.model("model", provider.adapter(reply), rules=one_request)
 
 
 @app.action(key=str)
@@ -76,47 +77,31 @@ async def lab(ctx: Ctx, result: TestResult) -> str | None:
     return result.findings if result.signed else None
 
 
-@app.observable(rules=one_request, version=provider.VERSION, timeout_ms=provider.TIMEOUT_MS)
-async def intake_model(request: Request) -> Reply:
-    return await provider.complete(request)
-
-
-intake = Agent(
+intake = app.agent(
     "intake",
-    intake_model,
-    Case,
-    Defect,
-    "Normalize packaging nonconformance reports into the affected component and observed failure. "
+    case=Case,
+    model=model,
+    output=Defect,
+    instructions="Normalize packaging nonconformance reports into the affected component and observed failure. "
     "Exclude unverified causes and operator speculation.",
-    limits=Limits(turns=1, calls=0),
 )
 
 
-@app.compute(loops=[intake])
-async def diagnose(ctx: Ctx, case: Case) -> Defect:
-    return (await run_agent(ctx, intake, case.model_dump_json(include={"report"}), bindings=case)).output
+@app.tool(uses=[lab])
+def lab_evidence(ctx: ReadCtx, case: Case) -> str | None:
+    """Look up the signed root cause findings for the affected lot. Null means there are none yet."""
+    return ctx.read(lab, case.lot)
 
 
-async def lab_evidence(ctx: Ctx, case: Case, args: NoArgs):
-    return {"signed_findings": ctx.rows(lab).get(case.lot)}
-
-
-@app.observable(rules=one_request, version=provider.VERSION, timeout_ms=provider.TIMEOUT_MS)
-async def routing_model(request: Request) -> Reply:
-    if request.history:
-        request = request.model_copy(update={"tools": {}})
-    return await provider.complete(request)
-
-
-dispatcher = Agent(
+dispatcher = app.agent(
     "dispatcher",
-    routing_model,
-    Case,
-    Route,
-    "Assign corrective work from the defect record and signed lab evidence. Inspection owns unresolved causes. "
-    "Supplier quality owns confirmed incoming material defects. Process engineering owns plant equipment faults.",
-    (Tool("lab_evidence", NoArgs, lab_evidence, "Signed root cause findings for the affected lot."),),
-    limits=Limits(turns=2, calls=1),
+    case=Case,
+    model=model,
+    output=Route,
+    instructions="Assign corrective work from the defect record and signed lab evidence. Inspection owns unresolved "
+    "causes. Supplier quality owns confirmed incoming material defects. Process engineering owns plant equipment "
+    "faults.",
+    tools=[lab_evidence],
 )
 
 
@@ -137,11 +122,12 @@ async def close(job: Job) -> None:
     print("Close corrective work", job.case_id)
 
 
-@app.workflow(over=cases, reads=[lab], calls=[diagnose], loops=[dispatcher], maintain=[assign])
+@app.workflow(over=cases, uses=[lab, intake, dispatcher], maintain=[assign])
 async def investigate(ctx: Ctx, case: Case) -> Route:
-    defect = await ctx.compute(diagnose, case)
-    route = (await run_agent(ctx, dispatcher, defect.model_dump_json(), bindings=case)).output
-    if route.team != "inspection" and not ctx.rows(lab).get(case.lot):
-        raise ValueError("specialist assignment requires signed evidence")
+    defect = (await ctx.call(intake, case, case.report)).output
+    route = (await ctx.call(dispatcher, case, defect.model_dump_json())).output
+    if route.team != "inspection" and not ctx.read(lab, case.lot):
+        # The model can be wrong about this, so the workflow decides.
+        route = Route(team="inspection", rationale="A specialist needs signed evidence.")
     await ctx.maintain(assign, Job(case_id=case.case_id, team=route.team))
     return route

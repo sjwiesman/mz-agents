@@ -1,16 +1,18 @@
 """Provider calls start only when their rules pass, and hold what they take until they settle."""
 
+from datetime import timedelta
+
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, wait_for
+from mz_workflows import App, Live, wait_for
 from mz_workflows.runtime.codec import Update
 
 from .desk import drive
 
 
 def test_a_waiting_call_keeps_later_calls_behind_it():
-    pool = App("line").pool("tokens", limit=10, window_ms=20)
+    pool = App("line").pool("tokens", limit=10, window=timedelta(milliseconds=20))
 
     async def scenario(desk):
         desk.ask("A", lambda: [pool.take("t", 6)])
@@ -100,7 +102,7 @@ def test_a_call_without_a_worker_holds_nothing():
 
 
 def test_failures_hold_later_calls_until_they_age_out():
-    failures = App("breaker").counter("failures", window_ms=20)
+    failures = App("breaker").counter("failures", window=timedelta(milliseconds=20))
 
     def rules():
         yield wait_for(failures.count("p") <= 1)
@@ -130,11 +132,11 @@ def test_failures_hold_later_calls_until_they_age_out():
 def test_a_live_limit_applies_when_the_call_starts():
     class Plan(BaseModel):
         id: str
-        tokens: int
+        tokens: Live
 
     app = App("live")
-    plans = app.view("plans", "id", Plan, live=["tokens"])
-    tokens = app.pool("tokens", over=plans, limit="tokens", window_ms=20)
+    plans = app.view("plans", "id", Plan)
+    tokens = app.pool("tokens", over=plans, limit="tokens", window=timedelta(milliseconds=20))
 
     async def scenario(desk):
         desk.pending.append(("tracked", Update("plans")))
@@ -170,7 +172,7 @@ def test_a_deferred_call_lines_up_later():
 
 def test_a_used_up_pool_cannot_block_an_undo():
     app = App("undo")
-    calls = app.pool("calls", limit=1, window_ms=1000)
+    calls = app.pool("calls", limit=1, window=timedelta(seconds=1))
     spend = app.pool("spend", limit=100)
 
     def rules():
@@ -198,7 +200,11 @@ def test_a_used_up_pool_cannot_block_an_undo():
 @pytest.mark.parametrize("reusable", [True, False])
 def test_a_refused_undo_leaves_the_worker_free(reusable):
     app = App("refused")
-    pool = app.pool("sessions", limit=1, reusable=True) if reusable else app.pool("calls", limit=1, window_ms=5)
+    pool = (
+        app.pool("sessions", limit=1, reusable=True)
+        if reusable
+        else app.pool("calls", limit=1, window=timedelta(milliseconds=5))
+    )
 
     async def scenario(desk):
         desk.ask("A", lambda: [pool.take("p", 1)])
@@ -222,11 +228,11 @@ def test_a_refused_undo_leaves_the_worker_free(reusable):
 def test_a_call_waits_while_its_amount_is_negative(field):
     class Size(BaseModel):
         id: str
-        units: int
-        price: int
+        units: Live
+        price: Live
 
     app = App("sizes")
-    sizes = app.view("sizes", "id", Size, live=["units", "price"])
+    sizes = app.view("sizes", "id", Size)
     plain, priced = app.pool("plain", limit=10), app.pool("priced", over=sizes, price="price", limit="units")
     take = plain.take("p", sizes.live("p").units) if field == "units" else priced.take("p", 2)
 

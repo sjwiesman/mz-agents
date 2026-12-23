@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from mz_workflows import App, Continue, Ctx, Stop
+from mz_workflows import App, Continue, Ctx, HelperCtx, Stop
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.spans import Span
@@ -17,16 +17,17 @@ driver = app.view("a.driver", "id", Row)
 calls = []
 
 
+@app.loop(uses=[driver])
 async def page(ctx: Ctx, i: int, state: int, length: int) -> Continue[int] | Stop[int]:
     calls.append(i)
-    ctx.rows(driver).get(str(i))
-    ctx.rows(driver).get(str(i + 1))
+    ctx.read(driver, str(i))
+    ctx.read(driver, str(i + 1))
     return Stop(state + 1) if i + 1 == length else Continue(state + 1)
 
 
-@app.workflow(over=driver, reads=[driver], loops=[page])
+@app.workflow(over=driver, uses=[page])
 async def root(ctx: Ctx, row: Row) -> int:
-    return await ctx.loop("pages", init=0, inputs=row.qty, transition=page)
+    return await ctx.loop(page, init=0, inputs=row.qty or 0)
 
 
 def collect(batch_size=128):
@@ -73,7 +74,8 @@ async def send(target: str) -> str:
     return "sent"
 
 
-async def write(ctx: Ctx, i: int, state: int, mode: int) -> Stop[int]:
+@restricted.loop()
+async def write(ctx, i: int, state: int, mode: int) -> Stop[int]:
     if mode % 2:
         await ctx.commit(send, "k")
     else:
@@ -81,19 +83,20 @@ async def write(ctx: Ctx, i: int, state: int, mode: int) -> Stop[int]:
     return Stop(state)
 
 
-async def nest(ctx: Ctx, i: int, state: int, mode: int) -> Stop[int]:
-    return Stop(await ctx.loop("inner", init=0, inputs=mode, transition=write))
+@restricted.loop(uses=[write])
+async def nest(ctx, i: int, state: int, mode: int) -> Stop[int]:
+    return Stop(await ctx.loop(write, init=0, inputs=mode))
 
 
-@restricted.compute(loops=[write, nest])
-async def helper(ctx: Ctx, mode: int) -> int:
-    return await ctx.loop("outer", init=0, inputs=mode, transition=nest)
+@restricted.helper(uses=[nest])
+async def helper(ctx: HelperCtx, mode: int) -> int:
+    return await ctx.loop(nest, init=0, inputs=mode)
 
 
-@restricted.workflow(over=view, calls=[helper], maintain=[hold], commit=[send])
+@restricted.workflow(over=view, uses=[helper], maintain=[hold], commit=[send])
 async def caller(ctx: Ctx, row: Row) -> int:
     mode = row.qty or 0
-    return await (ctx.step if mode < 2 else ctx.compute)(helper, mode)
+    return await (ctx.freeze if mode < 2 else ctx.call)(helper, mode)
 
 
 @pytest.mark.parametrize("mode", range(4))
@@ -106,14 +109,57 @@ def test_read_only(mode):
         asyncio.run(evaluate(restricted, job, exchange))
 
 
+acting = App("acts")
+acting_rows = acting.view("a.v", "id", Row)
+
+
+@acting.action(key=str)
+async def mark(target: str) -> str:
+    return target
+
+
+@acting.loop()
+async def acts(ctx: Ctx, i: int, state: int, inputs: int) -> Stop[int]:
+    await ctx.commit(mark, "k")
+    return Stop(state)
+
+
+def test_a_loop_that_acts_needs_a_workflow():
+    with pytest.raises(ValueError, match="must ask for Ctx"):
+
+        @acting.loop(uses=[acts])
+        async def hides(ctx: HelperCtx, i: int, state: int, inputs: int) -> Stop[int]:
+            return Stop(state)
+
+    with pytest.raises(ValueError, match="only a workflow"):
+        acting.helper(uses=[acts])
+    with pytest.raises(ValueError, match="more access"):
+
+        @acting.helper()  # ty: ignore[invalid-argument-type]
+        async def greedy(ctx: Ctx) -> int:
+            return 0
+
+    @acting.workflow(over=acting_rows, uses=[acts], commit=[mark])
+    async def root(ctx: Ctx, row: Row) -> int:
+        return await ctx.loop(acts, init=0, inputs=0)
+
+    assert root.loops == {"acts": acts}
+
+
+def test_a_loop_brings_what_it_uses():
+    assert root.reads == (driver,) and root.inputs() == {"a.driver": driver}
+
+
 def test_no_capture():
     hidden = 7
+
+    app = App("capture")
 
     async def unsafe(ctx: Ctx, i: int, state: int, inputs: int) -> Stop[int]:
         return Stop(hidden)
 
     with pytest.raises(ValueError, match="captured"):
-        App("capture").compute(loops=[unsafe])(helper.body)
+        app.loop()(unsafe)
 
 
 def test_pin_loss_unwinds_a_parked_call():
@@ -126,10 +172,10 @@ def test_pin_loss_unwinds_a_parked_call():
     local = App("unwind")
     rows = local.view("a.v", "id", Row)
 
-    @local.workflow(over=rows, reads=[rows])
+    @local.workflow(over=rows, uses=[rows])
     async def read(ctx: Ctx, row: Row) -> bool:
         try:
-            return ctx.rows(rows).get("i") is None
+            return ctx.read(rows, "i") is None
         finally:
             finished.append(True)
 

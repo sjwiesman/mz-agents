@@ -2,10 +2,11 @@
 
 import asyncio
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
-from mz_workflows import App, Ctx, EffectFailed
+from mz_workflows import App, Ctx, EffectFailed, HelperCtx
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.codec import Update
@@ -44,9 +45,11 @@ def test_single_program_interleaved_reads():
     orders = app.view("orders", "id", Order)
     rates = app.view("rates", "zone", Rate)
 
-    @app.workflow(over=orders, reads=[rates])
+    @app.workflow(over=orders, uses=[rates])
     async def work(ctx: Ctx, order: Order) -> int:
-        return ctx.rows(rates)[order.zone].price
+        rate = ctx.read(rates, order.zone)
+        assert rate
+        return rate.price
 
     async def run():
         async with server(program(2), INPUTS) as db:
@@ -103,7 +106,7 @@ class Capture(Relay):
 def test_mixed_wait_at_pin(missing):
     app = App("waits")
     orders = app.view("orders", "id", Order)
-    cap = app.pool("lookup", limit=10, window_ms=1000)
+    cap = app.pool("lookup", limit=10, window=timedelta(seconds=1))
 
     @app.action(key=str)
     async def buy(name: str) -> str:
@@ -113,11 +116,11 @@ def test_mixed_wait_at_pin(missing):
     async def ask(zone: str) -> str:
         return zone
 
-    @app.workflow(over=orders, commit=[buy], observes=[ask])
+    @app.workflow(over=orders, uses=[ask], commit=[buy])
     async def work(ctx: Ctx, order: Order) -> str:
         a = ctx.commit(buy, "a")
         b = ctx.commit(buy, "b")
-        obs = ctx.observe(ask, order.zone)
+        obs = ctx.call(ask, order.zone)
         try:
             await ctx.all(b, obs, a, b, obs)
         except EffectFailed:
@@ -305,15 +308,17 @@ def test_step_and_reactive_call_at_stalled_pin(warm):
     orders = app.view("orders", "id", Order)
     rates = app.view("rates", "zone", Rate)
 
-    @app.compute(reads=[rates])
-    async def rate(ctx: Ctx, zone: str) -> int:
-        return ctx.rows(rates)[zone].price
+    @app.helper(uses=[rates])
+    async def rate(ctx: HelperCtx, zone: str) -> int:
+        found = ctx.read(rates, zone)
+        assert found
+        return found.price
 
-    @app.workflow(over=orders, calls=[rate])
+    @app.workflow(over=orders, uses=[rate])
     async def work(ctx: Ctx, order: Order) -> int:
         if not order.boxes:
-            return await ctx.compute(rate, order.zone)
-        return await ctx.step(rate, order.zone) + await ctx.compute(rate, order.zone)
+            return await ctx.call(rate, order.zone)
+        return await ctx.freeze(rate, order.zone) + await ctx.call(rate, order.zone)
 
     job = pb.Invoke(fn="work", owner="work:1", args='{"boxes":1,"zone":"west"}')
 

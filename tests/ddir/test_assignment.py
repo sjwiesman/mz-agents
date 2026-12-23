@@ -1,6 +1,7 @@
 """Compare DDIR matching to an oldest-waiting-first queue."""
 
 import asyncio
+from datetime import timedelta
 from random import Random
 
 import pytest
@@ -214,7 +215,7 @@ def test_reserved_usage(usage, charged):
 
     async def run():
         app = App("usage")
-        limits = {name: app.pool(name, limit=10, window_ms=20) for name in ("fixed", "metered")}
+        limits = {name: app.pool(name, limit=10, window=timedelta(milliseconds=20)) for name in ("fixed", "metered")}
 
         policy = call_policy([limits["fixed"].take("A", 5), limits["metered"].take("A", 5, estimate=True)])
         spent = (

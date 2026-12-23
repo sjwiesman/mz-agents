@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import defaultdict
+from datetime import timedelta
 
 from pydantic import BaseModel, PositiveInt
 
@@ -16,7 +17,7 @@ class Job(BaseModel):
 app = App("renders")
 jobs = app.view("app.jobs", "key", Job)
 farm = app.pool("gpus", limit=4, reusable=True)
-failures = app.counter("failures", window_ms=5_000)
+failures = app.counter("failures", window=timedelta(seconds=5))
 
 # The demo's render farm stands in for an external service. A job runs until
 # the demo sets its result.

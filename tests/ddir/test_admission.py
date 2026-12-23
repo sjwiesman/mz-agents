@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
-from mz_workflows import App, Ctx, Until, wait_for
+from mz_workflows import App, Ctx, Live, Proposal, ReadCtx, Review, wait_for
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.server import server
 from mz_workflows.sdk import worker
@@ -16,6 +16,10 @@ from research.ddir.direct import INPUTS, program
 from tests.ddir.desk import drive
 from tests.ddir.test_quote import Order, Rate, running, wait
 from tests.sdk.test_finalize import application, contract
+
+
+class LiveRate(BaseModel):
+    price: Live
 
 
 @pytest.mark.parametrize("edit", ["replace", "delete", "readiness"])
@@ -26,11 +30,12 @@ def test_aba_before_binding(mz, monkeypatch, edit):
         rates = app.view("app.rates", "zone", Rate, readiness="app.coverage")
         calls = []
 
-        @app.workflow(over=orders, reads=[rates], final=True)
-        async def issue(ctx: Ctx, order: Order) -> int:
-            rate = ctx.rows(rates)[order.zone]
+        @app.decision(over=orders, uses=[rates])
+        def issue(ctx: ReadCtx, order: Order) -> Proposal[int]:
+            rate = ctx.read(rates, order.zone)
+            assert rate
             calls.append(rate.price)
-            return ctx.finalize(rate.price)
+            return Proposal(rate.price)
 
         ready = asyncio.Event()
         release = asyncio.Event()
@@ -66,17 +71,17 @@ def test_a_waiting_decision_reruns_only_for_what_it_read(mz):
     async def run():
         app = App("limit")
         orders = app.view("app.orders", "id", Order)
-        rates = app.view("app.rates", "zone", Rate, live=["price"])
+        rates = app.view("app.rates", "zone", LiveRate)
         stop = datetime.now(UTC) + timedelta(seconds=6)
         calls = []
 
         def cheap(order: Order):
             yield wait_for(rates.live(order.zone).price <= 3)
 
-        @app.workflow(over=orders, final=True, rules=cheap)
-        async def buy(ctx: Ctx, order: Order) -> str:
+        @app.decision(over=orders, rules=cheap)
+        def buy(ctx: ReadCtx, order: Order) -> Proposal[str]:
             calls.append((order.zone, order.boxes))
-            return ctx.finalize(f"bought {order.boxes}", otherwise="late", deadline=stop)
+            return Proposal(f"bought {order.boxes}", otherwise="late", deadline=stop)
 
         async with running(mz, app) as db:
             db.execute("INSERT INTO app.orders VALUES ('B9',1,'East')")
@@ -113,9 +118,9 @@ def test_a_waiting_request_can_be_queried(mz):
         def take(order: Order):
             yield seats.take(order.zone, order.boxes)
 
-        @app.workflow(over=orders, final=True, rules=take, wait=True)
-        async def sell(ctx: Ctx, order: Order) -> str:
-            return ctx.finalize("sold", otherwise="late")
+        @app.decision(over=orders, rules=take, wait=True)
+        def sell(ctx: ReadCtx, order: Order) -> Proposal[str]:
+            return Proposal("sold", otherwise="late")
 
         async with running(mz, app) as db:
             await wait(db, "SELECT row_key FROM mw.final_outputs", [("A17",)])
@@ -134,15 +139,15 @@ def test_an_empty_pool_is_hidden_without_a_price(mz):
     async def run():
         app = App("empty")
         orders = app.view("app.orders", "id", Order)
-        rates = app.view("app.rates", "zone", Rate, live=["price"])
+        rates = app.view("app.rates", "zone", LiveRate)
         room = app.pool("room", over=rates, limit=10, price="price")
 
         def empty(order: Order):
             yield wait_for(room.left(order.zone) >= 10)
 
-        @app.workflow(over=orders, final=True, rules=empty)
-        async def check(ctx: Ctx, order: Order) -> str:
-            return ctx.finalize("empty", otherwise="late")
+        @app.decision(over=orders, rules=empty)
+        def check(ctx: ReadCtx, order: Order) -> Proposal[str]:
+            return Proposal("empty", otherwise="late")
 
         def negative(db):
             db.execute("UPDATE app.rates SET price=-1 WHERE zone='West'")
@@ -166,7 +171,7 @@ def test_a_waiting_undo_names_its_pool(mz):
     async def run():
         app = App("undo")
         orders = app.view("app.orders", "id", Order)
-        calls = app.pool("calls", limit=1, window_ms=3000)
+        calls = app.pool("calls", limit=1, window=timedelta(seconds=3))
 
         @app.action(key=lambda zone: zone, rules=lambda zone: [calls.take("p", 1)])
         async def hold(zone: str) -> str:
@@ -208,10 +213,12 @@ def test_an_unanswered_review_expires(mz):
         orders = app.view("app.orders", "id", Order)
         votes = app.view("app.votes", "id", Vote)
 
-        @app.workflow(over=orders, reads=[votes], final=True)
-        async def ship(ctx: Ctx, order: Order) -> str:
-            review = Until(votes, accept="yes", release={"no": "refused", "expired": "expired"}, timeout_ms=2000)
-            return ctx.finalize("shipped", pending=review)
+        @app.decision(over=orders, uses=[votes])
+        def ship(ctx: ReadCtx, order: Order) -> Proposal[str]:
+            review = Review(
+                votes, accept="yes", release={"no": "refused", "expired": "expired"}, timeout=timedelta(seconds=2)
+            )
+            return Proposal("shipped", review=review)
 
         async with running(mz, app, extra=tables) as db:
             await wait(db, "SELECT status FROM mw.final_bindings", [("pending",)])
@@ -252,22 +259,22 @@ def test_a_drain_waits_for_readers_of_a_decision(mz):
         id: str
 
     class Gate(BaseModel):
-        open: int
+        open: Live
 
     app = App("chain")
     steps = app.view("app.steps", "id", Step)
-    gates = app.view("app.gates", "id", Gate, live=["open"])
+    gates = app.view("app.gates", "id", Gate)
 
     def opened(step: Step):
         yield wait_for(gates.live(step.id).open >= 1)
 
-    @app.workflow(over=steps, final=True, rules=opened)
-    async def first(ctx: Ctx, step: Step) -> int:
-        return ctx.finalize(1, otherwise=0)
+    @app.decision(over=steps, rules=opened)
+    def first(ctx: ReadCtx, step: Step) -> Proposal[int]:
+        return Proposal(1, otherwise=0)
 
-    @app.workflow(over=steps, reads=[first])
+    @app.workflow(over=steps, uses=[first])
     async def second(ctx: Ctx, step: Step) -> int:
-        return ctx.rows(first).get(step.id, 0) + 1
+        return (ctx.read(first, step.id) or 0) + 1
 
     def setup(db):
         db.execute("CREATE TABLE app.steps(id text)")
@@ -378,7 +385,7 @@ def test_source_projections(mz):
     from tests.sdk.test_resolution import Item
 
     app, _ = application(contract)
-    inventory = app.view("app.inventory", "id", Item, live=["units", "price"])
+    inventory = app.view("app.inventory", "id", Item)
     app.pool("stock", over=inventory, limit="units", price="price")
     with scratch(mz) as db:
         db.execute("CREATE SCHEMA app")

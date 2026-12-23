@@ -1,5 +1,7 @@
 """Reserve stock locally and reconcile when a warehouse applies a purchase."""
 
+from datetime import timedelta
+
 from pydantic import BaseModel, PositiveInt
 
 from mz_workflows import App, Ctx, EffectFailed
@@ -18,7 +20,7 @@ orders = app.view("app.orders", "id", Order)
 warehouse = {"drive": 10}
 
 
-@app.observable(ttl_ms=30_000)
+@app.observable(ttl=timedelta(seconds=30))
 async def available(sku: str) -> int:
     return warehouse[sku]
 

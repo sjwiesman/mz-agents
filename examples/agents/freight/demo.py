@@ -2,7 +2,6 @@
 
 import asyncio
 
-from examples.agents import provider
 from examples.agents.freight.app import app
 from examples.sandbox import sandbox
 
@@ -101,5 +100,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    provider.api_key()
     asyncio.run(main())

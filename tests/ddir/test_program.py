@@ -4,6 +4,7 @@ import asyncio
 import re
 import subprocess
 from collections import Counter
+from datetime import timedelta
 
 import pytest
 
@@ -281,8 +282,8 @@ def test_requests_share_one_ticket_and_preserve_json():
 
     app = App("quotes")
     driver = app.view("orders", "id", Order)
-    cap = app.pool("cap", limit=10, window_ms=500)
-    fixed = app.pool("fixed", limit=10, window_ms=500)
+    cap = app.pool("cap", limit=10, window=timedelta(milliseconds=500))
+    fixed = app.pool("fixed", limit=10, window=timedelta(milliseconds=500))
 
     @app.action(key=lambda _: "k", rules=lambda value: [cap.take("A", 2, estimate=True), fixed.take("A", 3)])
     async def hold(value: str) -> str:
@@ -292,10 +293,10 @@ def test_requests_share_one_ticket_and_preserve_json():
     async def ask(zone: str) -> str:
         return zone
 
-    @app.workflow(over=driver, commit=[hold], observes=[ask])
+    @app.workflow(over=driver, uses=[ask], commit=[hold])
     async def quote(ctx: Ctx, row: Order) -> str:
         ctx.commit(hold, "null")
-        return await ctx.observe(ask, row.zone)
+        return await ctx.call(ask, row.zone)
 
     relay = Relay(app, pb.Invoke(owner="quote:A", fn="quote", args='{"boxes":1,"zone":"西"}'))
     asyncio.run(relay.run())

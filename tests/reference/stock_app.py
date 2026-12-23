@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, Field, PositiveInt
 
-from mz_workflows import App, Continue, Ctx, EffectFailed, Stop
+from mz_workflows import App, Continue, Ctx, EffectFailed, Live, Stop
 from mz_workflows.saga import Saga
 
 
@@ -21,10 +21,10 @@ app = App("stock-test")
 
 
 class Inventory(BaseModel):
-    supply: int
+    supply: Live
 
 
-inventory = app.view("app.inventory", "sku", Inventory, live=["supply"])
+inventory = app.view("app.inventory", "sku", Inventory)
 supply = app.pool("stock", over=inventory, limit="supply")
 
 
@@ -51,9 +51,9 @@ orders = app.view("app.orders", "id", Order)
 blocks = app.view("app.blocks", "id", Cart)
 
 
-@app.workflow(over=orders, reads=[blocks], maintain=[stock], commit=[stock])
+@app.workflow(over=orders, uses=[blocks], maintain=[stock], commit=[stock])
 async def fulfill(ctx: Ctx, order: Order) -> str:
-    if ctx.rows(blocks).get(order.cart.id):
+    if ctx.read(blocks, order.cart.id):
         return "blocked"
     try:
         if order.paid:
@@ -89,6 +89,7 @@ async def ship(saga: Saga, cart: Cart) -> str:
 lots = app.view("app.lots", "id", Cart)
 
 
+@app.loop()
 async def line(ctx: Ctx, i: int, state: int, cart: Cart) -> Continue[int] | Stop[int]:
     sku = sorted(cart.items)[i]
     part = Cart(id=f"{cart.id}/{sku}", items={sku: cart.items[sku]})
@@ -100,6 +101,6 @@ async def line(ctx: Ctx, i: int, state: int, cart: Cart) -> Continue[int] | Stop
     return Stop(state) if i + 1 == len(cart.items) else Continue(state)
 
 
-@app.workflow(over=lots, maintain=[stock], loops=[line])
+@app.workflow(over=lots, uses=[line], maintain=[stock])
 async def pick(ctx: Ctx, cart: Cart) -> int:
-    return await ctx.loop("lines", init=0, inputs=cart, transition=line)
+    return await ctx.loop(line, init=0, inputs=cart)

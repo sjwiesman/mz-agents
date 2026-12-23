@@ -100,7 +100,7 @@ def test_saga_provenance_and_refusal():
     app = App("commands")
     commands = app.view("app.commands", "id", Command)
     calls = []
-    shared = app.pool("shared", limit=10, window_ms=1000)
+    shared = app.pool("shared", limit=10, window=timedelta(seconds=1))
 
     @app.action(key=str, rules=lambda name: [shared.take(name, len(name))])
     async def provision(name: str) -> int:

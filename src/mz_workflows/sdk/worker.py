@@ -4,16 +4,32 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast, overload
 
 from greenlet import getcurrent, greenlet
+from pydantic import BaseModel
 from websockets.asyncio.client import connect
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import MAX_BATCH, MAX_FACTS, VERSION, ProtocolError, decode, reply
-from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, Function, View, encode
-from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, integer
+from mz_workflows.sdk.app import (
+    Action,
+    ActionCtx,
+    App,
+    Decision,
+    EffectFailed,
+    Function,
+    Helper,
+    Loop,
+    View,
+    Workflow,
+    encode,
+)
+from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, integer, milliseconds
 from mz_workflows.sdk.spans import MAX_DEPTH, SPAN, Boundary, Continue, Span, Stop, scope
+
+if TYPE_CHECKING:
+    from mz_workflows.agents.tools import Effects
 
 Exchange = Callable[[pb.Batch], Awaitable[pb.Frame | None]]
 
@@ -22,21 +38,39 @@ class _Blocked(BaseException):
     pass
 
 
-@dataclass(frozen=True)
-class Until[T]:
-    """The first matching outcome keyed by admission ID accepts or releases the pending result.
+_UNSET: Any = object()
 
-    With timeout_ms the engine gives up that long after it admits the result, and publishes the
+
+@dataclass(frozen=True)
+class Review[T]:
+    """The first matching outcome keyed by admission ID accepts or releases the proposed value.
+
+    With a timeout the engine gives up that long after it admits the value, and publishes the
     one released for the label expired. A vote at that same moment comes too late.
     """
 
     view: View
     accept: str
     release: dict[str, T]
-    timeout_ms: int | None = None
+    timeout: timedelta | None = None
+
+    @property
+    def timeout_ms(self) -> int | None:
+        return None if self.timeout is None else milliseconds(self.timeout)
 
 
-_UNSET = object()
+@dataclass(frozen=True)
+class Proposal[T]:
+    """Return this from a decision whose rules or reviewer have a say.
+
+    The engine publishes otherwise if a rule refuses the value. A decision still waiting for
+    its rules at the deadline gets otherwise too.
+    """
+
+    value: T
+    otherwise: T = _UNSET
+    review: Review[T] | None = None
+    deadline: datetime | None = None
 
 
 def epoch_ms(when: datetime) -> int:
@@ -46,53 +80,13 @@ def epoch_ms(when: datetime) -> int:
     return -((datetime(1970, 1, 1, tzinfo=UTC) - when.astimezone(UTC)) // timedelta(milliseconds=1))
 
 
-@dataclass(frozen=True)
-class _Final:
-    value: Any
-    otherwise: Any
-    pending: Until | None
-    deadline_ms: int | None = None
-
-
-class Rows:
-    def __init__(self, ctx: "Ctx", source: View | Function):
-        self.ctx, self.source = ctx, source
-
-    def get(self, key: str, default=None):
-        if not isinstance(key, str):
-            raise TypeError("keys must be text")
-        source = self.source
-        name = source.name if isinstance(source, View) else source.source
-        values = self.ctx.reads.get((name, key))
-        if values is None:
-            query = pb.Fetch(fn=self.ctx.fn.name, source=name, key=key)
-            values = self.ctx.batch.ask(pb.Fact(fetch=query)).values
-            self.ctx.remember(self.ctx.reads, (name, key), values)
-        else:
-            self.ctx.batch.emit(pb.Fact(reread=values.read_id))
-        if values.blocked:
-            raise _Blocked()
-        if not values.HasField("payload"):
-            return default
-        if isinstance(source, View):
-            return source.model.model_validate_json(values.payload, strict=True)
-        return (source.element or source.result).validate_json(values.payload, strict=True)
-
-    def __getitem__(self, key: str):
-        missing = object()
-        result = self.get(key, missing)
-        if result is missing:
-            raise KeyError(key)
-        return result
-
-
 class EffectHandle[R]:
     """A declaration can be awaited repeatedly within the same execution."""
 
     def __init__(
         self,
-        ctx: "Ctx",
-        action: Action[Any, R] | Observable[R],
+        ctx: "HelperCtx",
+        action: Action[Any, R] | Observable[..., R],
         request: pb.Query | pb.Fact,
     ):
         self.query = request if isinstance(request, pb.Query) else None
@@ -100,8 +94,21 @@ class EffectHandle[R]:
         self.ctx, self.action = ctx, action
         self.answer: pb.Answer | None = None
 
+    @classmethod
+    def answered(cls, ctx: "HelperCtx", action: Action[Any, R], answer: pb.Answer) -> "EffectHandle[R]":
+        """A handle for something an earlier step of the same loop already declared and awaited."""
+        handle = cls.__new__(cls)
+        handle.query, handle.id, handle.ctx, handle.action, handle.answer = None, -1, ctx, action, answer
+        return handle
+
     def __await__(self):
         return self._one().__await__()
+
+    def value(self) -> R:
+        assert self.answer
+        if self.answer.HasField("refusal"):
+            raise (ObservationFailed if self.query else EffectFailed)(self.answer.refusal)
+        return self.action.result.validate_json(self.answer.result, strict=True)
 
     async def _one(self) -> R:
         return (await self.ctx.all(self))[0]
@@ -138,7 +145,11 @@ class Batch:
         return answer
 
 
-class Ctx:
+class ReadCtx:
+    """What every function can do."""
+
+    access: ClassVar[int] = 0
+
     def __init__(self, fn: Function, raw: str, read_at: int, batch: Batch, span: Span | None = None):
         self.fn, self.raw, self.span = fn, raw, span
         self.batch = batch
@@ -147,6 +158,7 @@ class Ctx:
         self.reads: dict[tuple[str, str], pb.Values] = {}
         self.computed: dict[tuple[str, str], tuple[pb.Reference, str]] = {}
         self.end = pb.End(suspended=True)
+        self.effects: Effects | None = None
 
     @staticmethod
     def remember(cache: dict, key, value):
@@ -154,180 +166,129 @@ class Ctx:
             del cache[next(iter(cache))]
         cache[key] = value
 
+    @overload
+    def read[M: BaseModel](self, source: View[M], key: str) -> M | None: ...
+    @overload
+    def read[R](self, source: Workflow[R] | Decision[R], key: str) -> R | None: ...
+    def read(self, source: Any, key: str) -> Any:
+        """The row of a view or the result of another workflow at this key, or None if there is none.
+
+        The function runs again when the answer changes. Reading a workflow that has a row for
+        the key but no result yet waits for the result.
+        """
+        if not isinstance(key, str):
+            raise TypeError("keys must be text")
+        if not any(source is v for v in self.fn.reads):
+            raise ProtocolError(f"undeclared view: add {getattr(source, 'name', source)!r} to uses=")
+        name = source.name if isinstance(source, View) else source.source
+        values = self.reads.get((name, key))
+        if values is None:
+            query = pb.Fetch(fn=self.fn.name, source=name, key=key)
+            values = self.batch.ask(pb.Fact(fetch=query)).values
+            self.remember(self.reads, (name, key), values)
+        else:
+            self.batch.emit(pb.Fact(reread=values.read_id))
+        if values.blocked:
+            raise _Blocked()
+        if not values.HasField("payload"):
+            return None
+        if isinstance(source, View):
+            return source.model.model_validate_json(values.payload, strict=True)
+        return (source.element or source.result).validate_json(values.payload, strict=True)
+
+
+class HelperCtx(ReadCtx):
+    """What helpers and loops can do. They read and ask, and change nothing."""
+
+    access: ClassVar[int] = 1
+
     @property
     def read_at(self) -> int:
+        """The time of this execution in milliseconds. Use sleep_until to react to a later time."""
         if self.fn.final:
-            raise ProtocolError("final workflows cannot depend on the clock")
+            raise ProtocolError("a decision cannot depend on the clock")
         return self._read_at
 
-    def finalize[T](
-        self,
-        value: T,
-        *,
-        otherwise: Any = _UNSET,
-        pending: Until | None = None,
-        deadline: datetime | None = None,
-    ) -> T:
-        """Return this marker directly from a final workflow. The runtime supplies the keys.
+    def call[**P, R](self, fn: Helper[P, R] | Observable[P, R], *args: P.args, **kwargs: P.kwargs) -> Awaitable[R]:
+        """Ask a helper, an observable or an agent. The answer stays current.
 
-        The engine publishes otherwise if a rule refuses the value. A decision still waiting for
-        its rules at the deadline gets otherwise too.
+        An observable starts only once it is awaited. Pass several to ctx.all to ask them at once.
         """
-        if not self.fn.final:
-            raise ProtocolError("finalize requires a final workflow")
-        if (otherwise is not _UNSET) != (self.fn.rules.policy is not None):
-            raise ProtocolError("otherwise is required exactly when the workflow has rules")
-        if deadline is not None and self.fn.rules.policy is None:
-            raise ProtocolError("a deadline needs rules to wait for")
-        if pending is not None and (
-            not isinstance(pending, Until)
-            or not isinstance(pending.view, View)
-            or not isinstance(pending.release, dict)
-            or self.fn.inputs().get(pending.view.name) is not pending.view
-            or not self.fn.allows_pending(pending.view.name, pending.accept, pending.release, pending.timeout_ms)
-        ):
-            raise ProtocolError(
-                "expected Until with a declared outcome view and distinct labels on a single final decision, "
-                "and a result for expired if it has a timeout"
-            )
-        # Any time in the past means the same thing, and zero on the wire means no deadline.
-        deadline_ms = None if deadline is None else max(epoch_ms(deadline), 1)
-        return cast(T, _Final(value, otherwise, pending, deadline_ms))
+        if kwargs:
+            raise TypeError("pass arguments by position, so equal calls are equal questions")
+        if isinstance(fn, Observable):
+            if not any(fn is o for o in self.fn.observes):
+                raise ProtocolError(f"unauthorized observation: add {fn.name} to uses=")
+            return EffectHandle(self, fn, pb.Query(name=fn.name, args=encode(fn.args, args)))
+        return fn.body(self, *args) if fn.step else self._call(fn, args, step=False)
 
-    async def sleep_until(self, when: datetime) -> None:
-        if not self.fn.driver:
-            raise ProtocolError("sleep_until requires a workflow")
-        deadline = epoch_ms(when)
-        if self.read_at < deadline:
-            self.end.deadline_ms = deadline
-            raise _Blocked()
+    async def all(self, *handles: Awaitable) -> tuple:
+        """Wait for several observables or actions at once and return their answers in order.
 
-    def maintain[T, R](
-        self, action: Action[T, R], value: T, *, promote_after: timedelta | None = None
-    ) -> EffectHandle[R]:
-        delay = None
-        if promote_after is not None:
-            if not self.fn.allows(action, "commit"):
-                raise ProtocolError("promotion requires commit authority")
-            delay = integer(-((-promote_after) // timedelta(milliseconds=1)), minimum=1)
-        return self._declare("maintain", action, value, delay)
-
-    def commit[T, R](self, action: Action[T, R], value: T) -> EffectHandle[R]:
-        return self._declare("commit", action, value)
-
-    def _declare[T, R](self, kind: str, action: Action[T, R], value: T, delay: int | None = None) -> EffectHandle[R]:
-        if not self.fn.allows(action, kind):
-            raise ProtocolError(f"unauthorized {kind}")
-        raw = encode(action.payload, value)
-        declaration = pb.Declaration(action=action.name, payload=raw, kind=kind, promote_after_ms=delay)
-        return EffectHandle(self, action, pb.Fact(declare=declaration))
-
-    def observe[R](self, fn: Observable[R], *args: Any) -> EffectHandle[R]:
-        if fn not in self.fn.observes:
-            raise ProtocolError("unauthorized observation")
-        return EffectHandle(self, fn, pb.Query(name=fn.name, args=encode(fn.args, args)))
-
-    async def step(self, fn: Function, *args: Any) -> Any:
-        if not self.fn.driver or fn not in self.fn.calls:
-            raise ProtocolError("step requires an authorized workflow call")
-        return await self._call(fn, args, step=True)
-
-    async def all(self, *handles: EffectHandle) -> tuple:
+        Raises the first refusal in argument order once all the answers have arrived.
+        """
         effects = {}
         queries = {}
         for h in handles:
+            if not isinstance(h, EffectHandle):
+                raise TypeError("ctx.all takes observables and actions. Await helpers and agents one at a time")
             if h.ctx is not self:
                 raise ProtocolError("handle belongs to a different execution")
+            if h.answer:
+                continue
             if isinstance(h.query, pb.Query):
                 queries[h.query.name, h.query.args] = h.query
             else:
                 effects[h.id] = h
-        if not handles:
-            return ()
-        fetch = pb.Fetch(fn=self.fn.name, effects=effects, observations=queries.values())
-        values = self.batch.ask(pb.Fact(fetch=fetch)).values
-        answers = dict(zip(effects, values.answers, strict=True))
-        observations = dict(zip(queries, values.observations, strict=True))
-        if any(not a.WhichOneof("terminal") for a in (*answers.values(), *observations.values())):
-            raise _Blocked()
-        results = []
-        for h in handles:
-            query = h.query
-            answer = observations[query.name, query.args] if isinstance(query, pb.Query) else answers[h.id]
-            h.answer = answer
-            if answer.HasField("refusal"):
-                raise (ObservationFailed if not h.id else EffectFailed)(answer.refusal)
-            results.append(h.action.result.validate_json(answer.result, strict=True))
-        return tuple(results)
+        known = cast(tuple[EffectHandle, ...], handles)
+        if effects or queries:
+            fetch = pb.Fetch(fn=self.fn.name, effects=effects, observations=queries.values())
+            values = self.batch.ask(pb.Fact(fetch=fetch)).values
+            answers = dict(zip(effects, values.answers, strict=True))
+            observations = dict(zip(queries, values.observations, strict=True))
+            if any(not a.WhichOneof("terminal") for a in (*answers.values(), *observations.values())):
+                raise _Blocked()
+            for h in known:
+                if not h.answer:
+                    query = h.query
+                    h.answer = observations[query.name, query.args] if isinstance(query, pb.Query) else answers[h.id]
+        return tuple(h.value() for h in known)
 
-    def rows(self, view: View | Function) -> Rows:
-        if not any(view is v for v in self.fn.reads):
-            raise ProtocolError("undeclared view")
-        return Rows(self, view)
+    async def loop[S, I](self, fn: Loop[S, I], *, init: S, inputs: I, name: str | None = None) -> S:
+        """Run the loop until it stops and return its last state.
 
-    async def loop(self, name: str, *, init: Any, inputs: Any, transition: Callable) -> Any:
-        """Run consecutive power-of-two ranges until the first Stop."""
-        callback = getattr(transition, "__name__", None)
-        spec = self.fn.loops.get(callback)
-        if not isinstance(callback, str) or spec is None or spec.body is not transition:
-            raise ProtocolError("undeclared transition")
+        Only the steps after a change run again. Name each use to run the same loop twice.
+        """
+        name = fn.name if name is None else name
+        if self.fn.loops.get(fn.name) is not fn:
+            raise ProtocolError(f"undeclared loop: add {fn.name} to uses=")
         if not isinstance(name, str) or not name or name in self.names:
             raise ValueError("expected a unique nonempty loop name")
         self.names.add(name)
         path, depth = scope(SPAN if self.span else self.fn.name, self.raw, self.fn.driver is not None)
         if depth > MAX_DEPTH:
             raise ValueError("loop nesting limit exceeded")
-        initial = encode(spec.state, init)
-        span = Span(self.fn.name, callback, path, name, initial, encode(spec.inputs, inputs), depth, 0, 1, initial)
+        initial = encode(fn.state, init)
+        span = Span(self.fn.name, fn.name, path, name, initial, encode(fn.inputs, inputs), depth, 0, 1, initial)
         while True:
             boundary = await self._span(span)
             if boundary is None:
                 raise _Blocked()
             if boundary.stopped:
-                return spec.state.validate_json(boundary.state, strict=True)
+                return fn.state.validate_json(boundary.state, strict=True)
             span = span.following(boundary)
 
     async def _span(self, span: Span) -> Boundary | None:
+        # Consecutive ranges double in width, so a change reruns few of them.
         raw = span.encode()
         found = self.batch.ask(pb.Fact(lookup=pb.Lookup(caller=self.fn.name, fn=SPAN, args=raw))).found
         if found.HasField("result"):
             return Boundary.decode(found.result)
         return await Ctx(self.fn, raw, self._read_at, self.batch, span).range()
 
-    async def range(self) -> Boundary | None:
-        span = self.span
-        assert span
-        answer = None
-        if self.batch.remaining == 0 and (span.width > 1 or self.batch.count):
-            self.end.gap = True
-        elif span.width == 1:
-            self.batch.remaining = max(0, self.batch.remaining - 1)
-            spec = self.fn.loops[span.transition]
-            state = spec.state.validate_json(span.state, strict=True)
-            inputs = spec.inputs.validate_json(span.inputs, strict=True)
-            try:
-                control = await spec.body(self, span.lo, state, inputs)
-            except _Blocked:
-                pass
-            else:
-                if type(control) not in (Continue, Stop):
-                    raise ValueError("a transition must return Continue or Stop")
-                answer = Boundary(isinstance(control, Stop), span.lo + 1, encode(spec.state, control.state))
-                self.end.transition.CopyFrom(pb.Transition(stopped=answer.stopped, end=answer.end, state=answer.state))
-        else:
-            answer = await self._span(span.half())
-            if answer and not answer.stopped:
-                answer = await self._span(span.half(answer))
-            self.end.composed = answer is not None
-        self.batch.emit(pb.Fact(end=self.end))
-        return answer
-
-    async def compute(self, fn: Function, *args: Any) -> Any:
-        return await self._call(fn, args, step=False)
-
     async def _call(self, fn: Function, args: tuple, *, step: bool) -> Any:
         if fn not in self.fn.calls:
-            raise ProtocolError("undeclared compute")
+            raise ProtocolError(f"undeclared call: add {fn.name} to uses=")
         raw = encode(fn.args, args)
         key = (fn.name, raw)
         if not step and key in self.computed:
@@ -349,30 +310,130 @@ class Ctx:
                 self.remember(self.computed, key, (found.reference, value))
         return fn.result.validate_json(value, strict=True)
 
+
+class Ctx(HelperCtx):
+    """What a workflow can do. It can also change things."""
+
+    access: ClassVar[int] = 2
+
+    async def freeze[**P, R](self, fn: Helper[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+        """Keep the first valid answer of a helper or a read-only agent. Later changes no longer reach it."""
+        if kwargs:
+            raise TypeError("pass arguments by position, so equal calls are equal questions")
+        if not self.fn.driver or fn not in self.fn.calls:
+            raise ProtocolError("freeze needs a workflow and a helper or read-only agent listed in uses=")
+        return await self._call(fn, args, step=True)
+
+    def maintain[T, R](
+        self, action: Action[T, R], value: T, *, promote_after: timedelta | None = None
+    ) -> EffectHandle[R]:
+        """Keep this true for as long as the workflow asks for it. Await it if you need the receipt."""
+        delay = None
+        if promote_after is not None:
+            if not self.fn.allows(action, "commit"):
+                raise ProtocolError("promotion requires commit authority")
+            delay = integer(-((-promote_after) // timedelta(milliseconds=1)), minimum=1)
+        return self._declare("maintain", action, value, delay)
+
+    def commit[T, R](self, action: Action[T, R], value: T) -> EffectHandle[R]:
+        """Do this once, for good. Await it if you need the receipt."""
+        return self._declare("commit", action, value)
+
+    def _declare[T, R](self, kind: str, action: Action[T, R], value: T, delay: int | None = None) -> EffectHandle[R]:
+        if not self.fn.allows(action, kind) or (self.span and not self.fn.loops[self.span.transition].acts):
+            raise ProtocolError(f"unauthorized {kind}")
+        raw = encode(action.payload, value)
+
+        def declare() -> EffectHandle[R]:
+            declaration = pb.Declaration(action=action.name, payload=raw, kind=kind, promote_after_ms=delay)
+            return EffectHandle(self, action, pb.Fact(declare=declaration))
+
+        return self.effects.declare(self, action, kind, raw, declare) if self.effects else declare()
+
+    async def sleep_until(self, when: datetime) -> None:
+        """Continue at this time. What the workflow asked for before it sleeps goes ahead."""
+        if not self.fn.driver:
+            raise ProtocolError("sleep_until requires a workflow")
+        deadline = epoch_ms(when)
+        if self.read_at < deadline:
+            self.end.deadline_ms = deadline
+            raise _Blocked()
+
+    def _final(self, returned: Any) -> tuple[str, pb.Final]:
+        """The wire form of a decision. The runtime supplies the keys."""
+        fn = self.fn
+        proposal = returned if isinstance(returned, Proposal) else Proposal(returned)
+        if (proposal.otherwise is not _UNSET) != (fn.rules.policy is not None):
+            raise ProtocolError("return a Proposal with otherwise exactly when the decision has rules")
+        if proposal.deadline is not None and fn.rules.policy is None:
+            raise ProtocolError("a deadline needs rules to wait for")
+        review = proposal.review
+        if review is not None and (
+            not isinstance(review, Review)
+            or not isinstance(review.view, View)
+            or not isinstance(review.release, dict)
+            or fn.inputs().get(review.view.name) is not review.view
+            or not fn.allows_pending(review.view.name, review.accept, review.release, review.timeout_ms)
+        ):
+            raise ProtocolError(
+                "expected a Review with an outcome view listed in uses= and distinct labels on a decision "
+                "without a page, and a result for expired if it has a timeout"
+            )
+        raw = encode(fn.result, proposal.value)
+        final = pb.Final(result=raw)
+        if proposal.otherwise is not _UNSET:
+            final.otherwise = encode(fn.result, proposal.otherwise)
+        if proposal.deadline is not None:
+            # Any time in the past means the same thing, and zero on the wire means no deadline.
+            final.deadline_ms = max(epoch_ms(proposal.deadline), 1)
+        if review:
+            final.pending.CopyFrom(
+                pb.Until(
+                    source=review.view.name,
+                    accept=review.accept,
+                    release={k: encode(fn.result, v) for k, v in review.release.items()},
+                    timeout_ms=review.timeout_ms,
+                )
+            )
+        return raw, final
+
+    async def range(self) -> Boundary | None:
+        span = self.span
+        assert span
+        answer = None
+        if self.batch.remaining == 0 and (span.width > 1 or self.batch.count):
+            self.end.gap = True
+        elif span.width == 1:
+            self.batch.remaining = max(0, self.batch.remaining - 1)
+            spec = self.fn.loops[span.transition]
+            state = spec.state.validate_json(span.state, strict=True)
+            inputs = spec.inputs.validate_json(span.inputs, strict=True)
+            try:
+                control = await spec.body(self, span.lo, state, inputs)
+            except _Blocked:
+                pass
+            else:
+                if type(control) not in (Continue, Stop):
+                    raise ValueError("a loop must return Continue or Stop")
+                answer = Boundary(isinstance(control, Stop), span.lo + 1, encode(spec.state, control.state))
+                self.end.transition.CopyFrom(pb.Transition(stopped=answer.stopped, end=answer.end, state=answer.state))
+        else:
+            answer = await self._span(span.half())
+            if answer and not answer.stopped:
+                answer = await self._span(span.half(answer))
+            self.end.composed = answer is not None
+        self.batch.emit(pb.Fact(end=self.end))
+        return answer
+
     async def execute(self) -> str | None:
         raw = None
         try:
-            value = await self.fn.body(self, *self.fn.arguments(self.raw))
+            value = self.fn.body(self, *self.fn.arguments(self.raw))
             if self.fn.final:
-                if not isinstance(value, _Final):
-                    raise ProtocolError("expected return ctx.finalize(value)")
-                raw = encode(self.fn.result, value.value)
-                terminal = pb.Final(result=raw)
-                if value.otherwise is not _UNSET:
-                    terminal.otherwise = encode(self.fn.result, value.otherwise)
-                if value.deadline_ms is not None:
-                    terminal.deadline_ms = value.deadline_ms
-                if pending := value.pending:
-                    terminal.pending.CopyFrom(
-                        pb.Until(
-                            source=pending.view.name,
-                            accept=pending.accept,
-                            release={k: encode(self.fn.result, v) for k, v in pending.release.items()},
-                            timeout_ms=pending.timeout_ms,
-                        )
-                    )
-                self.end.final.CopyFrom(terminal)
+                raw, final = self._final(value)
+                self.end.final.CopyFrom(final)
             else:
+                value = await value
                 raw = self.end.result = encode(self.fn.result, value)
         except _Blocked:
             pass
@@ -443,6 +504,9 @@ async def call_provider(provider: Action | Observable, *args: Any) -> pb.Outcome
 async def serve(app: App, url: str, *, batch_size: int = 128) -> None:
     if not 0 <= batch_size <= 1024:
         raise ValueError("batch_size must be between 0 and 1024")
+    for provider in app.observables.values():
+        if provider.start:
+            provider.start()
     async with connect(url, max_size=8 << 20) as socket:
         await socket.send(pb.Frame(hello=pb.Hello(manifest=app.manifest, version=VERSION)).SerializeToString())
         async for raw in socket:
