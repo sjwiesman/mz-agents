@@ -12,8 +12,9 @@ from mz_workflows import App, Ctx, Live, require, wait_for
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.runtime.bridge import publish
 from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.deployment import load as load_artifact
 from mz_workflows.runtime.evidence import Policy
-from mz_workflows.runtime.rules import UNIT, Compiler, account
+from mz_workflows.runtime.rules import UNIT, account
 from mz_workflows.sdk.rules import Pool
 from mz_workflows_contracts.application import MAX_NUMBER
 from tests.rules import allocation_policy, request as supplied
@@ -824,7 +825,7 @@ def test_a_recount_clears_the_quantity_that_was_booked(held):
         units: Live
 
     app = App("warehouse")
-    items = app.view("items", "sku", Item)
+    items = app.view("app.items", "sku", Item)
 
     @app.observable(ttl=timedelta(seconds=1))
     async def count(sku: str) -> int:
@@ -844,10 +845,12 @@ def test_a_recount_clears_the_quantity_that_was_booked(held):
     async def buy(ctx: Ctx, item: Item) -> str:
         return item.sku
 
+    deployed = load_artifact(app.build_artifact())
+
     def bind(action, kind):
         rules = supplied(app, seat, "k") if action == "seat" else None
         declared = pb.Declaration(action=action, kind=kind, payload='"k"', rules=rules)
-        return Policy(app, Compiler(app.specification), "buy:k").bind(buy, declared)
+        return Policy(deployed, "buy:k").bind(deployed.functions["buy"], declared)
 
     async def scenario(desk):
         desk.pending += [

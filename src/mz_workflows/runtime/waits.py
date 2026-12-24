@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterable
 from typing import NamedTuple
 
-from .codec import Update, term
+from .codec import Update, checked, term
 from .inputs import AssignmentId
 from .programs import source
 from .providers import ANSWER, Answer, receipt
@@ -41,7 +41,7 @@ def decode(rows: list[Update], size: int) -> Group:
                 raise ServerError("partial disclosure")
             members[i] = None
         else:
-            members[i] = ANSWER.validate_python(raw, strict=True)
+            members[i] = Answer(*checked(ANSWER, raw))
     if not waiting and len(members) != size:
         raise ServerError("incomplete ready group")
     return Group(waiting, members)

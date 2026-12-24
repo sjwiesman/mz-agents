@@ -109,11 +109,6 @@ class RuleSet:
         reserve = None if place.reserve_after is None else milliseconds(place.reserve_after)
         return cls(policy, milliseconds(place.defer), reserve, wait)
 
-    @property
-    def signature(self) -> list:
-        """Changing these needs a new deployment, like any other registered contract."""
-        return [getattr(self.policy, "__qualname__", None), self.defer_ms, self.reserve_after_ms, self.wait]
-
 
 NO_RULES = RuleSet()
 

@@ -4,16 +4,15 @@ import asyncio
 from dataclasses import dataclass, field
 from uuid import uuid4
 
-from pydantic import TypeAdapter
 from websockets.asyncio.server import ServerConnection
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import MAX_BATCH, MAX_FACTS, ProtocolError, decode, reply
-from mz_workflows.runtime.evidence import Policies, Policy, canonical_result, final_values
-from mz_workflows.saga import Acquisition
-from mz_workflows.sdk.app import App, Function, encode
+from mz_workflows_contracts import dumps
+from mz_workflows_contracts.application_pb2 import Function
 
-from .codec import Change, Term, Update
+from .codec import Change, Term, Update, checked
+from .evidence import Policies, Policy, canonical, canonical_result, final_values
 from .inputs import (
     COMMIT,
     OBSERVE,
@@ -33,12 +32,13 @@ from .inputs import (
     WaitGroup,
 )
 from .providers import Answer
-from .rules import Compiled, Compiler
+from .registry import Deployed
+from .rules import Compiled
 from .server import Server, point
 from .waits import resolve
 
-ROW = TypeAdapter(RowAnswer)
-STEP = TypeAdapter(StepAnswer)
+# A flag and a value. RowAnswer and StepAnswer say what the flag means.
+FLAGGED = (range(2), str)
 
 
 def payload_size(value: Term) -> int:
@@ -56,7 +56,8 @@ class Grant:
     declarations: dict[int, Intent] = field(default_factory=dict)
     # The same declarations as the worker sent them. A compensation derives its rules from here.
     sent: dict[int, pb.Declaration] = field(default_factory=dict)
-    acquired: dict[int, Acquisition] = field(default_factory=dict)
+    # What this saga obtained itself, as the target of the inverse that gives it back.
+    acquired: dict[int, str] = field(default_factory=dict)
     waiting: bool = False
     step: bool = False
 
@@ -68,12 +69,12 @@ class Grant:
 class Stream:
     """Only the current call can request data. A return retires its grant."""
 
-    def __init__(self, db: Server, app: App, compiler: Compiler, job: Evaluation, events: asyncio.Queue):
-        self.db, self.job, self.events = db, job, events
-        self.policy = Policy(app, compiler, ":".join(job.owner))
+    def __init__(self, db: Server, deployed: Deployed, job: Evaluation, events: asyncio.Queue):
+        self.db, self.deployed, self.job, self.events = db, deployed, job, events
+        self.policy = Policy(deployed, ":".join(job.owner))
         # The rules of every request so far, by resource, operation and target.
         self.quoted: dict[tuple[str, int, str], Compiled | None] = {}
-        self.stack = [Grant("", app.functions[job.fn], job.args)]
+        self.stack = [Grant("", deployed.functions[job.fn], job.args)]
         self.sequence = self.count = self.size = self.buffered = 0
         self.rows: list[Change] = []
 
@@ -110,7 +111,7 @@ class Stream:
             kind = fact.WhichOneof("site")
             if (frame.step or frame.waiting) and kind != "end":
                 raise ProtocolError("continued after suspension")
-            if frame.fn.final and kind not in ("fetch", "reread", "end"):
+            if frame.fn.HasField("decision") and kind not in ("fetch", "reread", "end"):
                 raise ProtocolError("expected pure final workflow")
             match kind:
                 case "lookup":
@@ -134,9 +135,8 @@ class Stream:
                     if not acquired:
                         raise ProtocolError("unearned compensation")
                     forward = frame.declarations[identifier]
-                    inverse = pb.Declaration(
-                        action=forward.request.name + "$compensate", kind="commit", payload=acquired.model_dump_json()
-                    )
+                    name = self.deployed.inverses.get(forward.request.name, "")
+                    inverse = pb.Declaration(action=name, kind="commit", payload=acquired)
                     await self.emit("reverse", (frame.position, forward.position))
                     await self.declare(frame, inverse, frame.sent[identifier])
                 case "end":
@@ -156,20 +156,19 @@ class Stream:
         if request.caller != parent.fn.name:
             raise ProtocolError("unauthorized call")
         raw = request.args
-        fn = self.policy.app.functions.get(request.fn)
-        if not fn or fn not in parent.fn.calls:
+        if request.fn not in parent.fn.calls:
             raise ProtocolError("unauthorized child")
-        if request.step and (fn.maintained or fn.committed):
+        fn = self.deployed.functions[request.fn]
+        if request.step and (fn.maintain or fn.commit):
             raise ProtocolError("cannot freeze a call that acts")
-        if encode(fn.args, fn.arguments(raw)) != raw:
-            raise ProtocolError("noncanonical arguments")
+        canonical(fn.compute.args, raw, "arguments")
         question = Question(request.fn, raw)
         key = (self.job.owner, question)
         index = "steps" if request.step else "reuse"
         hit = await point(self.db, index, self.job.id.epoch, key)
         if request.step:
             if hit is not None:
-                step = STEP.validate_python(hit, strict=True)
+                step = StepAnswer(*checked(FLAGGED, hit))
                 if step.sealed:
                     parent.site()
                     return pb.Found(result=step.value, sealed=True)
@@ -193,10 +192,10 @@ class Stream:
         if request.fn != frame.fn.name:
             raise ProtocolError("wrong grant")
         if request.effects or request.observations:
-            if request.source or request.key or frame.fn.final:
+            if request.source or request.key or frame.fn.HasField("decision"):
                 raise ProtocolError("mixed fetch")
             return await self.group(frame, request)
-        if request.source not in frame.fn.inputs():
+        if request.source not in (*frame.fn.views, *("@" + name for name in frame.fn.outputs)):
             raise ProtocolError("unauthorized source")
         epoch = self.job.id.epoch
         hit = await point(self.db, "rows", epoch, (request.source, request.key))
@@ -204,7 +203,7 @@ class Stream:
             default = await point(self.db, "blocked", epoch, request.source)
             row = RowAnswer(0 if default is None else 1, "")
         else:
-            row = ROW.validate_python(hit, strict=True)
+            row = RowAnswer(*checked(FLAGGED, hit))
         pos = frame.site()
         await self.emit("read", ReadInput(pos, request.source, request.key, row.value, row.blocked))
         return pb.Values(read_id=pos + 1, payload=row.value or None, blocked=bool(row.blocked))
@@ -253,8 +252,8 @@ class Stream:
                 self.answer(answer, record)
                 if owned:
                     answer.acquired = True
-                    frame.acquired[identifier] = Acquisition(
-                        operation=record.operation, target=d.request.target, receipt=record.value
+                    frame.acquired[identifier] = dumps(
+                        {"operation": record.operation, "target": d.request.target, "receipt": record.value}
                     )
             site = UseSite(
                 frame.site(),
@@ -297,8 +296,8 @@ class Stream:
 
     async def close(self, frame: Grant, end: pb.End):
         kind = end.WhichOneof("outcome")
-        fn = frame.fn
-        if kind == "deadline_ms" and (fn.final or end.deadline_ms <= self.job.id.epoch):
+        fn, final = frame.fn, frame.fn.HasField("decision")
+        if kind == "deadline_ms" and (final or end.deadline_ms <= self.job.id.epoch):
             raise ProtocolError("invalid timer")
         if (
             (kind == "step" and not (frame.step and end.step))
@@ -311,22 +310,22 @@ class Stream:
             # The assigned question always runs, so every run makes progress.
             if not frame.handle or frame.position or not end.gap:
                 raise ProtocolError("invalid gap")
-        elif kind == "final" and fn.final:
+        elif kind == "final" and final:
             result = end.final.result
             await self.final(frame, end.final)
-        elif kind == "result" and not fn.final:
+        elif kind == "result" and not final:
             canonical_result(fn, end.result)
             result = end.result
         elif kind not in ("step", "suspended", "paused", "deadline_ms"):
             raise ProtocolError("invalid terminal fact")
         if frame.step and kind not in ("step", "suspended"):
             raise ProtocolError("missing step suspension")
-        q = Question(fn.name, "" if fn.driver else frame.raw)
+        q = Question(fn.name, frame.raw if fn.HasField("compute") else "")
         node = NodeInput(result, end.deadline_ms, int(end.gap))
         await self.emit("end", (q, node, frame.position, 2 if end.paused else int(end.step)))
 
     async def final(self, frame: Grant, final: pb.Final):
-        values = final_values(frame.fn, final, frame.raw)
+        values = final_values(self.deployed, frame.fn, final, frame.raw)
         policy = self.policy.decision(frame.fn, final)
         pending = final.pending
         site = (pending.source, pending.accept, final.otherwise, final.deadline_ms, pending.timeout_ms)
@@ -340,13 +339,13 @@ class Stream:
 
 
 async def invoke(
-    db: Server, socket: ServerConnection, app: App, compiler: Compiler, events: asyncio.Queue, job: Evaluation
+    db: Server, socket: ServerConnection, deployed: Deployed, events: asyncio.Queue, job: Evaluation
 ) -> Completion:
     pin = pb.Frame(
         assignment=pb.AssignmentId(slot=job.id.slot, epoch=job.id.epoch),
         invoke=pb.Invoke(owner=":".join(job.owner), fn=job.fn, args=job.args),
     )
-    stream = Stream(db, app, compiler, job, events)
+    stream = Stream(db, deployed, job, events)
     await socket.send(pin.SerializeToString())
     while True:
         frame = decode(await socket.recv(), "batch", "finish", "failure", pin=pin)

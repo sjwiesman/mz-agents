@@ -31,7 +31,7 @@ The ID of an application is the SHA-256 of its encoding. The encoding has the fi
 The Python SDK writes an application to a file and prints its ID. This imports the app and needs no database.
 
 ```sh
-uv run python -m mz_workflows.sdk.build examples.workflows.trading.app:app --out trading.pb
+uv run python -m mz_workflows.sdk.cli build examples.workflows.trading.app:app --out trading.pb
 ```
 
 `App.bindings` resolves the names in the file to Python functions and types, and only a worker uses it.

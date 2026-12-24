@@ -398,7 +398,7 @@ def test_source_projections(mz):
             ('bad price','1','0'), ('absent','1',NULL), ('large','1','1000000000000001')""")
         db.execute("""INSERT INTO app.pages VALUES
             ('a','[{"id":"x"}, {}, {"id":2}]'), ('b','{}'), ('c',NULL)""")
-        install(db, app)
+        install(db, app.build_artifact())
         facts = db.execute("SELECT label,k,n FROM source_events WHERE channel='facts'").fetchall()
         assert {key: n for field, key, n in facts if field == "units"} == {
             "max": 10**15,

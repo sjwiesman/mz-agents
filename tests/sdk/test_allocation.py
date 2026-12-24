@@ -8,9 +8,10 @@ from pydantic import BaseModel
 from mz_workflows import App, Ctx, Live, Saga, wait_for
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
+from mz_workflows.runtime.deployment import load
 from mz_workflows.runtime.evidence import Policy
 from mz_workflows.runtime.inputs import MAINTAIN, StockInput
-from mz_workflows.runtime.rules import POST, Compiled, Compiler
+from mz_workflows.runtime.rules import POST, Compiled
 from mz_workflows.sdk.app import encode
 from mz_workflows_contracts.application import MAX_NUMBER
 from tests.rules import policy, request as supplied
@@ -88,7 +89,8 @@ def test_only_an_allocation_can_use_a_sampled_pool():
 
     # A line of zero units still needs the count, because its test reads it.
     declared = pb.Declaration(action="take", kind="commit", payload="2", rules=supplied(app, take, 2))
-    bound = Policy(app, Compiler(app.specification), "go:k").bind(go, declared)
+    deployed = load(app.build_artifact())
+    bound = Policy(deployed, "go:k").bind(deployed.functions[go.name], declared)
     assert [(row.pool, row.key) for row in bound.stock] == [("stock", "a"), ("stock", "b")]
 
     for number, rule in enumerate((wait_for(stock.left("a") >= 1), stock.add("a", 1))):
@@ -134,7 +136,8 @@ def test_local_grants_and_guard_coverage():
     with pytest.raises(ValueError, match="expiring"):
         app.workflow(over=source, uses=[cost], commit=[hold])(decide)
 
-    grants = Policy(app, Compiler(app.specification), "take:A")
+    deployed = load(app.build_artifact())
+    grants, fn = Policy(deployed, "take:A"), deployed.functions[take.name]
 
     def declare(units: int) -> pb.Declaration:
         target = Limit(label="A", units=units)
@@ -143,15 +146,15 @@ def test_local_grants_and_guard_coverage():
 
     req, smaller = declare(4), declare(3)
     assert quoted == [4, 3]
-    [(kind, rules)] = grants.bind(take, req).policies
+    [(kind, rules)] = grants.bind(fn, req).policies
     assert (kind, taken(rules)) == (MAINTAIN, {"stock/warehouse": 4})
-    [(_, rules)] = grants.bind(take, smaller).policies
+    [(_, rules)] = grants.bind(fn, smaller).policies
     assert taken(rules) == {"stock/warehouse": 3}
     # The runtime compiles what the worker sent and never evaluates the policy itself.
     assert quoted == [4, 3]
     req.kind = "commit"
     with pytest.raises(ProtocolError, match="lifecycle"):
-        grants.bind(take, req)
+        grants.bind(fn, req)
 
 
 def test_inverse_cannot_be_granted_as_an_allocation():
@@ -208,7 +211,8 @@ def test_sample_contracts():
         yield cap.take(item.label, item.units)
 
     assert reserve.key is apply.key
-    assert app.applications() == [("reserve", "apply")]
+    [declared] = [action for action in app.specification.actions if action.allocation.applied_by]
+    assert (declared.name, declared.allocation.applied_by) == ("reserve", "apply")
     assert taken(policy(app, reserve, Limit(units=2, label="a"))) == {"cap/a": 2}
     assert StockInput._fields == ("resource", "target", "pool", "key", "provider")
 
@@ -234,4 +238,4 @@ def test_sample_contracts():
         pass
 
     with pytest.raises(ValueError, match="commit-only"):
-        _ = app.manifest
+        app.build_artifact()

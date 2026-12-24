@@ -1,6 +1,7 @@
-"""A fresh installation through the public CLI, with two separate Python processes."""
+"""A fresh installation through the public CLIs. The runtime and the worker are separate processes."""
 
 import asyncio
+import subprocess
 import sys
 from contextlib import asynccontextmanager
 
@@ -12,16 +13,22 @@ from tests.reference.db import scratch
 app = quotes([])
 TARGET = "tests.ddir.test_cli:app"
 
+# Importing any of these in a runtime process raises ModuleNotFoundError.
+BLOCKED = ["examples", "greenlet", "mz_workflows.agents", "mz_workflows.saga", "mz_workflows.sdk", "pydantic", "tests"]
+ISOLATED = f"import sys; sys.modules.update(dict.fromkeys({BLOCKED}))\n"
+RUNTIME = ISOLATED + "import runpy; runpy.run_module('mz_workflows.cli', run_name='__main__', alter_sys=True)"
+LOAD = """
+from pathlib import Path
+from mz_workflows.runtime.deployment import load, registration
+deployed = load(Path(sys.argv[1]).read_bytes())
+assert list(registration(deployed))
+print(deployed.fingerprint, *deployed.functions)
+"""
+
 
 @asynccontextmanager
 async def command(*args):
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "mz_workflows.cli",
-        *args,
-        stdout=asyncio.subprocess.PIPE,
-    )
+    process = await asyncio.create_subprocess_exec(sys.executable, *args, stdout=asyncio.subprocess.PIPE)
     try:
         yield process
     finally:
@@ -30,25 +37,61 @@ async def command(*args):
         await process.wait()
 
 
-def test_quote_cli(mz):
+def runtime(*args):
+    return command("-c", RUNTIME, *args)
+
+
+def sdk(*args):
+    return command("-m", "mz_workflows.sdk.cli", *args)
+
+
+def python(*args) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, *args], capture_output=True, text=True, timeout=60)
+
+
+def test_the_runtime_never_imports_the_sdk(tmp_path):
+    artifact = tmp_path / "app.pb"
+    built = python("-m", "mz_workflows.sdk.cli", "build", TARGET, "--out", str(artifact))
+    assert built.returncode == 0, built.stderr
+    assert built.stdout.strip() == app.fingerprint
+    assert artifact.read_bytes() == app.build_artifact()
+
+    for name in BLOCKED:
+        blocked = python("-c", f"{ISOLATED}import {name}")
+        assert blocked.returncode and "ModuleNotFoundError" in blocked.stderr, name
+
+    loaded = python("-c", ISOLATED + LOAD, str(artifact))
+    assert loaded.returncode == 0, loaded.stderr
+    assert loaded.stdout.split() == [app.fingerprint, "quote"]
+
+    usage = python("-c", RUNTIME, "--help")
+    assert usage.returncode == 0, usage.stderr
+    assert all(name in usage.stdout for name in ("install", "run", "maintain"))
+
+
+def test_quote_cli(mz, tmp_path):
+    artifact = str(tmp_path / "app.pb")
+
     async def run():
         with scratch(mz) as db:
             setup(db)
             url = make_conninfo(mz, dbname=db.info.dbname)
             async with asyncio.timeout(45):
-                async with command("install", TARGET, "--url", url) as install:
+                async with sdk("build", TARGET, "--out", artifact) as build:
+                    assert await build.wait() == 0
+                async with runtime("install", artifact, "--url", url) as install:
                     assert await install.wait() == 0
-                async with command("run", TARGET, "--port", "0", "--url", url) as runtime:
-                    assert runtime.stdout
-                    address = (await runtime.stdout.readline()).decode().strip()
+                async with runtime("run", "--port", "0", "--url", url) as engine:
+                    assert engine.stdout
+                    address = (await engine.stdout.readline()).decode().strip()
                     assert address.startswith("ws://")
-                    async with command("serve", TARGET, "--connect", address):
+                    async with sdk("serve", TARGET, "--connect", address):
                         await wait(db, OUTPUT, [("A17", 12)])
                         db.execute("UPDATE app.rates SET price=5 WHERE zone='West'")
                         await wait(db, OUTPUT, [("A17", 15)])
                         [(n,)] = db.execute("SELECT count(*) FROM mw.obsolete").fetchall()
                         assert n > 0
-                        async with command("maintain", "--limit", "1", "--url", url) as maintenance:
+                        async with runtime("maintain", "--limit", "1", "--url", url) as maintenance:
                             assert await maintenance.wait() == 0
                         await wait(db, "SELECT count(*) FROM mw.obsolete", [(0,)])
                         await wait(db, OUTPUT, [("A17", 15)])

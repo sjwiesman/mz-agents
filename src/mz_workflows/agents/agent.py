@@ -125,7 +125,9 @@ class State(BaseModel):
         return last.reply.calls[len(last.results)] if len(last.results) < len(last.reply.calls) else None
 
 
-def explain(exc: ValidationError) -> str:
+def explain(exc: ValueError) -> str:
+    if not isinstance(exc, ValidationError):
+        return str(exc)
     return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'value'}: {e['msg']}" for e in exc.errors())
 
 
@@ -157,6 +159,10 @@ class Steps:
     @cached_property
     def schema(self) -> dict[str, JsonValue]:
         return self.output.model_json_schema()
+
+    @cached_property
+    def answers(self) -> TypeAdapter[BaseModel]:
+        return TypeAdapter(self.output)
 
     @cached_property
     def signature(self) -> list:
@@ -195,10 +201,10 @@ class Steps:
         if not reply.calls:
             try:
                 answer = self.output.model_validate_json(json.dumps(reply.output), strict=True, extra="forbid")
-            except ValidationError as exc:
+                state.output = json.loads(encode(self.answers, answer))
+            except ValueError as exc:
                 exchange.note = f"That is not a valid answer. {explain(exc)}"
                 return Continue(state)
-            state.output = answer.model_dump(mode="json")
             return Stop(state)
         return Continue(state)
 
@@ -249,11 +255,11 @@ class Steps:
 
     def propose(self, action: Action, state: State, target: Any) -> str:
         raw = encode(action.payload, target)
-        key = identity(action, raw)
+        key, proposed = identity(action, raw), Proposed(action=action.name, target=json.loads(raw))
         if key not in state.proposals and len(state.proposals) >= self.limits.proposals:
             raise ToolError(f"A run can make {self.limits.proposals} proposals.")
-        replaced = key in state.proposals and state.proposals[key].target != json.loads(raw)
-        state.proposals[key] = Proposed(action=action.name, target=json.loads(raw))
+        replaced = key in state.proposals and state.proposals[key] != proposed
+        state.proposals[key] = proposed
         return f"{PROPOSED} It replaces the earlier proposal for {key}." if replaced else PROPOSED
 
 
@@ -297,9 +303,10 @@ def register_agent(
     steps = Steps(name, model, subject, output, instructions, tools, account, limits or Limits())
     loop = build(app, name, steps, [model, *uses], holds, commits, f"{name}$turn")
     result: Any = Run.__class_getitem__(output)
+    cases = TypeAdapter(subject)
 
     async def run(ctx: Ctx, row: Any, question: str) -> Run:
-        raw = encode(TypeAdapter(subject), row)
+        raw = encode(cases, row)
         end = await ctx.loop(loop, init=State(), inputs=Inputs(prompt=question, case=raw))
         return result(
             answer=None if end.stopped else output.model_validate_json(json.dumps(end.output), strict=True),

@@ -223,7 +223,7 @@ def test_requests_share_one_ticket_and_preserve_json():
         value: str
 
     app = App("quotes")
-    driver = app.view("orders", "id", Order)
+    driver = app.view("app.orders", "id", Order)
     cap = app.pool("cap", limit=10, window=timedelta(milliseconds=500))
     fixed = app.pool("fixed", limit=10, window=timedelta(milliseconds=500))
 

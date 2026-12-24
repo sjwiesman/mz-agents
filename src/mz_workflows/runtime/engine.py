@@ -6,20 +6,18 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from psycopg import AsyncConnection
-from pydantic import TypeAdapter
 from websockets.asyncio.server import ServerConnection, serve
 
-from mz_workflows import App
 from mz_workflows.protocol.session import VERSION, ProtocolError, decode
-from mz_workflows.runtime.prefix import connect
 
 from .bridge import Cut, cuts, publish
-from .codec import Change, Update
-from .deployment import registration, validate
-from .inputs import AssignmentId, Authorize, Evaluation, Service, Slot, Stage, WorkerEvent, changes
+from .codec import Change, Update, checked
+from .deployment import installed, registration
+from .inputs import AssignmentId, Authorize, Command, Evaluation, Service, Slot, Stage, WorkerEvent, changes
+from .prefix import connect
 from .programs import DEFINITIONS, PARTS, source
 from .providers import COMMAND, deliver, finding, history_row
-from .rules import Compiler
+from .registry import Deployed
 from .server import Server, Tail, server
 from .stream import invoke
 
@@ -90,8 +88,9 @@ TAILS = (
     "invalid",
 )
 LOOKUPS = ("blocked", "rows", "reuse", "steps", "receipts")
-ASSIGNMENT = TypeAdapter(AssignmentId)
-EVALUATION = TypeAdapter(tuple[tuple[str, str], tuple[str, str]])
+ASSIGNMENT = (int, int)
+# The owner, and the function with its arguments.
+EVALUATION = ((str, str), (str, str))
 
 
 def program(workers: int) -> str:
@@ -106,14 +105,14 @@ def dispatch(slots: dict[int, Slot], stamp: int, delta: dict[str, list[Update]])
         for row in delta.pop(channel, ()):
             if row.diff < 0:
                 continue
-            key = ASSIGNMENT.validate_python(row.key)
+            key = AssignmentId(*checked(ASSIGNMENT, row.key))
             slot = slots.get(key.slot)
             if slot is None or slot.closed or row.diff != 1:
                 raise ProtocolError("invalid command")
             if channel in ("send", "skip", "transfer"):
                 if slot.epoch != key.epoch:
                     raise ProtocolError("delivery for inactive slot")
-                slot.delivery.put_nowait(COMMAND.validate_python(row.value) if channel == "send" else channel)
+                slot.delivery.put_nowait(Command(*checked(COMMAND, row.value)) if channel == "send" else channel)
                 continue
             if key.epoch != stamp or slot.epoch is not None:
                 raise ProtocolError("invalid assignment")
@@ -121,7 +120,7 @@ def dispatch(slots: dict[int, Slot], stamp: int, delta: dict[str, list[Update]])
             if channel == "service":
                 slot.jobs.put_nowait(Service(key))
             else:
-                owner, (fn, args) = EVALUATION.validate_python(row.value)
+                owner, (fn, args) = checked(EVALUATION, row.value)
                 slot.jobs.put_nowait(Evaluation(key, owner, fn, args))
 
 
@@ -145,11 +144,11 @@ type Reply = WorkerEvent | asyncio.Future
 type Event = Cut | Reply | Stage
 
 
-async def subscribe(app: App, url: str, events: asyncio.Queue[Event], initial: tuple[Change, ...]):
+async def subscribe(deployed: Deployed, url: str, events: asyncio.Queue[Event], initial: tuple[Change, ...]):
     async with await connect(url) as db:
         stream = db.cursor().stream("SUBSCRIBE source_events WITH (PROGRESS)")
         async for cut in cuts(stream, initial):
-            cut.rows = [row for change in cut.rows if (row := finding(app, change))]
+            cut.rows = [row for change in cut.rows if (row := finding(deployed, change))]
             await events.put(cut)
 
 
@@ -257,7 +256,6 @@ async def pump(db: Server, mirror: AsyncConnection, events: asyncio.Queue[Event]
 
 @asynccontextmanager
 async def listen(
-    app: App,
     db_url: str,
     host: str = "127.0.0.1",
     port: int = 0,
@@ -267,13 +265,16 @@ async def listen(
     dataflow_workers: int = 1,
     drain: Drain | None = None,
 ) -> AsyncGenerator[str]:
-    validate(app)
+    """Run the application that is installed in this database, and yield the address for its workers."""
     if min(workers, dataflow_workers) < 1:
         raise ValueError("workers must be positive")
-    # A provider call gets the time it was registered with, and some more to reply.
-    longest = max((p.timeout_ms for p in (*app.actions.values(), *app.observables.values())), default=0)
-    patience = max(timeout, longest / 1000 + 5)
-    compiler = Compiler(app.specification)
+    # An installation never changes, so one read holds for the whole session.
+    async with await connect(db_url) as conn:
+        deployed = await installed(conn)
+    # A provider call gets the time it was registered with, and some more to reply. An inverse has the
+    # timeout of its action.
+    providers = (*(action.provider for action in deployed.actions.values()), *deployed.observables.values())
+    patience = max(timeout, max((p.timeout_ms for p in providers), default=0) / 1000 + 5)
     events = asyncio.Queue[Event](maxsize=64)
     connected = 0
     peers = set()
@@ -289,9 +290,9 @@ async def listen(
                 raise ProtocolError("worker disconnected")
             async with asyncio.timeout(timeout if isinstance(job, Evaluation) else patience):
                 if isinstance(job, Evaluation):
-                    completion = await invoke(db, socket, app, compiler, events, job)
+                    completion = await invoke(db, socket, deployed, events, job)
                 else:
-                    completion = await deliver(socket, app, events, job, slot)
+                    completion = await deliver(socket, deployed, events, job, slot)
             await events.put(completion)
             if slot.closed:
                 return
@@ -305,8 +306,9 @@ async def listen(
         if hello.hello.version != VERSION:
             await socket.close(1008, "worker protocol mismatch")
             return
-        if hello.hello.manifest != app.manifest or connected >= workers:
-            await socket.close(1008, "manifest mismatch or no slot")
+        # The dataflow relies on the same names and policies in the database, here and in each worker.
+        if hello.hello.manifest != deployed.fingerprint or connected >= workers:
+            await socket.close(1008, "application mismatch or no slot")
             return
         connected += 1
         slot = Slot(connected)
@@ -322,16 +324,12 @@ async def listen(
             if slot.epoch is None:
                 task.cancel()
 
-    # The installed projection, this runtime and each worker must agree on the manifest. The
-    # dataflow relies on the same source names and policies on all three sides.
     async with await connect(db_url) as mirror:
-        if await (await mirror.execute("SELECT manifest FROM installed")).fetchall() != [(app.manifest,)]:
-            raise ProtocolError("deployment mismatch")
-        initial = tuple(registration(app))
+        initial = tuple(registration(deployed))
         async with server(program(workers), INPUTS, dataflow_workers) as db, asyncio.TaskGroup() as tasks:
             if drain is not None:
                 drain.server = db
-            sub = tasks.create_task(subscribe(app, db_url, events, initial))
+            sub = tasks.create_task(subscribe(deployed, db_url, events, initial))
             engine = tasks.create_task(pump(db, mirror, events))
             try:
                 async with serve(handler, host, port, max_size=8 << 20) as ws:

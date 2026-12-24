@@ -16,6 +16,7 @@ with TemporaryDirectory() as directory:
     assert Path(mz_workflows_contracts.__path__[0]) == package / "mz_workflows_contracts"
     from mz_workflows.runtime import engine, programs, waits
 
+    assert not {"greenlet", "mz_workflows.sdk", "pydantic"} & sys.modules.keys()
     assert package / root == programs.DDP_ROOT
     expected = {*programs.DEFINITIONS, *(f"program/{part}" for part in programs.PARTS), "waits"}
     assert len(expected) == len(programs.DEFINITIONS) + len(programs.PARTS) + 1

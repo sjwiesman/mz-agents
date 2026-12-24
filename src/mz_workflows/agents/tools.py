@@ -12,6 +12,7 @@ from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.app import Action, Use
 from mz_workflows.sdk.worker import Ctx, EffectHandle
+from mz_workflows_contracts import dumps
 
 PROPOSED = "Proposed. Not carried out."
 UNKNOWN = (
@@ -180,4 +181,7 @@ def content(tool: Tool, value: Any) -> Any:
     """What a tool returned, as JSON for the model. An action without a receipt is still done."""
     if value is None and (tool.maintain or tool.commit):
         return "Done."
-    return ANY.dump_python(value, mode="json")
+    found = ANY.dump_python(value, mode="json")
+    # A value without a wire form fails this call, and not the whole run.
+    dumps(found)
+    return found

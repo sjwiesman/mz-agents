@@ -355,6 +355,7 @@ def test_invalid_reply_cannot_settle(operation, usage, error):
 
     from mz_workflows.protocol import runtime_pb2 as pb
     from mz_workflows.protocol.session import ProtocolError
+    from mz_workflows.runtime.deployment import load
     from mz_workflows.runtime.inputs import OBSERVE, AssignmentId, Authorize, Command, Service, Slot
 
     async def run():
@@ -371,7 +372,7 @@ def test_invalid_reply_cannot_settle(operation, usage, error):
         events = asyncio.Queue()
         job = Service(AssignmentId(1, 3))
         slot = Slot(1)
-        call = asyncio.create_task(engine.deliver(socket, app, events, job, slot))
+        call = asyncio.create_task(engine.deliver(socket, load(app.build_artifact()), events, job, slot))
         assert await events.get() == Authorize(job.id)
         slot.delivery.put_nowait(Command("op", ("quote", "A"), OBSERVE, "ask", "", '["West"]', "", "", "", 5))
         with pytest.raises(ProtocolError, match=error):

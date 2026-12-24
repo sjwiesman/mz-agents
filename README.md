@@ -35,7 +35,7 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | How workers disconnect | A slot can be reused after a disconnect. | A slot lasts for one connection. Run one uninterrupted installation with a fixed pool. |
 | What SQL readers see | Input and output views share one Materialize timeline. | A [bridge](src/mz_workflows/runtime/bridge.py) publishes each epoch's changed answers atomically. A SQL query can see newer inputs alongside older workflow answers. |
 
-**Installing the typed runtime.** Upgrade workers and the listener together for [protocol v4](docs/protocol.md). The engine and transport now live in `mz_workflows.runtime`. Import `install` from `mz_workflows.runtime.deployment`. Use a fresh scratch database for the [typed projections and mirror](docs/plans/2026-12-17-ddir-runtime-boundary.md#implementation-boundary). Earlier schemas have different columns. Application values stay JSON. The same DDP program handles every deployment.
+**Installing the typed runtime.** Upgrade workers and the listener together for [protocol v5](docs/protocol.md). `mz-workflows-sdk build` turns an app into an artifact, a file with every declaration and no code. The engine in `mz_workflows.runtime` works from that artifact and never imports the SDK or your modules. From Python, call `install(db, app.build_artifact())` from `mz_workflows.runtime.deployment`. Use a fresh scratch database for the [typed projections and mirror](docs/plans/2026-12-17-ddir-runtime-boundary.md#implementation-boundary). Earlier schemas have different columns. Application values stay JSON. The same DDP program handles every deployment.
 
 **How time advances.** The [bridge](src/mz_workflows/runtime/bridge.py) sends application changes at their Materialize timestamps. `SUBSCRIBE WITH (PROGRESS)` advances the DDIR frontier even on idle inputs. A single advance can close many milliseconds. For example, when progress jumps from 1000 to 2001, a [timer](src/mz_workflows/runtime/ddp/program/graph.ddp) due at 1500 can assign an available worker at 1500. The worker keeps that pin even if its first fetch arrives after 2000. A reply must wait for a fresh closed cut. This can add latency when subscription progress is infrequent. See [the timing rules](formal/MODEL.md#native-source-time).
 
@@ -56,10 +56,13 @@ MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_cli.py
 For your own workflow, create the application views first. Use a new database. Replace `my_app:app` with your Python module and App. Run the last two commands in separate terminals.
 
 ```sh
-uv run mz-workflows install my_app:app
-uv run mz-workflows run my_app:app
-uv run mz-workflows serve my_app:app
+uv run mz-workflows-sdk build my_app:app --out app.pb
+uv run mz-workflows install app.pb
+uv run mz-workflows run
+uv run mz-workflows-sdk serve my_app:app
 ```
+
+Only `mz-workflows-sdk` imports your code. `mz-workflows` needs the artifact and the database.
 
 Query `mw.workflow_outputs` for live results and `mw.decision_status` for the last completed result and its validity. Read permanent results from `mw.final_outputs`, open reviews from `mw.pending_decisions`, current limits from `mw.pool_balances` and the reason each request waits from `mw.waiting_requests`. Run `uv run mz-workflows maintain` to reclaim superseded mirror rows.
 
@@ -288,7 +291,7 @@ def screen(ctx: ReadCtx, orders: OrderPage) -> list[bool]:
     return [rule is not None and order.qty <= rule.maximum for order in orders.orders]
 ```
 
-Here `ctx.read(screen, order_id)` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The [two-worker example](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_finalize.py) passes its page view definition to `install(db, app, setup=setup)`. The installer runs it after creating `mw.final_outputs` and before binding workflow inputs.
+Here `ctx.read(screen, order_id)` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The [two-worker example](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_finalize.py) defines such a page view over `mw.final_outputs`. Call `prepare(db)` to create the `mw` schema, then create the view, then call `install(db, app.build_artifact())`. Both functions are in `mz_workflows.runtime.deployment`.
 
 Keep decisions pure. They can use the driver, direct view reads, other final results and ordinary deterministic Python. Put timers, computes, incremental loops, observations and actions in other workflows. A plain decision uses nothing shared. Give it [rules](#decide-against-shared-balances) when the decision and what it takes must win together.
 
@@ -793,14 +796,15 @@ Create an `App` with a unique build ID. Change it whenever code or configuration
 Install in a fresh database containing the application views. Installation owns a new `mw` schema. Run one runtime and one worker for that database in separate terminals. Replace `my_app:app` with an importable module and attribute.
 
 ```sh
-uv run python -m mz_workflows.cli install my_app:app
-uv run python -m mz_workflows.cli run my_app:app
-uv run python -m mz_workflows.cli serve my_app:app
+uv run mz-workflows-sdk build my_app:app --out app.pb
+uv run mz-workflows install app.pb
+uv run mz-workflows run
+uv run mz-workflows-sdk serve my_app:app
 ```
 
-Use `run my_app:app --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
+Use `mz-workflows run --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
 
-Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Doc comments are not part of the manifest, except the text an agent's model reads: tool docstrings and the output schema. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and computes free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all compute inputs explicitly.
+Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must have the fingerprint of the installed artifact, which `build` prints. Doc comments are not part of the artifact, except the text an agent's model reads: tool docstrings and the output schema. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and computes free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all compute inputs explicitly.
 
 ```sql
 SELECT workflow, row_key, value FROM mw.workflow_outputs;

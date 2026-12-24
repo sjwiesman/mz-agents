@@ -12,7 +12,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from mz_workflows.cli import DEFAULT_URL
-from mz_workflows.runtime.deployment import install
+from mz_workflows.runtime.deployment import install, prepare
 from mz_workflows.runtime.engine import Drain, listen
 from mz_workflows.sdk.worker import serve
 
@@ -70,11 +70,12 @@ async def sandbox(app, setup, *, workers=1):
             with psycopg.connect(url, dbname=name, autocommit=True) as db:
                 db.execute("SET transaction_isolation='strict serializable'")
                 db.execute("CREATE SCHEMA app")
-                install(db, app, setup=setup)
+                # The views of an example can read the decision history, which prepare creates.
+                prepare(db)
+                setup(db)
+                install(db, app.build_artifact())
                 drain = Drain()
-                async with listen(
-                    app, drain=drain, db_url=make_conninfo(url, dbname=name), timeout=40, workers=workers
-                ) as address:
+                async with listen(make_conninfo(url, dbname=name), drain=drain, timeout=40, workers=workers) as address:
                     demo = Demo(db, [asyncio.create_task(serve(app, address)) for _ in range(workers)], address, drain)
                     try:
                         yield demo

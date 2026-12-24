@@ -1,89 +1,123 @@
-"""Register one manifest with Materialize and the private DDIR server."""
+"""Register one application artifact with Materialize and the private DDIR server."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import LiteralString, cast
 from uuid import uuid4
 
 import psycopg
 
-from mz_workflows.runtime.install import adapter
-from mz_workflows.sdk.app import App
+from mz_workflows.protocol.session import ProtocolError
+from mz_workflows_contracts import application_id
 
 from .codec import Change, Update
+from .install import adapter
+from .registry import Deployed, driver, load
 from .rules import UNIT, account, fact
 from .server import ROOT
 
 
-def validate(app: App):
-    if not any(fn.driver for fn in app.functions.values()):
-        raise ValueError("expected a workflow")
+def _script(conn: psycopg.Connection, name: str):
+    for statement in (ROOT / name).read_text(encoding="utf-8").split(";"):
+        if statement.strip():
+            conn.execute(cast(LiteralString, statement))
 
 
-def install(conn: psycopg.Connection, app: App, *, setup: Callable[[psycopg.Connection], None] | None = None):
-    validate(app)
+def _autocommit(conn: psycopg.Connection):
     if not conn.autocommit:
         raise ValueError("installation requires autocommit")
+
+
+def prepare(conn: psycopg.Connection):
+    """Create the schema mw with the relations that the runtime publishes.
+
+    install does this on its own. Call it first only if a view of the application reads one of these
+    relations, and create that view in between.
+    """
+    _autocommit(conn)
     conn.execute("CREATE SCHEMA mw")
     conn.execute("SET search_path=mw")
-    for statement in (ROOT / "bridge.sql").read_text().split(";"):
-        if statement.strip():
-            conn.execute(cast(LiteralString, statement))
-    for pool in app.pools.values():
-        limit = pool.limit if isinstance(pool.limit, int) and not pool.sampled else None
-        conn.execute("INSERT INTO pools VALUES (%s,%s,%s)", (pool.name, limit, pool.price is not None))
-    for counter in app.counters.values():
-        conn.execute("INSERT INTO counters VALUES (%s)", (counter.name,))
-    for view in app.views.values():
-        for field in view.fields:
-            conn.execute("INSERT INTO live_fields VALUES (%s,%s)", (view.name, field))
-    if setup:
-        setup(conn)
-        conn.execute("SET search_path=mw")
-    # Application views feed one subscription. Install the manifest last so seeing the
-    # deployment marker also means those views are available.
-    conn.execute(adapter(app))
-    for statement in (ROOT / "inputs.sql").read_text().split(";"):
-        if statement.strip():
-            conn.execute(cast(LiteralString, statement))
-    for fn, items, member, _ in app.finalizers():
-        if items is not None:
-            driver = app.functions[fn].driver
-            assert driver
-            conn.execute("INSERT INTO page_fields VALUES (%s,%s,%s,%s)", (fn, driver.name, items, member))
+    _script(conn, "bridge.sql")
+
+
+def install(conn: psycopg.Connection, artifact: bytes):
+    """Install an encoded application in a database that has its views."""
+    deployed = load(artifact)
+    if not any(map(driver, deployed.functions.values())):
+        raise ValueError("expected a workflow")
+    _autocommit(conn)
+    if not conn.execute("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'mw'").fetchall():
+        prepare(conn)
+    conn.execute("SET search_path=mw")
+    # A missing application view fails here, before any row is written. The same call then works once
+    # the view exists. A second installation fails here too.
+    conn.execute(adapter(deployed))
+    _script(conn, "inputs.sql")
     conn.execute("CREATE INDEX input_idx ON source_events (source,k)")
-    conn.execute("INSERT INTO deployment VALUES (%s)", (app.manifest,))
+    app = deployed.specification
+    for pool in app.pools:
+        limit = pool.fixed if pool.HasField("fixed") else pool.live.fixed if pool.live.HasField("fixed") else None
+        conn.execute("INSERT INTO pools VALUES (%s,%s,%s)", (pool.name, limit, bool(pool.live.price_field)))
+    for counter in app.counters:
+        conn.execute("INSERT INTO counters VALUES (%s)", (counter.name,))
+    for view in app.views:
+        for field in view.live_fields:
+            conn.execute("INSERT INTO live_fields VALUES (%s,%s)", (view.name, field))
+    for fn in app.functions:
+        if fn.decision.HasField("page"):
+            page = fn.decision.page
+            conn.execute(
+                "INSERT INTO page_fields VALUES (%s,%s,%s,%s)", (fn.name, fn.decision.over, page.items, page.key)
+            )
+    # Application views feed one subscription. This row goes last, so seeing it also means that
+    # everything above is available.
+    conn.execute("INSERT INTO deployment VALUES (%s,%s)", (artifact, deployed.fingerprint))
 
 
-def registration(app: App) -> Iterator[Change]:
+async def installed(db: psycopg.AsyncConnection) -> Deployed:
+    """Read the application of this database, and check that it is the one that was installed."""
+    rows = await (await db.execute("SELECT artifact, fingerprint FROM mw.deployment")).fetchall()
+    if len(rows) != 1:
+        raise ProtocolError("expected one installed application")
+    [(artifact, fingerprint)] = rows
+    if application_id(artifact) != fingerprint:
+        raise ProtocolError("the installed application does not match its fingerprint")
+    return load(artifact)
+
+
+def registration(deployed: Deployed) -> Iterator[Change]:
     """Persistent inputs installed at the timestamp of the first closed snapshot."""
-    for fn in app.functions.values():
-        if fn.driver:
-            yield "bindings", Update(fn.driver.name, (fn.name, fn.source))
-        if fn.compensating:
+    app = deployed.specification
+    for fn in app.functions:
+        if over := driver(fn):
+            yield "bindings", Update(over, (fn.name, "@" + fn.name))
+        if any(deployed.actions[name].HasField("inverse") for name in fn.commit):
             yield "sagas", Update(fn.name)
-    for action in app.actions.values():
-        if action.local:
+    for action in app.actions:
+        local = deployed.local(action)
+        if local:
             yield "local_names", Update(action.name)
-        if action.inverse_of:
-            yield "inverses", Update(action.name, (action.inverse_of.name, "null"))
-        if action.finder:
-            yield "lookups", Update(action.name, action.lookup_ms)
-        yield "capabilities", Update((0, action.name), (int(action.local or action.updater is not None), -1))
-    for obs in app.observables.values():
+        if action.HasField("inverse"):
+            yield "inverses", Update(action.name, (action.inverse.action, "null"))
+        if action.provider.lookup_ms:
+            yield "lookups", Update(action.name, action.provider.lookup_ms)
+        yield "capabilities", Update((0, action.name), (int(local or action.provider.update), -1))
+    for obs in app.observables:
         yield "capabilities", Update((1, obs.name), (0, obs.ttl_ms or -1))
     yield "constants", Update(UNIT, 1)
-    for source in app.guarded_sources():
+    for source in sorted(deployed.tracked):
         yield "tracked", Update(source)
-    for pool in app.pools.values():
-        for measure, field in (("limit", pool.limit), ("price", pool.price)):
-            if pool.over and isinstance(field, str):
-                prefixes = account(pool.name, ""), fact(pool.over.name, field, "")
-                yield "pools", Update(pool.over.name, (measure, *prefixes))
-    for name, count in app.samplers.items():
-        yield "sample_sources", Update(name, count.name)
-    for name, items, _, limit in app.finalizers():
-        yield "final_names", Update(name)
-        if items is not None:
-            yield "pages", Update(name, limit)
+    for pool in app.pools:
+        live = pool.live
+        for measure, field in (("limit", live.field), ("price", live.price_field)):
+            if field:
+                prefixes = account(pool.name, ""), fact(live.view, field, "")
+                yield "pools", Update(live.view, (measure, *prefixes))
+        if pool.sampled_by:
+            yield "sample_sources", Update(pool.name, pool.sampled_by)
+    for fn in app.functions:
+        if fn.HasField("decision"):
+            yield "final_names", Update(fn.name)
+            if fn.decision.HasField("page"):
+                yield "pages", Update(fn.name, fn.decision.page.limit)
     if app.actions:
         yield "nonce", Update((), (uuid4().hex, "a rule failed: "))

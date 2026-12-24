@@ -10,11 +10,10 @@ from mz_workflows import App, Ctx, EffectFailed
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.deployment import registration
+from mz_workflows.runtime.deployment import load, registration
 from mz_workflows.runtime.engine import INPUTS, LOOKUPS, program
 from mz_workflows.runtime.evidence import Policy
 from mz_workflows.runtime.inputs import COMMIT, OBSERVE, WaitGroup
-from mz_workflows.runtime.rules import Compiler
 from mz_workflows.runtime.server import ServerError, pulse, server
 from tests.ddir.test_quote import Order, Rate
 from tests.protocol.relay import Relay
@@ -44,8 +43,8 @@ output "costs_at" = wire_rules | flatmap((_, (_, v : RuleInput)) -> (v.resource,
 
 def test_single_program_interleaved_reads():
     app = App("reads")
-    orders = app.view("orders", "id", Order)
-    rates = app.view("rates", "zone", Rate)
+    orders = app.view("app.orders", "id", Order)
+    rates = app.view("app.rates", "zone", Rate)
 
     @app.workflow(over=orders, uses=[rates])
     async def work(ctx: Ctx, order: Order) -> int:
@@ -55,16 +54,16 @@ def test_single_program_interleaved_reads():
 
     async def run():
         async with server(program(2), INPUTS) as db:
-            key = ("rates", "west")
-            await db.advance([*registration(app), ("rows", Update(key, '{"price":4}'))], 10)
-            await db.advance([("blocked_sources", Update("rates"))], 11)
+            key = ("app.rates", "west")
+            await db.advance([*registration(load(app.build_artifact())), ("rows", Update(key, '{"price":4}'))], 10)
+            await db.advance([("blocked_sources", Update("app.rates"))], 11)
             await db.advance(
                 [
-                    ("blocked_sources", Update("rates", (), -1)),
+                    ("blocked_sources", Update("app.rates", (), -1)),
                     ("rows", Update(key, '{"price":4}', -1)),
                     ("rows", Update(key, '{"price":5}')),
-                    ("rows", Update(("rates", "duplicate"), "1", 2)),
-                    ("rows", Update(("rates", "null"), "null")),
+                    ("rows", Update(("app.rates", "duplicate"), "1", 2)),
+                    ("rows", Update(("app.rates", "null"), "null")),
                 ],
                 12,
             )
@@ -72,7 +71,7 @@ def test_single_program_interleaved_reads():
             async def read(pin, k):
                 job = pb.Invoke(fn="work", owner="work:a", args='{"boxes":1,"zone":"west"}')
                 relay = Relay(app, job, db=db, epoch=pin)
-                fact = pb.Fact(fetch=pb.Fetch(fn="work", source="rates", key=k))
+                fact = pb.Fact(fetch=pb.Fetch(fn="work", source="app.rates", key=k))
                 response = await relay.exchange(pb.Batch(first=1, facts=[fact]))
                 assert response
                 return response.values
@@ -94,6 +93,12 @@ def test_single_program_interleaved_reads():
     asyncio.run(run())
 
 
+def resource(deployed, owner, target):
+    """The resource that the runtime gives a purchase of this target."""
+    declared = pb.Declaration(action="buy", kind="commit", payload=target)
+    return Policy(deployed, owner).bind(deployed.functions["work"], declared).intent.resource
+
+
 class Capture(Relay):
     values_sent: pb.Values
 
@@ -107,7 +112,7 @@ class Capture(Relay):
 @pytest.mark.parametrize("missing", [(), ("a",), ("obs",), ("a", "b", "obs")])
 def test_mixed_wait_at_pin(missing):
     app = App("waits")
-    orders = app.view("orders", "id", Order)
+    orders = app.view("app.orders", "id", Order)
     cap = app.pool("lookup", limit=10, window=timedelta(seconds=1))
 
     @app.action(key="self")
@@ -130,9 +135,10 @@ def test_mixed_wait_at_pin(missing):
         return "ok"
 
     job = pb.Invoke(fn="work", owner="work:1", args='{"boxes":1,"zone":"west"}')
-    policy = Policy(app, Compiler(app.specification), job.owner)
-    q = policy.question(work, pb.Query(name="ask", args='["west"]', rules=request(app, ask, "west")))
-    resources = {k: buy.bind(f'"{k}"')[0] for k in ("a", "b")}
+    deployed = load(app.build_artifact())
+    asked = pb.Query(name="ask", args='["west"]', rules=request(app, ask, "west"))
+    q = Policy(deployed, job.owner).question(deployed.functions["work"], asked)
+    resources = {k: resource(deployed, job.owner, f'"{k}"') for k in ("a", "b")}
     resources["obs"] = q.fingerprint
     records = {
         "a": (("work", "other"), COMMIT, "buy", '"a"', 1, '"shared"', 0),
@@ -142,7 +148,7 @@ def test_mixed_wait_at_pin(missing):
 
     async def run():
         async with server(PROBE, (*INPUTS, "inject_record")) as db:
-            initial = [*registration(app), ("rows", Update(("orders", "1"), job.args)), ("slots", Update(1))]
+            initial = [*registration(deployed), ("rows", Update(("app.orders", "1"), job.args)), ("slots", Update(1))]
             for name, record in records.items():
                 if name not in missing:
                     initial.extend(pulse("inject_record", resources[name], record, 10))
@@ -199,7 +205,7 @@ def test_invalid_group_never_publishes(damage):
     from tests.ddir.test_stream import rejected
 
     app = App("invalid")
-    orders = app.view("orders", "id", Order)
+    orders = app.view("app.orders", "id", Order)
 
     @app.action(key="self")
     async def buy(name: str) -> str:
@@ -266,7 +272,7 @@ def test_only_the_acquiring_saga_gets_a_grant():
     from mz_workflows.runtime.providers import receipt
 
     app = App("saga")
-    orders = app.view("orders", "id", Order)
+    orders = app.view("app.orders", "id", Order)
 
     @app.action(key="self")
     async def buy(name: str) -> str:
@@ -284,10 +290,11 @@ def test_only_the_acquiring_saga_gets_a_grant():
         owner = ("work", "1")
         other = ("work", "2")
         target = '"a"'
-        resource = buy.bind(target)[0]
+        deployed = load(app.build_artifact())
+        bought = resource(deployed, ":".join(owner), target)
         async with server(PROBE, (*INPUTS, "inject_record")) as db:
-            initial = list(registration(app))
-            for r, name, ok in [(resource, "buy", 1), ("reversal", "buy$compensate", 1), ("declined", "buy", 0)]:
+            initial = list(registration(deployed))
+            for r, name, ok in [(bought, "buy", 1), ("reversal", "buy$compensate", 1), ("declined", "buy", 0)]:
                 initial.extend(pulse("inject_record", r, (owner, COMMIT, name, target, ok, '"a"', 0), 10))
             await db.advance(initial, 10)
             for who in (owner, other):
@@ -307,8 +314,8 @@ def test_only_the_acquiring_saga_gets_a_grant():
 @pytest.mark.parametrize("warm", [False, True])
 def test_step_and_reactive_call_at_stalled_pin(warm):
     app = App("steps")
-    orders = app.view("orders", "id", Order)
-    rates = app.view("rates", "zone", Rate)
+    orders = app.view("app.orders", "id", Order)
+    rates = app.view("app.rates", "zone", Rate)
 
     @app.compute(uses=[rates])
     async def rate(ctx: Ctx, zone: str) -> int:
@@ -326,8 +333,9 @@ def test_step_and_reactive_call_at_stalled_pin(warm):
 
     async def run():
         async with server(program(1), INPUTS) as db:
-            initial = [*registration(app), ("slots", Update(1)), ("rows", Update(("rates", "west"), '{"price":4}'))]
-            driver = ("orders", "1")
+            rate_row = ("rows", Update(("app.rates", "west"), '{"price":4}'))
+            initial = [*registration(load(app.build_artifact())), ("slots", Update(1)), rate_row]
+            driver = ("app.orders", "1")
             if warm:
                 earlier = pb.Invoke(fn=job.fn, owner=job.owner, args='{"boxes":0,"zone":"west"}')
                 await db.advance([*initial, ("rows", Update(driver, earlier.args))], 8)
@@ -349,8 +357,8 @@ def test_step_and_reactive_call_at_stalled_pin(warm):
             assert await db.peek("steps", 11, key) == [Update(key, (1, "4"))]
             await db.advance(
                 [
-                    ("rows", Update(("rates", "west"), '{"price":4}', -1)),
-                    ("rows", Update(("rates", "west"), '{"price":9}')),
+                    ("rows", Update(("app.rates", "west"), '{"price":4}', -1)),
+                    ("rows", Update(("app.rates", "west"), '{"price":9}')),
                 ],
                 12,
             )

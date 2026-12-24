@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from mz_workflows import App, Continue, Ctx, Iteration, Stop
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.deployment import registration
+from mz_workflows.runtime.deployment import load, registration
 from mz_workflows.runtime.engine import INPUTS, program
 from mz_workflows.runtime.server import pulse, server
 from tests.protocol.relay import Relay
@@ -86,7 +86,7 @@ def test_random_edits(batch_size, seed):
         async with server(program(1), INPUTS) as db:
             await db.advance(
                 [
-                    *registration(app),
+                    *registration(load(app.build_artifact())),
                     ("slots", Update(1)),
                     ("rows", Update(("app.orders", "a"), '{"id":"a"}')),
                     *(change(i, price, 1) for i, price in prices.items()),

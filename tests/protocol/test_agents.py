@@ -14,7 +14,7 @@ from mz_workflows.agents.testing import Scripted, answer, call, calls
 from mz_workflows.agents.tools import UNKNOWN, Effect, Effects
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.runtime.codec import Update
-from mz_workflows.sdk.app import Function
+from mz_workflows.sdk.app import Function, encode
 from mz_workflows.sdk.worker import evaluate
 from tests.protocol.relay import Relay
 
@@ -75,7 +75,7 @@ def play(replies, limits=None, output=Answer):
             [query] = ask.fetch.observations
             try:
                 request = model.args.validate_json(query.args)
-                result, refusal = (await script.turn(*request)).model_dump_json(), None
+                result, refusal = encode(model.result, await script.turn(*request)), None
             except ObservationFailed as exc:
                 result, refusal = None, str(exc)
             receipt = ("op", 1, result, ("support", "1")) if result else None
@@ -232,7 +232,7 @@ def test_what_the_model_hears_about_an_action(outcome, tool, told):
         if ask.HasField("fetch") and ask.fetch.observations:
             [query] = ask.fetch.observations
             reply = await script.turn(*model.args.validate_json(query.args))
-            receipts[("support", "1")] = ("op", 1, reply.model_dump_json(), ("support", "1"))
+            receipts[("support", "1")] = ("op", 1, encode(model.result, reply), ("support", "1"))
         elif ask.HasField("fetch"):
             receipts[("", "")] = ("op", outcome, "timed out", ("", ""))
         relay.db.peek.side_effect = lambda name, epoch, key: (
@@ -261,7 +261,7 @@ def test_an_unknown_commit_holds_back_the_next_one():
         raise AssertionError("the engine must not hear of it")
 
     def key(ticket):
-        return Refund(ticket=ticket, cents=5).model_dump_json()
+        return encode(refund.payload, Refund(ticket=ticket, cents=5))
 
     known = {"refund/1": Effect(kind="commit", target=key("1"), unknown="timed out")}
     effects: Any = Effects(pay, known)
@@ -333,7 +333,7 @@ def test_registration():
             app.tool()(body)
 
 
-def test_settings_and_tools_are_part_of_the_manifest():
+def test_settings_and_tools_are_part_of_the_fingerprint():
     def build(instructions="a", version="1", turns=3):
         app = App("one")
 
@@ -348,13 +348,13 @@ def test_settings_and_tools_are_part_of_the_manifest():
             instructions=instructions,
             limits=Limits(turns=turns),
         )
-        return app.manifest
+        return app.fingerprint
 
     assert build() == build()
     assert len({build(), build(instructions="b"), build(version="2"), build(turns=4)}) == 4
 
 
-def test_only_text_that_a_model_reads_is_part_of_the_manifest():
+def test_only_text_that_a_model_reads_is_part_of_the_fingerprint():
     def build(row="a", output="a", tool="a"):
         class Case(BaseModel):
             id: str
@@ -379,7 +379,7 @@ def test_only_text_that_a_model_reads_is_part_of_the_manifest():
             instructions="a",
             tools=[app.tool()(look)],
         )
-        return app.manifest
+        return app.fingerprint
 
     assert build() == build(row="b")
     assert len({build(), build(output="b"), build(tool="b")}) == 3

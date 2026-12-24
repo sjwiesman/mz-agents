@@ -8,10 +8,9 @@ from itertools import batched
 from typing import NamedTuple
 
 from psycopg import AsyncConnection, sql
-from pydantic import TypeAdapter
 
-from .codec import Change, Update
-from .inputs import Review, source_change
+from .codec import Change, Update, checked
+from .inputs import source_change
 
 
 @dataclass
@@ -57,18 +56,8 @@ async def cuts(stream: AsyncIterator[tuple], initial: tuple[Change, ...] = ()) -
     raise ConnectionError("input subscription ended")
 
 
-class Binding(NamedTuple):
-    id: str
-    start: int
-    body: tuple[tuple[str, str], Review]
-    value: str
-    status: str
-    proof: str
-    end: int
-
-
-BINDING = TypeAdapter(Binding)
-BALANCE = TypeAdapter(int)
+# The admission, when it started, its owner and review, the value, the status, the proof and when it ended.
+BINDING = (str, int, ((str, str), (str, str, str)), str, str, str, int)
 
 
 class Waiting(NamedTuple):
@@ -83,7 +72,7 @@ class Waiting(NamedTuple):
     place: int
 
 
-WAITING = TypeAdapter(Waiting)
+WAITING = ((str, str), str, str, str, str, int, int)
 
 
 async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Update]]):
@@ -112,14 +101,14 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
         encoded = None
         if row_value is not None:
             if kind == "bindings":
-                admission, start, ((_, driver), (source, accept, request)), encoded, status, proof, end = (
-                    BINDING.validate_python(row_value)
+                admission, start, ((_, driver), (source, accept, request)), encoded, status, proof, end = checked(
+                    BINDING, row_value
                 )
                 binding = (admission, start, driver, source, accept, request, status, proof, end)
             elif kind == "balances":
-                balance = BALANCE.validate_python(row_value)
+                balance = checked(int, row_value)
             elif kind == "waiting":
-                encoded = json.dumps(WAITING.validate_python(row_value)._asdict())
+                encoded = json.dumps(Waiting(*checked(WAITING, row_value))._asdict())
             else:
                 encoded = row_value
         records.append((kind, workflow, key, epoch, encoded, *binding, balance))

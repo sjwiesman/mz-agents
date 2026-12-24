@@ -26,7 +26,11 @@ async def rejected(relay):
     driver = relay.app.functions[job.fn].driver
     async with server(PROBE, INPUTS) as db:
         await db.advance(
-            [*registration(relay.app), ("slots", Update(1)), ("rows", Update((driver.name, job.owner[1]), job.args))]
+            [
+                *registration(relay.deployed),
+                ("slots", Update(1)),
+                ("rows", Update((driver.name, job.owner[1]), job.args)),
+            ]
         )
         assert await db.peek("evaluate", 1)
         await db.stage(relay.rows)
@@ -295,7 +299,11 @@ def test_a_pause_needs_an_unknown_outcome(outcome):
             return
         async with server(PROBE, INPUTS) as db:
             await db.advance(
-                [*registration(app), ("slots", Update(1)), ("rows", Update(("app.orders", "a"), '{"qty":1}'))]
+                [
+                    *registration(relay.deployed),
+                    ("slots", Update(1)),
+                    ("rows", Update(("app.orders", "a"), '{"qty":1}')),
+                ]
             )
             await db.stage(relay.rows)
             await db.advance(pulse("finish", relay.job.id, (1, len(relay.rows)), 2))
@@ -328,10 +336,10 @@ def test_step_deadline_survives_staging():
     async def run():
         async with server(PROBE, INPUTS) as db:
             job = pb.Invoke(fn="timed_quote", owner="timed_quote:a", args='{"qty":50}')
-            await db.advance(
-                [*registration(app), ("slots", Update(1)), ("rows", Update(("app.orders", "a"), job.args))]
-            )
             relay = Relay(app, job, db=db)
+            await db.advance(
+                [*registration(relay.deployed), ("slots", Update(1)), ("rows", Update(("app.orders", "a"), job.args))]
+            )
             finish = await relay.run()
             await db.stage(relay.rows)
             await db.advance(pulse("finish", finish.id, (1, finish.count), 2))

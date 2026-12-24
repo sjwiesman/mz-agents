@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from mz_workflows import App, Ctx
 from mz_workflows.runtime.bridge import Cut, cuts
 from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.deployment import install, registration
+from mz_workflows.runtime.deployment import install, load, registration
 from mz_workflows.runtime.engine import listen
 from mz_workflows.sdk import worker
 from tests.reference.db import scratch
@@ -56,9 +56,9 @@ async def running(mz, app, workers=1, *, batch_size=128, extra=None):
         setup(db)
         if extra:
             extra(db)
-        install(db, app)
+        install(db, app.build_artifact())
         url = make_conninfo(mz, dbname=db.info.dbname)
-        async with asyncio.timeout(40), listen(app, url, workers=workers) as addr:
+        async with asyncio.timeout(40), listen(url, workers=workers) as addr:
             tasks = [asyncio.create_task(worker.serve(app, addr, batch_size=batch_size)) for _ in range(workers)]
             try:
                 yield db
@@ -176,7 +176,7 @@ def test_closed_source_cuts():
         yield 2000, True, None, None, None, None, None, None, None, None
 
     async def run():
-        initial = tuple(registration(quotes([])))
+        initial = tuple(registration(load(quotes([]).build_artifact())))
         assert initial == (("bindings", Update("app.orders", ("quote", "@quote"))), ("constants", Update("", 1)))
         stream = cuts(events(), initial)
         first = await anext(stream)
@@ -207,7 +207,7 @@ def test_empty_snapshot_registration():
         yield 82, True, None, None, None, None, None, None, None, None
 
     async def run():
-        initial = tuple(registration(quotes([])))
+        initial = tuple(registration(load(quotes([]).build_artifact())))
         stream = cuts(events(), initial)
         assert await anext(stream) == Cut(79, list(initial))
         assert await anext(stream) == Cut(81, [])
@@ -228,18 +228,18 @@ def test_disconnect_discards_staged_facts(mz):
         app = quotes([])
         with scratch(mz) as db:
             setup(db)
-            install(db, app)
+            install(db, app.build_artifact())
             url = make_conninfo(mz, dbname=db.info.dbname)
             disconnected = False
             try:
-                async with listen(app, url) as addr:
+                async with listen(url) as addr:
                     async with connect(addr) as old:
-                        await old.send(pb.Frame(hello=pb.Hello(manifest=app.manifest)).SerializeToString())
+                        await old.send(pb.Frame(hello=pb.Hello(manifest=app.fingerprint)).SerializeToString())
                         with pytest.raises(ConnectionClosed) as error:
                             await old.recv()
                         assert error.value.rcvd and error.value.rcvd.code == 1008
                     async with connect(addr) as socket:
-                        hello = pb.Hello(version=VERSION, manifest=app.manifest)
+                        hello = pb.Hello(version=VERSION, manifest=app.fingerprint)
                         await socket.send(pb.Frame(hello=hello).SerializeToString())
                         pin = decode(await socket.recv(), "invoke")
                         read = pb.Fact(fetch=pb.Fetch(fn="quote", source="app.rates", key="West"))

@@ -27,7 +27,8 @@ from mz_workflows.sdk.app import (
     encode,
 )
 from mz_workflows.sdk.loops import Loop
-from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, integer, milliseconds
+from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, RuleSet, integer, milliseconds
+from mz_workflows_contracts.rules_pb2 import Rules
 
 if TYPE_CHECKING:
     from mz_workflows.agents.tools import Effects
@@ -152,6 +153,10 @@ class Batch:
         self.count = 0
         self.active: set[tuple[str, str]] = set()
         self.pending = pb.Batch(first=1)
+
+    def rules(self, of: RuleSet, arguments: Callable[[], tuple]) -> Rules | None:
+        """Rules see their arguments as the runtime does, whatever the caller did to its own objects."""
+        return self.app.request_rules(of, *arguments()) if of.policy else None
 
     def emit(self, fact: pb.Fact) -> int:
         if self.count >= MAX_FACTS:
@@ -340,8 +345,7 @@ class Ctx(ReadCtx):
         return tuple(h.value() for h in known)
 
     def _question(self, observable: Observable, raw: str) -> pb.Query:
-        """Rules see the arguments as the runtime does, whatever the caller did to its own objects."""
-        rules = self.batch.app.request_rules(observable.rules, *observable.args.validate_json(raw, strict=True))
+        rules = self.batch.rules(observable.rules, lambda: observable.args.validate_json(raw, strict=True))
         return pb.Query(name=observable.name, args=raw, rules=rules)
 
     async def loop[S, I](self, fn: Loop[S, I], *, init: S, inputs: I) -> S:
@@ -479,7 +483,7 @@ class Ctx(ReadCtx):
         raw = encode(action.payload, value)
 
         def declare() -> EffectHandle[R]:
-            rules = self.batch.app.request_rules(action.rules, action.payload.validate_json(raw, strict=True))
+            rules = self.batch.rules(action.rules, lambda: (action.payload.validate_json(raw, strict=True),))
             declaration = pb.Declaration(
                 action=action.name, payload=raw, kind=kind, promote_after_ms=delay, rules=rules
             )
@@ -524,8 +528,7 @@ class Ctx(ReadCtx):
                 "without a page, and a result for expired if it has a timeout"
             )
         raw = encode(fn.result, proposal.value)
-        # The body may have changed its row. The rules get the row that the runtime sent.
-        final = pb.Final(result=raw, rules=self.batch.app.request_rules(fn.rules, *fn.arguments(self.raw)))
+        final = pb.Final(result=raw, rules=self.batch.rules(fn.rules, lambda: fn.arguments(self.raw)))
         if proposal.otherwise is not _UNSET:
             final.otherwise = encode(fn.result, proposal.otherwise)
         if proposal.deadline is not None:
@@ -660,7 +663,7 @@ async def serve(app: App, url: str, *, batch_size: int = 128) -> None:
         if provider.start:
             provider.start()
     async with connect(url, max_size=8 << 20) as socket:
-        await socket.send(pb.Frame(hello=pb.Hello(manifest=app.manifest, version=VERSION)).SerializeToString())
+        await socket.send(pb.Frame(hello=pb.Hello(manifest=app.fingerprint, version=VERSION)).SerializeToString())
         async for raw in socket:
             pin = decode(raw, "invoke", "act", "observe", "inquire")
             if pin.assignment.slot <= 0 or pin.assignment.epoch <= 0:

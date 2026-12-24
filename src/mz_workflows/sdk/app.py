@@ -1,4 +1,4 @@
-"""The deployment manifest also defines the worker's read and call capabilities."""
+"""The declarations of an app also define the worker's read and call capabilities."""
 
 from __future__ import annotations
 
@@ -23,11 +23,11 @@ from typing import (
 
 from pydantic import BaseModel, TypeAdapter
 
-from mz_workflows.protocol.framed import digest, same
+from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.policy import NO_RULES, Observable, Place, RuleSet, integer, milliseconds, receipt_type
 from mz_workflows.sdk.rules import EXPIRED, Counter, Pool, Row, Rule, logical, sources
 from mz_workflows.sdk.schemas import identity, wire
-from mz_workflows_contracts import application_id, encode_application, identify
+from mz_workflows_contracts import application_id, encode_application, identify, values
 from mz_workflows_contracts.application import MAX_NUMBER
 
 if TYPE_CHECKING:
@@ -49,36 +49,20 @@ Live = Annotated[int, _LIVE]
 type Key = str | tuple[str, ...]
 
 
+NOTHING = TypeAdapter(type(None))
+
+
 def encode(schema: TypeAdapter[Any], value: Any) -> str:
-    """Reject lossy JSON conversions before they can change the reuse key."""
+    """The canonical text of a value, checked against the schema that the specification has for its type.
+
+    It rejects lossy conversions before they can change the reuse key.
+    """
     typed = schema.validate_python(value, strict=True)
-    raw = schema.dump_json(typed, warnings="error")
-    decoded = schema.validate_json(raw, strict=True)
-    if not same(schema.dump_python(typed), schema.dump_python(decoded)):
+    text = values.encode(wire(schema), schema.dump_python(typed, mode="json", warnings="error"))
+    decoded = schema.validate_json(text, strict=True)
+    if schema.dump_python(typed) != schema.dump_python(decoded):
         raise ValueError("value does not round-trip through the declared schema")
-    return raw.decode()
-
-
-def shape(of: TypeAdapter[Any] | type[BaseModel]) -> Any:
-    """The JSON schema without its descriptions, so that rewording a docstring is not a new deployment."""
-    return undescribed(of.json_schema() if isinstance(of, TypeAdapter) else of.model_json_schema())
-
-
-def undescribed(schema: Any) -> Any:
-    if isinstance(schema, list):
-        return [undescribed(part) for part in schema]
-    if not isinstance(schema, dict):
-        return schema
-    kept = {}
-    for key, value in schema.items():
-        if key in ("properties", "patternProperties", "$defs"):
-            # The keys inside are names of fields and models. A field can be called description.
-            kept[key] = {name: undescribed(part) for name, part in value.items()}
-        elif key in ("const", "default", "enum", "examples", "discriminator"):
-            kept[key] = value
-        elif key != "description":
-            kept[key] = undescribed(value)
-    return kept
+    return text
 
 
 @dataclass(frozen=True)
@@ -287,20 +271,13 @@ class Action[T, R]:
         return register
 
     def identify(self, raw: str) -> tuple[T, str]:
-        """Read a target from JSON and get its key. The engine uses this."""
+        """Read a target from its canonical text and get its key. The engine uses this."""
         value = self.payload.validate_json(raw, strict=True)
-        if encode(self.payload, value) != raw:
-            raise ValueError("invalid target")
-        return value, identify(self.identity, json.loads(raw))
-
-    def bind(self, raw: str) -> tuple[str, str, T]:
-        """Get the engine's name for the resource of a target. The engine uses this."""
-        value, key = self.identify(raw)
-        return digest("resource", [self.name, key]), key, value
+        return value, identify(self.identity, values.decode(wire(self.payload), raw))
 
     def outcome(self, clearing: bool) -> TypeAdapter:
         """The type of the receipt, or of nothing for an undo. The engine uses this."""
-        return TypeAdapter(type(None)) if clearing else self.result
+        return NOTHING if clearing else self.result
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -344,6 +321,14 @@ class Page:
             raise ValueError("final page requires a typed list result")
         return TypeAdapter(get_args(result)[0])
 
+    def check(self, raw: str, row: BaseModel):
+        """Results go to records by position, so the model of the row must keep their order. The engine uses
+        this.
+        """
+        supplied = [record.get(self.key) for record in json.loads(raw)[self.items]]
+        if supplied != [getattr(record, self.key) for record in getattr(row, self.items)]:
+            raise ProtocolError("driver changed final identities")
+
 
 @dataclass
 class Uses:
@@ -378,10 +363,6 @@ class Function:
     element: TypeAdapter[Any] | None = None
     rules: RuleSet = NO_RULES
 
-    @property
-    def compensating(self) -> bool:
-        return any(a.inverse_of is not None for a in self.committed)
-
     def allows(self, action: Action, kind: str) -> bool:
         if kind == "maintain":
             return action in self.maintained
@@ -415,7 +396,10 @@ class Function:
 
     def arguments(self, raw: str) -> tuple:
         if self.driver:
-            return (self.driver.model.model_validate_json(raw, strict=True),)
+            row = self.driver.model.model_validate_json(raw, strict=True)
+            if isinstance(self.final, Page):
+                self.final.check(raw, row)
+            return (row,)
         return self.args.validate_json(raw, strict=True)
 
 
@@ -712,7 +696,7 @@ class App:
             if applied_by and (
                 not applied_by.types
                 or applied_by.types[0] != get_type_hints(body)[params[0].name]
-                or shape(applied_by.payload) != shape(target)
+                or wire(applied_by.payload) != wire(target)
             ):
                 raise ValueError("allocation and provider must take the same target")
             rules = RuleSet.of(body, place, wait)
@@ -1311,62 +1295,26 @@ class App:
             if recursive:
                 fn.calls += (fn,)
             if driver and any(a.local for a in (*maintain, *commit)):
-                self.guard_sources(fn)
+                self._check_sources(fn)
             self.functions[name] = fn
             return fn
 
         return register
 
-    def guard_sources(self, root: Function) -> set[str]:
-        """List every external input that can authorize a local settlement of a function. The engine uses
-        this.
-        """
-        assert root.driver
-        sources = {root.driver.name}
+    @staticmethod
+    def _check_sources(root: Function):
+        """An allocation settles in the engine, so everything that can authorize it is a direct input."""
         pending, seen = [root], set()
         while pending:
             fn = pending.pop()
             if fn in seen:
                 continue
             seen.add(fn)
-            for view in fn.reads:
-                if isinstance(view, Function) and view.final:
-                    continue
-                if not isinstance(view, View):
-                    raise ValueError("allocations require direct views or final outputs, including in computes")
-                sources.add(view.name)
+            if any(isinstance(source, Function) and not source.final for source in fn.reads):
+                raise ValueError("allocations require direct views or final outputs, including in computes")
             if any(obs.ttl_ms is not None for obs in fn.observes):
                 raise ValueError("allocations cannot depend on expiring observations")
             pending.extend(fn.calls)
-        return sources
-
-    def finalizers(self) -> list[tuple[str, str | None, str | None, int]]:
-        """List the decisions with their pages. The engine uses this."""
-        return [
-            (fn.name, page.items, page.key, page.limit) if isinstance(page, Page) else (fn.name, None, None, 1)
-            for fn in self.functions.values()
-            if (page := fn.final)
-        ]
-
-    def guarded_sources(self) -> set[str]:
-        """List every external input that can authorize any local settlement. The engine uses this."""
-        sources = set()
-        for fn in self.functions.values():
-            # The caller of a compute lists its allocations, so the workflow covers them.
-            if fn.driver and (fn.final or any(a.local for a in (*fn.maintained, *fn.committed))):
-                sources.update(self.guard_sources(fn))
-        return sources
-
-    def applications(self) -> list[tuple[str, str]]:
-        """Pair each allocation that has applied_by with its provider action. The engine uses this."""
-        pairs = []
-        for allocation in self.actions.values():
-            provider = allocation.applied_by
-            if provider:
-                if provider.remover or provider.compensator or provider.updater:
-                    raise ValueError("an application provider must remain commit-only")
-                pairs.append((allocation.name, provider.name))
-        return sorted(pairs)
 
     @property
     def specification(self) -> Application:
@@ -1394,64 +1342,3 @@ class App:
         from mz_workflows.sdk.export import bindings
 
         return bindings(self)
-
-    @property
-    def manifest(self) -> str:
-        """Everything that determines what the app does, as JSON. The engine compares it between processes."""
-        views = [[v.name, v.key, shape(v.model), v.readiness, v.fields] for _, v in sorted(self.views.items())]
-        functions = [
-            [
-                f.name,
-                f.driver.name if f.driver else None,
-                sorted(f.inputs()),
-                sorted(c.name for c in f.calls),
-                sorted(a.name for a in f.maintained),
-                sorted(a.name for a in f.committed),
-                sorted(o.name for o in f.observes),
-                getattr(f.body, "signature", None),
-                shape(f.args),
-                shape(f.result),
-            ]
-            for _, f in sorted(self.functions.items())
-        ]
-        actions = [
-            [
-                a.name,
-                list(a.identity.fields),
-                [bool(a.updater), bool(a.remover), bool(a.compensator), a.lookup_ms],
-                a.inverse_of.name if a.inverse_of else None,
-                shape(a.payload),
-                shape(a.result),
-                a.timeout_ms,
-                a.rules.signature,
-            ]
-            for _, a in sorted(self.actions.items())
-        ]
-        observables = [
-            [
-                o.name,
-                o.version,
-                o.ttl_ms,
-                o.timeout_ms,
-                shape(o.args),
-                shape(o.result),
-                o.rules.signature,
-            ]
-            for _, o in sorted(self.observables.items())
-        ]
-        pools = [
-            [p.name, p.over.name if p.over else None, p.limit, p.price, p.window_ms, p.reusable]
-            for _, p in sorted(self.pools.items())
-        ]
-        samplers = sorted((name, o.name) for name, o in self.samplers.items())
-        counters = [[c.name, c.window_ms] for _, c in sorted(self.counters.items())]
-        manifest = [self.build, views, functions, actions, observables, pools, samplers, counters]
-        local = sorted(a.name for a in self.actions.values() if a.local)
-        if local:
-            manifest.append(local)
-        if pairs := self.applications():
-            manifest.append(pairs)
-        if contracts := self.finalizers():
-            manifest.append(sorted(contracts))
-            manifest.append(sorted((fn.name, fn.rules.signature) for fn in self.functions.values() if fn.rules.policy))
-        return digest("json-v12", manifest)

@@ -1,6 +1,7 @@
--- A deployment binds the SDK manifest to these input projections.
-CREATE TABLE deployment (manifest text);
-CREATE VIEW installed AS SELECT manifest FROM deployment;
+-- One row holds the encoded application that these projections serve, and its
+-- ID. The runtime needs nothing else to know the application.
+CREATE TABLE deployment (artifact bytea, fingerprint text);
+CREATE VIEW installed AS SELECT fingerprint FROM deployment;
 CREATE DEFAULT INDEX ON installed;
 
 -- One append-only stream conveys both live answers and diagnostic values.

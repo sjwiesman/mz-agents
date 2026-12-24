@@ -218,7 +218,7 @@ def test_every_example_registers(name):
     found = ModuleType("example")
     exec(compile(module(name), name, "exec"), found.__dict__)
     if app := found.__dict__.get("app"):
-        assert app.manifest
+        assert app.fingerprint
 
 
 def test_every_example_has_the_right_types(tmp_path):

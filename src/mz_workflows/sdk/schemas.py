@@ -6,6 +6,7 @@ bounds of a number or decimal, because the structural schema cannot say them.
 """
 
 import math
+from functools import lru_cache
 from typing import Any, Literal
 
 from pydantic import TypeAdapter
@@ -55,8 +56,13 @@ class _Wire(GenerateJsonSchema):
             raise ContractError(detail)
 
 
+@lru_cache(maxsize=1024)
 def wire(of: TypeAdapter[Any], mode: Literal["serialization", "validation"] = "serialization") -> pb.Schema:
-    """The schema of what the SDK writes for a type. With validation it is what the SDK reads."""
+    """The schema of what the SDK writes for a type. With validation it is what the SDK reads.
+
+    Every value is checked against it, so it is kept for the adapters in recent use. Do not change it, and
+    do not make adapters while serving. The limit lets go of adapters that a build made for itself.
+    """
     try:
         found = of.json_schema(by_alias=False, mode=mode, schema_generator=_Wire)
     except PydanticInvalidForJsonSchema as exc:

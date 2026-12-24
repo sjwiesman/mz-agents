@@ -6,11 +6,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import BaseModel
 
-from examples.workflows.trading.app import Trade, app as trading
+from examples.workflows.trading.app import Trade, app as trading, book
 from mz_workflows import App, Live, Page, Place, Proposal, ReadCtx, Review, wait_for
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
+from mz_workflows.runtime.deployment import load
 from mz_workflows.runtime.evidence import final_values
+from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.worker import evaluate
 from tests.protocol.relay import terminal
 from tests.rules import policy
@@ -65,31 +67,30 @@ def test_wire_alternatives():
     raw = trade.model_dump_json()
     job = pb.Invoke(owner="book:trade", fn="book", args=raw)
 
-    async def exchange(_):
-        raise AssertionError("unexpected lookup")
-
+    deployed = load(trading.build_artifact())
+    fn = deployed.functions[job.fn]
     trace = terminal(trading, job).final
     assert trace.pending.source == "app.trade_resolutions"
     assert trace.pending.accept == "approved"
-    assert trace.pending.release["expired"] == trade.receipt("expired").model_dump_json()
-    assert trace.otherwise == trade.receipt("insufficient").model_dump_json()
-    final_values(trading.functions[job.fn], trace, job.args)
+    assert trace.pending.release["expired"] == encode(book.result, trade.receipt("expired"))
+    assert trace.otherwise == encode(book.result, trade.receipt("insufficient"))
+    final_values(deployed, fn, trace, job.args)
     for invalid in ("app.limits", "app.next_requests", "unknown"):
         trace.pending.source = invalid
         with pytest.raises(ProtocolError, match="pending"):
-            final_values(trading.functions[job.fn], trace, job.args)
+            final_values(deployed, fn, trace, job.args)
     trace.pending.source = "app.trade_resolutions"
     for invalid in ("", "  ", "rejected"):
         trace.pending.accept = invalid
         with pytest.raises(ProtocolError, match="pending"):
-            final_values(trading.functions[job.fn], trace, job.args)
+            final_values(deployed, fn, trace, job.args)
     trace.pending.accept = "approved"
     trace.pending.release["expired"] = '"unknown"'
     with pytest.raises(ValueError):
-        final_values(trading.functions[job.fn], trace, job.args)
+        final_values(deployed, fn, trace, job.args)
     trace.ClearField("otherwise")
     with pytest.raises(ProtocolError, match="fallback"):
-        final_values(trading.functions[job.fn], trace, job.args)
+        final_values(deployed, fn, trace, job.args)
 
 
 def test_plain_condition():
@@ -107,17 +108,16 @@ def test_plain_condition():
             "received", review=Review(status, accept="delivered", release={"lost": None, "returned": "closed"})
         )
 
-    async def exchange(_):
-        raise AssertionError("unexpected lookup")
-
+    deployed = load(app.build_artifact())
+    fn = deployed.functions["review"]
     job = pb.Invoke(owner="review:item", fn="review", args=Item(units=1, price=1).model_dump_json())
     trace = terminal(app, job).final
     assert trace.pending.source == "app.status"
     assert trace.pending.release["lost"] == "null"
-    final_values(app.functions[job.fn], trace, job.args)
+    final_values(deployed, fn, trace, job.args)
     trace.otherwise = "null"
     with pytest.raises(ProtocolError, match="fallback"):
-        final_values(app.functions[job.fn], trace, job.args)
+        final_values(deployed, fn, trace, job.args)
 
 
 def test_condition_requires_authorized_view_and_distinct_labels():
@@ -190,15 +190,17 @@ def test_a_waiting_decision():
 
     trace = terminal(app, pb.Invoke(owner="sale:A", fn="sale", args=raw)).final
     assert (trace.deadline_ms, trace.pending.timeout_ms) == (int(when.timestamp() * 1000) + 1, 50)
-    final_values(sale, trace, raw)
+    deployed = load(app.build_artifact())
+    fn = deployed.functions["sale"]
+    final_values(deployed, fn, trace, raw)
     trace.deadline_ms = 0
     with pytest.raises(ProtocolError, match="deadline"):
-        final_values(sale, trace, raw)
+        final_values(deployed, fn, trace, raw)
     trace.ClearField("deadline_ms")
     for invalid in (0, -1):
         trace.pending.timeout_ms = invalid
         with pytest.raises(ProtocolError, match="pending"):
-            final_values(sale, trace, raw)
+            final_values(deployed, fn, trace, raw)
 
     def late(ctx: ReadCtx, row: Item) -> Proposal[str]:
         return Proposal("sold", deadline=when)

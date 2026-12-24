@@ -6,7 +6,7 @@ Use a trusted local worker. Application code must be deterministic. The protocol
 
 ## Worker concurrency
 
-Run one runtime for the installed manifest. Each worker opens one binary WebSocket at `/connect` and sends a `Hello` containing its manifest and version. The runtime rejects mismatches before assigning a slot. A slot belongs to one connection for the session. Configure the number of slots with `run --workers`.
+Run one runtime for the installed [artifact](contracts.md). The runtime loads it from the database and never imports application code. Each worker opens one binary WebSocket at `/connect` and sends a `Hello` with the protocol version and, in `manifest`, the fingerprint of its artifact. The runtime rejects mismatches before assigning a slot. A slot belongs to one connection for the session. Configure the number of slots with `mz-workflows run --workers`.
 
 [Assignment](../src/mz_workflows/runtime/ddp/program/assignment.ddp) pairs waiting jobs with free slots. A job occupies one owner or one service resource. The assignment ID consists of the slot and its starting Materialize timestamp. Every response must echo this ID. That timestamp pins all reads and is the workflow's `ctx.read_at`. Later assignments on the same slot have different IDs.
 
@@ -29,7 +29,7 @@ An `Invoke` supplies the owner, function and arguments. The worker runs that que
 
 For example, a root asks for a price, the child reads West and returns 4, and the root uses the same child again. The five facts are a lookup, a fetch, the child's return, a repeat and the root's return of 8. A single `Finish(count=5)` completes the entire invocation. Before finish neither the child nor the root is available for reuse.
 
-The [relay](../src/mz_workflows/runtime/stream.py) checks access before serving data or looking at rules. It validates canonical values against the registered schemas. It derives resource identity and operation provenance itself. The worker supplies the rules, which say what a request takes. Application values remain JSON. The engine uses the same fixed records for every deployment.
+The [relay](../src/mz_workflows/runtime/stream.py) checks access before serving data or looking at rules. It validates the values a worker sends as [canonical JSON](contracts.md) of the schemas in the artifact. Rows from Materialize keep their original text. It derives resource identity and operation provenance itself. The worker supplies the rules, which say what a request takes. Application values remain JSON. The engine uses the same fixed records for every deployment.
 
 A pinned lookup never waits for the next source cut. A value in `rows` answers directly. On a miss the relay checks the source-wide block at the same pin before reporting absence. An ordinary call uses `reuse`. A step uses `steps`, where a seal takes precedence over a live answer. Only a sealed step lets the calling workflow continue immediately.
 
@@ -58,7 +58,7 @@ A stale assignment cannot settle a successor. An invalid stream cannot publish a
 
 ## Final returns
 
-A decision reads only declared sources and returns a value or a `Proposal`. The runtime decodes the result against the registered schema. For a page it also checks that the driver decoder preserves the ordered business identities and that each input has one answer. DDIR checks page membership and resolves the entire page atomically. An edit after the pin can invalidate a permanent proposal even if it restores the same bytes.
+A decision reads only declared sources and returns a value or a `Proposal`. The runtime checks the result against the schema in the artifact. For a page it takes the ordered business identities from the driver row and checks that each input has one answer. DDIR checks page membership and resolves the entire page atomically. An edit after the pin can invalidate a permanent proposal even if it restores the same bytes.
 
 ## Final allocations and conditional results
 

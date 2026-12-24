@@ -183,7 +183,7 @@ def test_a_place_in_line_needs_rules(app):
         app.action(key="self", rules=later)
 
 
-def test_the_manifest_covers_pools_and_places():
+def test_the_fingerprint_covers_pools_and_places():
     def build(**line):
         app = App("one")
         pool = app.pool("calls", limit=line.pop("limit", 1), window=timedelta(milliseconds=10))
@@ -195,7 +195,7 @@ def test_the_manifest_covers_pools_and_places():
         async def ask(key: str) -> str:
             return key
 
-        return app.manifest
+        return app.fingerprint
 
     assert build() == build()
     assert (
@@ -211,7 +211,7 @@ def test_the_manifest_covers_pools_and_places():
     )
 
 
-def test_the_manifest_covers_keys():
+def test_the_fingerprint_covers_keys():
     def build(key):
         app = App("one")
 
@@ -219,16 +219,16 @@ def test_the_manifest_covers_keys():
         async def move(plan: Plan) -> str:
             return plan.name
 
-        return app.manifest
+        return app.fingerprint
 
     assert len({build(key) for key in ("team", "name", ("team", "name"), ("name", "team"))}) == 4
 
 
-def test_the_manifest_ignores_docs_and_nothing_else():
+def test_the_fingerprint_ignores_docs_and_defaults():
     def build(model):
         app = App("one")
         app.view("app.items", "id", model)
-        return app.manifest
+        return app.fingerprint
 
     def item(doc, **fields):
         return create_model("Item", __doc__=doc, id=(str, ...), **fields)
@@ -237,21 +237,21 @@ def test_the_manifest_ignores_docs_and_nothing_else():
     assert build(item("a")) == build(item("b")) == build(item(None))
     assert build(item("a", x=(int, Field(description="a")))) == build(item("a", x=(int, Field(description="b"))))
     assert build(item("a", x=(one, ...))) == build(item("a", x=(two, ...)))
-    # A field or a value can be called description too.
-    default = [{"description": text} for text in "ab"]
+    # A default is code of the worker. A row and every value on the wire have all of their fields.
+    assert build(item("a", x=(int, 1))) == build(item("a", x=(int, 2)))
+    # A field can be called description too.
     assert (
         len(
             {
                 build(item("a")),
                 build(item("a", description=(str, ...))),
                 build(item("a", description=(int, ...))),
-                build(item("a", x=(dict, default[0]))),
-                build(item("a", x=(dict, default[1]))),
+                build(item("a", x=(dict, ...))),
                 build(item("a", x=(int, Field(ge=1)))),
                 build(item("a", x=(int, Field(ge=2)))),
             }
         )
-        == 7
+        == 6
     )
 
 

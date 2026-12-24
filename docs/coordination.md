@@ -104,10 +104,10 @@ Each replay reconstructs the prefix from permanent receipts. A matching commit a
 
 ```sh
 # Start one runtime for an installed application.
-uv run mz-workflows run my_app:app --workers 4
+uv run mz-workflows run --workers 4
 
 # Run this in four separate worker processes.
-uv run mz-workflows serve my_app:app
+uv run mz-workflows-sdk serve my_app:app
 ```
 
 The limit admits connections. It does not spawn processes. Each active connection handles one step at a time. Another worker can take the next step for the same owner after that step finishes. Worker-local memory is never a continuation. Each pin has one timestamp. Different workers need not be at the same timestamp. A dependent workflow can read multiple results at a common pin or an indexed view can aggregate the valid outputs.

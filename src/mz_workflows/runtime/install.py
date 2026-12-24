@@ -2,7 +2,9 @@
 
 from psycopg import sql
 
-from mz_workflows.sdk.app import App
+from mz_workflows_contracts.values import definitions, only
+
+from .registry import Deployed
 
 
 def relation(name: str) -> sql.Identifier:
@@ -12,16 +14,15 @@ def relation(name: str) -> sql.Identifier:
     return sql.Identifier(*parts)
 
 
-def adapter(app: App) -> sql.Composed:
+def adapter(deployed: Deployed) -> sql.Composed:
     arms: list[sql.Composable] = []
-    for v in app.views.values():
+    for v in deployed.views.values():
         source = sql.Literal(v.name)
-        fields = sql.SQL(",").join(
-            sql.SQL("{},{}").format(sql.Literal(k), sql.Identifier(k)) for k in v.model.model_fields
-        )
+        columns = [field.name for field in only(v.row.root, definitions(v.row), "record").fields]
+        fields = sql.SQL(",").join(sql.SQL("{},{}").format(sql.Literal(k), sql.Identifier(k)) for k in columns)
         arms.append(
             sql.SQL("SELECT {}::text AS source, {}::text AS k, jsonb_build_object({})::text AS payload FROM {}").format(
-                source, sql.Identifier(v.key), fields, relation(v.name)
+                source, sql.Identifier(v.key_column), fields, relation(v.name)
             )
         )
         if v.readiness:

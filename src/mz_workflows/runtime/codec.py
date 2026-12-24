@@ -29,6 +29,25 @@ def term(value: Term) -> str:
             raise ValueError(f"not a DDIR term: {value!r}")
 
 
+# What a record holds, field by field. A range is an integer within bounds, such as a flag.
+type Shape = type[int] | type[str] | range | tuple[Shape, ...]
+
+
+def checked(shape: Shape, value: Any) -> Any:
+    """Check a record that the dataflow or a subscription returned. A frame does not name its fields."""
+    if not _fits(shape, value):
+        raise ValueError(f"expected a record of shape {shape}")
+    return value
+
+
+def _fits(shape: Shape, value: Any) -> bool:
+    if isinstance(shape, tuple):
+        return isinstance(value, tuple) and len(value) == len(shape) and all(map(_fits, shape, value))
+    if isinstance(shape, range):
+        return type(value) is int and value in shape
+    return type(value) is shape
+
+
 # A positive diff adds copies and a negative diff retracts them. On input, time zero asks the
 # pump to use the epoch being assembled.
 @dataclass(frozen=True)

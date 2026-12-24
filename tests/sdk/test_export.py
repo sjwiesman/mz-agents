@@ -29,6 +29,7 @@ from mz_workflows import (
 )
 from mz_workflows.agents import Run
 from mz_workflows.agents.testing import Scripted
+from mz_workflows.sdk.app import encode as write
 from mz_workflows.sdk.schemas import wire
 from mz_workflows_contracts import (
     ContractError,
@@ -226,7 +227,7 @@ def test_equal_declarations_have_equal_bytes():
 
 
 def build(target: str, out: Path, seed: str = "0") -> subprocess.CompletedProcess[str]:
-    command = [sys.executable, "-m", "mz_workflows.sdk.build", target, "--out", str(out)]
+    command = [sys.executable, "-m", "mz_workflows.sdk.cli", "build", target, "--out", str(out)]
     env = {"PYTHONHASHSEED": seed, "PYTHONPATH": str(ROOT / "src")}
     return subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
 
@@ -237,6 +238,30 @@ def test_build_command(tmp_path, seed):
     assert done.returncode == 0, done.stderr
     assert (tmp_path / "app.pb").read_bytes() == app.build_artifact()
     assert done.stdout.strip() == app.fingerprint
+
+
+LOCAL_APP = """
+from mz_workflows import App
+
+app = App("local")
+
+
+@app.observable()
+async def price(sku: str) -> int:
+    return 1
+"""
+
+
+def test_console_script_imports_an_app_from_the_working_directory(tmp_path):
+    (tmp_path / "local_app.py").write_text(LOCAL_APP)
+    script = Path(sys.executable).with_name("mz-workflows-sdk")
+    command = [str(script), "build", "local_app:app", "--out", "app.pb"]
+    # The empty environment leaves out any PYTHONPATH that would hide a missing working directory.
+    done = subprocess.run(command, cwd=tmp_path, env={}, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    raw = (tmp_path / "app.pb").read_bytes()
+    assert [item.name for item in decode_application(raw).observables] == ["price"]
+    assert done.stdout.strip() == application_id(raw)
 
 
 unordered = App("unordered")
@@ -295,16 +320,17 @@ def test_the_specification_and_a_canonical_target_give_the_key(of, key, value, e
     (declared,) = decode_application(found.build_artifact()).actions
     text = dumps(value)
     assert identify(declared.identity, decode(declared.target, text)) == expected
-    # The SDK writes fields in the order of the model, and the key does not depend on it.
-    raw = action.payload.dump_json(action.payload.validate_json(text)).decode()
-    assert action.identify(raw)[1] == expected
+    assert write(action.payload, action.payload.validate_json(text)) == text
+    assert action.identify(text)[1] == expected
 
 
 def test_no_part_of_a_key_is_empty():
     with pytest.raises(ContractError, match="empty"):
         app.actions["charge"].identify('""')
     with pytest.raises(ContractError, match="empty"):
-        app.actions["reserve"].identify('{"order":"a","sku":"","units":1,"price":1.0}')
+        app.actions["reserve"].identify('{"order":"a","price":1.0,"sku":"","units":1}')
+    with pytest.raises(ContractError, match="canonical"):
+        app.actions["reserve"].identify('{"order":"a","sku":"b","units":1,"price":1.0}')
 
 
 @pytest.mark.parametrize(

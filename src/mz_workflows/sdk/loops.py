@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, get_type_hints
 
 from pydantic import TypeAdapter
 
-from mz_workflows.sdk.app import Action, Compute, encode, shape
+from mz_workflows.sdk.app import Action, Compute, encode
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App, Use
@@ -118,8 +118,6 @@ def build(
 
     step.__name__ = step_name or name
     split.__name__ = f"{step.__name__}$range"
-    # Processes compare what the text holds, because its type does not say.
-    step.__dict__["signature"] = [shape(states), shape(given), getattr(body, "signature", None)]
     first = app._register(Compute, None, uses, maintain, commit)(step)
     rest = app._register(Compute, None, [first], maintain, commit, recursive=True)(split)
     loop = app.loops[name] = Loop(name, body, states, given, first, rest)

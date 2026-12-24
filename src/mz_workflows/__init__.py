@@ -81,32 +81,55 @@ Rules that hold everywhere:
 
 To run an app, change its build name whenever its code changes, and then:
 
-    mz-workflows install my_app:app    once, in a database that has the views
-    mz-workflows run my_app:app        the runtime
-    mz-workflows serve my_app:app      a worker that runs the Python functions
+    mz-workflows-sdk build my_app:app --out app.pb    write what the runtime needs to a file
+    mz-workflows install app.pb                       once, in a database that has the views
+    mz-workflows run                                  the runtime
+    mz-workflows-sdk serve my_app:app                 a worker that runs the Python functions
 
 Results are in mw.workflow_outputs and mw.final_outputs. mw.waiting_requests says what a request
 waits for, and mw.unknown_outcomes lists calls that somebody has to check.
 """
 
-from mz_workflows.saga import Blocked, Compensated, Saga, Succeeded
-from mz_workflows.sdk.app import (
-    Action,
-    ActionCtx,
-    App,
-    Compute,
-    Decision,
-    EffectFailed,
-    EffectUnknown,
-    Live,
-    Page,
-    View,
-    Workflow,
-)
-from mz_workflows.sdk.loops import Continue, Iteration, Loop, Stop
-from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Place
-from mz_workflows.sdk.rules import Counter, Pool, require, wait_for
-from mz_workflows.sdk.worker import Ctx, EffectHandle, Proposal, ReadCtx, Review
+from importlib import import_module
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from mz_workflows.saga import Blocked, Compensated, Saga, Succeeded
+    from mz_workflows.sdk.app import (
+        Action,
+        ActionCtx,
+        App,
+        Compute,
+        Decision,
+        EffectFailed,
+        EffectUnknown,
+        Live,
+        Page,
+        View,
+        Workflow,
+    )
+    from mz_workflows.sdk.loops import Continue, Iteration, Loop, Stop
+    from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Place
+    from mz_workflows.sdk.rules import Counter, Pool, require, wait_for
+    from mz_workflows.sdk.worker import Ctx, EffectHandle, Proposal, ReadCtx, Review
+else:
+    # The runtime and the protocol are in this package too, and importing them must not load the SDK.
+    _MODULES = {
+        "saga": "Blocked Compensated Saga Succeeded",
+        "sdk.app": "Action ActionCtx App Compute Decision EffectFailed EffectUnknown Live Page View Workflow",
+        "sdk.loops": "Continue Iteration Loop Stop",
+        "sdk.policy": "Measured Observable ObservationFailed Place",
+        "sdk.rules": "Counter Pool require wait_for",
+        "sdk.worker": "Ctx EffectHandle Proposal ReadCtx Review",
+    }
+    _HOMES = {name: module for module, names in _MODULES.items() for name in names.split()}
+
+    def __getattr__(name):
+        if name not in _HOMES:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        found = globals()[name] = getattr(import_module(f"{__name__}.{_HOMES[name]}"), name)
+        return found
+
 
 __all__ = [
     "Action",

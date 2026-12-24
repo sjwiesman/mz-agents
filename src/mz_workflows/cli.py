@@ -1,24 +1,25 @@
-"""Install an application, run a DDIR runtime, or serve its Python functions."""
+"""Install a built application, run its DDIR runtime, or reclaim mirror rows.
+
+No command imports application code. mz-workflows-sdk builds the artifact and serves the functions.
+"""
 
 import argparse
 import asyncio
 import os
-from importlib import import_module
+from pathlib import Path
 
 import psycopg
 
-from mz_workflows import App
 from mz_workflows.runtime.deployment import install
 from mz_workflows.runtime.engine import listen
 from mz_workflows.runtime.maintenance import can_retract, maintain
 from mz_workflows.runtime.prefix import connect
-from mz_workflows.sdk.worker import serve
 
 DEFAULT_URL = "postgresql://materialize@localhost:16875/materialize"
 
 
-async def run(app: App, url: str, port: int, workers: int) -> None:
-    async with listen(app, url, port=port, workers=workers) as address:
+async def run(url: str, port: int, workers: int) -> None:
+    async with listen(url, port=port, workers=workers) as address:
         print(address, flush=True)
         await asyncio.Event().wait()
 
@@ -32,35 +33,33 @@ async def cleanup(url: str, limit: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="mz-workflows")
+    database = argparse.ArgumentParser(add_help=False)
+    # The help names the variable and not its value, which can hold a password.
+    database.add_argument(
+        "--url", default=os.getenv("MZ_URL", DEFAULT_URL), help=f"Materialize URL (default: $MZ_URL, or {DEFAULT_URL})"
+    )
     actions = parser.add_subparsers(dest="command", required=True)
-    for name in ("install", "run", "serve"):
-        command = actions.add_parser(name)
-        command.add_argument("app", help="Python module:attribute")
-        if name == "serve":
-            command.add_argument("--connect", default="ws://127.0.0.1:8888/connect")
-        else:
-            command.add_argument("--url", default=os.getenv("MZ_URL", DEFAULT_URL))
-            if name == "run":
-                command.add_argument("--port", type=int, default=8888)
-                command.add_argument("--workers", type=int, default=1, help="Maximum active worker connections")
-    command = actions.add_parser("maintain", help="Reclaim superseded output mirror rows")
-    command.add_argument("--url", default=os.getenv("MZ_URL", DEFAULT_URL))
-    command.add_argument("--limit", type=int, default=128)
+    command = actions.add_parser("install", parents=[database], help="Install an artifact into Materialize")
+    command.add_argument("artifact", type=Path, help="The file that mz-workflows-sdk build wrote")
+    command = actions.add_parser("run", parents=[database], help="Run the installed application")
+    command.add_argument(
+        "--port", type=int, default=8888, help="Port for workers, or 0 for any free one (default: %(default)s)"
+    )
+    command.add_argument(
+        "--workers", type=int, default=1, help="Maximum active worker connections (default: %(default)s)"
+    )
+    command = actions.add_parser("maintain", parents=[database], help="Reclaim superseded output mirror rows")
+    command.add_argument("--limit", type=int, default=128, help="Rows to reclaim in each batch (default: %(default)s)")
     opts = parser.parse_args()
-    if opts.command == "maintain":
-        asyncio.run(cleanup(opts.url, opts.limit))
-        return
-    module, _, attr = opts.app.partition(":")
-    app = getattr(import_module(module), attr or "app")
-    if not isinstance(app, App):
-        parser.error("expected an App")
-    if opts.command == "install":
-        with psycopg.connect(opts.url, autocommit=True) as conn:
-            install(conn, app)
-    elif opts.command == "run":
-        asyncio.run(run(app, opts.url, opts.port, opts.workers))
-    else:
-        asyncio.run(serve(app, opts.connect))
+    match opts.command:
+        case "install":
+            artifact = opts.artifact.read_bytes()
+            with psycopg.connect(opts.url, autocommit=True) as conn:
+                install(conn, artifact)
+        case "run":
+            asyncio.run(run(opts.url, opts.port, opts.workers))
+        case "maintain":
+            asyncio.run(cleanup(opts.url, opts.limit))
 
 
 if __name__ == "__main__":

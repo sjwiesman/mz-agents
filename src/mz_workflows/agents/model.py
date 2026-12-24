@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, JsonValue
 
 from mz_workflows.sdk.policy import Measured, Observable, Place
 from mz_workflows.sdk.rules import Rule
+from mz_workflows_contracts import ContractError, dumps
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App
@@ -155,8 +156,14 @@ def register_model(
     place: Place | None,
 ) -> Model:
     async def ask(request: Request) -> Measured[Reply]:
-        reply = await adapter.turn(request)
-        return reply if isinstance(reply, Measured) else Measured(reply, 1)
+        found = await adapter.turn(request)
+        reply, used = (found.value, found.units) if isinstance(found, Measured) else (found, 1)
+        try:
+            dumps(reply.model_dump(mode="json"))
+        except ContractError as exc:
+            # The model wrote it, so an integer that is too long must not stop the other workflows.
+            reply = Reply(stopped="schema", detail=str(exc))
+        return Measured(reply, used)
 
     ask.__name__ = name
     limit = None
@@ -165,7 +172,6 @@ def register_model(
         def limit(request: Request) -> Iterable[Rule]:
             return rules(Turn(request.account, request.agent, adapter.bound(request)))
 
-        limit.__qualname__ = getattr(rules, "__qualname__", name)
     model = app.observable(version=adapter.version, timeout=timeout, rules=limit, place=place)(ask)
     model.start = adapter.start
     return cast(Model, model)

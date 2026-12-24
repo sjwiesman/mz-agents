@@ -9,6 +9,7 @@ from pydantic import BaseModel, field_validator
 from mz_workflows import App, Ctx, Page, Proposal, ReadCtx
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
+from mz_workflows.runtime.deployment import load
 from mz_workflows.runtime.evidence import final_values
 from tests.protocol.relay import Relay, terminal
 
@@ -40,7 +41,7 @@ contract = Page(items="orders", key="id", limit=2)
 
 
 def test_registration():
-    assert len({app.manifest for app, _ in (application(), application(final=False), application(contract))}) == 3
+    assert len({app.fingerprint for app, _ in (application(), application(final=False), application(contract))}) == 3
     for page in (
         Page(items="missing", key="id", limit=1),
         Page(items="orders", key="missing", limit=1),
@@ -98,10 +99,10 @@ def test_marker_and_evidence():
 @pytest.mark.parametrize("values", [[], ["a", "b"]])
 def test_result_arity(values):
     app, fn = application(contract)
-    job = pb.Invoke(fn=fn.name, owner="review:X", args='{"orders":[{"id":"x"}]}')
+    deployed = load(app.build_artifact())
     trace = pb.Final(result=json.dumps(values, separators=(",", ":")))
     with pytest.raises(ProtocolError, match="one final value"):
-        final_values(app.functions[job.fn], trace, job.args)
+        final_values(deployed, deployed.functions[fn.name], trace, '{"orders":[{"id":"x"}]}')
 
 
 def test_null_is_a_completed_value():
@@ -112,14 +113,25 @@ def test_null_is_a_completed_value():
     def close(ctx: ReadCtx, item: Item) -> Proposal[None]:
         return Proposal(None)
 
-    async def exchange(_):
-        raise AssertionError("unexpected fetch")
-
+    deployed = load(app.build_artifact())
     job = pb.Invoke(owner="close:X", fn="close", args='{"id":"X"}')
-    assert final_values(close, terminal(app, job).final, job.args) == ["null"]
+    assert final_values(deployed, deployed.functions["close"], terminal(app, job).final, job.args) == ["null"]
+
+
+# Materialize puts spaces into its JSON.
+PAGE = '{"orders": [{"id": "x"}, {"id": "y"}]}'
+
+
+def test_results_follow_the_page():
+    app, fn = application(contract)
+    deployed = load(app.build_artifact())
+    final = terminal(app, pb.Invoke(fn=fn.name, owner="review:x", args=PAGE)).final
+    assert final_values(deployed, deployed.functions[fn.name], final, PAGE) == ['"x"', '"y"']
 
 
 def test_driver_decoder_cannot_reorder_page():
+    called = []
+
     class Reordered(Orders):
         @field_validator("orders")
         @classmethod
@@ -131,9 +143,9 @@ def test_driver_decoder_cannot_reorder_page():
 
     @app.decision(over=view, page=contract)
     def review(ctx: ReadCtx, page: Reordered) -> Proposal[list[str]]:
+        called.append(page)
         return Proposal([item.id for item in page.orders])
 
-    job = pb.Invoke(fn="review", owner="review:x", args='{"orders":[{"id":"x"},{"id":"y"}]}')
-    trace = pb.Final(result='["y","x"]')
     with pytest.raises(ProtocolError, match="driver changed final identities"):
-        final_values(app.functions[job.fn], trace, job.args)
+        terminal(app, pb.Invoke(fn="review", owner="review:x", args=PAGE))
+    assert not called

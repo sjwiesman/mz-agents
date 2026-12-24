@@ -13,6 +13,7 @@ dependencies = [
 
 [project.scripts]
 mz-workflows = "mz_workflows.cli:main"
+mz-workflows-sdk = "mz_workflows.sdk.cli:main"
 
 [project.optional-dependencies]
 anthropic = [

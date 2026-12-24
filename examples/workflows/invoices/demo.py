@@ -25,7 +25,7 @@ async def provider(address: str, log: Path):
     worker = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
-        "mz_workflows.cli",
+        "mz_workflows.sdk.cli",
         "serve",
         "examples.workflows.invoices.app:app",
         "--connect",
@@ -43,7 +43,7 @@ async def provider(address: str, log: Path):
 @asynccontextmanager
 async def running(url: str, log: Path):
     drain = Drain()
-    async with listen(app, url, drain=drain) as address, provider(address, log) as worker:
+    async with listen(url, drain=drain) as address, provider(address, log) as worker:
         yield worker, drain
 
 
@@ -62,7 +62,7 @@ async def demonstrate(url: str) -> None:
         db.execute(
             "CREATE VIEW billing.receipts AS SELECT po, sum(qty)::int AS qty FROM billing.deliveries GROUP BY po"
         )
-        install(db, app)
+        install(db, app.build_artifact())
 
         def invoice(key: str, rev: int, seconds: float, active: bool = True):
             deadline = datetime.now(UTC) + timedelta(seconds=seconds)

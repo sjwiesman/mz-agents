@@ -10,8 +10,8 @@ from mz_workflows import ActionCtx, App, Ctx, EffectFailed, EffectUnknown, Saga
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.codec import Update
+from mz_workflows.runtime.deployment import load
 from mz_workflows.runtime.evidence import Policy
-from mz_workflows.runtime.rules import Compiler
 from mz_workflows.sdk.worker import evaluate, inquire, perform
 from tests.protocol.relay import Relay
 
@@ -51,9 +51,10 @@ def test_grants_and_handler_types():
     with pytest.raises(ValueError, match="duplicate"):
         provision.undo(remove)
 
-    fn = app.workflow(over=commands, maintain=[provision])(root)
+    app.workflow(over=commands, maintain=[provision])(root)
     job = pb.Invoke(fn="root", owner="root:a", args='{"name":"a"}')
-    policy = Policy(app, Compiler(app.specification), job.owner)
+    deployed = load(app.build_artifact())
+    fn, policy = deployed.functions["root"], Policy(deployed, job.owner)
     with pytest.raises(ProtocolError, match="lifecycle"):
         policy.bind(fn, pb.Declaration(action="provision", kind="commit", payload='"a"'))
     with pytest.raises(ProtocolError, match="promotion"):

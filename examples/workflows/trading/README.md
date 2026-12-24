@@ -35,14 +35,16 @@ The workflow expects four relations already available in Materialize. Create the
 
 The order service writes to its source database and owns idempotency. Reusing an ID with different terms violates the contract. Keep the order rows available because the portfolio joins them with the permanent receipts. An order waits for its instrument and first price.
 
-In a database with the `app` schema and these upstream relations, install the [input views](inputs.sql) during installation. The installer creates the decision history before the queue references it. The dashboard projections are optional.
+In a database with the `app` schema and these upstream relations, create the [input views](inputs.sql) between `prepare` and `install`. The queue reads the decision history, which `prepare` creates. The dashboard projections are optional.
 
 ```python
 from examples.workflows.trading.app import app
 from examples.workflows.trading import schema
-from mz_workflows.runtime.deployment import install
+from mz_workflows.runtime.deployment import install, prepare
 
-install(db, app, setup=schema.inputs)
+prepare(db)
+schema.inputs(db)
+install(db, app.build_artifact())
 schema.script(db, "outputs.sql")
 ```
 
