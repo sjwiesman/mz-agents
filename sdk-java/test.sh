@@ -11,18 +11,19 @@ if [[ -n "${JAVA_RELEASE:-}" ]]; then
     flags+=(--release "$JAVA_RELEASE")
 fi
 
-rm -rf build
-"${bin}java" -version 2>&1 | head -n 1
+out=build/tests
+rm -rf "$out"
+"${bin}javac" -version
 
-"${bin}javac" "${flags[@]}" -d build/api api/module-info.java api/com/materialize/workflows/*.java
+"${bin}javac" "${flags[@]}" -d "$out/api" api/module-info.java api/com/materialize/workflows/*.java
 # The example sees the compiled API only, as a named module.
-"${bin}javac" "${flags[@]}" -p build/api -d build/example example/module-info.java example/shipping/*.java
-"${bin}javac" "${flags[@]}" -cp build/api:build/example -d build/test test/com/materialize/workflows/*.java
-"${bin}javadoc" -quiet -Xdoclint:all -Werror -d build/doc \
+"${bin}javac" "${flags[@]}" -p "$out/api" -d "$out/example" example/module-info.java example/shipping/*.java
+"${bin}javac" "${flags[@]}" -cp "$out/api:$out/example" -d "$out/test" test/com/materialize/workflows/*.java
+"${bin}javadoc" -quiet -Xdoclint:all -Werror -d "$out/doc" \
     api/module-info.java api/com/materialize/workflows/*.java
 
-"${bin}java" -cp build/api:build/example:build/test com.materialize.workflows.Tests
+"${bin}java" -cp "$out/api:$out/example:$out/test" com.materialize.workflows.Tests
 
 # Run the example from the module path, where the SDK can only reach what the example exports.
-"${bin}java" -p build/api:build/example -m example.shipping/shipping.ExportDeclarations > build/shipping.json
-echo "exported build/shipping.json"
+"${bin}java" -p "$out/api:$out/example" -m example.shipping/shipping.ExportDeclarations > "$out/shipping.json"
+echo "exported $out/shipping.json"
