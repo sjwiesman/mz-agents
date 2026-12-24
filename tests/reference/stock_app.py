@@ -89,7 +89,7 @@ async def ship(saga: Saga, cart: Cart) -> str:
 lots = app.view("app.lots", "id", Cart)
 
 
-@app.loop()
+@app.loop(maintain=[stock])
 async def line(ctx: Ctx, i: int, state: int, cart: Cart) -> Iteration[int]:
     sku = sorted(cart.items)[i]
     part = Cart(id=f"{cart.id}/{sku}", items={sku: cart.items[sku]})

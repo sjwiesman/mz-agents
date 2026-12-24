@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from pydantic import BaseModel, TypeAdapter
 
-from mz_workflows import App, Ctx, HelperCtx
+from mz_workflows import App, Ctx
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.framed import same
 from mz_workflows.protocol.session import ProtocolError, decode
@@ -45,7 +45,7 @@ def test_reject_forged_evidence() -> None:
     view = app.view("a.v", "id", Row)
 
     @app.compute(uses=[view])
-    async def helper(ctx: HelperCtx, n: int) -> bool:
+    async def helper(ctx: Ctx, n: int) -> bool:
         return n > 0
 
     @app.workflow(over=view, uses=[helper])
@@ -197,7 +197,7 @@ def test_private_observations_and_seal_handles():
         return 1
 
     @app.compute(uses=[price])
-    async def private(ctx: HelperCtx, tenant: str) -> int:
+    async def private(ctx: Ctx, tenant: str) -> int:
         return await ctx.call(price, tenant)
 
     @app.workflow(over=driver, uses=[private])

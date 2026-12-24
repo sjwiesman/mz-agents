@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 
-from mz_workflows import App, Ctx, EffectFailed, HelperCtx
+from mz_workflows import App, Ctx, EffectFailed
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.codec import Update
@@ -309,7 +309,7 @@ def test_step_and_reactive_call_at_stalled_pin(warm):
     rates = app.view("rates", "zone", Rate)
 
     @app.compute(uses=[rates])
-    async def rate(ctx: HelperCtx, zone: str) -> int:
+    async def rate(ctx: Ctx, zone: str) -> int:
         found = ctx.read(rates, zone)
         assert found
         return found.price

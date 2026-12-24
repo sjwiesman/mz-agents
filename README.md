@@ -41,7 +41,7 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 
 **Example.** A quote waits for a worker at epoch 10. West costs $4 when a worker takes it at 12. West rises to $5 at 13. Even a fetch sent after that change reads $4 at 12. The $12 quote for three boxes can win its write but fails the live evidence check. The next invocation publishes $15. [Run this scenario](tests/ddir/test_quote.py) with `MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_quote.py`.
 
-**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal, timers, `compute`, `step`, incremental loops and workflow output dependencies. It also runs `observe`, TTLs, call rules, `maintain`, `commit`, promotion, undo and SDK sagas. It supports final decisions, atomic pages, review outcomes, shared pools, waiting requests and sampled stock. These [admission tests](tests/ddir/test_admission.py) cover competing tickets, a one-epoch vote, a withdrawn order and an input that changes and changes back. The examples run with scripted model replies in CI. Use a fresh installation for each run. The public projections cover these examples. Internal SQL tables and diagnostic columns from the reference engine are unavailable.
+**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal, timers, computes, frozen answers, incremental loops and workflow output dependencies. It also runs observables, TTLs, call rules, `maintain`, `commit`, promotion, undo and SDK sagas. It supports final decisions, atomic pages, review outcomes, shared pools, waiting requests and sampled stock. These [admission tests](tests/ddir/test_admission.py) cover competing tickets, a one-epoch vote, a withdrawn order and an input that changes and changes back. The examples run with scripted model replies in CI. Use a fresh installation for each run. The public projections cover these examples. Internal SQL tables and diagnostic columns from the reference engine are unavailable.
 
 ## Run the first workflow
 
@@ -102,17 +102,17 @@ The SDK supports keyed reads, reactive computes, incremental loops, frozen answe
 | Use | Meaning | Available in |
 | --- | --- | --- |
 | `ctx.read(source, key)` | A row of a view, or another workflow's result, at the current pin. `None` if absent. | Everything |
-| `await ctx.call(fn, *args)` | The current answer of a compute, observable or agent | Computes, loops, workflows |
-| `await ctx.loop(fn, init=, inputs=)` | The final state of a loop | Computes, loops, workflows |
-| `await ctx.all(...)` | Several answers or receipts at once | Computes, loops, workflows |
-| `await ctx.freeze(fn, *args)` | The first valid answer, kept from then on | Workflows |
-| `await ctx.maintain(action, target)` | True for as long as the workflow says so | Workflows |
-| `await ctx.commit(action, target)` | Done once, for good | Workflows |
-| `await ctx.sleep_until(when)` | Publish the reached declarations and wake at a deadline | Workflows |
+| `await ctx.call(fn, *args)` | The current answer of a compute, observable or agent | Workflows, computes, loops |
+| `await ctx.loop(fn, init=, inputs=)` | The final state of a loop | Workflows, computes, loops |
+| `await ctx.all(...)` | Several answers or receipts at once | Workflows, computes, loops |
+| `await ctx.freeze(fn, *args)` | The first valid answer, kept from then on | Workflows, computes, loops |
+| `await ctx.maintain(action, target)` | True for as long as the workflow says so | Workflows, computes, loops |
+| `await ctx.commit(action, target)` | Done once, for good | Workflows, computes, loops |
+| `await ctx.sleep_until(when)` | Publish the reached declarations and wake at a deadline | Workflows, computes, loops |
 
-**The type of `ctx` says what a function may do.** `ReadCtx` has `read`. `HelperCtx` adds `call`, `loop` and `all`. `Ctx` adds the rest. A compute that asks for `Ctx` fails registration.
+**A workflow is a compute that the runtime calls for each row of a view.** So a compute can do whatever a workflow can: read, call, hold, commit, sleep and freeze. The engine tracks its evidence separately. A change reruns the compute, and its caller only if the answer differs. What a compute asks for belongs to the row of the workflow. A hold ends when the compute no longer asks for it, or when nothing calls the compute. Everything takes `Ctx` except a decision, which only reads and takes `ReadCtx`.
 
-**`uses=` lists everything a function reads**, including views, computes, observables, loops, agents and other workflows. A compute brings what it uses itself. `maintain=` and `commit=` list actions. They never pass from one function to another, so the header of a workflow names everything it can change.
+**`uses=` lists everything a function reads**, including views, computes, observables, loops, agents and other workflows. A compute brings what it uses itself. `maintain=` and `commit=` list actions. Whoever uses a compute, loop or agent that acts lists its actions too, so the header of a workflow names everything it can change. Registration checks this.
 
 ## Explore the examples
 
@@ -170,7 +170,7 @@ The [invoice app](examples/workflows/invoices/app.py) reads totals per purchase 
 
 ```python
 @app.compute(uses=[receipts])
-async def fully_received(ctx: HelperCtx, po: str, qty: int) -> bool:
+async def fully_received(ctx: Ctx, po: str, qty: int) -> bool:
     receipt = ctx.read(receipts, po)
     return receipt is not None and receipt.qty >= qty
 
@@ -198,7 +198,7 @@ from mz_workflows import Continue, Ctx, Iteration, ReadCtx, Stop
 
 
 @app.loop(uses=[pages])
-async def count_page(ctx: ReadCtx, i: int, total: int, job_id: str) -> Iteration[int]:
+async def count_page(ctx: Ctx, i: int, total: int, job_id: str) -> Iteration[int]:
     page = ctx.read(pages, f"{job_id}/{i}")
     if page is None:
         return Stop(total)
@@ -214,14 +214,14 @@ The missing page is a tracked read. When it appears, the loop resumes there. A c
 
 - To run the same loop twice in one function, give each run a `name=`. Use a named async function with typed state and inputs, without captured variables. Pass every value that affects later steps explicitly, including pending proposals. Keep state bounded when possible. A growing transcript costs its full size at each boundary.
 - Use the same state type for `init`, `Continue` and `Stop`. The first `Stop` returns its state. A loop can list other loops in `uses=`. Depth is limited to 16 and positions to 0 through 2³⁰ − 1.
-- A loop that asks for `Ctx` can act. Only a workflow can use it, and the workflow lists the actions. Any other loop only reads. A skipped leaf keeps its declarations. A complete decision that stops earlier releases omitted holds. Give each declaration a unique business key across the decision.
+- A loop that lists actions in `maintain=` or `commit=` can act. Whoever runs it lists them too. A skipped leaf keeps its declarations. A complete decision that stops earlier releases omitted holds. Give each declaration a unique business key across the decision.
 - Keep workflow code deterministic. Use only SDK operations to suspend. A fetched row resumes the current Python call at the same snapshot. A wait for an external answer ends the invocation and the affected code runs again when ready.
 
 See the [nested receipt example](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_loop_waits.py) and [range protocol](docs/protocol.md#incremental-ranges).
 
 ## Choose which evidence stays live
 
-Use `await ctx.call(fn, *args)` to track a compute independently. Use `await ctx.freeze(fn, *args)` to keep its first validated answer for the workflow key and exact compute call. Both use the same read-only compute registered with `@app.compute`. A frozen answer survives withdrawal and reappearance. Put a business revision in its arguments for a new decision. Always read live authorization and eligibility outside the frozen call.
+Use `await ctx.call(fn, *args)` to track a compute independently. Use `await ctx.freeze(fn, *args)` to keep its first validated answer for the workflow key and exact compute call. Both use the same compute registered with `@app.compute`. One that lists actions cannot be frozen, because its holds have to keep following its answer. A frozen answer survives withdrawal and reappearance. Put a business revision in its arguments for a new decision. Always read live authorization and eligibility outside the frozen call.
 
 Register a read-only provider with `@app.observable`. The worker calls it separately from the pure workflow. A miss suspends the caller. For example, an app with a registered `invoices` view and an async `lookup_rate` provider can use the same compute for a current quote and a frozen quote.
 
@@ -239,7 +239,7 @@ async def rate(po: str) -> int:
 
 
 @app.compute(uses=[rate])
-async def quote(ctx: HelperCtx, po: str) -> int:
+async def quote(ctx: Ctx, po: str) -> int:
     return await ctx.call(rate, po)
 
 
@@ -699,7 +699,7 @@ A tool is a function. Its first parameters can be `ctx` and `case`, and **the mo
 | Tool | What a call does | What the model is told |
 | --- | --- | --- |
 | `@app.tool(maintain=[...], commit=[...])` | Acts during the run, with `Ctx` | The receipt or the failure |
-| `@app.tool(uses=[...])` | Reads, with `ReadCtx` or `HelperCtx` | The result |
+| `@app.tool(uses=[...])` | Reads and calls | The result |
 | `@app.tool(proposes=action)` | Returns a target for the workflow to decide on | "Proposed. Not carried out." |
 
 An acting tool is ordinary workflow code. It can check the case, take several steps, or catch a failure itself. [On call](examples/agents/oncall/app.py) drains a host only after the ledger permits it.
@@ -723,7 +723,7 @@ An agent publishes a `Run`. It has `output`, `stopped` and `proposed(action)`.
 
 ### Run an agent from your own code
 
-Pass `case=` instead of `over=`, and run it with `ctx.call(agent, case, prompt)` from a workflow that lists it in `uses=`. If its tools act, that workflow lists their actions too. An agent that only reads or proposes also works in computes and with `ctx.freeze`.
+Pass `case=` instead of `over=`, and run it with `ctx.call(agent, case, prompt)` from a workflow that lists it in `uses=`. If its tools act, that workflow lists their actions too. An agent that only reads or proposes also works with `ctx.freeze`.
 
 ### Let an agent delegate to another
 
@@ -731,7 +731,7 @@ A tool can run an agent. Register the specialist with `case=`, list it in the to
 
 ```python
 @app.tool(uses=[tracer])
-async def trace_parcel(ctx: HelperCtx, case: Order) -> Trace:
+async def trace_parcel(ctx: Ctx, case: Order) -> Trace:
     """Ask the tracer what happened to this parcel."""
     run = await ctx.call(tracer, case, f"Parcel {case.tracking}")
     if run.stopped:

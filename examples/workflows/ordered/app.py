@@ -25,7 +25,7 @@ async def deliver(op: ActionCtx, target: Scan) -> int:
     return target.ordinal
 
 
-@app.loop(uses=[scans])
+@app.loop(uses=[scans], commit=[deliver])
 async def archive(ctx: Ctx, i: int, acknowledged: int, parcel: str) -> Iteration[int]:
     scan = ctx.read(scans, f"{parcel}/{i + 1}")
     if scan is None:

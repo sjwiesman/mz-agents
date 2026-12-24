@@ -110,7 +110,7 @@ class EffectHandle[R]:
 
     def __init__(
         self,
-        ctx: "HelperCtx",
+        ctx: "Ctx",
         action: Action[Any, R] | Observable[..., R],
         request: pb.Query | pb.Fact,
     ):
@@ -120,7 +120,7 @@ class EffectHandle[R]:
         self.answer: pb.Answer | None = None
 
     @classmethod
-    def answered(cls, ctx: "HelperCtx", action: Action[Any, R], answer: pb.Answer) -> "EffectHandle[R]":
+    def answered(cls, ctx: "Ctx", action: Action[Any, R], answer: pb.Answer) -> "EffectHandle[R]":
         """A handle for something an earlier step of the same loop already declared and awaited. The engine
         uses this.
         """
@@ -179,8 +179,8 @@ class Batch:
 class ReadCtx:
     """What every function can do: read.
 
-    A decision takes this. So can a compute, a loop or a tool that only reads rows. HelperCtx adds
-    calls, and Ctx adds changes. Ask for the smallest one that does the job.
+    A decision takes this. Everything else takes Ctx, which adds calls and changes. A tool that only
+    reads rows can ask for this one.
     """
 
     access: ClassVar[int] = 0
@@ -248,10 +248,18 @@ class ReadCtx:
         return (source.element or source.result).validate_json(values.payload, strict=True)
 
 
-class HelperCtx(ReadCtx):
-    """What a compute or a read-only loop can do: read, call and repeat.
+class Ctx(ReadCtx):
+    """What everything except a decision can do: read, call, and change things.
 
-    A workflow can do all of this too, through Ctx.
+        ctx.call           ask a compute, an observable or an agent, and follow the answer
+        ctx.freeze         keep the first answer of a compute
+        ctx.loop           repeat a step over many rows
+        ctx.all            ask for several things at once
+        ctx.maintain       hold something for as long as this asks for it
+        ctx.commit         do something once and keep it
+        ctx.sleep_until    go on at a later time
+
+    A function can hold and commit only what it lists in maintain= and commit=.
     """
 
     access: ClassVar[int] = 1
@@ -289,7 +297,7 @@ class HelperCtx(ReadCtx):
             if not any(fn is o for o in self.fn.observes):
                 raise ProtocolError(f"unauthorized observation: add {fn.name} to uses=")
             return EffectHandle(self, fn, pb.Query(name=fn.name, args=encode(fn.args, args)))
-        return fn.body(self, *args) if fn.step else self._call(fn, args, step=False)
+        return self._call(fn, args, step=False)
 
     async def all(self, *handles: Awaitable) -> tuple:
         """Wait for several observables and actions together, and return their answers in order.
@@ -394,36 +402,23 @@ class HelperCtx(ReadCtx):
                 self.remember(self.computed, key, (found.reference, value))
         return fn.result.validate_json(value, strict=True)
 
-
-class Ctx(HelperCtx):
-    """What a workflow can do: everything in HelperCtx, and change things.
-
-    An acting loop and an acting tool take this too.
-
-        ctx.maintain       hold something for as long as this asks for it
-        ctx.commit         do something once and keep it
-        ctx.freeze         keep the first answer of a compute
-        ctx.sleep_until    go on at a later time
-    """
-
-    access: ClassVar[int] = 2
-
     async def freeze[**P, R](self, fn: Compute[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
         """Ask a compute or a read-only agent once and keep its first answer for this row.
 
             enough = await ctx.freeze(received, order.id, order.units)
 
-        Later changes to what it read do not reach the workflow. Use ctx.call to follow them. The answer
+        Later changes to what it read do not reach the caller. Use ctx.call to follow them. The answer
         belongs to these exact arguments, so add a revision to the arguments to ask again. It survives
         if the row goes away and comes back.
 
+        A compute that lists actions cannot be frozen, because its holds have to keep following its answer.
         To freeze an observable, wrap it in a compute. Read permissions and other things that must be
         current outside the frozen call.
         """
         if kwargs:
             raise TypeError("pass arguments by position, so equal calls are equal questions")
-        if not self.fn.driver or fn not in self.fn.calls:
-            raise ProtocolError("freeze needs a workflow and a compute or read-only agent listed in uses=")
+        if fn.maintained or fn.committed:
+            raise ProtocolError(f"cannot freeze {fn.name}: it acts, so it has to keep reacting")
         return await self._call(fn, args, step=True)
 
     def maintain[T, R](
@@ -486,7 +481,10 @@ class Ctx(HelperCtx):
         return self._declare("commit", action, value)
 
     def _declare[T, R](self, kind: str, action: Action[T, R], value: T, delay: int | None = None) -> EffectHandle[R]:
-        if not self.fn.allows(action, kind) or (self.span and not self.fn.loops[self.span.transition].acts):
+        spec = self.fn.loops[self.span.transition] if self.span else self.fn
+        if not self.fn.allows(action, kind) or action not in (
+            spec.maintained if kind == "maintain" else spec.committed
+        ):
             raise ProtocolError(f"unauthorized {kind}")
         raw = encode(action.payload, value)
 
@@ -507,8 +505,6 @@ class Ctx(HelperCtx):
         workflow returns. If something it read changes, it runs again and may never get here. The time
         must have a timezone.
         """
-        if not self.fn.driver:
-            raise ProtocolError("sleep_until requires a workflow")
         deadline = epoch_ms(when)
         if self.read_at < deadline:
             self.end.deadline_ms = deadline

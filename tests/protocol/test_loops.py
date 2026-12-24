@@ -1,10 +1,11 @@
 """Range questions, local answers and inherited capabilities at a single pin."""
 
 import asyncio
+from functools import partial
 
 import pytest
 
-from mz_workflows import App, Continue, Ctx, HelperCtx, Iteration, Stop
+from mz_workflows import App, Continue, Ctx, Iteration, Stop
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.spans import Span
@@ -89,7 +90,7 @@ async def nest(ctx, i: int, state: int, mode: int) -> Stop[int]:
 
 
 @restricted.compute(uses=[nest])
-async def helper(ctx: HelperCtx, mode: int) -> int:
+async def helper(ctx: Ctx, mode: int) -> int:
     return await ctx.loop(nest, init=0, inputs=mode)
 
 
@@ -118,32 +119,48 @@ async def mark(target: str) -> str:
     return target
 
 
-@acting.loop()
+@acting.loop(commit=[mark])
 async def acts(ctx: Ctx, i: int, state: int, inputs: int) -> Stop[int]:
     await ctx.commit(mark, "k")
     return Stop(state)
 
 
-def test_a_loop_that_acts_needs_a_workflow():
-    with pytest.raises(ValueError, match="must ask for Ctx"):
-
-        @acting.loop(uses=[acts])
-        async def hides(ctx: HelperCtx, i: int, state: int, inputs: int) -> Stop[int]:
-            return Stop(state)
-
-    with pytest.raises(ValueError, match="only a workflow"):
-        acting.compute(uses=[acts])
-    with pytest.raises(ValueError, match="more access"):
-
-        @acting.compute()  # ty: ignore[invalid-argument-type]
-        async def greedy(ctx: Ctx) -> int:
-            return 0
-
-    @acting.workflow(over=acting_rows, uses=[acts], commit=[mark])
-    async def root(ctx: Ctx, row: Row) -> int:
+def test_callers_list_the_actions_of_what_they_use():
+    @acting.compute(uses=[acts], commit=[mark])
+    async def signs(ctx: Ctx) -> int:
         return await ctx.loop(acts, init=0, inputs=0)
 
-    assert root.loops == {"acts": acts}
+    for used in (acts, signs):
+        for register in (acting.loop, acting.compute, partial(acting.workflow, over=acting_rows)):
+
+            async def forgets(ctx: Ctx, *args) -> int:
+                return 0
+
+            with pytest.raises(ValueError, match="must list mark in commit="):
+                register(uses=[used])(forgets)  # ty: ignore[invalid-argument-type]
+
+
+def test_a_call_that_acts_cannot_be_frozen():
+    app = App("frozen")
+    rows = app.view("a.v", "id", Row)
+
+    @app.action(key=str)
+    async def pay(target: str) -> str:
+        return target
+
+    @app.compute(commit=[pay])
+    async def settle(ctx: Ctx) -> str:
+        return await ctx.commit(pay, "k")
+
+    @app.workflow(over=rows, uses=[settle], commit=[pay])
+    async def root(ctx: Ctx, row: Row) -> str:
+        return await ctx.freeze(settle)
+
+    async def exchange(request):
+        return pb.Frame(found=pb.Found())
+
+    with pytest.raises(ProtocolError, match="cannot freeze settle"):
+        asyncio.run(evaluate(app, pb.Invoke(fn="root", args='{"qty":1}'), exchange))
 
 
 def test_a_loop_brings_what_it_uses():

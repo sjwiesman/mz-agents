@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, HelperCtx, Live, Saga, wait_for
+from mz_workflows import App, Ctx, Live, Saga, wait_for
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.evidence import Policy
@@ -120,7 +120,7 @@ def test_local_grants_and_guard_coverage():
         return 1
 
     @app.compute(uses=[quote])
-    async def cost(ctx: HelperCtx, key: str) -> int:
+    async def cost(ctx: Ctx, key: str) -> int:
         return await ctx.call(quote, key)
 
     async def decide(ctx: Ctx, row: Limit) -> Limit:

@@ -11,7 +11,7 @@ from mz_workflows.agents.model import ToolSpec
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.app import Action, Use
-from mz_workflows.sdk.worker import EffectHandle, HelperCtx
+from mz_workflows.sdk.worker import Ctx, EffectHandle
 
 PROPOSED = "Proposed. Not carried out."
 UNKNOWN = (
@@ -45,7 +45,7 @@ class Tool[B: BaseModel]:
     commit: tuple[Action, ...] = ()
     proposes: Action | None = None
 
-    async def run(self, ctx: HelperCtx, case: B, arguments: BaseModel) -> Any:
+    async def run(self, ctx: Ctx, case: B, arguments: BaseModel) -> Any:
         """Check the arguments that a model wrote and run the function. The engine uses this."""
         args: list[Any] = [ctx] if self.contextual else []
         if self.case:
@@ -77,8 +77,6 @@ def build_tool(
     access = getattr(hints.get(params[0].name), "access", None) if params else None
     contextual = bool(params) and (access is not None or params[0].name == "ctx")
     if contextual:
-        if access is not None and access > (2 if maintain or commit else 1):
-            raise ValueError(f"tool {name} asks for Ctx but lists nothing in maintain= or commit=")
         if proposes:
             raise ValueError(f"tool {name} proposes a target and takes no context")
         params = params[1:]
@@ -130,7 +128,7 @@ class Effects:
     fresh: dict[str, tuple[Effect, EffectHandle]] = field(default_factory=dict)
 
     def declare(
-        self, ctx: HelperCtx, action: Action, kind: str, raw: str, declare: Callable[[], EffectHandle]
+        self, ctx: Ctx, action: Action, kind: str, raw: str, declare: Callable[[], EffectHandle]
     ) -> EffectHandle:
         if action not in (self.tool.maintain if kind == "maintain" else self.tool.commit):
             raise ProtocolError(f"tool {self.tool.name} must list {action.name} in {kind}=")
@@ -151,7 +149,7 @@ class Effects:
     def undecided(self, action: Action) -> str | None:
         return next((key for key, e in self.known.items() if e.unknown and key.startswith(f"{action.name}/")), None)
 
-    async def settle(self, ctx: HelperCtx):
+    async def settle(self, ctx: Ctx):
         """Wait for everything the tool started, so that each later call knows how it went.
 
         This raises for a failure that the tool never looked at. One that it awaited and caught is

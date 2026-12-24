@@ -16,7 +16,7 @@ from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.app import Action, Compute, EffectFailed, EffectUnknown, Loop, View, Workflow, encode
 from mz_workflows.sdk.policy import ObservationFailed
 from mz_workflows.sdk.spans import Continue, Iteration, Stop, signature
-from mz_workflows.sdk.worker import Ctx, HelperCtx
+from mz_workflows.sdk.worker import Ctx
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App
@@ -263,9 +263,8 @@ class Agent[B: BaseModel, T: BaseModel](Compute[[B, str], Run[T]]):
 
         run = await ctx.call(tracer, order, f"Parcel {order.tracking}")
 
-    List it in uses=. If its tools only read or propose, computes can call it and ctx.freeze can keep
-    its answer. If they act, only a workflow or an acting tool can call it, and that one lists the
-    actions too.
+    It is a compute, so list it in uses=. If its tools act, whatever calls it lists the actions too. If
+    they only read or propose, ctx.freeze can keep its answer.
     """
 
 
@@ -298,14 +297,15 @@ def register_agent(
     uses, holds, commits = grants(tools)
     steps = Steps(name, model, subject, output, instructions, tools, account, limits or Limits())
     state, inputs = signature(steps)
-    acts = bool(holds or commits)
     if name in app.loops:
         raise ValueError(f"duplicate loop: {name}")
-    loop = Loop(name, steps, state, inputs, app._uses([model, *uses]), acts, holds, commits)
+    granted = app._uses([model, *uses])
+    granted.check(name, holds, commits)
+    loop = Loop(name, steps, state, inputs, granted, holds, commits)
     app.loops[name] = loop
     result: Any = Run.__class_getitem__(output)
 
-    async def run(ctx: HelperCtx, row: Any, question: str) -> Run:
+    async def run(ctx: Ctx, row: Any, question: str) -> Run:
         raw = encode(TypeAdapter(subject), row)
         # One workflow can run an agent on several cases. Each needs a loop of its own.
         part = digest("agent", [question, raw])
@@ -331,8 +331,4 @@ def register_agent(
         raise ValueError("list the actions of an agent with case= on the workflow that runs it")
     run.__name__ = name
     run.__annotations__ = {"row": subject, "question": str, "return": result}
-    if not acts:
-        return cast(Agent, app._register(Agent, None, [loop])(run))
-    # A compute only reads, so an agent that acts runs inside the workflow that calls it.
-    types = TypeAdapter(tuple[subject, str])
-    return Agent(name, run, None, (), (), (), {}, types, TypeAdapter(result), step=loop)
+    return cast(Agent, app._register(Agent, None, [loop], holds, commits)(run))

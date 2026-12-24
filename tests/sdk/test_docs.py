@@ -16,7 +16,7 @@ import pytest
 from pydantic import BaseModel
 
 import mz_workflows
-from mz_workflows import ActionCtx, App, Ctx, HelperCtx, Live, ReadCtx, agents
+from mz_workflows import ActionCtx, App, Ctx, Live, ReadCtx, agents
 from mz_workflows.agents import testing
 
 IMPORTS = """
@@ -102,9 +102,8 @@ SHOP = {
     "book_van": "@app.action(key=lambda b: b.id)\nasync def book_van(b: Booking) -> str:\n    return b.id\n",
     "tender": "@app.action(key=lambda t: t.load)\nasync def tender(t: Tender) -> str:\n    return t.load\n",
     "exchange_rate": "@app.observable()\nasync def exchange_rate(currency: str) -> int:\n    return 1\n",
-    "received": "@app.compute()\nasync def received(ctx: HelperCtx, order: str, units: int) -> bool:\n"
-    "    return True\n",
-    "add_page": "@app.loop()\nasync def add_page(ctx: HelperCtx, i: int, s: int, job: str) -> Iteration[int]:\n"
+    "received": "@app.compute()\nasync def received(ctx: Ctx, order: str, units: int) -> bool:\n    return True\n",
+    "add_page": "@app.loop()\nasync def add_page(ctx: Ctx, i: int, s: int, job: str) -> Iteration[int]:\n"
     "    return Stop(s)\n",
     "claude": 'claude = app.model("claude", Scripted([]))',
     "tracer": 'tracer = app.agent("tracer", case=Order, model=claude, output=Plan, instructions="Trace it.", tools=[])',
@@ -306,7 +305,7 @@ def test_a_model_tool_needs_a_docstring(app):
     with pytest.raises(ValueError, match="docstring"):
 
         @app.tool()
-        async def look(ctx: HelperCtx, name: str) -> str:
+        async def look(ctx: Ctx, name: str) -> str:
             return name
 
 

@@ -33,7 +33,7 @@ async def remove(receipt: str) -> None:
     print("Removed", receipt)
 
 
-@app.loop(uses=[readings])
+@app.loop(uses=[readings], maintain=[flag])
 async def inspect(ctx: Ctx, i: int, state: Progress, batch: str) -> Iteration[Progress]:
     key = f"{batch}/{i}"
     sample = ctx.read(readings, key)

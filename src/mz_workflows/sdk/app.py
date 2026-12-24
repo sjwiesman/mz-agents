@@ -45,7 +45,7 @@ from mz_workflows.sdk.spans import Iteration, signature
 
 if TYPE_CHECKING:
     from mz_workflows.agents import Adapter, Agent, Limits, Model, Run, Tool, Turn
-    from mz_workflows.sdk.worker import Ctx, HelperCtx, Proposal, ReadCtx
+    from mz_workflows.sdk.worker import Ctx, Proposal, ReadCtx
 
 DEFAULT_TIMEOUT = timedelta(seconds=10)
 
@@ -348,7 +348,6 @@ class Loop[S, I]:
     state: TypeAdapter[S]
     inputs: TypeAdapter[I]
     uses: Uses
-    acts: bool = False
     maintained: tuple[Action, ...] = ()
     committed: tuple[Action, ...] = ()
 
@@ -378,6 +377,13 @@ class Uses:
         self.observes |= other.observes
         self.loops |= other.loops
 
+    def check(self, name: str, maintain: Iterable[Action], commit: Iterable[Action]):
+        """Whoever uses something that acts lists its actions too, so each header names every change."""
+        for used in (*self.loops.values(), *self.calls.values()):
+            for option, needs, has in (("maintain", used.maintained, maintain), ("commit", used.committed, commit)):
+                if missing := [action.name for action in needs if action not in has]:
+                    raise ValueError(f"{name} uses {used.name}, so it must list {', '.join(missing)} in {option}=")
+
 
 @dataclass(eq=False)
 class Function:
@@ -396,8 +402,6 @@ class Function:
     final: bool | Page = False
     element: TypeAdapter[Any] | None = None
     rules: RuleSet = NO_RULES
-    # An agent that acts runs as this loop of the workflow that calls it.
-    step: Loop | None = None
 
     @property
     def compensating(self) -> bool:
@@ -925,12 +929,10 @@ class App:
             over: The view whose rows start it.
             uses: Every view, workflow, decision, compute, observable, loop and agent the body reads or
                 calls. What a compute uses comes with it.
-            maintain: Every action that the body, its acting loops and its acting agents can hold.
+            maintain: Every action that the body, or anything it calls, can hold.
             commit: Every action that they can commit.
         """
-        maintain, commit = tuple(maintain), tuple(commit)
-        if any(a.inverse_of for a in (*maintain, *commit)):
-            raise ValueError("compensation requires a saga")
+        maintain, commit = self._actions(maintain, commit)
         return self._register(Workflow, over, uses, maintain, commit)
 
     def decision[M: BaseModel](
@@ -1014,31 +1016,42 @@ class App:
         return register_saga(self, over, tuple(actions))
 
     def compute[**P, R](
-        self, *, uses: Iterable[Use] = ()
-    ) -> Callable[[Callable[Concatenate[HelperCtx, P], Awaitable[R]]], Compute[P, R]]:
-        """Register read-only logic that several functions share.
+        self, *, uses: Iterable[Use] = (), maintain: Iterable[Action] = (), commit: Iterable[Action] = ()
+    ) -> Callable[[Callable[Concatenate[Ctx, P], Awaitable[R]]], Compute[P, R]]:
+        """Register a part of a workflow that runs again on its own.
 
             @app.compute(uses=[receipts])
-            async def received(ctx: HelperCtx, order: str, units: int) -> bool:
+            async def received(ctx: Ctx, order: str, units: int) -> bool:
                 receipt = ctx.read(receipts, order)
                 return receipt is not None and receipt.units >= units
 
         Call it with await ctx.call(received, order.id, order.units). If something it read changes, it
-        runs again, and the caller runs again only if the answer differs. ctx.freeze keeps its first
-        answer.
+        runs again, and the caller runs again only if the answer differs. So return only what the caller
+        needs. ctx.freeze keeps its first answer.
 
-        It is async, takes HelperCtx and typed arguments, and lists what it reads in uses=. The caller
-        lists only the compute.
+        A workflow is a compute that the engine calls for each row of a view, so a compute can do whatever
+        a workflow can. It can hold, commit, sleep, and call other computes. What it asks for belongs to
+        the row of the workflow. A hold ends when the compute no longer asks for it, or when nothing calls
+        the compute any more.
+
+        It is async and takes ctx and typed arguments. Catch EffectFailed and ObservationFailed inside it,
+        because an exception that leaves a compute stops the runtime, as in a workflow.
+
+        Args:
+            uses: What the body reads or calls. The caller lists only the compute.
+            maintain: Every action that it, or anything it calls, can hold. The caller lists them too.
+            commit: Every action that they can commit. The caller lists them too.
         """
-        return self._register(Compute, None, uses)
+        maintain, commit = self._actions(maintain, commit)
+        return self._register(Compute, None, uses, maintain, commit)
 
     def loop[C, S, I](
-        self, *, uses: Iterable[Use] = ()
+        self, *, uses: Iterable[Use] = (), maintain: Iterable[Action] = (), commit: Iterable[Action] = ()
     ) -> Callable[[Callable[[C, int, S, I], Awaitable[Iteration[S]]]], Loop[S, I]]:
         """Register one step of a loop over many rows, so that a change does not repeat all of them.
 
             @app.loop(uses=[pages])
-            async def add_page(ctx: HelperCtx, i: int, total: int, job: str) -> Iteration[int]:
+            async def add_page(ctx: Ctx, i: int, total: int, job: str) -> Iteration[int]:
                 page = ctx.read(pages, f"{job}/{i}")
                 if page is None:
                     return Stop(total)
@@ -1052,19 +1065,21 @@ class App:
         their names. It returns Continue(state) or Stop(state). It cannot use variables of a surrounding
         function, so pass what it needs in inputs. Keep the state small, because every step stores it.
 
-        Take HelperCtx in a loop that only reads. Take Ctx in one that maintains or commits. Only a
-        workflow can run that one, and the workflow lists the actions.
+        Args:
+            uses: What a step reads or calls. Whoever runs the loop lists only the loop.
+            maintain: Every action that a step can hold. Whoever runs the loop lists them too.
+            commit: Every action that a step can commit. Whoever runs the loop lists them too.
         """
         granted = self._uses(uses)
+        maintain, commit = self._actions(maintain, commit)
 
         def register(body) -> Loop:
-            name, acts = body.__name__, self._acts(body, 2)
+            name = body.__name__
             if name in self.loops:
                 raise ValueError(f"duplicate loop: {name}")
-            if any(loop.acts for loop in granted.loops.values()) and not acts:
-                raise ValueError("a loop that uses one that acts must ask for Ctx")
+            granted.check(name, maintain, commit)
             state, inputs = signature(body)
-            self.loops[name] = Loop(name, body, state, inputs, granted, acts)
+            self.loops[name] = Loop(name, body, state, inputs, granted, maintain, commit)
             return self.loops[name]
 
         return register
@@ -1136,9 +1151,9 @@ class App:
         another agent that is listed in uses=.
 
         Args:
-            uses: What it reads or calls. It takes ReadCtx or HelperCtx.
-            maintain: The actions it can hold. It takes Ctx.
-            commit: The actions it can commit. It takes Ctx.
+            uses: What it reads or calls.
+            maintain: The actions that it, or anything it calls, can hold.
+            commit: The actions that they can commit.
             proposes: The action whose target it returns. Nothing is carried out. The workflow gets the
                 targets from Run.proposed. It takes no ctx and nothing else can be listed.
         """
@@ -1244,22 +1259,21 @@ class App:
             limits=limits,
         )
 
-    @staticmethod
-    def _acts(body: Callable, most: int) -> bool:
-        """Check the context a function asks for. Each kind of context has more access than the last."""
-        target = body if inspect.isroutine(body) else type(body).__call__
-        first = next(iter(inspect.signature(body).parameters), None)
-        access = getattr(get_type_hints(target).get(first or ""), "access", None)
-        if access is not None and access > most:
-            raise ValueError(f"{getattr(body, '__name__', body)} asks for a context with more access than it can have")
-        return access == 2
+    def _actions(
+        self, maintain: Iterable[Action], commit: Iterable[Action]
+    ) -> tuple[tuple[Action, ...], tuple[Action, ...]]:
+        maintain, commit = tuple(maintain), tuple(commit)
+        for action in (*maintain, *commit):
+            if self.actions.get(action.name) is not action:
+                raise ValueError("unregistered action")
+            if action.inverse_of:
+                raise ValueError("compensation requires a saga")
+        return maintain, commit
 
     def _uses(self, uses: Iterable[Use]) -> Uses:
         """Resolve every grant through this application. Another one may use the same names."""
         granted = Uses()
         for item in uses:
-            if isinstance(item, Function) and item.step:
-                item = item.step
             match item:
                 case View():
                     known = self.views.get(item.name)
@@ -1292,8 +1306,6 @@ class App:
             or any(not isinstance(v, View) and not v.final for v in granted.reads.values())
         ):
             raise ValueError("a decision can only use direct views and other decisions")
-        if driver is None and any(loop.acts for loop in granted.loops.values()):
-            raise ValueError("only a workflow can use a loop that acts")
 
         def register(body):
             name = body.__name__
@@ -1308,16 +1320,11 @@ class App:
             for action in (*maintain, *commit):
                 if self.actions.get(action.name) is not action:
                     raise ValueError("unregistered action")
-            for loop in granted.loops.values():
-                for option, needs, has in (
-                    ("maintain", loop.maintained, maintain),
-                    ("commit", loop.committed, commit),
-                ):
-                    if missing := [action.name for action in needs if action not in has]:
-                        raise ValueError(f"{name} must list {', '.join(missing)} in {option}=, because {loop.name} can")
-            self._acts(body, 0 if final else 2 if driver else 1)
+            granted.check(name, maintain, commit)
             hints = get_type_hints(body)
             params = list(inspect.signature(body).parameters.values())
+            if final and params and getattr(hints.get(params[0].name), "access", 0):
+                raise ValueError(f"{name}: a decision only reads, so it takes ReadCtx")
             if (
                 "return" not in hints
                 or not params
@@ -1346,7 +1353,7 @@ class App:
                 final.element(driver, result) if isinstance(final, Page) else None,
                 rules,
             )
-            if any(a.local for a in (*maintain, *commit)):
+            if driver and any(a.local for a in (*maintain, *commit)):
                 self.guard_sources(fn)
             self.functions[name] = fn
             return fn
@@ -1388,7 +1395,8 @@ class App:
         """List every external input that can authorize any local settlement. The engine uses this."""
         sources = set()
         for fn in self.functions.values():
-            if fn.final or any(a.local for a in (*fn.maintained, *fn.committed)):
+            # The caller of a compute lists its allocations, so the workflow covers them.
+            if fn.driver and (fn.final or any(a.local for a in (*fn.maintained, *fn.committed))):
                 sources.update(self.guard_sources(fn))
         return sources
 
@@ -1417,7 +1425,14 @@ class App:
                 sorted(a.name for a in f.committed),
                 sorted(o.name for o in f.observes),
                 [
-                    [k, shape(t.state), shape(t.inputs), getattr(t.body, "signature", None)]
+                    [
+                        k,
+                        shape(t.state),
+                        shape(t.inputs),
+                        getattr(t.body, "signature", None),
+                        sorted(a.name for a in t.maintained),
+                        sorted(a.name for a in t.committed),
+                    ]
                     for k, t in sorted(f.loops.items())
                 ],
                 shape(f.args),

@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from mz_workflows import App, Continue, Ctx, HelperCtx, Iteration, Stop
+from mz_workflows import App, Continue, Ctx, Iteration, Stop
 from tests.ddir.test_quote import OUTPUT, Order, Rate, running, wait
 
 
@@ -16,7 +16,7 @@ def test_cutoff_and_output_read(mz):
         calls = []
 
         @app.compute(uses=[rates])
-        async def low(ctx: HelperCtx, zone: str) -> bool:
+        async def low(ctx: Ctx, zone: str) -> bool:
             calls.append("low")
             rate = ctx.read(rates, zone)
             assert rate
@@ -57,7 +57,7 @@ def test_step_and_live_use(mz):
         rates = app.view("app.rates", "zone", Rate)
 
         @app.compute(uses=[rates])
-        async def rate(ctx: HelperCtx, zone: str) -> int:
+        async def rate(ctx: Ctx, zone: str) -> int:
             found = ctx.read(rates, zone)
             assert found
             return found.price
@@ -133,7 +133,7 @@ def test_blocked_child_and_driver_switch(mz):
         calls = []
 
         @app.compute(uses=[rates])
-        async def price(ctx: HelperCtx, zone: str) -> int:
+        async def price(ctx: Ctx, zone: str) -> int:
             calls.append(zone)
             found = ctx.read(rates, zone)
             assert found

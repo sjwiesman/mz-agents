@@ -161,7 +161,7 @@ class Stream:
         return Completion(self.job.id, self.count)
 
     async def lookup(self, parent: Grant, request: pb.Lookup) -> pb.Found:
-        if request.caller != parent.fn.name or (request.step and not parent.fn.driver):
+        if request.caller != parent.fn.name:
             raise ProtocolError("unauthorized call")
         raw = request.args
         span = None
@@ -177,6 +177,8 @@ class Stream:
             fn = self.policy.app.functions.get(request.fn)
             if not fn or fn not in parent.fn.calls or (parent.span and parent.span.width > 1):
                 raise ProtocolError("unauthorized child")
+            if request.step and (fn.maintained or fn.committed):
+                raise ProtocolError("cannot freeze a call that acts")
             if encode(fn.args, fn.arguments(raw)) != raw:
                 raise ProtocolError("noncanonical arguments")
         question = Question(request.fn, raw)
@@ -318,7 +320,7 @@ class Stream:
     async def close(self, frame: Grant, end: pb.End):
         kind = end.WhichOneof("outcome")
         span, fn = frame.span, frame.fn
-        if kind == "deadline_ms" and (not fn.driver or fn.final or end.deadline_ms <= self.job.id.epoch):
+        if kind == "deadline_ms" and (fn.final or end.deadline_ms <= self.job.id.epoch):
             raise ProtocolError("invalid timer")
         if (
             (kind == "step" and not (frame.step and end.step))

@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from examples.agents import provider
 from examples.agents.rescue.script import reply
-from mz_workflows import App, Ctx, HelperCtx, Live, ReadCtx
+from mz_workflows import App, Ctx, Live, ReadCtx
 from mz_workflows.agents import ToolError
 
 
@@ -115,7 +115,7 @@ replacer = app.agent(
 
 # A specialist is a tool of the lead. The tool lists the agent in uses=, and its actions if it acts.
 @app.tool(uses=[tracer])
-async def trace_parcel(ctx: HelperCtx, case: Order) -> Trace:
+async def trace_parcel(ctx: Ctx, case: Order) -> Trace:
     """Ask the tracer what happened to this parcel."""
     run = await ctx.call(tracer, case, f"Parcel {case.tracking}")
     if run.stopped:

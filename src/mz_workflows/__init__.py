@@ -2,6 +2,7 @@
 
 A workflow is a function from one row to a result. The engine runs it for each row of a
 Materialize view, and again when something it read changes. What it asked for changes with it.
+A compute is a part of a workflow that runs again on its own. It can do whatever a workflow can.
 
     from pydantic import BaseModel
     from mz_workflows import App, Ctx, EffectFailed, Live
@@ -54,7 +55,7 @@ What to declare:
     app.action        a call to a service that changes something
     app.allocation    something the engine sets aside itself, such as stock or credit
     app.pool          something that can run out. app.counter counts without a limit
-    app.compute       read-only logic to share
+    app.compute       a part of a workflow, whose caller runs again only if the answer changes
     app.loop          a step to repeat over many rows, so that a change reruns only some of them
     app.saga          commits that are reversed in turn if a later one is refused
     app.agent         a workflow whose steps a model chooses. See mz_workflows.agents
@@ -69,9 +70,10 @@ Rules that hold everywhere:
 - Read and change things only through ctx. A function can run many times, so keep files,
   clocks, random numbers and network calls out of it. Only the handlers of actions and
   observables contact a service.
-- List what a function uses in uses=, maintain= and commit=.
+- List what a function uses in uses=, maintain= and commit=. Its callers list its actions too.
 - Catch EffectFailed around an awaited action, and ObservationFailed around an awaited
-  observable that can fail. Any other exception that leaves a workflow stops the runtime.
+  observable that can fail. Catch it where you await. An exception that leaves a workflow or a
+  compute stops the runtime.
 - The key of an action names one thing across all workflows. The target is the exact request.
   Leave out of it whatever can change without changing the request, such as a note or a status.
 - Annotate every parameter and result. Values must survive JSON.
@@ -105,7 +107,7 @@ from mz_workflows.sdk.app import (
 from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Place
 from mz_workflows.sdk.rules import Counter, Pool, require, wait_for
 from mz_workflows.sdk.spans import Continue, Iteration, Stop
-from mz_workflows.sdk.worker import Ctx, EffectHandle, HelperCtx, Proposal, ReadCtx, Review
+from mz_workflows.sdk.worker import Ctx, EffectHandle, Proposal, ReadCtx, Review
 
 __all__ = [
     "Action",
@@ -121,7 +123,6 @@ __all__ = [
     "EffectFailed",
     "EffectHandle",
     "EffectUnknown",
-    "HelperCtx",
     "Iteration",
     "Live",
     "Loop",

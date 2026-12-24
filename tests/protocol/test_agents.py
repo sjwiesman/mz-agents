@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, Field
 
-from mz_workflows import App, Ctx, EffectFailed, EffectUnknown, HelperCtx, ObservationFailed, ReadCtx
+from mz_workflows import App, Ctx, EffectFailed, EffectUnknown, ObservationFailed, ReadCtx
 from mz_workflows.agents import AgentStopped, Limits, Reply, Request, Run, ToolError
 from mz_workflows.agents.testing import Scripted, answer, call, calls
 from mz_workflows.agents.tools import UNKNOWN, Effect, Effects
@@ -315,11 +315,14 @@ def test_registration():
         async def forgets(ctx: Ctx, ticket: Ticket) -> bool:
             return (await ctx.call(acting, ticket, "")).output.approved
 
-    with pytest.raises(ValueError, match="only a workflow"):
-        app.compute(uses=[acting])
+    with pytest.raises(ValueError, match="must list pay in commit="):
+
+        @app.compute(uses=[acting])
+        async def hides(ctx: Ctx, ticket: Ticket) -> bool:
+            return (await ctx.call(acting, ticket, "")).output.approved
 
     @app.compute(uses=[reading])
-    async def ask(ctx: HelperCtx, ticket: Ticket) -> bool:
+    async def ask(ctx: Ctx, ticket: Ticket) -> bool:
         return (await ctx.call(reading, ticket, "")).output.approved
 
     assert isinstance(ask, Function)
@@ -360,7 +363,7 @@ def test_only_text_that_a_model_reads_is_part_of_the_manifest():
         class Note(BaseModel):
             text: str
 
-        async def look(ctx: HelperCtx, case: Case) -> str:
+        async def look(ctx: Ctx, case: Case) -> str:
             return case.text
 
         Case.__doc__, Note.__doc__, look.__doc__ = row, output, tool

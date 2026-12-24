@@ -6,7 +6,7 @@ from datetime import datetime
 
 from pydantic import BaseModel
 
-from mz_workflows import ActionCtx, App, Ctx, HelperCtx
+from mz_workflows import ActionCtx, App, Ctx
 
 
 class Invoice(BaseModel):
@@ -53,7 +53,7 @@ async def remind(op: ActionCtx, target: str) -> str:
 
 
 @app.compute(uses=[receipts])
-async def fully_received(ctx: HelperCtx, po: str, qty: int) -> bool:
+async def fully_received(ctx: Ctx, po: str, qty: int) -> bool:
     receipt = ctx.read(receipts, po)
     return receipt is not None and receipt.qty >= qty
 

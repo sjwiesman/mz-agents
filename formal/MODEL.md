@@ -86,7 +86,7 @@ A node records its explicit input, positioned witnesses, exact child identities,
 A current proof agrees with all its live witnesses. The indexed `workflow_outputs` materialized view exposes only current, unambiguous returns. A retained old result can remain available for diagnostics. Equal child output allows a pure caller to reuse its value while adopting the replacement evidence and declarations. A passive suffix stays available for repair without demanding work.
 
 - [Pin](spec/Pin.tla) checks correlated reads, publication and propagation through one output dependency. [Read tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_read_path.py) exercise the pinned runtime path.
-- [Node](spec/Node.tla) checks retained roots, authorized withdrawal and equal results with different declarations.
+- [Node](spec/Node.tla) checks retained roots, authorized withdrawal and equal results with different declarations. A compute that changes its hold while its answer stays the same is this case. The [compute tests](../tests/ddir/test_compute.py) run it on the engine.
 - [NativeGraph](spec/NativeGraph.tla) checks competing batches, invalidation, repair and suspension.
 - [SealReplay](spec/SealReplay.tla) suppresses only the sealed occurrence. An earlier call of the same helper or a changed guard can still invalidate the prefix.
 

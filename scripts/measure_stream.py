@@ -7,7 +7,7 @@ import tracemalloc
 
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, HelperCtx
+from mz_workflows import App, Ctx
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.runtime.inputs import AssignmentId, Evaluation
 from mz_workflows.runtime.stream import Stream
@@ -23,7 +23,7 @@ rows = app.view("app.rows", "id", Row)
 
 
 @app.compute()
-async def child(ctx: HelperCtx, key: int) -> bool:
+async def child(ctx: Ctx, key: int) -> bool:
     return True
 
 

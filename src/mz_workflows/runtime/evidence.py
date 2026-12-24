@@ -75,7 +75,7 @@ class Policy:
 
     def bind(self, fn: Function, declaration: pb.Declaration, pos: int = 0) -> Binding:
         action = self.app.actions.get(declaration.action)
-        if not fn.driver or not action:
+        if not action:
             raise ProtocolError("unauthorized action")
         kind = declaration.kind
         if not fn.allows(action, kind):
