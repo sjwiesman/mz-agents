@@ -1,0 +1,95 @@
+{
+  "a refusal reverses what the saga obtained, the latest first": [
+    {"start": {}, "gives": {"proceed": {}}},
+    {
+      "committed": {"action": "charge", "handle": 2, "answer": {"result": "\"ch1\"", "acquired": true}},
+      "gives": {"proceed": {}}
+    },
+    {"committed": {"action": "book", "handle": 3, "answer": {"result": "\"b1\""}}, "gives": {"proceed": {}}},
+    {
+      "committed": {"action": "ship", "handle": 4, "answer": {"result": "\"s1\"", "acquired": true}},
+      "gives": {"proceed": {}}
+    },
+    {
+      "committed": {"action": "send", "handle": 5, "answer": {"refusal": "closed"}},
+      "gives": {"reverse": {"action": "ship", "handle": 4}}
+    },
+    {
+      "committed": {"action": "send", "handle": 6, "answer": {"result": "1"}},
+      "error": {"protocol": "the saga has stopped"}
+    },
+    {"reversed": {"answer": {"result": "null"}}, "gives": {"reverse": {"action": "charge", "handle": 2}}},
+    {
+      "reversed": {"answer": {"result": "null"}},
+      "gives": {"compensated": {"failed_action": "send", "reason": "closed"}}
+    },
+    {"reversed": {"answer": {"result": "null"}}, "error": {"protocol": "nothing is being reversed"}}
+  ],
+  "a refused compensation leaves the earlier commits": [
+    {"start": {}, "gives": {"proceed": {}}},
+    {
+      "committed": {"action": "charge", "handle": 2, "answer": {"result": "\"ch1\"", "acquired": true}},
+      "gives": {"proceed": {}}
+    },
+    {
+      "committed": {"action": "ship", "handle": 3, "answer": {"result": "\"s1\"", "acquired": true}},
+      "gives": {"proceed": {}}
+    },
+    {
+      "committed": {"action": "send", "handle": 4, "answer": {"refusal": "closed"}},
+      "gives": {"reverse": {"action": "ship", "handle": 3}}
+    },
+    {
+      "reversed": {"answer": {"refusal": "too late"}},
+      "gives": {"blocked": {"failed_action": "send", "compensation": "ship", "reason": "too late"}}
+    },
+    {"reversed": {"answer": {"result": "null"}}, "error": {"protocol": "nothing is being reversed"}}
+  ],
+  "an unknown commit pauses": [
+    {"start": {}, "gives": {"proceed": {}}},
+    {
+      "committed": {"action": "charge", "handle": 2, "answer": {"result": "\"ch1\"", "acquired": true}},
+      "gives": {"proceed": {}}
+    },
+    {
+      "committed": {"action": "ship", "handle": 3, "answer": {"unknown": "timed out"}},
+      "gives": {"pause": {"reason": "timed out"}}
+    },
+    {
+      "committed": {"action": "send", "handle": 4, "answer": {"result": "1"}},
+      "error": {"protocol": "the saga has stopped"}
+    },
+    {"reversed": {"answer": {"result": "null"}}, "error": {"protocol": "nothing is being reversed"}},
+    {"next": {}, "gives": {"pause": {"reason": "timed out"}}}
+  ],
+  "an unknown compensation pauses": [
+    {"start": {}, "gives": {"proceed": {}}},
+    {
+      "committed": {"action": "charge", "handle": 2, "answer": {"result": "\"ch1\"", "acquired": true}},
+      "gives": {"proceed": {}}
+    },
+    {
+      "committed": {"action": "send", "handle": 3, "answer": {"refusal": "closed"}},
+      "gives": {"reverse": {"action": "charge", "handle": 2}}
+    },
+    {"reversed": {"answer": {"unknown": "timed out"}}, "gives": {"pause": {"reason": "timed out"}}},
+    {"reversed": {"answer": {"result": "null"}}, "error": {"protocol": "nothing is being reversed"}}
+  ],
+  "a missing outcome changes nothing": [
+    {"start": {}, "gives": {"proceed": {}}},
+    {
+      "committed": {"action": "charge", "handle": 2, "answer": {}},
+      "error": {"protocol": "the commit has no outcome yet"}
+    },
+    {
+      "committed": {"action": "charge", "handle": 2, "answer": {"result": "\"ch1\"", "acquired": true}},
+      "gives": {"proceed": {}}
+    },
+    {
+      "committed": {"action": "send", "handle": 3, "answer": {"refusal": "closed"}},
+      "gives": {"reverse": {"action": "charge", "handle": 2}}
+    },
+    {"reversed": {"answer": {}}, "error": {"protocol": "the compensation has no outcome yet"}},
+    {"next": {}, "gives": {"reverse": {"action": "charge", "handle": 2}}}
+  ]
+}

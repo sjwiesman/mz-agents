@@ -10,9 +10,13 @@ from pydantic import BaseModel, TypeAdapter
 from mz_workflows import App, Ctx
 from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.worker import evaluate
+from mz_workflows_contracts import digest, encode_application
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_contracts.protocol.framed import same
 from mz_workflows_contracts.protocol.session import ProtocolError, decode
+from mz_workflows_contracts.rules_pb2 import Rules
+from mz_workflows_runtime.deployment import load
+from mz_workflows_runtime.evidence import Policy
+from tests.contracts.vectors import application
 from tests.protocol import fixtures, vectors
 from tests.protocol.relay import Relay, terminal
 
@@ -22,14 +26,9 @@ class Row(BaseModel):
 
 
 def test_fixtures() -> None:
-    assert encode(TypeAdapter(Decimal), Decimal("1.00")) == '"1.00"'
     with pytest.raises(ValueError):
         encode(TypeAdapter(float | None), float("nan"))
     assert fixtures.frames() == fixtures.OUT.read_text()
-    assert vectors.vectors() == vectors.OUT.read_text()
-    ids = json.loads(vectors.vectors())
-    assert len(set(ids.values())) == len(ids)
-    assert not same(Decimal("1.0"), Decimal("1.00"))
     pin = pb.Frame(id="1", assignment=pb.AssignmentId(slot=1, epoch=4))
     for msg in (
         pb.Frame(id="2", assignment=pin.assignment, values=pb.Values()),
@@ -39,6 +38,36 @@ def test_fixtures() -> None:
     ):
         with pytest.raises(ProtocolError, match="snapshot"):
             decode(msg.SerializeToString(), "values", pin=pin)
+
+
+def test_identity_vectors() -> None:
+    assert vectors.vectors() == vectors.OUT.read_text()
+    ids = {(case["namespace"], case["value"]): case["id"] for case in json.loads(vectors.OUT.read_text())}
+    assert len(set(ids.values())) == len(ids) == len(vectors.CASES)
+    assert digest("test", {"a": None, "b": 1}) == ids["test", '{"a":null,"b":1}']
+    for text in ("1.0", "1.00"):
+        assert encode(TypeAdapter(Decimal), Decimal(text)) == f'"{text}"'
+
+
+def test_runtime_keys_match_the_vectors() -> None:
+    ids = {(case["namespace"], case["value"]): case["id"] for case in json.loads(vectors.OUT.read_text())}
+    deployed = load(encode_application(application()))
+    policy = Policy(deployed, "fulfill:o")
+    declared = pb.Declaration(action="purchase", kind="commit", payload='{"order":"o","sku":"a/b","units":1}')
+    bound = policy.bind(deployed.functions["fulfill"], declared)
+    assert bound.intent.resource == ids["resource", '["purchase","o/a~1b"]']
+    for args in ('["1.0"]', '["1.00"]'):
+        query = pb.Query(name="model", args=args, rules=Rules())
+        found = policy.question(deployed.functions["quote"], query)
+        value = json.dumps(["shop-1", "fulfill:o", "model", "scripted-1", args], separators=(",", ":"))
+        assert found.fingerprint == ids["observe", value]
+
+
+def test_presence_separates_absent_from_null() -> None:
+    absent = pb.Values.FromString(pb.Values(read_id=1).SerializeToString())
+    null = pb.Values.FromString(pb.Values(read_id=1, payload="null").SerializeToString())
+    assert not absent.HasField("payload")
+    assert null.HasField("payload") and null.payload == "null"
 
 
 def test_reject_forged_evidence() -> None:

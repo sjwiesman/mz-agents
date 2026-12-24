@@ -1,0 +1,244 @@
+{
+  "a run asks, uses a tool, corrects its answer and ends": [
+    {"start": {}},
+    {"next": {"tools": ["look"]}, "gives": {"prepare": {}}},
+    {
+      "request": {"task": {"agent": "a", "account": "t", "instructions": "b", "prompt": "é", "tools": [], "output": {}}},
+      "gives": {"ask": {"request": "{\"account\":\"t\",\"agent\":\"a\",\"history\":[],\"instructions\":\"b\",\"output\":{},\"prompt\":\"é\",\"tools\":[]}"}}
+    },
+    {
+      "replied": {"reply": {"calls": [{"id": "c1", "tool": "look", "arguments": {"n": 1}}]}},
+      "gives": {"stepped": {"stop": false}}
+    },
+    {
+      "next": {"tools": ["look"]},
+      "gives": {"use": {"call": {"id": "c1", "tool": "look", "arguments": {"n": 1}}}}
+    },
+    {"used": {"left": {"effects": {}}, "content": 3}, "gives": {"stepped": {"stop": false}}},
+    {"next": {"tools": ["look"]}, "gives": {"prepare": {}}},
+    {
+      "request": {"task": {"agent": "a", "account": "t", "instructions": "b", "prompt": "é", "tools": [], "output": {}}},
+      "gives": {"ask": {"request": "{\"account\":\"t\",\"agent\":\"a\",\"history\":[{\"note\":\"\",\"reply\":{\"calls\":[{\"arguments\":{\"n\":1},\"id\":\"c1\",\"tool\":\"look\"}],\"detail\":\"\",\"output\":null,\"raw\":null,\"stopped\":null},\"results\":[{\"content\":3,\"error\":false,\"id\":\"c1\",\"tool\":\"look\"}]}],\"instructions\":\"b\",\"output\":{},\"prompt\":\"é\",\"tools\":[]}"}}
+    },
+    {"replied": {"reply": {"output": {"ok": 1}}}, "gives": {"check": {"output": {"ok": 1}}}},
+    {"rejected": {"reason": "too short"}, "gives": {"stepped": {"stop": false}}},
+    {"next": {"tools": ["look"]}, "gives": {"prepare": {}}},
+    {"replied": {"reply": {"output": {"ok": true}}}, "gives": {"check": {"output": {"ok": true}}}},
+    {"accepted": {"output": {"ok": true}}, "gives": {"stepped": {"stop": true}}},
+    {
+      "state": {},
+      "gives": {"state": {
+        "history": [
+          {
+            "reply": {"calls": [{"id": "c1", "tool": "look", "arguments": {"n": 1}}], "detail": ""},
+            "results": [{"id": "c1", "tool": "look", "content": 3, "error": false}],
+            "note": ""
+          },
+          {
+            "reply": {"calls": [], "output": {"ok": 1}, "detail": ""},
+            "results": [],
+            "note": "That is not a valid answer. too short"
+          },
+          {"reply": {"calls": [], "output": {"ok": true}, "detail": ""}, "results": [], "note": ""}
+        ],
+        "calls": 1,
+        "effects": {},
+        "proposals": {},
+        "output": {"ok": true},
+        "detail": ""
+      }}
+    }
+  ],
+  "a request of 96 bytes fits": [
+    {"start": {"request_bytes": 96}},
+    {
+      "request": {"task": {"agent": "a", "account": "t", "instructions": "b", "prompt": "é", "tools": [], "output": {}}},
+      "gives": {"ask": {"request": "{\"account\":\"t\",\"agent\":\"a\",\"history\":[],\"instructions\":\"b\",\"output\":{},\"prompt\":\"é\",\"tools\":[]}"}}
+    }
+  ],
+  "a request of 96 bytes, which is 95 characters, does not fit": [
+    {"start": {"request_bytes": 95}},
+    {
+      "request": {"task": {"agent": "a", "account": "t", "instructions": "b", "prompt": "é", "tools": [], "output": {}}},
+      "gives": {"stepped": {"stop": true}}
+    },
+    {
+      "state": {},
+      "gives": {"state": {
+        "history": [], "calls": 0, "effects": {}, "proposals": {},
+        "stopped": "limit", "detail": "the request reached 96 bytes"
+      }}
+    }
+  ],
+  "turns run out": [
+    {"start": {"turns": 1}},
+    {
+      "replied": {"reply": {"calls": [{"id": "c1", "tool": "look", "arguments": {}}]}},
+      "gives": {"stepped": {"stop": false}}
+    },
+    {"used": {"left": {"effects": {}}, "content": null}, "gives": {"stepped": {"stop": false}}},
+    {"next": {"tools": ["look"]}, "gives": {"stepped": {"stop": true}}},
+    {
+      "state": {},
+      "gives": {"state": {
+        "history": [{
+          "reply": {"calls": [{"id": "c1", "tool": "look", "arguments": {}}], "detail": ""},
+          "results": [{"id": "c1", "tool": "look", "error": false}],
+          "note": ""
+        }],
+        "calls": 1, "effects": {}, "proposals": {}, "stopped": "limit", "detail": "no answer in 1 turns"
+      }}
+    }
+  ],
+  "turns run out on a wrong answer": [
+    {"start": {"turns": 1}},
+    {"replied": {"reply": {"output": 1}}, "gives": {"check": {"output": 1}}},
+    {"rejected": {"reason": "too short"}, "gives": {"stepped": {"stop": false}}},
+    {"next": {"tools": []}, "gives": {"stepped": {"stop": true}}},
+    {
+      "state": {},
+      "gives": {"state": {
+        "history": [{
+          "reply": {"calls": [], "output": 1, "detail": ""},
+          "results": [],
+          "note": "That is not a valid answer. too short"
+        }],
+        "calls": 0, "effects": {}, "proposals": {},
+        "stopped": "schema", "detail": "That is not a valid answer. too short"
+      }}
+    }
+  ],
+  "a call that cannot run is answered and counted": [
+    {"start": {"calls": 1}},
+    {
+      "replied": {"reply": {"calls": [
+        {"id": "c1", "tool": "other", "arguments": {}},
+        {"id": "c2", "tool": "look", "arguments": {}}
+      ]}},
+      "gives": {"stepped": {"stop": false}}
+    },
+    {"next": {"tools": ["look"]}, "gives": {"stepped": {"stop": false}}},
+    {"next": {"tools": ["look"]}, "gives": {"stepped": {"stop": false}}},
+    {"next": {"tools": ["look"]}, "gives": {"prepare": {}}},
+    {
+      "state": {},
+      "gives": {"state": {
+        "history": [{
+          "reply": {
+            "calls": [
+              {"id": "c1", "tool": "other", "arguments": {}},
+              {"id": "c2", "tool": "look", "arguments": {}}
+            ],
+            "detail": ""
+          },
+          "results": [
+            {"id": "c1", "tool": "other", "content": "There is no tool other.", "error": true},
+            {
+              "id": "c2", "tool": "look",
+              "content": "The limit on tool calls is reached. Give the final answer.", "error": true
+            }
+          ],
+          "note": ""
+        }],
+        "calls": 2, "effects": {}, "proposals": {}, "detail": ""
+      }}
+    }
+  ],
+  "the model hears of an unknown outcome and a refusal": [
+    {"start": {}},
+    {
+      "replied": {"reply": {"calls": [
+        {"id": "c1", "tool": "buy", "arguments": {}},
+        {"id": "c2", "tool": "buy", "arguments": {}}
+      ]}},
+      "gives": {"stepped": {"stop": false}}
+    },
+    {
+      "used": {"left": {"effects": {}, "refusal": "sold out"}, "content": "ok"},
+      "gives": {"stepped": {"stop": false}}
+    },
+    {
+      "used": {
+        "left": {
+          "effects": {"purchase/o1": {"kind": "commit", "target": "\"o1\"", "unknown": "timed out"}},
+          "unknown": "timed out"
+        },
+        "failure": "broken"
+      },
+      "gives": {"stepped": {"stop": false}}
+    },
+    {
+      "state": {},
+      "gives": {"state": {
+        "history": [{
+          "reply": {
+            "calls": [{"id": "c1", "tool": "buy", "arguments": {}}, {"id": "c2", "tool": "buy", "arguments": {}}],
+            "detail": ""
+          },
+          "results": [
+            {"id": "c1", "tool": "buy", "content": "sold out", "error": true},
+            {
+              "id": "c2", "tool": "buy",
+              "content": "broken Nobody knows yet whether this happened. Do not repeat it or do something else in its place. Say in your answer that somebody has to check it. (timed out)",
+              "error": true
+            }
+          ],
+          "note": ""
+        }],
+        "calls": 2,
+        "effects": {"purchase/o1": {"kind": "commit", "target": "\"o1\"", "unknown": "timed out"}},
+        "proposals": {},
+        "detail": ""
+      }}
+    }
+  ],
+  "the last proposal for a key counts": [
+    {"start": {"proposals": 1}},
+    {
+      "propose": {"action": "charge", "by": {"fields": ["order"]}, "payload": "{\"cents\":500,\"order\":\"o1\"}"},
+      "gives": "Proposed. Not carried out."
+    },
+    {
+      "propose": {"action": "charge", "by": {"fields": ["order"]}, "payload": "{\"cents\":600,\"order\":\"o1\"}"},
+      "gives": "Proposed. Not carried out. It replaces the earlier proposal for charge/o1."
+    },
+    {
+      "propose": {"action": "charge", "by": {"fields": ["order"]}, "payload": "{\"cents\":500,\"order\":\"o2\"}"},
+      "error": {"declined": "A run can make 1 proposals."}
+    },
+    {
+      "state": {},
+      "gives": {"state": {
+        "history": [], "calls": 0, "effects": {},
+        "proposals": {"charge/o1": {"action": "charge", "target": {"cents": 600, "order": "o1"}}},
+        "detail": ""
+      }}
+    }
+  ],
+  "the model stops the run": [
+    {"start": {}},
+    {"replied": {"reply": {"stopped": "refused", "detail": "policy"}}, "gives": {"stepped": {"stop": true}}},
+    {
+      "state": {},
+      "gives": {"state": {
+        "history": [], "calls": 0, "effects": {}, "proposals": {}, "stopped": "refused", "detail": "policy"
+      }}
+    }
+  ],
+  "the model does not answer": [
+    {"start": {}},
+    {"unanswered": {"reason": "no such model"}, "gives": {"stepped": {"stop": true}}},
+    {
+      "state": {},
+      "gives": {"state": {
+        "history": [], "calls": 0, "effects": {}, "proposals": {}, "stopped": "failed", "detail": "no such model"
+      }}
+    }
+  ],
+  "a run needs a turn": [
+    {"start": {"turns": 0}, "error": {"limit": "invalid agent limit for turns"}}
+  ],
+  "a limit is not negative": [
+    {"start": {"calls": -1}, "error": {"limit": "invalid agent limit for calls"}}
+  ]
+}

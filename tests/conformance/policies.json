@@ -1,0 +1,196 @@
+{
+  "no rules": [
+    {"call": {"rules": "no rules", "settings": {}}},
+    {"decision": {"rules": "no rules", "settings": {}}},
+    {"allocation": {"rules": "no rules", "settings": {}}, "error": {"contract": "empty allocation"}}
+  ],
+  "a provider call holds an estimate until the provider reports its usage": [
+    {
+      "call": {
+        "rules": "an estimate, a live limit and a failure count",
+        "settings": {"defer_ms": 5, "reserve_after_ms": 0}
+      },
+      "gives": {"compiled": {"defer_ms": 5, "reserve_ms": 0, "terms": [
+        [0, 0, "", -120, "", "", 0],
+        [0, 0, "app.limits.price/EUR", 1, "", "", 0],
+        [0, 1, "", -98000, "", "", 0],
+        [1, 1, "tokens/support", 1, "", "", 0],
+        [2, 0, "failures/support", 1, "failed", "", 5000],
+        [2, 0, "tokens/support", 2000, "done", "@usage", 60000],
+        [2, 0, "tokens/support", 2000, "failed", "@usage", 60000],
+        [2, 0, "tokens/support", 2000, "held", "", 0]
+      ]}}
+    }
+  ],
+  "a release uses a balance of its own": [
+    {
+      "call": {
+        "rules": {"rules": [{"take": {"pool": "gpus", "key": "a", "units": {"constant": 2}}}]},
+        "settings": {}
+      },
+      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
+        [0, 0, "", -2, "", "", 0],
+        [1, 0, "gpus/a", 1, "", "", 0],
+        [2, 0, "gpus/a", 2, "held", "", 0]
+      ]}}
+    },
+    {
+      "call": {
+        "rules": {"rules": [{"take": {"pool": "gpus", "key": "a", "units": {"constant": 2}}}]},
+        "settings": {},
+        "release": true
+      },
+      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
+        [0, 0, "", -2, "", "", 0],
+        [1, 0, "release:gpus/a", 1, "", "", 0],
+        [2, 0, "release:gpus/a", 2, "held", "", 0]
+      ]}}
+    }
+  ],
+  "a refused decision pays its penalty": [
+    {
+      "decision": {"rules": "an overdraft adds a strike", "settings": {}},
+      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
+        [0, 1, "", 500, "refuse", "", 0],
+        [0, 1, "app.accounts.limit_cents/ann", -1, "refuse", "", 0],
+        [1, 0, "failures/ann", 1, "refuse", "", 0],
+        [1, 1, "credit/ann", 1, "refuse", "", 0],
+        [2, 0, "credit/ann", 500, "grant", "", 0],
+        [2, 1, "failures/ann", 1, "refuse", "", 5000]
+      ]}}
+    }
+  ],
+  "a live number of units must not be negative": [
+    {
+      "decision": {"rules": "an assignment stays within what was bought", "settings": {}},
+      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
+        [0, 0, "", 300, "refuse", "", 0],
+        [0, 1, "app.accounts.limit_cents/ann", -1, "refuse", "", 0],
+        [0, 1, "app.limits.price/EUR", 300, "refuse", "", 0],
+        [0, 2, "app.limits.price/EUR", 300, "size", "", 0],
+        [1, 0, "bought/c1/original", -1, "refuse", "", 0],
+        [1, 0, "placed/c1/original", 1, "refuse", "", 0],
+        [1, 1, "credit/ann", 1, "refuse", "", 0],
+        [2, 0, "credit/ann", 300, "grant", "app.limits.price/EUR", 0],
+        [4, 0, "credit/ann", -1, "refuse", "", 0]
+      ]}}
+    }
+  ],
+  "a priced pool follows its price": [
+    {
+      "decision": {"rules": "a trade moves two sides of a priced pool", "settings": {"wait": true}},
+      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
+        [0, 0, "app.limits.ceiling/ABC/buy", -1, "", "", 0],
+        [0, 0, "app.limits.price/ABC/buy", 20, "", "", 0],
+        [0, 1, "app.limits.price/ABC/buy", 1, "size", "", 0],
+        [0, 2, "app.limits.price/ABC/sell", 20, "size", "", 0],
+        [1, 0, "room/ABC/buy", 1, "", "", 0],
+        [3, 0, "room/ABC/buy", 20, "grant", "app.limits.price/ABC/buy", 0],
+        [3, 0, "room/ABC/sell", -20, "grant", "app.limits.price/ABC/sell", 0]
+      ]}}
+    }
+  ],
+  "a review holds a reusable pool and names what counts": [
+    {
+      "decision": {
+        "rules": {"rules": [
+          {"take": {"pool": "gpus", "key": "a", "units": {"constant": 2}}},
+          {"add": {"counter": "bought", "key": "a", "units": {"constant": 1}, "when": "no"}}
+        ]},
+        "settings": {},
+        "accept": "yes",
+        "release": ["no"]
+      },
+      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
+        [0, 0, "", -2, "refuse", "", 0],
+        [1, 0, "gpus/a", 1, "refuse", "", 0],
+        [2, 0, "bought/a", 1, "no", "", 0],
+        [2, 0, "gpus/a", 2, "held", "", 0]
+      ]}}
+    }
+  ],
+  "an allocation takes from a sampled pool": [
+    {
+      "allocation": {"rules": "a take keeps a reserve", "settings": {}, "applied": true},
+      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
+        [0, 0, "", 10, "refuse", "", 0],
+        [0, 0, "@stock/drive", -1, "refuse", "", 0],
+        [0, 1, "", 1000000000000000, "refuse", "stock/drive", 0],
+        [0, 1, "@stock/drive", -1, "refuse", "stock/drive", 0],
+        [1, 0, "stock/drive", 1, "refuse", "", 0],
+        [1, 1, "stock/drive", 1, "refuse", "stock/drive", 0],
+        [2, 0, "stock/drive", 1000000000000000, "grant", "", 0]
+      ]}}
+    }
+  ],
+  "rules that do not suit the request": [
+    {
+      "call": {
+        "rules": {"rules": [{"take": {"pool": "other", "key": "a", "units": {"constant": 1}}}]},
+        "settings": {}
+      },
+      "error": {"contract": "rule 0: unknown pool: other"}
+    },
+    {
+      "call": {"rules": "an overdraft adds a strike", "settings": {}},
+      "error": {"contract": "a provider call counts how it ended, so use when= in place of otherwise"}
+    },
+    {
+      "call": {"rules": "a take keeps a reserve", "settings": {}},
+      "error": {"contract": "only an allocation can use a sampled pool: stock"}
+    },
+    {
+      "call": {
+        "rules": {"rules": [{"check": {
+          "amount": {"terms": [{"times": 1, "count": {"name": "bought", "key": "a"}}]}, "on_failure": "REFUSE"
+        }}]},
+        "settings": {},
+        "firm": false
+      },
+      "error": {"contract": "a call that only reads waits. Use wait_for in place of require"}
+    },
+    {
+      "decision": {"rules": "an estimate, a live limit and a failure count", "settings": {}},
+      "error": {"contract": "only a provider call reports the usage that replaces an estimate"}
+    },
+    {
+      "decision": {"rules": "an overdraft adds a strike", "settings": {"wait": true}},
+      "error": {"contract": "a take that waits never fails, so it cannot have otherwise"}
+    },
+    {
+      "decision": {
+        "rules": {"rules": [{"take": {"pool": "gpus", "key": "a", "units": {"constant": 1}}}]},
+        "settings": {}
+      },
+      "error": {"contract": "a reusable pool needs a review, so that the units come back when it ends"}
+    },
+    {
+      "decision": {"rules": "no rules", "settings": {}, "accept": "held"},
+      "error": {"contract": "a review label cannot be held, grant, refuse"}
+    },
+    {
+      "decision": {
+        "rules": {"rules": [{"add": {"counter": "bought", "key": "a", "units": {"constant": 1}, "when": "maybe"}}]},
+        "settings": {},
+        "accept": "yes",
+        "release": ["no"]
+      },
+      "error": {"contract": "no review of this decision ends as maybe"}
+    },
+    {
+      "allocation": {"rules": "an overdraft adds a strike", "settings": {}},
+      "error": {"contract": "an allocation is tried again after a refusal, so otherwise would repeat"}
+    },
+    {
+      "allocation": {"rules": "a take keeps a reserve", "settings": {}},
+      "error": {"contract": "sampled pools require applied_by and cannot mix with other pools"}
+    },
+    {
+      "allocation": {
+        "rules": {"rules": [{"take": {"pool": "tokens", "key": "a", "units": {"constant": 1}}}]},
+        "settings": {}
+      },
+      "error": {"contract": "an allocation keeps what it takes. Use a pool without a window or reusable"}
+    }
+  ]
+}

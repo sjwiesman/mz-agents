@@ -64,6 +64,8 @@ jobs:
       - name: Check the contracts and the core without a runtime or an SDK
         run: uv run --locked --isolated --package mz-workflows-core --with pytest pytest -q tests/contracts tests/core
       - run: uv sync --locked --all-extras
+      - name: Check the conformance vectors
+        run: bash scripts/check_vectors.sh
       - run: uv run ruff check .
       - run: uv run ty check
       - name: Check generated files
@@ -87,6 +89,8 @@ jobs:
       - name: Build DDIR
         shell: bash
         run: scripts/build_ddir.sh --release | sed -n 's/^export //p' >> "$GITHUB_ENV"
+      - name: Check a worker without an SDK against the installed runtime
+        run: bash scripts/check_standalone.sh
       - name: Check fallback mirror maintenance
         run: uv run pytest -q tests/ddir/test_cli.py
       - name: Enable blind retractions on the test container

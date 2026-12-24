@@ -1,0 +1,80 @@
+{
+  "each part of a whole loop is as wide as everything before it": [
+    {"start": {"state": "a", "inputs": "in"}, "gives": {"step": {"position": 0, "state": "a", "inputs": "in"}}},
+    {
+      "resume": {"reached": {"stopped": false, "position": 1, "state": "b"}},
+      "gives": {"step": {"position": 1, "state": "b", "inputs": "in"}}
+    },
+    {
+      "resume": {"reached": {"stopped": false, "position": 2, "state": "c"}},
+      "gives": {"range": {"first": 2, "width": 2, "state": "c", "inputs": "in"}}
+    },
+    {
+      "resume": {"reached": {"stopped": false, "position": 4, "state": "d"}},
+      "gives": {"range": {"first": 4, "width": 4, "state": "d", "inputs": "in"}}
+    },
+    {
+      "resume": {"reached": {"stopped": true, "position": 6, "state": "e"}},
+      "gives": {"reached": {"stopped": true, "position": 6, "state": "e"}}
+    },
+    {
+      "resume": {"reached": {"stopped": true, "position": 7, "state": "f"}},
+      "error": {"protocol": "the loop has ended"}
+    }
+  ],
+  "a range is two halves": [
+    {
+      "start": {"state": "a", "inputs": "in", "first": 4, "width": 4},
+      "gives": {"range": {"first": 4, "width": 2, "state": "a", "inputs": "in"}}
+    },
+    {
+      "resume": {"reached": {"stopped": false, "position": 6, "state": "b"}},
+      "gives": {"range": {"first": 6, "width": 2, "state": "b", "inputs": "in"}}
+    },
+    {
+      "resume": {"reached": {"stopped": false, "position": 8, "state": "c"}},
+      "gives": {"reached": {"stopped": false, "position": 8, "state": "c"}}
+    }
+  ],
+  "a stop skips the right half": [
+    {
+      "start": {"state": "a", "inputs": "in", "first": 2, "width": 2},
+      "gives": {"step": {"position": 2, "state": "a", "inputs": "in"}}
+    },
+    {
+      "resume": {"reached": {"stopped": true, "position": 3, "state": "b"}},
+      "gives": {"reached": {"stopped": true, "position": 3, "state": "b"}}
+    }
+  ],
+  "a part ends inside its range": [
+    {
+      "start": {"state": "a", "inputs": "in", "first": 4, "width": 4},
+      "gives": {"range": {"first": 4, "width": 2, "state": "a", "inputs": "in"}}
+    },
+    {
+      "resume": {"reached": {"stopped": true, "position": 4, "state": "b"}},
+      "error": {"protocol": "a part of a loop ended at the wrong position"}
+    },
+    {
+      "resume": {"reached": {"stopped": false, "position": 5, "state": "b"}},
+      "error": {"protocol": "a part of a loop ended at the wrong position"}
+    },
+    {
+      "resume": {"reached": {"stopped": true, "position": 7, "state": "b"}},
+      "error": {"protocol": "a part of a loop ended at the wrong position"}
+    },
+    {"next": {}, "gives": {"range": {"first": 4, "width": 2, "state": "a", "inputs": "in"}}}
+  ],
+  "a range of one step": [
+    {
+      "start": {"state": "a", "inputs": "in", "first": 4, "width": 1},
+      "error": {"protocol": "the width of a range is a power of two above one"}
+    }
+  ],
+  "a range of six steps": [
+    {
+      "start": {"state": "a", "inputs": "in", "first": 4, "width": 6},
+      "error": {"protocol": "the width of a range is a power of two above one"}
+    }
+  ]
+}

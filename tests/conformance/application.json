@@ -1,0 +1,28 @@
+{
+  "views": [
+    {
+      "name": "app.votes",
+      "key_column": "id",
+      "row": {"root": {"record": {"fields": [{"name": "outcome", "type": {"text": {}}}]}}}
+    }
+  ],
+  "functions": [
+    {
+      "name": "support",
+      "workflow": {"over": "app.orders"},
+      "result": {"root": {"text": {}}},
+      "views": ["app.accounts"],
+      "outputs": ["admit"],
+      "calls": ["quote"],
+      "observes": ["model"],
+      "maintain": ["charge"],
+      "commit": ["charge", "purchase"]
+    },
+    {
+      "name": "vet",
+      "decision": {"over": "app.orders"},
+      "result": {"root": {"literal": {"values": ["\"no\"", "\"yes\""]}}},
+      "views": ["app.votes"]
+    }
+  ]
+}

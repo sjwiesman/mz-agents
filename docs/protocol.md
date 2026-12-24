@@ -92,7 +92,7 @@ A saga can reverse its own successful forward commits after a refusal. The worke
 
 ## Observations and seals
 
-Observation identity includes the build, owner, observable, version and canonical arguments. The runtime computes this identity. The worker receives only the callable and arguments for provider execution. DDIR tracks expiry and compares consumed answers.
+Observation identity includes the build, owner, observable, version and canonical arguments. The runtime computes this identity as an [ID](contracts.md#identity) in the namespace `observe`. The value is a list of those five texts in that order. Resource identity is an ID in the namespace `resource` of the list of action and key. The worker receives only the callable and arguments for provider execution. DDIR tracks expiry and compares consumed answers.
 
 A step first checks for a seal at the pin. A sealed result resumes the workflow immediately. Otherwise the workflow suspends on the requested child. DDIR seals only a valid step with current authority and schedules the continuation. Ordinary calls remain reactive.
 
@@ -122,4 +122,4 @@ All three require a separately fenced settlement. Withdrawal after a send cannot
 
 Run one `mz-workflows maintain` at a time. [Maintenance](../packages/runtime/src/mz_workflows_runtime/maintenance.py) retires bounded pages of superseded mirror rows identified by the indexed obsolete view. If blind retractions are available it uses them. Otherwise it deletes the selected versions by key. The runtime trims DDIR lookup history separately as assignment pins advance.
 
-See the [binary fixtures](../tests/protocol/frames.txt), [stream tests](../tests/ddir/test_stream.py) and [formal model](../formal/MODEL.md#worker-facts).
+See the [binary fixtures](../tests/protocol/frames.txt), [identity vectors](../tests/protocol/vectors.json), [stream tests](../tests/ddir/test_stream.py) and [formal model](../formal/MODEL.md#worker-facts).

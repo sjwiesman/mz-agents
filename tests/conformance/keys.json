@@ -1,0 +1,25 @@
+[
+  {"identity": {"action": "hold", "by": {}, "payload": "\"a/b\""}, "gives": "hold/a/b"},
+  {"identity": {"action": "hold", "by": {}, "payload": "-7"}, "gives": "hold/-7"},
+  {
+    "identity": {"action": "charge", "by": {"fields": ["order"]}, "payload": "{\"cents\":500,\"order\":\"o/1\"}"},
+    "gives": "charge/o/1"
+  },
+  {
+    "identity": {
+      "action": "purchase",
+      "by": {"fields": ["order", "sku"]},
+      "payload": "{\"order\":\"a/b\",\"sku\":\"c~d\",\"units\":2}"
+    },
+    "gives": "purchase/a~1b/c~0d"
+  },
+  {
+    "identity": {"action": "purchase", "by": {"fields": ["order", "sku"]}, "payload": "{\"order\":\"\",\"sku\":\"pen\",\"units\":2}"},
+    "error": {"contract": "a key cannot be empty"}
+  },
+  {
+    "identity": {"action": "charge", "by": {"fields": ["order"]}, "payload": "{\"order\":\"o1\",\"cents\":500}"},
+    "error": {"contract": "expected canonical JSON"}
+  },
+  {"identity": {"action": "hold", "by": {}, "payload": "a"}, "error": {"contract": "invalid JSON"}}
+]
