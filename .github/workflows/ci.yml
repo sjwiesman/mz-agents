@@ -3,6 +3,46 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  sdk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      materialize:
+        image: materialize/materialized:v26.47.0
+        ports: ['16875:6875']
+    env:
+      MZ_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build and replay native and import-free Wasm sessions
+        run: |
+          rustup target add wasm32-unknown-unknown
+          bash scripts/check_sdk_core.sh
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '27'
+      - name: Check Java declarations, bindings and consumer examples
+        run: |
+          mvn -q -f sdk-java/pom.xml dependency:copy -Dartifact=com.google.protobuf:protoc:4.35.1:exe:linux-x86_64 -DoutputDirectory="$RUNNER_TEMP"
+          export PROTOC="$RUNNER_TEMP/protoc-4.35.1-linux-x86_64.exe"
+          chmod +x "$PROTOC"
+          echo "PROTOC=$PROTOC" >> "$GITHUB_ENV"
+          JAVA_RELEASE=27 bash sdk-java/test.sh
+          uv run --locked python sdk-java/test/check_export.py < sdk-java/build/tests/shipping.json
+      - name: Check Python and Java workers against Materialize and DDIR
+        run: |
+          cargo build --locked --release --manifest-path sdk-core/Cargo.toml -p mz-sdk-python
+          uv run --locked pytest -q sdk-core/python/tests
+          eval "$(bash scripts/build_ddir.sh --release)"
+          uv run --locked python -m tests.conformance.embedded.check
+
   ddir:
     runs-on: ubuntu-latest
     timeout-minutes: 15

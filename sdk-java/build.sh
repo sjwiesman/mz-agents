@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Compile the API and both examples, unless that is done already, and print two directories: the classes
+# and the libraries. Each is named after a digest of its inputs, so several builds can run at once.
+#   JAVA_HOME      the JDK to use. Otherwise the one on the PATH
+#   JAVA_RELEASE   the release to compile for. Otherwise that of the JDK
+#   PROTOC         the protobuf compiler. Otherwise the one on the PATH
+set -euo pipefail
+cd "$(dirname "$0")"
+
+javac="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
+release=(${JAVA_RELEASE:+--release "$JAVA_RELEASE"})
+flags=(-Xlint:all,-requires-automatic -Werror ${release[@]+"${release[@]}"})
+
+digest() { shasum -a 256 | cut -c1-16; }
+
+# Run a command that fills a new directory, which gets its name only once it is complete.
+once() {
+    local out="$1" part
+    shift
+    if [[ -d "$out" ]]; then return; fi
+    part="$(mktemp -d build/part.XXXXXX)"
+    "$@" "$part" >&2
+    # A concurrent build can have finished first, with the same content.
+    if [[ -d "$out" ]]; then rm -rf "$part"; else mv "$part" "$out"; fi
+}
+
+fetch() { mvn -q -B dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory="$PWD/$1"; }
+
+compile() {
+    local out="$1"
+    mkdir -p "$out/generated"
+    "${PROTOC:-protoc}" -I ../sdk-core/proto --java_out="$out/generated" host.proto
+    # The lint flags are for our own code, so the generated classes are compiled first.
+    "$javac" -nowarn -proc:none ${release[@]+"${release[@]}"} -cp "$libs/*" -d "$out/api" \
+        "$out"/generated/com/materialize/workflows/internal/host/*.java
+    "$javac" "${flags[@]}" -p "$libs" --patch-module com.materialize.workflows="$out/api" -d "$out/api" \
+        api/module-info.java api/com/materialize/workflows/*.java api/com/materialize/workflows/internal/*.java
+    # The examples see the compiled API only, as a named module.
+    "$javac" "${flags[@]}" -p "$out/api:$libs" -d "$out/example" example/module-info.java example/shipping/*.java
+    "$javac" "${flags[@]}" -p "$out/api:$libs" -d "$out/worker" worker/module-info.java worker/traces/*.java
+}
+
+mkdir -p build
+libs="build/lib-$(digest < pom.xml)"
+once "$libs" fetch
+inputs="$(
+    "$javac" -version 2>&1
+    echo "${JAVA_RELEASE:-}"
+    find api example worker build.sh pom.xml ../sdk-core/proto/host.proto -type f -print0 \
+        | xargs -0 shasum -a 256 | LC_ALL=C sort
+)"
+classes="build/classes-$(digest <<< "$inputs")"
+once "$classes" compile
+echo "$PWD/$classes"
+echo "$PWD/$libs"

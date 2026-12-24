@@ -14,7 +14,8 @@ record Callbacks(Map<String, Function<?, ?>> functions, Map<String, Provider<?, 
     }
 
     /** A compute or workflow, with the native types that a host converts to and from. */
-    record Function<I, O>(Class<I> input, Class<O> output, WorkflowHandler<I, O> handler) {}
+    record Function<I, O>(
+            Definition definition, Class<I> input, Class<O> output, WorkflowHandler<I, O> handler) {}
 
     /** The lookup and the policy are null exactly if the definition declares none. */
     record Provider<T, R>(

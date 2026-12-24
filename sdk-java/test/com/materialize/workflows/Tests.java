@@ -1,6 +1,6 @@
 package com.materialize.workflows;
 
-/** Runs every test. A plain main keeps the build down to the JDK. */
+/** Runs every test. A plain main needs no test framework. */
 public final class Tests {
     private int passed;
     private int failed;
@@ -16,6 +16,10 @@ public final class Tests {
         DefinitionTest.register(tests);
         BindingTest.register(tests);
         CompileTest.register(tests);
+        JsonTest.register(tests);
+        SessionTest.register(tests);
+        WebSocketTest.register(tests);
+        WorkerTest.register(tests);
         System.out.println(tests.passed + " passed, " + tests.failed + " failed");
         if (tests.failed > 0 || tests.passed == 0) {
             System.exit(1);

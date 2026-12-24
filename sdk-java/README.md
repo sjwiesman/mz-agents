@@ -1,6 +1,6 @@
 # Java SDK
 
-Declare workflows and actions as immutable constants, and bind the code that runs them in each application. This directory has the typed API, the checks at registration and a [shipping example](example/shipping/). It cannot run a workflow yet. There is no worker, native core or network client. The [design](../docs/plans/2026-12-24-java-sdk-api.md) says where it is going.
+Declare workflows and actions as immutable constants, and bind the code that runs them in each application. The [shipping example](example/shipping/) shows how to declare and bind actions. The [Rust-backed worker](../sdk-core/README.md) currently runs workflows and computes over text, integers, booleans and records of these. Action execution is planned for [phase 3](../docs/plans/2026-12-24-rust-sdk-core.md#delivery-sequence).
 
 ## Declare, bind, use
 
@@ -46,9 +46,19 @@ try {
 - **Refused and unknown are separate checked exceptions.** Only an unknown outcome can leave a workflow. `catch (Exception e)` would treat both alike, so do not use it around `await`.
 - **Types are public records of `String`, `long`, `double`, `boolean`, `BigDecimal`, `Instant` and other such records.** A module exports the package of its records. Use `@WireName("unit_price")` if a column has another name.
 
+## Run a worker
+
+[run.sh](run.sh) connects the [price and total functions](worker/traces/Traces.java) to a runtime. It exits with status 0 once the runtime closes the connection normally. It needs the release build of `sdk-core`.
+
+```sh
+sdk-java/run.sh <artifact-path> ws://127.0.0.1:8888/connect
+```
+
+[Session](api/com/materialize/workflows/Session.java) does what the core asks, on one virtual thread for each connection. A compute that a callback asks for is a nested Java call. All native access is in [NativeCore](api/com/materialize/workflows/internal/NativeCore.java), and no native or protobuf type is in the exported package.
+
 ## Test
 
-Use JDK 27. JDK 26 works for local runs. Nothing else is needed.
+Use JDK 27, Maven and a `protoc` that matches the protobuf version in [pom.xml](pom.xml). Set `PROTOC` if it is not on the path. [build.sh](build.sh) compiles only when a source has changed.
 
 ```sh
 sdk-java/test.sh
@@ -73,11 +83,11 @@ Phase 1 runs one prebuilt artifact through Rust from Java.
 | Done | [Callback registry](api/com/materialize/workflows/Callbacks.java) by portable name | Every declared name resolves to code and native types |
 | Review | A Java developer adds a second rate source, a refusal fallback and a lookup from the Javadoc | Mistakes are recorded and the API is revised |
 | Review | Checked exceptions against a sealed result | One is chosen, by how safe the fallback is |
-| Next | Values between records and canonical JSON, with accessors and constructors resolved once | The [value fixtures](../tests/contracts/values.json) pass |
-| Next | FFM adapter for open, step and close | No native type is in an exported signature |
-| Next | `WorkflowContext` on a virtual thread, for `read` and nested `call` | The trace with a repeated quote matches Python |
-| Next | Unwinding when an invocation suspends or is cancelled | `catch (Throwable)` and `finally` cannot finish a stopped call |
-| Next | WebSocket transport and `Worker` | The artifact runs against the runtime, and closing twice is safe |
+| Done | Text, integers, booleans and records as canonical JSON | `JsonTest` passes |
+| Next | Numbers, decimals and timestamps. `Worker.create` rejects them | The [value fixtures](../tests/contracts/values.json) pass |
+| Done | FFM adapter for open, step and close | No native type is in an exported signature |
+| Done | Unwinding when an invocation suspends or is cancelled | `catch (Throwable)` and `finally` cannot finish a stopped call |
+| Done | `Worker` with `read` and nested `call` over a WebSocket | The [integration check](../tests/conformance/embedded/) passes for Java |
 | Decide | How nested records are named in schemas | Java and Python give one fingerprint for the same declarations |
 
 The last item matters for phase 2. The export writes nested records inline. The [Python SDK](../src/mz_workflows/sdk/schemas.py) refers to named definitions, which take their names from classes. Both are valid, but their bytes differ, so registration has to settle on one form.

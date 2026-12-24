@@ -51,6 +51,11 @@ sealed interface ValueType {
         throw new IllegalArgumentException(where + ": a row is a record with at least one component");
     }
 
+    static String wireName(RecordComponent component) {
+        WireName alias = component.getAnnotation(WireName.class);
+        return alias == null ? component.getName() : alias.value();
+    }
+
     private static ValueType of(String where, Class<?> type, Set<Class<?>> enclosing) {
         if (type == null) {
             throw new IllegalArgumentException(where + ": a type is required");
@@ -78,8 +83,7 @@ sealed interface ValueType {
         var fields = new TreeMap<String, ValueType>(Checks.CODE_POINTS);
         for (RecordComponent component : type.getRecordComponents()) {
             String at = where + "." + component.getName();
-            WireName alias = component.getAnnotation(WireName.class);
-            String name = Checks.text(at, "a wire name", alias == null ? component.getName() : alias.value());
+            String name = Checks.text(at, "a wire name", wireName(component));
             if (fields.put(name, of(at, component.getType(), enclosing)) != null) {
                 throw new IllegalArgumentException(at + ": two components have the wire name " + name);
             }

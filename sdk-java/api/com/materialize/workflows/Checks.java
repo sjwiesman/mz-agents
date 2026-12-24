@@ -66,7 +66,7 @@ final class Checks {
         return other == null;
     }
 
-    private static boolean unicode(String value) {
+    static boolean unicode(String value) {
         return StandardCharsets.UTF_8.newEncoder().canEncode(value);
     }
 }

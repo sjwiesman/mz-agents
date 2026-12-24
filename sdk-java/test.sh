@@ -1,29 +1,34 @@
 #!/usr/bin/env bash
-# Compile the API, the example and the tests with the JDK alone, then run the tests.
-#   JAVA_HOME      the JDK to use. Otherwise the one on the PATH
-#   JAVA_RELEASE   the release to compile for. Otherwise that of the JDK
+# Build everything with build.sh, which lists the settings, then check the Javadoc and run the tests.
+# The tests of the native core need the release build of sdk-core, and are skipped without it.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 bin="${JAVA_HOME:+$JAVA_HOME/bin/}"
-flags=(-Xlint:all -Werror)
-if [[ -n "${JAVA_RELEASE:-}" ]]; then
-    flags+=(--release "$JAVA_RELEASE")
-fi
-
+release=(${JAVA_RELEASE:+--release "$JAVA_RELEASE"})
+"${bin}javac" -version
+built="$(bash build.sh)"
+{ read -r classes; read -r libs; } <<< "$built"
 out=build/tests
 rm -rf "$out"
-"${bin}javac" -version
 
-"${bin}javac" "${flags[@]}" -d "$out/api" api/module-info.java api/com/materialize/workflows/*.java
-# The example sees the compiled API only, as a named module.
-"${bin}javac" "${flags[@]}" -p "$out/api" -d "$out/example" example/module-info.java example/shipping/*.java
-"${bin}javac" "${flags[@]}" -cp "$out/api:$out/example" -d "$out/test" test/com/materialize/workflows/*.java
-"${bin}javadoc" -quiet -Xdoclint:all -Werror -d "$out/doc" \
+path="$classes/api:$classes/example:$classes/worker:$libs/*"
+"${bin}javac" -Xlint:all -Werror ${release[@]+"${release[@]}"} -cp "$path" -d "$out/test" \
+    test/com/materialize/workflows/*.java
+"${bin}javadoc" -quiet -Xdoclint:all -Werror -p "$libs" \
+    --patch-module com.materialize.workflows="$classes/api" -d "$out/doc" \
     api/module-info.java api/com/materialize/workflows/*.java
 
-"${bin}java" -cp "$out/api:$out/example:$out/test" com.materialize.workflows.Tests
+native=()
+for library in ../sdk-core/target/release/libmz_sdk_ffi.{dylib,so}; do
+    if [[ -f "$library" ]]; then
+        native=(-Dcom.materialize.workflows.library="$PWD/$library")
+    fi
+done
+"${bin}java" --enable-native-access=ALL-UNNAMED ${native[@]+"${native[@]}"} -cp "$out/test:$path" \
+    com.materialize.workflows.Tests
 
 # Run the example from the module path, where the SDK can only reach what the example exports.
-"${bin}java" -p "$out/api:$out/example" -m example.shipping/shipping.ExportDeclarations > "$out/shipping.json"
+"${bin}java" -p "$classes/api:$classes/example:$libs" -m example.shipping/shipping.ExportDeclarations \
+    > "$out/shipping.json"
 echo "exported $out/shipping.json"

@@ -1,0 +1,153 @@
+package com.materialize.workflows.internal;
+
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
+
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.materialize.workflows.internal.host.Input;
+import com.materialize.workflows.internal.host.Output;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+/**
+ * The core in the shared library, over the C ABI of sdk-core/ffi/include/mz_sdk_ffi.h. All native access
+ * of the SDK is in this class.
+ *
+ * <p>Memory for the arguments lives as long as one call. The library owns each output, so it is copied
+ * and released before the call returns.
+ */
+@SuppressWarnings("restricted") // The library has to be loaded, and an output has a length that only it knows.
+public final class NativeCore implements Core {
+    /** The system property with the path of the shared library. */
+    public static final String LIBRARY = "com.materialize.workflows.library";
+
+    private static final int ABI_VERSION = 1;
+
+    /** {@code MzBuffer}. A size_t has 64 bits on every platform with a JDK that this SDK supports. */
+    private static final MemoryLayout BUFFER = MemoryLayout.structLayout(ADDRESS, JAVA_LONG);
+
+    private static final MethodHandle OPEN;
+    private static final MethodHandle STEP;
+    private static final MethodHandle FREE;
+    private static final MethodHandle CLOSE;
+
+    static {
+        String path = System.getProperty(LIBRARY);
+        if (path == null) {
+            throw new IllegalStateException("set the system property " + LIBRARY + " to the path of the native core");
+        }
+        var linker = Linker.nativeLinker();
+        var library = SymbolLookup.libraryLookup(Path.of(path), Arena.global());
+        int version;
+        try {
+            version = (int) linker.downcallHandle(library.findOrThrow("mz_abi_version"), FunctionDescriptor.of(JAVA_INT))
+                    .invokeExact();
+        } catch (Throwable broken) {
+            throw unexpected(broken);
+        }
+        if (version != ABI_VERSION) {
+            throw new IllegalStateException(path + " has ABI version " + version + ", not " + ABI_VERSION);
+        }
+        OPEN = linker.downcallHandle(
+                library.findOrThrow("mz_open"), FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS));
+        STEP = linker.downcallHandle(
+                library.findOrThrow("mz_step"), FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS));
+        FREE = linker.downcallHandle(library.findOrThrow("mz_free"), FunctionDescriptor.ofVoid(ADDRESS));
+        CLOSE = linker.downcallHandle(library.findOrThrow("mz_close"), FunctionDescriptor.ofVoid(ADDRESS));
+    }
+
+    /** Null after {@link #close} and for a refused artifact. The library then rejects a step. */
+    private MemorySegment session;
+
+    private final Output opened;
+
+    /** Opens a session on the bytes of an artifact. */
+    public NativeCore(byte[] artifact) {
+        try (var arena = Arena.ofConfined()) {
+            var handle = arena.allocate(ADDRESS);
+            var out = arena.allocate(BUFFER);
+            int status;
+            try {
+                status = (int) OPEN.invokeExact(
+                        arena.allocateFrom(JAVA_BYTE, artifact), (long) artifact.length, handle, out);
+            } catch (Throwable broken) {
+                throw unexpected(broken);
+            }
+            session = handle.get(ADDRESS, 0);
+            try {
+                opened = take(status, out);
+            } catch (RuntimeException | Error failed) {
+                close();
+                throw failed;
+            }
+        }
+    }
+
+    @Override
+    public Output opened() {
+        return opened;
+    }
+
+    @Override
+    public Output step(Input input) {
+        byte[] bytes = input.toByteArray();
+        try (var arena = Arena.ofConfined()) {
+            var out = arena.allocate(BUFFER);
+            int status;
+            try {
+                status = (int) STEP.invokeExact(
+                        session, arena.allocateFrom(JAVA_BYTE, bytes), (long) bytes.length, out);
+            } catch (Throwable broken) {
+                throw unexpected(broken);
+            }
+            return take(status, out);
+        }
+    }
+
+    @Override
+    public void close() {
+        MemorySegment released = session;
+        session = MemorySegment.NULL;
+        try {
+            CLOSE.invokeExact(released);
+        } catch (Throwable broken) {
+            throw unexpected(broken);
+        }
+    }
+
+    private static Output take(int status, MemorySegment out) {
+        if (status != 0) {
+            throw new IllegalStateException("the native core failed with status " + status);
+        }
+        byte[] bytes;
+        try {
+            bytes = out.get(ADDRESS, 0)
+                    .reinterpret(out.get(JAVA_LONG, ADDRESS.byteSize()))
+                    .toArray(JAVA_BYTE);
+        } finally {
+            try {
+                FREE.invokeExact(out);
+            } catch (Throwable broken) {
+                throw unexpected(broken);
+            }
+        }
+        try {
+            return Output.parseFrom(bytes);
+        } catch (InvalidProtocolBufferException malformed) {
+            throw new IllegalStateException("the native core returned a malformed output", malformed);
+        }
+    }
+
+    /** A method handle declares every exception, but a call into the library throws none of its own. */
+    private static AssertionError unexpected(Throwable broken) {
+        return new AssertionError("a native call failed", broken);
+    }
+}

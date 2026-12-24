@@ -187,7 +187,7 @@ public final class Application {
         }
 
         private Callbacks.Function<I, O> callback() {
-            return new Callbacks.Function<>(input, output, handler);
+            return new Callbacks.Function<>(definition, input, output, handler);
         }
     }
 

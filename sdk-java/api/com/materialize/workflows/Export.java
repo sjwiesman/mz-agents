@@ -130,23 +130,8 @@ final class Export {
                 }
                 out.append(']');
             }
-            case String text -> quote(out, text);
+            case String text -> Json.quote(out, text);
             default -> out.append(value);
         }
-    }
-
-    private static void quote(StringBuilder out, String text) {
-        out.append('"');
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '"' || c == '\\') {
-                out.append('\\').append(c);
-            } else if (c < ' ') {
-                out.append(String.format("\\u%04x", (int) c));
-            } else {
-                out.append(c);
-            }
-        }
-        out.append('"');
     }
 }

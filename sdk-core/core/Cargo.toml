@@ -1,0 +1,18 @@
+[package]
+name = "mz-sdk-core"
+version = "0.1.0"
+edition = "2024"
+description = "The worker session that the SDKs of mz-workflows embed"
+publish = false
+
+[lib]
+# The generated code carries the comments of the schemas, and none of them is a Rust example.
+doctest = false
+
+[dependencies]
+prost = { version = "0.14", default-features = false, features = ["derive"] }
+sha2 = { version = "0.10", default-features = false }
+
+[build-dependencies]
+prost-build = "0.14"
+protoc-bin-vendored = "3"

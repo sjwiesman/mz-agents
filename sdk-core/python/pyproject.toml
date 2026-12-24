@@ -1,0 +1,24 @@
+[project]
+name = "mz-sdk-python"
+version = "0.1.0"
+description = "A Python worker host on the Rust worker core"
+requires-python = ">=3.13"
+dependencies = [
+    "mz-workflows-contracts",
+    "protobuf>=7.35.1",
+    "pydantic>=2.12",
+    "websockets>=15.0",
+]
+
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+module-name = "mz_sdk_python._native"
+# stage.py puts the host code and the generated schema there.
+python-source = "../target/python"
+python-packages = ["mz_sdk_python", "mz_workflows_host"]
+
+[tool.uv.sources]
+mz-workflows-contracts = { path = "../../packages/contracts" }

@@ -1,0 +1,26 @@
+# Embedded worker core
+
+Every change to the core must work both natively and on [`wasm32-unknown-unknown`](https://doc.rust-lang.org/rustc/platform-support/wasm32-unknown-unknown.html). The test uses a linked Wasm module with no imports. It instantiates the module with an empty environment. A change that requires WASI, an OS service or a JavaScript callback fails the build or the parity check.
+
+The session crate uses `#![no_std]` with `alloc` and forbids unsafe code. Its adapters provide memory management and panic containment. The [Python](python/) and [Java](../sdk-java/) hosts own application callbacks and the network. The [integration check](../tests/conformance/embedded/) drives both over real WebSockets.
+
+From the repository root, with Rust, Node and uv on the path, run
+
+```sh
+rustup target add wasm32-unknown-unknown
+bash scripts/check_sdk_core.sh
+```
+
+The module is `sdk-core/target/wasm32-unknown-unknown/release/mz_sdk_ffi.wasm`. The target build includes the Rust session and byte buffer adapter. The protobuf compiler runs on the build host. Neither Python nor the JVM links into the module. Node is a test consumer.
+
+## Drive the module
+
+The [private host schema](proto/README.md) defines each transfer of control. The host owns I/O and application code. It passes a complete message to the core, sends the returned frames in order, then runs the requested callback or waits for the next frame. A suspended invocation can be replayed from its inputs. Pointers, sessions and call stacks stay local to one instance.
+
+See [the Wasm consumer](tests/wasm_host.mjs) for the buffer lifetimes. A host copies inputs into linear memory, calls the exported function and copies the result before releasing it. Obtain a new view of memory after a call that can grow it. Use the module's release functions for every allocation. Discard the instance on a trap.
+
+## What the checks establish
+
+The [parity test](tests/test_parity.py) drives the same prebuilt application through both targets. It checks each result against the other target and the independent [protocol trace](../tests/protocol/traces.json). It covers nested reads, repeated calls, assignment changes, stale tokens, cancellation and buffer lifetime. The test uses real outputs from both targets and fails if either build is missing.
+
+An empty import table is necessary for portability. It cannot prove that a code path never tries to use an unavailable service. Keep I/O, clocks, random inputs, executors and logging sinks out of the Rust core and run new transitions on both targets. The [delivery plan](../docs/plans/2026-12-24-rust-sdk-core.md) tracks the remaining SDK work.

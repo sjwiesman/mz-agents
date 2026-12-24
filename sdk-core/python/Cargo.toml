@@ -1,0 +1,21 @@
+[package]
+name = "mz-sdk-python"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The PyO3 adapter of the Rust worker core"
+
+[lib]
+name = "mz_sdk_python"
+crate-type = ["cdylib"]
+# An extension takes the symbols of Python from the interpreter that loads it, so a test binary cannot link.
+test = false
+doctest = false
+
+[dependencies]
+mz-sdk-core = { path = "../core" }
+# The stable ABI lets any Python on the path build it. pyproject.toml has the version that the host code needs.
+pyo3 = { version = "0.27", features = ["abi3-py39", "extension-module"] }
+
+[build-dependencies]
+pyo3-build-config = "0.27"

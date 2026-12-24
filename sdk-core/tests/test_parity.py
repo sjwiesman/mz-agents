@@ -173,7 +173,7 @@ class Session:
             assert output == expected
 
 
-def job(epoch: int) -> tuple[pb.Frame, list[Step]]:
+def job(epoch: int, *, blocked: bool = False) -> tuple[pb.Frame, list[Step]]:
     """The hello frame, and every step of the assignment at this epoch, with the operations of both callbacks."""
     trace = traces()["nested call and repeat"]
     for _, frame in trace[1:]:
@@ -182,13 +182,30 @@ def job(epoch: int) -> tuple[pb.Frame, list[Step]]:
     hello, lookup, fetch, batch, finish = (frame for side, frame in trace if side == "worker")
     total, price = f"total at {epoch}", f"price at {epoch}"
     ask = ("call", {"token": total, "fn": "price", "args": '["West"]'})
-    return hello, [
+    steps: list[Step] = [
         (receive(invoke), [], ("run", {"token": total, "fn": "total", "args": invoke.invoke.args})),
         (ask, [lookup], AWAIT),
         (receive(found), [], ("run", {"token": price, "fn": "price", "args": '["West"]'})),
         # The caller is suspended.
         (complete(total, "0"), [], inactive(total)),
         (("read", {"token": price, "source": "app.rates", "key": "West"}), [fetch], AWAIT),
+    ]
+    if blocked:
+        # Neither a caught unwind nor a return from cleanup may turn a blocked read into a result.
+        values.values.CopyFrom(pb.Values(read_id=1, blocked=True))
+        batch.batch.ClearField("facts")
+        for _ in range(2):
+            batch.batch.facts.add().end.suspended = True
+        finish.finish.count = 4
+        return hello, [
+            *steps,
+            (receive(values), [], ("unwind", {"token": price})),
+            (complete(price, "4"), [], ("rejected", {"token": price, "code": "CODE_STOPPED"})),
+            (("unwound", {"token": price}), [], ("unwind", {"token": total})),
+            (("unwound", {"token": total}), [batch, finish], IDLE),
+        ]
+    return hello, [
+        *steps,
         (receive(values), [], ("resume", {"token": price, "value": values.values.payload})),
         (complete(price, "4"), [], ("resume", {"token": total, "value": "4"})),
         # The child has ended.
@@ -231,6 +248,8 @@ def check(host: Any, engines: list[Native | Wasm]) -> None:
     # Other sessions come and go while this one waits for a reply.
     cancel_everywhere()
     kept.run(steps[5:])
+    kept.run(job(12, blocked=True)[1])
+    kept.run(job(13)[1])
     kept.close()
 
     # Wasm memory never shrinks, so a session or an output that leaks shows as growth.
