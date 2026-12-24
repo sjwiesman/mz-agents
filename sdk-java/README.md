@@ -1,6 +1,6 @@
 # Java SDK
 
-Declare workflows and actions as immutable constants, and bind the code that runs them in each application. The [shipping example](example/shipping/) shows how to declare and bind actions. The [Rust-backed worker](../sdk-core/README.md) currently runs workflows and computes over text, integers, booleans and records of these. Action execution is planned for [phase 3](../docs/plans/2026-12-24-rust-sdk-core.md#delivery-sequence).
+Declare workflows and actions as immutable constants, and bind the code that runs them in each application. The [shipping example](example/shipping/) shows how to declare and bind actions. The [Rust-backed worker](../sdk-core/README.md) runs workflows, computes and actions over text, integers, booleans and records of these.
 
 ## Declare, bind, use
 
@@ -74,7 +74,13 @@ An application of your own sets the system property `com.materialize.workflows.l
 sdk-java/run.sh <artifact-path> ws://127.0.0.1:8888/connect
 ```
 
-[Session](api/com/materialize/workflows/Session.java) does what the core asks, on one virtual thread for each connection. A compute that a callback asks for is a nested Java call. All native access is in [NativeCore](api/com/materialize/workflows/internal/NativeCore.java), and no native or protobuf type is in the exported package.
+[ship.sh](ship.sh) does the same for the [shipping example](example/shipping/ShippingWorker.java). Its scripted carrier accepts every order and appends the operation ID of each booking to a log.
+
+```sh
+sdk-java/ship.sh <artifact-path> ws://127.0.0.1:8888/connect <log-path>
+```
+
+[Session](api/com/materialize/workflows/Session.java) does what the core asks, on one virtual thread for each connection. A compute that a callback asks for is a nested Java call. The handler of an action has a virtual thread of its own. Once its timeout has passed, the session interrupts it and reports the timeout without waiting for it. All native access is in [NativeCore](api/com/materialize/workflows/internal/NativeCore.java), and no native or protobuf type is in the exported package.
 
 ## Test
 
@@ -109,6 +115,7 @@ Phase 1 runs one prebuilt artifact through Rust from Java. Phase 2 also builds t
 | Done | Unwinding when an invocation suspends or is cancelled | `catch (Throwable)` and `finally` cannot finish a stopped call |
 | Done | `Worker` with `read` and nested `call` over a WebSocket | The [integration check](../tests/conformance/embedded/) passes for Java |
 | Done | Artifact and fingerprint through the core | `check_export.py` accepts the bytes from `export.sh` |
+| Done | `commit`, policies, `apply` and `lookup` | `SessionTest` passes, and a Python and a Java worker share one shipping run |
 | Done | One form for nested records in the [core](../sdk-core/core/src/registration.rs) | Java and Python give one fingerprint for the same declarations |
 
 Java declares nested records inline. The [Python SDK](../src/mz_workflows/sdk/schemas.py) refers to named definitions, which take their names from classes. The core replaces each such reference with the type it names, unless the type contains itself.

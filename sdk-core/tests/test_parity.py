@@ -258,3 +258,30 @@ def test_numbers_and_unicode_in_settings(host, engines):
     assert not result.error, result.error
     normalized = decode_application(result.artifact)
     assert next(fn.settings for fn in normalized.functions if fn.name == "quote") == dumps(values)
+
+
+def test_repeated_session_lifetimes(host, engines):
+    """Replay the same calls after warmup. Vary where an open job is cancelled."""
+    import os
+
+    cycles = int(os.environ.get("MZ_SDK_CYCLES", "32"))
+    assert cycles > 0
+    hello, steps = job(10)
+    artifact = app.build_artifact()
+    wasm = next(engine for engine in engines if isinstance(engine, Wasm))
+
+    def run(count: int) -> None:
+        session = Session(host, engines, artifact, [hello], IDLE)
+        try:
+            session.run(steps[:count])
+            if count < len(steps):
+                session.run([(CANCEL, [], CANCELLED)])
+        finally:
+            session.close()
+
+    for count in range(len(steps) + 1):
+        run(count)
+    before = wasm.ask("memory")
+    for i in range(cycles):
+        run(i % (len(steps) + 1))
+    assert wasm.ask("memory") == before

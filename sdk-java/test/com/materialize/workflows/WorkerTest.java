@@ -33,12 +33,13 @@ final class WorkerTest {
     }
 
     private static void unsupported() {
-        var ship = Application.builder(Shipping.DEFINITION);
-        ship.bind(Shipping.QUOTE).handle((_, _) -> 1L);
-        ship.bind(Shipping.SHIP).handle((_, _) -> "");
-        ship.bind(Shipping.BOOK).rules(_ -> java.util.List.of()).apply((_, _) -> "").lookup((_, _) -> "");
         var unsupported = UnsupportedOperationException.class;
-        fails(unsupported, "does not support actions", () -> Worker.create(ship.build(), INVALID, NOWHERE));
+        var weigh = Action.builder("weigh", String.class, Double.class).key(Key.self()).build();
+        var echo = Compute.builder("echo", String.class, String.class).commits(weigh).build();
+        var scale = Application.builder(ApplicationDefinition.of("b", echo));
+        scale.bind(echo).handle((_, text) -> text);
+        scale.bind(weigh).apply((_, _) -> 1.5);
+        fails(unsupported, "action weigh: receipt", () -> Worker.create(scale.build(), INVALID, NOWHERE));
 
         var half = Compute.builder("half", Long.class, Double.class).build();
         var app = Application.builder(ApplicationDefinition.of("b", half));

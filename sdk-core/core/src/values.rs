@@ -661,7 +661,6 @@ fn check_part<'a>(
 }
 
 /// Derive the key of a checked action target. Escape only composite keys, as in JSON Pointer.
-#[allow(dead_code)] // The provider transition will consume this after registration.
 pub(crate) fn identify(
     id: &pb::Identity,
     schema: &pb::Schema,

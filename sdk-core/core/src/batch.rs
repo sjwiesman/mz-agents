@@ -22,7 +22,8 @@ pub struct Batches {
 }
 
 impl Batches {
-    pub fn emit(&mut self, site: Site) -> Result<(), Error> {
+    /// Stage a fact and return its ordinal, which is also the ID of a declaration.
+    pub fn emit(&mut self, site: Site) -> Result<u32, Error> {
         if self.count >= MAX_FACTS {
             return Err(Error::Closed(
                 closed::Code::LimitExceeded,
@@ -41,7 +42,8 @@ impl Batches {
             self.pending.first = self.count;
         }
         self.pending.facts.push(fact);
-        Ok(())
+        // The limit on facts is far below 32 bits.
+        Ok(self.count as u32)
     }
 
     /// End the batch. A fact that asks the runtime for something has to be the last one in it.

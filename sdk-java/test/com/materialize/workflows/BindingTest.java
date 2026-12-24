@@ -43,8 +43,9 @@ public final class BindingTest {
         String booking;
 
         @Override
-        public String reserve(String requestId, String zone, long boxes) throws IOException, Declined {
-            requests.add(requestId + " " + zone + " " + boxes);
+        public String reserve(String requestId, String orderId, String zone, long boxes)
+                throws IOException, Declined {
+            requests.add(requestId + " " + orderId + " " + zone + " " + boxes);
             switch (failure) {
                 case null -> {}
                 case Declined declined -> throw declined;
@@ -55,7 +56,7 @@ public final class BindingTest {
         }
 
         @Override
-        public Optional<String> find(String requestId) {
+        public Optional<String> find(String requestId, String orderId) {
             requests.add("find " + requestId);
             return Optional.ofNullable(booking);
         }
@@ -89,7 +90,7 @@ public final class BindingTest {
         carrier.booking = "truck-9";
         equal("truck-9", book.lookup().handle(REQUEST, ORDER));
         equal(
-                List.of("op-1 West 3", "op-1 West 3", "op-1 West 3", "find op-1", "find op-1"),
+                List.of("op-1 A West 3", "op-1 A West 3", "op-1 A West 3", "find op-1", "find op-1"),
                 carrier.requests);
     }
 

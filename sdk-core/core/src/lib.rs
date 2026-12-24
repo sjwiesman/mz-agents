@@ -12,6 +12,7 @@ mod application;
 mod batch;
 mod generated;
 mod invocation;
+mod provider;
 mod registration;
 mod rules;
 mod session;
@@ -60,4 +61,22 @@ enum Error {
 
 fn protocol_error(message: &'static str) -> Error {
     Error::Closed(closed::Code::ProtocolError, message)
+}
+
+fn unexpected(message: &'static str) -> Error {
+    Error::Rejected(rejected::Code::UnexpectedInput, message)
+}
+
+/// The operation is known, and its contents do not fit the application or the callback.
+fn invalid(message: &'static str) -> Error {
+    Error::Rejected(rejected::Code::InvalidInput, message)
+}
+
+fn not_granted(message: &'static str) -> Error {
+    Error::Rejected(rejected::Code::NotGranted, message)
+}
+
+fn inactive() -> Error {
+    let message = "the callback is not in control";
+    Error::Rejected(rejected::Code::InactiveToken, message)
 }

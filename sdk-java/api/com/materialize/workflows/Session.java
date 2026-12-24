@@ -7,15 +7,28 @@ import com.materialize.workflows.internal.host.Abort;
 import com.materialize.workflows.internal.host.Call;
 import com.materialize.workflows.internal.host.Closed;
 import com.materialize.workflows.internal.host.Complete;
+import com.materialize.workflows.internal.host.Declare;
 import com.materialize.workflows.internal.host.Input;
 import com.materialize.workflows.internal.host.Output;
+import com.materialize.workflows.internal.host.Pause;
+import com.materialize.workflows.internal.host.PolicyResult;
+import com.materialize.workflows.internal.host.ProviderResult;
 import com.materialize.workflows.internal.host.Read;
 import com.materialize.workflows.internal.host.Rejected;
 import com.materialize.workflows.internal.host.Resume;
 import com.materialize.workflows.internal.host.Run;
+import com.materialize.workflows.internal.host.RunPolicy;
+import com.materialize.workflows.internal.host.RunProvider;
 import com.materialize.workflows.internal.host.Unwound;
+import com.materialize.workflows.internal.host.Wait;
 import java.io.IOException;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -26,11 +39,17 @@ import java.util.function.BooleanSupplier;
  * asks for is a nested call. So the Java stack is the stack of suspended callbacks. The core is never
  * active while a callback runs, because each step returns first.
  *
+ * <p>Only the handler of an action has a thread of its own. It does I/O, and the session has to go on once
+ * the timeout has passed.
+ *
  * <p>{@link Stop} unwinds the callbacks. The core hears of the end of a session before that, so nothing
  * that runs during the unwinding can ask it for more.
  */
 final class Session {
     private static final System.Logger LOG = System.getLogger(Session.class.getName());
+
+    /** On the thread of an action handler, the thread of its session. That one waits for the handler. */
+    static final ThreadLocal<Thread> SERVED = new ThreadLocal<>();
 
     /** Unwinds a callback. It is an Error so that {@code catch (Exception)} in a handler lets it pass. */
     private static final class Stop extends Error {
@@ -46,6 +65,9 @@ final class Session {
     private final Transport transport;
     private final BooleanSupplier cancelled;
     private Thread owner;
+
+    /** Has one thread for each run of an action handler. */
+    private ExecutorService handlers;
 
     /** No step follows once this is set. */
     private boolean over;
@@ -63,14 +85,15 @@ final class Session {
 
     /**
      * Serves assignments until the peer closes the connection between two of them or the session is
-     * cancelled.
+     * cancelled. Every handler has ended when it returns.
      *
      * @throws IOException if the connection is lost
      * @throws IllegalStateException if a callback or the core failed
      */
     void run() throws IOException {
         owner = Thread.currentThread();
-        try {
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            handlers = threads;
             Output output = deliver(core.opened());
             while (true) {
                 output = switch (output.getTransferCase()) {
@@ -81,7 +104,8 @@ final class Session {
                         }
                         yield step(frame(frame));
                     }
-                    case RUN -> step(invoke(output.getRun()));
+                    case RUN -> invoke(output.getRun());
+                    case PROVIDER -> provide(output.getProvider());
                     default -> throw defect(output);
                 };
             }
@@ -98,17 +122,16 @@ final class Session {
         return new IllegalStateException("the core ended the session with " + closed.getCode() + ": " + closed.getMessage());
     }
 
-    /** Asks for a row or a compute and waits for the answer, which can take nested callbacks. */
+    /** Asks the core for something and waits for the answer, which can take nested callbacks and a policy. */
     private Resume request(Context context, Input input) {
         Output output = step(input);
         if (output.hasRejected()) {
-            Rejected rejected = output.getRejected();
-            if (rejected.getCode() == Rejected.Code.CODE_STOPPED) {
+            if (output.getRejected().getCode() == Rejected.Code.CODE_STOPPED) {
                 context.stopped = true;
                 throw new Stop();
             }
             // Nothing has changed, so the handler can catch this and go on.
-            throw new IllegalStateException(rejected.getCode() + ": " + rejected.getMessage());
+            throw rejection(output);
         }
         while (true) {
             switch (output.getTransferCase()) {
@@ -121,7 +144,8 @@ final class Session {
                     }
                     output = step(frame(frame));
                 }
-                case RUN -> output = step(invoke(output.getRun()));
+                case RUN -> output = invoke(output.getRun());
+                case POLICY -> output = decide(output.getPolicy());
                 case RESUME -> {
                     if (output.getResume().getToken() != context.token) {
                         throw defect(output);
@@ -140,18 +164,16 @@ final class Session {
         }
     }
 
-    /** Runs a callback to its end and returns what the core has to hear about it. */
-    private Input invoke(Run run) {
+    /** Runs a callback to its end, tells the core and returns its answer. */
+    private Output invoke(Run run) {
         Callbacks.Function<?, ?> function = app.callbacks().functions().get(run.getFn());
         if (function == null) {
-            throw end(
-                    Abort.Reason.REASON_HOST_FAILED,
-                    new IllegalStateException(app.definition() + " has no function " + run.getFn()));
+            throw unbound("function " + run.getFn());
         }
         return invoke(run, function);
     }
 
-    private <I, O> Input invoke(Run run, Callbacks.Function<I, O> function) {
+    private <I, O> Output invoke(Run run, Callbacks.Function<I, O> function) {
         var context = new Context(run.getToken());
         String result = null;
         Throwable thrown = null;
@@ -171,18 +193,116 @@ final class Session {
             if (thrown != null && !(thrown instanceof Stop)) {
                 LOG.log(System.Logger.Level.WARNING, "cleanup in " + run.getFn() + " failed", thrown);
             }
-            return Input.newBuilder()
+            return step(Input.newBuilder()
                     .setUnwound(Unwound.newBuilder().setToken(run.getToken()))
-                    .build();
+                    .build());
+        }
+        if (thrown instanceof EffectUnknownException) {
+            Output output = step(Input.newBuilder()
+                    .setPause(Pause.newBuilder().setToken(run.getToken()))
+                    .build());
+            // The core rejects this if no await of the callback had an unknown outcome. Then it is a failure.
+            if (!output.hasRejected()) {
+                return output;
+            }
         }
         if (thrown != null) {
-            throw cancelled.getAsBoolean()
-                    ? end(Abort.Reason.REASON_CANCELLED, null)
-                    : end(Abort.Reason.REASON_HOST_FAILED, new IllegalStateException(run.getFn() + " failed", thrown));
+            throw failed(run.getFn(), thrown);
         }
-        return Input.newBuilder()
+        return step(Input.newBuilder()
                 .setComplete(Complete.newBuilder().setToken(run.getToken()).setResult(result))
-                .build();
+                .build());
+    }
+
+    /** Evaluates the policy for a request that the suspended callback has declared. */
+    private Output decide(RunPolicy run) {
+        String what = "the policy of action " + run.getName();
+        Callbacks.Provider<?, ?> provider = app.callbacks().actions().get(run.getName());
+        if (run.getObservation() || provider == null || provider.policy() == null) {
+            throw unbound("policy for " + run.getName());
+        }
+        ByteString rules;
+        try {
+            rules = rules(provider, run.getPayload());
+        } catch (Throwable thrown) {
+            throw failed(what, thrown);
+        }
+        Output output = step(Input.newBuilder()
+                .setPolicyResult(PolicyResult.newBuilder().setToken(run.getToken()).setRules(rules))
+                .build());
+        if (output.hasRejected()) {
+            // The core still waits for valid rules, and a second evaluation would return the same ones.
+            throw failed(what, rejection(output));
+        }
+        return output;
+    }
+
+    private static <T> ByteString rules(Callbacks.Provider<T, ?> provider, String payload) {
+        T target = Json.read(payload, provider.definition().target());
+        return Export.rules(provider.rules(target)).toByteString();
+    }
+
+    /** Runs the handler of an action and reports how it ended. The core decides what that means. */
+    private Output provide(RunProvider run) {
+        Callbacks.Provider<?, ?> provider = app.callbacks().actions().get(run.getName());
+        if (provider == null) {
+            throw unbound("action " + run.getName());
+        }
+        return step(Input.newBuilder().setProviderResult(perform(run, provider)).build());
+    }
+
+    private <T, R> ProviderResult.Builder perform(RunProvider run, Callbacks.Provider<T, R> provider) {
+        ActionHandler<T, R> handler = switch (run.getKind()) {
+            case APPLY -> provider.apply();
+            case LOOKUP -> provider.lookup();
+            default -> null;
+        };
+        if (handler == null) {
+            throw unbound(run.getKind() + " handler for " + run.getName());
+        }
+        T target;
+        try {
+            target = Json.read(run.getTarget(), provider.definition().target());
+        } catch (RuntimeException unreadable) {
+            // The handler has not started, so the outcome is not unknown.
+            throw failed("the target of action " + run.getName(), unreadable);
+        }
+        var request = new ActionContext(run.getOperation(), run.getOwner(), run.getKey());
+        var event = ProviderResult.newBuilder().setToken(run.getToken());
+        Future<R> pending = handlers.submit(() -> {
+            SERVED.set(owner);
+            return handler.handle(request, target);
+        });
+        R receipt;
+        try {
+            receipt = pending.get(run.getTimeoutMs(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException late) {
+            pending.cancel(true);
+            return event.setTimedOut(true);
+        } catch (InterruptedException interrupted) {
+            pending.cancel(true);
+            throw interrupted(interrupted);
+        } catch (ExecutionException ended) {
+            return switch (ended.getCause()) {
+                case EffectRefusedException refused -> event.setRefusal(reason(refused));
+                case EffectUnknownException unknown -> event.setUnknown(reason(unknown));
+                case Throwable other -> {
+                    // The message could hold anything, so only the log gets it.
+                    LOG.log(System.Logger.Level.WARNING, "the handler of action " + run.getName() + " failed", other);
+                    yield event.setFailed(true);
+                }
+            };
+        }
+        try {
+            return event.setReturned(Json.write(receipt, provider.definition().receipt()));
+        } catch (RuntimeException invalid) {
+            LOG.log(System.Logger.Level.WARNING, "action " + run.getName() + " returned an invalid receipt", invalid);
+            return event.setInvalid(true);
+        }
+    }
+
+    private static String reason(Exception problem) {
+        return problem.getMessage() == null ? "" : problem.getMessage();
     }
 
     private Output step(Input input) {
@@ -257,6 +377,13 @@ final class Session {
         return new Stop();
     }
 
+    /** Ends the session because code of the application failed. After a cancellation that is expected. */
+    private Stop failed(String what, Throwable thrown) {
+        return cancelled.getAsBoolean()
+                ? end(Abort.Reason.REASON_CANCELLED, null)
+                : end(Abort.Reason.REASON_HOST_FAILED, new IllegalStateException(what + " failed", thrown));
+    }
+
     /** An interrupt without a cancellation comes from a handler, and is an error. */
     private Stop interrupted(InterruptedException interrupted) {
         return end(
@@ -264,10 +391,21 @@ final class Session {
                 cancelled.getAsBoolean() ? null : new IllegalStateException("the session was interrupted", interrupted));
     }
 
+    private Stop unbound(String what) {
+        return end(Abort.Reason.REASON_HOST_FAILED, new IllegalStateException(app.definition() + " has no " + what));
+    }
+
     private Stop defect(Output output) {
         return end(
                 Abort.Reason.REASON_HOST_FAILED,
-                new IllegalStateException("the core answered with an unexpected " + output.getTransferCase()));
+                output.hasRejected()
+                        ? rejection(output)
+                        : new IllegalStateException("the core answered with an unexpected " + output.getTransferCase()));
+    }
+
+    private static IllegalStateException rejection(Output output) {
+        Rejected rejected = output.getRejected();
+        return new IllegalStateException(rejected.getCode() + ": " + rejected.getMessage());
     }
 
     private static Input frame(ByteString frame) {
@@ -309,7 +447,25 @@ final class Session {
         @Override
         public <T, R> Effect<R> commit(Action<T, R> action, T target) {
             usable(action);
-            throw new UnsupportedOperationException(action + ": a worker does not support actions yet");
+            var declare = Declare.newBuilder()
+                    .setToken(token)
+                    .setAction(action.name())
+                    .setTarget(Json.write(target, action.target()));
+            long handle = request(this, Input.newBuilder().setDeclare(declare).build()).getHandle();
+            return () -> await(action, handle);
+        }
+
+        private <R> R await(Action<?, R> action, long handle) throws EffectRefusedException, EffectUnknownException {
+            usable(action);
+            var wait = Wait.newBuilder().setToken(token).addHandles(handle);
+            Resume answer = request(this, Input.newBuilder().setWait(wait).build());
+            if (answer.hasRefusal()) {
+                throw new EffectRefusedException(answer.getRefusal());
+            }
+            if (answer.hasUnknown()) {
+                throw new EffectUnknownException(answer.getUnknown());
+            }
+            return Json.read(answer.getResults(0), action.receipt());
         }
 
         private void usable(Definition definition) {

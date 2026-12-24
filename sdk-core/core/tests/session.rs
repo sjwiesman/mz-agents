@@ -3,6 +3,11 @@
 use mz_sdk_core::Session;
 use prost::Message as _;
 
+#[path = "session/effects.rs"]
+mod effects;
+#[path = "session/provider.rs"]
+mod provider;
+
 #[allow(dead_code, clippy::all)]
 mod proto {
     include!(concat!(env!("OUT_DIR"), "/_includes.rs"));
@@ -197,6 +202,7 @@ fn resume(token: i64, value: Option<&str>) -> Transfer {
     Transfer::Resume(Resume {
         token,
         value: value.map(Into::into),
+        ..Default::default()
     })
 }
 
@@ -219,6 +225,7 @@ fn call(token: i64, function: &str, args: &str) -> Operation {
         token,
         r#fn: function.into(),
         args: args.into(),
+        freeze: false,
     })
 }
 
@@ -254,7 +261,11 @@ struct Host(Session);
 
 impl Host {
     fn open() -> Self {
-        let (session, output) = Session::open(&artifact().encode_to_vec());
+        Self::serve(&artifact())
+    }
+
+    fn serve(app: &contracts::Application) -> Self {
+        let (session, output) = Session::open(&app.encode_to_vec());
         let (frames, transfer) = decode(&output);
         let Some(Message::Hello(hello)) = &frames[0].message else {
             panic!("expected a hello");
@@ -605,7 +616,7 @@ fn a_bad_assignment_ends_the_session() {
     Host::open().closes(receive(&invoke("other", "{}")), ProtocolError, true);
     Host::open().closes(receive(&invoke("made", "{}")), UnsupportedJob, true);
     let act = pinned(Message::Act(Act::default()));
-    Host::open().closes(receive(&act), UnsupportedJob, true);
+    Host::open().closes(receive(&act), ProtocolError, true);
 }
 
 #[test]
@@ -749,29 +760,55 @@ fn an_artifact_has_to_be_canonical_and_complete() {
     }
 }
 
-#[test]
-fn damaged_bytes_never_reach_a_defect() {
-    let damaged = |valid: &[u8]| {
-        let mut all: Vec<Vec<u8>> = (0..valid.len()).map(|end| valid[..end].to_vec()).collect();
-        for position in 0..valid.len() {
-            for bit in 0..8 {
-                let mut raw = valid.to_vec();
-                raw[position] ^= 1 << bit;
-                all.push(raw);
+/// Every prefix of the bytes, and every copy with one bit flipped.
+fn damaged(valid: &[u8]) -> Vec<Vec<u8>> {
+    let mut all: Vec<Vec<u8>> = (0..valid.len()).map(|end| valid[..end].to_vec()).collect();
+    for position in 0..valid.len() {
+        for bit in 0..8 {
+            let mut raw = valid.to_vec();
+            raw[position] ^= 1 << bit;
+            all.push(raw);
+        }
+    }
+    all
+}
+
+fn check_no_defect(output: &[u8]) {
+    if let (_, Transfer::Closed(closed)) = decode(output) {
+        assert_ne!(closed.code(), closed::Code::Internal);
+    }
+}
+
+/// Damage each input in turn, and go on with the rest as if nothing had happened.
+fn survives_damage(app: &contracts::Application, script: Vec<Operation>) {
+    let artifact = app.encode_to_vec();
+    let script: Vec<_> = script
+        .into_iter()
+        .map(|operation| {
+            let operation = Some(operation);
+            Input { operation }.encode_to_vec()
+        })
+        .collect();
+    for (position, valid) in script.iter().enumerate() {
+        for raw in damaged(valid) {
+            let mut session = Session::open(&artifact).0.unwrap();
+            for input in &script[..position] {
+                session.step(input);
+            }
+            check_no_defect(&session.step(&raw));
+            for input in &script[position..] {
+                check_no_defect(&session.step(input));
             }
         }
-        all
-    };
-    let check = |output: &[u8]| {
-        if let (_, Transfer::Closed(closed)) = decode(output) {
-            assert_ne!(closed.code(), closed::Code::Internal);
-        }
-    };
-    let artifact = artifact().encode_to_vec();
-    for raw in damaged(&artifact) {
-        check(&Session::open(&raw).1);
     }
-    let script = [
+}
+
+#[test]
+fn damaged_bytes_never_reach_a_defect() {
+    for raw in damaged(&artifact().encode_to_vec()) {
+        check_no_defect(&Session::open(&raw).1);
+    }
+    let script = vec![
         receive(&invoke("root", "{}")),
         call(1, "child", "[1]"),
         receive(&found(0, None)),
@@ -779,22 +816,5 @@ fn damaged_bytes_never_reach_a_defect() {
         receive(&values(1, Some("4"))),
         complete(2, "4"),
     ];
-    let script = script.map(|operation| {
-        let operation = Some(operation);
-        Input { operation }.encode_to_vec()
-    });
-    // Damage each input in turn, and go on with the rest as if nothing had happened.
-    for (position, valid) in script.iter().enumerate() {
-        for raw in damaged(valid) {
-            let (session, _) = Session::open(&artifact);
-            let mut session = session.unwrap();
-            for input in &script[..position] {
-                session.step(input);
-            }
-            check(&session.step(&raw));
-            for input in &script[position..] {
-                check(&session.step(input));
-            }
-        }
-    }
+    survives_damage(&artifact(), script);
 }

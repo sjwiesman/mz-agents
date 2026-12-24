@@ -32,7 +32,7 @@ use crate::{
 const MAX_RULES: usize = 1_000;
 const MAX_TERMS: usize = 100;
 /// The engine multiplies and adds in 64 bits.
-const MAX_NUMBER: u64 = 10_u64.pow(15);
+const MAX_NUMBER: u64 = crate::application::MAX_NUMBER as u64;
 /// How many times one amount can count the same balance.
 const MAX_COUNTED: u64 = 1_000;
 /// The engine's own events.

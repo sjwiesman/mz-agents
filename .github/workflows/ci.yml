@@ -3,7 +3,24 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  sdk-core:
+    name: Native and import-free WebAssembly
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build and replay native and import-free Wasm sessions
+        run: |
+          rustup target add wasm32-unknown-unknown
+          bash scripts/check_sdk_core.sh
   sdk:
+    name: Java and Python workers
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -17,13 +34,8 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Build and replay native and import-free Wasm sessions
-        run: |
-          rustup target add wasm32-unknown-unknown
-          bash scripts/check_sdk_core.sh
+      - name: Build the shared library and Python extension
+        run: uv run --locked cargo build --manifest-path sdk-core/Cargo.toml --locked --release --workspace
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -38,13 +50,13 @@ jobs:
           uv run --locked python sdk-java/test/check_export.py sdk-java/build/tests/shipping.pb < sdk-java/build/tests/shipping.json
       - name: Check Python and Java workers against Materialize and DDIR
         run: |
-          cargo build --locked --release --manifest-path sdk-core/Cargo.toml -p mz-sdk-python
           MZ_TEST_EXPANDED_PATH="$RUNNER_TEMP/expanded.pb" uv run --locked pytest -q sdk-core/python/tests
           cmp "$RUNNER_TEMP/expanded.pb" sdk-java/build/tests/expanded.pb
           sdk-core/python/export.sh "$RUNNER_TEMP/shipping.pb"
           cmp "$RUNNER_TEMP/shipping.pb" sdk-java/build/tests/shipping.pb
           eval "$(bash scripts/build_ddir.sh --release)"
           uv run --locked python -m tests.conformance.embedded.check
+          uv run --locked python -m tests.conformance.embedded.mixed sdk-java/build/tests/shipping.pb
 
   ddir:
     runs-on: ubuntu-latest

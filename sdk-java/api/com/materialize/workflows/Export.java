@@ -4,13 +4,14 @@ import com.google.protobuf.Descriptors.EnumValueDescriptor;
 import com.google.protobuf.Message;
 import java.util.List;
 import mz_workflows_contracts.ApplicationOuterClass;
+import mz_workflows_contracts.RulesOuterClass;
 import mz_workflows_contracts.SchemaOuterClass;
 import mz_workflows_contracts.SchemaOuterClass.Schema;
 import mz_workflows_contracts.SchemaOuterClass.Type;
 
 /**
- * Describes declarations as the messages of application.proto. The native core checks them and decides
- * the bytes of the artifact.
+ * Describes declarations as the messages of application.proto, and what a policy returns as those of
+ * rules.proto. The native core checks both and decides the bytes of the artifact.
  */
 final class Export {
     private static final int CONTRACT_VERSION = 1;
@@ -25,6 +26,20 @@ final class Export {
         app.functions().forEach(function -> out.addFunctions(function(function)));
         app.actions().forEach(action -> out.addActions(action(action)));
         app.pools().forEach(pool -> out.addPools(pool(pool)));
+        return out.build();
+    }
+
+    static RulesOuterClass.Rules rules(List<Rule> rules) {
+        var out = RulesOuterClass.Rules.newBuilder();
+        for (Rule rule : rules) {
+            switch (rule) {
+                case Rule.Take take -> out.addRulesBuilder()
+                        .getTakeBuilder()
+                        .setPool(take.pool().name())
+                        .setKey(take.key())
+                        .setUnits(RulesOuterClass.Amount.newBuilder().setConstant(take.units()));
+            }
+        }
         return out.build();
     }
 

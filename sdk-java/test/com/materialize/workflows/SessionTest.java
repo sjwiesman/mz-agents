@@ -15,21 +15,33 @@ import com.materialize.workflows.internal.host.AwaitReply;
 import com.materialize.workflows.internal.host.Call;
 import com.materialize.workflows.internal.host.Closed;
 import com.materialize.workflows.internal.host.Complete;
+import com.materialize.workflows.internal.host.Declare;
 import com.materialize.workflows.internal.host.Idle;
 import com.materialize.workflows.internal.host.Input;
 import com.materialize.workflows.internal.host.Output;
+import com.materialize.workflows.internal.host.Pause;
+import com.materialize.workflows.internal.host.PolicyResult;
+import com.materialize.workflows.internal.host.ProviderResult;
 import com.materialize.workflows.internal.host.Read;
 import com.materialize.workflows.internal.host.Rejected;
 import com.materialize.workflows.internal.host.Resume;
 import com.materialize.workflows.internal.host.Run;
+import com.materialize.workflows.internal.host.RunPolicy;
+import com.materialize.workflows.internal.host.RunProvider;
 import com.materialize.workflows.internal.host.Unwind;
 import com.materialize.workflows.internal.host.Unwound;
+import com.materialize.workflows.internal.host.Wait;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import mz_workflows_contracts.RulesOuterClass;
+import shipping.Shipping;
+import shipping.Shipping.Order;
 import traces.Traces;
 
 /**
@@ -49,6 +61,25 @@ final class SessionTest {
     private static final Input CANCEL = abort(Abort.Reason.REASON_CANCELLED);
     private static final Input FAIL = abort(Abort.Reason.REASON_HOST_FAILED);
 
+    private static final String ORDER = "{\"boxes\":3,\"id\":\"A\",\"zone\":\"West\"}";
+    private static final Input BOOK = Input.newBuilder()
+            .setDeclare(Declare.newBuilder().setToken(1).setAction("book").setTarget(ORDER))
+            .build();
+    private static final Input RULES = Input.newBuilder()
+            .setPolicyResult(PolicyResult.newBuilder()
+                    .setToken(2)
+                    .setRules(RulesOuterClass.Rules.newBuilder()
+                            .addRules(RulesOuterClass.Rule.newBuilder()
+                                    .setTake(RulesOuterClass.Take.newBuilder()
+                                            .setPool("trucks")
+                                            .setKey("all")
+                                            .setUnits(RulesOuterClass.Amount.newBuilder().setConstant(3))))
+                            .build()
+                            .toByteString()))
+            .build();
+    private static final Input WAIT =
+            Input.newBuilder().setWait(Wait.newBuilder().setToken(1).addHandles(7)).build();
+
     private SessionTest() {}
 
     static void register(Tests tests) {
@@ -61,6 +92,14 @@ final class SessionTest {
         tests.test("a connection lost during a job is an error", SessionTest::lost);
         tests.test("the last frame of a closed session is sent", SessionTest::closed);
         tests.test("a context checks its thread and its definitions", SessionTest::misuse);
+        tests.test("a commit runs its policy and awaits the receipt", SessionTest::receipt);
+        tests.test("a refusal has a fallback and an unknown outcome pauses", SessionTest::failures);
+        tests.test("a missing receipt unwinds the workflow", SessionTest::pending);
+        tests.test("an invented unknown outcome is a failure", SessionTest::invented);
+        tests.test("a policy that fails or is rejected ends the session", SessionTest::policies);
+        tests.test("each end of an action handler has its own event", SessionTest::events);
+        tests.test("a timeout interrupts the handler", SessionTest::timeout);
+        tests.test("a cancellation interrupts the handler and reports nothing", SessionTest::abandoned);
     }
 
     /** The two scripts, which check themselves against what the session does. */
@@ -228,16 +267,13 @@ final class SessionTest {
     }
 
     private static void refused() throws Exception {
-        var rejected = Output.newBuilder()
-                .setRejected(Rejected.newBuilder().setToken(2).setCode(Rejected.Code.CODE_NOT_GRANTED))
-                .build();
         var app = app(
                 (ctx, zone) -> {
                     fails(IllegalStateException.class, "CODE_NOT_GRANTED", () -> ctx.read(RATES, zone));
                     return 7L;
                 },
                 (ctx, order) -> ctx.call(PRICE, order.zone()));
-        inside().on(LOOK, rejected)
+        inside().on(LOOK, rejected(2, Rejected.Code.CODE_NOT_GRANTED))
                 .on(complete(2, "7"), resume(1, "7"))
                 .on(complete(1, "7"), IDLE)
                 .on(CANCEL, CLOSED)
@@ -307,6 +343,218 @@ final class SessionTest {
                 .on(complete(1, "1"), IDLE)
                 .on(CANCEL, CLOSED)
                 .run(app);
+    }
+
+    /** The shipping workflow with another carrier. Its price is 12. */
+    private static Application shipping(
+            Policy<Order> policy, ActionHandler<Order, String> apply, ActionHandler<Order, String> lookup) {
+        var app = Application.builder(Shipping.DEFINITION);
+        app.bind(Shipping.QUOTE).handle((_, _) -> 12L);
+        app.bind(Shipping.SHIP).handle((ctx, order) -> {
+            var booking = ctx.commit(Shipping.BOOK, order);
+            try {
+                return booking.await();
+            } catch (EffectRefusedException refused) {
+                return refused.getMessage();
+            }
+        });
+        app.bind(Shipping.BOOK).rules(policy).apply(apply).lookup(lookup);
+        return app.build();
+    }
+
+    /** An application whose handlers must not run, because only a provider assignment may run them. */
+    private static Application unbooked(Policy<Order> policy) {
+        ActionHandler<Order, String> never = (_, _) -> {
+            throw new AssertionError("a workflow never calls the service");
+        };
+        return shipping(policy, never, never);
+    }
+
+    private static List<Rule> trucks(Order order) {
+        return List.of(Shipping.TRUCKS.take("all", order.boxes()));
+    }
+
+    /** A job whose workflow has declared the booking, up to its policy. */
+    private static Script declared() {
+        var policy = RunPolicy.newBuilder().setToken(2).setName("book").setPayload(ORDER);
+        return new Script()
+                .receive("invoke", start(1, "ship", "{\"id\": \"A\", \"zone\": \"West\", \"boxes\": 3}"))
+                .on(BOOK, Output.newBuilder().setPolicy(policy).build());
+    }
+
+    /** A job whose workflow waits for the receipt. */
+    private static Script waiting() {
+        return declared()
+                .on(RULES, answer(Resume.newBuilder().setHandle(7)))
+                .on(WAIT, send(await(), "batch"));
+    }
+
+    private static void receipt() throws Exception {
+        var script = waiting()
+                .receive("values", answer(Resume.newBuilder().addResults("\"truck-A\"")))
+                .on(complete(1, "\"truck-A\""), send(IDLE, "end", "finish"))
+                .on(CANCEL, CLOSED);
+        script.run(unbooked(SessionTest::trucks));
+        equal(List.of("hello", "batch", "end", "finish"), script.sent);
+    }
+
+    private static void failures() throws Exception {
+        waiting()
+                .receive("values", answer(Resume.newBuilder().setRefusal("no room")))
+                .on(complete(1, "\"no room\""), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(unbooked(SessionTest::trucks));
+        waiting()
+                .receive("values", answer(Resume.newBuilder().setUnknown("timed out")))
+                .on(pause(1), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(unbooked(SessionTest::trucks));
+    }
+
+    private static void pending() throws Exception {
+        waiting()
+                .receive("values", unwind(1))
+                .on(unwound(1), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(unbooked(SessionTest::trucks));
+    }
+
+    private static void invented() {
+        var app = app(
+                (_, _) -> {
+                    throw new EffectUnknownException("nothing was asked");
+                },
+                (ctx, order) -> ctx.call(PRICE, order.zone()));
+        var script = inside().on(pause(2), rejected(2, Rejected.Code.CODE_UNEXPECTED_INPUT)).on(FAIL, CLOSED);
+        fails(IllegalStateException.class, "price failed", () -> script.run(app));
+        script.done();
+    }
+
+    private static void policies() {
+        var broken = declared().on(FAIL, CLOSED);
+        fails(IllegalStateException.class, "the policy of action book failed", () -> broken.run(unbooked(_ -> {
+            throw new IllegalArgumentException("secret");
+        })));
+        broken.done();
+
+        // The core still waits for rules here, so the workflow must not go on.
+        var invalid = declared().on(RULES, rejected(2, Rejected.Code.CODE_INVALID_INPUT)).on(FAIL, CLOSED);
+        fails(
+                IllegalStateException.class,
+                "the policy of action book failed",
+                () -> invalid.run(unbooked(SessionTest::trucks)));
+        invalid.done();
+    }
+
+    /** One provider assignment, which must report this event. */
+    private static void provides(
+            RunProvider.Kind kind,
+            long timeoutMillis,
+            ActionHandler<Order, String> handler,
+            ProviderResult.Builder event)
+            throws IOException {
+        ActionHandler<Order, String> other = (_, _) -> {
+            throw new AssertionError("the wrong handler ran");
+        };
+        boolean apply = kind == RunProvider.Kind.APPLY;
+        var result = Input.newBuilder().setProviderResult(event.setToken(1)).build();
+        var script = new Script()
+                .receive("act", provider(kind, timeoutMillis))
+                .on(result, send(IDLE, "outcome"))
+                .on(CANCEL, CLOSED);
+        script.run(shipping(SessionTest::trucks, apply ? handler : other, apply ? other : handler));
+        // A provider assignment ends with its outcome.
+        equal(List.of("hello", "outcome"), script.sent);
+    }
+
+    private static void events() throws Exception {
+        var session = Thread.currentThread();
+        ActionHandler<Order, String> books = (request, order) -> {
+            equal(new ActionContext("op-1", "ship:A", "A"), request);
+            equal(new Order("A", "West", 3), order);
+            // Worker.close uses this so that a handler can close its own worker.
+            equal(session, Session.SERVED.get());
+            return "truck-A";
+        };
+        for (var kind : List.of(RunProvider.Kind.APPLY, RunProvider.Kind.LOOKUP)) {
+            provides(kind, 10_000, books, ProviderResult.newBuilder().setReturned("\"truck-A\""));
+            provides(kind, 10_000, (_, _) -> {
+                throw new EffectRefusedException("no room");
+            }, ProviderResult.newBuilder().setRefusal("no room"));
+            provides(kind, 10_000, (_, _) -> {
+                throw new EffectUnknownException("not listed yet");
+            }, ProviderResult.newBuilder().setUnknown("not listed yet"));
+            provides(kind, 10_000, (_, _) -> {
+                throw new IOException("secret");
+            }, ProviderResult.newBuilder().setFailed(true));
+            provides(kind, 10_000, (_, _) -> null, ProviderResult.newBuilder().setInvalid(true));
+        }
+    }
+
+    private static void timeout() throws Exception {
+        var interrupted = new AtomicBoolean();
+        provides(
+                RunProvider.Kind.APPLY,
+                200,
+                (_, _) -> sleep(interrupted),
+                ProviderResult.newBuilder().setTimedOut(true));
+        // The session waits for the handler before it returns.
+        equal(true, interrupted.get());
+    }
+
+    private static void abandoned() throws Exception {
+        var session = Thread.currentThread();
+        var cancelled = new AtomicBoolean();
+        var interrupted = new AtomicBoolean();
+        var app = shipping(SessionTest::trucks, (_, _) -> {
+            // What Worker.close does on another thread.
+            cancelled.set(true);
+            session.interrupt();
+            return sleep(interrupted);
+        }, (_, _) -> "");
+        var script = new Script().receive("act", provider(RunProvider.Kind.APPLY, 10_000)).on(CANCEL, CLOSED);
+        new Session(app, script, script, cancelled::get).run();
+        script.done();
+        equal(List.of("hello"), script.sent);
+        equal(true, interrupted.get());
+    }
+
+    /** Waits far longer than any test, and records the interrupt. */
+    private static String sleep(AtomicBoolean interrupted) {
+        try {
+            Thread.sleep(Duration.ofMinutes(1));
+        } catch (InterruptedException stop) {
+            interrupted.set(true);
+        }
+        return "too late";
+    }
+
+    private static Output provider(RunProvider.Kind kind, long timeoutMillis) {
+        return Output.newBuilder()
+                .setProvider(RunProvider.newBuilder()
+                        .setToken(1)
+                        .setKind(kind)
+                        .setName("book")
+                        .setTimeoutMs(timeoutMillis)
+                        .setTarget(ORDER)
+                        .setOperation("op-1")
+                        .setOwner("ship:A")
+                        .setKey("A"))
+                .build();
+    }
+
+    private static Output answer(Resume.Builder resume) {
+        return Output.newBuilder().setResume(resume.setToken(1)).build();
+    }
+
+    private static Output rejected(long token, Rejected.Code code) {
+        return Output.newBuilder()
+                .setRejected(Rejected.newBuilder().setToken(token).setCode(code))
+                .build();
+    }
+
+    private static Input pause(long token) {
+        return Input.newBuilder().setPause(Pause.newBuilder().setToken(token)).build();
     }
 
     private static Output send(Output output, String... frames) {

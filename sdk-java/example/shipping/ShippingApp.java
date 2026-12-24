@@ -54,7 +54,7 @@ public final class ShippingApp {
     /** An IOException leaves the outcome unknown, because the carrier may have the booking. */
     String book(ActionContext request, Order order) throws IOException, EffectRefusedException {
         try {
-            return carrier.reserve(request.id(), order.zone(), order.boxes());
+            return carrier.reserve(request.id(), request.key(), order.zone(), order.boxes());
         } catch (Carrier.Declined declined) {
             throw new EffectRefusedException(declined.getMessage(), declined);
         }
@@ -62,6 +62,6 @@ public final class ShippingApp {
 
     /** A missing booking proves nothing, because the request can still arrive. */
     String find(ActionContext request, Order order) throws IOException, EffectUnknownException {
-        return carrier.find(request.id()).orElseThrow(() -> new EffectUnknownException("not listed yet"));
+        return carrier.find(request.id(), request.key()).orElseThrow(() -> new EffectUnknownException("not listed yet"));
     }
 }

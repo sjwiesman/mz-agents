@@ -232,3 +232,25 @@ fn the_header_has_the_same_constants() {
         assert!(header.lines().any(|each| each == line), "{line}");
     }
 }
+
+#[test]
+fn stateless_operations_distinguish_bad_pointers_from_bad_input() {
+    for run in [mz_build, mz_expand, mz_rules] {
+        unsafe {
+            let mut out = unwritten();
+            assert_eq!(run(null(), 1, &mut out), INVALID_ARGUMENT);
+            assert!(is_empty(&out));
+            assert_eq!(run(null(), 0, null_mut()), INVALID_ARGUMENT);
+
+            // Empty input is a valid buffer. The caller gets a structured error that it owns.
+            assert_eq!(run(null(), 0, &mut out), OK);
+            assert!(!bytes(&out).is_empty());
+            mz_free(&mut out);
+            assert!(is_empty(&out));
+        }
+    }
+    let mut out = unwritten();
+    let status = unsafe { transform(null(), 0, &mut out, |_| panic!("bad declaration")) };
+    assert_eq!(status, PANICKED);
+    assert!(is_empty(&out));
+}

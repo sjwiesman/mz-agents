@@ -1,9 +1,17 @@
 //! The assigned call and everything that it calls, at one timestamp.
 //!
 //! Each operation stages facts in `batches` and returns the next transfer. `Idle` means that the
-//! assigned call has ended. A rejected operation has changed nothing.
+//! assigned call has ended. A rejected operation has changed nothing. `effects` has the operations
+//! that ask for actions and observations and wait for them.
 
-use alloc::{collections::VecDeque, string::String, sync::Arc, vec::Vec};
+mod effects;
+
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    string::String,
+    sync::Arc,
+    vec::Vec,
+};
 
 use crate::application::Application;
 use crate::batch::Batches;
@@ -14,7 +22,8 @@ use crate::proto::mz_workflows_contracts::protocol::{
     End, Fetch, Found, Invoke, Lookup, Reference, Values, end::Outcome, fact::Site, frame::Message,
 };
 use crate::proto::mz_workflows_contracts::{Function, function::Kind};
-use crate::{Error, protocol_error};
+use crate::{Error, inactive, not_granted, protocol_error, unexpected};
+use effects::{Group, Handle, Policy};
 
 /// How many further calls one invocation runs. The engine starts a later invocation at the next one.
 const BUDGET: u32 = 128;
@@ -40,18 +49,28 @@ impl<V> Memo<V> {
     }
 }
 
+/// The question that a call answers.
+struct Asked {
+    function: Arc<Function>,
+    args: String,
+    /// Whether the caller keeps the first answer. It goes on only once the engine has sealed that.
+    freeze: bool,
+}
+
 /// One call on the stack. What it remembers goes away when it ends.
 struct Scope {
     token: i64,
-    function: Arc<Function>,
-    args: String,
+    asked: Asked,
     /// What a repeat of this call cites. The assigned call has none.
     reference: Option<Reference>,
     /// The read ID and the payload of each row.
     reads: Memo<(u32, Option<String>)>,
     calls: Memo<(Reference, String)>,
-    /// Whether the callback has to unwind. Nothing else is then valid for it.
-    stopped: bool,
+    handles: BTreeMap<i64, Handle>,
+    /// Whether the callback has seen an unknown outcome. Only then can it pause.
+    doubted: bool,
+    /// How the call ends if its callback has to unwind. Nothing else is then valid for it.
+    stopped: Option<Outcome>,
 }
 
 impl Scope {
@@ -59,44 +78,47 @@ impl Scope {
         Transfer::Resume(Resume {
             token: self.token,
             value,
+            ..Default::default()
         })
     }
 
-    fn stop(&mut self) -> Transfer {
-        self.stopped = true;
+    fn stop(&mut self, end: Outcome) -> Transfer {
+        self.stopped = Some(end);
         Transfer::Unwind(Unwind { token: self.token })
     }
 
-    fn answer(
-        &mut self,
-        function: &Function,
-        args: String,
-        reference: Reference,
-        value: String,
-    ) -> Transfer {
+    fn suspend(&mut self) -> Transfer {
+        self.stop(Outcome::Suspended(true))
+    }
+
+    /// Go on with a live answer. A frozen one does not count before the engine has sealed it.
+    fn answer(&mut self, asked: Asked, reference: Reference, value: String) -> Transfer {
+        if asked.freeze {
+            return self.stop(Outcome::Step(true));
+        }
         let known = (reference, value.clone());
-        self.calls.remember(function.name.clone(), args, known);
+        let name = asked.function.name.clone();
+        self.calls.remember(name, asked.args, known);
         self.resume(Some(value))
     }
 }
 
 enum Question {
-    Row {
-        source: String,
-        key: String,
-    },
-    Answer {
-        function: Arc<Function>,
-        args: String,
-    },
+    Row { source: String, key: String },
+    Answer(Asked),
+    Group(Group),
 }
 
 pub struct Invocation {
     pub batches: Batches,
-    /// The last token given out. Tokens go on from here in the next invocation of the session.
+    /// The last token given out. Tokens go on from here in the next job of the session.
     pub last_token: i64,
     stack: Vec<Scope>,
+    /// What the runtime has to answer. No callback has control until then.
     question: Option<Question>,
+    /// The policy in control, if any. The call on top of the stack waits for it.
+    policy: Option<Policy>,
+    last_handle: i64,
     budget: u32,
 }
 
@@ -112,6 +134,8 @@ impl Invocation {
             last_token,
             stack: Vec::new(),
             question: None,
+            policy: None,
+            last_handle: 0,
             budget: BUDGET,
         }
     }
@@ -127,7 +151,12 @@ impl Invocation {
                 "decisions are not supported",
             ));
         }
-        self.enter(function.clone(), invoke.args, None)
+        let asked = Asked {
+            function: function.clone(),
+            args: invoke.args,
+            freeze: false,
+        };
+        self.enter(asked, None)
     }
 
     pub fn is_waiting(&self) -> bool {
@@ -136,7 +165,7 @@ impl Invocation {
 
     pub fn read(&mut self, read: Read) -> Result<Transfer, Error> {
         let scope = self.running(read.token)?;
-        let function = &scope.function;
+        let function = &scope.asked.function;
         let granted = match read.source.strip_prefix('@') {
             Some(output) => function.outputs.iter().any(|name| name == output),
             None => function.views.contains(&read.source),
@@ -164,28 +193,33 @@ impl Invocation {
 
     pub fn call(&mut self, app: &Application, call: Call) -> Result<Transfer, Error> {
         let scope = self.running(call.token)?;
-        if !scope.function.calls.contains(&call.r#fn) {
+        if !scope.asked.function.calls.contains(&call.r#fn) {
             return Err(not_granted("the function does not declare this compute"));
         }
-        if let Some((reference, value)) = scope.calls.get(&call.r#fn, &call.args) {
+        // Opening the artifact has checked that every call names a function.
+        let function = app.functions[&call.r#fn].clone();
+        if call.freeze {
+            if !function.maintain.is_empty() || !function.commit.is_empty() {
+                return Err(not_granted("a compute that acts cannot be frozen"));
+            }
+        } else if let Some((reference, value)) = scope.calls.get(&call.r#fn, &call.args) {
             let repeat = Site::Repeat(reference.clone());
             let transfer = scope.resume(Some(value.clone()));
             self.batches.emit(repeat)?;
             return Ok(transfer);
         }
         let lookup = Lookup {
-            caller: scope.function.name.clone(),
-            r#fn: call.r#fn.clone(),
+            caller: scope.asked.function.name.clone(),
+            r#fn: call.r#fn,
             args: call.args.clone(),
-            step: false,
+            step: call.freeze,
         };
-        // Opening the artifact has checked that every call names a function.
-        let function = app.functions[&call.r#fn].clone();
-        let question = Question::Answer {
+        let asked = Asked {
             function,
             args: call.args,
+            freeze: call.freeze,
         };
-        self.ask(Site::Lookup(lookup), question)
+        self.ask(Site::Lookup(lookup), Question::Answer(asked))
     }
 
     pub fn complete(&mut self, complete: Complete) -> Result<Transfer, Error> {
@@ -193,11 +227,19 @@ impl Invocation {
         self.end(Outcome::Result(complete.result))
     }
 
-    pub fn unwound(&mut self, token: i64) -> Result<Transfer, Error> {
-        if !self.current(token)?.stopped {
-            return Err(unexpected("the callback does not have to unwind"));
+    /// End a call that an unknown outcome has left. It runs again once somebody settles that.
+    pub fn pause(&mut self, token: i64) -> Result<Transfer, Error> {
+        if !self.running(token)?.doubted {
+            return Err(unexpected("the callback has seen no unknown outcome"));
         }
-        self.end(Outcome::Suspended(true))
+        self.end(Outcome::Paused(true))
+    }
+
+    pub fn unwound(&mut self, token: i64) -> Result<Transfer, Error> {
+        match self.current(token)?.stopped.clone() {
+            Some(outcome) => self.end(outcome),
+            None => Err(unexpected("the callback does not have to unwind")),
+        }
     }
 
     /// Take the reply to the open question. Any error closes the session, because the runtime may have
@@ -207,8 +249,11 @@ impl Invocation {
             (Some(Question::Row { source, key }), Some(Message::Values(values))) => {
                 Ok(self.row(source, key, values))
             }
-            (Some(Question::Answer { function, args }), Some(Message::Found(found))) => {
-                self.found(function, args, found)
+            (Some(Question::Answer(asked)), Some(Message::Found(found))) => {
+                self.found(asked, found)
+            }
+            (Some(Question::Group(group)), Some(Message::Values(values))) => {
+                self.answers(group, values)
             }
             _ => Err(protocol_error("the reply does not answer the question")),
         }
@@ -217,21 +262,20 @@ impl Invocation {
     fn row(&mut self, source: String, key: String, values: Values) -> Transfer {
         let scope = top(&mut self.stack);
         if values.blocked {
-            return scope.stop();
+            return scope.suspend();
         }
         let known = (values.read_id, values.payload.clone());
         scope.reads.remember(source, key, known);
         scope.resume(values.payload)
     }
 
-    fn found(
-        &mut self,
-        function: Arc<Function>,
-        args: String,
-        found: Found,
-    ) -> Result<Transfer, Error> {
+    fn found(&mut self, asked: Asked, found: Found) -> Result<Transfer, Error> {
         if found.sealed {
-            return Err(protocol_error("only a frozen call has a sealed answer"));
+            // Nothing repeats a sealed answer, so it needs no reference.
+            return match found.result {
+                Some(value) if asked.freeze => Ok(top(&mut self.stack).resume(Some(value))),
+                _ => Err(protocol_error("only a frozen call has a sealed answer")),
+            };
         }
         // The runtime never sends an empty occurrence.
         let reference = found
@@ -239,24 +283,21 @@ impl Invocation {
             .filter(|reference| !reference.occurrence.is_empty())
             .ok_or_else(|| protocol_error("the reply has no call reference"))?;
         if let Some(value) = found.result {
-            return Ok(top(&mut self.stack).answer(&function, args, reference, value));
+            return Ok(top(&mut self.stack).answer(asked, reference, value));
         }
         if self.budget == 0 {
             // The gap ends the call that does not run, so its caller is still on top.
             self.batches.emit(end_of(Outcome::Gap(true)))?;
-            return Ok(top(&mut self.stack).stop());
+            return Ok(top(&mut self.stack).suspend());
         }
         self.budget -= 1;
-        self.enter(function, args, Some(reference))
+        self.enter(asked, Some(reference))
     }
 
-    fn enter(
-        &mut self,
-        function: Arc<Function>,
-        args: String,
-        reference: Option<Reference>,
-    ) -> Result<Transfer, Error> {
-        let same = |scope: &Scope| scope.function.name == function.name && scope.args == args;
+    fn enter(&mut self, asked: Asked, reference: Option<Reference>) -> Result<Transfer, Error> {
+        let same = |Scope { asked: other, .. }: &Scope| {
+            other.function.name == asked.function.name && other.args == asked.args
+        };
         if self.stack.iter().any(same) {
             return Err(Error::Closed(
                 closed::Code::RecursiveCall,
@@ -266,17 +307,18 @@ impl Invocation {
         self.last_token += 1;
         let run = Run {
             token: self.last_token,
-            r#fn: function.name.clone(),
-            args: args.clone(),
+            r#fn: asked.function.name.clone(),
+            args: asked.args.clone(),
         };
         self.stack.push(Scope {
             token: self.last_token,
-            function,
-            args,
+            asked,
             reference,
             reads: Memo(VecDeque::new()),
             calls: Memo(VecDeque::new()),
-            stopped: false,
+            handles: BTreeMap::new(),
+            doubted: false,
+            stopped: None,
         });
         Ok(Transfer::Run(run))
     }
@@ -295,8 +337,8 @@ impl Invocation {
         };
         let caller = top(&mut self.stack);
         Ok(match value {
-            Some(value) => caller.answer(&ended.function, ended.args, reference, value),
-            None => caller.stop(),
+            Some(value) => caller.answer(ended.asked, reference, value),
+            None => caller.suspend(),
         })
     }
 
@@ -312,12 +354,16 @@ impl Invocation {
         if self.is_waiting() {
             return Err(unexpected("the session waits for a reply"));
         }
+        match &self.policy {
+            Some(policy) if policy.token == token => {
+                return Err(unexpected("a policy can only return its rules"));
+            }
+            Some(_) => return Err(inactive()),
+            None => {}
+        }
         let scope = self.stack.last().expect("an open job has a running call");
         if scope.token != token {
-            return Err(Error::Rejected(
-                rejected::Code::InactiveToken,
-                "the callback is not in control",
-            ));
+            return Err(inactive());
         }
         Ok(scope)
     }
@@ -325,7 +371,7 @@ impl Invocation {
     /// The call with this token, if it can still go on.
     fn running(&self, token: i64) -> Result<&Scope, Error> {
         let scope = self.current(token)?;
-        if scope.stopped {
+        if scope.stopped.is_some() {
             return Err(Error::Rejected(
                 rejected::Code::Stopped,
                 "the callback has to unwind",
@@ -339,12 +385,4 @@ fn end_of(outcome: Outcome) -> Site {
     Site::End(End {
         outcome: Some(outcome),
     })
-}
-
-fn not_granted(message: &'static str) -> Error {
-    Error::Rejected(rejected::Code::NotGranted, message)
-}
-
-pub fn unexpected(message: &'static str) -> Error {
-    Error::Rejected(rejected::Code::UnexpectedInput, message)
 }

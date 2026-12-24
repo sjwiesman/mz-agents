@@ -18,6 +18,9 @@ public interface ActionHandler<T, R> {
      *       propagate, because the request is not sent again.
      * </ul>
      *
+     * <p>It runs on a virtual thread of its own, which is interrupted once the timeout of the action has
+     * passed or the worker closes. What it returns or throws after that does not count.
+     *
      * @param request identifies the request
      * @param target what to do
      * @return the receipt

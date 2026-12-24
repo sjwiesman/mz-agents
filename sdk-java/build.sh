@@ -11,8 +11,8 @@ javac="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
 release=(${JAVA_RELEASE:+--release "$JAVA_RELEASE"})
 flags=(-Xlint:all,-requires-automatic -Werror ${release[@]+"${release[@]}"})
 
-# What an application declares, relative to ../proto as in the imports of these files.
-contracts=(mz_workflows_contracts/application.proto mz_workflows_contracts/schema.proto)
+# What an application declares and what its policies return, relative to ../proto as in the imports.
+contracts=(mz_workflows_contracts/{application,schema,rules}.proto)
 
 # What this host exchanges with the core, relative to ../sdk-core/proto.
 host=(host.proto expansion.proto)

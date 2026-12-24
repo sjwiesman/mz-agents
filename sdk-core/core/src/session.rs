@@ -1,18 +1,18 @@
 //! One worker connection. It decodes every input, checks the frames and wraps what it sends.
 
 use alloc::{borrow::ToOwned, boxed::Box, vec, vec::Vec};
-use core::mem;
 
 use prost::Message as _;
 
 use crate::application::Application;
-use crate::invocation::{Invocation, unexpected};
+use crate::invocation::Invocation;
 use crate::proto::mz_workflows::host::{
     Closed, Idle, Input, Output, Rejected, abort::Reason, closed, input::Operation,
     output::Transfer, rejected,
 };
 use crate::proto::mz_workflows_contracts::protocol::{Finish, Frame, Hello, frame::Message};
-use crate::{Error, protocol_error};
+use crate::provider::Handler;
+use crate::{Error, protocol_error, unexpected};
 
 const PROTOCOL_VERSION: u32 = 5;
 /// The runtime and its workers accept no larger message.
@@ -23,28 +23,16 @@ pub struct Session {
     app: Application,
     /// The last token given out. A session never uses one twice.
     last_token: i64,
+    /// The ID and the assignment of the open job, which each of its frames repeats. It has no message.
+    pin: Option<Frame>,
     state: State,
 }
 
 enum State {
     Idle,
-    Job(Box<Job>),
+    Function(Box<Invocation>),
+    Provider(Box<Handler>),
     Closed(Closed),
-}
-
-struct Job {
-    /// The ID and the assignment, which every frame of the job repeats. It has no message.
-    pin: Frame,
-    invocation: Invocation,
-}
-
-impl Job {
-    fn frame(&self, message: Message) -> Result<Vec<u8>, Error> {
-        encode(&Frame {
-            message: Some(message),
-            ..self.pin.clone()
-        })
-    }
 }
 
 impl Session {
@@ -68,6 +56,7 @@ impl Session {
         let session = Self {
             app,
             last_token: 0,
+            pin: None,
             state: State::Idle,
         };
         let opened = output(vec![hello.encode_to_vec()], Transfer::Idle(Idle {}));
@@ -103,39 +92,73 @@ impl Session {
                 _ => Error::Closed(closed::Code::HostFailed, "the host failed"),
             });
         }
-        let transfer = match &mut self.state {
+        let (messages, transfer) = match &mut self.state {
             State::Idle => match operation {
-                Operation::Frame(raw) => self.assign(&raw)?,
+                Operation::Frame(raw) => (Vec::new(), self.assign(&raw)?),
                 _ => return Err(unexpected("the session waits for an assignment")),
             },
-            State::Job(job) => {
-                let Job { pin, invocation } = &mut **job;
-                match operation {
+            State::Function(invocation) => {
+                let app = &self.app;
+                let transfer = match operation {
                     Operation::Frame(raw) if invocation.is_waiting() => {
                         let reply = decode(&raw)?;
+                        let pin = self.pin.as_ref().expect("an open job has a pin");
                         if reply.id != pin.id || reply.assignment != pin.assignment {
                             return Err(protocol_error("the reply is for another assignment"));
                         }
                         invocation.receive(reply.message)?
                     }
                     Operation::Read(read) => invocation.read(read)?,
-                    Operation::Call(call) => invocation.call(&self.app, call)?,
+                    Operation::Call(call) => invocation.call(app, call)?,
+                    Operation::Declare(declare) => invocation.declare(app, declare)?,
+                    Operation::Observe(request) => invocation.observe(app, request)?,
+                    Operation::Wait(wait) => invocation.wait(app, wait)?,
+                    Operation::PolicyResult(result) => invocation.policy_result(app, result)?,
                     Operation::Complete(complete) => invocation.complete(complete)?,
+                    Operation::Pause(pause) => invocation.pause(pause.token)?,
                     Operation::Unwound(unwound) => invocation.unwound(unwound.token)?,
                     _ => return Err(unexpected("a callback has control")),
+                };
+                let batches = invocation.batches.take().into_iter();
+                let mut messages: Vec<_> = batches.map(Message::Batch).collect();
+                if matches!(transfer, Transfer::Idle(_)) {
+                    let count = invocation.batches.count;
+                    messages.push(Message::Finish(Finish { count }));
+                    self.last_token = invocation.last_token;
                 }
+                (messages, transfer)
             }
+            State::Provider(handler) => match operation {
+                Operation::ProviderResult(result) => {
+                    let outcome = handler.outcome(result)?;
+                    (vec![Message::Outcome(outcome)], Transfer::Idle(Idle {}))
+                }
+                _ => return Err(unexpected("a provider has control")),
+            },
             State::Closed(_) => return Err(unexpected("the session is closed")),
         };
-        Ok((self.send(&transfer)?, transfer))
+        let mut frames = Vec::new();
+        for message in messages {
+            let pin = self.pin.as_ref().expect("an open job has a pin");
+            frames.push(encode(pin, message)?);
+        }
+        if matches!(transfer, Transfer::Idle(_)) {
+            self.pin = None;
+            self.state = State::Idle;
+        }
+        Ok((frames, transfer))
     }
 
-    /// Open the job of an assignment. Once the job is open, an error can reach the runtime.
+    /// Open the job of an assignment. Once it has a pin, an error can reach the runtime.
     fn assign(&mut self, raw: &[u8]) -> Result<Transfer, Error> {
         let frame = decode(raw)?;
-        let invoke = match frame.message {
-            Some(Message::Invoke(invoke)) => Some(invoke),
-            Some(Message::Act(_) | Message::Observe(_) | Message::Inquire(_)) => None,
+        let message = match frame.message {
+            Some(
+                message @ (Message::Invoke(_)
+                | Message::Act(_)
+                | Message::Observe(_)
+                | Message::Inquire(_)),
+            ) => message,
             _ => return Err(protocol_error("the frame is not an assignment")),
         };
         if !frame
@@ -145,56 +168,42 @@ impl Session {
         {
             return Err(protocol_error("the assignment has no valid ID"));
         }
-        let pin = Frame {
+        self.pin = Some(Frame {
             id: frame.id,
             assignment: frame.assignment,
             message: None,
-        };
-        let mut invocation = Invocation::new(self.last_token);
-        let started = match invoke {
-            Some(invoke) => invocation.start(&self.app, invoke),
-            None => Err(Error::Closed(
-                closed::Code::UnsupportedJob,
-                "provider requests are not supported",
-            )),
-        };
-        self.state = State::Job(Box::new(Job { pin, invocation }));
-        started
-    }
-
-    /// Take the frames that go before the transfer. `Idle` ends the job.
-    fn send(&mut self, transfer: &Transfer) -> Result<Vec<Vec<u8>>, Error> {
-        let State::Job(job) = &mut self.state else {
-            return Ok(Vec::new());
-        };
-        let mut frames = Vec::new();
-        for batch in job.invocation.batches.take() {
-            frames.push(job.frame(Message::Batch(batch))?);
+        });
+        if let Message::Invoke(invoke) = message {
+            let mut invocation = Invocation::new(self.last_token);
+            let run = invocation.start(&self.app, invoke)?;
+            self.state = State::Function(Box::new(invocation));
+            return Ok(run);
         }
-        if matches!(transfer, Transfer::Idle(_)) {
-            let count = job.invocation.batches.count;
-            frames.push(job.frame(Message::Finish(Finish { count }))?);
-            self.last_token = job.invocation.last_token;
-            self.state = State::Idle;
-        }
-        Ok(frames)
+        self.last_token += 1;
+        let (handler, run) = Handler::start(&self.app, self.last_token, message)?;
+        self.state = State::Provider(Box::new(handler));
+        Ok(Transfer::Provider(run))
     }
 
     /// End the session and drop what is staged. The runtime hears of a failure in an open job.
     fn close(&mut self, code: closed::Code, message: &'static str) -> Vec<u8> {
         let closed = closed(code, message);
-        let before = mem::replace(&mut self.state, State::Closed(closed.clone()));
+        self.state = State::Closed(closed.clone());
         let mut frames = Vec::new();
-        if let State::Job(job) = before
+        if let Some(pin) = self.pin.take()
             && code != closed::Code::Cancelled
         {
-            frames.extend(job.frame(Message::Failure(message.to_owned())));
+            frames.extend(encode(&pin, Message::Failure(message.to_owned())));
         }
         output(frames, Transfer::Closed(closed))
     }
 }
 
-fn encode(frame: &Frame) -> Result<Vec<u8>, Error> {
+fn encode(pin: &Frame, message: Message) -> Result<Vec<u8>, Error> {
+    let frame = Frame {
+        message: Some(message),
+        ..pin.clone()
+    };
     if frame.encoded_len() > MAX_FRAME {
         return Err(too_large());
     }
@@ -218,6 +227,12 @@ fn token(operation: &Operation) -> i64 {
         Operation::Call(call) => call.token,
         Operation::Complete(complete) => complete.token,
         Operation::Unwound(unwound) => unwound.token,
+        Operation::Declare(declare) => declare.token,
+        Operation::Wait(wait) => wait.token,
+        Operation::PolicyResult(result) => result.token,
+        Operation::ProviderResult(result) => result.token,
+        Operation::Pause(pause) => pause.token,
+        Operation::Observe(request) => request.token,
         Operation::Frame(_) | Operation::Abort(_) => 0,
     }
 }

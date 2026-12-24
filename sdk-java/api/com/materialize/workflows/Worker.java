@@ -20,8 +20,7 @@ import java.util.concurrent.FutureTask;
  * <p>A worker handles one job at a time, on a virtual thread of its own. Start several workers to handle
  * more. They can share one {@link Application}.
  *
- * <p>This version runs workflows and computes over text, integers, booleans and records of these. It
- * does not run actions.
+ * <p>This version supports text, integers, booleans and records of these.
  */
 public final class Worker implements AutoCloseable {
     private final Application app;
@@ -44,12 +43,13 @@ public final class Worker implements AutoCloseable {
      * @param artifact the encoded application that is installed in the runtime
      * @param endpoint the address of the runtime, which starts with {@code ws://} or {@code wss://}
      * @return the worker
-     * @throws UnsupportedOperationException if the application declares an action or uses another type
+     * @throws UnsupportedOperationException if the application uses another type
      */
     public static Worker create(Application app, byte[] artifact, URI endpoint) {
         ApplicationDefinition definition = app.definition();
-        if (!definition.actions().isEmpty()) {
-            throw new UnsupportedOperationException(definition + ": a worker does not support actions yet");
+        for (Action<?, ?> action : definition.actions()) {
+            Json.check(action + ": target", action.targetType());
+            Json.check(action + ": receipt", action.receiptType());
         }
         definition.views().forEach(view -> Json.check(view.toString(), view.type()));
         for (Definition function : definition.functions()) {
@@ -105,8 +105,8 @@ public final class Worker implements AutoCloseable {
 
     /**
      * Stops the worker and waits until it has released its connection. A running handler is interrupted and
-     * unwinds at its next operation, so this waits for a handler that ignores the interrupt.
-     * Closing a worker again does nothing.
+     * unwinds at its next operation, so this waits for a handler that ignores the interrupt, even if the
+     * timeout of its action has passed. Closing a worker again does nothing.
      */
     @Override
     public void close() {
@@ -116,7 +116,7 @@ public final class Worker implements AutoCloseable {
             running = thread;
         }
         // A handler can close its own worker. Its next operation ends the session.
-        if (running == null || running == Thread.currentThread()) {
+        if (running == null || running == Thread.currentThread() || running == Session.SERVED.get()) {
             return;
         }
         running.interrupt();

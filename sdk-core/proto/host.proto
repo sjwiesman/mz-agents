@@ -32,8 +32,8 @@ message RuleResult {
 
 // One step of a session. Exactly one operation is set.
 //
-// A token names one callback from its Run until the core accepts its Complete or Unwound, or the
-// session closes. Tokens are positive and a session never uses one twice.
+// A token names a single active callback. A policy, provider or nested function has its own
+// token. Tokens are positive and a session never uses one twice.
 message Input {
   oneof operation {
     // One complete binary WebSocket message. Valid after Idle and AwaitReply.
@@ -43,6 +43,12 @@ message Input {
     Complete complete = 4;
     Unwound unwound = 5;
     Abort abort = 6;
+    Declare declare = 7;
+    Wait wait = 8;
+    PolicyResult policy_result = 9;
+    ProviderResult provider_result = 10;
+    Pause pause = 11;
+    ObserveRequest observe = 12;
   }
 }
 
@@ -60,6 +66,7 @@ message Call {
   string fn = 2;
   // A canonical JSON array of the positional arguments.
   string args = 3;
+  bool freeze = 4;
 }
 
 // The callback returned.
@@ -100,6 +107,8 @@ message Output {
     Unwind unwind = 6;
     Rejected rejected = 7;
     Closed closed = 8;
+    RunPolicy policy = 9;
+    RunProvider provider = 10;
   }
 }
 
@@ -118,12 +127,19 @@ message Run {
   string args = 3;
 }
 
-// Give control back to a callback with the answer to its Read or Call.
+// Return control to the caller with the answer to its operation.
 message Resume {
   int64 token = 1;
   // JSON. Absent only if a Read found no row, while the text null is a value. The text of a row is as
   // Materialize wrote it and need not be canonical.
   optional string value = 2;
+  // Declare and ObserveRequest return a handle local to this callback.
+  optional int64 handle = 3;
+  // Wait returns ordered results, a refusal or an unknown outcome.
+  repeated string results = 4;
+  optional string refusal = 5;
+  optional string unknown = 6;
+  bool observation_failed = 7;
 }
 
 // The callback cannot go on in this job. The host unwinds it and answers Unwound, even if its
@@ -145,7 +161,7 @@ message Rejected {
     CODE_INACTIVE_TOKEN = 3;
     // The callback has to unwind. Only Unwound is valid for it.
     CODE_STOPPED = 4;
-    // The function does not declare the source or compute.
+    // The function does not have the required grant.
     CODE_NOT_GRANTED = 5;
   }
   // The token of the input, or zero if it has none.
@@ -179,4 +195,78 @@ message Closed {
   Code code = 1;
   // For people. The text can change, and it contains no application values.
   string message = 2;
+}
+
+// Only the action declaration goes on the fact stream. The provider runs on a separate assignment.
+message Declare {
+  int64 token = 1;
+  string action = 2;
+  string target = 3;
+  bool maintain = 4;
+  optional int64 promote_after_ms = 5;
+}
+
+message ObserveRequest {
+  int64 token = 1;
+  string name = 2;
+  string args = 3;
+}
+
+message Wait {
+  int64 token = 1;
+  repeated int64 handles = 2;
+}
+
+// An uncaught unknown outcome left the callback. It already ran its cleanup.
+// Like Complete, this ends the call directly. Only valid after seeing an unknown.
+message Pause { int64 token = 1; }
+
+// Evaluate a policy against a fresh decoding. The caller stays suspended.
+message RunPolicy {
+  int64 token = 1;
+  string name = 2;
+  string payload = 3;
+  bool observation = 4;
+}
+
+message PolicyResult {
+  int64 token = 1;
+  // Logical Rules. Rust checks and normalizes them before declaring the request.
+  bytes rules = 2;
+}
+
+message RunProvider {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    APPLY = 1;
+    LOOKUP = 2;
+    UPDATE = 3;
+    UNDO = 4;
+    OBSERVE = 5;
+  }
+  int64 token = 1;
+  Kind kind = 2;
+  string name = 3;
+  int64 timeout_ms = 4;
+  string args = 5;
+  optional string receipt = 6;
+  optional string target = 7;
+  string operation = 8;
+  string owner = 9;
+  string key = 10;
+}
+
+// The host enforces the timeout and keeps unexpected exception details local.
+message ProviderResult {
+  int64 token = 1;
+  optional int64 usage = 2;
+  oneof event {
+    string returned = 3;
+    string refusal = 4;
+    string retryable = 5;
+    string unknown = 6;
+    bool invalid = 7;
+    bool timed_out = 8;
+    bool failed = 9;
+  }
 }

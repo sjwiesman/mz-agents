@@ -21,6 +21,28 @@ The live stage needs Materialize at `$MZ_URL`, by default `localhost:16875`. It 
 - **Recorded.** A scripted server sends the runtime's frames of `nested call and repeat` from [traces.py](../../protocol/traces.py). The worker has to open one connection and send exactly the worker's frames, compared as messages. The artifact also declares `ship` and `book`, which the trace never uses.
 - **Live.** Each worker gets a scratch database, a runtime and the prebuilt artifact of [reference.py](reference.py). An order in a zone with price 4 has the total 8, and an order in a zone without a rate has 0. After the price changes to 5, the first total becomes 10. The check then interrupts the runtime, so a `KeyboardInterrupt` traceback from the runtime is expected.
 
+## Share one application between two languages
+
+[mixed.py](mixed.py) runs the shipping application with a Python and a Java worker at the same time. It needs the same setup, and the built artifact:
+
+```sh
+uv run --locked python -m tests.conformance.embedded.mixed sdk-java/build/tests/shipping.pb
+```
+
+Both workers connect to a relay in the check. The relay requires equal hellos, sends every reply to the worker that has the assignment, and records who did what.
+
+| Scenario | Connections to the runtime | Who does the work |
+| --- | --- | --- |
+| `python then java` | One | Python runs `ship` until it suspends. Java applies `book` and runs `ship` again |
+| `java then python` | One | The reverse |
+| `two slots` | One for each worker | The runtime decides. Two orders arrive together, and each worker has to start one |
+
+A separate lookup check shares a carrier log between the workers. Each asks about the other worker’s operation before and after the write. Both must discover the booking without repeating it.
+
+Each live scenario checks the outputs, one operation for each order, the boxes charged to the pool, and that the carrier of the assigned worker logged each operation ID exactly once.
+
+The workers are `sdk-core/python/ship.sh` and `sdk-java/ship.sh`. They take `<artifact-path> <websocket-address> <log-path>`. Their carrier returns `truck-` and the key of the request, and appends the operation ID and a newline to the log for each booking. The rest of the contract is the one below. The address ends in the name of the worker, and the worker has to keep that path.
+
 ## What a worker command does
 
 The check starts `sdk-core/python/run.sh` and `sdk-java/run.sh` from the repository root with two arguments, `<artifact-path> <websocket-address>`. The files must be executable. A worker

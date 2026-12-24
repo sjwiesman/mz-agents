@@ -13,6 +13,7 @@ use alloc::{
 };
 
 use crate::{
+    application::MAX_NUMBER,
     proto::mz_workflows_contracts::{
         self as pb, action::Kind as ActionKind, function::Kind as FunctionKind, live_supply::Limit,
         pool::Supply, r#type::Kind as TypeKind,
@@ -21,8 +22,6 @@ use crate::{
 };
 
 const VERSION: u32 = 1;
-/// The engine multiplies and adds in 64 bits.
-const MAX_NUMBER: i64 = 10_i64.pow(15);
 
 type Result<T = ()> = core::result::Result<T, String>;
 

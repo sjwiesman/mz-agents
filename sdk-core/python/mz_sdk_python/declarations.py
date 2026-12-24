@@ -48,6 +48,19 @@ class Pool:
     name: str
     limit: int
 
+    def take(self, key: str, units: int) -> "Take":
+        """A rule for a policy to return. The request waits until the units fit in the balance of the key."""
+        return Take(self, key, units)
+
+
+@dataclass(frozen=True)
+class Take:
+    """Units that a request takes from a pool."""
+
+    pool: Pool
+    key: str
+    units: int
+
 
 @dataclass(frozen=True, eq=False)
 class Action[T, R]:

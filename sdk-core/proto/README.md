@@ -2,7 +2,7 @@
 
 [host.proto](host.proto) is the private interface between the Rust worker core and the Python or Java SDK that embeds it. The core and its host ship together, so the schema makes no compatibility promise. Applications never see it.
 
-It covers functions that read, call computes and return a value. The [plan](../../docs/plans/2026-12-24-rust-sdk-core.md) lists the phases that add providers, actions, decisions and the rest.
+The [plan](../../docs/plans/2026-12-24-rust-sdk-core.md) describes the division of work. A host may support a subset of the Rust operations.
 
 ## Entry points
 
@@ -29,8 +29,10 @@ Send all `frames` in order, then act on `transfer`.
 | --- | --- | --- |
 | `Idle` | Receive an assignment | `frame` |
 | `AwaitReply` | Receive a reply | `frame` |
-| `Run` | Start the callback | `read`, `call` or `complete` with its token |
-| `Resume` | Return the value to the suspended callback | The same |
+| `Run` | Start the workflow or compute | `read`, `call`, `declare`, `observe`, `wait`, `pause` or `complete` with its token |
+| `Resume` | Give the callback its value, handle or outcome | The same |
+| `RunPolicy` | Decode a fresh payload and run the policy | `policy_result` with the policy token |
+| `RunProvider` | Run the named handler within the timeout | `provider_result` with the provider token |
 | `Unwind` | Unwind the callback and run its cleanup | `unwound` with its token |
 | `Rejected` | Raise an error where the input came from | Whatever was valid before |
 | `Closed` | Unwind all callbacks and close the session | None |
@@ -51,10 +53,19 @@ In this trace `support` asks `quote` the same question twice.
 
 If a row that `quote` reads is blocked, the core answers `Unwind(2)`. `unwound(2)` then gives `Unwind(1)`, and `unwound(1)` gives the last frames and `Idle`.
 
+## Actions and observations
+
+1. A callback declares an action with its token, the action name and a canonical JSON target. The core checks the grant and the key. If the declaration requires a policy, the host runs that policy under its own token and returns serialized logical rules. Rust normalizes them and stages the declaration. The callback receives a handle.
+2. A wait takes handles from one callback. The core groups outstanding requests, sends a fetch and waits for one reply. A missing answer unwinds the invocation. On replay, the callback gets fresh tokens and handles. A refusal can be handled in the callback. If an unknown outcome escapes the callback, its host returns `pause` after cleanup.
+3. The runtime assigns provider work separately. An action carries an operation ID that the host passes through to the service. A lookup uses that same ID. Only an assignment can request an external write. The provider transfer carries the timeout, and the host supplies the clock and enforces it.
+4. The host distinguishes an intentional refusal, a retryable failure, an unknown outcome, an invalid result, a timeout and an unexpected failure. A usage of zero is distinct from an absent usage. Rust maps the event to a wire outcome. A bad receipt after a possible write leaves the effect unknown. The outcome ends the assignment without a `Finish` frame.
+
+See the [native and Wasm examples](../tests/test_effects.py) for the serialized operations and their expected frames.
+
 ## Errors
 
 - **`Rejected` changes nothing.** The error goes to the code that made the request, which can catch it. After `CODE_STOPPED` the host unwinds that code again. If the error leaves the callback, the host sends `abort`.
-- **A callback that raises ends the session.** The host sends `abort` with `REASON_HOST_FAILED` first and unwinds afterwards, so cleanup cannot ask for more work. Exception names, messages and stack traces stay in the host.
+- **An unexpected workflow or policy exception ends the session.** The host sends `abort` with `REASON_HOST_FAILED` first and unwinds afterwards, so cleanup cannot ask for more work. Exception names, messages and stack traces stay in the host.
 - **An error during `Unwind` does not count.** The suspension came first, so the host logs the error and sends `unwound`.
 - **Cancellation sends nothing.** The host waits for an active `step` to return and then sends `abort` with `REASON_CANCELLED`. A late completion gets `Closed`.
 - **Other failures of an open job** can put a last failure frame into the output with `Closed`. The host tries to send it.
