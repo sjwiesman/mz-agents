@@ -114,7 +114,7 @@ The SDK supports keyed reads, reactive helpers, incremental loops, frozen answer
 
 ## Explore the examples
 
-The [example guide](examples/README.md) includes workflows and seven agents. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
+The [example guide](examples/README.md) includes workflows and ten agents. It [compares the scenarios](examples/README.md#how-the-examples-compare) with published examples from LittleHorse, Restate, Temporal and DBOS.
 
 | Question | Start here |
 | --- | --- |
@@ -134,6 +134,8 @@ The [example guide](examples/README.md) includes workflows and seven agents. It 
 | Can an agent drain hosts without taking down the cluster? | [On call](examples/agents/oncall/app.py) |
 | Can a purchase wait for its price without asking the model again? | [Restock](examples/agents/restock/app.py) |
 | Can an agent pay refunds within limits it never sees? | [Support](examples/agents/support/app.py) |
+| Can an agent negotiate by email and still keep every contract? | [Supply disruption](examples/agents/disruption/app.py) |
+| Can an agent rebook a group from the notes they left? | [Group trip](examples/agents/trip/app.py) |
 | Which outbound shipments contain material from a defective lot? | [Quality containment](examples/agents/quality/app.py) |
 
 ## Coordinate durable work
@@ -702,6 +704,7 @@ An acting tool is ordinary workflow code. It can check the case, take several st
 
 - **The model's mistakes go back to the model.** An unknown tool, wrong arguments, a `ToolError` or an uncaught `EffectFailed` becomes an error result. So does any other exception, by its type name. The worker logs the rest.
 - **Give each alternative its own key**, as in `load/dock`. A run can ask for each key once. Repeating the same request returns the first answer, and different terms for a used key are an error to the model.
+- **A hold must not rely on another hold of the same run.** Rules are tested once. If a refused hold fits later, the run resumes from it, and holds it made after that are released unless the model asks again. Put everything one step needs into one allocation. A `commit` is safe to rely on, because it stays.
 - **Let the ledger allow only one of them**, as `placed` does. Do not rely on the instructions for this.
 - **A run can add to what it did but not take it back.** A hold goes away when a later run no longer asks for it. A commit stays.
 - **Choose between refusing and waiting for each action.** An agent can react to a refusal, and it hears which rule failed. While a request waits, the run waits too and asks the model nothing.

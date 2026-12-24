@@ -68,6 +68,8 @@ uv run python -m examples.agents.oncall.demo
 uv run python -m examples.agents.rescue.demo
 uv run python -m examples.agents.restock.demo
 uv run python -m examples.agents.support.demo
+uv run python -m examples.agents.disruption.demo
+uv run python -m examples.agents.trip.demo
 uv run python -m examples.agents.freight.demo
 uv run python -m examples.agents.cash_application.demo
 uv run python -m examples.agents.quality.demo
@@ -80,6 +82,8 @@ uv run python -m examples.agents.quality.demo
 | [Rescue](agents/rescue/app.py) · [scenario](agents/rescue/demo.py) | A lead agent delegates to two others. One traces a late parcel and the other holds a replacement. A lost parcel turns up. | A new scan with the same finding asks only the tracer. When the parcel moves, the hold goes back and the replacer of another order resumes and takes it. |
 | [Restock](agents/restock/app.py) · [scenario](agents/restock/demo.py) | The model proposes a part at a top price. The price is too high and then the budget is too small. | The purchase waits for both without another model call. An unapproved part goes to a person. |
 | [Support](agents/support/app.py) · [scenario](agents/support/demo.py) | One agent sorts tickets and another pays. A model asks for too much, a card is closed and a team is out of tokens. | The tool caps the refund, credit replaces the closed card, each order is paid once and the ticket over budget waits. |
+| [Supply disruption](agents/disruption/app.py) · [scenario](agents/disruption/demo.py) | A supplier cannot deliver. The agent reads contracts and engineering notes, asks the supplier by email and splits what there is among the orders. | It sends one email, resumes when the answer arrives and keeps what it held at the broker. Closing the case releases the assignments. |
+| [Group trip](agents/trip/app.py) · [scenario](agents/trip/demo.py) | Six travellers are stranded and left notes. The agent asks one of them a question. A flight sells out and another is cancelled. | All seats are held together or none are. The agent plans again without repeating its question. Calling off the trip returns every seat. |
 
 To ask a real model, set `EXAMPLE_MODEL` to `claude` or `openai`. **Each run then makes billable requests.** The checks follow the scripted story, so a model that takes another valid path can fail one.
 
@@ -87,6 +91,32 @@ To ask a real model, set `EXAMPLE_MODEL` to `claude` or `openai`. **Each run the
 EXAMPLE_MODEL=claude uv run --extra anthropic python -m examples.agents.dispatch.demo
 EXAMPLE_MODEL=openai uv run --extra openai --env-file .env python -m examples.agents.dispatch.demo
 ```
+
+Name a model and an effort with `EXAMPLE_MODEL=openai:gpt-5.4:medium`.
+
+### Do these agents need a model?
+
+Supply disruption and Group trip each come with a baseline: `rules.py` does the same job with keywords and code. `evaluate.py` scores both on cases that were not used to tune either one. **It calls a real model and makes billable requests.**
+
+```sh
+EXAMPLE_MODEL=openai:gpt-5.4 uv run --extra openai --env-file .env python -m examples.agents.disruption.evaluate
+EXAMPLE_MODEL=openai:gpt-5.4 uv run --extra openai --env-file .env python -m examples.agents.trip.evaluate
+```
+
+| Supply disruption, 10 cases, one run each | Units delivered, of 6,275 possible | Orders that break a contract | Units bought and unused |
+| --- | ---: | ---: | ---: |
+| `gpt-5.4` | 5,375 (86%) | 0 | 0 |
+| `gpt-5.4-mini` | 4,650 (74%) | 1 | 255 |
+| Rules | 2,690 (43%) | 0 | 0 |
+
+| Group trip, 5 trips, two runs each | Travellers served, of 24 | On a flight that does not work | Trips fully solved, of 5 |
+| --- | ---: | ---: | ---: |
+| `gpt-5.4:medium` | 24 and 24 | 0 and 0 | 5 and 5 |
+| `gpt-5.4` | 24 and 22 | 0 and 2 | 5 and 4 |
+| `gpt-5.4-mini` | 21 and 20 | 3 and 4 | 3 and 2 |
+| Rules | 14 | 8 | 1 |
+
+Read these as a check on the examples and not as a benchmark. The sets are small, and one author wrote the cases, the answer keys and the rules. A model also plays the suppliers and travellers, so results vary between runs. The ledger caps stock, seats and money whatever the model says. It cannot tell that a model misread a contract or a note, and the wrong orders and flights above are such mistakes.
 
 ### Freight recovery
 

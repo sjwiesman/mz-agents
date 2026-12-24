@@ -1,7 +1,8 @@
 """Choose who answers the agent examples.
 
 They play a script by default, so they run without a key. To ask a real model, install the extra
-and set EXAMPLE_MODEL to claude or openai. The demos check the scripted story, so a real model
+and set EXAMPLE_MODEL to claude or openai. Add a model and an effort to choose them, as in
+openai:gpt-5.4:medium. The demos check the scripted story, so a real model
 that takes another valid path can fail a check.
 """
 
@@ -14,15 +15,17 @@ from mz_workflows.agents.testing import Scripted
 
 
 def adapter(script: Callable[[Request], Reply]) -> Adapter:
-    match os.getenv("EXAMPLE_MODEL", "scripted"):
+    name, version, effort = [*os.getenv("EXAMPLE_MODEL", "scripted").split(":"), "", ""][:3]
+    settings: Any = {"effort": effort} if effort else {}
+    match name:
         case "claude":
             from mz_workflows.agents.anthropic import Claude
 
-            return Claude("claude-opus-5-6")
+            return Claude(version or "claude-opus-5-6", **settings)
         case "openai":
             from mz_workflows.agents.openai import OpenAI
 
-            return OpenAI("gpt-4.1-mini")
+            return OpenAI(version or "gpt-4.1-mini", **settings)
         case "scripted":
             return Scripted(script)
         case other:
