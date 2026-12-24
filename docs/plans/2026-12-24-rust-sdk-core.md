@@ -4,6 +4,8 @@
 
 The first release should let an application author use the same workflow semantics from Python and Java. Adding a third language should require a native value adapter, callback dispatch, transport, packaging and idiomatic public APIs. It should require no changes to the runtime or to the algorithms in Rust.
 
+**WebAssembly is a hard requirement from the first Rust commit.** Build the same core for native targets and `wasm32-unknown-unknown` on every change. Link a runnable Wasm module, verify it has zero imports, instantiate it with an empty import object and drive the same serialized inputs through the native and Wasm builds. Compare every transfer, token, output frame and error. A successful build of an unused library alone is insufficient. No WASI, JavaScript glue, Python, JVM, native threading or platform services may be required to run the core. Native adapters live in separate crates. Build tools such as the protobuf compiler run on the build host.
+
 **First deliverable.** Start with a price calculation from the [booking scenario](../../tests/conformance/standalone/check.py). Run a read, nested call and repeat with a fixed artifact in phase 1. Add the scripted provider when phase 3 introduces effects. A reader should be able to put the two host loops side by side and see the same transitions. Keep the current Python implementation runnable as an oracle until the replacement passes.
 
 ## The boundary
@@ -123,7 +125,7 @@ Each phase ends with a reviewable commit and an executable acceptance check. Res
 | Phase | Work | Exit check |
 | --- | --- | --- |
 | 0. Baseline and API review | Repair the measurement harness, record wire traces and compile the Java booking example against proposed signatures. Review failure handling before defining the host operation schema and error vocabulary. | Repeatable Python baseline, replayable nested-call and suspension traces, agreed performance budgets and a reviewed Java example. |
-| 1. Two-host spike | Implement one Rust session handling hello, invoke, read, nested lookup, repeat and finish. Drive the same prebuilt artifact through PyO3 and Java FFM. | Both hosts run real callbacks against the existing runtime. Compare outbound frames, test cancellation and show no Rust call remains active during host code. |
+| 1. Two-host spike | Implement one Rust session handling hello, invoke, read, nested lookup, repeat and finish. Drive the same prebuilt artifact through PyO3 and Java FFM. | Both hosts run real callbacks against the existing runtime. Compare native and import-free Wasm traces, test cancellation and show no Rust call remains active during host code. |
 | 2. Registration | Port canonical values, schema checks, identities, rule normalization and generated declarations. Keep the runtime compiler in the runtime. | Independently authored Python and Java examples produce identical artifacts, including generated settings. Both fail the same invalid registrations. |
 | 3. Execution | Port the remaining invocation, freeze, batching, provider, effect and policy transitions. | Existing traces match. A Python workflow suspends, Java handles its provider and resumes it, and the reverse also passes. Verify one operation and one charge. |
 | 4. Higher-level behavior | Port loop planning, saga reversal, tool scoping and agent state. | Alternate hosts at replay boundaries. Match final results, logical rules, ordered facts, ledger changes, proposals, unknowns and compensation order. |
@@ -134,7 +136,16 @@ For mixed-language tests use an identical artifact, build ID and compatible appl
 
 ## Performance and release gates
 
-The current [stream benchmark](../../scripts/measure_stream.py) asks for 512, 4,096 and 16,384 child calls in a single run. On `ddefecd3` the 512 case emits 259 facts, including a gap and a suspended end, because the default child budget is 128. Its assertion expects 1,025. First separate a deliberate budget-exhaustion benchmark from a throughput benchmark that completes the same logical work across assignments. Count terminal results and validate traces before reporting speed.
+The [stream benchmark](../../scripts/measure_stream.py) records and validates a workload, then times the worker and relay separately. Run `uv run --locked python -m scripts.measure_stream --children 128 512 4096 --repeat 5`. The first case deliberately exhausts a budget of 128. A [DDIR test](../../tests/ddir/test_budget.py) checks the assignment order used for complete runs. The [protocol traces](../../tests/protocol/traces.json) cover nested calls, repeats and missing receipts.
+
+Phase 0 measured these medians in milliseconds on an Apple M4 Max, macOS 27.3, Python 3.13.15, greenlet 3.5.6, protobuf 7.36.2 and Pydantic 2.14.3. These are local replay measurements with a separate allocation pass. Rerun paired measurements on the same hardware for decisions about regressions.
+
+| Workload | Assignments | Results including completed roots | Facts | Worker ms | Relay ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Exhaust at 129 | 1 | 128 | 259 | 4.27 | 2.74 |
+| Complete 128 | 1 | 129 | 257 | 4.50 | 2.69 |
+| Complete 512 | 7 | 513 | 1,805 | 32.14 | 22.49 |
+| Complete 4,096 | 63 | 4,097 | 72,239 | 1,345.24 | 1,025.87 |
 
 Measure three layers separately on the same machine with release builds, warmups, repeated runs, pinned versions and recorded payload sizes.
 

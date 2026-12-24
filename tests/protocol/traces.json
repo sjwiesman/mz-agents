@@ -1,0 +1,33 @@
+{
+  "nested call and repeat": [
+    {"worker": {"hello": {"manifest": "$fingerprint", "version": 5}}},
+    {"runtime": {"assignment": {"slot": 1, "epoch": 10}, "invoke": {"owner": "total:A", "fn": "total", "args": "{\"zone\":\"West\"}"}}},
+    {"worker": {"assignment": {"slot": 1, "epoch": 10}, "batch": {"first": 1, "facts": [
+      {"lookup": {"caller": "total", "fn": "price", "args": "[\"West\"]"}}
+    ]}}},
+    {"runtime": {"assignment": {"slot": 1, "epoch": 10}, "found": {"reference": {"position": 0, "occurrence": "1"}}}},
+    {"worker": {"assignment": {"slot": 1, "epoch": 10}, "batch": {"first": 2, "facts": [
+      {"fetch": {"fn": "price", "source": "app.rates", "key": "West"}}
+    ]}}},
+    {"runtime": {"assignment": {"slot": 1, "epoch": 10}, "values": {"read_id": 1, "payload": "{\"price\":4}"}}},
+    {"worker": {"assignment": {"slot": 1, "epoch": 10}, "batch": {"first": 3, "facts": [
+      {"end": {"result": "4"}},
+      {"repeat": {"position": 0, "occurrence": "1"}},
+      {"end": {"result": "8"}}
+    ]}}},
+    {"worker": {"assignment": {"slot": 1, "epoch": 10}, "finish": {"count": 5}}}
+  ],
+  "missing receipt": [
+    {"worker": {"hello": {"manifest": "$fingerprint", "version": 5}}},
+    {"runtime": {"assignment": {"slot": 1, "epoch": 10}, "invoke": {"owner": "ship:A", "fn": "ship", "args": "{\"zone\":\"West\"}"}}},
+    {"worker": {"assignment": {"slot": 1, "epoch": 10}, "batch": {"first": 1, "facts": [
+      {"declare": {"action": "book", "kind": "commit", "payload": "\"West\""}},
+      {"fetch": {"fn": "ship", "effects": [1]}}
+    ]}}},
+    {"runtime": {"assignment": {"slot": 1, "epoch": 10}, "values": {"answers": [{}]}}},
+    {"worker": {"assignment": {"slot": 1, "epoch": 10}, "batch": {"first": 3, "facts": [
+      {"end": {"suspended": true}}
+    ]}}},
+    {"worker": {"assignment": {"slot": 1, "epoch": 10}, "finish": {"count": 3}}}
+  ]
+}
