@@ -41,10 +41,10 @@ from mz_workflows.sdk.rules import (
     sample,
     sources,
 )
-from mz_workflows.sdk.spans import Iteration, signature
 
 if TYPE_CHECKING:
     from mz_workflows.agents import Adapter, Agent, Limits, Model, Run, Tool, Turn
+    from mz_workflows.sdk.loops import Iteration, Loop
     from mz_workflows.sdk.worker import Ctx, Proposal, ReadCtx
 
 DEFAULT_TIMEOUT = timedelta(seconds=10)
@@ -339,47 +339,17 @@ class Page:
         return TypeAdapter(get_args(result)[0])
 
 
-@dataclass(eq=False)
-class Loop[S, I]:
-    """What app.loop returns. Run it with ctx.loop."""
-
-    name: str
-    body: Callable[..., Awaitable[Iteration[S]]]
-    state: TypeAdapter[S]
-    inputs: TypeAdapter[I]
-    uses: Uses
-    maintained: tuple[Action, ...] = ()
-    committed: tuple[Action, ...] = ()
-
-    @property
-    def contract(self) -> list:
-        """What the runtime and its workers must agree on."""
-        signature = getattr(self.body, "signature", None)
-        return [self.name, shape(self.state), shape(self.inputs), signature]
-
-
 @dataclass
 class Uses:
-    """What a function may read or call, sorted by how the engine tracks it.
-
-    Listing a loop brings what the loop itself uses, because its steps run with the grants of
-    the function around it.
-    """
+    """What a function may read or call, sorted by how the engine tracks it."""
 
     reads: dict[str, View | Function] = field(default_factory=dict)
     calls: dict[str, Function] = field(default_factory=dict)
     observes: dict[str, Observable] = field(default_factory=dict)
-    loops: dict[str, Loop] = field(default_factory=dict)
-
-    def include(self, other: Uses):
-        self.reads |= other.reads
-        self.calls |= other.calls
-        self.observes |= other.observes
-        self.loops |= other.loops
 
     def check(self, name: str, maintain: Iterable[Action], commit: Iterable[Action]):
         """Whoever uses something that acts lists its actions too, so each header names every change."""
-        for used in (*self.loops.values(), *self.calls.values()):
+        for used in self.calls.values():
             for option, needs, has in (("maintain", used.maintained, maintain), ("commit", used.committed, commit)):
                 if missing := [action.name for action in needs if action not in has]:
                     raise ValueError(f"{name} uses {used.name}, so it must list {', '.join(missing)} in {option}=")
@@ -393,7 +363,6 @@ class Function:
     reads: tuple[View | Function, ...]
     calls: tuple[Function, ...]
     observes: tuple[Observable, ...]
-    loops: dict[str, Loop]
     args: TypeAdapter[Any]
     result: TypeAdapter[Any]
 
@@ -1070,19 +1039,10 @@ class App:
             maintain: Every action that a step can hold. Whoever runs the loop lists them too.
             commit: Every action that a step can commit. Whoever runs the loop lists them too.
         """
-        granted = self._uses(uses)
+        from mz_workflows.sdk.loops import build
+
         maintain, commit = self._actions(maintain, commit)
-
-        def register(body) -> Loop:
-            name = body.__name__
-            if name in self.loops:
-                raise ValueError(f"duplicate loop: {name}")
-            granted.check(name, maintain, commit)
-            state, inputs = signature(body)
-            self.loops[name] = Loop(name, body, state, inputs, granted, maintain, commit)
-            return self.loops[name]
-
-        return register
+        return lambda body: build(self, getattr(body, "__name__", ""), body, uses, maintain, commit)
 
     def model(
         self,
@@ -1272,8 +1232,15 @@ class App:
 
     def _uses(self, uses: Iterable[Use]) -> Uses:
         """Resolve every grant through this application. Another one may use the same names."""
+        from mz_workflows.sdk.loops import Loop
+
         granted = Uses()
         for item in uses:
+            if isinstance(item, Loop):
+                if self.loops.get(item.name) is not item:
+                    raise ValueError(f"not registered with this app: {item.name}")
+                granted.calls |= {part.name: part for part in (item.step, item.split)}
+                continue
             match item:
                 case View():
                     known = self.views.get(item.name)
@@ -1281,10 +1248,6 @@ class App:
                 case Observable():
                     known = self.observables.get(item.name)
                     granted.observes[item.name] = item
-                case Loop():
-                    known = self.loops.get(item.name)
-                    granted.loops[item.name] = item
-                    granted.include(item.uses)
                 case Function(driver=None):
                     known = self.functions.get(item.name)
                     granted.calls[item.name] = item
@@ -1312,14 +1275,13 @@ class App:
         if final and (
             granted.calls
             or granted.observes
-            or granted.loops
             or any(not isinstance(v, View) and not v.final for v in granted.reads.values())
         ):
             raise ValueError("a decision can only use direct views and other decisions")
 
         def register(body):
             name = body.__name__
-            if name in self.functions or not name.isidentifier() or not callable(body):
+            if name in self.functions or not name.partition("$")[0].isidentifier() or not callable(body):
                 raise ValueError(f"invalid or duplicate function: {name}")
             if inspect.iscoroutinefunction(body) == bool(final):
                 raise ValueError(f"{name}: a decision is a plain function and anything else is async")
@@ -1354,7 +1316,6 @@ class App:
                 tuple(granted.reads.values()),
                 tuple(granted.calls.values()),
                 tuple(granted.observes.values()),
-                granted.loops,
                 TypeAdapter(tuple[types]),  # ty: ignore[invalid-type-form]  # Runtime positional schema.
                 TypeAdapter(result),
                 tuple(maintain),
@@ -1436,17 +1397,7 @@ class App:
                 sorted(a.name for a in f.maintained),
                 sorted(a.name for a in f.committed),
                 sorted(o.name for o in f.observes),
-                [
-                    [
-                        k,
-                        shape(t.state),
-                        shape(t.inputs),
-                        getattr(t.body, "signature", None),
-                        sorted(a.name for a in t.maintained),
-                        sorted(a.name for a in t.committed),
-                    ]
-                    for k, t in sorted(f.loops.items())
-                ],
+                getattr(f.body, "signature", None),
                 shape(f.args),
                 shape(f.result),
             ]

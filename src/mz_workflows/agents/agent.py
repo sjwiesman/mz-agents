@@ -11,11 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, Valid
 
 from mz_workflows.agents.model import Call, Exchange, Model, Request, Result, Stopped, ToolSpec
 from mz_workflows.agents.tools import PROPOSED, UNKNOWN, Effect, Effects, Tool, ToolError, content, grants, identity
-from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.sdk.app import Action, Compute, EffectFailed, EffectUnknown, Loop, View, Workflow, encode
+from mz_workflows.sdk.app import Action, Compute, EffectFailed, EffectUnknown, View, Workflow, encode
+from mz_workflows.sdk.loops import Continue, Iteration, Stop, build
 from mz_workflows.sdk.policy import ObservationFailed
-from mz_workflows.sdk.spans import Continue, Iteration, Stop, signature
 from mz_workflows.sdk.worker import Ctx
 
 if TYPE_CHECKING:
@@ -296,20 +295,12 @@ def register_agent(
             raise ValueError(f"tool {tool.name} takes a {tool.case.__name__} but {name} works on a {subject.__name__}")
     uses, holds, commits = grants(tools)
     steps = Steps(name, model, subject, output, instructions, tools, account, limits or Limits())
-    state, inputs = signature(steps)
-    if name in app.loops:
-        raise ValueError(f"duplicate loop: {name}")
-    granted = app._uses([model, *uses])
-    granted.check(name, holds, commits)
-    loop = Loop(name, steps, state, inputs, granted, holds, commits)
-    app.loops[name] = loop
+    loop = build(app, name, steps, [model, *uses], holds, commits, f"{name}$turn")
     result: Any = Run.__class_getitem__(output)
 
     async def run(ctx: Ctx, row: Any, question: str) -> Run:
         raw = encode(TypeAdapter(subject), row)
-        # One workflow can run an agent on several cases. Each needs a loop of its own.
-        part = digest("agent", [question, raw])
-        end = await ctx.loop(loop, init=State(), inputs=Inputs(prompt=question, case=raw), name=f"{name}/{part}")
+        end = await ctx.loop(loop, init=State(), inputs=Inputs(prompt=question, case=raw))
         return result(
             answer=None if end.stopped else output.model_validate_json(json.dumps(end.output), strict=True),
             stopped=end.stopped,

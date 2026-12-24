@@ -31,7 +31,6 @@ INPUTS = (
     "blocked_sources",
     "branch",
     "by_hand",
-    "cached_span",
     "capabilities",
     "constants",
     "end",
@@ -64,7 +63,6 @@ INPUTS = (
     "service_done",
     "settlements",
     "slots",
-    "span",
     "stock",
     "tracked",
     "use",
@@ -90,7 +88,7 @@ TAILS = (
     "waiting",
     "invalid",
 )
-LOOKUPS = ("blocked", "rows", "reuse", "steps", "receipts", "range_reuse")
+LOOKUPS = ("blocked", "rows", "reuse", "steps", "receipts")
 ASSIGNMENT = TypeAdapter(AssignmentId)
 EVALUATION = TypeAdapter(tuple[tuple[str, str], tuple[str, str]])
 

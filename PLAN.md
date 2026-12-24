@@ -38,7 +38,7 @@ The [CLI test](tests/ddir/test_cli.py) runs install, run, serve and maintain in 
 
 ### Stage 3
 
-[Graph maintenance](src/mz_workflows/runtime/ddp/program/graph.ddp) joins calls by scoped question and exact consumed answer. Equal child answers repair parents inside the dataflow. DDIR composes verified loop boundaries from ordered child links and pinned hits. [Graph tests](tests/ddir/test_graph.py) cover output reads, blocked children, switching branches, sealing and selective re-execution with two different transition budgets. The active graph is retained by reachability. A previous complete answer stays available for diagnostics. Retaining disconnected suffixes and discovering new range children without an SDK traversal remain open.
+[Graph maintenance](src/mz_workflows/runtime/ddp/program/graph.ddp) joins calls by scoped question and exact consumed answer. Equal child answers repair parents inside the dataflow. The [SDK](src/mz_workflows/sdk/loops.py) builds loops from calls, so the graph needs no rule for them. [Graph tests](tests/ddir/test_graph.py) cover output reads, blocked children, switching branches, sealing and selective re-execution with two different transition budgets. The active graph is retained by reachability. A previous complete answer stays available for diagnostics. Retaining disconnected suffixes and discovering new range children without an SDK traversal remain open.
 
 ### Stage 4
 

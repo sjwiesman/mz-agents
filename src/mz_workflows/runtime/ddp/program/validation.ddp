@@ -125,15 +125,7 @@ let saga_check = call check_saga {
 };
 let saga_earned = saga_check::saga_earned;
 
--- 7. A loop can mix newly computed and cached intervals. They must
--- describe a single continuous sequence of states in the caller.
-let hit_ranges = completed_stream((t, _), (_, CachedFact((c, s, b)))) |- ((t, c), (s, b));
-let range_check = call check_ranges {
-    range_sites = range_sites, hit_ranges = hit_ranges,
-    terminals = terminals, citations = citations
-};
-
--- 8. Return one verdict per ticket.
+-- 7. Return one verdict per ticket.
 --
 -- Only a complete attempt without a counterexample supplies an owner and
 -- question to intake. The pump sees invalid separately. Rejection still
@@ -142,7 +134,7 @@ let range_check = call check_ranges {
 --   invalid_stream    rejected ticket -> ()
 --   accepted_stream   surviving ticket -> (assigned owner, question)
 let invalid_stream = stream_check::errors + call_check::errors + wait_check::errors
-    + saga_check::errors + range_check::errors + duplicated_resource + unknown_use
+    + saga_check::errors + duplicated_resource + unknown_use
     + future_use + continued + short_stream_result + unexpected_result
     + wrong_step + wrong_pause + duplicate_wait + unknown_read | distinct;
 

@@ -109,7 +109,7 @@ let mismatches = positions - same_value - same_absence;
 -- 3. Does a child still give the answer its parent used?
 --
 --   by_child     child -> ((parent, position), expected result)
---   node_values  child -> completed value or transition boundary
+--   node_values  child -> completed value
 --
 -- A child that stopped to wait for data is suspended. Without an answer
 -- it cannot prove agreement. If the helper still stores $4,
@@ -199,17 +199,9 @@ let readable = all_rows((s, k), v) * !blocked_keys((s, k), _) * !blocked_views(s
 output "rows" = readable + (blocked_keys | map((k, _) -> (k, RowAnswer { blocked = 1, value = "" })));
 output "blocked" = blocked_views | distinct;
 
--- A range represents consecutive loop iterations. To resume a loop we
--- need the stop bit, next offset and state. Ordinary calls reuse a JSON
--- value. Both indexes exclude invalid nodes.
+-- A worker reuses the value of an ordinary call. The index excludes
+-- invalid nodes.
 output "reuse" = reusable;
-
--- boundaries exposes only valid Transition results. A completed leaf at
--- offset 3 might return (continue, 4, S). Its parent can then continue at
--- 4 with S instead of asking the worker to rerun that interval.
-let boundaries = node_values(n, Transition(b)) * !invalid(n, _) |- (n, b);
-output "range_reuse" = boundaries | map((n, (progress, end, state)) ->
-    (n, ((progress, () inject Stop) eq, end, state)));
 
 -- 6. Is the last answer still on record?
 --
@@ -330,7 +322,7 @@ let walk = call propagate { seeds = starts, edges = descend };
 let actions = walk::reached | join(stop_here, (n, _) -> (n, ()));
 
 --   actions     visited keys that can make progress here
---   nonroots    calls and ranges carrying their original invocation
+--   nonroots    calls carrying their original question
 --   roots_due   new drivers and known drivers selected for re-execution
 --   evaluations owner -> (function, encoded arguments)
 let nonroots = invocations | filter((_, v) -> (v, () inject Root) ne);
@@ -347,5 +339,5 @@ let evaluations = helpers + (roots_due | map(((fn, k), v) -> ((fn, k), (fn, v)))
 --   receipts    receipt_issues by position and collisions by owner
 --   providers   relies on validity before authorizing actions
 --   assignment  takes evaluations into the job queue
---   workers     look up rows, blocked, reuse, range_reuse and steps
+--   workers     look up rows, blocked, reuse and steps
 --   bridge      mirrors live and standing on separate tails

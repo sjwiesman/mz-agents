@@ -6,7 +6,6 @@ from typing import Literal, NamedTuple
 from uuid import uuid4
 
 from mz_workflows.sdk.rules import Compiled, fact
-from mz_workflows.sdk.spans import Boundary
 
 from .codec import Change, Items, Update
 from .server import pulse
@@ -190,22 +189,9 @@ class StockInput(NamedTuple):
     provider: str
 
 
-class BoundaryInput(NamedTuple):
-    stopped: int
-    end: int
-    state: str
-
-
 class Reference(NamedTuple):
     child: Question
     result: str
-    boundary: BoundaryInput
-
-
-def boundary_input(b: Boundary | None) -> BoundaryInput:
-    if b is None:
-        return BoundaryInput(0, 0, "")
-    return BoundaryInput(int(b.stopped), b.end, b.state)
 
 
 class DeclarationInput(NamedTuple):

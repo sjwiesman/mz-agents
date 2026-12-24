@@ -1,6 +1,6 @@
 # Pinned function evaluation
 
-This branch uses version 2 of the [worker protocol](../proto/mz_workflows/protocol/runtime.proto). Upgrade the runtime and workers together. The [SQL reference](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/docs/protocol.md) documents the earlier protocol.
+This branch uses version 4 of the [worker protocol](../proto/mz_workflows/protocol/runtime.proto). Upgrade the runtime and workers together. The [SQL reference](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/docs/protocol.md) documents the earlier protocol.
 
 Use a trusted local worker. Application code must be deterministic. The protocol can verify granted access and the structure of the supplied evidence. It cannot prove that arbitrary code computed its answer correctly.
 
@@ -25,23 +25,23 @@ An `Invoke` supplies the owner, function and arguments. The worker runs that que
 | `declare` | Declare a lifecycle, action and target once. The fact ordinal is the declaration ID. |
 | `fetch` for a group | Ask for receipts by declaration ID and observations by name and arguments. The response preserves order within each list. |
 | `compensate` | Name an earned forward declaration. The runtime derives the inverse target from the pinned receipt. This fact's ordinal names the new declaration. |
-| `end` | Return a value, a final decision or a transition, close a structural range, or report a suspension. Retire the current grant and resume its caller. |
+| `end` | Return a value or a final decision, or report a suspension. Retire the current grant and resume its caller. |
 
 For example, a root asks for a price, the child reads West and returns 4, and the root uses the same child again. The five facts are a lookup, a fetch, the child's return, a repeat and the root's return of 8. A single `Finish(count=5)` completes the entire invocation. Before finish neither the child nor the root is available for reuse.
 
 The [relay](../src/mz_workflows/runtime/stream.py) checks access before serving data or calling application policy. It validates canonical values against the registered schemas. Resource identity, charges, allocations and operation provenance come from trusted code and pinned data. Application values remain JSON. The engine uses the same fixed records for every deployment.
 
-A pinned lookup never waits for the next source cut. A value in `rows` answers directly. On a miss the relay checks the source-wide block at the same pin before reporting absence. An ordinary call uses `reuse`. A step uses `steps`, where a seal takes precedence over a live answer. A range uses `range_reuse`. Only a sealed step lets the calling workflow continue immediately.
+A pinned lookup never waits for the next source cut. A value in `rows` answers directly. On a miss the relay checks the source-wide block at the same pin before reporting absence. An ordinary call uses `reuse`. A step uses `steps`, where a seal takes precedence over a live answer. Only a sealed step lets the calling workflow continue immediately.
 
-The worker flushes before a dependent request, at 64 facts, around 64 KiB or at completion. The runtime streams bounded chunks into the pump and applies backpressure. A frame is limited to 8 MiB. The relay permits up to 512 active grants, 262,144 worker facts, 262,144 projected facts and 64 MiB of projected payload per assignment. A single projected fact can contain up to 8 MiB. Oversized attempts fail. The SDK retains the live stack and at most 128 memoized reads and 128 helper answers per frame. Declaration bindings survive only until their declaring frame closes.
+The worker flushes before a dependent request, at 64 facts, around 64 KiB or at completion. The runtime streams bounded chunks into the pump and applies backpressure. A frame is limited to 8 MiB. The relay permits up to 512 active grants, 262,144 worker facts, 262,144 projected facts and 64 MiB of projected payload per assignment. A single projected fact can contain up to 8 MiB. Oversized attempts fail. The SDK retains the live stack and at most 128 memoized reads and 128 compute answers per frame. Declaration bindings survive only until their declaring frame closes.
 
 ## Finish and publication
 
 [Staging](../src/mz_workflows/runtime/ddp/program/intake.ddp) holds provisional rows by assignment. Trusted projections can expand one worker fact into several rows. The relay numbers those rows separately and checks the worker's final count. No batch needs a new Materialize timestamp. Only a finish can obtain a ticket for evaluation.
 
-After finish the pump reads a strict-serializable Materialize timestamp and waits for a new closed cut covering it. Replies receive tickets in arrival order within the cut. DDIR joins the assignment to its original owner, question and pin, including a helper or range selected for repair. It combines earlier batches with any facts arriving at the finish cut.
+After finish the pump reads a strict-serializable Materialize timestamp and waits for a new closed cut covering it. Replies receive tickets in arrival order within the cut. DDIR joins the assignment to its original owner, question and pin, including a compute selected for repair. It combines earlier batches with any facts arriving at the finish cut.
 
-[Validation](../src/mz_workflows/runtime/ddp/program/validation.ddp) checks sequence coverage, a single assigned root, caller and child links, ordered receipt uses, suspension, ranges and reversal order. Occurrence identity distinguishes repeated executions of the same question. When equivalent occurrences agree, the last completion supplies replacement evidence. DDIR supplies the implicit driver read. The [resolver](../src/mz_workflows/runtime/ddp/program/resolver.ddp) and [graph](../src/mz_workflows/runtime/ddp/program/graph.ddp) determine whether a valid completion still has authority.
+[Validation](../src/mz_workflows/runtime/ddp/program/validation.ddp) checks sequence coverage, a single assigned root, caller and child links, ordered receipt uses, suspension and reversal order. Occurrence identity distinguishes repeated executions of the same question. When equivalent occurrences agree, the last completion supplies replacement evidence. DDIR supplies the implicit driver read. The [resolver](../src/mz_workflows/runtime/ddp/program/resolver.ddp) and [graph](../src/mz_workflows/runtime/ddp/program/graph.ddp) determine whether a valid completion still has authority.
 
 A stale assignment cannot settle a successor. An invalid stream cannot publish a partial decision. Completion clears staging even when a proposal loses. A protocol error, timeout or disconnection during an exchange stops the private runtime. Use a fresh installation for another experiment. This branch has no crash recovery or worker reconnection protocol.
 
@@ -55,11 +55,11 @@ The runtime evaluates the registered policy on the pinned driver and sends its r
 
 `Final.deadline_ms` is the time at which a decision that still waits for its rules settles for `otherwise`. It requires rules. `Until.timeout_ms` counts from the grant and requires a release value for the label `expired`. The engine selects that value when the time comes. Both fields are positive milliseconds, and leaving one out sets no limit.
 
-## Incremental ranges
+## Loops and the work budget
 
-A range question identifies a transition, scope, loop name, inputs, state, start and power-of-two width. Only a unit transition executes the body and returns an outgoing state. A structural range uses its left half, then the right half seeded by the left result if execution continues. DDIR validates descent, continuity and stopping and derives the boundary from the last child. Cached boundaries can replace entire subtrees.
+The protocol has no notion of a loop. [The SDK](../src/mz_workflows/sdk/loops.py) builds one from two computes. `climb` is one step. `climb$range` calls the left half of a stretch, then the right half with the state it reached. State and inputs travel as JSON text in the arguments, so a different incoming state is a different question.
 
-The worker's `batch_size` controls transition work per invocation independently of the transport batch size. The default is 128 and the maximum is 1,024. Exhaustion produces a gap that DDIR can assign for repair. A unit repair executes even with a `batch_size` of zero.
+The worker's `batch_size` limits how many calls one invocation executes, independently of the transport batch size. Reused answers are free. The default is 128 and the maximum is 1,024. A call beyond the limit ends in a gap, and DDIR assigns a later invocation to that call. The assigned call itself always runs.
 
 ## Suspensions
 

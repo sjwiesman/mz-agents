@@ -1,6 +1,7 @@
-"""Range questions, local answers and inherited capabilities at a single pin."""
+"""Loops as calls, local answers and capabilities at a single pin."""
 
 import asyncio
+import json
 from functools import partial
 
 import pytest
@@ -9,7 +10,6 @@ from mz_workflows import App, Continue, Ctx, Iteration, Stop
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.app import Compute
-from mz_workflows.sdk.spans import Span
 from mz_workflows.sdk.worker import evaluate
 from tests.protocol.relay import Relay
 from tests.protocol.test_contract import Row
@@ -44,16 +44,27 @@ def test_compose():
     relay = collect()
     assert calls == list(range(5))
     assert relay.facts[-1].end.result == "5"
-    assert relay.facts[-2].end.composed
-    assert len([f for f in relay.facts if f.end.HasField("transition")]) == 5
+    # Steps 0, 1, 2 and 3 under [2,4), and 4 under [4,8) and [4,6). It stops there.
+    asked = [(f.lookup.fn, json.loads(f.lookup.args)[:-2]) for f in relay.facts if f.HasField("lookup")]
+    page, split = "page", "page$range"
+    assert asked == [
+        (page, [0]),
+        (page, [1]),
+        (split, [2, 2]),
+        (page, [2]),
+        (page, [3]),
+        (split, [4, 4]),
+        (split, [4, 2]),
+        (page, [4]),
+    ]
     assert not relay.stream.stack
 
 
 def test_partial_batch():
-    relay = collect(3)
+    relay = collect(4)
     assert calls == [0, 1, 2]
     gap = next(i for i, f in enumerate(relay.facts) if f.end.gap)
-    assert Span.decode(relay.facts[gap - 1].lookup.args).lo == 3
+    assert json.loads(relay.facts[gap - 1].lookup.args)[0] == 3
     assert relay.facts[-1].end.suspended
 
 
@@ -131,14 +142,18 @@ def test_callers_list_the_actions_of_what_they_use():
     async def signs(ctx: Ctx) -> int:
         return await ctx.loop(acts, init=0, inputs=0)
 
+    async def forgets(ctx: Ctx, *args) -> int:
+        return 0
+
+    async def forgets_too(ctx: Ctx, i: int, state: int, inputs: int) -> Stop[int]:
+        return Stop(0)
+
     for used in (acts, signs):
-        for register in (acting.loop, acting.compute, partial(acting.workflow, over=acting_rows)):
-
-            async def forgets(ctx: Ctx, *args) -> int:
-                return 0
-
+        for register in (acting.compute, partial(acting.workflow, over=acting_rows)):
             with pytest.raises(ValueError, match="must list mark in commit="):
-                register(uses=[used])(forgets)  # ty: ignore[invalid-argument-type]
+                register(uses=[used])(forgets)
+        with pytest.raises(ValueError, match="must list mark in commit="):
+            acting.loop(uses=[used])(forgets_too)
 
 
 def test_a_call_that_acts_cannot_be_frozen():
@@ -164,8 +179,9 @@ def test_a_call_that_acts_cannot_be_frozen():
         asyncio.run(evaluate(app, pb.Invoke(fn="root", args='{"qty":1}'), exchange))
 
 
-def test_a_loop_brings_what_it_uses():
-    assert root.reads == (driver,) and root.inputs() == {"a.driver": driver}
+def test_only_the_step_reads_what_a_loop_uses():
+    assert root.reads == () and page.step.reads == (driver,)
+    assert not root.inputs() and page.step.inputs() == {"a.driver": driver}
 
 
 def test_no_capture():

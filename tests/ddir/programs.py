@@ -40,7 +40,6 @@ INPUTS = (
     "pages",
     "pools",
     "proposals",
-    "ranges",
     "receipt_uses",
     "references",
     "replies",

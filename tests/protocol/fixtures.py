@@ -35,14 +35,6 @@ def frames() -> str:
         "call": batch(pb.Fact(lookup=pb.Lookup(caller="review", fn="cost", args="[1]"))),
         "reference": reply(pin, found=pb.Found(reference=pb.Reference(position=0, occurrence="1"), result="4")),
         "step": batch(pb.Fact(lookup=pb.Lookup(caller="review", fn="cost", args="[1]", step=True))),
-        "range": batch(
-            pb.Fact(
-                lookup=pb.Lookup(
-                    caller="review", fn="$span", args='["review","page","scope","pages","0","10",1,0,1,"0"]'
-                )
-            )
-        ),
-        "transition": batch(pb.Fact(end=pb.End(transition=pb.Transition(stopped=True, end=1, state="1")))),
         "gap": batch(pb.Fact(end=pb.End(gap=True))),
         "pending": batch(
             pb.Fact(

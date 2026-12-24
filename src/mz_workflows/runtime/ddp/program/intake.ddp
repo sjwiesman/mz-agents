@@ -60,16 +60,13 @@ set evaluating = eval_starts + (evaluating(id, v) * !wire_done(id, _) |- (id, v)
 -- The outermost call is the root. It can call a helper, its child.
 -- Each saved call is a node. An edge records the parent's use of a child.
 --
--- A loop can run a range of iterations at once. A span describes the
--- range and its starting state. Its boundary gives the state and next
--- position on exit. A gap means the worker ran out of work allowance.
--- A step asks to freeze a child's answer permanently in a seal.
+-- A gap means the worker ran out of work allowance. A step asks to
+-- freeze a child's answer permanently in a seal.
 --
 -- EndSite closes a handle with its question, answer and site count. A link
 -- names the child occurrence and the first position that cited it. A hit
 -- can supply an answer without executing that child. A repeated read points
 -- back to the original site in this call.
-struct CachedSpan = { child: Text, span: Span, boundary: BoundaryInput };
 struct DecisionSite = {
     id: Text, size: int, source: Text, accept: Text, shortage: Text, deadline: Millis, timeout: Millis
 };
@@ -99,32 +96,26 @@ struct BranchValue = { label: Text, value: Json };
 -- Fact gives each incoming payload a tag. All channels below have the same
 -- outer shape, AssignmentId -> (ordinal, handle, payload). Tagging before
 -- union means an end and a read claiming the same ordinal remain detectable.
-enum Fact = EndFact EndSite | SpanFact SpanSite | LinkFact LinkSite | HitFact HitSite
+enum Fact = EndFact EndSite | LinkFact LinkSite | HitFact HitSite
     | ReadFact ReadInput | IntentFact WireIntent | RuleFact RuleInput | StockFact StockInput
-    | HiddenFact (WaitGroup, int) | UseFact (WaitGroup, UseSite) | ObservationFact (WaitGroup, WireIntent) | ReverseFact Reversal | FinalFact DecisionSite | CachedFact CachedSpan | RepeatedFact RepeatedRead | ItemFact ItemValue
+    | HiddenFact (WaitGroup, int) | UseFact (WaitGroup, UseSite) | ObservationFact (WaitGroup, WireIntent) | ReverseFact Reversal | FinalFact DecisionSite | RepeatedFact RepeatedRead | ItemFact ItemValue
     | BranchFact BranchValue;
 
 -- Call structure. A fresh child brings its own end. A hit carries a reference
--- on the caller. A cached range also supplies the boundary used in validation.
+-- on the caller.
 --
 --   endings        return or suspension of this occurrence
---   intervals_in   span and boundary for a range occurrence
 --   linking        parent position, child handle and original site
 --   hits_in        child handle and pinned answer
 --   repeated_reads new position and earlier read position
---   cached_spans   child handle, span and cached boundary
 let endings = input "end" : (AssignmentId, (int, Text, EndSite))
     | map((id, (i, h, v)) -> (id, (i, h, v inject EndFact)));
-let intervals_in = input "span" : (AssignmentId, (int, Text, SpanSite))
-    | map((id, (i, h, v)) -> (id, (i, h, v inject SpanFact)));
 let linking = input "link" : (AssignmentId, (int, Text, LinkSite))
     | map((id, (i, h, v)) -> (id, (i, h, v inject LinkFact)));
 let hits_in = input "hit" : (AssignmentId, (int, Text, HitSite))
     | map((id, (i, h, v)) -> (id, (i, h, v inject HitFact)));
 let repeated_reads = input "reread" : (AssignmentId, (int, Text, RepeatedRead))
     | map((id, (i, h, v)) -> (id, (i, h, v inject RepeatedFact)));
-let cached_spans = input "cached_span" : (AssignmentId, (int, Text, CachedSpan))
-    | map((id, (i, h, v)) -> (id, (i, h, v inject CachedFact)));
 
 -- Data and declarations. One action declaration can bring its rules and a
 -- count to follow. These extra rows have their own ordinals even though they
@@ -187,7 +178,7 @@ let choices_in = input "branch" : (AssignmentId, (int, Text, BranchValue))
 -- finished assignments and to read the final batch. Reading the next inbox
 -- would lose everything. Reading only the old one would drop ordinal 4.
 var inbox : (AssignmentId, (int, Text, Fact));
-let arrived = repeated_reads + cached_spans + endings + intervals_in + linking + hits_in + reading + declaring
+let arrived = repeated_reads + endings + linking + hits_in + reading + declaring
     + rules_in + stock_in + withholding + observing + using_receipt + inverse_sites + deciding + items_in + choices_in;
 let staged = inbox + (arrived(id, v) * evaluating(id, _) |- (id, v));
 set inbox = staged(id, v) * !wire_done(id, _) |- (id, v);
@@ -224,10 +215,8 @@ let declared_sites = (completed_stream(k, (_, IntentFact(d))) |- (k, d))
 --   declared_sites    k -> WireIntent including individual observations
 --   linked_sites      k -> caller position and cited child
 --   hit_sites         k -> cached child and reference
---   range_sites       k -> executed span and boundary
 let linked_sites = completed_stream(k, (_, LinkFact(l))) |- (k, l);
 let hit_sites = completed_stream(k, (_, HitFact(v))) |- (k, v);
-let range_sites = completed_stream(k, (_, SpanFact(v))) |- (k, v);
 
 -- Expand a reread at its new position using the value and blocked flag of
 -- its first read. Keep read_again so validation can detect a dangling
@@ -267,19 +256,15 @@ let driver_reads = accepted_stream(t, ((fn, k), (fn, args))) * driver_keys(fn, s
 
 -- 6. Split the two publication paths.
 --
--- Ordinary answers give nodes.ddp either a plain return or a range with a
--- boundary. Both carry any deadline and gap. Permanent tickets contribute
--- guard keys and an absence bit instead of reusable graph nodes.
+-- Ordinary answers give nodes.ddp a return with any deadline and gap.
+-- Permanent tickets contribute guard keys and an absence bit instead of
+-- reusable graph nodes.
 let final_tickets = final_sites((t, _), _) |- (t, ());
 let live_sites = selected_sites((t, h), q) * !final_tickets(t, _) |- ((t, h), q);
 
 -- final_tickets partitions selected_sites. Only live_sites can produce
--- wire_returns or wire_ranges. A suspended range still needs its span,
--- even when it supplies no boundary to the next call.
-let wire_returns = live_sites((t, h), q) * terminals((t, h), (_, (_, node, _, _)))
-    * !range_sites((t, h), _) |- (t, (q, node));
-let wire_ranges = live_sites((t, h), q) * range_sites((t, h), (s, b))
-    * terminals((t, h), (_, (_, (_, deadline, gap), _, _))) |- (t, (q, s, b, gap, deadline));
+-- wire_returns.
+let wire_returns = live_sites((t, h), q) * terminals((t, h), (_, (_, node, _, _))) |- (t, (q, node));
 
 --   all_evidence       ticket -> (question, read including position and value)
 --   wire_final_reads   ticket -> ((source, key), missing)

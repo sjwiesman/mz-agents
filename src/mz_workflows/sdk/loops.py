@@ -1,0 +1,126 @@
+"""Loops, built from two computes. The engine sees only calls.
+
+The step runs the body once. The range splits a stretch of steps in half and hands the state of
+the left half to the right half. Every call is saved under its position and incoming state, so a
+change reruns the steps that read it, and later ones only if their state differs.
+
+    [4,8) calls [4,6), which calls steps 4 and 5
+          calls [6,8), which calls steps 6 and 7
+
+A flat list would make the caller look up every step again. Here a change passes through one range
+of each width. State and inputs travel as JSON text, so only the steps parse them.
+"""
+
+from __future__ import annotations
+
+import inspect
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, get_type_hints
+
+from pydantic import TypeAdapter
+
+from mz_workflows.sdk.app import Action, Compute, encode, shape
+
+if TYPE_CHECKING:
+    from mz_workflows.sdk.app import App, Use
+    from mz_workflows.sdk.worker import Ctx
+
+# Whether the loop stopped, the next position and the state there.
+type Reached = tuple[bool, int, str]
+
+
+@dataclass(frozen=True)
+class Continue[T]:
+    """Return this from a loop step to pass state on to the next step."""
+
+    state: T
+
+
+@dataclass(frozen=True)
+class Stop[T]:
+    """Return this from a loop step to end the loop. ctx.loop returns the state."""
+
+    state: T
+
+
+type Iteration[S] = Continue[S] | Stop[S]
+"""What one step of a loop returns.
+
+`Continue(state)` passes the state to the next step. `Stop(state)` ends the loop, and `ctx.loop` returns the state.
+"""
+
+
+def signature(body: Callable) -> tuple[TypeAdapter, TypeAdapter]:
+    """The state and input schemas of a loop step."""
+    # A frozen callable can package a static policy with a named step. Per-call bindings
+    # still travel as explicit inputs.
+    target = body
+    params_type = getattr(type(body), "__dataclass_params__", None)
+    if params_type and params_type.frozen:
+        target = type(body).__call__
+    params = list(inspect.signature(body).parameters.values())
+    if (
+        not inspect.iscoroutinefunction(target)
+        or not inspect.isfunction(target)
+        or not getattr(body, "__name__", "").isidentifier()
+        or target.__closure__
+        or len(params) != 4
+        or any(p.kind != p.POSITIONAL_OR_KEYWORD or p.default is not p.empty for p in params)
+    ):
+        raise ValueError("expected a named async loop(ctx, i, state, inputs) without captured variables")
+    hints = get_type_hints(target)
+    return TypeAdapter(hints[params[2].name]), TypeAdapter(hints[params[3].name])
+
+
+@dataclass(eq=False)
+class Loop[S, I]:
+    """What app.loop returns. Run it with ctx.loop."""
+
+    name: str
+    body: Callable
+    state: TypeAdapter[S]
+    inputs: TypeAdapter[I]
+    step: Compute
+    split: Compute
+
+    async def run(self, ctx: Ctx, lo: int, width: int, state: str, inputs: str) -> Reached:
+        """Run a range whose width is a power of two."""
+        if width == 1:
+            return await ctx.call(self.step, lo, state, inputs)
+        return await ctx.call(self.split, lo, width, state, inputs)
+
+
+def build(
+    app: App,
+    name: str,
+    body: Callable,
+    uses: Iterable[Use],
+    maintain: tuple[Action, ...],
+    commit: tuple[Action, ...],
+    step_name: str | None = None,
+) -> Loop:
+    """Register the computes of a loop."""
+    if name in app.loops:
+        raise ValueError(f"duplicate loop: {name}")
+    states, given = signature(body)
+
+    async def step(ctx, i: int, state: str, inputs: str) -> tuple[bool, int, str]:
+        control = await body(ctx, i, states.validate_json(state, strict=True), given.validate_json(inputs, strict=True))
+        if type(control) not in (Continue, Stop):
+            raise ValueError("a loop must return Continue or Stop")
+        return isinstance(control, Stop), i + 1, encode(states, control.state)
+
+    async def split(ctx, lo: int, width: int, state: str, inputs: str) -> tuple[bool, int, str]:
+        half = width // 2
+        left = stopped, middle, reached = await loop.run(ctx, lo, half, state, inputs)
+        return left if stopped else await loop.run(ctx, middle, half, reached, inputs)
+
+    step.__name__ = step_name or name
+    split.__name__ = f"{step.__name__}$range"
+    # Processes compare what the text holds, because its type does not say.
+    step.__dict__["signature"] = [shape(states), shape(given), getattr(body, "signature", None)]
+    first = app._register(Compute, None, uses, maintain, commit)(step)
+    rest = app._register(Compute, None, [first], maintain, commit, recursive=True)(split)
+    loop = app.loops[name] = Loop(name, body, states, given, first, rest)
+    return loop

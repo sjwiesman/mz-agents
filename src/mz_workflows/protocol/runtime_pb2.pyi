@@ -191,25 +191,13 @@ class Final(_message.Message):
     deadline_ms: int
     def __init__(self, result: _Optional[str] = ..., otherwise: _Optional[str] = ..., pending: _Optional[_Union[Until, _Mapping]] = ..., deadline_ms: _Optional[int] = ...) -> None: ...
 
-class Transition(_message.Message):
-    __slots__ = ("stopped", "end", "state")
-    STOPPED_FIELD_NUMBER: _ClassVar[int]
-    END_FIELD_NUMBER: _ClassVar[int]
-    STATE_FIELD_NUMBER: _ClassVar[int]
-    stopped: bool
-    end: int
-    state: str
-    def __init__(self, stopped: _Optional[bool] = ..., end: _Optional[int] = ..., state: _Optional[str] = ...) -> None: ...
-
 class End(_message.Message):
-    __slots__ = ("result", "suspended", "deadline_ms", "step", "gap", "transition", "composed", "final", "paused")
+    __slots__ = ("result", "suspended", "deadline_ms", "step", "gap", "final", "paused")
     RESULT_FIELD_NUMBER: _ClassVar[int]
     SUSPENDED_FIELD_NUMBER: _ClassVar[int]
     DEADLINE_MS_FIELD_NUMBER: _ClassVar[int]
     STEP_FIELD_NUMBER: _ClassVar[int]
     GAP_FIELD_NUMBER: _ClassVar[int]
-    TRANSITION_FIELD_NUMBER: _ClassVar[int]
-    COMPOSED_FIELD_NUMBER: _ClassVar[int]
     FINAL_FIELD_NUMBER: _ClassVar[int]
     PAUSED_FIELD_NUMBER: _ClassVar[int]
     result: str
@@ -217,11 +205,9 @@ class End(_message.Message):
     deadline_ms: int
     step: bool
     gap: bool
-    transition: Transition
-    composed: bool
     final: Final
     paused: bool
-    def __init__(self, result: _Optional[str] = ..., suspended: _Optional[bool] = ..., deadline_ms: _Optional[int] = ..., step: _Optional[bool] = ..., gap: _Optional[bool] = ..., transition: _Optional[_Union[Transition, _Mapping]] = ..., composed: _Optional[bool] = ..., final: _Optional[_Union[Final, _Mapping]] = ..., paused: _Optional[bool] = ...) -> None: ...
+    def __init__(self, result: _Optional[str] = ..., suspended: _Optional[bool] = ..., deadline_ms: _Optional[int] = ..., step: _Optional[bool] = ..., gap: _Optional[bool] = ..., final: _Optional[_Union[Final, _Mapping]] = ..., paused: _Optional[bool] = ...) -> None: ...
 
 class Fact(_message.Message):
     __slots__ = ("declare", "fetch", "lookup", "repeat", "end", "reread", "compensate")

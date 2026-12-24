@@ -1,7 +1,7 @@
 """Relay ordered sites under the live call grants of a single assignment."""
 
 import asyncio
-from dataclasses import astuple, dataclass, field
+from dataclasses import dataclass, field
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -10,16 +10,13 @@ from websockets.asyncio.server import ServerConnection
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import MAX_BATCH, MAX_FACTS, ProtocolError, decode, reply
 from mz_workflows.runtime.evidence import Policies, Policy, canonical_result, final_values
-from mz_workflows.runtime.spans import check_question
 from mz_workflows.saga import Acquisition
 from mz_workflows.sdk.app import App, Function, encode
-from mz_workflows.sdk.spans import SPAN, Boundary, Span, scope
 
 from .codec import Change, Term, Update
 from .inputs import (
     COMMIT,
     OBSERVE,
-    BoundaryInput,
     Completion,
     DeclarationInput,
     Evaluation,
@@ -34,7 +31,6 @@ from .inputs import (
     StepAnswer,
     UseSite,
     WaitGroup,
-    boundary_input,
 )
 from .providers import Answer
 from .server import Server, point
@@ -42,7 +38,6 @@ from .waits import resolve
 
 ROW = TypeAdapter(RowAnswer)
 STEP = TypeAdapter(StepAnswer)
-BOUNDARY = TypeAdapter(BoundaryInput)
 
 
 def payload_size(value: Term) -> int:
@@ -56,7 +51,6 @@ class Grant:
     handle: str
     fn: Function
     raw: str
-    span: Span | None = None
     position: int = 0
     declarations: dict[int, Intent] = field(default_factory=dict)
     acquired: dict[int, Acquisition] = field(default_factory=dict)
@@ -74,9 +68,7 @@ class Stream:
     def __init__(self, db: Server, app: App, job: Evaluation, events: asyncio.Queue):
         self.db, self.job, self.events = db, job, events
         self.policy = Policy(app, ":".join(job.owner))
-        span = Span.decode(job.args) if job.fn == SPAN else None
-        fn = app.functions[span.base if span else job.fn]
-        self.stack = [Grant("", fn, job.args, span)]
+        self.stack = [Grant("", app.functions[job.fn], job.args)]
         self.sequence = self.count = self.size = self.buffered = 0
         self.rows: list[Change] = []
 
@@ -113,8 +105,6 @@ class Stream:
             kind = fact.WhichOneof("site")
             if (frame.step or frame.waiting) and kind != "end":
                 raise ProtocolError("continued after suspension")
-            if frame.span and frame.span.width > 1 and kind not in ("lookup", "end"):
-                raise ProtocolError("structural span cannot execute")
             if frame.fn.final and kind not in ("fetch", "reread", "end"):
                 raise ProtocolError("expected pure final workflow")
             match kind:
@@ -164,26 +154,16 @@ class Stream:
         if request.caller != parent.fn.name:
             raise ProtocolError("unauthorized call")
         raw = request.args
-        span = None
-        if request.fn == SPAN and not request.step:
-            span = Span.decode(raw)
-            fn = parent.fn
-            check_question(fn, span)
-            if not parent.span or parent.span.width == 1:
-                path, depth = scope(SPAN if parent.span else fn.name, parent.raw, fn.driver is not None)
-                if (span.path, span.depth) != (path, depth):
-                    raise ProtocolError("wrong loop scope")
-        else:
-            fn = self.policy.app.functions.get(request.fn)
-            if not fn or fn not in parent.fn.calls or (parent.span and parent.span.width > 1):
-                raise ProtocolError("unauthorized child")
-            if request.step and (fn.maintained or fn.committed):
-                raise ProtocolError("cannot freeze a call that acts")
-            if encode(fn.args, fn.arguments(raw)) != raw:
-                raise ProtocolError("noncanonical arguments")
+        fn = self.policy.app.functions.get(request.fn)
+        if not fn or fn not in parent.fn.calls:
+            raise ProtocolError("unauthorized child")
+        if request.step and (fn.maintained or fn.committed):
+            raise ProtocolError("cannot freeze a call that acts")
+        if encode(fn.args, fn.arguments(raw)) != raw:
+            raise ProtocolError("noncanonical arguments")
         question = Question(request.fn, raw)
         key = (self.job.owner, question)
-        index = "steps" if request.step else "range_reuse" if span else "reuse"
+        index = "steps" if request.step else "reuse"
         hit = await point(self.db, index, self.job.id.epoch, key)
         if request.step:
             if hit is not None:
@@ -198,22 +178,13 @@ class Stream:
         await self.emit("link", (pos, child, pos))
         found = pb.Found(reference=pb.Reference(position=pos, occurrence=child))
         if hit is not None:
-            if span:
-                boundary = BOUNDARY.validate_python(hit, strict=True)
-                if boundary.stopped not in (0, 1):
-                    raise ProtocolError("invalid cached boundary")
-                found.result = Boundary(bool(boundary.stopped), boundary.end, boundary.state).encode()
-                await self.emit("cached_span", (child, astuple(span), boundary))
-                ref = Reference(question, "", boundary)
-            else:
-                assert isinstance(hit, str)
-                found.result = hit
-                ref = Reference(question, hit, boundary_input(None))
-            await self.emit("hit", (child, ref))
+            assert isinstance(hit, str)
+            found.result = hit
+            await self.emit("hit", (child, Reference(question, hit)))
         else:
             if len(self.stack) >= 512:
                 raise ProtocolError("call depth exceeded")
-            self.stack.append(Grant(child, fn, raw, span))
+            self.stack.append(Grant(child, fn, raw))
         return found
 
     async def fetch(self, frame: Grant, request: pb.Fetch) -> pb.Values:
@@ -319,7 +290,7 @@ class Stream:
 
     async def close(self, frame: Grant, end: pb.End):
         kind = end.WhichOneof("outcome")
-        span, fn = frame.span, frame.fn
+        fn = frame.fn
         if kind == "deadline_ms" and (fn.final or end.deadline_ms <= self.job.id.epoch):
             raise ProtocolError("invalid timer")
         if (
@@ -328,27 +299,8 @@ class Stream:
             or (kind == "paused" and not end.paused)
         ):
             raise ProtocolError("invalid suspension")
-        boundary = None
         result = ""
-        if span:
-            if kind == "gap":
-                if frame.position or not end.gap or (not frame.handle and span.width == 1):
-                    raise ProtocolError("invalid gap")
-            elif span.width > 1:
-                if kind != "composed":
-                    raise ProtocolError("expected structural return")
-                result = "1" if end.composed else ""
-            elif kind == "transition":
-                tr = end.transition
-                schema = fn.loops[span.transition].state
-                if tr.end != span.lo + 1 or encode(schema, schema.validate_json(tr.state, strict=True)) != tr.state:
-                    raise ProtocolError("invalid transition")
-                boundary = Boundary(tr.stopped, tr.end, tr.state)
-                result = tr.state
-            elif kind not in ("step", "suspended", "paused", "deadline_ms"):
-                raise ProtocolError("invalid leaf return")
-            await self.emit("span", (astuple(span), boundary_input(boundary)))
-        elif kind == "gap":
+        if kind == "gap":
             # The assigned question always runs, so every run makes progress.
             if not frame.handle or frame.position or not end.gap:
                 raise ProtocolError("invalid gap")
@@ -362,7 +314,7 @@ class Stream:
             raise ProtocolError("invalid terminal fact")
         if frame.step and kind not in ("step", "suspended"):
             raise ProtocolError("missing step suspension")
-        q = Question(SPAN if span else fn.name, "" if fn.driver and not span else frame.raw)
+        q = Question(fn.name, "" if fn.driver else frame.raw)
         node = NodeInput(result, end.deadline_ms, int(end.gap))
         await self.emit("end", (q, node, frame.position, 2 if end.paused else int(end.step)))
 

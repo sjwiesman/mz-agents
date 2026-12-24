@@ -22,13 +22,12 @@ from mz_workflows.sdk.app import (
     EffectFailed,
     EffectUnknown,
     Function,
-    Loop,
     View,
     Workflow,
     encode,
 )
+from mz_workflows.sdk.loops import Loop
 from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, integer, milliseconds
-from mz_workflows.sdk.spans import MAX_DEPTH, SPAN, Boundary, Continue, Span, Stop, scope
 
 if TYPE_CHECKING:
     from mz_workflows.agents.tools import Effects
@@ -186,10 +185,9 @@ class ReadCtx:
 
     access: ClassVar[int] = 0
 
-    def __init__(self, fn: Function, raw: str, read_at: int, batch: Batch, span: Span | None = None):
-        self.fn, self.raw, self.span = fn, raw, span
+    def __init__(self, fn: Function, raw: str, read_at: int, batch: Batch):
+        self.fn, self.raw = fn, raw
         self.batch = batch
-        self.names: set[str] = set()
         self._read_at = read_at
         self.reads: dict[tuple[str, str], pb.Values] = {}
         self.computed: dict[tuple[str, str], tuple[pb.Reference, str]] = {}
@@ -339,7 +337,7 @@ class Ctx(ReadCtx):
                     h.answer = observations[query.name, query.args] if isinstance(query, pb.Query) else answers[h.id]
         return tuple(h.value() for h in known)
 
-    async def loop[S, I](self, fn: Loop[S, I], *, init: S, inputs: I, name: str | None = None) -> S:
+    async def loop[S, I](self, fn: Loop[S, I], *, init: S, inputs: I) -> S:
         """Run a loop from app.loop until it returns Stop, and return its last state.
 
             total = await ctx.loop(add_page, init=0, inputs=job.id)
@@ -350,34 +348,16 @@ class Ctx(ReadCtx):
         Args:
             init: The state that the first step gets.
             inputs: What every step gets unchanged. A step cannot see any other variable.
-            name: Needed only to run the same loop twice in one function.
         """
-        name = fn.name if name is None else name
-        if self.fn.loops.get(fn.name) is not fn:
+        if fn.step not in self.fn.calls:
             raise ProtocolError(f"undeclared loop: add {fn.name} to uses=")
-        if not isinstance(name, str) or not name or name in self.names:
-            raise ValueError("expected a unique nonempty loop name")
-        self.names.add(name)
-        path, depth = scope(SPAN if self.span else self.fn.name, self.raw, self.fn.driver is not None)
-        if depth > MAX_DEPTH:
-            raise ValueError("loop nesting limit exceeded")
-        initial = encode(fn.state, init)
-        span = Span(self.fn.name, fn.name, path, name, initial, encode(fn.inputs, inputs), depth, 0, 1, initial)
-        while True:
-            boundary = await self._span(span)
-            if boundary is None:
-                raise _Blocked()
-            if boundary.stopped:
-                return fn.state.validate_json(boundary.state, strict=True)
-            span = span.following(boundary)
-
-    async def _span(self, span: Span) -> Boundary | None:
-        # Consecutive ranges double in width, so a change reruns few of them.
-        raw = span.encode()
-        found = self.batch.ask(pb.Fact(lookup=pb.Lookup(caller=self.fn.name, fn=SPAN, args=raw))).found
-        if found.HasField("result"):
-            return Boundary.decode(found.result)
-        return await Ctx(self.fn, raw, self._read_at, self.batch, span).range()
+        state, given = encode(fn.state, init), encode(fn.inputs, inputs)
+        # Each part is as wide as everything before it, so the caller of a long loop makes few calls.
+        stopped, lo, width = False, 0, 1
+        while not stopped:
+            stopped, lo, state = await fn.run(self, lo, width, state, given)
+            width = lo
+        return fn.state.validate_json(state, strict=True)
 
     async def _call(self, fn: Function, args: tuple, *, step: bool) -> Any:
         if fn not in self.fn.calls:
@@ -487,10 +467,7 @@ class Ctx(ReadCtx):
         return self._declare("commit", action, value)
 
     def _declare[T, R](self, kind: str, action: Action[T, R], value: T, delay: int | None = None) -> EffectHandle[R]:
-        spec = self.fn.loops[self.span.transition] if self.span else self.fn
-        if not self.fn.allows(action, kind) or action not in (
-            spec.maintained if kind == "maintain" else spec.committed
-        ):
+        if not self.fn.allows(action, kind):
             raise ProtocolError(f"unauthorized {kind}")
         raw = encode(action.payload, value)
 
@@ -554,37 +531,6 @@ class Ctx(ReadCtx):
             )
         return raw, final
 
-    async def range(self) -> Boundary | None:
-        """Run a range of loop steps. The engine uses this."""
-        span = self.span
-        assert span
-        answer = None
-        if self.batch.remaining == 0 and (span.width > 1 or self.batch.count):
-            self.end.gap = True
-        elif span.width == 1:
-            self.batch.remaining = max(0, self.batch.remaining - 1)
-            spec = self.fn.loops[span.transition]
-            state = spec.state.validate_json(span.state, strict=True)
-            inputs = spec.inputs.validate_json(span.inputs, strict=True)
-            try:
-                control = await spec.body(self, span.lo, state, inputs)
-            except _Blocked:
-                pass
-            except EffectUnknown as exc:
-                self.pause(exc)
-            else:
-                if type(control) not in (Continue, Stop):
-                    raise ValueError("a loop must return Continue or Stop")
-                answer = Boundary(isinstance(control, Stop), span.lo + 1, encode(spec.state, control.state))
-                self.end.transition.CopyFrom(pb.Transition(stopped=answer.stopped, end=answer.end, state=answer.state))
-        else:
-            answer = await self._span(span.half())
-            if answer and not answer.stopped:
-                answer = await self._span(span.half(answer))
-            self.end.composed = answer is not None
-        self.batch.emit(pb.Fact(end=self.end))
-        return answer
-
     async def execute(self) -> str | None:
         """Run the function that this context belongs to. The engine uses this."""
         raw, question = None, (self.fn.name, self.raw)
@@ -611,11 +557,10 @@ class Ctx(ReadCtx):
 async def evaluate(
     app: App, invoke: pb.Invoke, exchange: Exchange, read_at: int = 0, batch_size: int = 128
 ) -> pb.Finish:
-    span = Span.decode(invoke.args) if invoke.fn == SPAN else None
-    fn = app.functions[span.base if span else invoke.fn]
+    fn = app.functions[invoke.fn]
     batch = Batch(batch_size, getcurrent().switch)
-    ctx = Ctx(fn, invoke.args, read_at, batch, span)
-    body = ctx.range() if span else ctx.execute()
+    ctx = Ctx(fn, invoke.args, read_at, batch)
+    body = ctx.execute()
 
     def execute():
         try:

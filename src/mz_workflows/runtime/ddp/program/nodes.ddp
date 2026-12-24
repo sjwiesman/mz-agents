@@ -17,17 +17,13 @@
 
 -- 1. What kind of answer can a child give?
 --
--- A loop applies a function called a transition to advance its state.
--- A range groups consecutive iterations. A span describes that range,
--- including the state on entry.
--- A boundary carries the next offset, state and whether the loop stopped.
--- A gap means the worker reached its work limit. A gap or a read that
--- cannot proceed can suspend a call, leaving it without a result. For reads,
--- confirmed absence is a usable answer while a block prevents progress.
-enum Invocation = Root | Call | Range Span;
-enum Progress = Continue | Stop;
-struct Boundary = { progress: Progress, end: int, state: Json };
-enum NodeResult = Completed Json | Suspended | Transition Boundary;
+-- A call finishes with a value or stops without one. It stops at a read
+-- that cannot proceed, a pending wait, a timer, a child that stopped, or a
+-- gap. A gap means that the worker reached its work limit before this call.
+-- The next worker starts there. For reads, confirmed absence is a usable
+-- answer while a block prevents progress.
+enum Invocation = Root | Call;
+enum NodeResult = Completed Json | Suspended;
 enum ReadResult = Present Json | Missing | Blocked;
 
 -- NodeKey -> Node records one result. A node may have many Read and Edge
@@ -45,7 +41,7 @@ struct Edge = { position: int, child: Question, expected: NodeResult, seal: int 
 -- precedence over either interpretation of the read payload.
 struct ReadInput = { position: int, source: Text, key: Text, value: Text, blocked: int };
 struct EdgeInput = { position: int, handle: Text };
-let ordinary = wire_returns
+let returns = wire_returns
     | map((t, (q : Question, (v, deadline, gap))) ->
         (t, (q, Node { invocation = (q.args len, () inject Call, () inject Root) select, result = (v len, v inject Completed, () inject Suspended) select, deadline, gap })));
 let evidence = wire_evidence
@@ -53,24 +49,19 @@ let evidence = wire_evidence
         let available = (v len, v inject Present, () inject Missing) select in
         (t, (q, Read { position, source, key, result = (blocked, () inject Blocked, available) select })));
 
---   cached_values   (ticket, handle) -> (question, result)
+--   cited   (ticket, handle) -> (question, result)
 --
--- A handle identifies a call within this invocation. The final fact
--- for a call is its terminal. A ticket groups all facts of one reply.
--- Reusing an earlier result is a cache hit.
---
--- A cache hit has no new terminal. Decode its boundary when end is nonzero.
--- The plain branch handles a value or suspension, the boundary b a range.
--- local_handles lets newly executed children answer the same lookup.
-let references_in = wire_references;
-
--- references_in uses the handle supplied to the caller. A local edge can
--- cite a cached question without a new execution in this ticket.
-let cached_values = references_in | map((k, (child, v, (stopped, end, state))) ->
-    let b = Boundary { progress = (stopped, () inject Stop, () inject Continue) select, end, state } in
-    let plain = (v len, v inject Completed, () inject Suspended) select in
-    (k, (child, (end, b inject Transition, plain) select)));
+-- A handle identifies a call within this invocation. A ticket groups all
+-- facts of one reply. Reusing an earlier result is a cache hit, which has
+-- no execution in this ticket and brings its answer along. A child that
+-- did run answers through its own return. A question can run under several
+-- handles, and local_handles finds each of them.
 let local_handles = wire_local_handles;
+let cached_values = wire_references | map((k, (child, v)) ->
+    (k, (child, (v len, v inject Completed, () inject Suspended) select)));
+let fresh_values = returns | map((t, (q, v : Node)) -> ((t, q), v.result))
+    | join(local_handles, ((t, q), (v, h)) -> ((t, h), (q, v)));
+let cited = cached_values + fresh_values;
 
 --   positions_in   (ticket, question) -> (position, child handle)
 --   last_site      same key -> largest child position
@@ -87,62 +78,7 @@ let step_requests = wire_step_requests;
 --   freeze         ((ticket, caller), last position) -> ()
 let freeze = last_site(k, p) * step_requests(k, _) |- ((k, p), ());
 
--- 3. How does a range get a result?
---
---   ranges       (ticket, question) -> (span, boundary, gap, deadline)
---   leaves       width one or an execution gap
---   structural   wider intervals expanded into children
---
--- A leaf supplies its own transition or suspension. A structural parent
--- inherits the last visited child's result. A left half that stops can be
--- that last child even when the requested width was much larger.
-let ranges = wire_ranges
-    | map((t, (q, span, b, gap, deadline)) -> ((t, q), (span, b, gap, deadline)));
-let leaves = ranges | filter((_, (s : Span, _, gap, _)) -> ((s.width, 1) eq, gap) any)
-    | map((k, (s, (stopped, end, state), gap, deadline)) ->
-        let b = Boundary { progress = (stopped, () inject Stop, () inject Continue) select, end, state } in
-        (k, (s, (end, b inject Transition, () inject Suspended) select, gap, deadline)));
-let structural = ranges | filter((_, (s : Span, _, gap, _)) -> ((s.width, 1) gt, (gap, 0) eq) all);
-
--- last_child reverses the citation from the last handle to the waiting
--- parent. direct_answers seeds ordinary questions and leaves.
-let last_child = structural(k, _) * last_site(k, p) * positions_in(k, (p, h)) |- (k, h)
-    | map(((t, q), h) -> ((t, h), (t, q)));
-let direct_answers = (ordinary | map((t, (q, v : Node)) -> ((t, q), v.result)))
-    + (leaves | map((k, (_, result, _, _)) -> (k, result)));
-
--- Follow a fresh rightmost leaf C under B under A.
---
---   round    values available after this round       reason
---     1      C                                       direct answer
---     2      C, B                                    C cited by handle
---     3      C, B, A                                 B cited by handle
---     4      unchanged                               fixed point
---
--- A cached child is immediately available in cited. Each round only copies
--- an existing answer to a finite question set. distinct absorbs repeats.
-compose: {
-    -- locals turns a question back into the handles that named it. cited
-    -- puts those handles in the same index as cache hits. A join on the
-    -- last handle gives the parent the child's exact result.
-    let locals = values | join(local_handles, ((t, q), (v, h)) -> ((t, h), (q, v)));
-    let cited = cached_values + locals;
-    let derived = last_child | join(cited, (_, (k, (_, answer))) -> (k, answer));
-    set values = direct_answers + derived | distinct;
-}
-
--- Reattach the span to its derived boundary. Structural parents add no
--- independent deadline or gap. returns now has one shape for all invocations.
---
--- composed attaches the inherited answer with no independent timer. A
--- cached boundary and a freshly executed child thus yield the same
--- structural parent when their terminal states agree.
-let composed = structural | join(compose::derived, (k, ((s, _, _, _), v)) -> (k, (s, v, 0, 0)));
-let intervals = leaves + composed | map(((t, q), (s, result, gap, deadline)) ->
-    (t, (q, Node { invocation = s inject Range, result, deadline, gap })));
-let returns = ordinary + intervals;
-
--- 4. Resolve every call site, including the repeats.
+-- 3. Resolve every call site, including the repeats.
 --
 --   sites   ((ticket, parent), position) -> (child, expected answer)
 --   calls   ticket -> (parent, Edge)
@@ -150,7 +86,7 @@ let returns = ordinary + intervals;
 -- A use at position 1 and a step at 4 can expect the very same value while
 -- disagreeing on whether a later change to that value matters.
 let sites = positions_in | map(((t, q), (p, h)) -> ((t, h), ((t, q), p)))
-    | join(compose::cited, (_, (k, v)) -> (k, v));
+    | join(cited, (_, (k, v)) -> (k, v));
 
 --   open_calls   ((ticket, parent), site) -> ((child, answer), 0)
 --   steps        ((ticket, parent), site) -> ((child, answer), 1)
@@ -159,7 +95,7 @@ let steps = sites(k, v) * freeze(k, _) |- (k, (v, 1));
 let calls = open_calls + steps | map((((t, q), position), ((child, expected), seal)) ->
     (t, (q, Edge { position, child, expected, seal })));
 
--- 5. Which old rows does a winning repair replace?
+-- 4. Which old rows does a winning repair replace?
 --
 -- The owner join turns invocation-local questions into durable NodeKeys.
 -- answers, observations and edges each use that key. touched comes from the
@@ -195,7 +131,7 @@ let updated_links = call replace_rows {
 };
 let next_links = updated_links::rows;
 
--- 6. Does this owner still have a root?
+-- 5. Does this owner still have a root?
 --
 --   roots        owner -> root node key
 --   absent       known owner -> () when no driver row is present
@@ -217,7 +153,7 @@ let attached = roots(o, n) * !gone(o, _) |- (o, n);
 -- anchors gives one starting node for each remaining attached root.
 let anchors = attached | map((_, n) -> (n, ()));
 
--- 7. Which nodes can the new root still reach?
+-- 6. Which nodes can the new root still reach?
 --
 --   round   new reachable keys for A17 -> price -> exchange
 --     1     A17
@@ -248,7 +184,7 @@ set nodes = graph;
 set reads = current_reads;
 set links = current_links;
 
--- 8. When was the read recorded?
+-- 7. When was the read recorded?
 --
 --   recorded    NodeKey -> epoch of the accepted replacement
 --   witnesses   source -> (key, reader, epoch)

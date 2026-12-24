@@ -92,11 +92,13 @@ A current proof agrees with all its live witnesses. The indexed `workflow_output
 
 ## Loops
 
-[Lean](lean/Loops.lean) · [Replay](spec/Replay.tla) · [Span](spec/Span.tla) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_loops.py)
+[Lean](lean/Loops.lean) · [Replay](spec/Replay.tla) · [Split](spec/Split.tla) · [Random edits](../tests/ddir/test_loop_edits.py) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_loops.py)
 
-A leaf is reusable at its position with the same incoming state and matching witnesses, including absent rows and nested dependencies. For a deterministic transition and honestly recorded leaves, `incr_eq_cold` proves equality of the entire bounded trace with cold execution, including reads and stopping. The bounded replay model also compares declaration targets across all pairs of its small input worlds.
+A saved step is reusable at its position with the same incoming state and matching witnesses, including absent rows and nested dependencies. For a deterministic transition and honestly recorded steps, `incr_eq_cold` proves equality of the entire bounded trace with cold execution, including reads and stopping. The bounded replay model also compares declaration targets across all pairs of its small input worlds.
 
-A span composes two adjacent ranges. Only a completed continuation supplies the next position and state. A stop uses its actual end. A blocked left half leaves the right passive. Once the complete boundary matches, an unchanged valid suffix can be reused. Equal visible answers alone do not establish equality of the boundary. These are semantic checks. [Cost tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_span_cost.py) measure how much work repair actually does.
+The engine has no notion of a loop. The [SDK](../src/mz_workflows/sdk/loops.py) builds one from calls, so its correctness is a property of library code. In Lean, `range_eq` and `drive_eq` prove that halving ranges and doubling widths run the plain loop, with the same state, position and stop. Split models the call that runs two halves while rows change. A stop or a stale left answer never runs the right half. A run that exhausts its budget leaves a gap, publishes nothing and is resumed. Equal answers of the left half keep the right one.
+
+The runtime does not check that a loop splits its work correctly, because it trusts application code to be deterministic. The random edits compare answers and executed steps with a plain Python loop.
 
 ## Effects
 

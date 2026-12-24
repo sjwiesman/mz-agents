@@ -147,56 +147,108 @@ theorem holds_append (w : World K V) (l : Leaf K V S) (child : List (K × Option
 
 end MzAgents.Replay
 
-namespace MzAgents.Span
+/-
+How the SDK splits a loop into calls. A range of width 2^k runs its left half, then its right half from
+the state the left one reached. The caller starts with step 0 and follows with ranges as wide as
+everything before them. `range_eq` and `drive_eq` prove that this runs the same steps in the same
+order as the plain loop, and returns the same state, position and stop.
+-/
+namespace MzAgents.Split
 
-/-- The end is exclusive, even for a stop before the nominal boundary. -/
-inductive Boundary (α : Type) where
-  | blocked
-  | stop (finish : Nat) (state : α)
-  | more (finish : Nat) (state : α)
+/-- Whether the loop stopped, the next position and the state there. -/
+abbrev Reached (S : Type) := Bool × Nat × S
 
-variable {α : Type}
+variable {S : Type}
 
-/-- Only an exact continuation supplies the next position and state. -/
-def compose (left : Boundary α) (right : Nat → α → Boundary α) : Boundary α :=
-  match left with
-  | .blocked => .blocked
-  | .stop n s => .stop n s
-  | .more n s => right n s
+/-- Continue unless the loop stopped. -/
+def andThen (r : Reached S) (next : Nat → S → Reached S) : Reached S :=
+  if r.1 then r else next r.2.1 r.2.2
 
-theorem stop_short (n : Nat) (s : α) (right : Nat → α → Boundary α) :
-    compose (.stop n s) right = .stop n s := rfl
+def one (step : Nat → S → Bool × S) (i : Nat) (s : S) : Reached S :=
+  ((step i s).1, i + 1, (step i s).2)
 
-theorem no_passive_read (r₁ r₂ : Nat → α → Boundary α) :
-    compose .blocked r₁ = compose .blocked r₂ := rfl
+/-- The plain loop, for at most `n` steps. -/
+def plain (step : Nat → S → Bool × S) : Nat → Nat → S → Reached S
+  | 0, i, s => (false, i, s)
+  | n + 1, i, s => andThen (one step i s) (plain step n)
 
-/-- Folding the remaining spans stops at the first non-continuation. -/
-def run (start : Boundary α) (suffix : List (Nat → α → Boundary α)) : Boundary α :=
-  suffix.foldl compose start
+/-- A call to a range of width `2 ^ k`. -/
+def range (step : Nat → S → Bool × S) : Nat → Nat → S → Reached S
+  | 0, i, s => one step i s
+  | k + 1, i, s => andThen (range step k i s) (range step k)
 
-theorem blocked_prefix (suffix : List (Nat → α → Boundary α)) :
-    run .blocked suffix = .blocked := by
-  induction suffix with
-  | nil => rfl
-  | cons _ _ ih => exact ih
+/-- What the caller has after step 0 and `k` further ranges. -/
+def drive (step : Nat → S → Bool × S) : Nat → S → Reached S
+  | 0, s => range step 0 0 s
+  | k + 1, s => andThen (drive step k s) (range step k)
 
-theorem stopped_prefix (n : Nat) (s : α) (suffix : List (Nat → α → Boundary α)) :
-    run (.stop n s) suffix = .stop n s := by
-  induction suffix with
-  | nil => rfl
-  | cons _ _ ih => exact ih
+theorem andThen_assoc (r : Reached S) (f g : Nat → S → Reached S) :
+    andThen (andThen r f) g = andThen r (fun i s => andThen (f i s) g) := by
+  unfold andThen
+  by_cases h : r.1 = true <;> simp [h]
 
-/-- A replacement prefix can contain different proofs. Equality at its
-    boundary suffices for any number of remaining spans. -/
-theorem cutoff (start : Boundary α) (old fresh suffix : List (Nat → α → Boundary α))
-    (same : run start old = run start fresh) :
-    run start (old ++ suffix) = run start (fresh ++ suffix) := by
-  unfold run at *
-  rw [List.foldl_append, List.foldl_append, same]
+theorem plain_add (step : Nat → S → Bool × S) (m n : Nat) :
+    ∀ i s, plain step (m + n) i s = andThen (plain step m i s) (plain step n) := by
+  induction m with
+  | zero => intro i s; simp [plain, andThen]
+  | succ m ih =>
+    intro i s
+    have h : m + 1 + n = (m + n) + 1 := by omega
+    rw [h]
+    simp only [plain, andThen_assoc]
+    congr 1
+    funext j t
+    exact ih j t
 
-/-- Shared evaluation IDs retain ownership independently of the new prefix. -/
-theorem shared_suffix {δ : Type} (old fresh suffix : List δ) (d : δ)
-    (shared : d ∈ suffix) : d ∈ old ++ suffix ∧ d ∈ fresh ++ suffix := by
-  simp [shared]
+theorem plain_one (step : Nat → S → Bool × S) (i : Nat) (s : S) :
+    plain step 1 i s = one step i s := by
+  simp only [plain, andThen]
+  by_cases h : (one step i s).1 = true
+  · simp [h]
+  · have h' : (one step i s).1 = false := by simpa using h
+    simp only [h', Bool.false_eq_true, if_false]
+    rw [← h']
 
-end MzAgents.Span
+theorem range_eq (step : Nat → S → Bool × S) (k : Nat) :
+    range step k = plain step (2 ^ k) := by
+  induction k with
+  | zero => funext i s; exact (plain_one step i s).symm
+  | succ k ih =>
+    funext i s
+    have h : 2 ^ (k + 1) = 2 ^ k + 2 ^ k := by omega
+    rw [h, plain_add]
+    simp only [range, ih]
+
+theorem drive_eq (step : Nat → S → Bool × S) (k : Nat) (s : S) :
+    drive step k s = plain step (2 ^ k) 0 s := by
+  induction k with
+  | zero => exact congrFun (congrFun (range_eq step 0) 0) s
+  | succ k ih =>
+    have h : 2 ^ (k + 1) = 2 ^ k + 2 ^ k := by omega
+    rw [h, plain_add]
+    simp only [drive, ih, range_eq]
+
+/-- A part that did not stop ends at the sum of the widths, so the caller can use its position as the
+next width and that width stays a power of two. -/
+theorem plain_end (step : Nat → S → Bool × S) (n : Nat) :
+    ∀ i s, (plain step n i s).1 = false → (plain step n i s).2.1 = i + n := by
+  induction n with
+  | zero => intro i s _; rfl
+  | succ n ih =>
+    intro i s
+    simp only [plain, andThen]
+    by_cases h : (one step i s).1 = true
+    · simp [h]
+    · have h' : (one step i s).1 = false := by simpa using h
+      simp only [h', Bool.false_eq_true, if_false]
+      intro stopped
+      rw [ih _ _ stopped]
+      simp only [one]
+      omega
+
+theorem next_width (step : Nat → S → Bool × S) (k : Nat) (s : S)
+    (continues : (drive step k s).1 = false) : (drive step k s).2.1 = 2 ^ k := by
+  rw [drive_eq] at continues ⊢
+  simpa using plain_end step (2 ^ k) 0 s continues
+
+end MzAgents.Split

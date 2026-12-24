@@ -344,7 +344,7 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --
 --   LOOKUPS
 --   rows, blocked              read a row or determine source readiness
---   reuse, steps, range_reuse  find saved answers and completed work
+--   reuse, steps               find saved answers
 --   receipts                   find provider answers the caller may see
 --
 -- Other readers can use these outputs too. For instance, witnesses in

@@ -47,11 +47,6 @@ let wire_local_handles = input "local_handles" : ((Ticket, Question), Text);
 let wire_calls = input "calls" : (Ticket, (Question, EdgeInput));
 let wire_step_requests = input "step_requests" : ((Ticket, Question), ());
 
--- A range fixture omits the deadline. Add zero at the boundary so the
--- fixture means a range with no scheduled wake.
-let wire_ranges = input "ranges" : (Ticket, (Question, Span, BoundaryInput, int))
-    | map((t, (q, s, b, gap)) -> (t, (q, s, b, gap, 0)));
-
 -- A declaration and a use have different positions. Keep operation IDs on
 -- the uses. Attach acquisition evidence, provider counts and rules to the
 -- question whose proof will replace them.

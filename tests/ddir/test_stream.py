@@ -1,7 +1,6 @@
 """A partial, malformed or superseded invocation cannot publish any graph facts."""
 
 import asyncio
-from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -141,40 +140,6 @@ def test_bad_stream(damage):
             assert not await db.peek("pending_rows", 13)
 
     asyncio.run(run())
-
-
-@pytest.mark.parametrize("corruption", ["state", "stop", "end", "scope", "child", "gap"])
-def test_reject_disconnected_ranges(corruption):
-    from mz_workflows.sdk.spans import Span
-    from tests.protocol.test_loops import collect
-
-    relay = collect()
-    rows = relay.rows
-    for index, (channel, row) in enumerate(rows):
-        if channel != "span":
-            continue
-        i, h, (s, b) = row.value
-        span = Span(*s)
-        if span.lo != 3 or span.width != 1:
-            continue
-        match corruption:
-            case "state":
-                s = (*s[:-1], "80")
-            case "stop":
-                b = (1, 4, "4")
-            case "end":
-                b = (0, 3, "4")
-            case "scope":
-                s = (*s[:3], "other", *s[4:])
-            case "child":
-                h = "absent"
-            case "gap":
-                b = (0, 0, "")
-        rows[index] = (channel, replace(row, value=(i, h, (s, b))))
-        break
-    else:
-        pytest.fail("missing right leaf")
-    asyncio.run(rejected(relay))
 
 
 def test_blocked_final_cannot_supply_a_result():
@@ -344,17 +309,17 @@ timed_orders = timer.view("app.orders", "id", Row)
 
 
 @timer.loop()
-async def wait_in_leaf(ctx: Ctx, i: int, state: int, inputs: int) -> Stop[int]:
+async def wait_in_step(ctx: Ctx, i: int, state: int, inputs: int) -> Stop[int]:
     await ctx.sleep_until(datetime.fromtimestamp(inputs / 1000, UTC))
     return Stop(state)
 
 
-@timer.workflow(over=timed_orders, uses=[wait_in_leaf])
+@timer.workflow(over=timed_orders, uses=[wait_in_step])
 async def timed_quote(ctx: Ctx, row: Row) -> int:
-    return await ctx.loop(wait_in_leaf, init=1, inputs=row.qty or 0)
+    return await ctx.loop(wait_in_step, init=1, inputs=row.qty or 0)
 
 
-def test_leaf_deadline_survives_staging():
+def test_step_deadline_survives_staging():
     from mz_workflows.protocol import runtime_pb2 as pb
     from tests.protocol.relay import Relay
 
