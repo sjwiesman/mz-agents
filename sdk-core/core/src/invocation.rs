@@ -2,8 +2,9 @@
 //!
 //! Each operation stages facts in `batches` and returns the next transfer. `Idle` means that the
 //! assigned call has ended. A rejected operation has changed nothing. `effects` has the operations
-//! that ask for actions and observations and wait for them.
+//! that ask for actions and observations and wait for them, and `decision` ends a decision.
 
+mod decision;
 mod effects;
 
 use alloc::{
@@ -16,7 +17,8 @@ use alloc::{
 use crate::application::Application;
 use crate::batch::Batches;
 use crate::proto::mz_workflows::host::{
-    AwaitReply, Call, Complete, Idle, Read, Resume, Run, Unwind, closed, output::Transfer, rejected,
+    AwaitReply, Call, Complete, Idle, Read, Resume, Run, Sleep, Unwind, closed, output::Transfer,
+    rejected,
 };
 use crate::proto::mz_workflows_contracts::protocol::{
     End, Fetch, Found, Invoke, Lookup, Reference, Values, end::Outcome, fact::Site, frame::Message,
@@ -74,6 +76,10 @@ struct Scope {
 }
 
 impl Scope {
+    fn is_decision(&self) -> bool {
+        matches!(self.asked.function.kind, Some(Kind::Decision(_)))
+    }
+
     fn resume(&self, value: Option<String>) -> Transfer {
         Transfer::Resume(Resume {
             token: self.token,
@@ -113,6 +119,8 @@ pub struct Invocation {
     pub batches: Batches,
     /// The last token given out. Tokens go on from here in the next job of the session.
     pub last_token: i64,
+    /// The epoch of the assignment, at which every read happens. It is the only clock.
+    read_at_ms: i64,
     stack: Vec<Scope>,
     /// What the runtime has to answer. No callback has control until then.
     question: Option<Question>,
@@ -128,10 +136,11 @@ fn top(stack: &mut [Scope]) -> &mut Scope {
 }
 
 impl Invocation {
-    pub fn new(last_token: i64) -> Self {
+    pub fn new(last_token: i64, read_at_ms: i64) -> Self {
         Self {
             batches: Batches::default(),
             last_token,
+            read_at_ms,
             stack: Vec::new(),
             question: None,
             policy: None,
@@ -145,12 +154,6 @@ impl Invocation {
             .functions
             .get(&invoke.r#fn)
             .ok_or_else(|| protocol_error("the assigned function is unknown"))?;
-        if matches!(function.kind, Some(Kind::Decision(_))) {
-            return Err(Error::Closed(
-                closed::Code::UnsupportedJob,
-                "decisions are not supported",
-            ));
-        }
         let asked = Asked {
             function: function.clone(),
             args: invoke.args,
@@ -222,8 +225,37 @@ impl Invocation {
         self.ask(Site::Lookup(lookup), Question::Answer(asked))
     }
 
+    pub fn clock(&self, token: i64) -> Result<Transfer, Error> {
+        self.timed(token)?;
+        Ok(Transfer::Resume(Resume {
+            token,
+            read_at_ms: Some(self.read_at_ms),
+            ..Default::default()
+        }))
+    }
+
+    /// Go on if the time has come. Otherwise the call ends, and a job at that time runs it again.
+    pub fn sleep(&mut self, sleep: Sleep) -> Result<Transfer, Error> {
+        let scope = self.timed(sleep.token)?;
+        if self.read_at_ms >= sleep.deadline_ms {
+            return Ok(scope.resume(None));
+        }
+        Ok(top(&mut self.stack).stop(Outcome::DeadlineMs(sleep.deadline_ms)))
+    }
+
+    /// The running call, if it can depend on the time. A decision is final, so it cannot.
+    fn timed(&self, token: i64) -> Result<&Scope, Error> {
+        let scope = self.running(token)?;
+        if scope.is_decision() {
+            return Err(not_granted("a decision cannot depend on the clock"));
+        }
+        Ok(scope)
+    }
+
     pub fn complete(&mut self, complete: Complete) -> Result<Transfer, Error> {
-        self.running(complete.token)?;
+        if self.running(complete.token)?.is_decision() {
+            return Err(unexpected("a decision ends with a proposal"));
+        }
         self.end(Outcome::Result(complete.result))
     }
 

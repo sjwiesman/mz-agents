@@ -25,7 +25,7 @@ use crate::proto::mz_workflows::host::{
     Declare, ObserveRequest, PolicyResult, Resume, RunPolicy, Wait, closed, output::Transfer,
 };
 use crate::proto::mz_workflows_contracts::protocol::{
-    Declaration, Fetch, Query, Values, answer::Terminal, fact::Site,
+    Declaration, Fetch, Final, Query, Values, answer::Terminal, end::Outcome, fact::Site,
 };
 use crate::proto::mz_workflows_contracts::{Rules, action::Kind};
 use crate::{Error, inactive, invalid, not_granted, protocol_error, rules, unexpected, values};
@@ -66,9 +66,10 @@ pub(super) struct Policy {
     then: Then,
 }
 
-enum Then {
+pub(super) enum Then {
     Declare(Declaration),
     Ask(Group, Query),
+    Decide(Final),
 }
 
 impl Scope {
@@ -153,7 +154,7 @@ impl Invocation {
             return self.stage(declaration);
         }
         let (name, payload) = (declaration.action.clone(), declaration.payload.clone());
-        Ok(self.run_policy(name, payload, false, Then::Declare(declaration)))
+        Ok(self.run_policy(name, payload, Then::Declare(declaration)))
     }
 
     /// Nothing is asked before a wait.
@@ -228,6 +229,10 @@ impl Invocation {
                 group.queries.push(query);
                 self.ask_group(app, group)
             }
+            Then::Decide(mut proposal) => {
+                proposal.rules = Some(rules);
+                self.end(Outcome::Final(proposal))
+            }
         }
     }
 
@@ -277,7 +282,7 @@ impl Invocation {
             };
             if has_policy {
                 let (name, args) = (query.name.clone(), query.args.clone());
-                return Ok(self.run_policy(name, args, true, Then::Ask(group, query)));
+                return Ok(self.run_policy(name, args, Then::Ask(group, query)));
             }
             group.queries.push(query);
         }
@@ -290,22 +295,18 @@ impl Invocation {
         self.ask(Site::Fetch(fetch), Question::Group(group))
     }
 
-    fn run_policy(
-        &mut self,
-        name: String,
-        payload: String,
-        observation: bool,
-        then: Then,
-    ) -> Transfer {
+    pub(super) fn run_policy(&mut self, name: String, payload: String, then: Then) -> Transfer {
         self.last_token += 1;
         let token = self.last_token;
-        self.policy = Some(Policy { token, then });
-        Transfer::Policy(RunPolicy {
+        let run = RunPolicy {
             token,
             name,
             payload,
-            observation,
-        })
+            observation: matches!(then, Then::Ask(..)),
+            decision: matches!(then, Then::Decide(_)),
+        };
+        self.policy = Some(Policy { token, then });
+        Transfer::Policy(run)
     }
 
     fn stage(&mut self, declaration: Declaration) -> Result<Transfer, Error> {

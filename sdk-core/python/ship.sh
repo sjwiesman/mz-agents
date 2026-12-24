@@ -9,8 +9,4 @@ if [ $# -ne 3 ]; then
     exit 2
 fi
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-python=(uv run --locked --project "$here/../.." python)
-staged=$("${python[@]}" "$here/stage.py")
-export PYTHONPATH="$staged:$here${PYTHONPATH:+:$PYTHONPATH}"
-exec "${python[@]}" -m example.shipping_worker "$@"
+exec "$(dirname "$0")/launch.sh" shipping_worker "$@"

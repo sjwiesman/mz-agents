@@ -262,6 +262,15 @@ fn fields<'a>(of: Option<&'a pb::Type>, schema: &'a pb::Schema) -> Result<Fields
         .collect())
 }
 
+/// Whether the rows of a valid view have this field and it is always text.
+pub fn has_text_field(view: &pb::View, name: &str) -> bool {
+    view.row.as_ref().is_some_and(|row| {
+        fields(row.root.as_ref(), row)
+            .and_then(|fields| check_text(fields.get(name).copied().flatten(), row))
+            .is_ok()
+    })
+}
+
 /// Check the schema of arguments and return their types.
 fn tuple(schema: Option<&pb::Schema>) -> Result<(&pb::Schema, &[pb::Type])> {
     let schema = checked(schema)?;

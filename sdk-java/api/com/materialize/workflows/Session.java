@@ -5,8 +5,10 @@ import com.materialize.workflows.internal.Core;
 import com.materialize.workflows.internal.Transport;
 import com.materialize.workflows.internal.host.Abort;
 import com.materialize.workflows.internal.host.Call;
+import com.materialize.workflows.internal.host.Clock;
 import com.materialize.workflows.internal.host.Closed;
 import com.materialize.workflows.internal.host.Complete;
+import com.materialize.workflows.internal.host.Decide;
 import com.materialize.workflows.internal.host.Declare;
 import com.materialize.workflows.internal.host.Input;
 import com.materialize.workflows.internal.host.Output;
@@ -19,10 +21,15 @@ import com.materialize.workflows.internal.host.Resume;
 import com.materialize.workflows.internal.host.Run;
 import com.materialize.workflows.internal.host.RunPolicy;
 import com.materialize.workflows.internal.host.RunProvider;
+import com.materialize.workflows.internal.host.Sleep;
 import com.materialize.workflows.internal.host.Unwound;
 import com.materialize.workflows.internal.host.Wait;
 import java.io.IOException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -123,7 +130,7 @@ final class Session {
     }
 
     /** Asks the core for something and waits for the answer, which can take nested callbacks and a policy. */
-    private Resume request(Context context, Input input) {
+    private Resume request(Reader context, Input input) {
         Output output = step(input);
         if (output.hasRejected()) {
             if (output.getRejected().getCode() == Rejected.Code.CODE_STOPPED) {
@@ -145,7 +152,7 @@ final class Session {
                     output = step(frame(frame));
                 }
                 case RUN -> output = invoke(output.getRun());
-                case POLICY -> output = decide(output.getPolicy());
+                case POLICY -> output = authorize(output.getPolicy());
                 case RESUME -> {
                     if (output.getResume().getToken() != context.token) {
                         throw defect(output);
@@ -167,21 +174,69 @@ final class Session {
     /** Runs a callback to its end, tells the core and returns its answer. */
     private Output invoke(Run run) {
         Callbacks.Function<?, ?> function = app.callbacks().functions().get(run.getFn());
-        if (function == null) {
-            throw unbound("function " + run.getFn());
+        if (function != null) {
+            var context = new Context(run.getToken());
+            return finish(run, context, () -> complete(run, context, function));
         }
-        return invoke(run, function);
+        Callbacks.Decider<?, ?> decision = app.callbacks().decisions().get(run.getFn());
+        if (decision != null) {
+            return decide(run, decision);
+        }
+        throw unbound("function " + run.getFn());
     }
 
-    private <I, O> Output invoke(Run run, Callbacks.Function<I, O> function) {
-        var context = new Context(run.getToken());
-        String result = null;
+    private static <I, O> Input complete(Run run, Context context, Callbacks.Function<I, O> function)
+            throws EffectUnknownException {
+        I input = function.definition() instanceof Compute
+                ? Json.readArguments(run.getArgs(), function.input())
+                : Json.read(run.getArgs(), function.input());
+        String result = Json.write(function.handler().handle(context, input), function.output());
+        return Input.newBuilder()
+                .setComplete(Complete.newBuilder().setToken(run.getToken()).setResult(result))
+                .build();
+    }
+
+    /** Runs a decision and then its policy, if the core asks for one. That ends the job. */
+    private Output decide(Run run, Callbacks.Decider<?, ?> decision) {
+        var context = new Reader(run.getToken());
+        Output output = finish(run, context, () -> propose(run, context, decision));
+        if (output.hasRejected()) {
+            // The handler has returned, so it cannot catch this and propose something else.
+            throw failed(run.getFn(), rejection(output));
+        }
+        if (!output.hasPolicy()) {
+            return output;
+        }
+        RunPolicy policy = output.getPolicy();
+        if (!policy.getDecision() || !policy.getName().equals(run.getFn()) || decision.policy() == null) {
+            throw defect(output);
+        }
+        return evaluate(policy, decision);
+    }
+
+    private <I, O> Input propose(Run run, Reader context, Callbacks.Decider<I, O> decision) {
+        Proposal<O> proposal = decision.handler().decide(context, Json.read(run.getArgs(), decision.subject()));
+        Class<O> type = decision.definition().output();
+        var end = Decide.newBuilder().setToken(run.getToken()).setResult(Json.write(proposal.result(), type));
+        proposal.otherwise().ifPresent(other -> end.setOtherwise(Json.write(other, type)));
+        proposal.deadline().ifPresent(time -> end.setDeadlineMs(Checks.epochMilliseconds("the deadline", time)));
+        proposal.review().ifPresent(review -> {
+            declared(review.view());
+            var pending = end.getPendingBuilder()
+                    .setSource(review.view().name())
+                    .setAccept(review.accept());
+            review.release().forEach((outcome, result) -> pending.putRelease(outcome, Json.write(result, type)));
+            review.timeout().ifPresent(timeout -> pending.setTimeoutMs(timeout.toMillis()));
+        });
+        return Input.newBuilder().setDecide(end).build();
+    }
+
+    /** Runs a callback, which returns the input that ends it, and tells the core how it ended. */
+    private Output finish(Run run, Reader context, Callable<Input> callback) {
+        Input end = null;
         Throwable thrown = null;
         try {
-            I input = function.definition() instanceof Compute
-                    ? Json.readArguments(run.getArgs(), function.input())
-                    : Json.read(run.getArgs(), function.input());
-            result = Json.write(function.handler().handle(context, input), function.output());
+            end = callback.call();
         } catch (Throwable any) {
             thrown = any;
         }
@@ -209,21 +264,24 @@ final class Session {
         if (thrown != null) {
             throw failed(run.getFn(), thrown);
         }
-        return step(Input.newBuilder()
-                .setComplete(Complete.newBuilder().setToken(run.getToken()).setResult(result))
-                .build());
+        return step(end);
     }
 
     /** Evaluates the policy for a request that the suspended callback has declared. */
-    private Output decide(RunPolicy run) {
-        String what = "the policy of action " + run.getName();
+    private Output authorize(RunPolicy run) {
         Callbacks.Provider<?, ?> provider = app.callbacks().actions().get(run.getName());
-        if (run.getObservation() || provider == null || provider.policy() == null) {
+        if (run.getObservation() || run.getDecision() || provider == null || provider.policy() == null) {
             throw unbound("policy for " + run.getName());
         }
+        return evaluate(run, provider);
+    }
+
+    /** Runs a policy on a fresh decoding, whatever a callback did to its own objects. */
+    private Output evaluate(RunPolicy run, Callbacks.Ruled<?> ruled) {
+        String what = "the policy of " + ruled.definition();
         ByteString rules;
         try {
-            rules = rules(provider, run.getPayload());
+            rules = rules(ruled, run.getPayload());
         } catch (Throwable thrown) {
             throw failed(what, thrown);
         }
@@ -237,9 +295,8 @@ final class Session {
         return output;
     }
 
-    private static <T> ByteString rules(Callbacks.Provider<T, ?> provider, String payload) {
-        T target = Json.read(payload, provider.definition().target());
-        return Export.rules(provider.rules(target)).toByteString();
+    private static <T> ByteString rules(Callbacks.Ruled<T> ruled, String payload) {
+        return Export.rules(ruled.rules(Json.read(payload, ruled.subject()))).toByteString();
     }
 
     /** Runs the handler of an action and reports how it ended. The core decides what that means. */
@@ -412,20 +469,41 @@ final class Session {
         return Input.newBuilder().setFrame(frame).build();
     }
 
-    /** What one callback can do. The core checks its token and its grants. */
-    private final class Context implements WorkflowContext {
-        private final long token;
+    /** Rejects a definition that only shares its name with one of the application. */
+    private void declared(Definition definition) {
+        if (!app.definition().contains(definition)) {
+            throw new IllegalArgumentException(
+                    app.definition() + ": this " + definition + " is not part of it. Use the constant that it declares");
+        }
+    }
+
+    /**
+     * What a decision can do. The core checks its token and its grants. It has a class of its own, so a
+     * cast cannot turn it into a {@link WorkflowContext}.
+     */
+    private class Reader implements ReadContext {
+        final long token;
 
         /** The core has asked this callback to unwind. */
-        private boolean stopped;
+        boolean stopped;
 
-        Context(long token) {
+        Reader(long token) {
             this.token = token;
+        }
+
+        final void usable() {
+            if (Thread.currentThread() != owner) {
+                throw new IllegalStateException("only the thread that runs a handler can use its context");
+            }
+            if (over || stopped) {
+                throw new Stop();
+            }
         }
 
         @Override
         public <R> Optional<R> read(View<R> view, String key) {
-            usable(view);
+            usable();
+            declared(view);
             if (!Checks.unicode(key)) {
                 throw new IllegalArgumentException(view + ": a key is valid Unicode");
             }
@@ -433,31 +511,63 @@ final class Session {
             Resume answer = request(this, Input.newBuilder().setRead(read).build());
             return answer.hasValue() ? Optional.of(Json.read(answer.getValue(), view.row())) : Optional.empty();
         }
+    }
+
+    /** What a workflow or compute can do. */
+    private final class Context extends Reader implements WorkflowContext {
+        Context(long token) {
+            super(token);
+        }
 
         @Override
         public <I, O> O call(Compute<I, O> compute, I input) {
-            usable(compute);
+            return ask(compute, input, false);
+        }
+
+        @Override
+        public <I, O> O freeze(Compute<I, O> compute, I input) {
+            return ask(compute, input, true);
+        }
+
+        private <I, O> O ask(Compute<I, O> compute, I input, boolean freeze) {
+            usable();
+            declared(compute);
             var call = Call.newBuilder()
                     .setToken(token)
                     .setFn(compute.name())
-                    .setArgs(Json.writeArguments(input, compute.input()));
+                    .setArgs(Json.writeArguments(input, compute.input()))
+                    .setFreeze(freeze);
             return Json.read(request(this, Input.newBuilder().setCall(call).build()).getValue(), compute.output());
         }
 
         @Override
         public <T, R> Effect<R> commit(Action<T, R> action, T target) {
-            usable(action);
+            usable();
+            declared(action);
             var declare = Declare.newBuilder()
                     .setToken(token)
                     .setAction(action.name())
                     .setTarget(Json.write(target, action.target()));
             long handle = request(this, Input.newBuilder().setDeclare(declare).build()).getHandle();
-            return () -> await(action, handle);
+            return new Requested<>(this, action.receipt(), handle);
         }
 
-        private <R> R await(Action<?, R> action, long handle) throws EffectRefusedException, EffectUnknownException {
-            usable(action);
-            var wait = Wait.newBuilder().setToken(token).addHandles(handle);
+        @Override
+        public <R> List<R> awaitAll(List<? extends Effect<? extends R>> effects)
+                throws EffectRefusedException, EffectUnknownException {
+            usable();
+            var wait = Wait.newBuilder().setToken(token);
+            var receipts = new ArrayList<Class<? extends R>>();
+            for (Effect<? extends R> effect : effects) {
+                if (!(effect instanceof Requested<? extends R> request) || request.context() != this) {
+                    throw new IllegalArgumentException("an effect belongs to the invocation that committed it");
+                }
+                wait.addHandles(request.handle());
+                receipts.add(request.receipt());
+            }
+            if (receipts.isEmpty()) {
+                return List.of();
+            }
             Resume answer = request(this, Input.newBuilder().setWait(wait).build());
             if (answer.hasRefusal()) {
                 throw new EffectRefusedException(answer.getRefusal());
@@ -465,20 +575,36 @@ final class Session {
             if (answer.hasUnknown()) {
                 throw new EffectUnknownException(answer.getUnknown());
             }
-            return Json.read(answer.getResults(0), action.receipt());
+            var results = new ArrayList<R>();
+            for (int i = 0; i < receipts.size(); i++) {
+                results.add(Json.read(answer.getResults(i), receipts.get(i)));
+            }
+            return List.copyOf(results);
         }
 
-        private void usable(Definition definition) {
-            if (Thread.currentThread() != owner) {
-                throw new IllegalStateException("only the thread that runs a handler can use its context");
-            }
-            if (over || stopped) {
-                throw new Stop();
-            }
-            if (!app.definition().contains(definition)) {
-                throw new IllegalArgumentException(
-                        app.definition() + ": this " + definition + " is not part of it. Use the constant that it declares");
-            }
+        @Override
+        public Instant readAt() {
+            usable();
+            var clock = Clock.newBuilder().setToken(token);
+            return Instant.ofEpochMilli(
+                    request(this, Input.newBuilder().setClock(clock).build()).getReadAtMs());
+        }
+
+        @Override
+        public void sleepUntil(Instant time) {
+            usable();
+            var sleep = Sleep.newBuilder()
+                    .setToken(token)
+                    .setDeadlineMs(Checks.epochMilliseconds("the time to sleep until", time));
+            request(this, Input.newBuilder().setSleep(sleep).build());
+        }
+    }
+
+    /** A request under the handle that the core gave it. The core remembers the outcome for a repeated await. */
+    private record Requested<R>(Context context, Class<R> receipt, long handle) implements Effect<R> {
+        @Override
+        public R await() throws EffectRefusedException, EffectUnknownException {
+            return context.<R>awaitAll(List.of(this)).getFirst();
         }
     }
 }

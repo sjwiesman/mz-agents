@@ -71,6 +71,18 @@ final class CompileTest {
                     return "";
                 }
 
+                public record Vote(String outcome) {}
+
+                static final View<Vote> VOTES = View.of("app.votes", Vote.class, "id");
+
+                static final Decision<Order, String> CLAIM =
+                        Decision.builder("claim", ORDERS, String.class).reads(VOTES).limitedBy(TRUCKS).build();
+
+                static Proposal<String> decide(ReadContext ctx, Order order) {
+                    /* decide */
+                    return Proposal.of("won").otherwise("lost");
+                }
+
                 static void provide(ActionContext request, Order order) {
                     /* provide */
                 }
@@ -84,6 +96,31 @@ final class CompileTest {
         accepts(tests, "a charge bound to a service", "bind", "app.bind(CHARGE).apply(payments::charge);");
         accepts(tests, "typed results", "run",
                 "long price = ctx.call(QUOTE, order); long rate = ctx.read(RATES, order.zone()).orElseThrow().price();");
+        accepts(tests, "time, a frozen answer and a grouped wait", "run",
+                "ctx.sleepUntil(ctx.readAt().plusSeconds(60)); long agreed = ctx.freeze(QUOTE, order); "
+                        + "List<String> trucks = ctx.awaitAll(List.of(ctx.commit(BOOK, order), ctx.commit(BOOK, order)));");
+        accepts(tests, "a wait for different receipts", "run",
+                "var truck = ctx.commit(BOOK, order); var paid = ctx.commit(CHARGE, payment); "
+                        + "ctx.awaitAll(List.of(truck, paid)); String number = truck.await();");
+        accepts(tests, "a decision bound with its rules", "bind",
+                "app.bind(CLAIM).rules(order -> List.of(TRUCKS.take(\"all\", order.boxes()))).handle(Consumer::decide);");
+        accepts(tests, "a proposal with a review", "decide",
+                "Proposal<String> reviewed = Proposal.of(\"won\").otherwise(\"lost\").deadline(java.time.Instant.EPOCH)"
+                        + ".review(Review.of(VOTES, \"approved\", java.util.Map.of(\"expired\", \"late\"))"
+                        + ".timeout(Duration.ofHours(1)));");
+
+        rejects(tests, "a commit in a decision", "decide", "ctx.commit(BOOK, order);", ABSENT);
+        rejects(tests, "a call in a decision", "decide", "ctx.call(QUOTE, order);", ABSENT);
+        rejects(tests, "the clock in a decision", "decide", "ctx.readAt();", ABSENT);
+        rejects(tests, "a sleep in a decision", "decide", "ctx.sleepUntil(java.time.Instant.EPOCH);", ABSENT);
+        rejects(tests, "another result of the wrong type", "decide", "Proposal.of(\"won\").otherwise(1L);", INCOMPATIBLE);
+        rejects(tests, "a decision with the wrong result", "bind",
+                "app.bind(CLAIM).handle((ctx, order) -> Proposal.of(1L));", INCOMPATIBLE);
+        rejects(tests, "a decision listed as a compute", "declare", "workflow.calls(CLAIM);", MISMATCH);
+        rejects(tests, "a decision that commits", "declare",
+                "Decision.builder(\"d\", ORDERS, String.class).commits(BOOK);", ABSENT);
+        rejects(tests, "grouped receipts used as another type", "run",
+                "List<String> ids = ctx.awaitAll(List.of(ctx.commit(CHARGE, payment)));", INCOMPATIBLE);
 
         rejects(tests, "a commit with the wrong target", "run", "ctx.commit(CHARGE, order);", MISMATCH);
         rejects(tests, "a receipt used as another type", "run",

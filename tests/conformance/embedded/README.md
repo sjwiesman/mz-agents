@@ -52,3 +52,9 @@ The check starts `sdk-core/python/run.sh` and `sdk-java/run.sh` from the reposit
 - exits with another status after any other close or a fatal error
 
 A worker has 120 seconds to start, because its first run can compile host code. The recorded exchange, a changed output and the exit after a shutdown have 30 seconds each. The check kills the process group of the worker and drops the database when it passes, fails or is interrupted.
+
+Run `uv run --locked python -m tests.conformance.embedded.paired` after building both SDKs.
+Each SDK exports its own reminders application. The check compares the artifacts, starts both
+workers, suspends on a deadline in one, and replays in the other. It checks the pinned time and
+compares each worker's decision and pool request with the expected wire frames. This check uses
+a scripted peer and needs no database.

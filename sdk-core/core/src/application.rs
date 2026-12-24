@@ -42,6 +42,12 @@ impl Application {
         })
     }
 
+    pub fn view(&self, name: &str) -> Option<&pb::View> {
+        let views = &self.declarations.views;
+        let at = views.binary_search_by(|view| view.name.as_str().cmp(name));
+        at.ok().map(|at| &views[at])
+    }
+
     pub fn action(&self, name: &str) -> Option<&pb::Action> {
         let actions = &self.declarations.actions;
         let at = actions.binary_search_by(|action| action.name.as_str().cmp(name));

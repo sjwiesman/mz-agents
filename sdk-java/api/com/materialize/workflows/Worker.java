@@ -59,6 +59,7 @@ public final class Worker implements AutoCloseable {
                     Json.check(compute + ": output", compute.outputType());
                 }
                 case Workflow<?, ?> workflow -> Json.check(workflow + ": output", workflow.outputType());
+                case Decision<?, ?> decision -> Json.check(decision + ": output", decision.outputType());
                 case View<?> _, Pool _, Action<?, ?> _ -> throw new AssertionError(function);
             }
         }

@@ -57,6 +57,7 @@ jobs:
           eval "$(bash scripts/build_ddir.sh --release)"
           uv run --locked python -m tests.conformance.embedded.check
           uv run --locked python -m tests.conformance.embedded.mixed sdk-java/build/tests/shipping.pb
+          uv run --locked python -m tests.conformance.embedded.paired
 
   ddir:
     runs-on: ubuntu-latest

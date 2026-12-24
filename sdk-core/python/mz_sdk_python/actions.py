@@ -17,7 +17,7 @@ from pydantic import TypeAdapter
 from mz_workflows_contracts import rules_pb2
 
 from .codec import encode
-from .declarations import Action, Take
+from .declarations import Action, Pool, Take
 
 log = logging.getLogger(__name__)
 
@@ -79,14 +79,8 @@ class BoundAction[T, R]:
         """Evaluate the policy on a target of its own, and return serialized Rules."""
         if self.policy is None:
             raise LookupError(f"action {self.action.name} has no policy")
-        found = rules_pb2.Rules()
-        for take in self.policy(self.target.validate_json(payload, strict=True)):
-            # The artifact does not say which pools an action uses, so the core cannot check this.
-            if take.pool not in self.action.limited_by:
-                raise ValueError(f"action {self.action.name}: limited_by does not list pool {take.pool.name}")
-            units = rules_pb2.Amount(constant=take.units)
-            found.rules.add(take=rules_pb2.Take(pool=take.pool.name, key=take.key, units=units))
-        return found.SerializeToString(deterministic=True)
+        takes = self.policy(self.target.validate_json(payload, strict=True))
+        return serialize_rules(f"action {self.action.name}", takes, self.action.limited_by)
 
     def perform(self, run: pb.RunProvider) -> pb.ProviderResult:
         """Run the handler that the core chose, and wait for it no longer than the core allows."""
@@ -133,6 +127,18 @@ class BoundAction[T, R]:
         except Exception:
             log.exception("Action %s returned an invalid receipt", self.action.name)
             return pb.ProviderResult(invalid=True)
+
+
+def serialize_rules(where: str, takes: Iterable[Take], limited_by: tuple[Pool, ...]) -> bytes:
+    """Turn what a policy returns into serialized Rules."""
+    found = rules_pb2.Rules()
+    for take in takes:
+        # The artifact does not say which pools a policy uses, so the core cannot check this.
+        if take.pool not in limited_by:
+            raise ValueError(f"{where}: limited_by does not list pool {take.pool.name}")
+        units = rules_pb2.Amount(constant=take.units)
+        found.rules.add(take=rules_pb2.Take(pool=take.pool.name, key=take.key, units=units))
+    return found.SerializeToString(deterministic=True)
 
 
 def require_plain(body: Callable) -> None:

@@ -1,0 +1,165 @@
+package com.materialize.workflows;
+
+import java.util.List;
+import java.util.TreeMap;
+
+/**
+ * Decides each row of a view once. The result never changes, even if the row does or goes away. To decide
+ * again, use a new key. Use a {@link Workflow} if later changes should revise the result.
+ *
+ * {@snippet :
+ * static final Decision<Request, String> CLAIM =
+ *         Decision.builder("claim", REQUESTS, String.class).limitedBy(SEATS).build();
+ * }
+ *
+ * <p>The code is bound in each application with {@link Application.Builder#bind(Decision)}. It can only
+ * read, and returns a {@link Proposal}. The result and everything that its rules take become final together.
+ *
+ * @param <I> the row to decide
+ * @param <O> the result
+ */
+public final class Decision<I, O> implements Definition {
+    private final String name;
+    private final View<I> over;
+    private final Class<O> output;
+    private final ValueType outputType;
+    private final Grants grants;
+    private final List<Pool> pools;
+    private final boolean waits;
+
+    private Decision(Builder<I, O> from) {
+        name = from.name;
+        over = from.over;
+        if (over == null) {
+            throw new IllegalArgumentException(this + ": a view is required. Is a constant used before it is set?");
+        }
+        output = from.output;
+        outputType = ValueType.of(this + ": output", output);
+        grants = from.grants.build();
+        pools = List.copyOf(from.pools.values());
+        waits = from.waits;
+        if (waits && pools.isEmpty()) {
+            throw new IllegalArgumentException(this + ": declare limitedBy to wait for room");
+        }
+    }
+
+    /**
+     * Starts a definition.
+     *
+     * @param name the portable name, which no workflow or compute of the application shares
+     * @param over the view whose rows start it. To read other rows of it, list it in reads too
+     * @param output a public record or a scalar
+     * @param <I> the row to decide
+     * @param <O> the result
+     * @return a builder
+     */
+    public static <I, O> Builder<I, O> builder(String name, View<I> over, Class<O> output) {
+        return new Builder<>(name, over, output);
+    }
+
+    @Override
+    public String name() {
+        return name;
+    }
+
+    View<I> over() {
+        return over;
+    }
+
+    Class<O> output() {
+        return output;
+    }
+
+    ValueType outputType() {
+        return outputType;
+    }
+
+    Grants grants() {
+        return grants;
+    }
+
+    /** The pools that a policy can name. A decision has a policy exactly if it lists a pool. */
+    List<Pool> pools() {
+        return pools;
+    }
+
+    boolean waits() {
+        return waits;
+    }
+
+    @Override
+    public String toString() {
+        return "decision " + name;
+    }
+
+    /**
+     * Collects the options of a decision.
+     *
+     * @param <I> the row to decide
+     * @param <O> the result
+     */
+    public static final class Builder<I, O> {
+        private final String name;
+        private final View<I> over;
+        private final Class<O> output;
+        private final Grants.Builder grants;
+        private final TreeMap<String, Pool> pools = new TreeMap<>(Checks.CODE_POINTS);
+        private boolean waits;
+
+        private Builder(String name, View<I> over, Class<O> output) {
+            this.name = Checks.name("decision", name);
+            this.over = over;
+            this.output = output;
+            this.grants = new Grants.Builder("decision " + name);
+        }
+
+        /**
+         * Grants reads of these views.
+         *
+         * @param views what the handler passes to {@link ReadContext#read}, and the view of a {@link Review}
+         * @return this builder
+         */
+        public Builder<I, O> reads(View<?>... views) {
+            grants.reads(views);
+            return this;
+        }
+
+        /**
+         * Declares that the result takes from these pools. Each application then binds
+         * {@link Application.DecisionBinding#rules}, which can name no other pool, and each proposal says
+         * what to publish {@linkplain Proposal#otherwise(Object) otherwise}.
+         *
+         * @param first a pool
+         * @param more further pools
+         * @return this builder
+         */
+        public Builder<I, O> limitedBy(Pool first, Pool... more) {
+            Checks.add("decision " + name, pools, first);
+            for (Pool pool : more) {
+                Checks.add("decision " + name, pools, pool);
+            }
+            return this;
+        }
+
+        /**
+         * Waits in line if a pool is short. By default the other result is published at once. Give the
+         * proposal a {@linkplain Proposal#deadline(java.time.Instant) deadline} to limit the wait.
+         *
+         * @return this builder
+         */
+        public Builder<I, O> waitForRoom() {
+            waits = true;
+            return this;
+        }
+
+        /**
+         * Checks the options.
+         *
+         * @return the definition, which later changes to this builder do not affect
+         * @throws IllegalArgumentException if a type has no portable form or it waits without a pool
+         */
+        public Decision<I, O> build() {
+            return new Decision<>(this);
+        }
+    }
+}

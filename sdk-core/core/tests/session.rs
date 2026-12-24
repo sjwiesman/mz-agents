@@ -3,6 +3,8 @@
 use mz_sdk_core::Session;
 use prost::Message as _;
 
+#[path = "session/decision.rs"]
+mod decision;
 #[path = "session/effects.rs"]
 mod effects;
 #[path = "session/provider.rs"]
@@ -504,7 +506,8 @@ fn a_rejected_input_changes_nothing() {
     host.rejects(unwound(1), 1, UnexpectedInput);
     host.step(receive(&invoke("root", "{}")));
 
-    let unknown_operation = b"\x7a\x00";
+    // Field 1000 is far above the known operations.
+    let unknown_operation = b"\xc2\x3e\x00";
     for raw in [&b""[..], b"\xff", unknown_operation] {
         let (frames, transfer) = decode(&host.0.step(raw));
         assert!(frames.is_empty());
@@ -597,7 +600,7 @@ fn a_bad_reply_ends_the_job() {
 
 #[test]
 fn a_bad_assignment_ends_the_session() {
-    use closed::Code::{ProtocolError, UnsupportedJob};
+    use closed::Code::ProtocolError;
     let unassigned = |assignment| Frame {
         assignment,
         ..invoke("root", "{}")
@@ -614,7 +617,6 @@ fn a_bad_assignment_ends_the_session() {
     }
     Host::open().closes(Operation::Frame(b"\xff".into()), ProtocolError, false);
     Host::open().closes(receive(&invoke("other", "{}")), ProtocolError, true);
-    Host::open().closes(receive(&invoke("made", "{}")), UnsupportedJob, true);
     let act = pinned(Message::Act(Act::default()));
     Host::open().closes(receive(&act), ProtocolError, true);
 }

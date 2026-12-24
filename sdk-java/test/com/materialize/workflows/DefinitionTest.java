@@ -7,6 +7,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import shipping.Shipping;
 
 /** What a definition rejects, and what an application exports. */
@@ -39,6 +40,47 @@ public final class DefinitionTest {
         tests.test("one name has one definition", DefinitionTest::conflicts);
         tests.test("a definition does not change with its builder", DefinitionTest::immutable);
         tests.test("names sort by code point", DefinitionTest::order);
+        tests.test("a decision exports its reads, rules and pools", DefinitionTest::decision);
+        tests.test("a decision and its review are checked", DefinitionTest::invalidDecisions);
+    }
+
+    public record Vote(String outcome) {}
+
+    private static final View<Vote> VOTES = View.of("app.votes", Vote.class, "admission");
+
+    private static void decision() {
+        var claim = Decision.builder("claim", Shipping.ORDERS, String.class).reads(VOTES);
+        String plain = ApplicationDefinition.of("b", claim.build()).toJson();
+        String function = "{\"name\":\"claim\",\"decision\":{\"over\":\"app.orders\"%s},"
+                + "\"result\":{\"root\":{\"text\":{}}},\"views\":[\"app.votes\"]}";
+        contains(plain, function.formatted(""));
+
+        String ruled = ApplicationDefinition.of("b", claim.limitedBy(Shipping.TRUCKS).build()).toJson();
+        contains(ruled, function.formatted(",\"rules\":{\"reserve_after_ms\":0}"));
+        contains(ruled, "\"pools\":[{\"name\":\"trucks\",\"fixed\":5}]");
+        contains(ruled, "{\"name\":\"app.orders\"");
+
+        String waiting = ApplicationDefinition.of("b", claim.waitForRoom().build()).toJson();
+        contains(waiting, function.formatted(",\"rules\":{\"wait\":true,\"reserve_after_ms\":0}"));
+    }
+
+    private static void contains(String json, String part) {
+        if (!json.contains(part)) {
+            throw new AssertionError(part + " is not in " + json);
+        }
+    }
+
+    private static void invalidDecisions() {
+        var type = IllegalArgumentException.class;
+        var claim = Decision.builder("claim", Shipping.ORDERS, String.class);
+        fails(type, "declare limitedBy to wait", () -> claim.waitForRoom().build());
+        fails(type, "a view is required", () -> Decision.builder("d", null, String.class).build());
+
+        fails(type, "needs a text field outcome", () -> Review.of(Shipping.RATES, "yes", Map.of("no", "no")));
+        fails(type, "cannot both accept and release", () -> Review.of(VOTES, "yes", Map.of("yes", "no")));
+        var review = Review.of(VOTES, "yes", Map.of("no", "no"));
+        fails(type, "a timeout needs a result for expired", () -> review.timeout(Duration.ofHours(1)));
+        fails(type, "must be whole milliseconds", () -> review.timeout(Duration.ZERO));
     }
 
     private static void export() {

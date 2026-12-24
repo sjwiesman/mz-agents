@@ -11,11 +11,11 @@ use super::*;
 
 pub const ORDER: &str = r#"{"boxes":2,"id":"o1"}"#;
 
-fn of(kind: Shape) -> contracts::Type {
+pub fn of(kind: Shape) -> contracts::Type {
     contracts::Type { kind: Some(kind) }
 }
 
-fn text() -> contracts::Type {
+pub fn text() -> contracts::Type {
     of(Shape::Text(Default::default()))
 }
 
@@ -23,7 +23,7 @@ fn integer() -> contracts::Type {
     of(Shape::Integer(Default::default()))
 }
 
-fn record(fields: &[(&str, contracts::Type)]) -> contracts::Type {
+pub fn record(fields: &[(&str, contracts::Type)]) -> contracts::Type {
     let fields = fields.iter().map(|(name, of)| contracts::Field {
         name: (*name).into(),
         r#type: Some(of.clone()),
@@ -33,7 +33,7 @@ fn record(fields: &[(&str, contracts::Type)]) -> contracts::Type {
     }))
 }
 
-fn schema(root: contracts::Type) -> Option<contracts::Schema> {
+pub fn schema(root: contracts::Type) -> Option<contracts::Schema> {
     Some(contracts::Schema {
         root: Some(root),
         definitions: vec![],
@@ -169,7 +169,7 @@ fn start() -> Host {
     host
 }
 
-fn commit(token: i64, action: &str, target: &str) -> Operation {
+pub fn commit(token: i64, action: &str, target: &str) -> Operation {
     Operation::Declare(Declare {
         token,
         action: action.into(),
@@ -207,7 +207,7 @@ fn pause(token: i64) -> Operation {
     Operation::Pause(Pause { token })
 }
 
-fn answer_policy(token: i64, rules: &contracts::Rules) -> Operation {
+pub fn answer_policy(token: i64, rules: &contracts::Rules) -> Operation {
     let rules = rules.encode_to_vec();
     Operation::PolicyResult(PolicyResult { token, rules })
 }
@@ -218,6 +218,7 @@ fn policy(token: i64, name: &str, payload: &str, observation: bool) -> Transfer 
         name: name.into(),
         payload: payload.into(),
         observation,
+        decision: false,
     })
 }
 
@@ -278,7 +279,7 @@ fn answers(actions: Vec<Option<Terminal>>, observations: Vec<Option<Terminal>>) 
 }
 
 /// Rules that take these units, one rule term for each.
-fn take(units: &[i64]) -> contracts::Rules {
+pub fn take(units: &[i64]) -> contracts::Rules {
     let terms = units.iter().map(|&times| contracts::Term {
         times,
         value: Some(contracts::term::Value::Used(contracts::Balance {

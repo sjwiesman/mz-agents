@@ -66,6 +66,7 @@ public final class Application {
         private final ApplicationDefinition definition;
         private final Map<Definition, ActionBinding<?, ?>> actions = new IdentityHashMap<>();
         private final Map<Definition, FunctionBinding<?, ?>> functions = new IdentityHashMap<>();
+        private final Map<Definition, DecisionBinding<?, ?>> decisions = new IdentityHashMap<>();
 
         private Builder(ApplicationDefinition definition) {
             this.definition = definition;
@@ -115,6 +116,21 @@ public final class Application {
         }
 
         /**
+         * Binds the code of a decision.
+         *
+         * @param decision a decision of this application
+         * @param <I> the row to decide
+         * @param <O> the result
+         * @return where to put its handler and its rules
+         * @throws IllegalArgumentException if the application does not have this definition
+         */
+        @SuppressWarnings("unchecked") // The map has the binding of a decision under that decision.
+        public <I, O> DecisionBinding<I, O> bind(Decision<I, O> decision) {
+            known(decision);
+            return (DecisionBinding<I, O>) decisions.computeIfAbsent(decision, _ -> new DecisionBinding<>(decision));
+        }
+
+        /**
          * Checks that everything has the code it needs.
          *
          * @return the application, which later changes to this builder do not affect
@@ -123,7 +139,14 @@ public final class Application {
         public Application build() {
             var problems = new ArrayList<String>();
             var boundFunctions = new HashMap<String, Callbacks.Function<?, ?>>();
+            var boundDecisions = new HashMap<String, Callbacks.Decider<?, ?>>();
             for (Definition function : definition.functions()) {
+                if (function instanceof Decision<?, ?> decision) {
+                    DecisionBinding<?, ?> binding = bind(decision);
+                    binding.check(problems);
+                    boundDecisions.put(decision.name(), binding.callback());
+                    continue;
+                }
                 FunctionBinding<?, ?> binding = functions.get(function);
                 if (binding == null || binding.handler == null) {
                     problems.add(function + " needs handle");
@@ -140,7 +163,7 @@ public final class Application {
             if (!problems.isEmpty()) {
                 throw new IllegalStateException(definition + ": " + String.join(", ", problems));
             }
-            return new Application(definition, new Callbacks(boundFunctions, boundActions));
+            return new Application(definition, new Callbacks(boundFunctions, boundDecisions, boundActions));
         }
 
         @SuppressWarnings("unchecked") // The map has the binding of a function under that function.
@@ -188,6 +211,63 @@ public final class Application {
 
         private Callbacks.Function<I, O> callback() {
             return new Callbacks.Function<>(definition, input, output, handler);
+        }
+    }
+
+    /**
+     * The code of a decision. Set {@link #handle}, and {@link #rules} exactly if the definition has
+     * limitedBy. The order does not matter.
+     *
+     * @param <I> the row to decide
+     * @param <O> the result
+     */
+    public static final class DecisionBinding<I, O> {
+        private final Decision<I, O> definition;
+        private DecisionHandler<I, O> handler;
+        private Policy<I> policy;
+
+        private DecisionBinding(Decision<I, O> definition) {
+            this.definition = definition;
+        }
+
+        /**
+         * Sets the code to run.
+         *
+         * @param handler a deterministic function that only reads
+         * @return this binding
+         * @throws IllegalStateException if it is set already
+         */
+        public DecisionBinding<I, O> handle(DecisionHandler<I, O> handler) {
+            this.handler = once(definition, "handle", this.handler, handler);
+            return this;
+        }
+
+        /**
+         * Sets the policy of a decision. It judges the row that the handler got, and not the proposal.
+         *
+         * @param policy says what each row takes
+         * @return this binding
+         * @throws IllegalStateException if it is set already or the definition has no limitedBy
+         */
+        public DecisionBinding<I, O> rules(Policy<I> policy) {
+            if (definition.pools().isEmpty()) {
+                throw new IllegalStateException(definition + ": declare limitedBy to bind rules");
+            }
+            this.policy = once(definition, "rules", this.policy, policy);
+            return this;
+        }
+
+        private void check(List<String> problems) {
+            if (handler == null) {
+                problems.add(definition + " needs handle");
+            }
+            if (policy == null && !definition.pools().isEmpty()) {
+                problems.add(definition + " needs rules");
+            }
+        }
+
+        private Callbacks.Decider<I, O> callback() {
+            return new Callbacks.Decider<>(definition, handler, policy);
         }
     }
 

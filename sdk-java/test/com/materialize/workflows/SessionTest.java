@@ -13,8 +13,10 @@ import com.materialize.workflows.internal.Transport;
 import com.materialize.workflows.internal.host.Abort;
 import com.materialize.workflows.internal.host.AwaitReply;
 import com.materialize.workflows.internal.host.Call;
+import com.materialize.workflows.internal.host.Clock;
 import com.materialize.workflows.internal.host.Closed;
 import com.materialize.workflows.internal.host.Complete;
+import com.materialize.workflows.internal.host.Decide;
 import com.materialize.workflows.internal.host.Declare;
 import com.materialize.workflows.internal.host.Idle;
 import com.materialize.workflows.internal.host.Input;
@@ -28,15 +30,18 @@ import com.materialize.workflows.internal.host.Resume;
 import com.materialize.workflows.internal.host.Run;
 import com.materialize.workflows.internal.host.RunPolicy;
 import com.materialize.workflows.internal.host.RunProvider;
+import com.materialize.workflows.internal.host.Sleep;
 import com.materialize.workflows.internal.host.Unwind;
 import com.materialize.workflows.internal.host.Unwound;
 import com.materialize.workflows.internal.host.Wait;
 import java.io.IOException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import mz_workflows_contracts.RulesOuterClass;
@@ -97,6 +102,14 @@ final class SessionTest {
         tests.test("a missing receipt unwinds the workflow", SessionTest::pending);
         tests.test("an invented unknown outcome is a failure", SessionTest::invented);
         tests.test("a policy that fails or is rejected ends the session", SessionTest::policies);
+        tests.test("time comes from the assignment, and a later time unwinds", SessionTest::time);
+        tests.test("a frozen call says so", SessionTest::freeze);
+        tests.test("a grouped wait keeps the order of its list", SessionTest::grouped);
+        tests.test("a grouped wait is refused or pauses as one", SessionTest::groupedFailures);
+        tests.test("a decision ends with its proposal", SessionTest::decided);
+        tests.test("a decision runs its policy on the original row", SessionTest::ruled);
+        tests.test("a suspended decision proposes nothing", SessionTest::undecided);
+        tests.test("a rejected proposal or policy ends the session", SessionTest::undecidable);
         tests.test("each end of an action handler has its own event", SessionTest::events);
         tests.test("a timeout interrupts the handler", SessionTest::timeout);
         tests.test("a cancellation interrupts the handler and reports nothing", SessionTest::abandoned);
@@ -120,6 +133,12 @@ final class SessionTest {
         Script receive(String frame, Output output) {
             incoming.add(ByteString.copyFromUtf8(frame));
             return on(Input.newBuilder().setFrame(ByteString.copyFromUtf8(frame)).build(), output);
+        }
+
+        /** Continues with the steps of another script, which has no frames of its own. */
+        Script then(Script rest) {
+            steps.addAll(rest.steps);
+            return this;
         }
 
         Script lose(IOException problem) {
@@ -444,6 +463,234 @@ final class SessionTest {
                 "the policy of action book failed",
                 () -> invalid.run(unbooked(SessionTest::trucks)));
         invalid.done();
+    }
+
+    /** A job of the total workflow with this code. */
+    private static Script total(Script script) {
+        return new Script().receive("invoke", start(1, "total", "{\"zone\": \"West\"}")).then(script);
+    }
+
+    private static void time() throws Exception {
+        var app = app((_, _) -> 1L, (ctx, _) -> {
+            var now = ctx.readAt();
+            equal(Instant.ofEpochMilli(5_000), now);
+            fails(IllegalArgumentException.class, "out of range", () -> ctx.sleepUntil(Instant.MAX));
+            ctx.sleepUntil(now);
+            // A part of a millisecond rounds up, so the handler never goes on early.
+            ctx.sleepUntil(now.plusNanos(1));
+            return 7L;
+        });
+        var clock = Input.newBuilder().setClock(Clock.newBuilder().setToken(1)).build();
+        var due = answer(Resume.newBuilder());
+        total(new Script()
+                        .on(clock, answer(Resume.newBuilder().setReadAtMs(5_000)))
+                        .on(sleep(5_000), due)
+                        .on(sleep(5_001), due)
+                        .on(complete(1, "7"), IDLE)
+                        .on(CANCEL, CLOSED))
+                .run(app);
+        total(new Script()
+                        .on(clock, answer(Resume.newBuilder().setReadAtMs(5_000)))
+                        .on(sleep(5_000), due)
+                        .on(sleep(5_001), unwind(1))
+                        .on(unwound(1), IDLE)
+                        .on(CANCEL, CLOSED))
+                .run(app);
+    }
+
+    private static void freeze() throws Exception {
+        var frozen = Input.newBuilder().setCall(ASK.getCall().toBuilder().setFreeze(true)).build();
+        total(new Script().on(frozen, resume(1, "4")).on(complete(1, "4"), IDLE).on(CANCEL, CLOSED))
+                .run(app((_, _) -> 1L, (ctx, order) -> ctx.freeze(PRICE, order.zone())));
+    }
+
+    private static final Action<String, String> NOTE =
+            Action.builder("note", String.class, String.class).key(Key.self()).build();
+    private static final Workflow<Traces.Order, String> NOTIFY =
+            Workflow.builder("notify", Traces.ORDERS, String.class).commits(NOTE).build();
+
+    private static Application notes(WorkflowHandler<Traces.Order, String> handler) {
+        var app = Application.builder(ApplicationDefinition.of("notes", NOTIFY));
+        app.bind(NOTIFY).handle(handler);
+        app.bind(NOTE).apply((_, _) -> "");
+        return app.build();
+    }
+
+    /** A job that has declared notes a and b, with handles 7 and 8. */
+    private static Script noted() {
+        return new Script()
+                .receive("invoke", start(1, "notify", "{\"zone\": \"West\"}"))
+                .on(note("a"), answer(Resume.newBuilder().setHandle(7)))
+                .on(note("b"), answer(Resume.newBuilder().setHandle(8)));
+    }
+
+    private static void grouped() throws Exception {
+        var app = notes((ctx, _) -> {
+            var a = ctx.commit(NOTE, "a");
+            var b = ctx.commit(NOTE, "b");
+            try {
+                equal(List.of(), ctx.awaitAll(List.<Effect<String>>of()));
+                Effect<String> foreign = () -> "invented";
+                fails(IllegalArgumentException.class, "belongs to the invocation", () -> ctx.awaitAll(List.of(a, foreign)));
+                var receipts = ctx.awaitAll(List.of(b, a));
+                fails(UnsupportedOperationException.class, "", () -> receipts.add("c"));
+                return String.join("+", receipts) + "+" + a.await();
+            } catch (EffectRefusedException refused) {
+                throw new AssertionError(refused);
+            }
+        });
+        noted().on(waits(8, 7), send(await(), "fetch"))
+                .receive("values", answer(Resume.newBuilder().addResults("\"B\"").addResults("\"A\"")))
+                .on(waits(7), answer(Resume.newBuilder().addResults("\"A\"")))
+                .on(complete(1, "\"B+A+A\""), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(app);
+    }
+
+    private static void groupedFailures() throws Exception {
+        var app = notes((ctx, _) -> {
+            var both = List.of(ctx.commit(NOTE, "a"), ctx.commit(NOTE, "b"));
+            try {
+                return String.join("+", ctx.awaitAll(both));
+            } catch (EffectRefusedException refused) {
+                return refused.getMessage();
+            }
+        });
+        noted().on(waits(7, 8), answer(Resume.newBuilder().setRefusal("no room")))
+                .on(complete(1, "\"no room\""), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(app);
+        noted().on(waits(7, 8), answer(Resume.newBuilder().setUnknown("timed out")))
+                .on(pause(1), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(app);
+    }
+
+    public record Vote(String outcome) {}
+
+    private static final View<Vote> VOTES = View.of("app.votes", Vote.class, "admission");
+    private static final Decision<Order, String> PLAIN =
+            Decision.builder("plain", Shipping.ORDERS, String.class).reads(VOTES).build();
+    private static final Decision<Order, String> CLAIM = Decision.builder("claim", Shipping.ORDERS, String.class)
+            .reads(Shipping.RATES)
+            .limitedBy(Shipping.TRUCKS)
+            .waitForRoom()
+            .build();
+
+    private static Application decision(
+            Decision<Order, String> decision, Policy<Order> policy, DecisionHandler<Order, String> handler) {
+        var app = Application.builder(ApplicationDefinition.of("decisions", decision));
+        var binding = app.bind(decision).handle(handler);
+        if (policy != null) {
+            binding.rules(policy);
+        }
+        return app.build();
+    }
+
+    private static Script deciding(String name) {
+        return new Script().receive("invoke", start(1, name, ORDER));
+    }
+
+    private static void decided() throws Exception {
+        var app = decision(PLAIN, null, (ctx, order) -> {
+            // A cast must not give a decision more than it declares.
+            equal(false, ctx instanceof WorkflowContext);
+            return Proposal.of(order.zone())
+                    .review(Review.of(VOTES, "approved", Map.of("rejected", "no", "expired", "late"))
+                            .timeout(Duration.ofHours(1)));
+        });
+        var review = com.materialize.workflows.internal.host.Review.newBuilder()
+                .setSource("app.votes")
+                .setAccept("approved")
+                .putRelease("rejected", "\"no\"")
+                .putRelease("expired", "\"late\"")
+                .setTimeoutMs(3_600_000);
+        var script = deciding("plain")
+                .on(decide(Decide.newBuilder().setResult("\"West\"").setPending(review)), send(IDLE, "end", "finish"))
+                .on(CANCEL, CLOSED);
+        script.run(app);
+        equal(List.of("hello", "end", "finish"), script.sent);
+    }
+
+    private static final Input WON =
+            decide(Decide.newBuilder().setResult("\"won\"").setOtherwise("\"lost\"").setDeadlineMs(5_001));
+    private static final Output JUDGE = Output.newBuilder()
+            .setPolicy(RunPolicy.newBuilder().setToken(2).setName("claim").setPayload(ORDER).setDecision(true))
+            .build();
+
+    private static Proposal<String> claim(ReadContext ctx, Order order) {
+        return Proposal.of("won").otherwise("lost").deadline(Instant.ofEpochMilli(5_000).plusNanos(1));
+    }
+
+    private static void ruled() throws Exception {
+        var script = deciding("claim")
+                .on(WON, JUDGE)
+                .on(RULES, send(IDLE, "end", "finish"))
+                .on(CANCEL, CLOSED);
+        script.run(decision(CLAIM, SessionTest::trucks, SessionTest::claim));
+        equal(List.of("hello", "end", "finish"), script.sent);
+    }
+
+    private static void undecided() throws Exception {
+        var read = Input.newBuilder()
+                .setRead(Read.newBuilder().setToken(1).setSource("app.rates").setKey("West"))
+                .build();
+        deciding("claim")
+                .on(read, unwind(1))
+                .on(unwound(1), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(decision(CLAIM, SessionTest::trucks, (ctx, order) -> {
+                    try {
+                        ctx.read(Shipping.RATES, order.zone());
+                    } catch (Throwable any) {
+                        // The suspension stands, whatever the handler returns now.
+                    }
+                    return claim(ctx, order);
+                }));
+    }
+
+    private static void undecidable() {
+        var app = decision(CLAIM, SessionTest::trucks, SessionTest::claim);
+        var proposal = deciding("claim").on(WON, rejected(1, Rejected.Code.CODE_INVALID_INPUT)).on(FAIL, CLOSED);
+        fails(IllegalStateException.class, "claim failed", () -> proposal.run(app));
+        proposal.done();
+
+        var policy = deciding("claim")
+                .on(WON, JUDGE)
+                .on(RULES, rejected(2, Rejected.Code.CODE_INVALID_INPUT))
+                .on(FAIL, CLOSED);
+        fails(IllegalStateException.class, "the policy of decision claim failed", () -> policy.run(app));
+        policy.done();
+
+        var foreign = deciding("plain").on(FAIL, CLOSED);
+        var votes = View.of("app.votes", Vote.class, "admission");
+        fails(IllegalStateException.class, "plain failed", () -> foreign.run(decision(
+                PLAIN, null, (_, _) -> Proposal.of("won").review(Review.of(votes, "approved", Map.of())))));
+        foreign.done();
+    }
+
+    private static Input decide(Decide.Builder decide) {
+        return Input.newBuilder().setDecide(decide.setToken(1)).build();
+    }
+
+    private static Input sleep(long deadline) {
+        return Input.newBuilder()
+                .setSleep(Sleep.newBuilder().setToken(1).setDeadlineMs(deadline))
+                .build();
+    }
+
+    private static Input note(String text) {
+        return Input.newBuilder()
+                .setDeclare(Declare.newBuilder().setToken(1).setAction("note").setTarget("\"" + text + "\""))
+                .build();
+    }
+
+    private static Input waits(long... handles) {
+        var wait = Wait.newBuilder().setToken(1);
+        for (long handle : handles) {
+            wait.addHandles(handle);
+        }
+        return Input.newBuilder().setWait(wait).build();
     }
 
     /** One provider assignment, which must report this event. */

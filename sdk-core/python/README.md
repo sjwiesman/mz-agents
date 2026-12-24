@@ -1,6 +1,6 @@
 # Python host
 
-A worker host on the [Rust core](../README.md). It covers functions that read views, call computes and commit actions, and the policies and handlers of those actions. The Python SDK in `src/mz_workflows` does not use it.
+A worker host on the [Rust core](../README.md). It covers workflows and computes that read, call, sleep and commit actions, decisions, and the policies and handlers that these need. The Python SDK in `src/mz_workflows` does not use it.
 
 From the repository root:
 
@@ -22,6 +22,8 @@ uv run --locked pytest -q sdk-core/python/tests
 A callback is a plain function. Pydantic checks its arguments and result against the annotations.
 
 - `ctx.read` returns a row or `None`. `ctx.call` runs a compute, or returns the answer that the job already has.
+- `ctx.freeze` runs a compute once and keeps its first answer to those arguments. A compute that commits cannot be frozen.
+- `ctx.read_at()` is the time of the run in UTC. `ctx.sleep_until(when)` goes on once that time has come, and otherwise ends the run. A later one starts from the top. Use these and not the clock of the machine.
 - A callback has to stop when a row it needs is blocked. Its `finally` blocks run, and a later job starts it from the top.
 - An exception that leaves a callback ends the session, and `serve` raises it. The callers unwind and cannot catch it.
 - `RequestRejected` means that the request was not allowed. The callback can catch it and go on.
@@ -37,6 +39,7 @@ worker.action(BOOK, apply=book, lookup=find, rules=lambda order: [TRUCKS.take("a
 ```
 
 - `await_result` returns the receipt. If there is none yet, the run ends and a later one starts from the top.
+- `ctx.await_all([first, second])` waits for several requests at once and returns their receipts in order. Commit them all first. A refusal of one does not undo the others.
 - `EffectRefused` means that nothing happened. The workflow catches it and returns another result.
 - `EffectUnknown` means that nobody knows. If it leaves the workflow, the workflow pauses until the outcome is known. `except Exception` around `await_result` would treat both alike.
 - `apply` and `lookup` get an `ActionContext`. Send its `id` to the service as the idempotency key. They raise the same two exceptions. Any other exception, a timeout or an invalid receipt after `apply` leaves the outcome unknown.
@@ -44,6 +47,27 @@ worker.action(BOOK, apply=book, lookup=find, rules=lambda order: [TRUCKS.take("a
 - `rules` returns what a target takes from the pools in `limited_by`. An exception in it ends the session.
 
 [actions.py](mz_sdk_python/actions.py) runs the policy and the handlers.
+
+## Bind a decision
+
+A decision settles each row of a view once. The declaration holds no code, and a worker binds a function and the rules to it.
+
+```python
+CLAIM = Decision("claim", REQUESTS, str, reads=(VOTES,), limited_by=(SEATS,), wait=True)
+
+
+@worker.decision(CLAIM, rules=lambda request: [SEATS.take(request.hall, 1)])
+def claim(ctx: ReadContext, request: Request) -> Proposal[str]:
+    return Proposal("won", otherwise="lost", deadline=request.starts_at)
+```
+
+- `ReadContext` only reads views and other decisions. `ctx.read(CLAIM, key)` returns a result, or `None` if there is none yet.
+- A decision without rules or a review returns its plain result.
+- With rules, a `Proposal` needs `otherwise`, the result if they refuse. With `wait=True` a decision waits for room in a pool, until `deadline` if there is one. Without it a pool that is short refuses at once.
+- `review=Review(VOTES, accept="approved", release={"rejected": "no"})` waits for a row whose `outcome` is one of these labels. The view has to be in `reads`. A `timeout` needs a result for `"expired"`.
+- The core checks the proposal. One that does not fit the declaration ends the session with `RequestRejected`.
+
+[decisions.py](mz_sdk_python/decisions.py) runs the function and its policy.
 
 ## The stack
 

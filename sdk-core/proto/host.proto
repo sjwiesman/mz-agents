@@ -49,6 +49,9 @@ message Input {
     ProviderResult provider_result = 10;
     Pause pause = 11;
     ObserveRequest observe = 12;
+    Clock clock = 13;
+    Sleep sleep = 14;
+    Decide decide = 15;
   }
 }
 
@@ -140,6 +143,7 @@ message Resume {
   optional string refusal = 5;
   optional string unknown = 6;
   bool observation_failed = 7;
+  optional int64 read_at_ms = 8;
 }
 
 // The callback cannot go on in this job. The host unwinds it and answers Unwound, even if its
@@ -227,6 +231,7 @@ message RunPolicy {
   string name = 2;
   string payload = 3;
   bool observation = 4;
+  bool decision = 5;
 }
 
 message PolicyResult {
@@ -269,4 +274,27 @@ message ProviderResult {
     bool timed_out = 8;
     bool failed = 9;
   }
+}
+
+// Durable time comes from the assignment epoch. Reading it never asks the OS for time.
+message Clock { int64 token = 1; }
+message Sleep {
+  int64 token = 1;
+  int64 deadline_ms = 2;
+}
+
+// Ends a decision callback. Rust asks for a policy separately when the decision has rules.
+message Decide {
+  int64 token = 1;
+  string result = 2;
+  optional string otherwise = 3;
+  optional int64 deadline_ms = 4;
+  Review pending = 5;
+}
+
+message Review {
+  string source = 1;
+  string accept = 2;
+  map<string, string> release = 3;
+  optional int64 timeout_ms = 4;
 }

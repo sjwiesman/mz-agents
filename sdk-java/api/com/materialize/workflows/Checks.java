@@ -1,7 +1,9 @@
 package com.materialize.workflows;
 
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Map;
@@ -51,6 +53,19 @@ final class Checks {
                     where + ": " + what + " must be whole milliseconds from 1 to 10^15, not " + duration);
         }
         return duration.toMillis();
+    }
+
+    /** Rounds up to a millisecond, so that nothing happens before the time that the author gave. */
+    static long epochMilliseconds(String what, Instant time) {
+        try {
+            long rounded = time.plusNanos(999_999).toEpochMilli();
+            if (rounded <= MAX_NUMBER) {
+                return rounded;
+            }
+        } catch (DateTimeException | ArithmeticException overflow) {
+            // It gets the same error as any other time that is out of range.
+        }
+        throw new IllegalArgumentException(what + " is out of range: " + time);
     }
 
     /** Adds a definition under its name, and returns whether it is new. */

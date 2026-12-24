@@ -74,6 +74,18 @@ final class Export {
             case Workflow<?, ?> workflow -> function(workflow.name(), workflow.outputType(), workflow.grants())
                     .setWorkflow(ApplicationOuterClass.Workflow.newBuilder().setOver(workflow.over().name()))
                     .build();
+            case Decision<?, ?> decision -> {
+                var kind = ApplicationOuterClass.Decision.newBuilder().setOver(decision.over().name());
+                if (!decision.pools().isEmpty()) {
+                    // As for an action, zero keeps room for a waiting decision at once.
+                    kind.setRules(ApplicationOuterClass.RuleSettings.newBuilder()
+                            .setWait(decision.waits())
+                            .setReserveAfterMs(0));
+                }
+                yield function(decision.name(), decision.outputType(), decision.grants())
+                        .setDecision(kind)
+                        .build();
+            }
             case View<?> _, Pool _, Action<?, ?> _ -> throw new AssertionError(definition);
         };
     }

@@ -11,8 +11,9 @@ import logging
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import datetime
 from types import GenericAlias
-from typing import Any, Concatenate, NoReturn, get_type_hints
+from typing import Any, Concatenate, NoReturn, get_type_hints, overload
 
 from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
 from pydantic import BaseModel, TypeAdapter
@@ -21,7 +22,8 @@ from websockets.sync.client import ClientConnection, connect
 
 from . import _native, declarations
 from .actions import BoundAction, EffectRefused, EffectUnknown, Handler, Policy, require_plain
-from .codec import encode
+from .codec import encode, from_epoch_ms, to_epoch_ms
+from .decisions import BoundDecision, Decider
 
 log = logging.getLogger(__name__)
 
@@ -88,14 +90,18 @@ class Worker:
 
         worker.serve(artifact, "ws://127.0.0.1:8888/connect")
 
-    The name of a callback is the name of its function in the artifact. An action is bound by its
-    declaration:
+    The name of a callback is the name of its function in the artifact. An action or a decision
+    is bound by its declaration:
 
         worker.action(BOOK, apply=book, lookup=find, rules=lambda order: [TRUCKS.take("all", order.boxes)])
+
+        @worker.decision(CLAIM, rules=lambda request: [SEATS.take(request.hall, 1)])
+        def claim(ctx: ReadContext, request: Request) -> Proposal[str]: ...
     """
 
     def __init__(self):
         self.functions: dict[str, Function] = {}
+        self.decisions: dict[str, BoundDecision] = {}
         self.actions: dict[str, BoundAction] = {}
 
     def compute[**P, R](self, body: "Callable[Concatenate[Context, P], R]") -> Function[P, R]:
@@ -105,6 +111,24 @@ class Worker:
     def workflow[**P, R](self, body: "Callable[Concatenate[Context, P], R]") -> Function[P, R]:
         """Bind a workflow, which takes a row of its view."""
         return self._bind(Function(body, takes_row=True))
+
+    def decision[I: BaseModel, O](
+        self, decision: declarations.Decision[I, O], *, rules: Policy[I] | None = None
+    ) -> Callable[[Decider[I, O]], Decider[I, O]]:
+        """Bind the code of a decision. It needs rules exactly if the declaration has limited_by.
+
+        The function returns the result, or a Proposal if there are rules or somebody has to approve.
+
+        Args:
+            rules: Says what a row takes from the pools. It is a pure function of the row.
+        """
+
+        def bind(body: Decider[I, O]) -> Decider[I, O]:
+            self._require_unbound(decision.name)
+            self.decisions[decision.name] = BoundDecision(decision, body, rules)
+            return body
+
+        return bind
 
     def action[T, R](
         self,
@@ -128,10 +152,13 @@ class Worker:
         self.actions[action.name] = BoundAction(action, apply, lookup, rules)
 
     def _bind[**P, R](self, function: Function[P, R]) -> Function[P, R]:
-        if function.name in self.functions:
-            raise ValueError(f"{function.name} already has a callback")
+        self._require_unbound(function.name)
         self.functions[function.name] = function
         return function
+
+    def _require_unbound(self, name: str) -> None:
+        if name in self.functions or name in self.decisions:
+            raise ValueError(f"{name} already has a callback")
 
     def serve(self, artifact: bytes, url: str) -> None:
         """Serve one connection until the runtime closes it normally. Anything else raises."""
@@ -146,28 +173,66 @@ class Worker:
             session.close()
 
 
-class Context:
-    """What a callback can ask for while it runs."""
+class ReadContext:
+    """What a decision can ask for while it runs. It only reads."""
 
     def __init__(self, connection: "_Connection", token: int):
         self._connection, self._token = connection, token
 
-    def read[M: BaseModel](self, view: View[M] | declarations.View[M], key: str) -> M | None:
-        """Get the row at this key, or None if there is none."""
-        read = pb.Read(token=self._token, source=view.name, key=key)
+    @overload
+    def read[M: BaseModel](self, source: View[M] | declarations.View[M], key: str) -> M | None: ...
+    @overload
+    def read[O](self, source: declarations.Decision[Any, O], key: str) -> O | None: ...
+    def read(self, source: Any, key: str) -> Any:
+        """Get the row of a view or the result of a decision at this key, or None if there is none."""
+        decided = isinstance(source, declarations.Decision)
+        read = pb.Read(token=self._token, source=f"@{source.name}" if decided else source.name, key=key)
         answer = self._connection.request(self._token, pb.Input(read=read))
         if not answer.HasField("value"):
             return None
-        model = view.row if isinstance(view, declarations.View) else view.model
+        if decided:
+            return TypeAdapter(source.output).validate_json(answer.value, strict=True)
+        model = source.row if isinstance(source, declarations.View) else source.model
         return model.model_validate_json(answer.value, strict=True)
+
+
+class Context(ReadContext):
+    """What a workflow or a compute can ask for while it runs."""
+
+    def read_at(self) -> datetime:
+        """The time of this run in UTC. It is the same for every read and does not move during the run.
+
+        Time alone does not start another run. Use sleep_until for that.
+        """
+        answer = self._connection.request(self._token, pb.Input(clock=pb.Clock(token=self._token)))
+        return from_epoch_ms(answer.read_at_ms)
+
+    def sleep_until(self, when: datetime) -> None:
+        """Go on once this time has come. It needs a timezone.
+
+        If it is still ahead, this run ends and a later one starts from the top.
+        """
+        sleep = pb.Sleep(token=self._token, deadline_ms=to_epoch_ms(when))
+        self._connection.request(self._token, pb.Input(sleep=sleep))
 
     def call[**P, R](self, function: Function[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
         """Ask a compute. Equal calls within one job share an answer."""
+        return self._call(function, args, kwargs, freeze=False)
+
+    def freeze[**P, R](self, function: Function[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+        """Ask a compute once, and keep its first answer to these arguments for good.
+
+        Later changes to what it read do not reach the caller. A compute that commits cannot be frozen.
+        """
+        return self._call(function, args, kwargs, freeze=True)
+
+    def _call(self, function: Function[..., Any], args: tuple, kwargs: dict[str, Any], *, freeze: bool) -> Any:
         if kwargs:
             raise TypeError("pass arguments by position, so equal calls are equal questions")
         if self._connection.functions.get(function.name) is not function:
             raise LookupError(f"{function.name} belongs to another worker")
-        call = pb.Call(token=self._token, fn=function.name, args=encode(function.arguments, args))
+        question = encode(function.arguments, args)
+        call = pb.Call(token=self._token, fn=function.name, args=question, freeze=freeze)
         answer = self._connection.request(self._token, pb.Input(call=call))
         # A call always has a value, which can be the text null. No text at all is invalid JSON.
         return function.result.validate_json(answer.value, strict=True)
@@ -184,16 +249,23 @@ class Context:
         answer = self._connection.request(self._token, pb.Input(declare=declare))
         return Effect(self, bound.receipt, answer.handle)
 
-    def _wait(self, handle: int) -> str:
-        """The JSON of a receipt."""
-        wait = pb.Wait(token=self._token, handles=[handle])
+    def await_all[R](self, effects: "Iterable[Effect[R]]") -> list[R]:
+        """Wait for several requests at once, and get their receipts in the same order.
+
+        If one is not there yet, this run ends and a later one starts from the top. The first failure in
+        this order is raised as in Effect.await_result, and the other requests still stand.
+        """
+        waiting = list(effects)
+        if any(effect._ctx is not self for effect in waiting):
+            raise LookupError("an effect belongs to the run that asked for it")
+        wait = pb.Wait(token=self._token, handles=[effect._handle for effect in waiting])
         answer = self._connection.request(self._token, pb.Input(wait=wait))
         if answer.HasField("refusal"):
             raise EffectRefused(answer.refusal)
         if answer.HasField("unknown"):
             raise EffectUnknown(answer.unknown)
-        (receipt,) = answer.results
-        return receipt
+        receipts = zip(waiting, answer.results, strict=True)
+        return [effect._receipt.validate_json(receipt, strict=True) for effect, receipt in receipts]
 
 
 class Effect[R]:
@@ -209,7 +281,8 @@ class Effect[R]:
             EffectRefused: Nothing happened. Catch it and return another result.
             EffectUnknown: Nobody knows whether it happened. Let it propagate, and the workflow pauses.
         """
-        return self._receipt.validate_json(self._ctx._wait(self._handle), strict=True)
+        (receipt,) = self._ctx.await_all([self])
+        return receipt
 
 
 class _Connection:
@@ -220,7 +293,7 @@ class _Connection:
     """
 
     def __init__(self, worker: Worker, session: _native.Session, socket: ClientConnection):
-        self.functions, self.actions = worker.functions, worker.actions
+        self.functions, self.decisions, self.actions = worker.functions, worker.decisions, worker.actions
         self.session, self.socket = session, socket
         self.failure: BaseException | None = None
         # The callbacks that were told to unwind and have not ended yet.
@@ -296,11 +369,11 @@ class _Connection:
 
     def _execute(self, run: pb.Run) -> pb.Output:
         """Run a callback to its end, and tell the core how it ended."""
-        if run.fn not in self.functions:
+        if run.fn not in self.functions and run.fn not in self.decisions:
             raise LookupError(f"no callback for {run.fn}")
-        result = None
+        ending = None
         try:
-            result = self.functions[run.fn].run(Context(self, run.token), run.args)
+            ending = self._call(run)
         except _Stop:
             pass
         except Exception as error:
@@ -318,13 +391,21 @@ class _Connection:
         if run.token in self.stopped:
             self.stopped.remove(run.token)
             return self._step(pb.Input(unwound=pb.Unwound(token=run.token)))
-        return self._step(pb.Input(complete=pb.Complete(token=run.token, result=result)))
+        return self._step(ending)
+
+    def _call(self, run: pb.Run) -> pb.Input:
+        """Run the user's code, and describe what it returned."""
+        if decision := self.decisions.get(run.fn):
+            return pb.Input(decide=decision.run(ReadContext(self, run.token), run.token, run.args))
+        result = self.functions[run.fn].run(Context(self, run.token), run.args)
+        return pb.Input(complete=pb.Complete(token=run.token, result=result))
 
     def _evaluate(self, run: pb.RunPolicy) -> pb.Output:
         """Run a policy, and give the core its rules."""
         if run.observation:
             raise LookupError(f"no policy for observation {run.name}")
-        rules = self._bound(run.name).rules(run.payload)
+        bound = self.decisions[run.name] if run.decision else self._bound(run.name)
+        rules = bound.rules(run.payload)
         return self._step(pb.Input(policy_result=pb.PolicyResult(token=run.token, rules=rules)))
 
     def _bound(self, name: str) -> BoundAction:

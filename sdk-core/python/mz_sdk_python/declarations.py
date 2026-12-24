@@ -82,6 +82,24 @@ class Action[T, R]:
 
 
 @dataclass(frozen=True, eq=False)
+class Decision[I: BaseModel, O]:
+    """A function that settles each row of a view once. Its result never changes.
+
+    It reads views and other decisions, and can do nothing else. With limited_by, a worker binds rules
+    that say what a row takes from the pools.
+    """
+
+    name: str
+    over: View[I]
+    output: type[O]
+    _: KW_ONLY
+    reads: "tuple[View[Any] | Decision[Any, Any], ...]" = ()
+    limited_by: tuple[Pool, ...] = ()
+    # Whether to wait for room in a pool. Otherwise a pool that is short refuses the proposal.
+    wait: bool = False
+
+
+@dataclass(frozen=True, eq=False)
 class Compute[I, O]:
     """A function that others call. The grants list everything that it can use."""
 
@@ -89,7 +107,7 @@ class Compute[I, O]:
     input: type[I]
     output: type[O]
     _: KW_ONLY
-    reads: tuple[View[Any], ...] = ()
+    reads: tuple[View[Any] | Decision[Any, Any], ...] = ()
     calls: "tuple[Compute[Any, Any], ...]" = ()
     commits: tuple[Action[Any, Any], ...] = ()
 
@@ -102,12 +120,13 @@ class Workflow[I: BaseModel, O]:
     over: View[I]
     output: type[O]
     _: KW_ONLY
-    reads: tuple[View[Any], ...] = ()
+    reads: tuple[View[Any] | Decision[Any, Any], ...] = ()
     calls: tuple[Compute[Any, Any], ...] = ()
     commits: tuple[Action[Any, Any], ...] = ()
 
 
-type Definition = View[Any] | Pool | Action[Any, Any] | Compute[Any, Any] | Workflow[Any, Any]
+type Function = Compute[Any, Any] | Workflow[Any, Any] | Decision[Any, Any]
+type Definition = View[Any] | Pool | Action[Any, Any] | Function
 
 
 @dataclass(frozen=True, eq=False)
@@ -158,6 +177,9 @@ def _application(app: Application) -> pb.Application:
                 pending += (*part.reads, *part.calls, *part.commits)
                 if isinstance(part, Workflow):
                     pending.append(part.over)
+            case Decision():
+                found.functions.append(_decision(part))
+                pending += (part.over, *part.reads, *part.limited_by)
             case _:
                 raise TypeError(f"not a definition: {part!r}")
     return found
@@ -183,9 +205,24 @@ def _function(fn: Compute[Any, Any] | Workflow[Any, Any]) -> pb.Function:
         compute=compute,
         workflow=workflow,
         result=_schema(f"{where}: output", fn.output),
-        views=_names(fn.reads),
+        views=_names(part for part in fn.reads if isinstance(part, View)),
+        outputs=_names(part for part in fn.reads if isinstance(part, Decision)),
         calls=_names(fn.calls),
         commit=_names(fn.commits),
+    )
+
+
+def _decision(decision: Decision[Any, Any]) -> pb.Function:
+    where = f"decision {decision.name}"
+    if decision.wait and not decision.limited_by:
+        raise ContractError(f"{where}: wait needs limited_by")
+    rules = pb.RuleSettings(wait=decision.wait, reserve_after_ms=0) if decision.limited_by else None
+    return pb.Function(
+        name=decision.name,
+        decision=pb.Decision(over=decision.over.name, rules=rules),
+        result=_schema(f"{where}: output", decision.output),
+        views=_names(part for part in decision.reads if isinstance(part, View)),
+        outputs=_names(part for part in decision.reads if isinstance(part, Decision)),
     )
 
 
@@ -198,8 +235,8 @@ def _action(action: Action[Any, Any]) -> pb.Action:
         identity=schema_pb2.Identity(fields=[action.key] if isinstance(action.key, str) else action.key),
         provider=pb.Provider(
             receipt=_schema(f"{where}: receipt", action.receipt),
-            timeout_ms=_milliseconds(f"{where}: timeout", action.timeout),
-            lookup_ms=None if every is None else _milliseconds(f"{where}: lookup_every", every),
+            timeout_ms=milliseconds(f"{where}: timeout", action.timeout),
+            lookup_ms=None if every is None else milliseconds(f"{where}: lookup_every", every),
             # Zero keeps room for a waiting request at once. An absent field would never keep it.
             rules=pb.RuleSettings(reserve_after_ms=0) if action.limited_by else None,
         ),
@@ -210,7 +247,7 @@ def _names(used: Iterable[Definition]) -> list[str]:
     return [part.name for part in dict.fromkeys(used)]
 
 
-def _milliseconds(where: str, duration: timedelta) -> int:
+def milliseconds(where: str, duration: timedelta) -> int:
     """The contract cannot say a fraction, and its zero means that there is no duration."""
     whole, rest = divmod(duration, timedelta(milliseconds=1))
     if rest or whole < 1:

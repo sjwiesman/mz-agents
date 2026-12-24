@@ -30,6 +30,7 @@ public final class BindingTest {
         tests.test("the carrier adapter keeps refusals apart from everything else", BindingTest::adapter);
         tests.test("all missing code is reported together", BindingTest::missing);
         tests.test("optional code needs a declaration", BindingTest::undeclared);
+        tests.test("a decision needs a handler, and rules exactly if it is limited", BindingTest::decisions);
         tests.test("code is bound once and to the exact definition", BindingTest::misplaced);
         tests.test("two applications share definitions and not code", BindingTest::reuse);
         tests.test("a policy can only name the pools of its action", BindingTest::policyGrants);
@@ -110,6 +111,28 @@ public final class BindingTest {
         var binding = Application.builder(ApplicationDefinition.of("b", workflow)).bind(plain);
         fails(IllegalStateException.class, "declare lookupEvery", () -> binding.lookup((_, target) -> target));
         fails(IllegalStateException.class, "declare limitedBy", () -> binding.rules(_ -> List.of()));
+    }
+
+    private static void decisions() {
+        var ruled = Decision.builder("claim", ORDERS, String.class).limitedBy(TRUCKS).build();
+        var plain = Decision.builder("plain", ORDERS, String.class).build();
+        var app = Application.builder(ApplicationDefinition.of("b", ruled, plain));
+        fails(
+                IllegalStateException.class,
+                "decision claim needs handle, decision claim needs rules, decision plain needs handle",
+                app::build);
+        fails(IllegalStateException.class, "declare limitedBy", () -> app.bind(plain).rules(_ -> List.of()));
+
+        app.bind(plain).handle((_, _) -> Proposal.of("yes"));
+        fails(
+                IllegalStateException.class,
+                "handle is already bound",
+                () -> app.bind(plain).handle((_, _) -> Proposal.of("no")));
+        var bikes = Pool.fixed("bikes", 1);
+        app.bind(ruled).handle((_, _) -> Proposal.of("won").otherwise("lost")).rules(_ -> List.of(bikes.take("all", 1)));
+        @SuppressWarnings("unchecked") // The claim decision has these types.
+        var claim = (Callbacks.Decider<Order, String>) app.build().callbacks().decisions().get("claim");
+        fails(IllegalStateException.class, "its policy names pool bikes", () -> claim.rules(ORDER));
     }
 
     private static void misplaced() {

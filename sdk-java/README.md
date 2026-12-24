@@ -39,7 +39,20 @@ try {
 | Share a part that reruns on its own | `Compute.builder(name, Input.class, Output.class)` | `handle` |
 | Change something outside | `Action.builder(name, Target.class, Receipt.class).key(...)` | `apply` |
 | Find out what became of an unknown request | `.lookupEvery(duration)` on the action | `lookup` |
-| Limit requests by a pool | `.limitedBy(pool)` on the action | `rules` |
+| Decide each row once, for good | `Decision.builder(name, view, Result.class)` | `handle` |
+| Limit requests or decisions by a pool | `.limitedBy(pool)` on the action or decision | `rules` |
+
+A workflow or compute can also keep a first answer with `ctx.freeze`, wait for several requests with `ctx.awaitAll(List.of(first, second))` and use durable time with `ctx.readAt()` and `ctx.sleepUntil(instant)`.
+
+A decision only reads, and returns a proposal. If it has rules it also says what to publish when they refuse.
+
+```java
+app.bind(CLAIM)
+        .rules(request -> List.of(SEATS.take(request.hall(), 1)))
+        .handle((ctx, request) -> Proposal.of("won").otherwise("lost"));
+```
+
+Add `.review(Review.of(VOTES, "approved", Map.of("rejected", "no")))` to wait for a row that approves it.
 
 - **Grants are explicit.** `reads`, `calls` and `commits` list everything a function can reach. A caller also lists the actions of the computes it calls.
 - **`ApplicationDefinition.of(build, SHIP)` collects what `SHIP` refers to.** One name has one definition, and a lookalike is an error. Refer to the constant and do not build it twice.
@@ -116,8 +129,9 @@ Phase 1 runs one prebuilt artifact through Rust from Java. Phase 2 also builds t
 | Done | `Worker` with `read` and nested `call` over a WebSocket | The [integration check](../tests/conformance/embedded/) passes for Java |
 | Done | Artifact and fingerprint through the core | `check_export.py` accepts the bytes from `export.sh` |
 | Done | `commit`, policies, `apply` and `lookup` | `SessionTest` passes, and a Python and a Java worker share one shipping run |
+| Done | `freeze`, `awaitAll`, `readAt`, `sleepUntil` and decisions | `SessionTest` passes against a scripted core, and a worker runs them through the Rust core |
 | Done | One form for nested records in the [core](../sdk-core/core/src/registration.rs) | Java and Python give one fingerprint for the same declarations |
 
 Java declares nested records inline. The [Python SDK](../src/mz_workflows/sdk/schemas.py) refers to named definitions, which take their names from classes. The core replaces each such reference with the type it names, unless the type contains itself.
 
-Later phases add `maintain`, undo, update, `awaitAll`, freeze, timers, reads of other results, decisions, allocations, observables, counters, live or priced pools, lists, optional values, loops, sagas and agents.
+Later phases add `maintain`, undo, update, reads of other results, decision pages, allocations, observables, counters, live or priced pools, lists, optional values, loops, sagas and agents.

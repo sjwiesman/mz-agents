@@ -20,7 +20,7 @@ import java.util.TreeMap;
 public final class ApplicationDefinition {
     private final String build;
     private final SortedMap<String, View<?>> views = new TreeMap<>(Checks.CODE_POINTS);
-    /** Computes and workflows. They share their names. */
+    /** Computes, workflows and decisions. They share their names. */
     private final SortedMap<String, Definition> functions = new TreeMap<>(Checks.CODE_POINTS);
     private final SortedMap<String, Action<?, ?>> actions = new TreeMap<>(Checks.CODE_POINTS);
     private final SortedMap<String, Pool> pools = new TreeMap<>(Checks.CODE_POINTS);
@@ -31,16 +31,17 @@ public final class ApplicationDefinition {
             add(part);
         }
         if (functions.isEmpty()) {
-            throw new IllegalArgumentException(this + ": list at least one workflow or compute");
+            throw new IllegalArgumentException(this + ": list at least one workflow, decision or compute");
         }
     }
 
     /**
-     * Collects definitions and everything that they refer to. Listing the workflows is usually enough.
+     * Collects definitions and everything that they refer to. Listing the workflows and
+     * decisions is usually enough.
      *
      * @param build names this version of the declarations and the code. Change it with every change to
      *     either, because the declarations alone do not show that the code differs
-     * @param parts the workflows, and anything else to declare
+     * @param parts the workflows and decisions, and anything else to declare
      * @return the definition
      * @throws IllegalArgumentException if two definitions have the same name
      */
@@ -121,7 +122,7 @@ public final class ApplicationDefinition {
             case View<?> _ -> views;
             case Pool _ -> pools;
             case Action<?, ?> _ -> actions;
-            case Compute<?, ?> _, Workflow<?, ?> _ -> functions;
+            case Compute<?, ?> _, Workflow<?, ?> _, Decision<?, ?> _ -> functions;
         };
         return known.get(definition.name()) == definition;
     }
@@ -145,6 +146,13 @@ public final class ApplicationDefinition {
                 if (Checks.add(toString(), functions, workflow)) {
                     add(workflow.over());
                     add(workflow.grants());
+                }
+            }
+            case Decision<?, ?> decision -> {
+                if (Checks.add(toString(), functions, decision)) {
+                    add(decision.over());
+                    add(decision.grants());
+                    decision.pools().forEach(this::add);
                 }
             }
         }

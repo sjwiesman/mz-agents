@@ -62,6 +62,17 @@ If a row that `quote` reads is blocked, the core answers `Unwind(2)`. `unwound(2
 
 See the [native and Wasm examples](../tests/test_effects.py) for the serialized operations and their expected frames.
 
+## Time and decisions
+
+A workflow or compute asks for `Clock` to read the assignment time in epoch milliseconds.
+`Sleep` returns `Resume` if its deadline has arrived. Otherwise the host unwinds and the core
+ends the assignment with a deadline. A later assignment starts the workflow from the beginning.
+
+A decision gets a read-only callback. Send `Decide` with the proposed result and any review.
+For a decision with rules, include the fallback result. The core asks for the policy with
+`RunPolicy.decision` set and the original row as input. Return `PolicyResult` as for an action.
+The core emits the final proposal. The runtime owns settlement and the ledger.
+
 ## Errors
 
 - **`Rejected` changes nothing.** The error goes to the code that made the request, which can catch it. After `CODE_STOPPED` the host unwinds that code again. If the error leaves the callback, the host sends `abort`.

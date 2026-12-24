@@ -114,7 +114,10 @@ impl Session {
                     Operation::Observe(request) => invocation.observe(app, request)?,
                     Operation::Wait(wait) => invocation.wait(app, wait)?,
                     Operation::PolicyResult(result) => invocation.policy_result(app, result)?,
+                    Operation::Clock(clock) => invocation.clock(clock.token)?,
+                    Operation::Sleep(sleep) => invocation.sleep(sleep)?,
                     Operation::Complete(complete) => invocation.complete(complete)?,
+                    Operation::Decide(decide) => invocation.decide(app, decide)?,
                     Operation::Pause(pause) => invocation.pause(pause.token)?,
                     Operation::Unwound(unwound) => invocation.unwound(unwound.token)?,
                     _ => return Err(unexpected("a callback has control")),
@@ -168,13 +171,14 @@ impl Session {
         {
             return Err(protocol_error("the assignment has no valid ID"));
         }
+        let read_at_ms = frame.assignment.as_ref().map_or(0, |pin| pin.epoch);
         self.pin = Some(Frame {
             id: frame.id,
             assignment: frame.assignment,
             message: None,
         });
         if let Message::Invoke(invoke) = message {
-            let mut invocation = Invocation::new(self.last_token);
+            let mut invocation = Invocation::new(self.last_token, read_at_ms);
             let run = invocation.start(&self.app, invoke)?;
             self.state = State::Function(Box::new(invocation));
             return Ok(run);
@@ -233,6 +237,9 @@ fn token(operation: &Operation) -> i64 {
         Operation::ProviderResult(result) => result.token,
         Operation::Pause(pause) => pause.token,
         Operation::Observe(request) => request.token,
+        Operation::Clock(clock) => clock.token,
+        Operation::Sleep(sleep) => sleep.token,
+        Operation::Decide(decide) => decide.token,
         Operation::Frame(_) | Operation::Abort(_) => 0,
     }
 }
