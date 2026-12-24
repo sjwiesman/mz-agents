@@ -92,6 +92,8 @@ Compare the direct adapter with a small Python client of the C ABI during the fi
 
 ### Java
 
+Review [the Java API proposal](2026-12-24-java-sdk-api.md) with an application developer during phase 0. Start with the booking worker, typed declarations, method references, checked failures and synchronous context methods. Use the public API in the first two-host spike. Let the way Java developers write and test workflows inform the binding schema while it is still easy to change.
+
 Target the latest GA feature release, [JDK 27](https://www.oracle.com/java/technologies/javase/27all-relnotes.html) at the date of this plan. Pin a current patched build in CI. Use the standard [Foreign Function and Memory API](https://docs.oracle.com/en/java/javase/27/core/foreign-function-and-memory-api.html) in `java.lang.foreign` with a Rust `cdylib` exposing a small C ABI.
 
 - Generate or verify a C header and use fixed-width integers, opaque handles, explicit lengths and status codes. Check the ABI version before opening a session. Keep the ABI, binding schema, artifact version and network protocol version independent.
@@ -114,12 +116,12 @@ Each phase ends with a reviewable commit and an executable acceptance check. Res
 
 | Phase | Work | Exit check |
 | --- | --- | --- |
-| 0. Baseline | Repair the measurement harness, record wire traces and define the host operation schema and error vocabulary. | Repeatable Python baseline, replayable nested-call and suspension traces, agreed performance budgets. |
+| 0. Baseline and API review | Repair the measurement harness, record wire traces and compile the Java booking example against proposed signatures. Review failure handling before defining the host operation schema and error vocabulary. | Repeatable Python baseline, replayable nested-call and suspension traces, agreed performance budgets and a reviewed Java example. |
 | 1. Two-host spike | Implement one Rust session handling hello, invoke, read, nested lookup, repeat and finish. Drive the same prebuilt artifact through PyO3 and Java FFM. | Both hosts run real callbacks against the existing runtime. Compare outbound frames, test cancellation and show no Rust call remains active during host code. |
 | 2. Registration | Port canonical values, schema checks, identities, rule normalization and generated declarations. Keep the runtime compiler in the runtime. | Independently authored Python and Java examples produce identical artifacts, including generated settings. Both fail the same invalid registrations. |
 | 3. Execution | Port the remaining invocation, freeze, batching, provider, effect and policy transitions. | Existing traces match. A Python workflow suspends, Java handles its provider and resumes it, and the reverse also passes. Verify one operation and one charge. |
 | 4. Higher-level behavior | Port loop planning, saga reversal, tool scoping and agent state. | Alternate hosts at replay boundaries. Match final results, logical rules, ordered facts, ledger changes, proposals, unknowns and compensation order. |
-| 5. SDK release | Finish Java's public builder, codecs, context and handler APIs. Switch Python to the native extension. Package wheels, Java modules and platform binaries. | Clean installations run the same scenario suite. Remove the Python execution core from production once the parity gates pass. Keep the fixtures. |
+| 5. SDK release | Complete the [Java consumer checks](2026-12-24-java-sdk-api.md#review-and-release-checks), including Javadoc, Maven and Gradle. Switch Python to the native extension. Package wheels, Java modules and platform binaries. | Clean installations run the same scenario suite. Remove the Python execution core from production once the parity gates pass. Keep the fixtures. |
 | 6. Prove repeatability | Publish binding instructions, executable C example, benchmarks and CI matrix. | A contributor can add a minimal binding from the header, host schema and fixtures without reading either SDK or changing Rust or the runtime. |
 
 For mixed-language tests use an identical artifact, build ID and compatible application behavior. The [runtime](../../packages/runtime/src/mz_workflows_runtime/engine.py) assigns a slot for the lifetime of a connection and does not recycle it. For deterministic tests, give a test relay one upstream connection and two downstream workers. Require matching hellos and route each whole assignment, including every reply, to one worker. Switch only at a finish or provider outcome. Record which host handled each job. Also run both hosts directly against the runtime with two slots to exercise real scheduling. No production relay or live stack transfer is needed.
