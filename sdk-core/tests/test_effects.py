@@ -234,3 +234,27 @@ def test_provider_kinds(host, engines):
         assert request.kind == host.RunProvider.OBSERVE and request.args == observe.query.args
         assert request.timeout_ms == 3000
         worker.step("idle", frame(3, outcome=result), provider_result=dict(token=request.token, returned=RECEIPT))
+
+
+def test_call_budget_is_local_to_one_assignment(host, engines):
+    _, (_, invoke), (_, lookup), (_, miss), *_ = traces()["nested call and repeat"]
+    worker = Exchange(host, engines, app.build_artifact())
+    try:
+        worker.step("rejected", frame=invoke, call_budget=1025)
+        token = worker.step("run", frame=invoke, call_budget=0).token
+        request = dict(token=token, fn="price", args='["West"]')
+        worker.step("await_reply", lookup, call=request)
+        worker.step("rejected", frame=miss, call_budget=1)
+        worker.step("unwind", frame=miss)
+        ends = [pb.Fact(end=pb.End(gap=True)), pb.Fact(end=pb.End(suspended=True))]
+        worker.step(
+            "idle",
+            frame(10, batch=pb.Batch(first=2, facts=ends)),
+            frame(10, finish=pb.Finish(count=3)),
+            unwound=dict(token=token),
+        )
+        request["token"] = worker.step("run", frame=invoke).token
+        worker.step("await_reply", lookup, call=request)
+        assert worker.step("run", frame=miss).fn == "price"
+    finally:
+        worker.close()

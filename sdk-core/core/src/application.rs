@@ -54,6 +54,16 @@ impl Application {
         at.ok().map(|at| &actions[at])
     }
 
+    /// The name of the action that reverses this one. There is at most one.
+    pub fn inverse(&self, name: &str) -> Option<&String> {
+        let reverses = |action: &&pb::Action| match &action.kind {
+            Some(pb::action::Kind::Inverse(inverse)) => inverse.action == name,
+            _ => false,
+        };
+        let mut actions = self.declarations.actions.iter();
+        actions.find(reverses).map(|action| &action.name)
+    }
+
     pub fn observable(&self, name: &str) -> Option<&pb::Observable> {
         let observables = &self.declarations.observables;
         let at = observables.binary_search_by(|observable| observable.name.as_str().cmp(name));

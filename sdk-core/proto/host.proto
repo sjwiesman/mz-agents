@@ -35,6 +35,8 @@ message RuleResult {
 // A token names a single active callback. A policy, provider or nested function has its own
 // token. Tokens are positive and a session never uses one twice.
 message Input {
+  // Only on an assignment. Uncached nested calls before a gap, default 128. Ignored for providers.
+  optional uint32 call_budget = 20;
   oneof operation {
     // One complete binary WebSocket message. Valid after Idle and AwaitReply.
     bytes frame = 1;
@@ -52,6 +54,10 @@ message Input {
     Clock clock = 13;
     Sleep sleep = 14;
     Decide decide = 15;
+    Inspect inspect = 16;
+    Compensate compensate = 17;
+    EnterTool enter_tool = 18;
+    LeaveTool leave_tool = 19;
   }
 }
 
@@ -144,6 +150,8 @@ message Resume {
   optional string unknown = 6;
   bool observation_failed = 7;
   optional int64 read_at_ms = 8;
+  Answer answer = 9;
+  Left left = 10;
 }
 
 // The callback cannot go on in this job. The host unwinds it and answers Unwound, even if its
@@ -167,6 +175,8 @@ message Rejected {
     CODE_STOPPED = 4;
     // The function does not have the required grant.
     CODE_NOT_GRANTED = 5;
+    // May be reported to the model. No request was made.
+    CODE_DECLINED = 6;
   }
   // The token of the input, or zero if it has none.
   int64 token = 1;
@@ -297,4 +307,50 @@ message Review {
   string accept = 2;
   map<string, string> release = 3;
   optional int64 timeout_ms = 4;
+}
+
+// Ask for an answer already seen in this call. This never issues a fetch.
+message Inspect {
+  int64 token = 1;
+  int64 handle = 2;
+}
+
+// Reverse a commit this call acquired. Returns a new handle for the compensation.
+message Compensate {
+  int64 token = 1;
+  int64 handle = 2;
+}
+
+message Answer {
+  oneof terminal {
+    string result = 1;
+    string refusal = 2;
+    string unknown = 3;
+  }
+  bool acquired = 4;
+}
+
+message Remembered {
+  string kind = 1;
+  string target = 2;
+  optional int64 promote_after_ms = 3;
+  Answer answer = 4;
+}
+
+// Restrict a callback to the grants of one tool until LeaveTool completes.
+message EnterTool {
+  int64 token = 1;
+  bytes function = 2; // Serialized contract Function with the tool's name and grants.
+  map<string, Remembered> effects = 3;
+}
+
+message LeaveTool {
+  int64 token = 1;
+}
+
+// Includes requests the tool never awaited. Unknown outcomes always reach the model.
+message Left {
+  map<string, Remembered> effects = 1;
+  optional string refusal = 2;
+  optional string unknown = 3;
 }

@@ -52,6 +52,8 @@ function call(invoke, input) {
 }
 
 const operations = {
+  plan: ({ data }) =>
+    call((start, length, _, out) => core.mz_plan(start, length, out), Buffer.from(data, "hex")),
   rules: ({ data }) =>
     call((start, length, _, out) => core.mz_rules(start, length, out), Buffer.from(data, "hex")),
   expand: ({ data }) =>

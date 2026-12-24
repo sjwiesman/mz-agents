@@ -36,6 +36,7 @@ public final class NativeCore implements Core {
     /** {@code MzBuffer}. A size_t has 64 bits on every platform with a JDK that this SDK supports. */
     private static final MemoryLayout BUFFER = MemoryLayout.structLayout(ADDRESS, JAVA_LONG);
 
+    private static final MethodHandle PLAN;
     private static final MethodHandle BUILD;
     private static final MethodHandle EXPAND;
     private static final MethodHandle OPEN;
@@ -61,6 +62,7 @@ public final class NativeCore implements Core {
             throw new IllegalStateException(path + " has ABI version " + version + ", not " + ABI_VERSION);
         }
         var registration = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS);
+        PLAN = linker.downcallHandle(library.findOrThrow("mz_plan"), registration);
         BUILD = linker.downcallHandle(library.findOrThrow("mz_build"), registration);
         EXPAND = linker.downcallHandle(library.findOrThrow("mz_expand"), registration);
         OPEN = linker.downcallHandle(
@@ -96,7 +98,20 @@ public final class NativeCore implements Core {
         return register(EXPAND, declarations);
     }
 
+    /** Advance a portable plan by one event. */
+    public static byte[] plan(byte[] request) {
+        return transform(PLAN, request);
+    }
+
     private static BuildResult register(MethodHandle function, byte[] declarations) {
+        BuildResult result = parse(transform(function, declarations), BuildResult.parser());
+        if (!result.getError().isEmpty()) {
+            throw new IllegalArgumentException(result.getError());
+        }
+        return result;
+    }
+
+    private static byte[] transform(MethodHandle function, byte[] declarations) {
         try (var arena = Arena.ofConfined()) {
             var out = arena.allocate(BUFFER);
             int status;
@@ -106,11 +121,7 @@ public final class NativeCore implements Core {
             } catch (Throwable broken) {
                 throw unexpected(broken);
             }
-            BuildResult result = take(status, out, BuildResult.parser());
-            if (!result.getError().isEmpty()) {
-                throw new IllegalArgumentException(result.getError());
-            }
-            return result;
+            return take(status, out);
         }
     }
 
@@ -169,6 +180,10 @@ public final class NativeCore implements Core {
     }
 
     private static <M> M take(int status, MemorySegment out, Parser<M> parser) {
+        return parse(take(status, out), parser);
+    }
+
+    private static byte[] take(int status, MemorySegment out) {
         if (status != 0) {
             throw new IllegalStateException("the native core failed with status " + status);
         }
@@ -184,6 +199,10 @@ public final class NativeCore implements Core {
                 throw unexpected(broken);
             }
         }
+        return bytes;
+    }
+
+    private static <M> M parse(byte[] bytes, Parser<M> parser) {
         try {
             return parser.parseFrom(bytes);
         } catch (InvalidProtocolBufferException malformed) {

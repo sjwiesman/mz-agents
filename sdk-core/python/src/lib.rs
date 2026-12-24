@@ -27,6 +27,12 @@ mod _native {
         PyBytes::new(py, &mz_sdk_core::expand(declarations))
     }
 
+    /// Advance a portable plan by one event.
+    #[pyfunction]
+    fn plan<'py>(py: Python<'py>, request: &[u8]) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &mz_sdk_core::plan(request))
+    }
+
     /// Open an artifact. There is no session if the output is `Closed`.
     #[pyfunction]
     fn open<'py>(py: Python<'py>, artifact: &[u8]) -> (Option<Session>, Bound<'py, PyBytes>) {

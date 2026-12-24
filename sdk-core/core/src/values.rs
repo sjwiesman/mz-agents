@@ -45,7 +45,7 @@ fn loads(text: &str) -> Result<Value, String> {
     Ok(value)
 }
 
-fn parse(text: &str) -> Result<Value, String> {
+pub(crate) fn parse(text: &str) -> Result<Value, String> {
     let (integers, members) = scan(text)?;
     let value = serde_json::from_str(integers.as_deref().unwrap_or(text))
         .map_err(|_| String::from("invalid JSON"))?;
@@ -114,7 +114,7 @@ fn count_members(value: &Value) -> usize {
     }
 }
 
-fn render(value: &Value) -> Result<String, String> {
+pub(crate) fn render(value: &Value) -> Result<String, String> {
     let mut out = String::new();
     write(value, 0, &mut out)?;
     Ok(out)
@@ -666,15 +666,19 @@ pub(crate) fn identify(
     schema: &pb::Schema,
     text: &str,
 ) -> Result<String, String> {
-    let target = decode(schema, text)?;
+    identity_key(&id.fields, &decode(schema, text)?)
+}
+
+/// Format the key of a checked action target or a proposed target.
+pub(crate) fn identity_key(fields: &[String], target: &Value) -> Result<String, String> {
     let part = |value: &Value| match value {
         Value::String(s) if s.is_empty() => Err("a key cannot be empty".to_string()),
         Value::String(s) => Ok(s.clone()),
         Value::Number(n) if n.is_i64() => Ok(n.to_string()),
         _ => Err("expected text or an integer in the key".to_string()),
     };
-    match id.fields.as_slice() {
-        [] => part(&target),
+    match fields {
+        [] => part(target),
         [name] => part(&target[name]),
         names => {
             let mut key = String::new();

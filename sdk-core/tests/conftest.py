@@ -32,6 +32,7 @@ class Native:
             ("mz_abi_version", ctypes.c_uint32, []),
             ("mz_build", ctypes.c_int32, [handle, size, out]),
             ("mz_expand", ctypes.c_int32, [handle, size, out]),
+            ("mz_plan", ctypes.c_int32, [handle, size, out]),
             ("mz_rules", ctypes.c_int32, [handle, size, out]),
             ("mz_open", ctypes.c_int32, [handle, size, ctypes.POINTER(handle), out]),
             ("mz_step", ctypes.c_int32, [handle, handle, size, out]),
@@ -45,6 +46,9 @@ class Native:
 
     def build(self, declarations: bytes) -> bytes:
         return self._call(self.lib.mz_build, declarations)
+
+    def plan(self, request: bytes) -> bytes:
+        return self._call(self.lib.mz_plan, request)
 
     def rules(self, request: bytes) -> bytes:
         return self._call(self.lib.mz_rules, request)
@@ -88,6 +92,9 @@ class Wasm:
 
     def __init__(self, node: subprocess.Popen[str]):
         self.node = node
+
+    def plan(self, request: bytes) -> bytes:
+        return bytes.fromhex(self.ask("plan", data=request)["data"])
 
     def ask(self, op: str, session: int = 0, data: bytes = b"") -> dict[str, Any]:
         assert self.node.stdin and self.node.stdout

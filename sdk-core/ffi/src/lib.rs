@@ -79,6 +79,15 @@ pub unsafe extern "C" fn mz_expand(data: *const u8, len: usize, out: *mut MzBuff
     unsafe { transform(data, len, out, mz_sdk_core::expand) }
 }
 
+/// Advance a portable plan by one event.
+///
+/// # Safety
+/// The caller follows the rules for memory in the header.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mz_plan(data: *const u8, len: usize, out: *mut MzBuffer) -> i32 {
+    unsafe { transform(data, len, out, mz_sdk_core::plan) }
+}
+
 /// Normalize policy output without opening a worker session.
 ///
 /// # Safety

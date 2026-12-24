@@ -2,10 +2,12 @@
 //!
 //! Each operation stages facts in `batches` and returns the next transfer. `Idle` means that the
 //! assigned call has ended. A rejected operation has changed nothing. `effects` has the operations
-//! that ask for actions and observations and wait for them, and `decision` ends a decision.
+//! that ask for actions and observations and wait for them, `tools` holds a tool of an agent to its
+//! grants, and `decision` ends a decision.
 
 mod decision;
 mod effects;
+mod tools;
 
 use alloc::{
     collections::{BTreeMap, VecDeque},
@@ -26,6 +28,7 @@ use crate::proto::mz_workflows_contracts::protocol::{
 use crate::proto::mz_workflows_contracts::{Function, function::Kind};
 use crate::{Error, inactive, not_granted, protocol_error, unexpected};
 use effects::{Group, Handle, Policy};
+use tools::Tool;
 
 /// How many further calls one invocation runs. The engine starts a later invocation at the next one.
 const BUDGET: u32 = 128;
@@ -69,6 +72,8 @@ struct Scope {
     reads: Memo<(u32, Option<String>)>,
     calls: Memo<(Reference, String)>,
     handles: BTreeMap<i64, Handle>,
+    /// The tool that is running, if the call is a step of an agent.
+    tool: Option<Tool>,
     /// Whether the callback has seen an unknown outcome. Only then can it pause.
     doubted: bool,
     /// How the call ends if its callback has to unwind. Nothing else is then valid for it.
@@ -136,7 +141,7 @@ fn top(stack: &mut [Scope]) -> &mut Scope {
 }
 
 impl Invocation {
-    pub fn new(last_token: i64, read_at_ms: i64) -> Self {
+    pub fn new(last_token: i64, read_at_ms: i64, call_budget: Option<u32>) -> Self {
         Self {
             batches: Batches::default(),
             last_token,
@@ -145,7 +150,7 @@ impl Invocation {
             question: None,
             policy: None,
             last_handle: 0,
-            budget: BUDGET,
+            budget: call_budget.unwrap_or(BUDGET),
         }
     }
 
@@ -168,7 +173,7 @@ impl Invocation {
 
     pub fn read(&mut self, read: Read) -> Result<Transfer, Error> {
         let scope = self.running(read.token)?;
-        let function = &scope.asked.function;
+        let function = scope.grants();
         let granted = match read.source.strip_prefix('@') {
             Some(output) => function.outputs.iter().any(|name| name == output),
             None => function.views.contains(&read.source),
@@ -182,7 +187,7 @@ impl Invocation {
             return Ok(transfer);
         }
         let fetch = Fetch {
-            r#fn: function.name.clone(),
+            r#fn: scope.asked.function.name.clone(),
             source: read.source.clone(),
             key: read.key.clone(),
             ..Default::default()
@@ -196,7 +201,7 @@ impl Invocation {
 
     pub fn call(&mut self, app: &Application, call: Call) -> Result<Transfer, Error> {
         let scope = self.running(call.token)?;
-        if !scope.asked.function.calls.contains(&call.r#fn) {
+        if !scope.grants().calls.contains(&call.r#fn) {
             return Err(not_granted("the function does not declare this compute"));
         }
         // Opening the artifact has checked that every call names a function.
@@ -253,8 +258,12 @@ impl Invocation {
     }
 
     pub fn complete(&mut self, complete: Complete) -> Result<Transfer, Error> {
-        if self.running(complete.token)?.is_decision() {
+        let scope = self.running(complete.token)?;
+        if scope.is_decision() {
             return Err(unexpected("a decision ends with a proposal"));
+        }
+        if scope.tool.is_some() {
+            return Err(unexpected("a tool is still running"));
         }
         self.end(Outcome::Result(complete.result))
     }
@@ -276,7 +285,11 @@ impl Invocation {
 
     /// Take the reply to the open question. Any error closes the session, because the runtime may have
     /// entered a call that the core has not.
-    pub fn receive(&mut self, message: Option<Message>) -> Result<Transfer, Error> {
+    pub fn receive(
+        &mut self,
+        app: &Application,
+        message: Option<Message>,
+    ) -> Result<Transfer, Error> {
         match (self.question.take(), message) {
             (Some(Question::Row { source, key }), Some(Message::Values(values))) => {
                 Ok(self.row(source, key, values))
@@ -285,7 +298,7 @@ impl Invocation {
                 self.found(asked, found)
             }
             (Some(Question::Group(group)), Some(Message::Values(values))) => {
-                self.answers(group, values)
+                self.answers(app, group, values)
             }
             _ => Err(protocol_error("the reply does not answer the question")),
         }
@@ -349,6 +362,7 @@ impl Invocation {
             reads: Memo(VecDeque::new()),
             calls: Memo(VecDeque::new()),
             handles: BTreeMap::new(),
+            tool: None,
             doubted: false,
             stopped: None,
         });

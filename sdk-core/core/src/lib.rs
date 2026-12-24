@@ -12,6 +12,7 @@ mod application;
 mod batch;
 mod generated;
 mod invocation;
+mod planning;
 mod provider;
 mod registration;
 mod rules;
@@ -25,10 +26,11 @@ mod proto {
 }
 
 pub use generated::expand;
+pub use planning::plan;
 pub use registration::build;
 pub use session::Session;
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use prost::Message;
 use proto::mz_workflows::host::{RuleRequest, RuleResult, closed, rejected, rule_result};
 
@@ -50,11 +52,13 @@ pub fn rules(input: &[u8]) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Why an input has no ordinary transfer. The messages contain no application values.
+/// Why an input has no ordinary transfer. Only the message of `Declined` contains application values.
 #[derive(Debug)]
 enum Error {
     /// The input changes nothing. Return this only before the first change to the session.
     Rejected(rejected::Code, &'static str),
+    /// Like `Rejected`, for a request that the run of an agent cannot make. The model reads why.
+    Declined(String),
     /// The session is over.
     Closed(closed::Code, &'static str),
 }

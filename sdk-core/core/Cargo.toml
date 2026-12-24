@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 prost = { version = "0.14", default-features = false, features = ["derive"] }
 sha2 = { version = "0.10", default-features = false }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["alloc", "float_roundtrip"] }
 ryu = "1"
 

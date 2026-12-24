@@ -53,6 +53,9 @@ int32_t mz_build(const uint8_t *data, size_t len, MzBuffer *out);
 /* BuildResult from the higher-level declarations of expansion.proto. */
 int32_t mz_expand(const uint8_t *data, size_t len, MzBuffer *out);
 
+/* One portable JSON planning event. See sdk-core/proto/README.md for the envelope. */
+int32_t mz_plan(const uint8_t *data, size_t len, MzBuffer *out);
+
 /* RuleResult from a RuleRequest. The runtime still compiles and enforces the resulting rules. */
 int32_t mz_rules(const uint8_t *data, size_t len, MzBuffer *out);
 

@@ -93,3 +93,46 @@ uv run --locked python -m grpc_tools.protoc -I mz_workflows_host=sdk-core/proto 
 protoc -I sdk-core/proto -I proto --java_out="$out" host.proto expansion.proto \
   mz_workflows_contracts/{schema,application}.proto
 ```
+
+A host may set `Input.call_budget` on an assignment, from zero to 1024. This bounds the
+nested calls a workflow can execute before it records a gap. The default is 128 on each new
+assignment. Cached answers cost nothing. Provider jobs ignore this setting.
+
+## Loops, sagas and agents
+
+The stateless entry point `mz_plan` takes UTF-8 JSON. Each request has a `machine`, an opaque
+`state` and one `event`. Begin with null state. Each successful response has `state` for the
+next request and `next` for the host. On an error the response contains only `error` and the
+host still has its previous state. The snapshot belongs to the same core version and application.
+Treat it as trusted internal data. It contains no callback addresses or session pointers.
+
+For example, the first request of a loop can be
+
+```json
+{"machine":"loop","state":null,"event":{"start":{"state":"0","inputs":"8"}}}
+```
+
+The host sees `{"step":{"position":0,"state":"0","inputs":"8"}}` in `next`. It runs the
+named step through the usual compute path, then sends `{"resume":{"reached":{"stopped":false,
+"position":1,"state":"3"}}}` as the next event with the saved snapshot. A range is itself
+a walk over two parts. The generated computes and their schemas come from `mz_expand`.
+
+Use the fixture events directly. Each entry contains one event alongside its expected `gives`
+or `error`. The fixture format omits empty optional fields. The host keeps JSON nulls on the wire.
+
+- [Loop events](../../tests/conformance/loops.json) tell the host which step or range to call.
+- [Saga events](../../tests/conformance/saga.json) tell the host which commit to reverse.
+  Use `Inspect` after a wait to obtain the terminal answer including `acquired`. A `Compensate`
+  refers to the original handle and returns a fresh handle for the inverse. Handles are local to
+  a callback. Replay the declarations to obtain fresh handles on a new assignment.
+- [Agent events](../../tests/conformance/agent.json) request model turns, tool calls, output
+  checks and proposals. The host resolves each name to local code. A tool starts with `EnterTool`,
+  a serialized contract Function for its grants and the effects from earlier turns.
+  `Declare` returns an existing handle for an equal request. A conflicting request gets
+  `CODE_DECLINED` and makes no new declaration. `LeaveTool` collects outstanding answers before
+  returning `Resume.left`. Report those effects, including unknowns, with the tool result.
+
+[The replay check](../tests/test_plans.py) compares the encoded response at each step, then
+uses a different host's response to drive the next event. Set `MZ_PLAN_HOSTS=1` after building
+the Python extension and running `sdk-java/test.sh` to include PyO3 and Java FFM alongside
+the C ABI and Wasm.

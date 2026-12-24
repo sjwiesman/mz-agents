@@ -10,19 +10,25 @@
 //! wait(1, [1, 2])               AwaitReply              or RunPolicy(3, "rate") first
 //! frame(Values)                 Resume(1, results)      or Unwind(1) if any answer is missing
 //! ```
+//!
+//! A saga can `inspect` the answers and `compensate` a commit that it acquired. Within a tool of an
+//! agent, an equal request gets the handle of the first one.
 
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    format,
     string::String,
     vec::Vec,
 };
 
 use prost::Message as _;
 
+use super::tools::{Known, Terms, to_host};
 use super::{Invocation, Question, Scope, top};
 use crate::application::{Application, MAX_NUMBER};
 use crate::proto::mz_workflows::host::{
-    Declare, ObserveRequest, PolicyResult, Resume, RunPolicy, Wait, closed, output::Transfer,
+    Compensate, Declare, Inspect, ObserveRequest, PolicyResult, Resume, RunPolicy, Wait, closed,
+    output::Transfer,
 };
 use crate::proto::mz_workflows_contracts::protocol::{
     Declaration, Fetch, Final, Query, Values, answer::Terminal, end::Outcome, fact::Site,
@@ -31,7 +37,7 @@ use crate::proto::mz_workflows_contracts::{Rules, action::Kind};
 use crate::{Error, inactive, invalid, not_granted, protocol_error, rules, unexpected, values};
 
 /// The runtime accepts no larger group.
-const MAX_GROUP: usize = 4096;
+pub(super) const MAX_GROUP: usize = 4096;
 /// An observation takes no space on the fact stream, so the limit on facts does not bound these.
 const MAX_HANDLES: i64 = 1 << 18;
 
@@ -42,12 +48,36 @@ enum Request {
     Declaration(u32),
     /// The name and the arguments of an observable.
     Observation(String, String),
+    /// A request of an earlier tool. Its answer is known, so nothing asks for it.
+    Recalled,
+}
+
+#[derive(Clone)]
+pub(super) struct Answered {
+    pub terminal: Terminal,
+    /// Whether this call obtained the effect itself, so that it can reverse it.
+    acquired: bool,
 }
 
 pub(super) struct Handle {
     request: Request,
-    /// Known once a wait has returned it.
-    answer: Option<Terminal>,
+    /// The action of a commit made by this callback, until it requests a reversal.
+    commits: Option<String>,
+    /// Known once the runtime has sent it.
+    pub answer: Option<Answered>,
+    /// Whether a wait has told the callback about the answer.
+    pub seen: bool,
+}
+
+impl Handle {
+    fn new(request: Request) -> Self {
+        Self {
+            request,
+            commits: None,
+            answer: None,
+            seen: false,
+        }
+    }
 }
 
 /// The handles of one wait, and each distinct answer that they still need.
@@ -58,6 +88,15 @@ pub(super) struct Group {
     /// The observations that are not in `queries` yet, because their policies come first.
     observations: VecDeque<(String, String)>,
     queries: Vec<Query>,
+    /// Whether the tool ends with the answers.
+    pub leaves: bool,
+}
+
+impl Group {
+    /// Whether nothing is left to ask. This holds only before the policies of the group run.
+    pub fn is_answered(&self) -> bool {
+        self.declarations.is_empty() && self.observations.is_empty()
+    }
 }
 
 /// A policy that runs for the call on top of the stack, and the request that needs its rules.
@@ -67,7 +106,8 @@ pub(super) struct Policy {
 }
 
 pub(super) enum Then {
-    Declare(Declaration),
+    /// The key tells a running tool which request this is.
+    Declare(String, Declaration),
     Ask(Group, Query),
     Decide(Final),
 }
@@ -81,30 +121,76 @@ impl Scope {
             ..Default::default()
         };
         for number in handles {
-            let handle = &self.handles[number];
-            match handle.answer.clone().expect("every handle has an answer") {
-                Terminal::Result(value) => results.push(value),
+            let handle = self.handles.get_mut(number).expect("a wait has checked it");
+            let answer = handle.answer.as_ref().expect("every handle has an answer");
+            // A refusal hides a later unknown outcome, so the callback has not seen that one.
+            if resume.refusal.is_none() || !matches!(answer.terminal, Terminal::Unknown(_)) {
+                handle.seen = true;
+            }
+            if resume.refusal.is_some() || resume.unknown.is_some() {
+                continue;
+            }
+            match &answer.terminal {
+                Terminal::Result(value) => results.push(value.clone()),
                 Terminal::Refusal(reason) => {
-                    resume.refusal = Some(reason);
+                    resume.refusal = Some(reason.clone());
                     resume.observation_failed = matches!(handle.request, Request::Observation(..));
-                    return Transfer::Resume(resume);
                 }
                 Terminal::Unknown(reason) => {
                     self.doubted = true;
-                    resume.unknown = Some(reason);
-                    return Transfer::Resume(resume);
+                    resume.unknown = Some(reason.clone());
                 }
             }
         }
-        resume.results = results;
+        if resume.refusal.is_none() && resume.unknown.is_none() {
+            resume.results = results;
+        }
         Transfer::Resume(resume)
+    }
+
+    fn handle(&self, number: i64) -> Result<&Handle, Error> {
+        self.handles
+            .get(&number)
+            .ok_or_else(|| invalid("the handle does not belong to this callback"))
+    }
+
+    fn resume_handle(&self, number: i64) -> Transfer {
+        Transfer::Resume(Resume {
+            token: self.token,
+            handle: Some(number),
+            ..Default::default()
+        })
+    }
+
+    /// The handles of one wait, with the distinct requests that have no answer yet.
+    pub(super) fn group(&self, handles: Vec<i64>) -> Result<Group, Error> {
+        let mut group = Group::default();
+        let mut asked = BTreeSet::new();
+        for number in &handles {
+            let handle = self.handle(*number)?;
+            if handle.answer.is_some() || !asked.insert(&handle.request) {
+                continue;
+            }
+            match &handle.request {
+                Request::Declaration(ordinal) => group.declarations.push(*ordinal),
+                Request::Observation(name, args) => {
+                    group.observations.push_back((name.clone(), args.clone()));
+                }
+                Request::Recalled => {}
+            }
+        }
+        group.handles = handles;
+        Ok(group)
     }
 }
 
 impl Invocation {
     /// Hold or commit a target. The provider runs in a job of its own.
+    ///
+    /// A tool that repeats a request of its run gets the first answer, and no policy runs again.
     pub fn declare(&mut self, app: &Application, declare: Declare) -> Result<Transfer, Error> {
-        let function = &self.running(declare.token)?.asked.function;
+        let scope = self.running(declare.token)?;
+        let function = scope.grants();
         let commits = function.commit.contains(&declare.action);
         let granted = if declare.maintain {
             function.maintain.contains(&declare.action)
@@ -134,7 +220,7 @@ impl Invocation {
             }
         };
         let identity = action.identity.as_ref().zip(action.target.as_ref());
-        identity
+        let key = identity
             .and_then(|(by, schema)| values::identify(by, schema, &declare.target).ok())
             .ok_or_else(|| invalid("the target does not match the action"))?;
 
@@ -150,11 +236,19 @@ impl Invocation {
             promote_after_ms: declare.promote_after_ms,
             rules: None,
         };
+        let key = format!("{}/{key}", declaration.action);
+        if let Some(tool) = &scope.tool {
+            match tool.find(&key, &Terms::of(&declaration))? {
+                Some(Known::Handle(number)) => return Ok(scope.resume_handle(number)),
+                Some(Known::Answer(answer)) => return self.recall(key, answer),
+                None => {}
+            }
+        }
         if !has_policy {
-            return self.stage(declaration);
+            return self.stage(key, declaration);
         }
         let (name, payload) = (declaration.action.clone(), declaration.payload.clone());
-        Ok(self.run_policy(name, payload, Then::Declare(declaration)))
+        Ok(self.run_policy(name, payload, Then::Declare(key, declaration)))
     }
 
     /// Nothing is asked before a wait.
@@ -163,7 +257,7 @@ impl Invocation {
         app: &Application,
         request: ObserveRequest,
     ) -> Result<Transfer, Error> {
-        let function = &self.running(request.token)?.asked.function;
+        let function = self.running(request.token)?.grants();
         if !function.observes.contains(&request.name) {
             return Err(not_granted("the function does not declare this observable"));
         }
@@ -171,7 +265,9 @@ impl Invocation {
             .and_then(|observable| observable.args.as_ref())
             .and_then(|schema| values::decode(schema, &request.args).ok())
             .ok_or_else(|| invalid("the arguments do not match the observable"))?;
-        self.handle(Request::Observation(request.name, request.args))
+        let request = Request::Observation(request.name, request.args);
+        let number = self.add(Handle::new(request))?;
+        Ok(top(&mut self.stack).resume_handle(number))
     }
 
     /// Wait for all handles together. Each distinct answer is asked for once.
@@ -180,28 +276,68 @@ impl Invocation {
         if wait.handles.len() > MAX_GROUP {
             return Err(invalid("a wait has too many handles"));
         }
-        let mut group = Group::default();
-        let mut asked = BTreeSet::new();
-        for number in &wait.handles {
-            let handle = scope
-                .handles
-                .get(number)
-                .ok_or_else(|| invalid("the handle does not belong to this callback"))?;
-            if handle.answer.is_some() || !asked.insert(&handle.request) {
-                continue;
-            }
-            match &handle.request {
-                Request::Declaration(ordinal) => group.declarations.push(*ordinal),
-                Request::Observation(name, args) => {
-                    group.observations.push_back((name.clone(), args.clone()));
-                }
-            }
+        let group = scope.group(wait.handles)?;
+        if group.is_answered() {
+            return Ok(top(&mut self.stack).outcome(&group.handles));
         }
-        if asked.is_empty() {
-            return Ok(top(&mut self.stack).outcome(&wait.handles));
-        }
-        group.handles = wait.handles;
         self.ask_group(app, group)
+    }
+
+    /// Report the answer behind a handle, or nothing while the runtime has not sent it.
+    ///
+    /// This does not count as a wait, so an unseen failure still reaches the end of the tool.
+    pub fn inspect(&self, inspect: Inspect) -> Result<Transfer, Error> {
+        let scope = self.running(inspect.token)?;
+        let answer = scope.handle(inspect.handle)?.answer.clone();
+        Ok(Transfer::Resume(Resume {
+            token: scope.token,
+            answer: answer.map(|answer| to_host(answer.terminal, answer.acquired)),
+            ..Default::default()
+        }))
+    }
+
+    /// Reverse a commit that this call obtained itself. The runtime derives the target.
+    pub fn compensate(
+        &mut self,
+        app: &Application,
+        request: Compensate,
+    ) -> Result<Transfer, Error> {
+        let scope = self.running(request.token)?;
+        if scope.tool.is_some() {
+            // The run would go on to repeat the receipt of something that is gone.
+            return Err(not_granted("a tool cannot reverse a commit"));
+        }
+        let forward = scope.handle(request.handle)?;
+        let answer = forward.answer.as_ref();
+        let (Request::Declaration(ordinal), Some(action), true) = (
+            &forward.request,
+            &forward.commits,
+            answer.is_some_and(|answer| {
+                answer.acquired && matches!(answer.terminal, Terminal::Result(_))
+            }),
+        ) else {
+            return Err(not_granted(
+                "only a commit that this call acquired can be reversed",
+            ));
+        };
+        let commit = &scope.asked.function.commit;
+        if !app
+            .inverse(action)
+            .is_some_and(|name| commit.contains(name))
+        {
+            return Err(not_granted("the function does not declare the reversal"));
+        }
+        let reversal = Site::Compensate(*ordinal);
+        let ordinal = self.batches.emit(reversal)?;
+        let number = self.add(Handle::new(Request::Declaration(ordinal)))?;
+        let scope = top(&mut self.stack);
+        // One commit can produce only one compensation fact, even before the inverse settles.
+        scope
+            .handles
+            .get_mut(&request.handle)
+            .expect("checked above")
+            .commits = None;
+        Ok(scope.resume_handle(number))
     }
 
     /// Take the rules of the policy in control. After a rejection the policy can still answer.
@@ -220,9 +356,9 @@ impl Invocation {
         let rules = normalized(app, &result.rules)
             .ok_or_else(|| invalid("the policy returned invalid rules"))?;
         match self.policy.take().expect("a policy has control").then {
-            Then::Declare(mut declaration) => {
+            Then::Declare(key, mut declaration) => {
                 declaration.rules = Some(rules);
-                self.stage(declaration)
+                self.stage(key, declaration)
             }
             Then::Ask(mut group, mut query) => {
                 query.rules = Some(rules);
@@ -237,7 +373,12 @@ impl Invocation {
     }
 
     /// The members of a group are answered together. If one is missing, none of the others counts.
-    pub(super) fn answers(&mut self, group: Group, values: Values) -> Result<Transfer, Error> {
+    pub(super) fn answers(
+        &mut self,
+        app: &Application,
+        group: Group,
+        values: Values,
+    ) -> Result<Transfer, Error> {
         if values.answers.len() != group.declarations.len()
             || values.observations.len() != group.queries.len()
         {
@@ -252,7 +393,10 @@ impl Invocation {
         let found: Option<BTreeMap<_, _>> = declared
             .chain(observed)
             .zip(answers)
-            .map(|(request, answer)| Some((request, answer.terminal?)))
+            .map(|(request, answer)| {
+                let (terminal, acquired) = (answer.terminal?, answer.acquired);
+                Some((request, Answered { terminal, acquired }))
+            })
             .collect();
 
         let scope = top(&mut self.stack);
@@ -262,15 +406,27 @@ impl Invocation {
         for number in &group.handles {
             if let Some(handle) = scope.handles.get_mut(number)
                 && handle.answer.is_none()
+                && let Some(answer) = found.get(&handle.request)
             {
-                handle.answer = found.get(&handle.request).cloned();
+                handle.answer = Some(answer.clone());
+                if let Some(tool) = &mut scope.tool {
+                    tool.answered(*number, &answer.terminal);
+                }
             }
+        }
+        if group.leaves {
+            let token = scope.token;
+            return self.leave_tool(app, token);
         }
         Ok(scope.outcome(&group.handles))
     }
 
     /// Run the next policy that the group needs, or send its question.
-    fn ask_group(&mut self, app: &Application, mut group: Group) -> Result<Transfer, Error> {
+    pub(super) fn ask_group(
+        &mut self,
+        app: &Application,
+        mut group: Group,
+    ) -> Result<Transfer, Error> {
         while let Some((name, args)) = group.observations.pop_front() {
             let has_policy = app
                 .observable(&name)
@@ -309,12 +465,40 @@ impl Invocation {
         Transfer::Policy(run)
     }
 
-    fn stage(&mut self, declaration: Declaration) -> Result<Transfer, Error> {
+    fn stage(&mut self, key: String, declaration: Declaration) -> Result<Transfer, Error> {
+        let terms = Terms::of(&declaration);
+        let commits = (declaration.kind == "commit").then(|| declaration.action.clone());
         let ordinal = self.batches.emit(Site::Declare(declaration))?;
-        self.handle(Request::Declaration(ordinal))
+        let number = self.add(Handle {
+            commits,
+            ..Handle::new(Request::Declaration(ordinal))
+        })?;
+        let scope = top(&mut self.stack);
+        if let Some(tool) = &mut scope.tool {
+            tool.made(key, terms, number);
+        }
+        Ok(scope.resume_handle(number))
     }
 
-    fn handle(&mut self, request: Request) -> Result<Transfer, Error> {
+    /// Hand out the answer that an earlier tool of the run got. This call did not acquire it.
+    fn recall(&mut self, key: String, terminal: Terminal) -> Result<Transfer, Error> {
+        let answer = Answered {
+            terminal,
+            acquired: false,
+        };
+        let number = self.add(Handle {
+            answer: Some(answer),
+            ..Handle::new(Request::Recalled)
+        })?;
+        let scope = top(&mut self.stack);
+        if let Some(tool) = &mut scope.tool {
+            tool.recalled(key, number);
+        }
+        Ok(scope.resume_handle(number))
+    }
+
+    /// Give the running call a handle.
+    fn add(&mut self, handle: Handle) -> Result<i64, Error> {
         if self.last_handle >= MAX_HANDLES {
             return Err(Error::Closed(
                 closed::Code::LimitExceeded,
@@ -323,16 +507,8 @@ impl Invocation {
         }
         self.last_handle += 1;
         let scope = top(&mut self.stack);
-        let handle = Handle {
-            request,
-            answer: None,
-        };
         scope.handles.insert(self.last_handle, handle);
-        Ok(Transfer::Resume(Resume {
-            token: scope.token,
-            handle: Some(self.last_handle),
-            ..Default::default()
-        }))
+        Ok(self.last_handle)
     }
 }
 

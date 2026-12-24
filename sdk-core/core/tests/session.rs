@@ -290,6 +290,7 @@ impl Host {
     fn step(&mut self, operation: Operation) -> (Vec<Frame>, Transfer) {
         let input = Input {
             operation: Some(operation),
+            call_budget: None,
         };
         decode(&self.0.step(&input.encode_to_vec()))
     }
@@ -788,7 +789,11 @@ fn survives_damage(app: &contracts::Application, script: Vec<Operation>) {
         .into_iter()
         .map(|operation| {
             let operation = Some(operation);
-            Input { operation }.encode_to_vec()
+            Input {
+                operation,
+                call_budget: None,
+            }
+            .encode_to_vec()
         })
         .collect();
     for (position, valid) in script.iter().enumerate() {

@@ -70,20 +70,39 @@ impl Session {
         }
         let Ok(Input {
             operation: Some(operation),
+            call_budget,
         }) = Input::decode(input)
         else {
             let message = "the input is not a known operation";
             return reject(0, rejected::Code::InvalidInput, message);
         };
         let token = token(&operation);
-        match self.apply(operation) {
+        if call_budget.is_some_and(|n| {
+            n > 1024
+                || !matches!(
+                    (&self.state, &operation),
+                    (State::Idle, Operation::Frame(_))
+                )
+        }) {
+            return reject(
+                token,
+                rejected::Code::InvalidInput,
+                "a budget of 0 to 1024 belongs on an assignment",
+            );
+        }
+        match self.apply(operation, call_budget) {
             Ok((frames, transfer)) => output(frames, transfer),
             Err(Error::Rejected(code, message)) => reject(token, code, message),
+            Err(Error::Declined(message)) => reject(token, rejected::Code::Declined, &message),
             Err(Error::Closed(code, message)) => self.close(code, message),
         }
     }
 
-    fn apply(&mut self, operation: Operation) -> Result<(Vec<Vec<u8>>, Transfer), Error> {
+    fn apply(
+        &mut self,
+        operation: Operation,
+        call_budget: Option<u32>,
+    ) -> Result<(Vec<Vec<u8>>, Transfer), Error> {
         if let Operation::Abort(abort) = operation {
             return Err(match abort.reason() {
                 Reason::Cancelled => {
@@ -94,7 +113,7 @@ impl Session {
         }
         let (messages, transfer) = match &mut self.state {
             State::Idle => match operation {
-                Operation::Frame(raw) => (Vec::new(), self.assign(&raw)?),
+                Operation::Frame(raw) => (Vec::new(), self.assign(&raw, call_budget)?),
                 _ => return Err(unexpected("the session waits for an assignment")),
             },
             State::Function(invocation) => {
@@ -106,7 +125,7 @@ impl Session {
                         if reply.id != pin.id || reply.assignment != pin.assignment {
                             return Err(protocol_error("the reply is for another assignment"));
                         }
-                        invocation.receive(reply.message)?
+                        invocation.receive(app, reply.message)?
                     }
                     Operation::Read(read) => invocation.read(read)?,
                     Operation::Call(call) => invocation.call(app, call)?,
@@ -114,6 +133,10 @@ impl Session {
                     Operation::Observe(request) => invocation.observe(app, request)?,
                     Operation::Wait(wait) => invocation.wait(app, wait)?,
                     Operation::PolicyResult(result) => invocation.policy_result(app, result)?,
+                    Operation::Inspect(inspect) => invocation.inspect(inspect)?,
+                    Operation::Compensate(request) => invocation.compensate(app, request)?,
+                    Operation::EnterTool(enter) => invocation.enter_tool(app, enter)?,
+                    Operation::LeaveTool(leave) => invocation.leave_tool(app, leave.token)?,
                     Operation::Clock(clock) => invocation.clock(clock.token)?,
                     Operation::Sleep(sleep) => invocation.sleep(sleep)?,
                     Operation::Complete(complete) => invocation.complete(complete)?,
@@ -153,7 +176,7 @@ impl Session {
     }
 
     /// Open the job of an assignment. Once it has a pin, an error can reach the runtime.
-    fn assign(&mut self, raw: &[u8]) -> Result<Transfer, Error> {
+    fn assign(&mut self, raw: &[u8], call_budget: Option<u32>) -> Result<Transfer, Error> {
         let frame = decode(raw)?;
         let message = match frame.message {
             Some(
@@ -164,21 +187,19 @@ impl Session {
             ) => message,
             _ => return Err(protocol_error("the frame is not an assignment")),
         };
-        if !frame
+        let read_at_ms = frame
             .assignment
             .as_ref()
-            .is_some_and(|assignment| assignment.slot > 0 && assignment.epoch > 0)
-        {
-            return Err(protocol_error("the assignment has no valid ID"));
-        }
-        let read_at_ms = frame.assignment.as_ref().map_or(0, |pin| pin.epoch);
+            .filter(|pin| pin.slot > 0 && pin.epoch > 0)
+            .ok_or_else(|| protocol_error("the assignment has no valid ID"))?
+            .epoch;
         self.pin = Some(Frame {
             id: frame.id,
             assignment: frame.assignment,
             message: None,
         });
         if let Message::Invoke(invoke) = message {
-            let mut invocation = Invocation::new(self.last_token, read_at_ms);
+            let mut invocation = Invocation::new(self.last_token, read_at_ms, call_budget);
             let run = invocation.start(&self.app, invoke)?;
             self.state = State::Function(Box::new(invocation));
             return Ok(run);
@@ -240,6 +261,10 @@ fn token(operation: &Operation) -> i64 {
         Operation::Clock(clock) => clock.token,
         Operation::Sleep(sleep) => sleep.token,
         Operation::Decide(decide) => decide.token,
+        Operation::Inspect(inspect) => inspect.token,
+        Operation::Compensate(request) => request.token,
+        Operation::EnterTool(enter) => enter.token,
+        Operation::LeaveTool(leave) => leave.token,
         Operation::Frame(_) | Operation::Abort(_) => 0,
     }
 }
