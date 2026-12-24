@@ -30,6 +30,8 @@ public final class Action<T, R> implements Definition {
     private final Key key;
     private final long timeoutMillis;
     private final long lookupMillis;
+    private final boolean compensable;
+    private final boolean undoable;
     private final List<Pool> pools;
 
     private Action(Builder<T, R> from) {
@@ -45,6 +47,8 @@ public final class Action<T, R> implements Definition {
         key.check(toString(), targetType);
         timeoutMillis = from.timeoutMillis;
         lookupMillis = from.lookupMillis;
+        compensable = from.compensable;
+        undoable = from.undoable;
         pools = List.copyOf(from.pools.values());
     }
 
@@ -97,6 +101,16 @@ public final class Action<T, R> implements Definition {
         return lookupMillis;
     }
 
+    /** Whether a saga can reverse it. */
+    boolean isCompensable() {
+        return compensable;
+    }
+
+    /** Whether a workflow can hold it and give it back. */
+    boolean isUndoable() {
+        return undoable;
+    }
+
     /** The pools that a policy can name. An action has a policy exactly if it lists a pool. */
     List<Pool> pools() {
         return pools;
@@ -121,6 +135,8 @@ public final class Action<T, R> implements Definition {
         private Key key;
         private long timeoutMillis = 10_000;
         private long lookupMillis;
+        private boolean compensable;
+        private boolean undoable;
 
         private Builder(String name, Class<T> target, Class<R> receipt) {
             this.name = Checks.name("action", name);
@@ -160,6 +176,28 @@ public final class Action<T, R> implements Definition {
          */
         public Builder<T, R> lookupEvery(Duration every) {
             lookupMillis = Checks.milliseconds(where(), "the lookup interval", every);
+            return this;
+        }
+
+        /**
+         * Declares that a {@link Saga} can reverse the action. Each application then binds
+         * {@link Application.ActionBinding#compensate}.
+         *
+         * @return this builder
+         */
+        public Builder<T, R> compensable() {
+            compensable = true;
+            return this;
+        }
+
+        /**
+         * Declares that a hold on the action can end. {@link WorkflowContext#maintain} needs it. Each
+         * application then binds {@link Application.ActionBinding#undo}.
+         *
+         * @return this builder
+         */
+        public Builder<T, R> undoable() {
+            undoable = true;
             return this;
         }
 

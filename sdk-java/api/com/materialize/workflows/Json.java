@@ -9,17 +9,27 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Function;
 
 /**
  * Converts between Java values and the JSON of docs/contracts.md. It reads any spelling, because a row
  * has the one that Materialize chose. It writes only the canonical one, which decides whether two calls
  * are equal.
  *
- * <p>It covers text, integers, booleans and records of these. {@link #check} finds other types before a
- * worker connects.
+ * <p>It covers every {@link ValueType}. {@link ValueCodec} has the spelling of numbers, decimals and
+ * timestamps.
+ *
+ * <p>Values without a Java type, such as the state of an agent, stay text. {@link #members} and
+ * {@link #items} take canonical text apart and keep the spelling of each part. {@link #object} and
+ * {@link #array} put parts together.
  */
 final class Json {
     private static final JsonFactory FACTORY = JsonFactory.builder()
@@ -51,21 +61,6 @@ final class Json {
     };
 
     private Json() {}
-
-    /** Rejects a type that this class cannot convert yet. */
-    static void check(String where, ValueType type) {
-        switch (type) {
-            case ValueType.Struct struct ->
-                struct.fields().forEach((name, field) -> check(where + "." + name, field));
-            case ValueType.Scalar scalar -> {
-                switch (scalar) {
-                    case TEXT, INTEGER, BOOLEAN -> {}
-                    case NUMBER, DECIMAL, TIMESTAMP ->
-                        throw new UnsupportedOperationException(where + ": a worker does not support " + scalar + " yet");
-                }
-            }
-        }
-    }
 
     /** Reads one value. */
     static <T> T read(String text, Class<T> type) {
@@ -127,8 +122,39 @@ final class Json {
                 }
                 yield in.getBooleanValue();
             }
-            case NUMBER, DECIMAL, TIMESTAMP -> throw new UnsupportedOperationException(type.getTypeName());
+            case NUMBER -> {
+                if (!isNumber(in)) {
+                    throw mismatch(in, type);
+                }
+                yield scalar(in, ValueCodec::readNumber);
+            }
+            case DECIMAL -> {
+                if (isNumber(in)) {
+                    yield scalar(in, ValueCodec::readDecimalNumber);
+                }
+                expect(in, JsonToken.VALUE_STRING, type);
+                yield scalar(in, ValueCodec::readDecimal);
+            }
+            case TIMESTAMP -> {
+                expect(in, JsonToken.VALUE_STRING, type);
+                yield scalar(in, ValueCodec::readTimestamp);
+            }
         };
+    }
+
+    private static boolean isNumber(JsonParser in) {
+        return in.currentToken() != null && in.currentToken().isNumeric();
+    }
+
+    /** Adds the place to what the codec says. */
+    private static Object scalar(JsonParser in, Function<String, ?> codec) throws IOException {
+        String text = in.getText();
+        try {
+            return codec.apply(text);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException(
+                    invalid.getMessage() + " at " + in.getParsingContext().pathAsPointer());
+        }
     }
 
     private static Object struct(JsonParser in, Class<?> type) throws IOException {
@@ -178,7 +204,9 @@ final class Json {
             }
             case TEXT -> quote(out, (String) value);
             case INTEGER, BOOLEAN -> out.append(value);
-            case NUMBER, DECIMAL, TIMESTAMP -> throw new UnsupportedOperationException(type.getTypeName());
+            case NUMBER -> out.append(ValueCodec.writeNumber((Double) value));
+            case DECIMAL -> quote(out, ValueCodec.writeDecimal((BigDecimal) value));
+            case TIMESTAMP -> quote(out, ValueCodec.writeTimestamp((Instant) value));
         }
     }
 
@@ -190,6 +218,184 @@ final class Json {
         } catch (IllegalAccessException inaccessible) {
             throw new IllegalStateException(inaccessible);
         }
+    }
+
+    /** Joins names and canonical values, which alternate. The result is canonical if the names are in order. */
+    static String object(String... members) {
+        var out = new StringBuilder("{");
+        for (int i = 0; i < members.length; i += 2) {
+            if (i > 0) {
+                out.append(',');
+            }
+            quote(out, members[i]);
+            out.append(':').append(members[i + 1]);
+        }
+        return out.append('}').toString();
+    }
+
+    static String array(String... items) {
+        return "[" + String.join(",", items) + "]";
+    }
+
+    /** The text of each value in the canonical text of an object, by name. */
+    static Map<String, String> members(String object) {
+        var members = new LinkedHashMap<String, String>();
+        for (int at = 1; at < object.length() - 1; ) {
+            int colon = end(object, at);
+            int end = end(object, colon + 1);
+            members.put(text(object.substring(at, colon)), object.substring(colon + 1, end));
+            at = end + 1;
+        }
+        return members;
+    }
+
+    /** The text of each value in the canonical text of an array. */
+    static List<String> items(String array) {
+        var items = new ArrayList<String>();
+        for (int at = 1; at < array.length() - 1; ) {
+            int end = end(array, at);
+            items.add(array.substring(at, end));
+            at = end + 1;
+        }
+        return items;
+    }
+
+    /** Where the value that starts here ends. */
+    private static int end(String json, int at) {
+        int depth = 0;
+        do {
+            switch (json.charAt(at)) {
+                case '{', '[' -> depth++;
+                case '}', ']' -> depth--;
+                case '"' -> {
+                    at++;
+                    while (json.charAt(at) != '"') {
+                        at += json.charAt(at) == '\\' ? 2 : 1;
+                    }
+                }
+                default -> {}
+            }
+            at++;
+        } while (at < json.length() && (depth > 0 || ",:}]".indexOf(json.charAt(at)) < 0));
+        return at;
+    }
+
+    /** Returns the text if it is one JSON value in any spelling. */
+    static String valid(String json) {
+        try (JsonParser in = FACTORY.createParser(json)) {
+            if (in.nextToken() != null) {
+                in.skipChildren();
+                if (in.nextToken() == null) {
+                    return json;
+                }
+            }
+        } catch (IOException malformed) {
+            throw new IllegalArgumentException("invalid JSON", malformed);
+        }
+        throw new IllegalArgumentException("expected one JSON value");
+    }
+
+    /** The JSON Schema of a type, as a model gets it. */
+    static String schema(ValueType type) {
+        return switch (type) {
+            case ValueType.Struct struct -> {
+                var properties = new ArrayList<String>();
+                struct.fields().forEach((name, field) -> properties.addAll(List.of(name, schema(field))));
+                String[] required = struct.fields().keySet().stream().map(Json::quote).toArray(String[]::new);
+                yield object(
+                        "additionalProperties", "false",
+                        "properties", object(properties.toArray(String[]::new)),
+                        "required", array(required),
+                        "type", "\"object\"");
+            }
+            case ValueType.Scalar scalar ->
+                switch (scalar) {
+                    case TEXT -> object("type", "\"string\"");
+                    case INTEGER -> object("type", "\"integer\"");
+                    case NUMBER -> object("type", "\"number\"");
+                    case BOOLEAN -> object("type", "\"boolean\"");
+                    case DECIMAL -> object("pattern", quote(ValueCodec.DECIMAL.pattern()), "type", "\"string\"");
+                    case TIMESTAMP -> object("format", "\"date-time\"", "type", "\"string\"");
+                };
+        };
+    }
+
+    /** Says in words for a model why canonical text does not have a type. The list is empty if it does. */
+    static List<String> problems(String json, ValueType type) {
+        var problems = new ArrayList<String>();
+        problems(problems, "", json, type);
+        return problems;
+    }
+
+    private static void problems(List<String> problems, String at, String json, ValueType type) {
+        String expected = switch (type) {
+            case ValueType.Struct struct -> {
+                if (!json.startsWith("{")) {
+                    yield "an object";
+                }
+                String prefix = at.isEmpty() ? "" : at + ".";
+                var members = members(json);
+                struct.fields().forEach((name, field) -> {
+                    String value = members.remove(name);
+                    if (value == null) {
+                        problems.add(prefix + name + ": this field is required");
+                    } else {
+                        problems(problems, prefix + name, value, field);
+                    }
+                });
+                members.keySet().forEach(name -> problems.add(prefix + name + ": there is no such field"));
+                yield null;
+            }
+            case ValueType.Scalar scalar ->
+                switch (scalar) {
+                    case TEXT -> json.startsWith("\"") ? null : "text";
+                    case INTEGER -> isLong(json) ? null : "an integer of at most 64 bits";
+                    case BOOLEAN -> json.equals("true") || json.equals("false") ? null : "true or false";
+                    case NUMBER -> reads(json, Double.class) ? null : "a number that a 64-bit float can hold";
+                    // A number has passed through a float by now, so only text still has every digit.
+                    case DECIMAL ->
+                        json.startsWith("\"") && reads(json, BigDecimal.class)
+                                ? null
+                                : "a decimal as text without an exponent, such as \"1.50\"";
+                    case TIMESTAMP ->
+                        reads(json, Instant.class)
+                                ? null
+                                : "a time as text with an offset and at most microseconds, such as"
+                                        + " \"2026-12-24T09:30:00Z\"";
+                };
+        };
+        if (expected != null) {
+            problems.add((at.isEmpty() ? "value" : at) + ": expected " + expected);
+        }
+    }
+
+    private static boolean isLong(String json) {
+        try {
+            Long.parseLong(json);
+            return true;
+        } catch (NumberFormatException other) {
+            return false;
+        }
+    }
+
+    private static boolean reads(String json, Class<?> type) {
+        try {
+            read(json, type);
+            return true;
+        } catch (IllegalArgumentException other) {
+            return false;
+        }
+    }
+
+    /** The text that a JSON string stands for. */
+    static String text(String json) {
+        return read(json, String.class);
+    }
+
+    static String quote(String text) {
+        var out = new StringBuilder();
+        quote(out, text);
+        return out.toString();
     }
 
     /** Writes text with the escapes of the contract, whose hex digits are lowercase. */

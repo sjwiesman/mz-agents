@@ -14,10 +14,10 @@ from time import monotonic
 from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
 from pydantic import TypeAdapter
 
-from mz_workflows_contracts import rules_pb2
+from mz_workflows_contracts import identify, loads, rules_pb2
 
 from .codec import encode
-from .declarations import Action, Pool, Take
+from .declarations import Action, Pool, Take, identity
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +38,14 @@ class EffectUnknown(Exception):
     """
 
 
+class ObservationFailed(Exception):
+    """A question has no answer, and asking again does not help.
+
+    The code that asks a model raises it. The run of the agent then stops with failed. The reason is
+    stored with the question, so it must not contain secrets.
+    """
+
+
 @dataclass(frozen=True)
 class ActionContext:
     """What identifies a request. Send the id to the service as its idempotency key.
@@ -52,6 +60,14 @@ class ActionContext:
 
 type Handler[T, R] = Callable[[ActionContext, T], R]
 type Policy[T] = Callable[[T], Iterable[Take]]
+# Reverses an action. It takes the receipt.
+type Compensator[R] = Callable[[ActionContext, R], None]
+# Releases a hold. It takes the latest receipt.
+type Undo[R] = Callable[[ActionContext, R], None]
+# Changes a hold in place. It takes the latest receipt and the new target, and returns the new receipt.
+type Update[T, R] = Callable[[ActionContext, R, T], R]
+
+NOTHING: TypeAdapter[None] = TypeAdapter(type(None))
 
 
 class BoundAction[T, R]:
@@ -63,15 +79,25 @@ class BoundAction[T, R]:
         apply: Handler[T, R],
         lookup: Handler[T, R] | None,
         policy: Policy[T] | None,
+        compensator: Compensator[R] | None = None,
+        undo: Undo[R] | None = None,
+        update: Update[T, R] | None = None,
     ):
         if (lookup is None) != (action.lookup_every is None):
             raise ValueError(f"action {action.name}: bind lookup exactly if it declares lookup_every")
         if (policy is None) != (not action.limited_by):
             raise ValueError(f"action {action.name}: bind rules exactly if it declares limited_by")
-        require_plain(apply)
-        if lookup is not None:
-            require_plain(lookup)
+        if (compensator is not None) != action.compensate:
+            raise ValueError(f"action {action.name}: bind compensate exactly if it declares compensate")
+        if (undo is not None) != action.undo:
+            raise ValueError(f"action {action.name}: bind undo exactly if it declares undo")
+        if (update is not None) != action.update:
+            raise ValueError(f"action {action.name}: bind update exactly if it declares update")
+        for handler in (apply, lookup, compensator, undo, update):
+            if handler is not None:
+                require_plain(handler)
         self.action, self.apply, self.lookup, self.policy = action, apply, lookup, policy
+        self.compensator, self.undo, self.update = compensator, undo, update
         self.target: TypeAdapter[T] = TypeAdapter(action.target)
         self.receipt: TypeAdapter[R] = TypeAdapter(action.receipt)
 
@@ -84,49 +110,74 @@ class BoundAction[T, R]:
 
     def perform(self, run: pb.RunProvider) -> pb.ProviderResult:
         """Run the handler that the core chose, and wait for it no longer than the core allows."""
+        context = ActionContext(run.operation, run.owner, run.key)
+        if run.kind == pb.RunProvider.UNDO and (undo := self.undo) is not None:
+            # The job has no target, because nothing is wanted any more.
+            held = self.receipt.validate_json(run.receipt, strict=True)
+            return attempt(run, lambda: undo(context, held), NOTHING)
+        if run.kind == pb.RunProvider.UPDATE and (update := self.update) is not None:
+            held = self.receipt.validate_json(run.receipt, strict=True)
+            wanted = self.target.validate_json(run.target, strict=True)
+            return attempt(run, lambda: update(context, held, wanted), self.receipt)
         handler = {pb.RunProvider.APPLY: self.apply, pb.RunProvider.LOOKUP: self.lookup}.get(run.kind)
         if handler is None:
             raise LookupError(f"action {self.action.name} has no handler of kind {run.kind}")
-        context = ActionContext(run.operation, run.owner, run.key)
         target = self.target.validate_json(run.target, strict=True)
-        # Python cannot stop a thread, so a handler can go on after its timeout. Its result does not count,
-        # and a daemon does not keep the process alive.
-        deadline = monotonic() + run.timeout_ms / 1000
-        result = pb.ProviderResult(token=run.token, timed_out=True)
+        return attempt(run, lambda: handler(context, target), self.receipt)
 
-        def execute() -> None:
-            nonlocal result
-            try:
-                answer = self._handle(handler, context, target)
-            except BaseException:  # noqa: BLE001
-                # A handler can exit its thread without returning, for example via SystemExit.
-                answer = pb.ProviderResult(failed=True)
-            answer.token = run.token
-            if monotonic() <= deadline:
-                result = answer
+    def reverse(self, run: pb.RunProvider) -> pb.ProviderResult:
+        """Run the compensator for a commit, which the target of the job describes."""
+        if self.compensator is None:
+            raise LookupError(f"action {self.action.name} has no compensator")
+        compensator, acquired = self.compensator, loads(run.target)
+        # The key of the job names the operation to reverse. The handler gets the key of the action.
+        key = identify(identity(self.action), loads(acquired["target"]))
+        context = ActionContext(run.operation, run.owner, key)
+        receipt = self.receipt.validate_json(acquired["receipt"], strict=True)
+        return attempt(run, lambda: compensator(context, receipt), NOTHING)
 
-        thread = Thread(target=execute, daemon=True)
-        thread.start()
-        while thread.is_alive() and (remaining := deadline - monotonic()) > 0:
-            thread.join(min(remaining, TIMEOUT_MAX))
-        return result
 
-    def _handle(self, handler: Handler[T, R], context: ActionContext, target: T) -> pb.ProviderResult:
+def attempt[R](run: pb.RunProvider, handler: Callable[[], R], returns: TypeAdapter[R]) -> pb.ProviderResult:
+    """Run a handler no longer than the core allows, and describe how it ended."""
+    # Python cannot stop a thread, so a handler can go on after its timeout. Its result does not count,
+    # and a daemon does not keep the process alive.
+    deadline = monotonic() + run.timeout_ms / 1000
+    result = pb.ProviderResult(token=run.token, timed_out=True)
+
+    def execute() -> None:
+        nonlocal result
         try:
-            receipt = handler(context, target)
-        except EffectRefused as refused:
-            return pb.ProviderResult(refusal=str(refused))
-        except EffectUnknown as unknown:
-            return pb.ProviderResult(unknown=str(unknown))
-        except Exception:
-            # The message could hold anything, so only the log gets it.
-            log.exception("Action %s failed", self.action.name)
-            return pb.ProviderResult(failed=True)
-        try:
-            return pb.ProviderResult(returned=encode(self.receipt, receipt))
-        except Exception:
-            log.exception("Action %s returned an invalid receipt", self.action.name)
-            return pb.ProviderResult(invalid=True)
+            answer = _handle(run.name, handler, returns)
+        except BaseException:  # noqa: BLE001
+            # A handler can exit its thread without returning, for example via SystemExit.
+            answer = pb.ProviderResult(failed=True)
+        answer.token = run.token
+        if monotonic() <= deadline:
+            result = answer
+
+    thread = Thread(target=execute, daemon=True)
+    thread.start()
+    while thread.is_alive() and (remaining := deadline - monotonic()) > 0:
+        thread.join(min(remaining, TIMEOUT_MAX))
+    return result
+
+
+def _handle[R](name: str, handler: Callable[[], R], returns: TypeAdapter[R]) -> pb.ProviderResult:
+    try:
+        value = handler()
+    except EffectRefused as refused:
+        return pb.ProviderResult(refusal=str(refused))
+    except EffectUnknown as unknown:
+        return pb.ProviderResult(unknown=str(unknown))
+    except Exception:
+        # The message could hold anything, so only the log gets it.
+        log.exception("%s failed", name)
+        return pb.ProviderResult(failed=True)
+    try:
+        return pb.ProviderResult(returned=encode(returns, value))
+    except Exception:
+        log.exception("%s returned an invalid value", name)
+        return pb.ProviderResult(invalid=True)
 
 
 def serialize_rules(where: str, takes: Iterable[Take], limited_by: tuple[Pool, ...]) -> bytes:

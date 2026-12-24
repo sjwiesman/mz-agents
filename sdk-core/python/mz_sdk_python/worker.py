@@ -8,12 +8,12 @@ Frames pass through as bytes. sdk-core/proto/README.md has the rules of the exch
 
 import inspect
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import GenericAlias
-from typing import Any, Concatenate, NoReturn, get_type_hints, overload
+from typing import Any, Concatenate, NoReturn, Protocol, get_type_hints, overload
 
 from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
 from pydantic import BaseModel, TypeAdapter
@@ -21,27 +21,26 @@ from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
 from websockets.sync.client import ClientConnection, connect
 
 from . import _native, declarations
-from .actions import BoundAction, EffectRefused, EffectUnknown, Handler, Policy, require_plain
+from .actions import (
+    BoundAction,
+    Compensator,
+    EffectRefused,
+    EffectUnknown,
+    Handler,
+    ObservationFailed,
+    Policy,
+    Undo,
+    Update,
+    require_plain,
+)
+from .agents import AgentRun, Ask, BoundAgent, BoundModel, ToolBody
 from .codec import encode, from_epoch_ms, to_epoch_ms
 from .decisions import BoundDecision, Decider
+from .errors import RequestRejected, SessionClosed
+from .loops import Body, Range, RawBody, Step, typed, walk
+from .sagas import BoundSaga, SagaBody
 
 log = logging.getLogger(__name__)
-
-
-class RequestRejected(Exception):
-    """The core refused a request and nothing changed. The callback can catch this and go on."""
-
-    def __init__(self, rejected: pb.Rejected):
-        self.code = rejected.code
-        super().__init__(f"{_name(pb.Rejected.Code, rejected.code)}: {rejected.message}")
-
-
-class SessionClosed(Exception):
-    """The core ended the session."""
-
-    def __init__(self, closed: pb.Closed):
-        self.code = closed.code if closed.code in pb.Closed.Code.values() else pb.Closed.CODE_INTERNAL
-        super().__init__(f"{_name(pb.Closed.Code, self.code)}: {closed.message}")
 
 
 class _Stop(BaseException):
@@ -57,6 +56,12 @@ class View[M: BaseModel]:
 
     name: str
     model: type[M]
+
+
+class Callback(Protocol):
+    """The code of one function of the artifact, from JSON to canonical JSON."""
+
+    def run(self, ctx: "Context", raw: str) -> str: ...
 
 
 class Function[**P, R]:
@@ -97,12 +102,15 @@ class Worker:
 
         @worker.decision(CLAIM, rules=lambda request: [SEATS.take(request.hall, 1)])
         def claim(ctx: ReadContext, request: Request) -> Proposal[str]: ...
+
+    So is a loop, a saga, a model or an agent.
     """
 
     def __init__(self):
-        self.functions: dict[str, Function] = {}
+        self.functions: dict[str, Callback] = {}
         self.decisions: dict[str, BoundDecision] = {}
         self.actions: dict[str, BoundAction] = {}
+        self.models: dict[str, BoundModel] = {}
 
     def compute[**P, R](self, body: "Callable[Concatenate[Context, P], R]") -> Function[P, R]:
         """Bind a compute, which takes the arguments of its caller."""
@@ -130,6 +138,51 @@ class Worker:
 
         return bind
 
+    def loop[S, I](self, loop: declarations.Loop[S, I]) -> Callable[[Body[S, I]], Body[S, I]]:
+        """Bind the step of a loop. It takes its position, the state and the inputs.
+
+        The function returns Continue with the next state, or Stop with the last one.
+        """
+
+        def bind(body: Body[S, I]) -> Body[S, I]:
+            self._bind_steps(loop.name, typed(loop, body))
+            return body
+
+        return bind
+
+    def saga[I: BaseModel, O](self, saga: declarations.Saga[I, O]) -> Callable[[SagaBody[I, O]], SagaBody[I, O]]:
+        """Bind the body of a saga. It takes a SagaContext and a row."""
+
+        def bind(body: SagaBody[I, O]) -> SagaBody[I, O]:
+            self._bind_named(saga.name, BoundSaga(saga, body))
+            return body
+
+        return bind
+
+    def model(self, model: declarations.Model, ask: Ask) -> None:
+        """Bind the code that asks a model once. It raises ObservationFailed if asking again cannot help."""
+        if model.name in self.models:
+            raise ValueError(f"model {model.name} already has a handler")
+        self.models[model.name] = BoundModel(model, ask)
+
+    def agent[I: BaseModel, O: BaseModel](
+        self,
+        agent: declarations.Agent[I, O],
+        *,
+        prompt: Callable[[I], str] | None = None,
+        tools: Mapping[declarations.Tool[Any], ToolBody] | None = None,
+    ) -> None:
+        """Bind the code of an agent.
+
+        Args:
+            prompt: Writes the first message to the model. It is a pure function of the row. An agent with
+                a case has none, because its caller passes the message.
+            tools: The function of each tool. It takes a Context, the row or the case, and the arguments.
+        """
+        bound = BoundAgent(agent, prompt, tools or {})
+        self._bind_named(agent.name, bound)
+        self._bind_steps(bound.turn, bound.step)
+
     def action[T, R](
         self,
         action: declarations.Action[T, R],
@@ -137,8 +190,11 @@ class Worker:
         apply: Handler[T, R],
         lookup: Handler[T, R] | None = None,
         rules: Policy[T] | None = None,
+        compensate: Compensator[R] | None = None,
+        undo: Undo[R] | None = None,
+        update: Update[T, R] | None = None,
     ) -> None:
-        """Bind the code of an action. It needs lookup and rules exactly if the declaration has their settings.
+        """Bind the code of an action. It needs the others exactly if the declaration has their settings.
 
         Args:
             apply: Makes the change and returns the receipt. It raises EffectRefused only if the change
@@ -146,15 +202,27 @@ class Worker:
                 the request is not sent again.
             lookup: Finds out what became of an unknown request. It raises EffectUnknown to be asked again.
             rules: Says what a target takes from the pools. It is a pure function of the target.
+            compensate: Reverses the change for a saga, given its receipt. It raises EffectRefused if that
+                is impossible.
+            undo: Releases a hold, given its latest receipt.
+            update: Changes a hold in place, given its latest receipt and the new target. It returns the
+                new receipt.
         """
         if action.name in self.actions:
             raise ValueError(f"action {action.name} already has handlers")
-        self.actions[action.name] = BoundAction(action, apply, lookup, rules)
+        self.actions[action.name] = BoundAction(action, apply, lookup, rules, compensate, undo, update)
 
     def _bind[**P, R](self, function: Function[P, R]) -> Function[P, R]:
-        self._require_unbound(function.name)
-        self.functions[function.name] = function
+        self._bind_named(function.name, function)
         return function
+
+    def _bind_steps(self, name: str, body: RawBody) -> None:
+        self._bind_named(name, Step(body))
+        self._bind_named(f"{name}$range", Range(name))
+
+    def _bind_named(self, name: str, callback: Callback) -> None:
+        self._require_unbound(name)
+        self.functions[name] = callback
 
     def _require_unbound(self, name: str) -> None:
         if name in self.functions or name in self.decisions:
@@ -178,6 +246,9 @@ class ReadContext:
 
     def __init__(self, connection: "_Connection", token: int):
         self._connection, self._token = connection, token
+
+    def _ask(self, **operation: Any) -> pb.Resume:
+        return self._connection.request(self._token, pb.Input(**operation))
 
     @overload
     def read[M: BaseModel](self, source: View[M] | declarations.View[M], key: str) -> M | None: ...
@@ -231,21 +302,64 @@ class Context(ReadContext):
             raise TypeError("pass arguments by position, so equal calls are equal questions")
         if self._connection.functions.get(function.name) is not function:
             raise LookupError(f"{function.name} belongs to another worker")
-        question = encode(function.arguments, args)
-        call = pb.Call(token=self._token, fn=function.name, args=question, freeze=freeze)
-        answer = self._connection.request(self._token, pb.Input(call=call))
+        answer = self._call_raw(function.name, encode(function.arguments, args), freeze=freeze)
+        return function.result.validate_json(answer, strict=True)
+
+    def _call_raw(self, fn: str, args: str, *, freeze: bool = False) -> str:
         # A call always has a value, which can be the text null. No text at all is invalid JSON.
-        return function.result.validate_json(answer.value, strict=True)
+        return self._ask(call=pb.Call(token=self._token, fn=fn, args=args, freeze=freeze)).value
+
+    def run[I: BaseModel, O: BaseModel](self, agent: declarations.Agent[I, O], case: I, prompt: str) -> AgentRun[O]:
+        """Run an agent on a case, and return how it ended. The prompt is the first message to the model.
+
+        The engine keeps each turn and each tool call. Equal runs within one job share an answer.
+        """
+        bound = self._connection.functions.get(agent.name)
+        if not isinstance(bound, BoundAgent) or bound.agent is not agent:
+            raise LookupError(f"agent {agent.name} belongs to another worker")
+        if bound.prompt is not None:
+            raise TypeError(f"agent {agent.name} runs for each row of its view, and nothing else can run it")
+        answer = self._call_raw(agent.name, encode(bound.arguments, (case, prompt)))
+        return bound.result.validate_json(answer, strict=True)
+
+    def loop[S, I](self, loop: declarations.Loop[S, I], state: S, inputs: I) -> S:
+        """Run a loop from this state until a step stops it, and return its last state.
+
+        The engine keeps each step. After a change only the steps that it affects run again.
+        """
+        states: TypeAdapter[S] = TypeAdapter(loop.state)
+        given: TypeAdapter[I] = TypeAdapter(loop.inputs)
+        end = walk(self, loop.name, state=encode(states, state), inputs=encode(given, inputs))
+        return states.validate_json(end["state"], strict=True)
 
     def commit[T, R](self, action: declarations.Action[T, R], target: T) -> "Effect[R]":
         """Ask for an action once, for good. The same request from a later run is still one request.
 
         This only declares the request. A worker calls the service in a job of its own.
         """
+        return self._declare(action, target)
+
+    def maintain[T, R](
+        self, action: declarations.Action[T, R], target: T, *, promote_after: timedelta | None = None
+    ) -> "Effect[R]":
+        """Hold an action for as long as runs keep asking for it. Then a worker undoes it.
+
+        The function lists the action in maintains. Like commit, this only declares the request.
+
+        Args:
+            promote_after: Makes the hold permanent after this long. The function then lists the action in
+                commits too.
+        """
+        delay = None
+        if promote_after is not None:
+            delay = declarations.milliseconds(f"action {action.name}: promote_after", promote_after)
+        return self._declare(action, target, maintain=True, promote_after_ms=delay)
+
+    def _declare[T, R](self, action: declarations.Action[T, R], target: T, **terms: Any) -> "Effect[R]":
         bound = self._connection.actions.get(action.name)
         if bound is None or bound.action is not action:
             raise LookupError(f"action {action.name} belongs to another worker")
-        declare = pb.Declare(token=self._token, action=action.name, target=encode(bound.target, target))
+        declare = pb.Declare(token=self._token, action=action.name, target=encode(bound.target, target), **terms)
         answer = self._connection.request(self._token, pb.Input(declare=declare))
         return Effect(self, bound.receipt, answer.handle)
 
@@ -258,14 +372,27 @@ class Context(ReadContext):
         waiting = list(effects)
         if any(effect._ctx is not self for effect in waiting):
             raise LookupError("an effect belongs to the run that asked for it")
-        wait = pb.Wait(token=self._token, handles=[effect._handle for effect in waiting])
-        answer = self._connection.request(self._token, pb.Input(wait=wait))
+        receipts = zip(waiting, self._wait([effect._handle for effect in waiting]), strict=True)
+        return [effect._receipt.validate_json(receipt, strict=True) for effect, receipt in receipts]
+
+    def _wait(self, handles: list[int]) -> list[str]:
+        answer = self._ask(wait=pb.Wait(token=self._token, handles=handles))
         if answer.HasField("refusal"):
-            raise EffectRefused(answer.refusal)
+            raise (ObservationFailed if answer.observation_failed else EffectRefused)(answer.refusal)
         if answer.HasField("unknown"):
             raise EffectUnknown(answer.unknown)
-        receipts = zip(waiting, answer.results, strict=True)
-        return [effect._receipt.validate_json(receipt, strict=True) for effect, receipt in receipts]
+        return list(answer.results)
+
+    def _settle(self, handle: int) -> pb.Answer:
+        """Wait for one request, and return its outcome whatever it is."""
+        self._ask(wait=pb.Wait(token=self._token, handles=[handle]))
+        return self._ask(inspect=pb.Inspect(token=self._token, handle=handle)).answer
+
+    def _observe(self, name: str, args: str) -> str:
+        """Ask an observable, and wait for the answer."""
+        asked = self._ask(observe=pb.ObserveRequest(token=self._token, name=name, args=args))
+        (answer,) = self._wait([asked.handle])
+        return answer
 
 
 class Effect[R]:
@@ -294,6 +421,7 @@ class _Connection:
 
     def __init__(self, worker: Worker, session: _native.Session, socket: ClientConnection):
         self.functions, self.decisions, self.actions = worker.functions, worker.decisions, worker.actions
+        self.models = worker.models
         self.session, self.socket = session, socket
         self.failure: BaseException | None = None
         # The callbacks that were told to unwind and have not ended yet.
@@ -360,8 +488,7 @@ class _Connection:
                 case "policy":
                     output = self._evaluate(output.policy)
                 case "provider":
-                    result = self._bound(output.provider.name).perform(output.provider)
-                    output = self._step(pb.Input(provider_result=result))
+                    output = self._step(pb.Input(provider_result=self._perform(output.provider)))
                 case "rejected":
                     raise RequestRejected(output.rejected)
                 case _:
@@ -408,6 +535,16 @@ class _Connection:
         rules = bound.rules(run.payload)
         return self._step(pb.Input(policy_result=pb.PolicyResult(token=run.token, rules=rules)))
 
+    def _perform(self, run: pb.RunProvider) -> pb.ProviderResult:
+        """Run the handler of an action, of its inverse or of a model."""
+        if run.kind == pb.RunProvider.OBSERVE:
+            if run.name not in self.models:
+                raise LookupError(f"no handler for model {run.name}")
+            return self.models[run.name].perform(run)
+        name = run.name.removesuffix("$compensate")
+        bound = self._bound(name)
+        return bound.perform(run) if name == run.name else bound.reverse(run)
+
     def _bound(self, name: str) -> BoundAction:
         if name not in self.actions:
             raise LookupError(f"no handlers for action {name}")
@@ -448,7 +585,3 @@ class _Connection:
         if not isinstance(message, bytes):
             raise TypeError("the runtime sent a text message")
         return message
-
-
-def _name(codes: Any, code: int) -> str:
-    return codes.Name(code) if code in codes.values() else str(code)

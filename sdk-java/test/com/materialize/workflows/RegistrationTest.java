@@ -65,7 +65,7 @@ public final class RegistrationTest {
 
     private static Expansion.Builder declarations() {
         var application = Export.application(Shipping.DEFINITION).toBuilder();
-        // A saga only takes actions that can be compensated, and the Java API cannot declare that.
+        // A saga only takes actions that can be compensated, and the example has no saga.
         application.getActionsBuilder(0).getProviderBuilder().setCompensate(true);
         var suggest = Tool.newBuilder()
                 .setName("suggest")

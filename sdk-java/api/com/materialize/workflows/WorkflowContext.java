@@ -1,5 +1,6 @@
 package com.materialize.workflows;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
@@ -47,6 +48,38 @@ public interface WorkflowContext extends ReadContext {
     <I, O> O freeze(Compute<I, O> compute, I input);
 
     /**
+     * Runs a loop until a step stops it.
+     *
+     * {@snippet :
+     * long crates = ctx.loop(PACK, 0L, order);
+     * }
+     *
+     * @param loop a loop that the workflow lists in loops
+     * @param initial the state that the first step gets
+     * @param input the input of every step
+     * @param <S> the state
+     * @param <I> the input
+     * @return the state that the last step returned
+     */
+    <S, I> S loop(Loop<S, I> loop, S initial, I input);
+
+    /**
+     * Runs an agent until it answers or stops.
+     *
+     * {@snippet :
+     * var advice = ctx.run(ADVISOR, order, "Advise on order " + order.id()).output();
+     * }
+     *
+     * @param agent an agent that the workflow lists in agents
+     * @param subject the case, which the tools get
+     * @param prompt what the model reads about it
+     * @param <C> the case
+     * @param <O> the final answer
+     * @return how the run ended
+     */
+    <C, O> AgentRun<O> run(Agent<C, O> agent, C subject, String prompt);
+
+    /**
      * Asks for an action once, for good. A repeat of the same request, also from a later run of this
      * handler, is the same request.
      *
@@ -60,6 +93,39 @@ public interface WorkflowContext extends ReadContext {
      * @return a handle for the receipt
      */
     <T, R> Effect<R> commit(Action<T, R> action, T target);
+
+    /**
+     * Holds something for as long as the workflow asks for it. The hold is undone once a later run no longer
+     * asks, or the row leaves the view. Use {@link #commit} for something that must stay.
+     *
+     * {@snippet :
+     * String seat = ctx.maintain(RESERVE, request).await();
+     * }
+     *
+     * <p>If the target changes and its key does not, the workflow waits and the old hold stays. It also
+     * waits while another row holds the key.
+     *
+     * @param action an action that the definition lists in maintains
+     * @param target what to hold
+     * @param <T> the target
+     * @param <R> the receipt
+     * @return a handle for the receipt
+     */
+    <T, R> Effect<R> maintain(Action<T, R> action, T target);
+
+    /**
+     * Holds something like {@link #maintain(Action, Object)}, and makes the hold permanent after a while.
+     * The time counts from when the hold began. The receipt is there as soon as it is held.
+     *
+     * @param action an action that the definition lists in both maintains and commits
+     * @param target what to hold
+     * @param promoteAfter how long it can still be undone, in whole milliseconds
+     * @param <T> the target
+     * @param <R> the receipt
+     * @return a handle for the receipt
+     * @throws IllegalStateException if the definition does not list the action in both
+     */
+    <T, R> Effect<R> maintain(Action<T, R> action, T target, Duration promoteAfter);
 
     /**
      * Waits for several requests together. If a receipt is not there yet, the invocation ends here and the

@@ -2,6 +2,7 @@ package com.materialize.workflows;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * Which part of a target names the thing that an action changes. Two requests with the same key are
@@ -53,6 +54,25 @@ public final class Key {
 
     List<String> fields() {
         return fields;
+    }
+
+    /** The key of a target, which is canonical JSON. The core derives the same one. */
+    String of(String target) {
+        if (fields.isEmpty()) {
+            return part(target);
+        }
+        var members = Json.members(target);
+        if (fields.size() == 1) {
+            return part(members.get(fields.getFirst()));
+        }
+        // The escapes of JSON Pointer keep a/b and c apart from a and b/c.
+        return fields.stream()
+                .map(field -> part(members.get(field)).replace("~", "~0").replace("/", "~1"))
+                .collect(Collectors.joining("/"));
+    }
+
+    private static String part(String json) {
+        return json.startsWith("\"") ? Json.text(json) : json;
     }
 
     void check(String where, ValueType target) {

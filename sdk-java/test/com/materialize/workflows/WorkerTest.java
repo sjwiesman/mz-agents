@@ -6,14 +6,16 @@ import static com.materialize.workflows.Tests.fails;
 import com.materialize.workflows.internal.NativeCore;
 import com.materialize.workflows.internal.host.Closed;
 import com.materialize.workflows.internal.host.Input;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.HexFormat;
 import mz_workflows_contracts.ApplicationOuterClass;
 import shipping.Shipping;
 import traces.Traces;
 
-/** What a worker rejects before it connects, and the native core if there is a build of it. */
+/** What a worker checks before it connects, and the native core if there is a build of it. */
 final class WorkerTest {
     private static final URI NOWHERE = URI.create("ws://127.0.0.1:1/connect");
     private static final byte[] INVALID = {(byte) 0xff};
@@ -21,7 +23,8 @@ final class WorkerTest {
     private WorkerTest() {}
 
     static void register(Tests tests) {
-        tests.test("a worker rejects what it cannot run yet", WorkerTest::unsupported);
+        tests.test("a worker takes numbers, decimals and timestamps", WorkerTest::scalars);
+        tests.test("a worker needs an application and an endpoint", WorkerTest::incomplete);
         tests.test("a closed worker does not connect", WorkerTest::closed);
         if (System.getProperty(NativeCore.LIBRARY) == null) {
             System.out.println("skip  the native core, because sdk-core has no release build");
@@ -32,19 +35,19 @@ final class WorkerTest {
         }
     }
 
-    private static void unsupported() {
-        var unsupported = UnsupportedOperationException.class;
+    private static void scalars() {
         var weigh = Action.builder("weigh", String.class, Double.class).key(Key.self()).build();
-        var echo = Compute.builder("echo", String.class, String.class).commits(weigh).build();
-        var scale = Application.builder(ApplicationDefinition.of("b", echo));
-        scale.bind(echo).handle((_, text) -> text);
-        scale.bind(weigh).apply((_, _) -> 1.5);
-        fails(unsupported, "action weigh: receipt", () -> Worker.create(scale.build(), INVALID, NOWHERE));
+        var price = Compute.builder("price", Instant.class, BigDecimal.class).commits(weigh).build();
+        var app = Application.builder(ApplicationDefinition.of("b", price));
+        app.bind(price).handle((_, _) -> BigDecimal.ONE);
+        app.bind(weigh).apply((_, _) -> 1.5);
+        Worker.create(app.build(), INVALID, NOWHERE).close();
+    }
 
-        var half = Compute.builder("half", Long.class, Double.class).build();
-        var app = Application.builder(ApplicationDefinition.of("b", half));
-        app.bind(half).handle((_, whole) -> whole / 2.0);
-        fails(unsupported, "compute half: output", () -> Worker.create(app.build(), INVALID, NOWHERE));
+    private static void incomplete() {
+        var type = NullPointerException.class;
+        fails(type, "app", () -> Worker.create(null, INVALID, NOWHERE));
+        fails(type, "endpoint", () -> Worker.create(Traces.application(), INVALID, null));
     }
 
     private static void closed() throws Exception {

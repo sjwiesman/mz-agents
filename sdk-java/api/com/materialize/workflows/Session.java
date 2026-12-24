@@ -2,21 +2,30 @@ package com.materialize.workflows;
 
 import com.google.protobuf.ByteString;
 import com.materialize.workflows.internal.Core;
+import com.materialize.workflows.internal.NativeCore;
 import com.materialize.workflows.internal.Transport;
 import com.materialize.workflows.internal.host.Abort;
+import com.materialize.workflows.internal.host.Answer;
 import com.materialize.workflows.internal.host.Call;
 import com.materialize.workflows.internal.host.Clock;
 import com.materialize.workflows.internal.host.Closed;
+import com.materialize.workflows.internal.host.Compensate;
 import com.materialize.workflows.internal.host.Complete;
 import com.materialize.workflows.internal.host.Decide;
 import com.materialize.workflows.internal.host.Declare;
+import com.materialize.workflows.internal.host.EnterTool;
 import com.materialize.workflows.internal.host.Input;
+import com.materialize.workflows.internal.host.Inspect;
+import com.materialize.workflows.internal.host.LeaveTool;
+import com.materialize.workflows.internal.host.Left;
+import com.materialize.workflows.internal.host.ObserveRequest;
 import com.materialize.workflows.internal.host.Output;
 import com.materialize.workflows.internal.host.Pause;
 import com.materialize.workflows.internal.host.PolicyResult;
 import com.materialize.workflows.internal.host.ProviderResult;
 import com.materialize.workflows.internal.host.Read;
 import com.materialize.workflows.internal.host.Rejected;
+import com.materialize.workflows.internal.host.Remembered;
 import com.materialize.workflows.internal.host.Resume;
 import com.materialize.workflows.internal.host.Run;
 import com.materialize.workflows.internal.host.RunPolicy;
@@ -25,9 +34,11 @@ import com.materialize.workflows.internal.host.Sleep;
 import com.materialize.workflows.internal.host.Unwound;
 import com.materialize.workflows.internal.host.Wait;
 import java.io.IOException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -37,6 +48,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
+import mz_workflows_contracts.ApplicationOuterClass;
 
 /**
  * Drives one session of the core: it sends the frames, waits for replies and runs the callbacks that the
@@ -71,6 +85,7 @@ final class Session {
     private final Core core;
     private final Transport transport;
     private final BooleanSupplier cancelled;
+    private final UnaryOperator<byte[]> planner;
     private Thread owner;
 
     /** Has one thread for each run of an action handler. */
@@ -84,10 +99,22 @@ final class Session {
 
     /** Another thread cancels by making {@code cancelled} true and then interrupting the thread of this session. */
     Session(Application app, Core core, Transport transport, BooleanSupplier cancelled) {
+        // A lambda loads the native core only once something has to be planned.
+        this(app, core, transport, cancelled, request -> NativeCore.plan(request));
+    }
+
+    /** Uses another planner. It takes and returns the JSON of {@link Plan}. */
+    Session(
+            Application app,
+            Core core,
+            Transport transport,
+            BooleanSupplier cancelled,
+            UnaryOperator<byte[]> planner) {
         this.app = app;
         this.core = core;
         this.transport = transport;
         this.cancelled = cancelled;
+        this.planner = planner;
     }
 
     /**
@@ -138,6 +165,9 @@ final class Session {
                 throw new Stop();
             }
             // Nothing has changed, so the handler can catch this and go on.
+            if (output.getRejected().getCode() == Rejected.Code.CODE_DECLINED) {
+                throw new ToolException(output.getRejected().getMessage());
+            }
             throw rejection(output);
         }
         while (true) {
@@ -182,6 +212,11 @@ final class Session {
         if (decision != null) {
             return decide(run, decision);
         }
+        Callbacks.Generated generated = app.callbacks().generated().get(run.getFn());
+        if (generated != null) {
+            var context = new Context(run.getToken());
+            return finish(run, context, () -> completed(run, generated.run(context, run.getArgs())));
+        }
         throw unbound("function " + run.getFn());
     }
 
@@ -190,7 +225,10 @@ final class Session {
         I input = function.definition() instanceof Compute
                 ? Json.readArguments(run.getArgs(), function.input())
                 : Json.read(run.getArgs(), function.input());
-        String result = Json.write(function.handler().handle(context, input), function.output());
+        return completed(run, Json.write(function.handler().handle(context, input), function.output()));
+    }
+
+    private static Input completed(Run run, String result) {
         return Input.newBuilder()
                 .setComplete(Complete.newBuilder().setToken(run.getToken()).setResult(result))
                 .build();
@@ -299,16 +337,91 @@ final class Session {
         return Export.rules(ruled.rules(Json.read(payload, ruled.subject()))).toByteString();
     }
 
-    /** Runs the handler of an action and reports how it ended. The core decides what that means. */
+    /** Code that does I/O, and how to write what it returns as JSON. */
+    private record Service<R>(String what, Callable<R> handler, Function<R, String> write) {}
+
+    /** Runs the code behind a model or an action and reports how it ended. The core decides what that means. */
     private Output provide(RunProvider run) {
-        Callbacks.Provider<?, ?> provider = app.callbacks().actions().get(run.getName());
-        if (provider == null) {
-            throw unbound("action " + run.getName());
-        }
-        return step(Input.newBuilder().setProviderResult(perform(run, provider)).build());
+        return step(Input.newBuilder().setProviderResult(perform(run, service(run))).build());
     }
 
-    private <T, R> ProviderResult.Builder perform(RunProvider run, Callbacks.Provider<T, R> provider) {
+    private Service<?> service(RunProvider run) {
+        String name = run.getName();
+        if (run.getKind() == RunProvider.Kind.OBSERVE) {
+            ModelHandler model = app.callbacks().models().get(name);
+            if (model == null) {
+                throw unbound("model " + name);
+            }
+            ModelRequest request;
+            try {
+                request = ModelRequest.read(run.getArgs());
+            } catch (RuntimeException unreadable) {
+                throw failed("the request to model " + name, unreadable);
+            }
+            return new Service<ModelReply>("model " + name, () -> model.reply(request), reply -> reply.write(planner));
+        }
+        Callbacks.Provider<?, ?> provider = app.callbacks().actions().get(name);
+        if (provider != null) {
+            return run.getKind() == RunProvider.Kind.UNDO ? undo(run, provider) : change(run, provider);
+        }
+        if (name.endsWith(COMPENSATE)) {
+            provider = app.callbacks().actions().get(name.substring(0, name.length() - COMPENSATE.length()));
+            if (provider != null && provider.compensate() != null) {
+                return reversal(run, provider);
+            }
+        }
+        throw unbound("action " + name);
+    }
+
+    /** The core adds this to the name of an action for the action that reverses it. */
+    private static final String COMPENSATE = "$compensate";
+
+    /** Its target has the target and the receipt of the original action, both as text. */
+    private <T, R> Service<?> reversal(RunProvider run, Callbacks.Provider<T, R> provider) {
+        Action<T, R> action = provider.definition();
+        R receipt;
+        ActionContext request;
+        try {
+            var acquired = Json.members(run.getTarget());
+            receipt = Json.read(Json.text(acquired.get("receipt")), action.receipt());
+            String key = action.key().of(Json.text(acquired.get("target")));
+            request = new ActionContext(run.getOperation(), run.getOwner(), key);
+        } catch (RuntimeException unreadable) {
+            throw failed("the reversal of " + action, unreadable);
+        }
+        return new Service<Void>(
+                "the reversal of " + action,
+                () -> {
+                    provider.compensate().handle(request, receipt);
+                    return null;
+                },
+                _ -> "null");
+    }
+
+    /** Ends a hold. The core gives its receipt and no target, and expects null. */
+    private <R> Service<?> undo(RunProvider run, Callbacks.Provider<?, R> provider) {
+        UndoHandler<R> handler = provider.undo();
+        if (handler == null) {
+            throw unbound("UNDO handler for " + run.getName());
+        }
+        String what = "the undo of " + provider.definition();
+        R receipt;
+        try {
+            receipt = Json.read(run.getReceipt(), provider.definition().receipt());
+        } catch (RuntimeException unreadable) {
+            throw failed(what, unreadable);
+        }
+        var request = new ActionContext(run.getOperation(), run.getOwner(), run.getKey());
+        return new Service<Void>(
+                what,
+                () -> {
+                    handler.handle(request, receipt);
+                    return null;
+                },
+                _ -> "null");
+    }
+
+    private <T, R> Service<R> change(RunProvider run, Callbacks.Provider<T, R> provider) {
         ActionHandler<T, R> handler = switch (run.getKind()) {
             case APPLY -> provider.apply();
             case LOOKUP -> provider.lookup();
@@ -325,14 +438,21 @@ final class Session {
             throw failed("the target of action " + run.getName(), unreadable);
         }
         var request = new ActionContext(run.getOperation(), run.getOwner(), run.getKey());
+        return new Service<>(
+                "action " + run.getName(),
+                () -> handler.handle(request, target),
+                receipt -> Json.write(receipt, provider.definition().receipt()));
+    }
+
+    private <R> ProviderResult.Builder perform(RunProvider run, Service<R> service) {
         var event = ProviderResult.newBuilder().setToken(run.getToken());
         Future<R> pending = handlers.submit(() -> {
             SERVED.set(owner);
-            return handler.handle(request, target);
+            return service.handler().call();
         });
-        R receipt;
+        R result;
         try {
-            receipt = pending.get(run.getTimeoutMs(), TimeUnit.MILLISECONDS);
+            result = pending.get(run.getTimeoutMs(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException late) {
             pending.cancel(true);
             return event.setTimedOut(true);
@@ -345,15 +465,15 @@ final class Session {
                 case EffectUnknownException unknown -> event.setUnknown(reason(unknown));
                 case Throwable other -> {
                     // The message could hold anything, so only the log gets it.
-                    LOG.log(System.Logger.Level.WARNING, "the handler of action " + run.getName() + " failed", other);
+                    LOG.log(System.Logger.Level.WARNING, "the handler of " + service.what() + " failed", other);
                     yield event.setFailed(true);
                 }
             };
         }
         try {
-            return event.setReturned(Json.write(receipt, provider.definition().receipt()));
+            return event.setReturned(service.write().apply(result));
         } catch (RuntimeException invalid) {
-            LOG.log(System.Logger.Level.WARNING, "action " + run.getName() + " returned an invalid receipt", invalid);
+            LOG.log(System.Logger.Level.WARNING, service.what() + " returned an invalid result", invalid);
             return event.setInvalid(true);
         }
     }
@@ -460,9 +580,9 @@ final class Session {
                         : new IllegalStateException("the core answered with an unexpected " + output.getTransferCase()));
     }
 
-    private static IllegalStateException rejection(Output output) {
+    private static Host.Misuse rejection(Output output) {
         Rejected rejected = output.getRejected();
-        return new IllegalStateException(rejected.getCode() + ": " + rejected.getMessage());
+        return new Host.Misuse(rejected.getCode() + ": " + rejected.getMessage());
     }
 
     private static Input frame(ByteString frame) {
@@ -513,8 +633,8 @@ final class Session {
         }
     }
 
-    /** What a workflow or compute can do. */
-    private final class Context extends Reader implements WorkflowContext {
+    /** What a workflow or compute can do, and the code that runs loops, sagas and agents. */
+    private final class Context extends Reader implements Host {
         Context(long token) {
             super(token);
         }
@@ -532,24 +652,133 @@ final class Session {
         private <I, O> O ask(Compute<I, O> compute, I input, boolean freeze) {
             usable();
             declared(compute);
+            return Json.read(
+                    invoke(compute.name(), Json.writeArguments(input, compute.input()), freeze), compute.output());
+        }
+
+        private String invoke(String function, String arguments, boolean freeze) {
             var call = Call.newBuilder()
                     .setToken(token)
-                    .setFn(compute.name())
-                    .setArgs(Json.writeArguments(input, compute.input()))
+                    .setFn(function)
+                    .setArgs(arguments)
                     .setFreeze(freeze);
-            return Json.read(request(this, Input.newBuilder().setCall(call).build()).getValue(), compute.output());
+            return request(this, Input.newBuilder().setCall(call).build()).getValue();
+        }
+
+        @Override
+        public String invoke(String function, String arguments) {
+            usable();
+            return invoke(function, arguments, false);
+        }
+
+        @Override
+        public <S, I> S loop(Loop<S, I> loop, S initial, I input) {
+            usable();
+            declared(loop);
+            String state = Json.write(initial, loop.state());
+            return Json.read(Loops.run(this, loop.name(), state, Json.write(input, loop.input())), loop.state());
+        }
+
+        @Override
+        public <C, O> AgentRun<O> run(Agent<C, O> agent, C subject, String prompt) {
+            usable();
+            declared(agent);
+            String arguments = Json.array(Json.write(subject, agent.subject()), Json.quote(prompt));
+            return AgentRun.read(invoke(agent.name(), arguments, false), agent.output());
+        }
+
+        @Override
+        public Plan plan(String machine, String start) {
+            return new Plan(machine, planner, start);
         }
 
         @Override
         public <T, R> Effect<R> commit(Action<T, R> action, T target) {
+            return new Requested<>(this, action.receipt(), declare(action, target));
+        }
+
+        @Override
+        public <T> long declare(Action<T, ?> action, T target) {
+            return declare(action, target, Declare.newBuilder());
+        }
+
+        @Override
+        public <T, R> Effect<R> maintain(Action<T, R> action, T target) {
+            var hold = Declare.newBuilder().setMaintain(true);
+            return new Requested<>(this, action.receipt(), declare(action, target, hold));
+        }
+
+        @Override
+        public <T, R> Effect<R> maintain(Action<T, R> action, T target, Duration promoteAfter) {
+            var hold = Declare.newBuilder()
+                    .setMaintain(true)
+                    .setPromoteAfterMs(Checks.milliseconds(action.toString(), "the promotion delay", promoteAfter));
+            return new Requested<>(this, action.receipt(), declare(action, target, hold));
+        }
+
+        private <T> long declare(Action<T, ?> action, T target, Declare.Builder declare) {
             usable();
             declared(action);
-            var declare = Declare.newBuilder()
+            declare.setToken(token).setAction(action.name()).setTarget(Json.write(target, action.target()));
+            return request(this, Input.newBuilder().setDeclare(declare).build()).getHandle();
+        }
+
+        @Override
+        public long compensate(long handle) {
+            usable();
+            var compensate = Compensate.newBuilder().setToken(token).setHandle(handle);
+            return request(this, Input.newBuilder().setCompensate(compensate).build())
+                    .getHandle();
+        }
+
+        @Override
+        public Answer settle(long handle) {
+            await(handle);
+            var inspect = Inspect.newBuilder().setToken(token).setHandle(handle);
+            return request(this, Input.newBuilder().setInspect(inspect).build()).getAnswer();
+        }
+
+        @Override
+        public String observe(String name, String arguments) throws EffectRefusedException, EffectUnknownException {
+            usable();
+            var observe = ObserveRequest.newBuilder().setToken(token).setName(name).setArgs(arguments);
+            Resume answer = await(
+                    request(this, Input.newBuilder().setObserve(observe).build()).getHandle());
+            check(answer);
+            return answer.getResults(0);
+        }
+
+        /** Waits for one request. The outcome can be a failure. */
+        private Resume await(long handle) {
+            usable();
+            var wait = Wait.newBuilder().setToken(token).addHandles(handle);
+            return request(this, Input.newBuilder().setWait(wait).build());
+        }
+
+        private static void check(Resume answer) throws EffectRefusedException, EffectUnknownException {
+            if (answer.hasRefusal()) {
+                throw new EffectRefusedException(answer.getRefusal());
+            }
+            if (answer.hasUnknown()) {
+                throw new EffectUnknownException(answer.getUnknown());
+            }
+        }
+
+        @Override
+        public void enter(ApplicationOuterClass.Function tool, Map<String, Remembered> effects) {
+            usable();
+            var enter = EnterTool.newBuilder()
                     .setToken(token)
-                    .setAction(action.name())
-                    .setTarget(Json.write(target, action.target()));
-            long handle = request(this, Input.newBuilder().setDeclare(declare).build()).getHandle();
-            return new Requested<>(this, action.receipt(), handle);
+                    .setFunction(tool.toByteString())
+                    .putAllEffects(effects);
+            request(this, Input.newBuilder().setEnterTool(enter).build());
+        }
+
+        @Override
+        public Left leave() {
+            usable();
+            var leave = LeaveTool.newBuilder().setToken(token);
+            return request(this, Input.newBuilder().setLeaveTool(leave).build()).getLeft();
         }
 
         @Override
@@ -569,12 +798,7 @@ final class Session {
                 return List.of();
             }
             Resume answer = request(this, Input.newBuilder().setWait(wait).build());
-            if (answer.hasRefusal()) {
-                throw new EffectRefusedException(answer.getRefusal());
-            }
-            if (answer.hasUnknown()) {
-                throw new EffectUnknownException(answer.getUnknown());
-            }
+            check(answer);
             var results = new ArrayList<R>();
             for (int i = 0; i < receipts.size(); i++) {
                 results.add(Json.read(answer.getResults(i), receipts.get(i)));

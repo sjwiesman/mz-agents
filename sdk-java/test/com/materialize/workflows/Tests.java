@@ -18,6 +18,8 @@ public final class Tests {
         CompileTest.register(tests);
         JsonTest.register(tests);
         SessionTest.register(tests);
+        HigherTest.register(tests);
+        HoldTest.register(tests);
         WebSocketTest.register(tests);
         WorkerTest.register(tests);
         System.out.println(tests.passed + " passed, " + tests.failed + " failed");

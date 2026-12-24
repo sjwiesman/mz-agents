@@ -16,12 +16,12 @@ it one encoding.
 
 import math
 from collections.abc import Iterable
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import KW_ONLY, asdict, dataclass
 from datetime import timedelta
 from types import GenericAlias
 from typing import Any, Literal
 
-from mz_workflows_host import host_pb2  # ty: ignore[import-not-found]
+from mz_workflows_host import expansion_pb2, host_pb2  # ty: ignore[import-not-found]
 from pydantic import BaseModel, TypeAdapter
 from pydantic.errors import PydanticUserError
 from pydantic.json_schema import GenerateJsonSchema
@@ -79,6 +79,12 @@ class Action[T, R]:
     # The wait before each lookup of an unknown outcome. None if the service has no lookup.
     lookup_every: timedelta | None = None
     limited_by: tuple[Pool, ...] = ()
+    # Whether the service can reverse the change, which a saga needs.
+    compensate: bool = False
+    # Whether the service can release the change, which a function that maintains it needs.
+    undo: bool = False
+    # Whether the service can change a held target in place. Otherwise a changed target waits.
+    update: bool = False
 
 
 @dataclass(frozen=True, eq=False)
@@ -108,8 +114,10 @@ class Compute[I, O]:
     output: type[O]
     _: KW_ONLY
     reads: tuple[View[Any] | Decision[Any, Any], ...] = ()
-    calls: "tuple[Compute[Any, Any], ...]" = ()
+    calls: "tuple[Compute[Any, Any] | Loop[Any, Any] | Agent[Any, Any], ...]" = ()
     commits: tuple[Action[Any, Any], ...] = ()
+    # Actions that it can hold. Each has undo=True.
+    maintains: tuple[Action[Any, Any], ...] = ()
 
 
 @dataclass(frozen=True, eq=False)
@@ -121,12 +129,118 @@ class Workflow[I: BaseModel, O]:
     output: type[O]
     _: KW_ONLY
     reads: tuple[View[Any] | Decision[Any, Any], ...] = ()
-    calls: tuple[Compute[Any, Any], ...] = ()
+    calls: "tuple[Compute[Any, Any] | Loop[Any, Any] | Agent[Any, Any], ...]" = ()
+    commits: tuple[Action[Any, Any], ...] = ()
+    # Actions that it can hold. Each has undo=True.
+    maintains: tuple[Action[Any, Any], ...] = ()
+
+
+@dataclass(frozen=True, eq=False)
+class Loop[S, I]:
+    """A step that runs again and again, from a state to the next one. The inputs stay the same.
+
+    A function that runs it lists it in calls, and lists its actions too.
+    """
+
+    name: str
+    state: type[S]
+    inputs: type[I]
+    _: KW_ONLY
+    reads: tuple[View[Any] | Decision[Any, Any], ...] = ()
+    calls: "tuple[Compute[Any, Any] | Loop[Any, Any], ...]" = ()
     commits: tuple[Action[Any, Any], ...] = ()
 
 
+@dataclass(frozen=True, eq=False)
+class Saga[I: BaseModel, O]:
+    """A workflow whose actions are reversed if a later one is refused. Each action has compensate=True.
+
+    Its result has a status. With succeeded there is the value that the body returned. With compensated
+    there are failed_action and reason, and with blocked also the compensation that was refused.
+    """
+
+    name: str
+    over: View[I]
+    output: type[O]
+    _: KW_ONLY
+    actions: tuple[Action[Any, Any], ...]
+
+
+@dataclass(frozen=True, eq=False)
+class Model:
+    """A language model. The version names every setting that changes its answers."""
+
+    name: str
+    version: str
+    timeout: timedelta = timedelta(minutes=2)
+
+
+@dataclass(frozen=True, eq=False)
+class Tool[A: BaseModel]:
+    """Something that a model can use. The description tells the model when.
+
+    The grants list everything that it can use, whatever the other tools of the agent have. A tool that
+    proposes returns a target of that action. The proposal is part of the result, and nothing happens.
+    """
+
+    name: str
+    description: str
+    arguments: type[A]
+    _: KW_ONLY
+    reads: tuple[View[Any] | Decision[Any, Any], ...] = ()
+    calls: tuple[Compute[Any, Any] | Loop[Any, Any], ...] = ()
+    commits: tuple[Action[Any, Any], ...] = ()
+    proposes: Action[Any, Any] | None = None
+
+
+@dataclass(frozen=True)
+class Limits:
+    """When to stop a run of an agent. The core has a default for each.
+
+    Args:
+        turns: How often the model is asked.
+        calls: How many tool calls the run can make. After that the model is told to answer.
+        proposals: How many targets the run can propose.
+        request_bytes: The size of one request to the model.
+    """
+
+    turns: int | None = None
+    calls: int | None = None
+    proposals: int | None = None
+    request_bytes: int | None = None
+
+
+@dataclass(frozen=True, eq=False)
+class Agent[I: BaseModel, O: BaseModel]:
+    """A model that uses tools until it has an answer.
+
+        SUPPORT = Agent("support", TICKETS, Answer, model=MODEL, instructions="Help the customer.")
+        ADVISOR = Agent("advisor", Order, Advice, model=MODEL, instructions="Advise the shipping desk.")
+
+    Over a view it is a workflow, which runs for each row. Over the type of a case it is a function that
+    others run with ctx.run. They list it in calls, and list the actions of its tools too.
+
+    Its result has the output, or stopped and detail if there is no answer. It also has the proposals.
+    """
+
+    name: str
+    over: View[I] | type[I]
+    output: type[O]
+    _: KW_ONLY
+    model: Model
+    instructions: str
+    tools: tuple[Tool[Any], ...] = ()
+    limits: Limits = Limits()
+
+    @property
+    def case(self) -> type[I]:
+        """The type that the tools get, which is a row of the view if there is one."""
+        return self.over.row if isinstance(self.over, View) else self.over
+
+
 type Function = Compute[Any, Any] | Workflow[Any, Any] | Decision[Any, Any]
-type Definition = View[Any] | Pool | Action[Any, Any] | Function
+type Generated = Loop[Any, Any] | Saga[Any, Any] | Model | Agent[Any, Any]
+type Definition = View[Any] | Pool | Action[Any, Any] | Function | Generated
 
 
 @dataclass(frozen=True, eq=False)
@@ -147,16 +261,21 @@ class Artifact:
 
 def build(app: Application) -> Artifact:
     """Build the artifact. A declaration that breaks the contract raises ContractError."""
-    declarations = _application(app).SerializeToString(deterministic=True)
-    result = host_pb2.BuildResult.FromString(_native.build(declarations))
+    found = _describe(app)
+    if found.models or found.loops or found.sagas or found.agents:
+        built = _native.expand(found.SerializeToString(deterministic=True))
+    else:
+        built = _native.build(found.application.SerializeToString(deterministic=True))
+    result = host_pb2.BuildResult.FromString(built)
     if result.error:
         raise ContractError(result.error)
     return Artifact(result.artifact, result.fingerprint)
 
 
-def _application(app: Application) -> pb.Application:
+def _describe(app: Application) -> expansion_pb2.Expansion:
     """Describe every definition once, in no particular order."""
-    found = pb.Application(version=VERSION, build=app.build_id)
+    expansion = expansion_pb2.Expansion(application=pb.Application(version=VERSION, build=app.build_id))
+    found = expansion.application
     pending: list[Definition] = list(app.parts)
     seen: set[Definition] = set()
     while pending:
@@ -174,15 +293,106 @@ def _application(app: Application) -> pb.Application:
                 pending += part.limited_by
             case Compute() | Workflow():
                 found.functions.append(_function(part))
-                pending += (*part.reads, *part.calls, *part.commits)
+                pending += (*part.reads, *part.calls, *part.commits, *part.maintains)
                 if isinstance(part, Workflow):
                     pending.append(part.over)
             case Decision():
                 found.functions.append(_decision(part))
                 pending += (part.over, *part.reads, *part.limited_by)
+            case Loop():
+                expansion.loops.append(_loop(part))
+                pending += (*part.reads, *part.calls, *part.commits)
+            case Saga():
+                expansion.sagas.append(_saga(part))
+                pending += (part.over, *part.actions)
+            case Model():
+                timeout = milliseconds(f"model {part.name}: timeout", part.timeout)
+                expansion.models.add(name=part.name, version=part.version, timeout_ms=timeout)
+            case Agent():
+                expansion.agents.append(_agent(part))
+                pending.append(part.model)
+                if isinstance(part.over, View):
+                    pending.append(part.over)
+                for tool in part.tools:
+                    pending += (*tool.reads, *tool.calls, *tool.commits)
+                    if tool.proposes:
+                        pending.append(tool.proposes)
             case _:
                 raise TypeError(f"not a definition: {part!r}")
-    return found
+    return expansion
+
+
+def _loop(loop: Loop[Any, Any]) -> expansion_pb2.Loop:
+    where = f"loop {loop.name}"
+    return expansion_pb2.Loop(
+        name=loop.name,
+        state=_schema(f"{where}: state", loop.state),
+        inputs=_schema(f"{where}: inputs", loop.inputs),
+        grants=_grants(loop),
+    )
+
+
+def _saga(saga: Saga[Any, Any]) -> expansion_pb2.Saga:
+    value = _schema(f"saga {saga.name}: output", saga.output)
+    return expansion_pb2.Saga(name=saga.name, over=saga.over.name, value=value, actions=_names(saga.actions))
+
+
+class _ModelSchema(GenerateJsonSchema):
+    """Describe a strict model input or output without incidental Python field and class titles."""
+
+    def field_title_should_be_set(self, schema):
+        return False
+
+    def model_schema(self, schema):
+        value = super().model_schema(schema)
+        value.pop("title", None)
+        value["additionalProperties"] = False
+        value["required"] = sorted(value.get("required", ()))
+        return value
+
+
+def _agent(agent: Agent[Any, Any]) -> expansion_pb2.Agent:
+    over = case = None
+    commit: list[str] = []
+    if isinstance(agent.over, View):
+        over = agent.over.name
+        commit = _names(action for tool in agent.tools for action in tool.commits)
+    else:
+        # The core derives the actions of an agent with a case.
+        case = _schema(f"agent {agent.name}: case", agent.over)
+    return expansion_pb2.Agent(
+        name=agent.name,
+        over=over,
+        case=case,
+        model=agent.model.name,
+        instructions=agent.instructions,
+        output=_schema(f"agent {agent.name}: output", agent.output),
+        output_json_schema=dumps(agent.output.model_json_schema(schema_generator=_ModelSchema)),
+        tools=[_tool(tool) for tool in agent.tools],
+        commit=commit,
+        limits=expansion_pb2.Limits(**asdict(agent.limits)),
+    )
+
+
+def _tool(tool: Tool[Any]) -> expansion_pb2.Tool:
+    # A worker refuses arguments that the tool does not have.
+    parameters = tool.arguments.model_json_schema(schema_generator=_ModelSchema)
+    return expansion_pb2.Tool(
+        name=tool.name,
+        description=tool.description,
+        parameters_json_schema=dumps(parameters),
+        grants=_grants(tool),
+        proposes=tool.proposes.name if tool.proposes else "",
+    )
+
+
+def _grants(of: Loop[Any, Any] | Tool[Any]) -> expansion_pb2.Grants:
+    return expansion_pb2.Grants(
+        views=_names(part for part in of.reads if isinstance(part, View)),
+        outputs=_names(part for part in of.reads if isinstance(part, Decision)),
+        calls=_names(of.calls),
+        commit=_names(of.commits),
+    )
 
 
 def _view(view: View[Any]) -> pb.View:
@@ -209,6 +419,7 @@ def _function(fn: Compute[Any, Any] | Workflow[Any, Any]) -> pb.Function:
         outputs=_names(part for part in fn.reads if isinstance(part, Decision)),
         calls=_names(fn.calls),
         commit=_names(fn.commits),
+        maintain=_names(fn.maintains),
     )
 
 
@@ -232,15 +443,23 @@ def _action(action: Action[Any, Any]) -> pb.Action:
     return pb.Action(
         name=action.name,
         target=_schema(f"{where}: target", action.target),
-        identity=schema_pb2.Identity(fields=[action.key] if isinstance(action.key, str) else action.key),
+        identity=identity(action),
         provider=pb.Provider(
             receipt=_schema(f"{where}: receipt", action.receipt),
             timeout_ms=milliseconds(f"{where}: timeout", action.timeout),
+            compensate=action.compensate,
+            undo=action.undo,
+            update=action.update,
             lookup_ms=None if every is None else milliseconds(f"{where}: lookup_every", every),
             # Zero keeps room for a waiting request at once. An absent field would never keep it.
             rules=pb.RuleSettings(reserve_after_ms=0) if action.limited_by else None,
         ),
     )
+
+
+def identity(action: Action[Any, Any]) -> schema_pb2.Identity:
+    """The fields of a target that make up its key."""
+    return schema_pb2.Identity(fields=[action.key] if isinstance(action.key, str) else action.key)
 
 
 def _names(used: Iterable[Definition]) -> list[str]:

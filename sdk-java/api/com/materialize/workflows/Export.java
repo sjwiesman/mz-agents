@@ -2,6 +2,7 @@ package com.materialize.workflows;
 
 import com.google.protobuf.Descriptors.EnumValueDescriptor;
 import com.google.protobuf.Message;
+import com.materialize.workflows.internal.host.Expansion;
 import java.util.List;
 import mz_workflows_contracts.ApplicationOuterClass;
 import mz_workflows_contracts.RulesOuterClass;
@@ -23,10 +24,91 @@ final class Export {
                 .setVersion(CONTRACT_VERSION)
                 .setBuild(app.buildId());
         app.views().forEach(view -> out.addViews(view(view)));
-        app.functions().forEach(function -> out.addFunctions(function(function)));
+        for (Definition function : app.functions()) {
+            switch (function) {
+                case Loop<?, ?> _, Saga<?, ?> _, Agent<?, ?> _ -> {
+                    // The core writes these functions from an expansion.
+                }
+                default -> out.addFunctions(function(function));
+            }
+        }
         app.actions().forEach(action -> out.addActions(action(action)));
         app.pools().forEach(pool -> out.addPools(pool(pool)));
         return out.build();
+    }
+
+    /** The message that the core expands into the functions of loops, sagas and agents. */
+    static Expansion expansion(ApplicationDefinition app) {
+        var out = Expansion.newBuilder().setApplication(application(app));
+        for (Model model : app.models()) {
+            out.addModelsBuilder()
+                    .setName(model.name())
+                    .setVersion(model.version())
+                    .setTimeoutMs(model.timeoutMillis());
+        }
+        for (Definition function : app.functions()) {
+            switch (function) {
+                case Loop<?, ?> loop -> out.addLoopsBuilder()
+                        .setName(loop.name())
+                        .setState(schema(loop.stateType()))
+                        .setInputs(schema(loop.inputType()))
+                        .setGrants(grants(loop.grants()));
+                case Saga<?, ?> saga -> out.addSagasBuilder()
+                        .setName(saga.name())
+                        .setOver(saga.over().name())
+                        .setValue(schema(saga.outputType()))
+                        .addAllActions(names(saga.actions()));
+                case Agent<?, ?> agent -> out.addAgents(agent(agent));
+                default -> {}
+            }
+        }
+        return out.build();
+    }
+
+    private static com.materialize.workflows.internal.host.Agent.Builder agent(Agent<?, ?> agent) {
+        var out = com.materialize.workflows.internal.host.Agent.newBuilder()
+                .setName(agent.name())
+                .setCase(schema(agent.subjectType()))
+                .setModel(agent.model().name())
+                .setInstructions(agent.instructions())
+                .setOutput(schema(agent.outputType()))
+                .setOutputJsonSchema(Json.schema(agent.outputType()));
+        for (Tool<?, ?> tool : agent.tools().values()) {
+            var described = out.addToolsBuilder()
+                    .setName(tool.name())
+                    .setDescription(tool.description())
+                    .setParametersJsonSchema(Json.schema(tool.argumentsType()));
+            tool.proposes()
+                    .ifPresentOrElse(
+                            action -> described.setProposes(action.name()),
+                            () -> described.setGrants(grants(tool.grants())));
+        }
+        if (!agent.limits().isEmpty()) {
+            var limits = out.getLimitsBuilder();
+            agent.limits().forEach((name, limit) -> {
+                switch (name) {
+                    case "turns" -> limits.setTurns(limit);
+                    case "calls" -> limits.setCalls(limit);
+                    case "proposals" -> limits.setProposals(limit);
+                    default -> throw new AssertionError(name);
+                }
+            });
+        }
+        return out;
+    }
+
+    private static com.materialize.workflows.internal.host.Grants grants(Grants grants) {
+        return com.materialize.workflows.internal.host.Grants.newBuilder()
+                .addAllViews(names(grants.views()))
+                .addAllCalls(names(grants.calls()))
+                .addAllCommit(names(grants.actions()))
+                .build();
+    }
+
+    /** What a tool can use while it runs, as the core checks it. */
+    static ApplicationOuterClass.Function tool(Tool<?, ?> tool) {
+        return grants(ApplicationOuterClass.Function.newBuilder().setName(tool.name()), tool.grants())
+                .build();
     }
 
     static RulesOuterClass.Rules rules(List<Rule> rules) {
@@ -86,16 +168,19 @@ final class Export {
                         .setDecision(kind)
                         .build();
             }
-            case View<?> _, Pool _, Action<?, ?> _ -> throw new AssertionError(definition);
+            default -> throw new AssertionError(definition);
         };
     }
 
     private static ApplicationOuterClass.Function.Builder function(String name, ValueType result, Grants grants) {
-        return ApplicationOuterClass.Function.newBuilder()
-                .setName(name)
-                .setResult(schema(result))
-                .addAllViews(names(grants.views()))
-                .addAllCalls(names(grants.computes()))
+        return grants(ApplicationOuterClass.Function.newBuilder().setName(name).setResult(schema(result)), grants);
+    }
+
+    private static ApplicationOuterClass.Function.Builder grants(
+            ApplicationOuterClass.Function.Builder function, Grants grants) {
+        return function.addAllViews(names(grants.views()))
+                .addAllCalls(names(grants.calls()))
+                .addAllMaintain(names(grants.holds()))
                 .addAllCommit(names(grants.actions()));
     }
 
@@ -103,7 +188,9 @@ final class Export {
         var provider = ApplicationOuterClass.Provider.newBuilder()
                 .setReceipt(schema(action.receiptType()))
                 .setTimeoutMs(action.timeoutMillis())
-                .setLookupMs(action.lookupMillis());
+                .setLookupMs(action.lookupMillis())
+                .setUndo(action.isUndoable())
+                .setCompensate(action.isCompensable());
         if (!action.pools().isEmpty()) {
             // Zero keeps room for a waiting request at once. An absent field would never keep it.
             provider.setRules(ApplicationOuterClass.RuleSettings.newBuilder().setReserveAfterMs(0));

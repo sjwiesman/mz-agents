@@ -20,7 +20,9 @@ import java.util.concurrent.FutureTask;
  * <p>A worker handles one job at a time, on a virtual thread of its own. Start several workers to handle
  * more. They can share one {@link Application}.
  *
- * <p>This version supports text, integers, booleans and records of these.
+ * <p>Values keep their precision. A {@code double} is finite, a {@code BigDecimal} has no negative scale, and
+ * an {@code Instant} has whole microseconds in the years 1 to 9999. A worker rejects any other value and
+ * never rounds it.
  */
 public final class Worker implements AutoCloseable {
     private final Application app;
@@ -43,27 +45,10 @@ public final class Worker implements AutoCloseable {
      * @param artifact the encoded application that is installed in the runtime
      * @param endpoint the address of the runtime, which starts with {@code ws://} or {@code wss://}
      * @return the worker
-     * @throws UnsupportedOperationException if the application uses another type
      */
     public static Worker create(Application app, byte[] artifact, URI endpoint) {
-        ApplicationDefinition definition = app.definition();
-        for (Action<?, ?> action : definition.actions()) {
-            Json.check(action + ": target", action.targetType());
-            Json.check(action + ": receipt", action.receiptType());
-        }
-        definition.views().forEach(view -> Json.check(view.toString(), view.type()));
-        for (Definition function : definition.functions()) {
-            switch (function) {
-                case Compute<?, ?> compute -> {
-                    Json.check(compute + ": input", compute.inputType());
-                    Json.check(compute + ": output", compute.outputType());
-                }
-                case Workflow<?, ?> workflow -> Json.check(workflow + ": output", workflow.outputType());
-                case Decision<?, ?> decision -> Json.check(decision + ": output", decision.outputType());
-                case View<?> _, Pool _, Action<?, ?> _ -> throw new AssertionError(function);
-            }
-        }
-        return new Worker(app, artifact.clone(), Objects.requireNonNull(endpoint, "endpoint"));
+        return new Worker(
+                Objects.requireNonNull(app, "app"), artifact.clone(), Objects.requireNonNull(endpoint, "endpoint"));
     }
 
     /**

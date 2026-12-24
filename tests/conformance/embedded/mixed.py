@@ -87,11 +87,13 @@ class Job:
                 return self.request.invoke.fn
             case "act":
                 return self.request.act.action
+            case "observe":
+                return self.request.observe.query.name
             case other:
                 raise AssertionError(f"the runtime assigned an unexpected job: {other}")
 
 
-async def relay(address: str, hosts: list[Host], jobs: list[Job]) -> None:
+async def relay(address: str, hosts: list[Host], jobs: list[Job], *, alternate: bool = False) -> None:
     """Share one connection to the runtime, and add every assignment to `jobs`.
 
     A worker keeps an assignment with all its replies until it sends a finish or an outcome. Any
@@ -129,13 +131,12 @@ async def relay(address: str, hosts: list[Host], jobs: list[Job]) -> None:
         async with asyncio.TaskGroup() as group:
             forwards = [group.create_task(forward(host)) for host in hosts]
             selected = hosts[0]
-            first = True
+            count = 0
             async for raw in runtime:
                 assert isinstance(raw, bytes), "the runtime sent a text message"
                 if job is None:
-                    if not first:
-                        selected = hosts[-1]
-                    first = False
+                    selected = hosts[count % len(hosts)] if alternate else hosts[min(count, len(hosts) - 1)]
+                    count += 1
                     assignment = Job(selected.name, pb.Frame.FromString(raw))
                     jobs.append(assignment)
                     job = assignment

@@ -7,7 +7,8 @@ package com.materialize.workflows;
  * <p>An application accepts one definition for each name. Two definitions built alike are still two
  * definitions, so refer to the constant instead of building it again.
  */
-public sealed interface Definition permits View, Pool, Action, Compute, Workflow, Decision {
+public sealed interface Definition
+        permits View, Pool, Action, Compute, Workflow, Decision, Loop, Saga, Agent, Model {
     /**
      * The portable name. Workers in every language and the runtime use it.
      *

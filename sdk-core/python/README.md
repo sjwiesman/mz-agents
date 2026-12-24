@@ -72,3 +72,19 @@ def claim(ctx: ReadContext, request: Request) -> Proposal[str]:
 ## The stack
 
 [worker.py](mz_sdk_python/worker.py) runs a nested callback on top of its caller on the Python stack. No call into Rust is active while a callback runs.
+
+## Running the examples
+
+`launch.sh returns /tmp/returns.pb` exports the application. Add a WebSocket address as
+a second argument after the path to serve the artifact. Use the same commands with the other
+example names and separate artifact paths.
+
+- [holds](example/holds.py) maintains a seat and releases it when the runtime asks.
+- [returns](example/returns.py) counts items in a loop and uses a saga to reverse a pick when shipping fails.
+- [advice](example/advice.py) calls an agent from a workflow. Its tool proposes a refund. The
+  model is scripted and the proposal never issues a write.
+- [support](example/support.py) starts an agent from a view and grants each tool only the
+  reads and writes it needs.
+
+The host executes one callback at a time. [Planning events](../proto/README.md#loops-sagas-and-agents)
+return the next operation and the state needed to resume it.

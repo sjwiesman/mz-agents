@@ -58,3 +58,12 @@ Each SDK exports its own reminders application. The check compares the artifacts
 workers, suspends on a deadline in one, and replays in the other. It checks the pinned time and
 compares each worker's decision and pool request with the expected wire frames. This check uses
 a scripted peer and needs no database.
+
+The paired check also covers reversible holds, loop ranges, saga replay after a missing answer,
+a refusal, an unknown outcome, and an agent whose model requests go to the opposite worker.
+It compares all facts, including the proposed action and target.
+
+Run `uv run --locked python -m tests.conformance.embedded.live_plans` with the same DDIR setup
+as `mixed`. This time the runtime assigns the operations and the test relay switches languages
+after every assignment. The returns example must pick, refuse to ship and compensate exactly
+once. The advice example must ask the model twice and leave the operation history empty.

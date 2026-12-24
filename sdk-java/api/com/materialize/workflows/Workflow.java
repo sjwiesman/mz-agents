@@ -113,13 +113,47 @@ public final class Workflow<I, O> implements Definition {
         }
 
         /**
-         * Grants requests for these actions. List those of every compute it calls too.
+         * Grants runs of these loops.
+         *
+         * @param loops what the handler passes to {@link WorkflowContext#loop}
+         * @return this builder
+         */
+        public Builder<I, O> loops(Loop<?, ?>... loops) {
+            grants.calls(loops);
+            return this;
+        }
+
+        /**
+         * Grants runs of these agents.
+         *
+         * @param agents what the handler passes to {@link WorkflowContext#run}
+         * @return this builder
+         */
+        public Builder<I, O> agents(Agent<?, ?>... agents) {
+            grants.calls(agents);
+            return this;
+        }
+
+        /**
+         * Grants requests for these actions. List those of every compute, loop and agent it calls too.
          *
          * @param actions what the handler, or anything it calls, passes to {@link WorkflowContext#commit}
          * @return this builder
          */
         public Builder<I, O> commits(Action<?, ?>... actions) {
             grants.commits(actions);
+            return this;
+        }
+
+        /**
+         * Grants holds of these actions. To make a hold permanent, list its action in commits too.
+         *
+         * @param actions what the handler passes to {@link WorkflowContext#maintain}. Each is
+         *     {@linkplain Action.Builder#undoable undoable}
+         * @return this builder
+         */
+        public Builder<I, O> maintains(Action<?, ?>... actions) {
+            grants.maintains(actions);
             return this;
         }
 

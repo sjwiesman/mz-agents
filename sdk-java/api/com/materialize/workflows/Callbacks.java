@@ -10,11 +10,21 @@ import java.util.Map;
 record Callbacks(
         Map<String, Function<?, ?>> functions,
         Map<String, Decider<?, ?>> decisions,
-        Map<String, Provider<?, ?>> actions) {
+        Map<String, Provider<?, ?>> actions,
+        Map<String, Generated> generated,
+        Map<String, ModelHandler> models) {
     Callbacks {
         functions = Map.copyOf(functions);
         decisions = Map.copyOf(decisions);
         actions = Map.copyOf(actions);
+        generated = Map.copyOf(generated);
+        models = Map.copyOf(models);
+    }
+
+    /** A function that the core wrote for a loop, a saga or an agent. Its arguments and its result are JSON. */
+    @FunctionalInterface
+    interface Generated {
+        String run(Host host, String arguments) throws EffectUnknownException;
     }
 
     /** A compute or workflow, with the native types that a host converts to and from. */
@@ -62,9 +72,14 @@ record Callbacks(
         }
     }
 
-    /** An action. The lookup is null exactly if the definition declares none. */
+    /** An action. The lookup, the compensation and the undo are null exactly if the definition declares none. */
     record Provider<T, R>(
-            Action<T, R> definition, ActionHandler<T, R> apply, ActionHandler<T, R> lookup, Policy<T> policy)
+            Action<T, R> definition,
+            ActionHandler<T, R> apply,
+            ActionHandler<T, R> lookup,
+            CompensationHandler<R> compensate,
+            UndoHandler<R> undo,
+            Policy<T> policy)
             implements Ruled<T> {
         @Override
         public Class<T> subject() {

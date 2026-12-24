@@ -67,6 +67,10 @@ public final class Application {
         private final Map<Definition, ActionBinding<?, ?>> actions = new IdentityHashMap<>();
         private final Map<Definition, FunctionBinding<?, ?>> functions = new IdentityHashMap<>();
         private final Map<Definition, DecisionBinding<?, ?>> decisions = new IdentityHashMap<>();
+        private final Map<Definition, LoopBinding<?, ?>> loops = new IdentityHashMap<>();
+        private final Map<Definition, SagaBinding<?, ?>> sagas = new IdentityHashMap<>();
+        private final Map<Definition, AgentBinding<?, ?>> agents = new IdentityHashMap<>();
+        private final Map<Definition, ModelBinding> models = new IdentityHashMap<>();
 
         private Builder(ApplicationDefinition definition) {
             this.definition = definition;
@@ -131,6 +135,63 @@ public final class Application {
         }
 
         /**
+         * Binds the code of a loop.
+         *
+         * @param loop a loop of this application
+         * @param <S> the state
+         * @param <I> the input
+         * @return where to put its step
+         * @throws IllegalArgumentException if the application does not have this definition
+         */
+        @SuppressWarnings("unchecked") // The map has the binding of a loop under that loop.
+        public <S, I> LoopBinding<S, I> bind(Loop<S, I> loop) {
+            known(loop);
+            return (LoopBinding<S, I>) loops.computeIfAbsent(loop, _ -> new LoopBinding<>(loop));
+        }
+
+        /**
+         * Binds the code of a saga.
+         *
+         * @param saga a saga of this application
+         * @param <I> the row that starts it
+         * @param <O> the result if every step goes through
+         * @return where to put its handler
+         * @throws IllegalArgumentException if the application does not have this definition
+         */
+        @SuppressWarnings("unchecked") // The map has the binding of a saga under that saga.
+        public <I, O> SagaBinding<I, O> bind(Saga<I, O> saga) {
+            known(saga);
+            return (SagaBinding<I, O>) sagas.computeIfAbsent(saga, _ -> new SagaBinding<>(saga));
+        }
+
+        /**
+         * Binds the tools of an agent.
+         *
+         * @param agent an agent of this application
+         * @param <C> the case that it works on
+         * @param <O> the final answer
+         * @return where to put the code of its tools
+         * @throws IllegalArgumentException if the application does not have this definition
+         */
+        @SuppressWarnings("unchecked") // The map has the binding of an agent under that agent.
+        public <C, O> AgentBinding<C, O> bind(Agent<C, O> agent) {
+            known(agent);
+            return (AgentBinding<C, O>) agents.computeIfAbsent(agent, _ -> new AgentBinding<>(agent));
+        }
+
+        /**
+         * Binds the code that asks a model.
+         *
+         * @param model a model of this application
+         * @return where to put its handler
+         * @throws IllegalArgumentException if the application does not have this definition
+         */
+        public ModelBinding bind(Model model) {
+            known(model);
+            return models.computeIfAbsent(model, _ -> new ModelBinding(model));
+        }
+
+        /**
          * Checks that everything has the code it needs.
          *
          * @return the application, which later changes to this builder do not affect
@@ -140,19 +201,34 @@ public final class Application {
             var problems = new ArrayList<String>();
             var boundFunctions = new HashMap<String, Callbacks.Function<?, ?>>();
             var boundDecisions = new HashMap<String, Callbacks.Decider<?, ?>>();
+            var generated = new HashMap<String, Callbacks.Generated>();
             for (Definition function : definition.functions()) {
-                if (function instanceof Decision<?, ?> decision) {
-                    DecisionBinding<?, ?> binding = bind(decision);
-                    binding.check(problems);
-                    boundDecisions.put(decision.name(), binding.callback());
-                    continue;
+                switch (function) {
+                    case Decision<?, ?> decision -> {
+                        DecisionBinding<?, ?> binding = bind(decision);
+                        binding.check(problems);
+                        boundDecisions.put(decision.name(), binding.callback());
+                    }
+                    case Loop<?, ?> loop -> bind(loop).generate(problems, generated);
+                    case Saga<?, ?> saga -> bind(saga).generate(problems, generated);
+                    case Agent<?, ?> agent -> bind(agent).generate(problems, generated);
+                    default -> {
+                        FunctionBinding<?, ?> binding = functions.get(function);
+                        if (binding == null || binding.handler == null) {
+                            problems.add(function + " needs handle");
+                        } else {
+                            boundFunctions.put(function.name(), binding.callback());
+                        }
+                    }
                 }
-                FunctionBinding<?, ?> binding = functions.get(function);
-                if (binding == null || binding.handler == null) {
-                    problems.add(function + " needs handle");
-                } else {
-                    boundFunctions.put(function.name(), binding.callback());
+            }
+            var boundModels = new HashMap<String, ModelHandler>();
+            for (Model model : definition.models()) {
+                ModelBinding binding = bind(model);
+                if (binding.handler == null) {
+                    problems.add(model + " needs reply");
                 }
+                boundModels.put(model.name(), binding.handler);
             }
             var boundActions = new HashMap<String, Callbacks.Provider<?, ?>>();
             for (Action<?, ?> action : definition.actions()) {
@@ -163,7 +239,8 @@ public final class Application {
             if (!problems.isEmpty()) {
                 throw new IllegalStateException(definition + ": " + String.join(", ", problems));
             }
-            return new Application(definition, new Callbacks(boundFunctions, boundDecisions, boundActions));
+            return new Application(
+                    definition, new Callbacks(boundFunctions, boundDecisions, boundActions, generated, boundModels));
         }
 
         @SuppressWarnings("unchecked") // The map has the binding of a function under that function.
@@ -272,8 +349,149 @@ public final class Application {
     }
 
     /**
-     * The code of an action. Set {@link #apply}, and {@link #rules} and {@link #lookup} exactly if the
-     * definition declares them. The order does not matter.
+     * The code of a loop.
+     *
+     * @param <S> the state
+     * @param <I> the input
+     */
+    public static final class LoopBinding<S, I> {
+        private final Loop<S, I> definition;
+        private LoopHandler<S, I> handler;
+
+        private LoopBinding(Loop<S, I> definition) {
+            this.definition = definition;
+        }
+
+        /**
+         * Sets the code of one step.
+         *
+         * @param handler a deterministic function
+         * @throws IllegalStateException if it is set already
+         */
+        public void step(LoopHandler<S, I> handler) {
+            this.handler = once(definition, "step", this.handler, handler);
+        }
+
+        private void generate(List<String> problems, Map<String, Callbacks.Generated> out) {
+            if (handler == null) {
+                problems.add(definition + " needs step");
+                return;
+            }
+            String name = definition.name();
+            LoopHandler<S, I> step = handler;
+            out.put(name, (host, arguments) -> Loops.step(host, definition, step, arguments));
+            out.put(Loops.range(name), (host, arguments) -> Loops.range(host, name, arguments));
+        }
+    }
+
+    /**
+     * The code of a saga.
+     *
+     * @param <I> the row that starts it
+     * @param <O> the result if every step goes through
+     */
+    public static final class SagaBinding<I, O> {
+        private final Saga<I, O> definition;
+        private SagaHandler<I, O> handler;
+
+        private SagaBinding(Saga<I, O> definition) {
+            this.definition = definition;
+        }
+
+        /**
+         * Sets the code to run.
+         *
+         * @param handler a deterministic function
+         * @throws IllegalStateException if it is set already
+         */
+        public void handle(SagaHandler<I, O> handler) {
+            this.handler = once(definition, "handle", this.handler, handler);
+        }
+
+        private void generate(List<String> problems, Map<String, Callbacks.Generated> out) {
+            if (handler == null) {
+                problems.add(definition + " needs handle");
+                return;
+            }
+            SagaHandler<I, O> body = handler;
+            out.put(definition.name(), (host, row) -> Sagas.run(host, definition, body, row));
+        }
+    }
+
+    /**
+     * The code of the tools of an agent. Bind each one. The order does not matter.
+     *
+     * @param <C> the case that the agent works on
+     * @param <O> the final answer
+     */
+    public static final class AgentBinding<C, O> {
+        private final Agent<C, O> definition;
+        private final Map<String, Agents.BoundTool<C, ?, ?>> tools = new HashMap<>();
+
+        private AgentBinding(Agent<C, O> definition) {
+            this.definition = definition;
+        }
+
+        /**
+         * Sets the code of a tool. For a {@linkplain Tool#proposing proposing} tool it returns the target.
+         *
+         * @param tool a tool of this agent
+         * @param handler a deterministic function
+         * @param <A> the arguments
+         * @param <R> the result
+         * @return this binding
+         * @throws IllegalArgumentException if the agent does not have this tool
+         * @throws IllegalStateException if it is set already
+         */
+        public <A, R> AgentBinding<C, O> tool(Tool<A, R> tool, ToolHandler<C, A, R> handler) {
+            if (definition.tools().get(tool.name()) != tool) {
+                throw new IllegalArgumentException(definition + ": this " + tool
+                        + " is not part of it. Bind the same constant that the agent was defined with");
+            }
+            Objects.requireNonNull(handler, () -> definition + ": " + tool);
+            if (tools.putIfAbsent(tool.name(), new Agents.BoundTool<>(tool, handler)) != null) {
+                throw new IllegalStateException(definition + ": " + tool + " is already bound");
+            }
+            return this;
+        }
+
+        private void generate(List<String> problems, Map<String, Callbacks.Generated> out) {
+            for (Tool<?, ?> tool : definition.tools().values()) {
+                if (!tools.containsKey(tool.name())) {
+                    problems.add(definition + " needs " + tool);
+                }
+            }
+            var bound = new Agents.Bound<>(definition, tools);
+            String turn = Agents.turn(definition.name());
+            out.put(definition.name(), (host, arguments) -> Agents.run(host, definition, arguments));
+            out.put(turn, (host, arguments) -> Agents.step(host, bound, arguments));
+            out.put(Loops.range(turn), (host, arguments) -> Loops.range(host, turn, arguments));
+        }
+    }
+
+    /** The code that asks a model. */
+    public static final class ModelBinding {
+        private final Model definition;
+        private ModelHandler handler;
+
+        private ModelBinding(Model definition) {
+            this.definition = definition;
+        }
+
+        /**
+         * Sets the code that asks the provider.
+         *
+         * @param handler calls the service
+         * @throws IllegalStateException if it is set already
+         */
+        public void reply(ModelHandler handler) {
+            this.handler = once(definition, "reply", this.handler, handler);
+        }
+    }
+
+    /**
+     * The code of an action. Set {@link #apply}, and {@link #rules}, {@link #lookup}, {@link #undo} and
+     * {@link #compensate} exactly if the definition declares them. The order does not matter.
      *
      * @param <T> the target
      * @param <R> the receipt
@@ -282,6 +500,8 @@ public final class Application {
         private final Action<T, R> definition;
         private ActionHandler<T, R> apply;
         private ActionHandler<T, R> lookup;
+        private CompensationHandler<R> compensate;
+        private UndoHandler<R> undo;
         private Policy<T> policy;
 
         private ActionBinding(Action<T, R> definition) {
@@ -317,6 +537,36 @@ public final class Application {
         }
 
         /**
+         * Sets the code that reverses the action for a {@link Saga}.
+         *
+         * @param handler calls the service with the receipt
+         * @return this binding
+         * @throws IllegalStateException if it is set already or the definition is not compensable
+         */
+        public ActionBinding<T, R> compensate(CompensationHandler<R> handler) {
+            if (!definition.isCompensable()) {
+                throw new IllegalStateException(definition + ": declare compensable to bind a compensation");
+            }
+            compensate = once(definition, "compensate", compensate, handler);
+            return this;
+        }
+
+        /**
+         * Sets the code that ends a hold.
+         *
+         * @param handler calls the service with the receipt
+         * @return this binding
+         * @throws IllegalStateException if it is set already or the definition is not undoable
+         */
+        public ActionBinding<T, R> undo(UndoHandler<R> handler) {
+            if (!definition.isUndoable()) {
+                throw new IllegalStateException(definition + ": declare undoable to bind an undo");
+            }
+            undo = once(definition, "undo", undo, handler);
+            return this;
+        }
+
+        /**
          * Sets the policy of a request.
          *
          * @param policy says what each target takes
@@ -338,13 +588,19 @@ public final class Application {
             if (lookup == null && definition.lookupMillis() > 0) {
                 problems.add(definition + " needs lookup");
             }
+            if (compensate == null && definition.isCompensable()) {
+                problems.add(definition + " needs compensate");
+            }
+            if (undo == null && definition.isUndoable()) {
+                problems.add(definition + " needs undo");
+            }
             if (policy == null && !definition.pools().isEmpty()) {
                 problems.add(definition + " needs rules");
             }
         }
 
         private Callbacks.Provider<T, R> callback() {
-            return new Callbacks.Provider<>(definition, apply, lookup, policy);
+            return new Callbacks.Provider<>(definition, apply, lookup, compensate, undo, policy);
         }
     }
 }

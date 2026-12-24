@@ -1,6 +1,6 @@
 # Java SDK
 
-Declare workflows and actions as immutable constants, and bind the code that runs them in each application. The [shipping example](example/shipping/) shows how to declare and bind actions. The [Rust-backed worker](../sdk-core/README.md) runs workflows, computes and actions over text, integers, booleans and records of these.
+Declare workflows and actions as immutable constants, and bind the code that runs them in each application. The [shipping example](example/shipping/) shows how to declare and bind actions. The [Rust-backed worker](../sdk-core/README.md) runs workflows, computes and actions over text, integers, booleans, finite doubles, decimals, timestamps and records of these.
 
 ## Declare, bind, use
 
@@ -123,7 +123,7 @@ Phase 1 runs one prebuilt artifact through Rust from Java. Phase 2 also builds t
 | Review | A Java developer adds a second rate source, a refusal fallback and a lookup from the Javadoc | Mistakes are recorded and the API is revised |
 | Review | Checked exceptions against a sealed result | One is chosen, by how safe the fallback is |
 | Done | Text, integers, booleans and records as canonical JSON | `JsonTest` passes |
-| Next | Numbers, decimals and timestamps. `Worker.create` rejects them | The [value fixtures](../tests/contracts/values.json) pass |
+| Done | Numbers, decimals and timestamps | `JsonTest` checks precision and canonical text |
 | Done | FFM adapter for open, step and close | No native type is in an exported signature |
 | Done | Unwinding when an invocation suspends or is cancelled | `catch (Throwable)` and `finally` cannot finish a stopped call |
 | Done | `Worker` with `read` and nested `call` over a WebSocket | The [integration check](../tests/conformance/embedded/) passes for Java |
@@ -134,4 +134,19 @@ Phase 1 runs one prebuilt artifact through Rust from Java. Phase 2 also builds t
 
 Java declares nested records inline. The [Python SDK](../src/mz_workflows/sdk/schemas.py) refers to named definitions, which take their names from classes. The core replaces each such reference with the type it names, unless the type contains itself.
 
-Later phases add `maintain`, undo, update, reads of other results, decision pages, allocations, observables, counters, live or priced pools, lists, optional values, loops, sagas and agents.
+## Holds, loops, sagas and agents
+
+- [Holds](example/shipping/Holds.java) grants a workflow permission to maintain a seat.
+  The undo handler receives its receipt when the seat is released.
+- [Returns](example/shipping/Returns.java) binds one loop step and a saga. The shipping provider
+  refuses. The core asks for the inverse of the pick only if this run acquired it.
+- [Advice](example/shipping/Advice.java) binds a model and a tool. The workflow calls the agent.
+  Its proposed refund is data that the workflow can inspect. No refund is issued.
+
+To build a standalone application run
+`sdk-java/launch.sh example.shipping/shipping.Returns /tmp/returns.pb`.
+Supply the worker WebSocket address after the artifact path to start serving.
+The [cross-language checks](../tests/conformance/embedded/) run each of these examples.
+
+The Java API still has a smaller surface than Python, including support for collection
+types, allocations, priced pools and general observables.

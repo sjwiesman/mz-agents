@@ -20,8 +20,9 @@ import java.util.TreeMap;
 public final class ApplicationDefinition {
     private final String build;
     private final SortedMap<String, View<?>> views = new TreeMap<>(Checks.CODE_POINTS);
-    /** Computes, workflows and decisions. They share their names. */
+    /** Everything that the runtime can call. These definitions share their names. */
     private final SortedMap<String, Definition> functions = new TreeMap<>(Checks.CODE_POINTS);
+    private final SortedMap<String, Model> models = new TreeMap<>(Checks.CODE_POINTS);
     private final SortedMap<String, Action<?, ?>> actions = new TreeMap<>(Checks.CODE_POINTS);
     private final SortedMap<String, Pool> pools = new TreeMap<>(Checks.CODE_POINTS);
 
@@ -85,7 +86,8 @@ public final class ApplicationDefinition {
 
     /**
      * Writes the declarations as the ProtoJSON of {@code mz_workflows_contracts.Application}. Equal
-     * declarations give equal text.
+     * declarations give equal text. If there is a loop, a saga or a model, that message is the
+     * {@code application} of a {@code mz_workflows.host.Expansion}, which describes these.
      *
      * <p>This shows what {@link #buildArtifact} passes to the native core. It does not need the core, so
      * nothing has checked the declarations as a whole.
@@ -93,11 +95,23 @@ public final class ApplicationDefinition {
      * @return one line of JSON
      */
     public String toJson() {
-        return Export.json(Export.application(this));
+        return Export.json(expands() ? Export.expansion(this) : Export.application(this));
     }
 
     private BuildResult built() {
-        return NativeCore.build(Export.application(this).toByteArray());
+        return expands()
+                ? NativeCore.expand(Export.expansion(this).toByteArray())
+                : NativeCore.build(Export.application(this).toByteArray());
+    }
+
+    /** Whether the core has to write functions for this application. An agent always has a model. */
+    private boolean expands() {
+        return !models.isEmpty()
+                || functions.values().stream().anyMatch(function -> function instanceof Loop || function instanceof Saga);
+    }
+
+    Collection<Model> models() {
+        return Collections.unmodifiableCollection(models.values());
     }
 
     Collection<View<?>> views() {
@@ -122,7 +136,9 @@ public final class ApplicationDefinition {
             case View<?> _ -> views;
             case Pool _ -> pools;
             case Action<?, ?> _ -> actions;
-            case Compute<?, ?> _, Workflow<?, ?> _, Decision<?, ?> _ -> functions;
+            case Model _ -> models;
+            case Compute<?, ?> _, Workflow<?, ?> _, Decision<?, ?> _, Loop<?, ?> _, Saga<?, ?> _, Agent<?, ?> _ ->
+                functions;
         };
         return known.get(definition.name()) == definition;
     }
@@ -155,13 +171,35 @@ public final class ApplicationDefinition {
                     decision.pools().forEach(this::add);
                 }
             }
+            case Loop<?, ?> loop -> {
+                if (Checks.add(toString(), functions, loop)) {
+                    add(loop.grants());
+                }
+            }
+            case Saga<?, ?> saga -> {
+                if (Checks.add(toString(), functions, saga)) {
+                    add(saga.over());
+                    saga.actions().forEach(this::add);
+                }
+            }
+            case Agent<?, ?> agent -> {
+                if (Checks.add(toString(), functions, agent)) {
+                    add(agent.model());
+                    for (Tool<?, ?> tool : agent.tools().values()) {
+                        add(tool.grants());
+                        tool.proposes().ifPresent(this::add);
+                    }
+                }
+            }
+            case Model model -> Checks.add(toString(), models, model);
         }
     }
 
     private void add(Grants grants) {
         grants.views().forEach(this::add);
-        grants.computes().forEach(this::add);
+        grants.calls().forEach(this::add);
         grants.actions().forEach(this::add);
+        grants.holds().forEach(this::add);
     }
 
     @Override
