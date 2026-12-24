@@ -1,6 +1,8 @@
-"""What the core tells a binding to do next. Every field is text, a number, a flag or a list of texts."""
+"""What the core tells a binding to do next. Every field is plain data."""
 
 from dataclasses import dataclass
+
+from mz_workflows_core.tools import Effect
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,18 @@ class Unknown:
 
 
 @dataclass(frozen=True)
+class Left:
+    """The tool is over, and everything that the run has asked for has an outcome.
+
+    unknown and refusal are the first outcomes of their kind that the tool never looked at.
+    """
+
+    effects: dict[str, Effect]
+    unknown: str | None = None
+    refusal: str | None = None
+
+
+@dataclass(frozen=True)
 class Blocked:
     """The call cannot go on in this invocation. Unwind its code and suspend it. The core refuses anything else."""
 
@@ -60,4 +74,4 @@ class Finished:
     count: int
 
 
-type Event = Enter | Row | Returned | Answered | Refused | Unknown | Blocked | Finished
+type Event = Enter | Row | Returned | Answered | Refused | Unknown | Left | Blocked | Finished

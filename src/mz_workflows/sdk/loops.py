@@ -8,7 +8,8 @@ change reruns the steps that read it, and later ones only if their state differs
           calls [6,8), which calls steps 6 and 7
 
 A flat list would make the caller look up every step again. Here a change passes through one range
-of each width. State and inputs travel as JSON text, so only the steps parse them.
+of each width. State and inputs travel as JSON text, so only the steps parse them. The core plans the
+calls. This module makes them, runs the body and converts its values.
 """
 
 from __future__ import annotations
@@ -21,13 +22,11 @@ from typing import TYPE_CHECKING, get_type_hints
 from pydantic import TypeAdapter
 
 from mz_workflows.sdk.app import Action, Compute, encode
+from mz_workflows_core.loops import Reached, Step, Walk, after, range_name
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App, Use
     from mz_workflows.sdk.worker import Ctx
-
-# Whether the loop stopped, the next position and the state there.
-type Reached = tuple[bool, int, str]
 
 
 @dataclass(frozen=True)
@@ -84,11 +83,17 @@ class Loop[S, I]:
     step: Compute
     split: Compute
 
-    async def run(self, ctx: Ctx, lo: int, width: int, state: str, inputs: str) -> Reached:
-        """Run a range whose width is a power of two."""
-        if width == 1:
-            return await ctx.call(self.step, lo, state, inputs)
-        return await ctx.call(self.split, lo, width, state, inputs)
+    async def run(self, ctx: Ctx, state: str, inputs: str, first: int = 0, width: int | None = None) -> Reached:
+        """Make the calls of the whole loop, or of one range if there is a width. The engine uses this."""
+        walk = Walk(state, inputs, first, width)
+        part = walk.next
+        while not isinstance(part, Reached):
+            if isinstance(part, Step):
+                found = await ctx.call(self.step, part.position, part.state, part.inputs)
+            else:
+                found = await ctx.call(self.split, part.first, part.width, part.state, part.inputs)
+            part = walk.resume(Reached(*found))
+        return part
 
 
 def build(
@@ -109,15 +114,13 @@ def build(
         control = await body(ctx, i, states.validate_json(state, strict=True), given.validate_json(inputs, strict=True))
         if type(control) not in (Continue, Stop):
             raise ValueError("a loop must return Continue or Stop")
-        return isinstance(control, Stop), i + 1, encode(states, control.state)
+        return after(i, isinstance(control, Stop), encode(states, control.state))
 
     async def split(ctx, lo: int, width: int, state: str, inputs: str) -> tuple[bool, int, str]:
-        half = width // 2
-        left = stopped, middle, reached = await loop.run(ctx, lo, half, state, inputs)
-        return left if stopped else await loop.run(ctx, middle, half, reached, inputs)
+        return await loop.run(ctx, state, inputs, lo, width)
 
     step.__name__ = step_name or name
-    split.__name__ = f"{step.__name__}$range"
+    split.__name__ = range_name(step.__name__)
     first = app._register(Compute, None, uses, maintain, commit)(step)
     rest = app._register(Compute, None, [first], maintain, commit, recursive=True)(split)
     loop = app.loops[name] = Loop(name, body, states, given, first, rest)

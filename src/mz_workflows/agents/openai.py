@@ -78,7 +78,7 @@ class OpenAI(Adapter):
                 items.append({"role": "user", "content": past.note})
         return items
 
-    async def turn(self, request: Request) -> Measured[Reply]:
+    async def turn(self, request: Request) -> Reply | Measured[Reply]:
         if self._client is None:
             self.start()
         assert self._client
@@ -111,7 +111,7 @@ class OpenAI(Adapter):
                 raise
             raise ObservationFailed(f"OpenAI refused the request with status {exc.status_code}") from exc
         reply = self.read(response)
-        return Measured(reply, response.usage.total_tokens if response.usage else self.bound(request))
+        return Measured(reply, response.usage.total_tokens) if response.usage else reply
 
     @staticmethod
     def read(response: Any) -> Reply:

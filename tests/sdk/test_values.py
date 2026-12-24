@@ -128,7 +128,8 @@ def test_a_model_cannot_stop_the_worker_with_its_reply():
     model = app.model("model", Scripted([Reply(output=2**63)]))
     request = Request(agent="a", account="a", instructions="", prompt="", history=[], tools=[], output={})
     outcome = asyncio.run(call_provider(model, request))
-    assert Reply.model_validate_json(outcome.result).stopped == "schema" and outcome.usage == 1
+    assert Reply.model_validate_json(outcome.result).stopped == "schema"
+    assert not outcome.HasField("usage")
 
 
 def test_a_model_hears_that_its_answer_has_no_wire_form():

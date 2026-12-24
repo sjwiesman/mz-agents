@@ -1,52 +1,37 @@
-"""Run a model in a loop whose every step the engine can keep, repeat or resume."""
+"""Run a model in a loop whose every step the engine can keep, repeat or resume.
+
+The core decides what each step does and what the model hears. This module asks the model, runs the
+tools and converts their values.
+"""
 
 import json
-import logging
-from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, cast
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
-from mz_workflows.agents.model import Call, Exchange, Model, Request, Result, Stopped, ToolSpec
-from mz_workflows.agents.tools import PROPOSED, UNKNOWN, Effect, Effects, Tool, ToolError, content, grants, identity
-from mz_workflows.sdk.app import Action, Compute, EffectFailed, EffectUnknown, View, Workflow, encode
+from mz_workflows.agents.model import Model, Request, Stopped
+from mz_workflows.agents.tools import Tool, ToolCtx, content, explain, failure, grants, scope
+from mz_workflows.sdk.app import Action, Compute, View, Workflow, encode
 from mz_workflows.sdk.loops import Continue, Iteration, Stop, build
 from mz_workflows.sdk.policy import ObservationFailed
 from mz_workflows.sdk.worker import Ctx
+from mz_workflows_contracts.application_pb2 import Function
 from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_core.agent import Ask, Call, Conversation, Limits, Prepare, Reply, State, Stepped, Task, Use
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App
 
-log = logging.getLogger(__name__)
+REPLY = TypeAdapter(Reply)
+# The fields of a Function that say what it may use.
+GRANTS = ("views", "outputs", "calls", "observes", "maintain", "commit")
 
 
 class AgentStopped(Exception):
     """The run ended without an answer, and something read its output. Check Run.stopped first."""
-
-
-@dataclass(frozen=True)
-class Limits:
-    """When to stop a run.
-
-    Args:
-        turns: How often the model is asked. The run then stops with limit.
-        calls: How many tool calls it can make. After that the model is told to answer.
-        proposals: How many targets it can propose.
-        request_bytes: The size of one request. A larger one stops the run with limit.
-    """
-
-    turns: int = 12
-    calls: int = 24
-    proposals: int = 4
-    request_bytes: int = 262_144
-
-    def __post_init__(self):
-        for name, n in asdict(self).items():
-            if type(n) is not int or n < (name in ("turns", "request_bytes")):
-                raise ValueError(f"invalid agent limit for {name}")
 
 
 class Proposed(BaseModel):
@@ -102,42 +87,9 @@ class Inputs(BaseModel):
     case: str
 
 
-class State(BaseModel):
-    """What one step hands to the next. Two equal states continue in the same way."""
-
-    history: list[Exchange] = Field(default_factory=list)
-    calls: int = 0
-    effects: dict[str, Effect] = Field(default_factory=dict)
-    proposals: dict[str, Proposed] = Field(default_factory=dict)
-    output: JsonValue = None
-    stopped: Stopped | None = None
-    detail: str = ""
-
-    def stop(self, reason: Stopped, detail: str = "") -> "Stop[State]":
-        self.stopped, self.detail = reason, detail
-        return Stop(self)
-
-    def pending(self) -> Call | None:
-        """The next call of the last turn without a result."""
-        if not self.history:
-            return None
-        last = self.history[-1]
-        return last.reply.calls[len(last.results)] if len(last.results) < len(last.reply.calls) else None
-
-
-def explain(exc: ValueError) -> str:
-    if not isinstance(exc, ValidationError):
-        return str(exc)
-    return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'value'}: {e['msg']}" for e in exc.errors())
-
-
 @dataclass(frozen=True, eq=False)
 class Steps:
-    """The body of the loop. A turn and each of its calls take one step apiece.
-
-    A changed result then repeats its own call and the turns after it, and leaves everything
-    before it alone.
-    """
+    """The body of the loop. The core says what each step does."""
 
     name: str
     model: Model
@@ -147,14 +99,16 @@ class Steps:
     tools: tuple[Tool, ...]
     account: Callable[[Any], str] | None
     limits: Limits
+    # What the core lets each tool use.
+    scopes: Mapping[str, Function] = field(default_factory=dict)
 
     @property
     def __name__(self) -> str:
         return self.name
 
     @cached_property
-    def specs(self) -> list[ToolSpec]:
-        return [tool.spec for tool in self.tools]
+    def specs(self) -> list[dict[str, Any]]:
+        return [tool.spec.model_dump() for tool in self.tools]
 
     @cached_property
     def schema(self) -> dict[str, JsonValue]:
@@ -165,102 +119,71 @@ class Steps:
         return TypeAdapter(self.output)
 
     @cached_property
+    def permissions(self) -> dict[str, dict[str, Any]]:
+        """What each tool may use and propose. The order in which a tool lists its grants does not matter."""
+        return {
+            tool.name: {
+                "proposes": tool.proposes.name if tool.proposes else None,
+                **{grant: sorted(set(getattr(self.scopes[tool.name], grant))) for grant in GRANTS},
+            }
+            for tool in self.tools
+        }
+
+    @cached_property
     def signature(self) -> list:
-        """What the runtime and its workers must agree on."""
-        specs = [spec.model_dump() for spec in self.specs]
-        return [self.model.name, self.instructions, specs, self.schema, asdict(self.limits)]
+        """What the runtime and its workers must agree on.
+
+        The function of the step has the grants of all tools together, so they are listed here by tool.
+        """
+        limits = asdict(self.limits)
+        return [self.model.name, self.instructions, self.specs, self.schema, limits, self.permissions]
 
     async def __call__(self, ctx: Ctx, i: int, state: State, inputs: Inputs) -> Iteration[State]:
         case = self.case.model_validate_json(inputs.case, strict=True)
-        if call := state.pending():
-            state.history[-1].results.append(await self.use(ctx, state, case, call))
-            state.calls += 1
-            return Continue(state)
-        if len(state.history) >= self.limits.turns:
-            note = state.history[-1].note
-            return state.stop("schema" if note else "limit", note or f"no answer in {self.limits.turns} turns")
-        request = Request(
-            agent=self.name,
-            account=self.account(case) if self.account else self.name,
-            instructions=self.instructions,
-            prompt=inputs.prompt,
-            history=state.history,
-            tools=self.specs,
-            output=self.schema,
-        )
-        if (size := len(request.model_dump_json().encode())) > self.limits.request_bytes:
-            return state.stop("limit", f"the request reached {size} bytes")
+        run = Conversation(self.limits, state)
+        found = run.next([tool.name for tool in self.tools])
+        if isinstance(found, Use):
+            found = await self.use(ctx, run, case, found.call)
+        elif isinstance(found, Prepare):
+            account = self.account(case) if self.account else self.name
+            found = run.request(Task(self.name, account, self.instructions, inputs.prompt, self.specs, self.schema))
+            if isinstance(found, Ask):
+                found = await self.ask(ctx, run, found.request)
+        return Stop(state) if found.stop else Continue(state)
+
+    async def ask(self, ctx: Ctx, run: Conversation, request: str) -> Stepped:
+        """Get the next turn of the model, and check an answer against the output model."""
         try:
-            reply = await ctx.call(self.model, request)
+            reply = await ctx.call(self.model, Request.model_validate_json(request, strict=True))
         except ObservationFailed as exc:
-            return state.stop("failed", str(exc))
-        if reply.stopped:
-            return state.stop(reply.stopped, reply.detail)
-        exchange = Exchange(reply=reply)
-        state.history.append(exchange)
-        if not reply.calls:
-            try:
-                answer = self.output.model_validate_json(json.dumps(reply.output), strict=True, extra="forbid")
-                state.output = json.loads(encode(self.answers, answer))
-            except ValueError as exc:
-                exchange.note = f"That is not a valid answer. {explain(exc)}"
-                return Continue(state)
-            return Stop(state)
-        return Continue(state)
-
-    async def use(self, ctx: Ctx, state: State, case: BaseModel, call: Call) -> Result:
-        """Run one call. Whatever goes wrong with it is the model's to hear about."""
-
-        def failed(text: str) -> Result:
-            return Result(id=call.id, tool=call.tool, content=text, error=True)
-
-        tool = next((tool for tool in self.tools if tool.name == call.tool), None)
-        if tool is None:
-            return failed(f"There is no tool {call.tool}.")
-        if state.calls >= self.limits.calls:
-            return failed("The limit on tool calls is reached. Give the final answer.")
-        effects = ctx.effects = Effects(tool, state.effects)
+            return run.unanswered(str(exc))
+        found = run.replied(REPLY.validate_python(reply.model_dump()))
+        if isinstance(found, Stepped):
+            return found
         try:
-            arguments = tool.parameters.model_validate_json(json.dumps(call.arguments), strict=True)
-            value = await tool.run(ctx, case, arguments)
-            await effects.settle(ctx)
-            result = self.propose(tool.proposes, state, value) if tool.proposes else content(tool, value)
+            answer = self.output.model_validate_json(json.dumps(found.output), strict=True, extra="forbid")
+            output = json.loads(encode(self.answers, answer))
+        except ValueError as exc:
+            return run.rejected(explain(exc))
+        return run.accepted(output)
+
+    async def use(self, ctx: Ctx, run: Conversation, case: BaseModel, call: Call) -> Stepped:
+        """Run one call. Whatever goes wrong with it is the model's to hear about."""
+        tool = next(tool for tool in self.tools if tool.name == call.tool)
+        scoped = ToolCtx(ctx, self.scopes[tool.name], run.state.effects)
+        told = problem = None
+        try:
+            value = await tool.run(scoped, case, call.arguments)
+            if target := tool.proposes:
+                told = run.propose(target.name, target.identity, encode(target.payload, value))
+            else:
+                told = content(tool, value)
         except ProtocolError:
             raise
-        except ValidationError as exc:
-            return failed(f"Invalid arguments. {explain(exc)}")
-        except EffectUnknown as exc:
-            await self.settled(effects, ctx)
-            return failed(f"{UNKNOWN} ({exc})")
-        except (ToolError, EffectFailed, ObservationFailed) as exc:
-            # The tool may have started more than the part that failed.
-            await self.settled(effects, ctx)
-            return failed(str(exc) or type(exc).__name__)
-        except Exception as exc:
-            # The arguments come from the model, so a tool that chokes on them must not stop the
-            # other workflows. Its message could hold anything, so only the log gets it.
-            log.exception("Tool %s failed", tool.name)
-            await self.settled(effects, ctx)
-            return failed(f"The tool failed with {type(exc).__name__}.")
-        finally:
-            ctx.effects = None
-        return Result(id=call.id, tool=call.tool, content=result)
-
-    @staticmethod
-    async def settled(effects: Effects, ctx: Ctx):
-        try:
-            await effects.settle(ctx)
-        except (EffectFailed, EffectUnknown):
-            pass
-
-    def propose(self, action: Action, state: State, target: Any) -> str:
-        raw = encode(action.payload, target)
-        key, proposed = identity(action, raw), Proposed(action=action.name, target=json.loads(raw))
-        if key not in state.proposals and len(state.proposals) >= self.limits.proposals:
-            raise ToolError(f"A run can make {self.limits.proposals} proposals.")
-        replaced = key in state.proposals and state.proposals[key] != proposed
-        state.proposals[key] = proposed
-        return f"{PROPOSED} It replaces the earlier proposal for {key}." if replaced else PROPOSED
+        except Exception as exc:  # noqa: BLE001
+            problem = failure(tool, exc)
+        # The tool may have started more than the part that failed.
+        return run.used(scoped.leave(), told, problem)
 
 
 class Agent[B: BaseModel, T: BaseModel](Compute[[B, str], Run[T]]):
@@ -300,7 +223,8 @@ def register_agent(
         if tool.case is not None and not issubclass(subject, tool.case):
             raise ValueError(f"tool {tool.name} takes a {tool.case.__name__} but {name} works on a {subject.__name__}")
     uses, holds, commits = grants(tools)
-    steps = Steps(name, model, subject, output, instructions, tools, account, limits or Limits())
+    scopes = {tool.name: scope(app, tool) for tool in tools}
+    steps = Steps(name, model, subject, output, instructions, tools, account, limits or Limits(), scopes)
     loop = build(app, name, steps, [model, *uses], holds, commits, f"{name}$turn")
     result: Any = Run.__class_getitem__(output)
     cases = TypeAdapter(subject)
@@ -312,7 +236,7 @@ def register_agent(
             answer=None if end.stopped else output.model_validate_json(json.dumps(end.output), strict=True),
             stopped=end.stopped,
             detail=end.detail,
-            proposals=list(end.proposals.values()),
+            proposals=[Proposed(action=p.action, target=p.target) for p in end.proposals.values()],
         )
 
     if over:

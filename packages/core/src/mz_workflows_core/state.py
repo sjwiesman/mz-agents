@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 from mz_workflows_contracts.application_pb2 import Function
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_core.tools import Scope
 
 MEMO = 128
 
@@ -35,6 +36,8 @@ class Group:
     handles: tuple[int, ...]
     declarations: tuple[int, ...]
     questions: tuple[tuple[str, str], ...]
+    # Whether the tool ends with the answers.
+    leaves: bool = False
 
 
 type Question = Read | Call | Group
@@ -47,6 +50,8 @@ class Handle:
     declaration: int = 0
     question: tuple[str, str] | None = None
     answer: pb.Answer | None = None
+    # Whether a wait has told the call about the answer.
+    seen: bool = False
 
 
 @dataclass
@@ -68,3 +73,10 @@ class Frame:
     stopped: bool = False
     # Whether the call has seen an unknown outcome. Only then can it pause.
     doubted: bool = False
+    # The tool that is running, if the call is a step of an agent.
+    scope: Scope | None = None
+
+    @property
+    def grants(self) -> Function:
+        """The declarations that count now. A running tool has only its own."""
+        return self.fn if self.scope is None else self.scope.grants

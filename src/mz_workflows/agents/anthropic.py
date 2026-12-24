@@ -75,7 +75,7 @@ class Claude(Adapter):
             messages.append({"role": "user", "content": results or past.note})
         return messages
 
-    async def turn(self, request: Request) -> Measured[Reply]:
+    async def turn(self, request: Request) -> Reply | Measured[Reply]:
         if self._client is None:
             self.start()
         assert self._client
@@ -104,6 +104,10 @@ class Claude(Adapter):
             if exc.status_code >= 500 or exc.status_code in TRANSIENT:
                 raise
             raise ObservationFailed(f"Anthropic refused the request with status {exc.status_code}") from exc
+        reply = self.read(message)
+        if message.stop_reason is None:
+            # The final usage arrives with the stop reason. Until then the output count is provisional.
+            return reply
         usage = message.usage
         used = (
             usage.input_tokens
@@ -111,7 +115,7 @@ class Claude(Adapter):
             + (usage.cache_read_input_tokens or 0)
             + usage.output_tokens
         )
-        return Measured(self.read(message), used)
+        return Measured(reply, used)
 
     @staticmethod
     def read(message: Any) -> Reply:

@@ -100,7 +100,8 @@ class Turn:
         agent      the name of the agent
         bound      the most tokens the call can use, far more than it usually does
 
-    Take bound as an estimate. The usage that the adapter reports then replaces it.
+    Take bound as an estimate. The usage that the adapter reports then replaces it. If it reports none,
+    the estimate stays spent.
     """
 
     account: str
@@ -132,6 +133,9 @@ class Adapter(ABC):
     async def turn(self, request: Request) -> Reply | Measured[Reply]:
         """Ask the provider once. Return Measured(reply, tokens) to report the usage.
 
+        Report only what the provider counted, at most bound. A plain Reply reports nothing, and the
+        whole estimate stays spent. Measured(reply, 0) gives all of it back.
+
         Raise ObservationFailed if asking again cannot help. The run then stops with failed. Any other
         exception stops the runtime, so retry inside.
         """
@@ -155,15 +159,17 @@ def register_model(
     timeout: timedelta,
     place: Place | None,
 ) -> Model:
-    async def ask(request: Request) -> Measured[Reply]:
+    # The annotation is the type on the wire. A Measured around the reply never gets there.
+    async def ask(request: Request) -> Reply:
         found = await adapter.turn(request)
-        reply, used = (found.value, found.units) if isinstance(found, Measured) else (found, 1)
+        reply = found.value if isinstance(found, Measured) else found
         try:
             dumps(reply.model_dump(mode="json"))
         except ContractError as exc:
             # The model wrote it, so an integer that is too long must not stop the other workflows.
             reply = Reply(stopped="schema", detail=str(exc))
-        return Measured(reply, used)
+        # Without a report the whole estimate stands, so a missing one must not turn into a number.
+        return cast(Reply, Measured(reply, found.units)) if isinstance(found, Measured) else reply
 
     ask.__name__ = name
     limit = None

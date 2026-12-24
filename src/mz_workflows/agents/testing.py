@@ -16,6 +16,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from mz_workflows.agents.model import Adapter, Call, Reply, Request
+from mz_workflows.sdk.policy import Measured
 
 
 def call(tool: str, **arguments: Any) -> Reply:
@@ -39,9 +40,12 @@ class Scripted(Adapter):
     Give it a list with one Reply for each turn, or a function from the Request to a Reply. A list
     suits one row. Use a function if several rows share the model, or if the reply depends on what a
     tool said. requests keeps every Request it got.
+
+    A Reply reports no usage, so a token budget keeps the whole estimate. Give Measured(reply, tokens)
+    to report some.
     """
 
-    def __init__(self, replies: Sequence[Reply] | Callable[[Request], Reply]):
+    def __init__(self, replies: Sequence[Reply | Measured[Reply]] | Callable[[Request], Reply | Measured[Reply]]):
         self.replies = replies
         self.requests: list[Request] = []
 
@@ -50,7 +54,7 @@ class Scripted(Adapter):
         """The same for every script."""
         return "scripted"
 
-    async def turn(self, request: Request) -> Reply:
+    async def turn(self, request: Request) -> Reply | Measured[Reply]:
         """Play the next answer."""
         self.requests.append(request)
         if isinstance(self.replies, Sequence):

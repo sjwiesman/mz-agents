@@ -1,4 +1,8 @@
-"""Sequential, receipt-driven compensation over immutable workflow commands."""
+"""Sequential, receipt-driven compensation over immutable workflow commands.
+
+The core decides whether a saga goes on, goes back or waits. This module runs the body and the handlers
+and converts their values.
+"""
 
 import inspect
 from functools import wraps
@@ -8,6 +12,8 @@ from pydantic import BaseModel, TypeAdapter, create_model
 
 from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, EffectUnknown, View, Workflow
 from mz_workflows.sdk.worker import Ctx, EffectHandle
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_core import saga as core
 
 
 class Succeeded[T](BaseModel):
@@ -65,21 +71,21 @@ def inverse(action: Action) -> Action:
     )
 
 
-class _Unknown(BaseException):
-    """Stops the saga even if its body catches every Exception."""
+class _Stopped(BaseException):
+    """Unwinds the body even if it catches every Exception. The core knows why."""
 
 
-class _Refused(BaseException):
-    def __init__(self, action: str, reason: str):
-        self.action, self.reason = action, reason
+def _outcome(handle: EffectHandle) -> pb.Answer:
+    answer = handle.answer
+    assert answer is not None, "an awaited handle has an answer"
+    return answer
 
 
 class Saga:
     """What the body of an app.saga gets in place of ctx."""
 
     def __init__(self, ctx: Ctx):
-        self._ctx = ctx
-        self._stack: list[tuple[Action, EffectHandle]] = []
+        self._ctx, self._core = ctx, core.Saga()
 
     async def commit[T, R](self, action: Action[T, R], target: T) -> R:
         """Do this step and return its receipt. The next step can use the receipt.
@@ -88,26 +94,37 @@ class Saga:
         body never sees the failure, so do not catch EffectFailed. A step that another workflow had
         already committed gives its receipt too, and the saga does not reverse it.
         """
+        if not isinstance(self._core.next, core.Proceed):
+            raise _Stopped
         handle = self._ctx.commit(action, target)
         try:
             value = await handle
-        except EffectFailed as exc:
-            raise _Refused(action.name, str(exc)) from exc
-        except EffectUnknown as exc:
-            raise _Unknown from exc
-        answer = handle.answer
-        assert answer
-        if answer.acquired:
-            self._stack.append((action, handle))
+        except (EffectFailed, EffectUnknown) as exc:
+            self._core.committed(action.name, handle.id, _outcome(handle))
+            raise _Stopped from exc
+        self._core.committed(action.name, handle.id, _outcome(handle))
         return value
 
-    async def _unwind(self, failure: _Refused, inverses: dict[Action, Action]):
-        for action, forward in reversed(self._stack):
+    async def _finish(self, inverses: dict[str, Action]) -> Compensated | Blocked:
+        """Carry out what the core decides after a commit without a receipt."""
+        step = self._core.next
+        while isinstance(step, core.Reverse):
+            forward = EffectHandle(self._ctx, self._ctx.driver.app.actions[step.action], step.handle)
+            undone = self._ctx._compensate(inverses[step.action], forward)
             try:
-                await self._ctx._compensate(inverses[action], forward)
-            except EffectFailed as exc:
-                return Blocked(failed_action=failure.action, compensation=action.name, reason=str(exc))
-        return Compensated(failed_action=failure.action, reason=failure.reason)
+                await undone
+            except (EffectFailed, EffectUnknown):
+                pass
+            step = self._core.reversed(_outcome(undone))
+        match step:
+            case core.Compensated():
+                return Compensated(failed_action=step.failed_action, reason=step.reason)
+            case core.Blocked():
+                return Blocked(failed_action=step.failed_action, compensation=step.compensation, reason=step.reason)
+            case core.Pause():
+                raise EffectUnknown(step.reason)
+            case _:
+                raise AssertionError("the saga can go on")
 
 
 def register_saga(app: App, over: View, actions: tuple[Action, ...]):
@@ -120,7 +137,7 @@ def register_saga(app: App, over: View, actions: tuple[Action, ...]):
     inverses = {}
     for action in actions:
         undo = inverse(action)
-        inverses[action] = app.actions.setdefault(undo.name, undo)
+        inverses[action.name] = app.actions.setdefault(undo.name, undo)
 
     def register(body):
         hints = get_type_hints(body, include_extras=True)
@@ -132,15 +149,15 @@ def register_saga(app: App, over: View, actions: tuple[Action, ...]):
 
         @wraps(body)
         async def run(ctx, command):
-            saga = Saga(ctx)
+            saga, value = Saga(ctx), None
             try:
-                return success.model_validate({"value": await body(saga, command)}, strict=True)
-            except _Refused as failure:
-                return await saga._unwind(failure, inverses)
-            except _Unknown as stopped:
-                # Neither the next step nor an inverse is safe until somebody settles this one.
-                assert stopped.__cause__
-                raise stopped.__cause__ from None
+                value = await body(saga, command)
+            except _Stopped:
+                pass
+            # A body that caught _Stopped can still return, but its value does not count.
+            if isinstance(saga._core.next, core.Proceed):
+                return success.model_validate({"value": value}, strict=True)
+            return await saga._finish(inverses)
 
         run.__annotations__ = {**hints, "return": success | Compensated | Blocked}
         return app._register(Workflow, over, (), commit=(*actions, *inverses.values()))(run)

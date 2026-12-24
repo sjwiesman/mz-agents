@@ -68,6 +68,70 @@ def test_partial_batch():
     assert relay.facts[-1].end.suspended
 
 
+def test_a_replay_runs_only_what_is_missing():
+    known = {("page", 0): (1, "1"), ("page", 1): (2, "2"), ("page$range", 2): (4, "4")}
+    calls.clear()
+    facts = []
+
+    async def exchange(batch):
+        facts.extend(batch.facts)
+        last, count = batch.facts[-1], len(facts)
+        if last.HasField("fetch"):
+            return pb.Frame(values=pb.Values(read_id=count))
+        if not last.HasField("lookup"):
+            return None
+        found = pb.Found(reference=pb.Reference(position=count, occurrence=str(count)))
+        if answer := known.get((last.lookup.fn, json.loads(last.lookup.args)[0])):
+            position, state = answer
+            found.result = json.dumps([False, position, state], separators=(",", ":"))
+        return pb.Frame(found=found)
+
+    asyncio.run(evaluate(app, pb.Invoke(fn="root", owner="root:k", args='{"qty":5}'), exchange))
+    assert calls == [4]
+    assert facts[-1].end.result == "5"
+
+
+doubt = App("doubt")
+doubt_rows = doubt.view("a.v", "id", Row)
+
+
+@doubt.action(key="self")
+async def pay(target: str) -> str:
+    return target
+
+
+@doubt.loop(commit=[pay])
+async def each(ctx: Ctx, i: int, state: int, inputs: int) -> Iteration[int]:
+    await ctx.commit(pay, str(i))
+    return Continue(state + 1)
+
+
+@doubt.workflow(over=doubt_rows, uses=[each], commit=[pay])
+async def pays(ctx: Ctx, row: Row) -> int:
+    return await ctx.loop(each, init=0, inputs=0)
+
+
+def test_an_unknown_outcome_in_a_step_stops_every_range_around_it():
+    facts, paid = [], []
+
+    async def exchange(batch):
+        facts.extend(batch.facts)
+        last = batch.facts[-1]
+        if last.HasField("lookup"):
+            reference = pb.Reference(position=len(facts), occurrence=str(len(facts)))
+            return pb.Frame(found=pb.Found(reference=reference))
+        if last.HasField("fetch"):
+            paid.append(json.loads(batch.facts[-2].declare.payload))
+            answer = pb.Answer(unknown="timed out") if paid[-1] == "3" else pb.Answer(result='"r"')
+            return pb.Frame(values=pb.Values(answers=[answer]))
+        return None
+
+    asyncio.run(evaluate(doubt, pb.Invoke(fn="pays", owner="pays:k", args='{"qty":1}'), exchange))
+    assert paid == ["0", "1", "2", "3"]
+    ends = [fact.end.WhichOneof("outcome") for fact in facts if fact.HasField("end")]
+    assert ends == ["result", "result", "result", "paused", "suspended", "suspended"]
+
+
 restricted = App("readonly")
 view = restricted.view("a.driver", "id", Row)
 

@@ -59,7 +59,9 @@ async def main():
                 ('museum/2', 3, 'late', 'Ana', 1, 'approve'),
                 ('museum/2', 4, 'wrong', 'Ana', 2, 'reject')
         """)
-        await demo.expect({"remind:museum/2": "sent/museum/2/2"})
+        # The receipt holds the joined key of ticket and generation, where `/`
+        # inside a part is escaped as `~1`. The owner uses the ticket as is.
+        await demo.expect({"remind:museum/2": "sent/museum~12/2"})
         assert demo.rows("SELECT reviewer, generation FROM app.inbox") == [("Bo", 2)]
         assert not demo.rows("SELECT * FROM app.decisions")
         print("The first timer was withdrawn. Only Bo got a reminder.")

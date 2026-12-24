@@ -81,7 +81,7 @@ class Claudes:
         return self.message
 
 
-def ask_claude(stop, content, *history, error=None) -> tuple[Measured[Reply], dict]:
+def ask_claude(stop, content, *history, error=None) -> tuple[Any, dict]:
     client: Any = Claudes(stop, content, error)
     turn = asyncio.run(Claude("claude-opus-5-6", client=lambda: client).turn(request(*history)))
     return turn, client.sent[0]
@@ -131,7 +131,20 @@ def test_claude_ignores_what_came_before_a_bad_stop(stop, stopped):
     assert turn.value.stopped == stopped and not turn.value.calls
 
 
-def ask_openai(output, status="completed", *history, details=None, error=None) -> tuple[Measured[Reply], dict]:
+def tokens(input: int, output: int) -> dict:
+    return {
+        "input_tokens": input,
+        "output_tokens": output,
+        "total_tokens": input + output,
+        "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+        "output_tokens_details": {"reasoning_tokens": 0},
+    }
+
+
+COUNTED = tokens(5, 7)
+
+
+def ask_openai(output, status="completed", *history, details=None, error=None, usage=COUNTED) -> tuple[Any, dict]:
     sent: list[dict] = []
     response = Response.model_validate(
         {
@@ -145,13 +158,7 @@ def ask_openai(output, status="completed", *history, details=None, error=None) -
             "parallel_tool_calls": True,
             "tool_choice": "auto",
             "tools": [],
-            "usage": {
-                "input_tokens": 5,
-                "output_tokens": 7,
-                "total_tokens": 12,
-                "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
-                "output_tokens_details": {"reasoning_tokens": 0},
-            },
+            "usage": usage,
         }
     )
 
@@ -191,6 +198,19 @@ def test_openai_stops():
         assert ask_openai([FUNCTION], "incomplete", details={"reason": reason})[0].value.stopped == stopped
     with pytest.raises(ObservationFailed, match="failed"):
         ask_openai([], "failed")
+
+
+def test_only_usage_that_the_provider_counted_is_reported():
+    done = [message(type="output_text", text='{"n":3}')]
+    reply = ask_openai(done)[0].value
+    assert ask_openai(done, usage=tokens(0, 0))[0] == Measured(reply, 0)
+    assert ask_openai(done, usage=None)[0] == reply
+    # A turn that was cut off still cost something.
+    cut = ask_openai([], "incomplete", details={"reason": "max_output_tokens"})[0]
+    assert cut.value.stopped == "truncated" and cut.units == 12
+    assert ask_claude("max_tokens", [USE])[0].units == 112
+    # A stream without a stop reason ended before the final usage arrived.
+    assert isinstance(ask_claude(None, [{"type": "text", "text": '{"n": 3}'}])[0], Reply)
 
 
 @pytest.mark.parametrize("status, final", [(400, True), (404, True), (429, False), (529, False)])

@@ -10,7 +10,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, ClassVar, cast, overload
+from typing import Any, ClassVar, cast, overload
 
 from greenlet import getcurrent, greenlet
 from pydantic import BaseModel
@@ -38,9 +38,6 @@ from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_core import events
 from mz_workflows_core.batch import answer_kind
 from mz_workflows_core.invocation import Invocation
-
-if TYPE_CHECKING:
-    from mz_workflows.agents.tools import Effects
 
 log = logging.getLogger(__name__)
 
@@ -177,7 +174,6 @@ class ReadCtx:
     def __init__(self, driver: Driver, call: events.Enter):
         self.driver, self.id = driver, call.call
         self.fn, self.raw = driver.app.functions[call.fn], call.args
-        self.effects: Effects | None = None
 
     @property
     def core(self) -> Invocation:
@@ -321,13 +317,8 @@ class Ctx(ReadCtx):
         """
         if fn.step not in self.fn.calls:
             raise ProtocolError(f"undeclared loop: add {fn.name} to uses=")
-        state, given = encode(fn.state, init), encode(fn.inputs, inputs)
-        # Each part is as wide as everything before it, so the caller of a long loop makes few calls.
-        stopped, lo, width = False, 0, 1
-        while not stopped:
-            stopped, lo, state = await fn.run(self, lo, width, state, given)
-            width = lo
-        return fn.state.validate_json(state, strict=True)
+        end = await fn.run(self, encode(fn.state, init), encode(fn.inputs, inputs))
+        return fn.state.validate_json(end.state, strict=True)
 
     async def _call(self, fn: Function, args: tuple, *, freeze: bool) -> Any:
         name = owned(self.driver.app.functions, fn, f"undeclared call: add {fn.name} to uses=")
@@ -414,24 +405,18 @@ class Ctx(ReadCtx):
         name = owned(self.driver.app.actions, action, f"unauthorized {kind}")
         self.core.authorize(self.id, name, kind, delay)
         raw = encode(action.payload, value)
-
-        def declare() -> EffectHandle[R]:
+        handle = self.core.claim(self.id, name, kind, raw, delay)
+        if handle is None:
             rules = self._rules(action.rules, lambda: (action.payload.validate_json(raw, strict=True),))
             handle = self.core.declare(self.id, name, kind, raw, promote_after_ms=delay, rules=rules)
             self.driver.send()
-            return EffectHandle(self, action, handle)
-
-        return self.effects.declare(self, action, kind, raw, declare) if self.effects else declare()
+        return EffectHandle(self, action, handle)
 
     def _compensate(self, inverse: Action, forward: EffectHandle) -> EffectHandle:
         """Ask for the reversal of a commit that this call obtained."""
         handle = self.core.compensate(self.id, forward.id)
         self.driver.send()
         return EffectHandle(self, inverse, handle)
-
-    def _recall[R](self, action: Action[Any, R], answer: pb.Answer) -> EffectHandle[R]:
-        """A handle for something that an earlier step of the same loop declared and awaited."""
-        return EffectHandle(self, action, self.core.recall(self.id, answer))
 
     async def sleep_until(self, when: datetime) -> None:
         """Go on at this time. Code after it runs only then.

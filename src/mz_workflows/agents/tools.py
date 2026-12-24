@@ -1,24 +1,32 @@
-"""Turn a Python function into something a model can call."""
+"""Turn a Python function into something a model can call.
+
+The core holds a running tool to its grants and remembers what the run asked for. This module has the
+functions and types behind that, and turns exceptions into what the model hears.
+"""
 
 import inspect
-from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
-from typing import Any, get_type_hints
+import json
+import logging
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, get_type_hints
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter, create_model
+from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError, create_model
 
 from mz_workflows.agents.model import ToolSpec
-from mz_workflows.sdk.app import Action, Use
+from mz_workflows.sdk.app import Action, EffectFailed, EffectUnknown, Use, View
+from mz_workflows.sdk.policy import ObservationFailed
 from mz_workflows.sdk.worker import Ctx, EffectHandle
 from mz_workflows_contracts import dumps
-from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_contracts.application_pb2 import Function
+from mz_workflows_core.agent import UNKNOWN
+from mz_workflows_core.events import Enter, Left
+from mz_workflows_core.tools import Declined, Effect
 
-PROPOSED = "Proposed. Not carried out."
-UNKNOWN = (
-    "Nobody knows yet whether this happened. Do not repeat it or do something else in its place. "
-    "Say in your answer that somebody has to check it."
-)
+if TYPE_CHECKING:
+    from mz_workflows.sdk.app import App
+
+log = logging.getLogger(__name__)
 
 
 class ToolError(Exception):
@@ -46,8 +54,9 @@ class Tool[B: BaseModel]:
     commit: tuple[Action, ...] = ()
     proposes: Action | None = None
 
-    async def run(self, ctx: Ctx, case: B, arguments: BaseModel) -> Any:
+    async def run(self, ctx: Ctx, case: B, written: JsonValue) -> Any:
         """Check the arguments that a model wrote and run the function. The engine uses this."""
+        arguments = self.parameters.model_validate_json(json.dumps(written), strict=True)
         args: list[Any] = [ctx] if self.contextual else []
         if self.case:
             args.append(case)
@@ -97,72 +106,59 @@ def build_tool(
     return Tool(name, body, spec, parameters, case, contextual, uses, maintain, commit, proposes)
 
 
-class Effect(BaseModel):
-    """Something the run asked for, and what came of it."""
+class ToolCtx(Ctx):
+    """The context of a step while one of its tools runs."""
 
-    kind: str
-    target: str
-    result: str | None = None
-    refusal: str | None = None
-    unknown: str | None = None
+    def __init__(self, ctx: Ctx, tool: Function, effects: Mapping[str, Effect]):
+        super().__init__(ctx.driver, Enter(ctx.id, ctx.fn.name, ctx.raw))
+        self.core.enter_tool(self.id, tool, effects)
 
-
-def identity(action: Action, raw: str) -> str:
-    return f"{action.name}/{action.identify(raw)[1]}"
-
-
-@dataclass
-class Effects:
-    """What earlier calls of the run asked for, and what the current one adds.
-
-    One run can ask for each key once, because the engine keeps one target for each. The same
-    request again is not a new one, so it gets the first answer. The model hears about any
-    other request for a used key.
-
-    While the outcome of a commit is unknown, the run cannot commit the same action under another
-    key. A rule could refuse that for good, and a model tries it whatever its instructions say.
-    Settling the outcome resumes the run from the first commit, so the second can then go ahead.
-    """
-
-    tool: Tool
-    known: dict[str, Effect]
-    fresh: dict[str, tuple[Effect, EffectHandle]] = field(default_factory=dict)
-
-    def declare(
-        self, ctx: Ctx, action: Action, kind: str, raw: str, declare: Callable[[], EffectHandle]
-    ) -> EffectHandle:
-        if action not in (self.tool.maintain if kind == "maintain" else self.tool.commit):
-            raise ProtocolError(f"tool {self.tool.name} must list {action.name} in {kind}=")
-        key = identity(action, raw)
-        if key in self.fresh:
-            effect, handle = self.fresh[key]
-        elif effect := self.known.get(key):
-            answer = pb.Answer(result=effect.result, refusal=effect.refusal, unknown=effect.unknown)
-            handle = ctx._recall(action, answer)
-        elif kind == "commit" and (open_ := self.undecided(action)):
-            raise ToolError(f"Not attempted. Nobody knows yet whether {open_} happened. Say that in your answer.")
-        else:
-            effect, handle = self.fresh[key] = Effect(kind=kind, target=raw), declare()
-        if (effect.kind, effect.target) != (kind, raw):
-            raise ToolError(f"This run already asked for {key} with other terms. It cannot change or repeat that.")
-        return handle
-
-    def undecided(self, action: Action) -> str | None:
-        return next((key for key, e in self.known.items() if e.unknown and key.startswith(f"{action.name}/")), None)
-
-    async def settle(self, ctx: Ctx):
-        """Wait for everything the tool started, so that each later call knows how it went.
-
-        This raises for a failure that the tool never looked at. One that it awaited and caught is
-        its own to report.
-        """
+    def _declare[T, R](self, kind: str, action: Action[T, R], value: T, delay: int | None = None) -> EffectHandle[R]:
         try:
-            await ctx.all(*(handle for _, handle in self.fresh.values() if not handle.answer))
-        finally:
-            for key, (effect, handle) in self.fresh.items():
-                if answer := handle.answer:
-                    kind = answer.WhichOneof("terminal")
-                    self.known[key] = effect.model_copy(update={kind: getattr(answer, kind)})
+            return super()._declare(kind, action, value, delay)
+        except Declined as exc:
+            raise ToolError(str(exc)) from None
+
+    def leave(self) -> Left:
+        """Wait for everything the tool started, however it ended."""
+        return self._settle(self.core.leave_tool(self.id))
+
+
+def scope(app: "App", tool: Tool) -> Function:
+    """What the core lets this tool use, whatever the other tools of the agent list."""
+    used = app._uses(tool.uses)
+    used.check(f"tool {tool.name}", tool.maintain, tool.commit)
+    return Function(
+        name=tool.name,
+        views=[source.name for source in used.reads.values() if isinstance(source, View)],
+        outputs=[source.name for source in used.reads.values() if not isinstance(source, View)],
+        calls=used.calls,
+        observes=used.observes,
+        maintain=[action.name for action in tool.maintain],
+        commit=[action.name for action in tool.commit],
+    )
+
+
+def explain(exc: ValueError) -> str:
+    if not isinstance(exc, ValidationError):
+        return str(exc)
+    return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'value'}: {e['msg']}" for e in exc.errors())
+
+
+def failure(tool: Tool, exc: Exception) -> str:
+    """What the model hears about an exception that left a tool."""
+    match exc:
+        case ValidationError():
+            return f"Invalid arguments. {explain(exc)}"
+        case EffectUnknown():
+            return f"{UNKNOWN} ({exc})"
+        case ToolError() | Declined() | EffectFailed() | ObservationFailed():
+            return str(exc) or type(exc).__name__
+        case _:
+            # The arguments come from the model, so a tool that chokes on them must not stop the other
+            # workflows. Its message could hold anything, so only the log gets it.
+            log.error("Tool %s failed", tool.name, exc_info=exc)
+            return f"The tool failed with {type(exc).__name__}."
 
 
 def grants(tools: Sequence[Tool]) -> tuple[list[Use], tuple[Action, ...], tuple[Action, ...]]:

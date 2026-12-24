@@ -3,19 +3,20 @@
 import asyncio
 import json
 from dataclasses import replace
-from types import SimpleNamespace
+from datetime import timedelta
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 
 from mz_workflows import App, Ctx, EffectFailed, EffectUnknown, ObservationFailed, ReadCtx
 from mz_workflows.agents import AgentStopped, Limits, Reply, Request, Run, ToolError
 from mz_workflows.agents.testing import Scripted, answer, call, calls
-from mz_workflows.agents.tools import UNKNOWN, Effect, Effects
+from mz_workflows.agents.tools import UNKNOWN, build_tool
 from mz_workflows.sdk.app import Function, encode
 from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import Update
 from tests.protocol.relay import Relay
 
@@ -246,33 +247,263 @@ def test_what_the_model_hears_about_an_action(outcome, tool, told):
     assert not any(fact.end.paused for fact in relay.facts if fact.HasField("end"))
 
 
+class Desk:
+    """An agent with one tool for each test, and a runtime that answers from a table."""
+
+    def __init__(self):
+        self.app = App("agent")
+        self.tickets = self.app.view("app.tickets", "id", Ticket)
+
+        @self.app.action(key="ticket")
+        async def refund(r: Refund) -> str:
+            return "paid"
+
+        @refund.undo
+        async def reverse(receipt: str) -> None:
+            pass
+
+        @self.app.observable()
+        async def rate(currency: str) -> int:
+            return 1
+
+        @self.app.compute(commit=[refund])
+        async def settle(ctx: Ctx, ticket: str) -> str:
+            return await ctx.commit(refund, Refund(ticket=ticket, cents=5))
+
+        self.refund, self.rate, self.settle = refund, rate, settle
+
+    def play(self, tools, replies, outcomes=None, account=None, limits=None):
+        """Run the agent. outcomes has the answer to each refund by its ticket. It returns the requests and facts."""
+        script, facts = Scripted(replies), []
+        model = self.app.model("model", script)
+        agent = self.app.agent(
+            "support",
+            over=self.tickets,
+            prompt=lambda ticket: ticket.id,
+            model=model,
+            output=Answer,
+            instructions="Answer.",
+            tools=tools,
+            maintain=list(dict.fromkeys(a for tool in tools for a in tool.maintain)),
+            commit=list(dict.fromkeys(a for tool in tools for a in tool.commit)),
+            account=account,
+            limits=limits,
+        )
+
+        async def exchange(batch):
+            facts.extend(batch.facts)
+            last = batch.facts[-1]
+            if last.HasField("lookup"):
+                reference = pb.Reference(position=len(facts), occurrence=str(len(facts)))
+                return pb.Frame(found=pb.Found(reference=reference))
+            if not last.HasField("fetch"):
+                return None
+            answers = [
+                (outcomes or {})[json.loads(facts[ordinal - 1].declare.payload)["ticket"]]
+                for ordinal in last.fetch.effects
+            ]
+            observations = []
+            for query in last.fetch.observations:
+                reply = await script.turn(*model.args.validate_json(query.args))
+                observations.append(pb.Answer(result=encode(model.result, reply)))
+            return pb.Frame(values=pb.Values(answers=answers, observations=observations))
+
+        job = pb.Invoke(fn=agent.name, owner="support:1", args='{"id":"1","secret":"hidden"}')
+        asyncio.run(evaluate(self.app, job, exchange))
+        return script.requests, [fact.declare for fact in facts if fact.HasField("declare")]
+
+
+LOST, PAID = pb.Answer(unknown="timed out"), pb.Answer(result='"paid"')
+
+
+@pytest.mark.parametrize(
+    ("replies", "limits", "turns"),
+    [([call("look"), DONE], None, 2), ([call("look")], Limits(turns=1), 1)],
+    ids=["answer", "limit"],
+)
+def test_only_a_request_needs_an_account(replies, limits, turns):
+    desk, asked = Desk(), []
+
+    @desk.app.tool()
+    async def look(ctx: Ctx) -> int:
+        """Look."""
+        return 1
+
+    def account(ticket: Ticket) -> str:
+        asked.append(ticket.id)
+        return "team"
+
+    requests, _ = desk.play([look], replies, account=account, limits=limits)
+    assert [request.account for request in requests] == ["team"] * turns
+    # Neither the step that runs the tool nor the one that ends at the limit asks.
+    assert asked == ["1"] * turns
+
+
 def test_an_unknown_commit_holds_back_the_next_one():
-    app = App("agent")
+    desk = Desk()
 
-    @app.action(key="ticket")
-    async def refund(r: Refund) -> str:
-        return "paid"
-
-    @app.tool(commit=[refund])
+    @desk.app.tool(commit=[desk.refund])
     async def pay(ctx: Ctx, ticket: str) -> str:
         """Pay a refund."""
-        return await ctx.commit(refund, Refund(ticket=ticket, cents=5))
+        return await ctx.commit(desk.refund, Refund(ticket=ticket, cents=5))
 
-    def declare():
-        raise AssertionError("the engine must not hear of it")
+    turns = [call("pay", ticket="1"), call("pay", ticket="2"), call("pay", ticket="1"), DONE]
+    requests, declared = desk.play([pay], turns, {"1": LOST})
+    told = [past.results[0].content for past in requests[-1].history]
+    assert "whether refund/1 happened" in told[1]
+    assert told[0] == told[2] == f"{UNKNOWN} (timed out)"
+    assert len(declared) == 1
 
-    def key(ticket):
-        return encode(refund.payload, Refund(ticket=ticket, cents=5))
 
-    known = {"refund/1": Effect(kind="commit", target=key("1"), unknown="timed out")}
-    effects: Any = Effects(pay, known)
-    ctx = SimpleNamespace(_recall=lambda action, answer: answer)
-    with pytest.raises(ToolError, match="whether refund/1 happened"):
-        effects.declare(ctx, refund, "commit", key("2"), declare)
-    assert effects.declare(ctx, refund, "commit", key("1"), declare).unknown == "timed out"
-    # Once it is settled, the next one goes ahead.
-    effects.known["refund/1"] = Effect(kind="commit", target=key("1"), refusal="no")
-    assert effects.declare(ctx, refund, "commit", key("2"), lambda: "declared") == "declared"
+def test_a_caught_unknown_commit_holds_back_the_next_one_in_the_same_tool():
+    desk = Desk()
+
+    @desk.app.tool(commit=[desk.refund])
+    async def pay(ctx: Ctx) -> str:
+        """Pay a refund."""
+        try:
+            return await ctx.commit(desk.refund, Refund(ticket="1", cents=5))
+        except EffectUnknown:
+            return await ctx.commit(desk.refund, Refund(ticket="2", cents=5))
+
+    requests, declared = desk.play([pay], [call("pay"), DONE], {"1": LOST})
+    [(error, content)] = results(requests[1])
+    assert error and "whether refund/1 happened" in content
+    assert len(declared) == 1
+
+
+@pytest.mark.parametrize("problem", ["validation", "tool", "bug"])
+def test_a_tool_that_fails_still_settles_what_it_started(problem):
+    desk = Desk()
+
+    @desk.app.tool(commit=[desk.refund])
+    async def pay(ctx: Ctx, ticket: str) -> str:
+        """Pay a refund."""
+        handle = ctx.commit(desk.refund, Refund(ticket=ticket, cents=5))
+        if ticket == "1":
+            match problem:
+                case "validation":
+                    Refund.model_validate({"ticket": "1", "cents": "many"})
+                case "tool":
+                    raise ToolError("No.")
+                case _:
+                    raise KeyError("secret")
+        return await handle
+
+    turns = [call("pay", ticket="1"), call("pay", ticket="2"), DONE]
+    requests, declared = desk.play([pay], turns, {"1": LOST})
+    first, second = (past.results[0] for past in requests[-1].history)
+    start = {"validation": "Invalid arguments. cents", "tool": "No.", "bug": "The tool failed with KeyError."}
+    assert first.error and first.content.startswith(start[problem])
+    assert first.content.endswith(f"{UNKNOWN} (timed out)") and "secret" not in first.content
+    assert second.error and "whether refund/1 happened" in second.content
+    assert len(declared) == 1
+
+
+def test_the_model_hears_of_an_unknown_outcome_behind_a_refusal():
+    desk = Desk()
+
+    @desk.app.tool(commit=[desk.refund])
+    async def pay(ctx: Ctx) -> str:
+        """Pay two refunds."""
+        try:
+            await ctx.all(*(ctx.commit(desk.refund, Refund(ticket=ticket, cents=5)) for ticket in ("1", "2")))
+        except EffectFailed:
+            pass
+        return "nothing was paid"
+
+    outcomes = {"1": pb.Answer(refusal="no"), "2": LOST}
+    requests, _ = desk.play([pay], [call("pay"), DONE], outcomes)
+    assert results(requests[1]) == [(True, f"{UNKNOWN} (timed out)")]
+
+
+def test_a_repeated_request_keeps_its_terms():
+    desk = Desk()
+
+    @desk.app.tool(maintain=[desk.refund], commit=[desk.refund])
+    async def hold(ctx: Ctx, days: int) -> str:
+        """Hold a refund, and pay it after some days."""
+        delay = timedelta(days=days) if days else None
+        return await ctx.maintain(desk.refund, Refund(ticket="1", cents=5), promote_after=delay)
+
+    turns = [call("hold", days=1), call("hold", days=1), call("hold", days=2), call("hold", days=0), DONE]
+    requests, declared = desk.play([hold], turns, {"1": PAID})
+    told = [past.results[0] for past in requests[-1].history]
+    assert [result.error for result in told] == [False, False, True, True]
+    assert all("other terms" in result.content for result in told[2:])
+    assert [declaration.promote_after_ms for declaration in declared] == [86_400_000]
+
+
+@pytest.mark.parametrize(
+    ("use", "message"),
+    [
+        ("commit", "unauthorized commit"),
+        ("maintain", "unauthorized maintain"),
+        ("promote", "promotion requires commit authority"),
+        ("read", "undeclared view"),
+        ("call", "undeclared call"),
+        ("ask", "unauthorized observation"),
+        ("model", "unauthorized observation"),
+    ],
+)
+def test_a_tool_has_no_grant_of_another_tool(use, message):
+    desk = Desk()
+    refund, target = desk.refund, Refund(ticket="1", cents=5)
+
+    @desk.app.tool(uses=[desk.tickets, desk.rate, desk.settle], maintain=[refund], commit=[refund])
+    async def trusted(ctx: Ctx) -> str:
+        """Do anything."""
+        return "done"
+
+    # Promotion needs both grants, and this tool has one of them.
+    @desk.app.tool(maintain=[refund] if use == "promote" else [])
+    async def limited(ctx: Ctx) -> str:
+        """Do what only the other tool lists."""
+        match use:
+            case "commit":
+                await ctx.commit(refund, target)
+            case "maintain":
+                await ctx.maintain(refund, target)
+            case "promote":
+                await ctx.maintain(refund, target, promote_after=timedelta(days=1))
+            case "read":
+                ctx.read(desk.tickets, "1")
+            case "call":
+                await ctx.call(desk.settle, "1")
+            case "ask":
+                await ctx.call(desk.rate, "EUR")
+            case _:
+                model: Any = desk.app.observables["model"]
+                request = Request(agent="", account="", instructions="", prompt="", history=[], tools=[], output={})
+                await ctx.call(model, request)
+        return "done"
+
+    with pytest.raises(ProtocolError, match=message):
+        desk.play([trusted, limited], [call("limited"), DONE], {"1": PAID})
+
+
+def test_a_tool_lists_the_actions_of_what_it_calls():
+    desk = Desk()
+
+    @desk.app.tool(commit=[desk.refund])
+    async def pay(ctx: Ctx) -> str:
+        """Pay."""
+        return "paid"
+
+    @desk.app.tool(uses=[desk.settle])
+    async def hides(ctx: Ctx) -> str:
+        """Pay through a compute."""
+        return await ctx.call(desk.settle, "1")
+
+    with pytest.raises(ValueError, match="tool hides uses settle, so it must list refund in commit="):
+        desk.play([pay, hides], [DONE])
+
+
+def test_the_limit_on_a_request_counts_canonical_bytes():
+    size = len(encode(TypeAdapter(Request), play([DONE])[1][0]).encode())
+    assert play([DONE], Limits(request_bytes=size))[0].stopped is None
+    run, _, _ = play([DONE], Limits(request_bytes=size - 1))
+    assert (run.stopped, run.detail) == ("limit", f"the request reached {size} bytes")
 
 
 def test_registration():
@@ -354,6 +585,51 @@ def test_settings_and_tools_are_part_of_the_fingerprint():
 
     assert build() == build()
     assert len({build(), build(instructions="b"), build(version="2"), build(turns=4)}) == 4
+
+
+def test_what_each_tool_may_do_is_part_of_the_fingerprint():
+    def build(*grants: dict[str, list[str]]) -> str:
+        """An agent with one tool for each of the grants. The tools look the same to the model."""
+        app = App("one")
+
+        @app.action(key="self")
+        async def pay(ticket: str) -> str:
+            return ticket
+
+        @app.action(key="self")
+        async def close(ticket: str) -> str:
+            return ticket
+
+        known: dict[str, Any] = {
+            "pay": pay,
+            "close": close,
+            "tickets": app.view("app.tickets", "id", Ticket),
+            "refunds": app.view("app.refunds", "ticket", Refund),
+        }
+
+        def tool(name: str, uses=(), commit=(), proposes=()):
+            async def body(case: Ticket) -> str:
+                return case.id
+
+            body.__name__, body.__doc__ = name, "Act."
+            target = known[proposes[0]] if proposes else None
+            return build_tool(body, [known[n] for n in uses], (), [known[n] for n in commit], target)
+
+        app.agent(
+            "support",
+            case=Ticket,
+            model=app.model("model", Scripted([DONE])),
+            output=Answer,
+            instructions="a",
+            tools=[tool(f"tool{i}", **grant) for i, grant in enumerate(grants)],
+        )
+        return app.fingerprint
+
+    # The tools have the same grants between them either way.
+    for option, a, b in (("commit", "pay", "close"), ("uses", "tickets", "refunds"), ("proposes", "pay", "close")):
+        assert build({option: [a]}, {option: [b]}) != build({option: [b]}, {option: [a]})
+    first = build({"commit": ["pay", "close"], "uses": ["tickets", "refunds"]})
+    assert first == build({"uses": ["refunds", "tickets"], "commit": ["close", "pay", "close"]})
 
 
 def test_only_text_that_a_model_reads_is_part_of_the_fingerprint():

@@ -11,9 +11,9 @@ stages facts and returns.
     core.complete(1, "12")                          Finished(count=2)
     core.take()                                     the last batch
 
-Only `read`, `call` and `wait` can return None. The binding then sends every batch that `take` gives
-it and passes the reply to the last one to `receive`, which returns the event. After any other
-command it sends what is staged, and there is no reply.
+Only `read`, `call`, `wait` and `leave_tool` can return None in place of an event. The binding then sends
+every batch that `take` gives it and passes the reply to the last one to `receive`, which returns the
+event. After any other command it sends what is staged, and there is no reply.
 
 Calls and handles are numbers. Only the call on top of the stack can use a command. An error is the
 end of the invocation unless the user's code handles it.
@@ -22,9 +22,11 @@ After Blocked, or once `sleep` or `pause` returns True, the call has to stop. `s
 command it can use, even if the user's code catches whatever the binding unwinds it with.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 from mz_workflows_contracts.application import MAX_NUMBER, Names
+from mz_workflows_contracts.application_pb2 import Function
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Rules
@@ -36,12 +38,14 @@ from mz_workflows_core.events import (
     Enter,
     Event,
     Finished,
+    Left,
     Refused,
     Returned,
     Row,
     Unknown,
 )
 from mz_workflows_core.state import Call, Frame, Group, Handle, Question, Read, remember
+from mz_workflows_core.tools import Effect, Scope, check_tool, identity
 
 
 def _block(frame: Frame) -> Blocked:
@@ -108,7 +112,7 @@ class Invocation:
     def read(self, call: int, source: str, key: str) -> Event | None:
         """Read a row of a view, or the result of a workflow or decision under "@" and its name."""
         frame = self._current(call)
-        if source not in (*frame.fn.views, *("@" + name for name in frame.fn.outputs)):
+        if source not in (*frame.grants.views, *("@" + name for name in frame.grants.outputs)):
             raise ProtocolError(f"undeclared view: add {source} to uses=")
         known = frame.reads.get((source, key))
         if known is not None:
@@ -120,7 +124,7 @@ class Invocation:
     def call(self, call: int, fn: str, args: str, *, freeze: bool = False) -> Event | None:
         """Ask a compute, or keep its first answer. Enter says that this invocation has to run it."""
         frame = self._current(call)
-        if fn not in frame.fn.calls:
+        if fn not in frame.grants.calls:
             raise ProtocolError(f"undeclared call: add {fn} to uses=")
         target = self.names.functions[fn]
         if freeze and (target.maintain or target.commit):
@@ -153,7 +157,7 @@ class Invocation:
 
     def authorize(self, call: int, action: str, kind: str, promote_after_ms: int | None = None):
         """Check a declaration before the binding evaluates the rules for it."""
-        fn = self._current(call).fn
+        fn = self._current(call).grants
         if promote_after_ms is not None:
             if kind != "maintain" or action not in fn.commit:
                 raise ProtocolError("promotion requires commit authority")
@@ -161,6 +165,23 @@ class Invocation:
                 raise ProtocolError("a promotion needs a positive delay")
         if action not in (fn.maintain if kind == "maintain" else fn.commit if kind == "commit" else ()):
             raise ProtocolError(f"unauthorized {kind}")
+
+    def claim(self, call: int, action: str, kind: str, payload: str, promote_after_ms: int | None = None) -> int | None:
+        """The handle of the equal request that this run of an agent has made before. None means to declare it.
+
+        It raises Declined for a request that the run cannot make. Outside a tool every request is new.
+        """
+        self.authorize(call, action, kind, promote_after_ms)
+        scope = self._current(call).scope
+        if scope is None:
+            return None
+        key = identity(action, self.names.actions[action].identity, payload)
+        known = scope.find(key, Effect(kind, payload, promote_after_ms))
+        if known is None:
+            return None
+        if key not in scope.handles:
+            scope.handles[key] = self.recall(call, known.answer)
+        return scope.handles[key]
 
     def declare(
         self,
@@ -173,11 +194,17 @@ class Invocation:
         rules: Rules | None = None,
     ) -> int:
         """Hold or commit a target. The handle stands for its receipt."""
-        self.authorize(call, action, kind, promote_after_ms)
+        if self.claim(call, action, kind, payload, promote_after_ms) is not None:
+            raise ProtocolError("the run has already made this request")
         declaration = pb.Declaration(
             action=action, kind=kind, payload=payload, promote_after_ms=promote_after_ms, rules=rules
         )
-        return self._handle(call, Handle(declaration=self.batch.emit(pb.Fact(declare=declaration))))
+        number = self._handle(call, Handle(declaration=self.batch.emit(pb.Fact(declare=declaration))))
+        scope = self._current(call).scope
+        if scope is not None:
+            key = identity(action, self.names.actions[action].identity, payload)
+            scope.effects[key], scope.handles[key] = Effect(kind, payload, promote_after_ms), number
+        return number
 
     def compensate(self, call: int, handle: int) -> int:
         """Reverse a commit that this call obtained itself."""
@@ -188,7 +215,7 @@ class Invocation:
 
     def observe(self, call: int, name: str, args: str) -> int:
         """A handle for the answer of an observable. Nothing is asked before a wait."""
-        if name not in self._current(call).fn.observes:
+        if name not in self._current(call).grants.observes:
             raise ProtocolError(f"unauthorized observation: add {name} to uses=")
         return self._handle(call, Handle(question=(name, args)))
 
@@ -226,6 +253,27 @@ class Invocation:
         self._ask(pb.Fact(fetch=fetch), group)
         return None
 
+    # Tools
+
+    def enter_tool(self, call: int, tool: Function, effects: Mapping[str, Effect]):
+        """Hold the call to the grants of one tool. effects is what the run has asked for so far."""
+        frame = self._current(call)
+        if frame.scope is not None:
+            raise ProtocolError("a tool is already running")
+        check_tool(self.names, frame.fn, tool)
+        frame.scope = Scope(tool, dict(effects))
+
+    def leave_tool(self, call: int) -> Event | None:
+        """End the tool once everything that it asked for has an answer, so that later tools know how it went."""
+        frame = self._current(call)
+        if frame.scope is None:
+            raise ProtocolError("no tool is running")
+        group = replace(self._group(frame, tuple(frame.scope.handles.values())), leaves=True)
+        if not group.declarations:
+            return self._left(frame, frame.scope)
+        self._ask(pb.Fact(fetch=pb.Fetch(fn=frame.fn.name, effects=group.declarations)), group)
+        return None
+
     # The end of a call. Each returns the event of the caller, or Finished for the assigned call.
 
     def complete(self, call: int, result: str) -> Event:
@@ -233,6 +281,8 @@ class Invocation:
         frame = self._current(call)
         if frame.fn.HasField("decision"):
             raise ProtocolError("a decision ends with a proposal")
+        if frame.scope is not None:
+            raise ProtocolError("a tool is still running")
         frame.end.result = result
         return self._end(frame, result)
 
@@ -368,20 +418,43 @@ class Invocation:
             handle = frame.handles[number]
             if handle.answer is None:
                 handle.answer = observed[handle.question] if handle.question else receipts[handle.declaration]
+        if frame.scope is not None:
+            for key, number in frame.scope.handles.items():
+                if answer := frame.handles[number].answer:
+                    frame.scope.effects[key] = frame.scope.effects[key].answered(answer)
+            if group.leaves:
+                return self._left(frame, frame.scope)
         return self._outcome(frame, group.handles)
 
     @staticmethod
     def _outcome(frame: Frame, handles: Sequence[int]) -> Event:
-        results = []
+        results: list[str] = []
+        failure: Unknown | Refused | None = None
         for number in handles:
             handle = frame.handles[number]
             assert handle.answer is not None, "every handle has an answer by now"
-            match handle.answer.WhichOneof("terminal"):
+            kind = handle.answer.WhichOneof("terminal")
+            # A refusal hides a later unknown outcome, so the call has not looked at that one.
+            if kind != "unknown" or not isinstance(failure, Refused):
+                handle.seen = True
+            if failure is not None:
+                continue
+            match kind:
                 case "unknown":
                     frame.doubted = True
-                    return Unknown(handle.answer.unknown)
+                    failure = Unknown(handle.answer.unknown)
                 case "refusal":
-                    return Refused(handle.answer.refusal, handle.question is not None)
+                    failure = Refused(handle.answer.refusal, handle.question is not None)
                 case _:
                     results.append(handle.answer.result)
-        return Answered(tuple(results))
+        return failure or Answered(tuple(results))
+
+    @staticmethod
+    def _left(frame: Frame, scope: Scope) -> Left:
+        frame.scope = None
+        missed = [scope.effects[key] for key, number in scope.handles.items() if not frame.handles[number].seen]
+        return Left(
+            scope.effects,
+            unknown=next((effect.unknown for effect in missed if effect.unknown is not None), None),
+            refusal=next((effect.refusal for effect in missed if effect.refusal is not None), None),
+        )
