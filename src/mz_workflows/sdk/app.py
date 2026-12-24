@@ -23,12 +23,12 @@ from typing import (
 
 from pydantic import BaseModel, TypeAdapter
 
-from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.policy import NO_RULES, Observable, Place, RuleSet, integer, milliseconds, receipt_type
 from mz_workflows.sdk.rules import EXPIRED, Counter, Pool, Row, Rule, logical, sources
 from mz_workflows.sdk.schemas import identity, wire
 from mz_workflows_contracts import application_id, encode_application, identify, values
 from mz_workflows_contracts.application import MAX_NUMBER
+from mz_workflows_contracts.protocol.session import ProtocolError
 
 if TYPE_CHECKING:
     from mz_workflows.agents import Adapter, Agent, Limits, Model, Run, Tool, Turn

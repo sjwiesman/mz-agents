@@ -7,14 +7,14 @@ from datetime import timedelta
 import pytest
 
 from mz_workflows import App, Ctx, EffectFailed
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.deployment import load, registration
-from mz_workflows.runtime.engine import INPUTS, LOOKUPS, program
-from mz_workflows.runtime.evidence import Policy
-from mz_workflows.runtime.inputs import COMMIT, OBSERVE, WaitGroup
-from mz_workflows.runtime.server import ServerError, pulse, server
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.deployment import load, registration
+from mz_workflows_runtime.engine import INPUTS, LOOKUPS, program
+from mz_workflows_runtime.evidence import Policy
+from mz_workflows_runtime.inputs import COMMIT, OBSERVE, WaitGroup
+from mz_workflows_runtime.server import ServerError, pulse, server
 from tests.ddir.test_quote import Order, Rate
 from tests.protocol.relay import Relay
 from tests.rules import request
@@ -250,8 +250,8 @@ def test_invalid_group_never_publishes(damage):
 def test_ambiguous_receipts_fail_before_disclosure():
     from unittest.mock import AsyncMock
 
-    from mz_workflows.runtime.providers import receipt
-    from mz_workflows.runtime.server import point
+    from mz_workflows_runtime.providers import receipt
+    from mz_workflows_runtime.server import point
 
     async def run():
         db = AsyncMock()
@@ -269,7 +269,7 @@ def test_ambiguous_receipts_fail_before_disclosure():
 
 def test_only_the_acquiring_saga_gets_a_grant():
     from mz_workflows import Saga
-    from mz_workflows.runtime.providers import receipt
+    from mz_workflows_runtime.providers import receipt
 
     app = App("saga")
     orders = app.view("app.orders", "id", Order)

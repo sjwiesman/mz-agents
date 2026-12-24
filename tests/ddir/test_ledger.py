@@ -9,14 +9,14 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, Ctx, Live, require, wait_for
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.runtime.bridge import publish
-from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.deployment import load as load_artifact
-from mz_workflows.runtime.evidence import Policy
-from mz_workflows.runtime.rules import UNIT, account
 from mz_workflows.sdk.rules import Pool
 from mz_workflows_contracts.application import MAX_NUMBER
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_runtime.bridge import publish
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.deployment import load as load_artifact
+from mz_workflows_runtime.evidence import Policy
+from mz_workflows_runtime.rules import UNIT, account
 from tests.rules import allocation_policy, request as supplied
 
 from .desk import drive

@@ -6,8 +6,8 @@ from uuid import uuid4
 
 import psycopg
 
-from mz_workflows.protocol.session import ProtocolError
 from mz_workflows_contracts import application_id
+from mz_workflows_contracts.protocol.session import ProtocolError
 
 from .codec import Change, Update
 from .install import adapter

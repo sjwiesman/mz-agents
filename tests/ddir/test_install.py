@@ -7,11 +7,11 @@ import pytest
 from google.protobuf.json_format import ParseDict
 from psycopg.conninfo import make_conninfo
 
-from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.deployment import install, installed, prepare
-from mz_workflows.runtime.prefix import connect
 from mz_workflows_contracts import application_id, encode_application
 from mz_workflows_contracts.application_pb2 import Application
+from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_runtime.deployment import install, installed, prepare
+from mz_workflows_runtime.prefix import connect
 from tests.reference.db import scratch
 
 ARTIFACT = encode_application(

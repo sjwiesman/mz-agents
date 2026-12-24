@@ -7,11 +7,11 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, Ctx, Proposal, ReadCtx, Saga, require
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.inputs import MAINTAIN, UNDO, RuleInput
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Add, Amount, Balance, Check, Rule, Rules, Take, Term
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.inputs import MAINTAIN, UNDO, RuleInput
 from tests.protocol.relay import Relay
 
 

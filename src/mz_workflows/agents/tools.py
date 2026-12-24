@@ -8,11 +8,11 @@ from typing import Any, get_type_hints
 from pydantic import BaseModel, ConfigDict, TypeAdapter, create_model
 
 from mz_workflows.agents.model import ToolSpec
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.app import Action, Use
 from mz_workflows.sdk.worker import Ctx, EffectHandle
 from mz_workflows_contracts import dumps
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import ProtocolError
 
 PROPOSED = "Proposed. Not carried out."
 UNKNOWN = (

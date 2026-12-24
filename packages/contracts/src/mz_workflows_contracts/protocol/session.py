@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from mz_workflows.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
 
 VERSION = 5
 MAX_BATCH = 64

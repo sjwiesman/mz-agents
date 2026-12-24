@@ -5,8 +5,8 @@ from random import Random
 
 import pytest
 
-from mz_workflows.runtime.codec import Update, term
-from mz_workflows.runtime.server import ServerError, pulse, server
+from mz_workflows_runtime.codec import Update, term
+from mz_workflows_runtime.server import ServerError, pulse, server
 from tests.ddir.programs import GENERAL, GUARD_INPUTS, GUARDS
 
 
@@ -156,7 +156,7 @@ output "versions" = latest | map((g, e) ->
 
 def test_signed_source_revisions():
     """A pure deletion advances a guard, including the last readiness retraction."""
-    from mz_workflows.runtime.engine import INPUTS, program
+    from mz_workflows_runtime.engine import INPUTS, program
 
     async def check():
         probe = (

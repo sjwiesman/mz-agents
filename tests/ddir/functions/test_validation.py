@@ -1,6 +1,6 @@
 import asyncio
 
-from mz_workflows.runtime.codec import Update
+from mz_workflows_runtime.codec import Update
 
 from .harness import check
 

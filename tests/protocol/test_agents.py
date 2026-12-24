@@ -12,10 +12,10 @@ from mz_workflows import App, Ctx, EffectFailed, EffectUnknown, ObservationFaile
 from mz_workflows.agents import AgentStopped, Limits, Reply, Request, Run, ToolError
 from mz_workflows.agents.testing import Scripted, answer, call, calls
 from mz_workflows.agents.tools import UNKNOWN, Effect, Effects
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.runtime.codec import Update
 from mz_workflows.sdk.app import Function, encode
 from mz_workflows.sdk.worker import evaluate
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_runtime.codec import Update
 from tests.protocol.relay import Relay
 
 

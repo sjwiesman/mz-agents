@@ -6,10 +6,10 @@ from datetime import UTC, datetime
 import pytest
 
 from mz_workflows import App, Ctx, Stop
-from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.deployment import registration
-from mz_workflows.runtime.engine import INPUTS, program
-from mz_workflows.runtime.server import pulse, server
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.deployment import registration
+from mz_workflows_runtime.engine import INPUTS, program
+from mz_workflows_runtime.server import pulse, server
 from tests.protocol.test_contract import Row
 
 PROBE = (
@@ -147,7 +147,7 @@ def test_bad_stream(damage):
 
 
 def test_blocked_final_cannot_supply_a_result():
-    from mz_workflows.protocol import runtime_pb2 as pb
+    from mz_workflows_contracts.protocol import runtime_pb2 as pb
     from tests.protocol.relay import Relay
     from tests.sdk.test_finalize import application
 
@@ -170,7 +170,7 @@ def test_blocked_final_cannot_supply_a_result():
 
 def test_saga_grants_stay_internal_and_reject_duplicate_resources():
     from mz_workflows import App, Saga
-    from mz_workflows.protocol import runtime_pb2 as pb
+    from mz_workflows_contracts.protocol import runtime_pb2 as pb
     from tests.protocol.relay import Relay
     from tests.protocol.test_actions import Command
 
@@ -217,7 +217,7 @@ def test_saga_grants_stay_internal_and_reject_duplicate_resources():
 
 def test_reject_skipping_an_earned_inverse():
     from mz_workflows import App, Saga
-    from mz_workflows.protocol import runtime_pb2 as pb
+    from mz_workflows_contracts.protocol import runtime_pb2 as pb
     from tests.protocol.relay import Relay
     from tests.protocol.test_actions import Command
 
@@ -268,7 +268,7 @@ def test_reject_skipping_an_earned_inverse():
 
 @pytest.mark.parametrize("outcome", [0, 2])
 def test_a_pause_needs_an_unknown_outcome(outcome):
-    from mz_workflows.protocol import runtime_pb2 as pb
+    from mz_workflows_contracts.protocol import runtime_pb2 as pb
     from tests.protocol.relay import Relay
 
     app = App("pause")
@@ -328,7 +328,7 @@ async def timed_quote(ctx: Ctx, row: Row) -> int:
 
 
 def test_step_deadline_survives_staging():
-    from mz_workflows.protocol import runtime_pb2 as pb
+    from mz_workflows_contracts.protocol import runtime_pb2 as pb
     from tests.protocol.relay import Relay
 
     app = timer

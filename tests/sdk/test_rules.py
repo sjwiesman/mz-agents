@@ -7,9 +7,9 @@ import pytest
 from pydantic import BaseModel, Field, create_model
 
 from mz_workflows import App, Live, Place, Proposal, ReadCtx, require, wait_for
-from mz_workflows.runtime.rules import REFUSE, RELEASE, SIZE, USAGE
 from mz_workflows.sdk.rules import logical
 from mz_workflows_contracts.application import MAX_NUMBER
+from mz_workflows_runtime.rules import REFUSE, RELEASE, SIZE, USAGE
 from tests.rules import call_policy, decision_policy, policy
 
 

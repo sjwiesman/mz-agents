@@ -4,9 +4,9 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from mz_workflows.runtime.codec import Change, Update
-from mz_workflows.runtime.programs import source
-from mz_workflows.runtime.server import server
+from mz_workflows_runtime.codec import Change, Update
+from mz_workflows_runtime.programs import source
+from mz_workflows_runtime.server import server
 
 type Step = tuple[list[Change], dict[str, list[Update]]]
 

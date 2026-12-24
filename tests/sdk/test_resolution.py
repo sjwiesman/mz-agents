@@ -8,12 +8,12 @@ from pydantic import BaseModel
 
 from examples.workflows.trading.app import Trade, app as trading, book
 from mz_workflows import App, Live, Page, Place, Proposal, ReadCtx, Review, wait_for
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.deployment import load
-from mz_workflows.runtime.evidence import final_values
 from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.worker import evaluate
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_runtime.deployment import load
+from mz_workflows_runtime.evidence import final_values
 from tests.protocol.relay import terminal
 from tests.rules import policy
 

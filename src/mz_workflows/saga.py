@@ -6,9 +6,9 @@ from typing import Literal, get_type_hints
 
 from pydantic import BaseModel, TypeAdapter, create_model
 
-from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, EffectUnknown, View, Workflow
 from mz_workflows.sdk.worker import Ctx, EffectHandle
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
 
 
 class Succeeded[T](BaseModel):

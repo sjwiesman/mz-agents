@@ -1,6 +1,6 @@
 # Portable contracts
 
-`mz_workflows_contracts` defines what crosses between the runtime and an SDK in any language. The [messages](../proto/mz_workflows_contracts/) describe an [application](../proto/mz_workflows_contracts/application.proto), its [values](../proto/mz_workflows_contracts/schema.proto) and the [rules](../proto/mz_workflows_contracts/rules.proto) of a request. The [package](../src/mz_workflows_contracts/) checks them. It imports no SDK and runs no user code. The [worker protocol](protocol.md#rules) carries the rules. It does not exchange the application yet.
+`mz_workflows_contracts` defines what crosses between the runtime and an SDK in any language. The [messages](../proto/mz_workflows_contracts/) describe an [application](../proto/mz_workflows_contracts/application.proto), its [values](../proto/mz_workflows_contracts/schema.proto) and the [rules](../proto/mz_workflows_contracts/rules.proto) of a request. The [package](../packages/contracts/src/mz_workflows_contracts/) checks them. It imports no SDK and runs no user code. The [worker protocol](protocol.md#rules) is part of the package and carries the rules. It does not exchange the application yet.
 
 ## Values
 
@@ -40,7 +40,7 @@ uv run python -m mz_workflows.sdk.cli build examples.workflows.trading.app:app -
 
 The worker evaluates a policy and sends the result as `Rules`, with exact keys and whole-number constants. A live field or a balance appears only as a term of a linear amount, because the runtime reads it at the moment of the decision. A check passes while its amount is at most zero, so `used + 5 <= count` is `used - count + 5`.
 
-`check_rules` covers names, shapes and bounds. A request has at most 1000 rules, counting each change in an `otherwise`. An amount has at most 100 terms. A constant is at most 10^15, and a balance counts at most 1000 times. The [policy compiler](../src/mz_workflows/runtime/rules.py) decides which rules suit a call, a decision or an allocation.
+`check_rules` covers names, shapes and bounds. A request has at most 1000 rules, counting each change in an `otherwise`. An amount has at most 100 terms. A constant is at most 10^15, and a balance counts at most 1000 times. The [policy compiler](../packages/runtime/src/mz_workflows_runtime/rules.py) decides which rules suit a call, a decision or an allocation.
 
 ## Fixtures
 

@@ -7,12 +7,12 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import ActionCtx, App, Ctx, EffectFailed, EffectUnknown, Saga
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.deployment import load
-from mz_workflows.runtime.evidence import Policy
 from mz_workflows.sdk.worker import evaluate, inquire, perform
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.deployment import load
+from mz_workflows_runtime.evidence import Policy
 from tests.protocol.relay import Relay
 
 

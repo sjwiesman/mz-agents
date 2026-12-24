@@ -1,0 +1,17 @@
+[project]
+name = "mz-workflows-runtime"
+version = "0.1.0"
+description = "Runs workflow applications on Materialize and DDIR"
+requires-python = ">=3.13"
+dependencies = [
+    "mz-workflows-contracts",
+    "psycopg[binary]>=3.2",
+    "websockets>=15.0",
+]
+
+[project.scripts]
+mz-workflows = "mz_workflows_runtime.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

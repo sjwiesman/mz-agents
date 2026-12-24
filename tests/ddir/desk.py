@@ -3,9 +3,10 @@
 import asyncio
 from itertools import count
 
-from mz_workflows.runtime.codec import Items, Update
-from mz_workflows.runtime.evidence import Binding
-from mz_workflows.runtime.inputs import (
+from mz_workflows.sdk.app import View
+from mz_workflows_runtime.codec import Items, Update
+from mz_workflows_runtime.evidence import Binding
+from mz_workflows_runtime.inputs import (
     COMMIT,
     MAINTAIN,
     UNDO,
@@ -16,9 +17,8 @@ from mz_workflows.runtime.inputs import (
     Question,
     RuleInput,
 )
-from mz_workflows.runtime.rules import fact
-from mz_workflows.runtime.server import pulse, server
-from mz_workflows.sdk.app import View
+from mz_workflows_runtime.rules import fact
+from mz_workflows_runtime.server import pulse, server
 from tests.ddir.programs import INPUTS, program
 from tests.rules import allocation_policy, call_policy, decision_policy
 

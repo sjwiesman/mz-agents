@@ -6,10 +6,10 @@ from typing import Literal, NamedTuple
 
 from websockets.asyncio.server import ServerConnection
 
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.session import ProtocolError, decode
 from mz_workflows_contracts import dumps
 from mz_workflows_contracts.application import MAX_NUMBER
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import ProtocolError, decode
 
 from .codec import Change, Update, checked
 from .evidence import canonical

@@ -149,7 +149,8 @@ def pulse(channel: str, key: Term, value: Term, epoch: int) -> Iterator[Change]:
 
 
 def binary() -> Path:
-    default = ROOT.parents[2] / "vendor/differential-dataflow/target/debug/ddir_server"
+    # The default exists only in a checkout. An installed runtime can sit in a directory with fewer parents.
+    default = (ROOT / "../../../..").resolve() / "vendor/differential-dataflow/target/debug/ddir_server"
     return Path(os.environ.get("MZ_WORKFLOWS_DDIR_SERVER", default))
 
 

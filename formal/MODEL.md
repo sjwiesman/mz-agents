@@ -1,12 +1,12 @@
 # Materialized workflow model
 
-On this branch [DDIR](../src/mz_workflows/runtime/ddp/program/resolver.ddp) uses Materialize milliseconds as its scalar root timestamps. A closed timestamp is called an epoch. A subscription frontier F permits sealing all DDIR inputs to F, which closes exactly the times t < F. An idle advance can close many times in one step. No worker starts until the initial snapshot is complete.
+On this branch [DDIR](../packages/runtime/src/mz_workflows_runtime/ddp/program/resolver.ddp) uses Materialize milliseconds as its scalar root timestamps. A closed timestamp is called an epoch. A subscription frontier F permits sealing all DDIR inputs to F, which closes exactly the times t < F. An idle advance can close many times in one step. No worker starts until the initial snapshot is complete.
 
-[Assignments](../src/mz_workflows/runtime/ddp/program/assignment.ddp) pin the closing state at their own time t. The SDK sees the same t as `ctx.read_at`. Each lookup stays at t while later writes continue. The runtime drains all outputs in timestamp order, registers every assignment, then trims lookup history through the oldest active pin. Mirror publication is atomic per timestamp and asynchronous with respect to application inputs.
+[Assignments](../packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) pin the closing state at their own time t. The SDK sees the same t as `ctx.read_at`. Each lookup stays at t while later writes continue. The runtime drains all outputs in timestamp order, registers every assignment, then trims lookup history through the oldest active pin. Mirror publication is atomic per timestamp and asynchronous with respect to application inputs.
 
 ## Worker facts
 
-[Stream](spec/Stream.tla) models a helper and its root arriving in one or more batches for successive assignments on one slot. Staging alone cannot change the last decision. At finish the [intake](../src/mz_workflows/runtime/ddp/program/intake.ddp) combines earlier and current facts, recovers the assigned owner and pin, and [checks the graph](../src/mz_workflows/runtime/ddp/program/validation.ddp). Only complete, valid tickets reach the resolver. A late finish has no effect on a successor. Aborting a session discards its private dataflow. The TLC mutations exercise foreign finishes, partial decisions and retained staging. [Lean](lean/Model.lean) checks the sequence gate under a split batch, stale identity and incomplete evidence. Neither model assumes that arbitrary worker code implements the user's intended function.
+[Stream](spec/Stream.tla) models a helper and its root arriving in one or more batches for successive assignments on one slot. Staging alone cannot change the last decision. At finish the [intake](../packages/runtime/src/mz_workflows_runtime/ddp/program/intake.ddp) combines earlier and current facts, recovers the assigned owner and pin, and [checks the graph](../packages/runtime/src/mz_workflows_runtime/ddp/program/validation.ddp). Only complete, valid tickets reach the resolver. A late finish has no effect on a successor. Aborting a session discards its private dataflow. The TLC mutations exercise foreign finishes, partial decisions and retained staging. [Lean](lean/Model.lean) checks the sequence gate under a split batch, stale identity and incomplete evidence. Neither model assumes that arbitrary worker code implements the user's intended function.
 
 [Waits](spec/Waits.tla) separates the positions selected at the assignment pin from later changes. A complete group selects every answer, including refusals. A partial group selects only missing positions and discloses nothing. The complement consists of withheld positions. They carry no operation, observation, cost or grant and count only toward coverage. [Lean](lean/Model.lean) checks that selected and withheld members account for the original group size.
 
@@ -14,7 +14,7 @@ A service assignment authorizes at a fresh fence. DDIR emits one send, skip or o
 
 ## Native source time
 
-[Runtime](../src/mz_workflows/runtime/engine.py) · [TLC](spec/Timeline.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_timeline.py)
+[Runtime](../packages/runtime/src/mz_workflows_runtime/engine.py) · [TLC](spec/Timeline.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_timeline.py)
 
 - The bridge relays each complete set of signed source edits at its own time. It also relays the last closed millisecond of a progress message. Duplicate closure cannot reopen a timestamp. A worker slot joins at the next new cut.
 - After a reply, delivery check or drain request arrives, read a strict-serializable Materialize timestamp B. With U the first open time, use the first subsequent cut t ≥ max(U, B). Edits at t participate before guarded replies. A later request does not move an earlier request's bound. For example, with U = 101 and B = 105, a stream closed only through 104 still lacks information needed to validate a proposal. If the next cut closes through 120, the reply settles at 120. Its original read pin stays fixed.
@@ -122,7 +122,7 @@ Payload retention is a separate obligation. Keep the selected roots and their de
 
 ## Allocations and decisions
 
-[Rules](../src/mz_workflows/runtime/rules.py) · [Decisions](../src/mz_workflows/runtime/ddp/program/admission.ddp) · [Allocations](../src/mz_workflows/runtime/ddp/program/allocations.ddp) · [TLC lifecycle](spec/Hold.tla) · [TLC resolution](spec/Resolution.tla) · [TLC waiting](spec/Waiting.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_ledger.py)
+[Rules](../packages/runtime/src/mz_workflows_runtime/rules.py) · [Decisions](../packages/runtime/src/mz_workflows_runtime/ddp/program/admission.ddp) · [Allocations](../packages/runtime/src/mz_workflows_runtime/ddp/program/allocations.ddp) · [TLC lifecycle](spec/Hold.tla) · [TLC resolution](spec/Resolution.tla) · [TLC waiting](spec/Waiting.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_ledger.py)
 
 Both follow the rule in [Shared balances](#shared-balances). This section covers what differs.
 
@@ -163,7 +163,7 @@ The [single-transaction freeze experiment](../docs/plans/2026-12-14-freezes.md) 
 
 ### Shared balances
 
-[Design](../docs/plans/2026-12-22-ledger-admission.md) · [Rule](../src/mz_workflows/runtime/ddp/functions/decide.ddp) · [Lean rule](lean/Ledger.lean) · [Lean waiting](lean/Line.lean) · [TLC rule](spec/Ledger.tla) · [TLC waiting](spec/Line.tla) · [TLC workers](spec/Slots.tla) · [TLC keys and prices](spec/Book.tla) · [TLC rival owners](spec/Contest.tla) · [Tests](../tests/ddir/functions/test_ledger.py)
+[Design](../docs/plans/2026-12-22-ledger-admission.md) · [Rule](../packages/runtime/src/mz_workflows_runtime/ddp/functions/decide.ddp) · [Lean rule](lean/Ledger.lean) · [Lean waiting](lean/Line.lean) · [TLC rule](spec/Ledger.tla) · [TLC waiting](spec/Line.tla) · [TLC workers](spec/Slots.tla) · [TLC keys and prices](spec/Book.tla) · [TLC rival owners](spec/Contest.tla) · [Tests](../tests/ddir/functions/test_ledger.py)
 
 Final decisions, allocations and provider calls all follow this rule.
 
@@ -201,7 +201,7 @@ The [mixed comparison](../tests/ddir/test_mixed.py) drives the whole program wit
 
 TLC runs the waiting rule for every mix of five bundles, three durations and three arrival times for three requests over two pools. The rule fails if nobody reserves, if a request reserves only the pool that is short, if an impossible request reserves, if a reservation binds requests ahead of it, or if finished work keeps its units. Neither tool reads the DDIR program. The tests compare it with a serial interpreter.
 
-The view `mw.waiting_requests` reports these answers and takes no part in them. [waiting.ddp](../src/mz_workflows/runtime/ddp/program/waiting.ddp) reads the verdicts after they are made, and nothing in a decision reads it back.
+The view `mw.waiting_requests` reports these answers and takes no part in them. [waiting.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/waiting.ddp) reads the verdicts after they are made, and nothing in a decision reads it back.
 
 ### DDIR provider assignments
 

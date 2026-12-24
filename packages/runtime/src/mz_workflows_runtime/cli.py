@@ -10,10 +10,10 @@ from pathlib import Path
 
 import psycopg
 
-from mz_workflows.runtime.deployment import install
-from mz_workflows.runtime.engine import listen
-from mz_workflows.runtime.maintenance import can_retract, maintain
-from mz_workflows.runtime.prefix import connect
+from mz_workflows_runtime.deployment import install
+from mz_workflows_runtime.engine import listen
+from mz_workflows_runtime.maintenance import can_retract, maintain
+from mz_workflows_runtime.prefix import connect
 
 DEFAULT_URL = "postgresql://materialize@localhost:16875/materialize"
 

@@ -10,9 +10,10 @@ from typing import Literal
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows.runtime import engine, inputs, waits
-from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.inputs import (
+from mz_workflows.saga import Acquisition
+from mz_workflows_runtime import engine, inputs, waits
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.inputs import (
     AssignmentId,
     Command,
     DeclarationInput,
@@ -29,10 +30,9 @@ from mz_workflows.runtime.inputs import (
     UseSite,
     WaitGroup,
 )
-from mz_workflows.runtime.providers import Answer, History
-from mz_workflows.runtime.rules import Compiled, Term
-from mz_workflows.runtime.server import binary, point, pulse, server
-from mz_workflows.saga import Acquisition
+from mz_workflows_runtime.providers import Answer, History
+from mz_workflows_runtime.rules import Compiled, Term
+from mz_workflows_runtime.server import binary, point, pulse, server
 from tests.ddir.programs import GENERAL, GUARDS, INPUTS, program
 
 PROGRAM = program(1)
@@ -214,7 +214,7 @@ def test_provider_events_release_the_original_slot():
 
 def test_requests_share_one_ticket_and_preserve_json():
     from mz_workflows import App, Ctx
-    from mz_workflows.protocol import runtime_pb2 as pb
+    from mz_workflows_contracts.protocol import runtime_pb2 as pb
     from tests.ddir.test_quote import Order
     from tests.protocol.relay import Relay
 

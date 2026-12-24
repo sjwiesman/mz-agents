@@ -14,8 +14,8 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, Live, require, wait_for
-from mz_workflows.runtime.bridge import publish
-from mz_workflows.runtime.inputs import DONE, REFUSED, UNKNOWN
+from mz_workflows_runtime.bridge import publish
+from mz_workflows_runtime.inputs import DONE, REFUSED, UNKNOWN
 
 from .desk import drive
 

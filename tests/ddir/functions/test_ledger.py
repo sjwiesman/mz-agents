@@ -10,10 +10,10 @@ from random import Random
 
 import pytest
 
-from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.programs import source
-from mz_workflows.runtime.server import server
 from mz_workflows.sdk.rules import Check, Counter, Pool, Test, require, wait_for
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.programs import source
+from mz_workflows_runtime.server import server
 
 from .serial import INPUTS, LEDGER, Desk, Serial, View, request, run
 

@@ -3,12 +3,12 @@
 from collections.abc import Iterable
 from typing import Any
 
-from mz_workflows.runtime.rules import Compiled, Compiler
 from mz_workflows.sdk import export
 from mz_workflows.sdk.app import Action, App, Function, View
 from mz_workflows.sdk.policy import Observable
 from mz_workflows.sdk.rules import Counter, Pool, Rule, Take, logical, sources
 from mz_workflows_contracts import application_pb2 as pb, rules_pb2
+from mz_workflows_runtime.rules import Compiled, Compiler
 
 
 def request(app: App, item: Action | Observable | Function, *args: Any) -> rules_pb2.Rules:

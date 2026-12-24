@@ -1,5 +1,5 @@
 syntax = "proto3";
-package mz_workflows.protocol;
+package mz_workflows_contracts.protocol;
 
 import "mz_workflows_contracts/rules.proto";
 

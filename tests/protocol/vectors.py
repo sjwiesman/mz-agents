@@ -4,7 +4,7 @@ import json
 from decimal import Decimal
 from pathlib import Path
 
-from mz_workflows.protocol.framed import ABSENT, digest
+from mz_workflows_contracts.protocol.framed import ABSENT, digest
 
 OUT = Path(__file__).with_name("vectors.json")
 

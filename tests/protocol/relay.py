@@ -3,11 +3,11 @@
 import asyncio
 from unittest.mock import AsyncMock
 
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.runtime.deployment import load
-from mz_workflows.runtime.inputs import AssignmentId, Evaluation
-from mz_workflows.runtime.stream import Stream
 from mz_workflows.sdk.worker import evaluate
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_runtime.deployment import load
+from mz_workflows_runtime.inputs import AssignmentId, Evaluation
+from mz_workflows_runtime.stream import Stream
 
 
 class Relay:

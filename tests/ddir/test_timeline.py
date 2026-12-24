@@ -7,11 +7,11 @@ import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, Live
-from mz_workflows.runtime.bridge import Cut
-from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.engine import closed_batches, output_batches
-from mz_workflows.runtime.inputs import Slot
-from mz_workflows.runtime.server import Tail, pulse, server
+from mz_workflows_runtime.bridge import Cut
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.engine import closed_batches, output_batches
+from mz_workflows_runtime.inputs import Slot
+from mz_workflows_runtime.server import Tail, pulse, server
 from tests.ddir.programs import INPUTS, program
 
 from .desk import drive

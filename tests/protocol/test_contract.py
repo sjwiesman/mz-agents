@@ -8,11 +8,11 @@ import pytest
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows import App, Ctx
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.framed import same
-from mz_workflows.protocol.session import ProtocolError, decode
 from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.worker import evaluate
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.framed import same
+from mz_workflows_contracts.protocol.session import ProtocolError, decode
 from tests.protocol import fixtures, vectors
 from tests.protocol.relay import Relay, terminal
 
@@ -94,7 +94,7 @@ def test_unknown_absent_and_present_null() -> None:
         return present is not None and present.qty is None
 
     invoke = pb.Invoke(owner="root:1", fn="root", args='{"qty":1}')
-    from mz_workflows.runtime.codec import Update
+    from mz_workflows_runtime.codec import Update
 
     relay = Relay(app, invoke)
     relay.db.peek.side_effect = lambda name, epoch, key: (
@@ -259,7 +259,7 @@ def test_policy_validation_and_timeout():
 
 
 def test_limits_and_backpressure():
-    from mz_workflows.protocol.session import MAX_BATCH, MAX_FACTS
+    from mz_workflows_contracts.protocol.session import MAX_BATCH, MAX_FACTS
 
     app = App("bounded")
     source = app.view("a.v", "id", Row)

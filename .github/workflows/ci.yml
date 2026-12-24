@@ -18,8 +18,7 @@ jobs:
         with:
           python-version: '3.13'
       - run: cargo build --release --locked --manifest-path vendor/differential-dataflow/Cargo.toml -p interactive --bin ddir-plan
-      - run: uv build --wheel
-      - run: uv run --locked python -I tests/ddir/check_wheel.py dist/*.whl
+      - run: scripts/check_wheels.sh
       - run: uv run --locked pytest -q tests/ddir/functions tests/ddir/test_ledger.py tests/ddir/test_mixed.py tests/ddir/test_calls.py tests/ddir/test_resolver.py tests/ddir/test_assignment.py tests/ddir/test_program.py tests/ddir/test_timeline.py tests/ddir/test_stream.py tests/ddir/test_loop_edits.py tests/ddir/test_pinned.py tests/ddir/test_waits.py
 
   formal:
@@ -62,9 +61,11 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.13"
+      - name: Check the contracts and the core without a runtime or an SDK
+        run: uv run --locked --isolated --package mz-workflows-core --with pytest pytest -q tests/contracts tests/core
       - run: uv sync --locked --all-extras
-      - run: uvx ruff check .
-      - run: uvx ty check
+      - run: uv run ruff check .
+      - run: uv run ty check
       - name: Check generated files
         run: |
           scripts/gen_proto.sh
@@ -72,7 +73,7 @@ jobs:
           uv run python -m tests.protocol.fixtures
           uv run python -m tests.contracts.vectors
           git diff --exit-code
-      - run: uv run pytest -q tests/contracts tests/protocol tests/sdk
+      - run: uv run pytest -q tests/test_packages.py tests/contracts tests/core tests/runtime tests/protocol tests/sdk
       - name: Wait for Materialize
         run: |
           for _ in {1..90}; do

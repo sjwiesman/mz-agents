@@ -1,0 +1,12 @@
+[project]
+name = "mz-workflows-contracts"
+version = "0.1.0"
+description = "What crosses between the workflow runtime and an SDK"
+requires-python = ">=3.13"
+dependencies = [
+    "protobuf>=7.35.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

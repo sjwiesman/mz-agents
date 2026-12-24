@@ -6,10 +6,10 @@ import json
 import math
 import os
 import subprocess
+import sys
 import time
 from collections import Counter
 from contextlib import ExitStack
-from importlib.util import find_spec
 from unittest.mock import patch
 
 from pydantic import BaseModel
@@ -87,10 +87,11 @@ async def main():
             return await evaluate(app, invoke, count, *args)
 
         stack.enter_context(patch.object(worker, "evaluate", counted))
-        ddir = find_spec("mz_workflows.runtime.server") is not None
+        # The sandbox of each checkout imports its own engine. Both can be installed in this environment.
+        ddir = "mz_workflows_runtime" in sys.modules
         if ddir:
-            from mz_workflows.runtime import engine
-            from mz_workflows.runtime.server import Server
+            from mz_workflows_runtime import engine
+            from mz_workflows_runtime.server import Server
 
             publish = engine.publish
             advance = Server.advance

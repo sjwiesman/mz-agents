@@ -11,8 +11,6 @@ from greenlet import getcurrent, greenlet
 from pydantic import BaseModel
 from websockets.asyncio.client import connect
 
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.session import MAX_BATCH, MAX_FACTS, VERSION, ProtocolError, decode, reply
 from mz_workflows.sdk.app import (
     Action,
     ActionCtx,
@@ -28,7 +26,10 @@ from mz_workflows.sdk.app import (
 )
 from mz_workflows.sdk.loops import Loop
 from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, RuleSet, integer, milliseconds
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import VERSION, ProtocolError, decode, reply
 from mz_workflows_contracts.rules_pb2 import Rules
+from mz_workflows_core.batch import Batch
 
 if TYPE_CHECKING:
     from mz_workflows.agents.tools import Effects
@@ -145,40 +146,17 @@ class EffectHandle[R]:
         return (await self.ctx.all(self))[0]
 
 
-class Batch:
-    """The sequence number of a declaration is its ID for the rest of the invocation."""
+class Invocation(Batch):
+    """What all calls of one invocation share."""
 
     def __init__(self, app: App, remaining: int, send: Callable[[pb.Batch], pb.Frame | None]):
-        self.app, self.remaining, self.send = app, remaining, send
-        self.count = 0
+        super().__init__(send)
+        self.app, self.remaining = app, remaining
         self.active: set[tuple[str, str]] = set()
-        self.pending = pb.Batch(first=1)
 
     def rules(self, of: RuleSet, arguments: Callable[[], tuple]) -> Rules | None:
         """Rules see their arguments as the runtime does, whatever the caller did to its own objects."""
         return self.app.request_rules(of, *arguments()) if of.policy else None
-
-    def emit(self, fact: pb.Fact) -> int:
-        if self.count >= MAX_FACTS:
-            raise ProtocolError("invocation fact limit exceeded")
-        if len(self.pending.facts) >= MAX_BATCH or self.pending.ByteSize() + fact.ByteSize() > 65536:
-            self.flush()
-        self.count += 1
-        self.pending.facts.append(fact)
-        return self.count
-
-    def flush(self) -> pb.Frame | None:
-        if not self.pending.facts:
-            return None
-        batch, self.pending = self.pending, pb.Batch(first=self.count + 1)
-        return self.send(batch)
-
-    def ask(self, fact: pb.Fact) -> pb.Frame:
-        self.emit(fact)
-        answer = self.flush()
-        if answer is None:
-            raise ProtocolError("missing lookup response")
-        return answer
 
 
 class ReadCtx:
@@ -190,7 +168,7 @@ class ReadCtx:
 
     access: ClassVar[int] = 0
 
-    def __init__(self, fn: Function, raw: str, read_at: int, batch: Batch):
+    def __init__(self, fn: Function, raw: str, read_at: int, batch: Invocation):
         self.fn, self.raw = fn, raw
         self.batch = batch
         self._read_at = read_at
@@ -572,7 +550,7 @@ async def evaluate(
     app: App, invoke: pb.Invoke, exchange: Exchange, read_at: int = 0, batch_size: int = 128
 ) -> pb.Finish:
     fn = app.functions[invoke.fn]
-    batch = Batch(app, batch_size, getcurrent().switch)
+    batch = Invocation(app, batch_size, getcurrent().switch)
     ctx = Ctx(fn, invoke.args, read_at, batch)
     body = ctx.execute()
 

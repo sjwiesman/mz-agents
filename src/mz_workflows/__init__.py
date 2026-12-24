@@ -90,46 +90,24 @@ Results are in mw.workflow_outputs and mw.final_outputs. mw.waiting_requests say
 waits for, and mw.unknown_outcomes lists calls that somebody has to check.
 """
 
-from importlib import import_module
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from mz_workflows.saga import Blocked, Compensated, Saga, Succeeded
-    from mz_workflows.sdk.app import (
-        Action,
-        ActionCtx,
-        App,
-        Compute,
-        Decision,
-        EffectFailed,
-        EffectUnknown,
-        Live,
-        Page,
-        View,
-        Workflow,
-    )
-    from mz_workflows.sdk.loops import Continue, Iteration, Loop, Stop
-    from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Place
-    from mz_workflows.sdk.rules import Counter, Pool, require, wait_for
-    from mz_workflows.sdk.worker import Ctx, EffectHandle, Proposal, ReadCtx, Review
-else:
-    # The runtime and the protocol are in this package too, and importing them must not load the SDK.
-    _MODULES = {
-        "saga": "Blocked Compensated Saga Succeeded",
-        "sdk.app": "Action ActionCtx App Compute Decision EffectFailed EffectUnknown Live Page View Workflow",
-        "sdk.loops": "Continue Iteration Loop Stop",
-        "sdk.policy": "Measured Observable ObservationFailed Place",
-        "sdk.rules": "Counter Pool require wait_for",
-        "sdk.worker": "Ctx EffectHandle Proposal ReadCtx Review",
-    }
-    _HOMES = {name: module for module, names in _MODULES.items() for name in names.split()}
-
-    def __getattr__(name):
-        if name not in _HOMES:
-            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-        found = globals()[name] = getattr(import_module(f"{__name__}.{_HOMES[name]}"), name)
-        return found
-
+from mz_workflows.saga import Blocked, Compensated, Saga, Succeeded
+from mz_workflows.sdk.app import (
+    Action,
+    ActionCtx,
+    App,
+    Compute,
+    Decision,
+    EffectFailed,
+    EffectUnknown,
+    Live,
+    Page,
+    View,
+    Workflow,
+)
+from mz_workflows.sdk.loops import Continue, Iteration, Loop, Stop
+from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Place
+from mz_workflows.sdk.rules import Counter, Pool, require, wait_for
+from mz_workflows.sdk.worker import Ctx, EffectHandle, Proposal, ReadCtx, Review
 
 __all__ = [
     "Action",

@@ -1,22 +1,20 @@
 """The runtime works from an artifact alone. No app, user type or SDK is behind these declarations."""
 
-import subprocess
-import sys
 from unittest.mock import Mock
 
 import pytest
 from google.protobuf.json_format import ParseDict
 
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime.codec import Update, checked
-from mz_workflows.runtime.deployment import install, load, registration
-from mz_workflows.runtime.evidence import Policy, final_values
-from mz_workflows.runtime.install import adapter
-from mz_workflows.runtime.providers import finding
-from mz_workflows.runtime.values import from_sql
 from mz_workflows_contracts import ContractError, application_id, digest, encode_application
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.schema_pb2 import Schema
+from mz_workflows_runtime.codec import Update, checked
+from mz_workflows_runtime.deployment import install, load, registration
+from mz_workflows_runtime.evidence import Policy, final_values
+from mz_workflows_runtime.install import adapter
+from mz_workflows_runtime.providers import finding
+from mz_workflows_runtime.values import from_sql
 from tests.contracts.test_contracts import named
 from tests.contracts.vectors import application
 
@@ -25,16 +23,6 @@ def deployed(edit=lambda app: None):
     app = application()
     edit(app)
     return load(encode_application(app))
-
-
-def test_imports_nothing_from_an_sdk():
-    code = (
-        "import sys, mz_workflows.runtime.engine, mz_workflows.runtime.maintenance\n"
-        "banned = ('pydantic', 'greenlet', 'mz_workflows.sdk', 'mz_workflows.saga', 'mz_workflows.agents')\n"
-        "print([name for name in sys.modules if name.startswith(banned)])"
-    )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert done.stdout.strip() == "[]"
 
 
 def test_load():

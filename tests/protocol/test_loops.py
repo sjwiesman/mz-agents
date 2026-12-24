@@ -7,10 +7,10 @@ from functools import partial
 import pytest
 
 from mz_workflows import App, Continue, Ctx, Iteration, Stop
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.app import Compute
 from mz_workflows.sdk.worker import evaluate
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import ProtocolError
 from tests.protocol.relay import Relay
 from tests.protocol.test_contract import Row
 

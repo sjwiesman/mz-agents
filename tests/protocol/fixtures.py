@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.session import VERSION, reply
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import VERSION, reply
 from mz_workflows_contracts.rules_pb2 import Add, Amount, Balance, Check, Rule, Rules, Take, Term
 
 OUT = Path(__file__).with_name("frames.txt")

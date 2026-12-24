@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from psycopg import AsyncConnection
 from websockets.asyncio.server import ServerConnection, serve
 
-from mz_workflows.protocol.session import VERSION, ProtocolError, decode
+from mz_workflows_contracts.protocol.session import VERSION, ProtocolError, decode
 
 from .bridge import Cut, cuts, publish
 from .codec import Change, Update, checked

@@ -120,7 +120,7 @@ One runtime consumes the ordering feed and dispatches each authorized operation 
 
 The [review demo](../examples/workflows/reviews/demo.py) uses a ticket per immutable edition. The review service publishes assignments and votes in a shared order per ticket. Each assignment’s position is its generation. A vote carries both its own position and the generation the voter saw. Escalation inserts another assignment with a new generation and deadline. The [reminder workflow](../examples/workflows/reviews/app.py) sleeps until the current deadline and commits once for that generation. Reassignment or closure can suppress a pending notification. A message already admitted may still arrive.
 
-Keep the reminder deadline in the driver as RFC 3339 text with a complete offset, such as `2030-01-01T00:00:00Z`. The worker decodes it to a timezone-aware Python datetime for `sleep_until`. The action payload contains only the ticket, generation and reviewer. The [wire codec](../src/mz_workflows/protocol/framed.py) requires JSON-compatible values here, so encode any timestamp needed by an external provider as text.
+Keep the reminder deadline in the driver as RFC 3339 text with a complete offset, such as `2030-01-01T00:00:00Z`. The worker decodes it to a timezone-aware Python datetime for `sleep_until`. The action payload contains only the ticket, generation and reviewer. The [wire codec](../packages/contracts/src/mz_workflows_contracts/protocol/framed.py) requires JSON-compatible values here, so encode any timestamp needed by an external provider as text.
 
 ```sql
 SELECT ticket, generation, remind_at

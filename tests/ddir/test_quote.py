@@ -9,11 +9,11 @@ from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
 from mz_workflows import App, Ctx
-from mz_workflows.runtime.bridge import Cut, cuts
-from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.deployment import install, load, registration
-from mz_workflows.runtime.engine import listen
 from mz_workflows.sdk import worker
+from mz_workflows_runtime.bridge import Cut, cuts
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.deployment import install, load, registration
+from mz_workflows_runtime.engine import listen
 from tests.reference.db import scratch
 
 
@@ -221,8 +221,8 @@ def test_disconnect_discards_staged_facts(mz):
     from websockets.asyncio.client import connect
     from websockets.exceptions import ConnectionClosed
 
-    from mz_workflows.protocol import runtime_pb2 as pb
-    from mz_workflows.protocol.session import MAX_BATCH, VERSION, decode, reply
+    from mz_workflows_contracts.protocol import runtime_pb2 as pb
+    from mz_workflows_contracts.protocol.session import MAX_BATCH, VERSION, decode, reply
 
     async def run():
         app = quotes([])

@@ -4,12 +4,12 @@ import asyncio
 
 import pytest
 
-from mz_workflows.runtime import waits
-from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.engine import INPUTS, program
-from mz_workflows.runtime.inputs import COMMIT, MAINTAIN, OBSERVE, AssignmentId
-from mz_workflows.runtime.providers import Answer
-from mz_workflows.runtime.server import ServerError, server
+from mz_workflows_runtime import waits
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.engine import INPUTS, program
+from mz_workflows_runtime.inputs import COMMIT, MAINTAIN, OBSERVE, AssignmentId
+from mz_workflows_runtime.providers import Answer
+from mz_workflows_runtime.server import ServerError, server
 
 # Inject index entries directly, avoiding unrelated workflow and settlement state.
 PRODUCER = (

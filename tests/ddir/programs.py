@@ -6,7 +6,7 @@ winning values as well as versions. The guards run the installed resolver by its
 
 from pathlib import Path
 
-from mz_workflows.runtime.programs import DEFINITIONS, PARTS, source
+from mz_workflows_runtime.programs import DEFINITIONS, PARTS, source
 
 ROOT = Path(__file__).parent
 GENERAL = source("types") + (ROOT / "general.ddp").read_text()

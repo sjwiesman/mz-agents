@@ -6,11 +6,12 @@ from random import Random
 
 import pytest
 
-from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.runtime import inputs
-from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.engine import dispatch
-from mz_workflows.runtime.inputs import (
+from mz_workflows.sdk.app import App
+from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_runtime import inputs
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.engine import dispatch
+from mz_workflows_runtime.inputs import (
     COMMIT,
     MAINTAIN,
     AssignmentId,
@@ -22,9 +23,8 @@ from mz_workflows.runtime.inputs import (
     RuleInput,
     Slot,
 )
-from mz_workflows.runtime.providers import History
-from mz_workflows.runtime.server import pulse, server
-from mz_workflows.sdk.app import App
+from mz_workflows_runtime.providers import History
+from mz_workflows_runtime.server import pulse, server
 from tests.ddir.programs import INPUTS, program
 from tests.rules import call_policy
 

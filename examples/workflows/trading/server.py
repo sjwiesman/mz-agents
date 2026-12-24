@@ -14,8 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
-from mz_workflows.runtime.maintenance import maintain
-from mz_workflows.runtime.prefix import append, connect
+from mz_workflows_runtime.maintenance import maintain
+from mz_workflows_runtime.prefix import append, connect
 
 WEB = Path(__file__).with_name("web")
 INTERVAL = 5

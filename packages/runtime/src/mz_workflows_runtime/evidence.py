@@ -3,11 +3,11 @@
 import json
 from typing import Any, NamedTuple
 
-from mz_workflows.protocol import runtime_pb2 as pb
-from mz_workflows.protocol.session import ProtocolError
 from mz_workflows_contracts import ContractError, decode, digest, dumps, identify
 from mz_workflows_contracts.application import MAX_NUMBER
 from mz_workflows_contracts.application_pb2 import Allocation, Decision, Function, Observable, Provider, View
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_contracts.schema_pb2 import Schema
 from mz_workflows_contracts.values import alternatives, definitions, only

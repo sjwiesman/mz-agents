@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from examples.sandbox import sandbox
 from mz_workflows import App, Ctx, Live
-from mz_workflows.runtime import engine
+from mz_workflows_runtime import engine
 from tests.ddir import programs as direct
 from tests.ddir.test_quote import Order
 
@@ -217,9 +217,9 @@ def test_commit_refusal_is_shared(mz):
 
 def test_receipt_visibility():
     """A fresh lookup and a saved dependency see the same exact receipt."""
-    from mz_workflows.runtime.codec import Update
-    from mz_workflows.runtime.inputs import COMMIT, MAINTAIN, OBSERVE, PROMOTE
-    from mz_workflows.runtime.server import pulse, server
+    from mz_workflows_runtime.codec import Update
+    from mz_workflows_runtime.inputs import COMMIT, MAINTAIN, OBSERVE, PROMOTE
+    from mz_workflows_runtime.server import pulse, server
 
     # Inject independent records and readers at the two sides of the
     # visibility join so a worker never has to race a real provider.
@@ -316,8 +316,8 @@ let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) -
 
 def test_count_overlapping_purchase():
     """A late sample cannot clear a purchase settled after sampling began."""
-    from mz_workflows.runtime.codec import Update
-    from mz_workflows.runtime.server import pulse, server
+    from mz_workflows_runtime.codec import Update
+    from mz_workflows_runtime.server import pulse, server
 
     program = (
         direct.program(1)
@@ -353,10 +353,10 @@ output "supply" = sampled;
 def test_invalid_reply_cannot_settle(operation, usage, error):
     from unittest.mock import AsyncMock
 
-    from mz_workflows.protocol import runtime_pb2 as pb
-    from mz_workflows.protocol.session import ProtocolError
-    from mz_workflows.runtime.deployment import load
-    from mz_workflows.runtime.inputs import OBSERVE, AssignmentId, Authorize, Command, Service, Slot
+    from mz_workflows_contracts.protocol import runtime_pb2 as pb
+    from mz_workflows_contracts.protocol.session import ProtocolError
+    from mz_workflows_runtime.deployment import load
+    from mz_workflows_runtime.inputs import OBSERVE, AssignmentId, Authorize, Command, Service, Slot
 
     async def run():
         app = App("meter")

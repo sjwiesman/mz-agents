@@ -9,9 +9,9 @@ from pydantic import BaseModel
 from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
 from mz_workflows import App, Ctx, Live, Proposal, ReadCtx, Review, wait_for
-from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.server import server
 from mz_workflows.sdk import worker
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.server import server
 from tests.ddir.desk import drive
 from tests.ddir.programs import INPUTS, program
 from tests.ddir.test_quote import Order, Rate, running, wait
@@ -380,7 +380,7 @@ def test_local_saga_returns_only_its_own_units(mz):
 
 def test_source_projections(mz):
     """A live field is a fact only while it holds an integer JSON number in range."""
-    from mz_workflows.runtime.deployment import install
+    from mz_workflows_runtime.deployment import install
     from tests.reference.db import scratch
     from tests.sdk.test_resolution import Item
 

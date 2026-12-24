@@ -12,9 +12,9 @@ from mz_workflows import ActionCtx, App, Continue, Ctx, Saga
 from mz_workflows.agents import Limits, Reply, Request
 from mz_workflows.agents.agent import Inputs, State, Steps
 from mz_workflows.agents.testing import Scripted, answer
-from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.worker import call_provider, evaluate, inquire, perform
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
 
 NOON = datetime(2026, 12, 24, 12, tzinfo=UTC)
 

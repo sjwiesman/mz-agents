@@ -2,9 +2,9 @@
 
 import asyncio
 
-from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.engine import INPUTS, LOOKUPS, TAILS, program
-from mz_workflows.runtime.server import ServerError, pulse, server
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.engine import INPUTS, LOOKUPS, TAILS, program
+from mz_workflows_runtime.server import ServerError, pulse, server
 from scripts.compare_runtime import resident_kib
 
 

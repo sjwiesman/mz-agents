@@ -11,11 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, Valid
 
 from mz_workflows.agents.model import Call, Exchange, Model, Request, Result, Stopped, ToolSpec
 from mz_workflows.agents.tools import PROPOSED, UNKNOWN, Effect, Effects, Tool, ToolError, content, grants, identity
-from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.app import Action, Compute, EffectFailed, EffectUnknown, View, Workflow, encode
 from mz_workflows.sdk.loops import Continue, Iteration, Stop, build
 from mz_workflows.sdk.policy import ObservationFailed
 from mz_workflows.sdk.worker import Ctx
+from mz_workflows_contracts.protocol.session import ProtocolError
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App
