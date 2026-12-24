@@ -308,7 +308,7 @@ def test_step_and_reactive_call_at_stalled_pin(warm):
     orders = app.view("orders", "id", Order)
     rates = app.view("rates", "zone", Rate)
 
-    @app.helper(uses=[rates])
+    @app.compute(uses=[rates])
     async def rate(ctx: HelperCtx, zone: str) -> int:
         found = ctx.read(rates, zone)
         assert found

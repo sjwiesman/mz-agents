@@ -61,7 +61,7 @@ def test_registration():
     with pytest.raises(ValueError, match="direct view"):
         live.decision(over=live.views["app.pages"], uses=[producer])(other)
 
-    @app.helper()
+    @app.compute()
     async def helper(ctx) -> int:
         return 1
 

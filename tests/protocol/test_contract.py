@@ -44,7 +44,7 @@ def test_reject_forged_evidence() -> None:
     app = App("test")
     view = app.view("a.v", "id", Row)
 
-    @app.helper(uses=[view])
+    @app.compute(uses=[view])
     async def helper(ctx: HelperCtx, n: int) -> bool:
         return n > 0
 
@@ -112,7 +112,7 @@ def test_nested_helpers_cannot_declare_writes() -> None:
     async def forbidden(target: str) -> str:
         return "sent"
 
-    @app.helper()
+    @app.compute()
     async def unsafe(ctx) -> bool:
         ctx.commit(forbidden, "key")
         return True
@@ -196,7 +196,7 @@ def test_private_observations_and_seal_handles():
     async def price(tenant: str) -> int:
         return 1
 
-    @app.helper(uses=[price])
+    @app.compute(uses=[price])
     async def private(ctx: HelperCtx, tenant: str) -> int:
         return await ctx.call(price, tenant)
 

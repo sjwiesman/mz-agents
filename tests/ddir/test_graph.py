@@ -15,7 +15,7 @@ def test_cutoff_and_output_read(mz):
         rates = app.view("app.rates", "zone", Rate)
         calls = []
 
-        @app.helper(uses=[rates])
+        @app.compute(uses=[rates])
         async def low(ctx: HelperCtx, zone: str) -> bool:
             calls.append("low")
             rate = ctx.read(rates, zone)
@@ -56,7 +56,7 @@ def test_step_and_live_use(mz):
         orders = app.view("app.orders", "id", Order)
         rates = app.view("app.rates", "zone", Rate)
 
-        @app.helper(uses=[rates])
+        @app.compute(uses=[rates])
         async def rate(ctx: HelperCtx, zone: str) -> int:
             found = ctx.read(rates, zone)
             assert found
@@ -132,7 +132,7 @@ def test_blocked_child_and_driver_switch(mz):
         rates = app.view("app.rates", "zone", Rate)
         calls = []
 
-        @app.helper(uses=[rates])
+        @app.compute(uses=[rates])
         async def price(ctx: HelperCtx, zone: str) -> int:
             calls.append(zone)
             found = ctx.read(rates, zone)

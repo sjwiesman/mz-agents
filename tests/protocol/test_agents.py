@@ -316,9 +316,9 @@ def test_registration():
             return (await ctx.call(acting, ticket, "")).output.approved
 
     with pytest.raises(ValueError, match="only a workflow"):
-        app.helper(uses=[acting])
+        app.compute(uses=[acting])
 
-    @app.helper(uses=[reading])
+    @app.compute(uses=[reading])
     async def ask(ctx: HelperCtx, ticket: Ticket) -> bool:
         return (await ctx.call(reading, ticket, "")).output.approved
 

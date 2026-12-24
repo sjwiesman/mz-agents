@@ -119,7 +119,7 @@ def test_local_grants_and_guard_coverage():
     async def quote(item: str) -> int:
         return 1
 
-    @app.helper(uses=[quote])
+    @app.compute(uses=[quote])
     async def cost(ctx: HelperCtx, key: str) -> int:
         return await ctx.call(quote, key)
 

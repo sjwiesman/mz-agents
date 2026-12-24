@@ -54,7 +54,8 @@ What to declare:
     app.action        a call to a service that changes something
     app.allocation    something the engine sets aside itself, such as stock or credit
     app.pool          something that can run out. app.counter counts without a limit
-    app.helper        read-only logic to share. app.loop repeats a step over many rows
+    app.compute       read-only logic to share
+    app.loop          a step to repeat over many rows, so that a change reruns only some of them
     app.saga          commits that are reversed in turn if a later one is refused
     app.agent         a workflow whose steps a model chooses. See mz_workflows.agents
 
@@ -91,10 +92,10 @@ from mz_workflows.sdk.app import (
     Action,
     ActionCtx,
     App,
+    Compute,
     Decision,
     EffectFailed,
     EffectUnknown,
-    Helper,
     Live,
     Loop,
     Page,
@@ -112,6 +113,7 @@ __all__ = [
     "App",
     "Blocked",
     "Compensated",
+    "Compute",
     "Continue",
     "Counter",
     "Ctx",
@@ -119,7 +121,6 @@ __all__ = [
     "EffectFailed",
     "EffectHandle",
     "EffectUnknown",
-    "Helper",
     "HelperCtx",
     "Iteration",
     "Live",

@@ -17,11 +17,11 @@ from mz_workflows.sdk.app import (
     Action,
     ActionCtx,
     App,
+    Compute,
     Decision,
     EffectFailed,
     EffectUnknown,
     Function,
-    Helper,
     Loop,
     View,
     Workflow,
@@ -179,7 +179,7 @@ class Batch:
 class ReadCtx:
     """What every function can do: read.
 
-    A decision takes this. So can a helper, a loop or a tool that only reads rows. HelperCtx adds
+    A decision takes this. So can a compute, a loop or a tool that only reads rows. HelperCtx adds
     calls, and Ctx adds changes. Ask for the smallest one that does the job.
     """
 
@@ -249,7 +249,7 @@ class ReadCtx:
 
 
 class HelperCtx(ReadCtx):
-    """What a helper or a read-only loop can do: read, call and repeat.
+    """What a compute or a read-only loop can do: read, call and repeat.
 
     A workflow can do all of this too, through Ctx.
     """
@@ -267,17 +267,17 @@ class HelperCtx(ReadCtx):
             raise ProtocolError("a decision cannot depend on the clock")
         return self._read_at
 
-    def call[**P, R](self, fn: Helper[P, R] | Observable[P, R], *args: P.args, **kwargs: P.kwargs) -> Awaitable[R]:
-        """Ask a helper, an observable or an agent, and follow its answer.
+    def call[**P, R](self, fn: Compute[P, R] | Observable[P, R], *args: P.args, **kwargs: P.kwargs) -> Awaitable[R]:
+        """Ask a compute, an observable or an agent, and follow its answer.
 
             rate = await ctx.call(exchange_rate, "EUR")
 
         List it in uses= and pass arguments by position. The function runs again when the answer
         changes. Equal calls within one workflow row share an answer. Rows do not share answers.
-        Use ctx.freeze to keep the first answer of a helper.
+        Use ctx.freeze to keep the first answer of a compute.
 
         An observable starts once it is awaited. Pass several to ctx.all to ask them at once. Await
-        helpers and agents one at a time.
+        computes and agents one at a time.
 
         Raises:
             ObservationFailed: The observable has no answer to give. Asking again does not help. Catch
@@ -307,7 +307,7 @@ class HelperCtx(ReadCtx):
         queries = {}
         for h in handles:
             if not isinstance(h, EffectHandle):
-                raise TypeError("ctx.all takes observables and actions. Await helpers and agents one at a time")
+                raise TypeError("ctx.all takes observables and actions. Await computes and agents one at a time")
             if h.ctx is not self:
                 raise ProtocolError("handle belongs to a different execution")
             if h.answer:
@@ -402,14 +402,14 @@ class Ctx(HelperCtx):
 
         ctx.maintain       hold something for as long as this asks for it
         ctx.commit         do something once and keep it
-        ctx.freeze         keep the first answer of a helper
+        ctx.freeze         keep the first answer of a compute
         ctx.sleep_until    go on at a later time
     """
 
     access: ClassVar[int] = 2
 
-    async def freeze[**P, R](self, fn: Helper[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
-        """Ask a helper or a read-only agent once and keep its first answer for this row.
+    async def freeze[**P, R](self, fn: Compute[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+        """Ask a compute or a read-only agent once and keep its first answer for this row.
 
             enough = await ctx.freeze(received, order.id, order.units)
 
@@ -417,13 +417,13 @@ class Ctx(HelperCtx):
         belongs to these exact arguments, so add a revision to the arguments to ask again. It survives
         if the row goes away and comes back.
 
-        To freeze an observable, wrap it in a helper. Read permissions and other things that must be
+        To freeze an observable, wrap it in a compute. Read permissions and other things that must be
         current outside the frozen call.
         """
         if kwargs:
             raise TypeError("pass arguments by position, so equal calls are equal questions")
         if not self.fn.driver or fn not in self.fn.calls:
-            raise ProtocolError("freeze needs a workflow and a helper or read-only agent listed in uses=")
+            raise ProtocolError("freeze needs a workflow and a compute or read-only agent listed in uses=")
         return await self._call(fn, args, step=True)
 
     def maintain[T, R](

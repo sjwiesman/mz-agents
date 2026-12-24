@@ -88,7 +88,7 @@ async def nest(ctx, i: int, state: int, mode: int) -> Stop[int]:
     return Stop(await ctx.loop(write, init=0, inputs=mode))
 
 
-@restricted.helper(uses=[nest])
+@restricted.compute(uses=[nest])
 async def helper(ctx: HelperCtx, mode: int) -> int:
     return await ctx.loop(nest, init=0, inputs=mode)
 
@@ -132,10 +132,10 @@ def test_a_loop_that_acts_needs_a_workflow():
             return Stop(state)
 
     with pytest.raises(ValueError, match="only a workflow"):
-        acting.helper(uses=[acts])
+        acting.compute(uses=[acts])
     with pytest.raises(ValueError, match="more access"):
 
-        @acting.helper()  # ty: ignore[invalid-argument-type]
+        @acting.compute()  # ty: ignore[invalid-argument-type]
         async def greedy(ctx: Ctx) -> int:
             return 0
 

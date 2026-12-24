@@ -95,24 +95,24 @@ The [SQL guide and examples](https://github.com/sjwiesman/mz-agents/tree/a63416b
 
 A row in a Materialize view drives an async Python function. Its return is published in an indexed materialized view. Other workflows can read that output, and SQL tracks when the evidence behind it changes.
 
-The SDK supports keyed reads, reactive helpers, incremental loops, frozen answers, external observations, absolute timers and actions with two lifecycles. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. The [runtime](docs/protocol.md#worker-concurrency) streams each invocation under a pinned assignment. DDIR decides which proofs remain valid and which effects may run.
+The SDK supports keyed reads, reactive computes, incremental loops, frozen answers, external observations, absolute timers and actions with two lifecycles. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. The [runtime](docs/protocol.md#worker-concurrency) streams each invocation under a pinned assignment. DDIR decides which proofs remain valid and which effects may run.
 
 **Research scope.** Start one uninterrupted runtime per installation and connect as many stateless workers as needed. Providers must give definitive answers. Runtime failure, replaying a subscription and upgrading a running installation are outside the model.
 
 | Use | Meaning | Available in |
 | --- | --- | --- |
 | `ctx.read(source, key)` | A row of a view, or another workflow's result, at the current pin. `None` if absent. | Everything |
-| `await ctx.call(fn, *args)` | The current answer of a helper, observable or agent | Helpers, loops, workflows |
-| `await ctx.loop(fn, init=, inputs=)` | The final state of a loop | Helpers, loops, workflows |
-| `await ctx.all(...)` | Several answers or receipts at once | Helpers, loops, workflows |
+| `await ctx.call(fn, *args)` | The current answer of a compute, observable or agent | Computes, loops, workflows |
+| `await ctx.loop(fn, init=, inputs=)` | The final state of a loop | Computes, loops, workflows |
+| `await ctx.all(...)` | Several answers or receipts at once | Computes, loops, workflows |
 | `await ctx.freeze(fn, *args)` | The first valid answer, kept from then on | Workflows |
 | `await ctx.maintain(action, target)` | True for as long as the workflow says so | Workflows |
 | `await ctx.commit(action, target)` | Done once, for good | Workflows |
 | `await ctx.sleep_until(when)` | Publish the reached declarations and wake at a deadline | Workflows |
 
-**The type of `ctx` says what a function may do.** `ReadCtx` has `read`. `HelperCtx` adds `call`, `loop` and `all`. `Ctx` adds the rest. A helper that asks for `Ctx` fails registration.
+**The type of `ctx` says what a function may do.** `ReadCtx` has `read`. `HelperCtx` adds `call`, `loop` and `all`. `Ctx` adds the rest. A compute that asks for `Ctx` fails registration.
 
-**`uses=` lists everything a function reads**, including views, helpers, observables, loops, agents and other workflows. A helper brings what it uses itself. `maintain=` and `commit=` list actions. They never pass from one function to another, so the header of a workflow names everything it can change.
+**`uses=` lists everything a function reads**, including views, computes, observables, loops, agents and other workflows. A compute brings what it uses itself. `maintain=` and `commit=` list actions. They never pass from one function to another, so the header of a workflow names everything it can change.
 
 ## Explore the examples
 
@@ -169,7 +169,7 @@ uv run python -m examples.workflows.invoices.demo
 The [invoice app](examples/workflows/invoices/app.py) reads totals per purchase order. The following functions work with its registered projections.
 
 ```python
-@app.helper(uses=[receipts])
+@app.compute(uses=[receipts])
 async def fully_received(ctx: HelperCtx, po: str, qty: int) -> bool:
     receipt = ctx.read(receipts, po)
     return receipt is not None and receipt.qty >= qty
@@ -187,7 +187,7 @@ async def review(ctx: Ctx, invoice: Invoice) -> str:
     return "short"
 ```
 
-At four units out of ten the invoice is short. Sleeping publishes the hold. Deliver one more unit and only the helper runs. At ten the decision returns `"matched"` and releases the hold. If the invoice stays short until the deadline, the workflow checks permission and awaits a reminder receipt. The demo uses scripted providers and verifies their request log across withdrawal and reappearance.
+At four units out of ten the invoice is short. Sleeping publishes the hold. Deliver one more unit and only the compute runs. At ten the decision returns `"matched"` and releases the hold. If the invoice stays short until the deadline, the workflow checks permission and awaits a reminder receipt. The demo uses scripted providers and verifies their request log across withdrawal and reappearance.
 
 ## Reuse a loop across changes
 
@@ -221,9 +221,9 @@ See the [nested receipt example](https://github.com/sjwiesman/mz-agents/blob/a63
 
 ## Choose which evidence stays live
 
-Use `await ctx.call(fn, *args)` to track a helper independently. Use `await ctx.freeze(fn, *args)` to keep its first validated answer for the workflow key and exact helper call. Both use the same read-only helper registered with `@app.helper`. A frozen answer survives withdrawal and reappearance. Put a business revision in its arguments for a new decision. Always read live authorization and eligibility outside the frozen call.
+Use `await ctx.call(fn, *args)` to track a compute independently. Use `await ctx.freeze(fn, *args)` to keep its first validated answer for the workflow key and exact compute call. Both use the same read-only compute registered with `@app.compute`. A frozen answer survives withdrawal and reappearance. Put a business revision in its arguments for a new decision. Always read live authorization and eligibility outside the frozen call.
 
-Register a read-only provider with `@app.observable`. The worker calls it separately from the pure workflow. A miss suspends the caller. For example, an app with a registered `invoices` view and an async `lookup_rate` provider can use the same helper for a current quote and a frozen quote.
+Register a read-only provider with `@app.observable`. The worker calls it separately from the pure workflow. A miss suspends the caller. For example, an app with a registered `invoices` view and an async `lookup_rate` provider can use the same compute for a current quote and a frozen quote.
 
 ```python
 rates = app.pool("rates", limit=100, window=timedelta(minutes=1))
@@ -238,7 +238,7 @@ async def rate(po: str) -> int:
     return await lookup_rate(po)
 
 
-@app.helper(uses=[rate])
+@app.compute(uses=[rate])
 async def quote(ctx: HelperCtx, po: str) -> int:
     return await ctx.call(rate, po)
 
@@ -289,7 +289,7 @@ def screen(ctx: ReadCtx, orders: OrderPage) -> list[bool]:
 
 Here `ctx.read(screen, order_id)` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The [two-worker example](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_finalize.py) passes its page view definition to `install(db, app, setup=setup)`. The installer runs it after creating `mw.final_outputs` and before binding workflow inputs.
 
-Keep decisions pure. They can use the driver, direct view reads, other final results and ordinary deterministic Python. Put timers, helpers, incremental loops, observations and actions in other workflows. A plain decision uses nothing shared. Give it [rules](#decide-against-shared-balances) when the decision and what it takes must win together.
+Keep decisions pure. They can use the driver, direct view reads, other final results and ordinary deterministic Python. Put timers, computes, incremental loops, observations and actions in other workflows. A plain decision uses nothing shared. Give it [rules](#decide-against-shared-balances) when the decision and what it takes must win together.
 
 ## Declare actions
 
@@ -337,7 +337,7 @@ A permanent resource cannot be demoted, automatically released or changed. A mis
 
 **Await when you need the receipt.** Only explicitly awaited requests can start before a return or future timer. A later accepted decision omitting an awaited maintain still requests cleanup. An admitted commit survives omission. Failure during a replacement preserves applied resources, including any acquired by earlier awaits.
 
-Use `await ctx.all(a, b, a)` for independent observation and action handles. The SDK fetches each distinct answer once at the same timestamp and preserves argument order. It returns a tuple or raises the first definitive refusal in argument order after all answers arrive. A refusal leaves successful siblings in place. Use sequential awaits when a result determines whether another action may proceed. Helpers can only read.
+Use `await ctx.all(a, b, a)` for independent observation and action handles. The SDK fetches each distinct answer once at the same timestamp and preserves argument order. It returns a tuple or raises the first definitive refusal in argument order after all answers arrive. A refusal leaves successful siblings in place. Use sequential awaits when a result determines whether another action may proceed. Computes can only read.
 
 Pass an absolute timezone-aware datetime to `sleep_until`. Materialize wakes the workflow at the deadline or when its evidence changes. A future timer publishes declarations without producing a return value. A previous return stays visible for reporting with `valid = false`.
 
@@ -417,7 +417,7 @@ If several workflows want the same key, one of them gets it. A request that cann
 
 A lower limit can leave a pool overdrawn. Existing holds remain valid, and a hold can still shrink or end. An allocation keeps what it takes, so it cannot use `pool.add`, `otherwise`, `estimate`, a window or a reusable pool.
 
-Allocation workflows can use direct view reads, loops, helpers, ordinary provider actions and nonexpiring observations. They can read the results of decisions. Registration rejects dependencies on revisable workflow outputs or expiring observations, including through helpers.
+Allocation workflows can use direct view reads, loops, computes, ordinary provider actions and nonexpiring observations. They can read the results of decisions. Registration rejects dependencies on revisable workflow outputs or expiring observations, including through computes.
 
 Use one allocation for an atomic group. Independent `ctx.all` siblings can succeed separately. If shipping depends on a reservation, await it first. In a saga an owned allocation has automatic compensation. Give each reversible stage its own immutable business key. A reused receipt confers no right to release another command's stock.
 
@@ -723,7 +723,7 @@ An agent publishes a `Run`. It has `output`, `stopped` and `proposed(action)`.
 
 ### Run an agent from your own code
 
-Pass `case=` instead of `over=`, and run it with `ctx.call(agent, case, prompt)` from a workflow that lists it in `uses=`. If its tools act, that workflow lists their actions too. An agent that only reads or proposes also works in helpers and with `ctx.freeze`.
+Pass `case=` instead of `over=`, and run it with `ctx.call(agent, case, prompt)` from a workflow that lists it in `uses=`. If its tools act, that workflow lists their actions too. An agent that only reads or proposes also works in computes and with `ctx.freeze`.
 
 ### Let an agent delegate to another
 
@@ -787,7 +787,7 @@ claude = app.model("claude", Claude("claude-opus-5-6", effort="medium", max_toke
 
 ## Run an application
 
-Create an `App` with a unique build ID. Change it whenever code or configuration changes. Register each input with a schema-qualified name, a stable non-null text key and a Pydantic model describing the projected columns. Register helpers and upstream workflows before their callers, and list them in `uses=`. Give every function typed positional arguments and a return annotation.
+Create an `App` with a unique build ID. Change it whenever code or configuration changes. Register each input with a schema-qualified name, a stable non-null text key and a Pydantic model describing the projected columns. Register computes and upstream workflows before their callers, and list them in `uses=`. Give every function typed positional arguments and a return annotation.
 
 Install in a fresh database containing the application views. Installation owns a new `mw` schema. Run one runtime and one worker for that database in separate terminals. Replace `my_app:app` with an importable module and attribute.
 
@@ -799,7 +799,7 @@ uv run python -m mz_workflows.cli serve my_app:app
 
 Use `run my_app:app --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
 
-Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Doc comments are not part of the manifest, except the text an agent's model reads: tool docstrings and the output schema. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and helpers free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all helper inputs explicitly.
+Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must match the installed manifest. Doc comments are not part of the manifest, except the text an agent's model reads: tool docstrings and the output schema. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and computes free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all compute inputs explicitly.
 
 ```sql
 SELECT workflow, row_key, value FROM mw.workflow_outputs;

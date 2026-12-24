@@ -438,8 +438,8 @@ class Function:
         return self.args.validate_json(raw, strict=True)
 
 
-class Helper[**P, R](Function):
-    """What app.helper returns. Ask it with ctx.call or ctx.freeze."""
+class Compute[**P, R](Function):
+    """What app.compute returns. Ask it with ctx.call or ctx.freeze."""
 
     if TYPE_CHECKING:
         body: Callable[Concatenate[Any, P], Awaitable[R]]
@@ -488,7 +488,7 @@ class App:
 
         app = App("build-1")
 
-    Declare views first, then pools and actions, then helpers and loops, and then the workflows that
+    Declare views first, then pools and actions, then computes and loops, and then the workflows that
     use them. Each declaration returns an object. Pass that object to uses=, maintain=, commit= and
     ctx, and not its name.
 
@@ -784,7 +784,7 @@ class App:
                 except bank.UnknownCurrency as exc:
                     raise ObservationFailed(str(exc)) from exc
 
-        Workflows and helpers ask it with ctx.call. Each workflow row keeps its own answer for the same
+        Workflows and computes ask it with ctx.call. Each workflow row keeps its own answer for the same
         arguments. To share one answer, let a workflow over the shared keys ask, and read its result.
 
         The handler runs in a worker. It takes and returns typed values.
@@ -923,8 +923,8 @@ class App:
 
         Args:
             over: The view whose rows start it.
-            uses: Every view, workflow, decision, helper, observable, loop and agent the body reads or
-                calls. What a helper uses comes with it.
+            uses: Every view, workflow, decision, compute, observable, loop and agent the body reads or
+                calls. What a compute uses comes with it.
             maintain: Every action that the body, its acting loops and its acting agents can hold.
             commit: Every action that they can commit.
         """
@@ -1013,12 +1013,12 @@ class App:
 
         return register_saga(self, over, tuple(actions))
 
-    def helper[**P, R](
+    def compute[**P, R](
         self, *, uses: Iterable[Use] = ()
-    ) -> Callable[[Callable[Concatenate[HelperCtx, P], Awaitable[R]]], Helper[P, R]]:
+    ) -> Callable[[Callable[Concatenate[HelperCtx, P], Awaitable[R]]], Compute[P, R]]:
         """Register read-only logic that several functions share.
 
-            @app.helper(uses=[receipts])
+            @app.compute(uses=[receipts])
             async def received(ctx: HelperCtx, order: str, units: int) -> bool:
                 receipt = ctx.read(receipts, order)
                 return receipt is not None and receipt.units >= units
@@ -1028,9 +1028,9 @@ class App:
         answer.
 
         It is async, takes HelperCtx and typed arguments, and lists what it reads in uses=. The caller
-        lists only the helper.
+        lists only the compute.
         """
-        return self._register(Helper, None, uses)
+        return self._register(Compute, None, uses)
 
     def loop[C, S, I](
         self, *, uses: Iterable[Use] = ()
@@ -1044,7 +1044,7 @@ class App:
                     return Stop(total)
                 return Continue(total + page.count)
 
-        List the loop in uses= of the workflow or helper, and run it there with
+        List the loop in uses= of the workflow or compute, and run it there with
         await ctx.loop(add_page, init=0, inputs=job.id). A plain Python loop is fine for a few
         rows, but it reads all of them again after every change.
 
@@ -1369,7 +1369,7 @@ class App:
                 if isinstance(view, Function) and view.final:
                     continue
                 if not isinstance(view, View):
-                    raise ValueError("allocations require direct views or final outputs, including in helpers")
+                    raise ValueError("allocations require direct views or final outputs, including in computes")
                 sources.add(view.name)
             if any(obs.ttl_ms is not None for obs in fn.observes):
                 raise ValueError("allocations cannot depend on expiring observations")

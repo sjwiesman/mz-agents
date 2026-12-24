@@ -13,7 +13,7 @@ from mz_workflows.agents.model import Call, Exchange, Model, Request, Result, St
 from mz_workflows.agents.tools import PROPOSED, UNKNOWN, Effect, Effects, Tool, ToolError, content, grants, identity
 from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
-from mz_workflows.sdk.app import Action, EffectFailed, EffectUnknown, Helper, Loop, View, Workflow, encode
+from mz_workflows.sdk.app import Action, Compute, EffectFailed, EffectUnknown, Loop, View, Workflow, encode
 from mz_workflows.sdk.policy import ObservationFailed
 from mz_workflows.sdk.spans import Continue, Iteration, Stop, signature
 from mz_workflows.sdk.worker import Ctx, HelperCtx
@@ -258,12 +258,12 @@ class Steps:
         return f"{PROPOSED} It replaces the earlier proposal for {key}." if replaced else PROPOSED
 
 
-class Agent[B: BaseModel, T: BaseModel](Helper[[B, str], Run[T]]):
+class Agent[B: BaseModel, T: BaseModel](Compute[[B, str], Run[T]]):
     """What app.agent returns when it has case=.
 
         run = await ctx.call(tracer, order, f"Parcel {order.tracking}")
 
-    List it in uses=. If its tools only read or propose, helpers can call it and ctx.freeze can keep
+    List it in uses=. If its tools only read or propose, computes can call it and ctx.freeze can keep
     its answer. If they act, only a workflow or an acting tool can call it, and that one lists the
     actions too.
     """
@@ -333,6 +333,6 @@ def register_agent(
     run.__annotations__ = {"row": subject, "question": str, "return": result}
     if not acts:
         return cast(Agent, app._register(Agent, None, [loop])(run))
-    # A helper only reads, so an agent that acts runs inside the workflow that calls it.
+    # A compute only reads, so an agent that acts runs inside the workflow that calls it.
     types = TypeAdapter(tuple[subject, str])
     return Agent(name, run, None, (), (), (), {}, types, TypeAdapter(result), step=loop)

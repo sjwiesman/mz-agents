@@ -102,7 +102,8 @@ SHOP = {
     "book_van": "@app.action(key=lambda b: b.id)\nasync def book_van(b: Booking) -> str:\n    return b.id\n",
     "tender": "@app.action(key=lambda t: t.load)\nasync def tender(t: Tender) -> str:\n    return t.load\n",
     "exchange_rate": "@app.observable()\nasync def exchange_rate(currency: str) -> int:\n    return 1\n",
-    "received": "@app.helper()\nasync def received(ctx: HelperCtx, order: str, units: int) -> bool:\n    return True\n",
+    "received": "@app.compute()\nasync def received(ctx: HelperCtx, order: str, units: int) -> bool:\n"
+    "    return True\n",
     "add_page": "@app.loop()\nasync def add_page(ctx: HelperCtx, i: int, s: int, job: str) -> Iteration[int]:\n"
     "    return Stop(s)\n",
     "claude": 'claude = app.model("claude", Scripted([]))',

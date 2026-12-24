@@ -52,7 +52,7 @@ async def remind(op: ActionCtx, target: str) -> str:
     return f"sent-{op.key}"
 
 
-@app.helper(uses=[receipts])
+@app.compute(uses=[receipts])
 async def fully_received(ctx: HelperCtx, po: str, qty: int) -> bool:
     receipt = ctx.read(receipts, po)
     return receipt is not None and receipt.qty >= qty

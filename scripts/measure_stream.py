@@ -22,7 +22,7 @@ app = App("siblings")
 rows = app.view("app.rows", "id", Row)
 
 
-@app.helper()
+@app.compute()
 async def child(ctx: HelperCtx, key: int) -> bool:
     return True
 
