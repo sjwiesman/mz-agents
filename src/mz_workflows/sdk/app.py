@@ -64,6 +64,28 @@ def encode(schema: TypeAdapter[Any], value: Any) -> str:
     return raw.decode()
 
 
+def shape(of: TypeAdapter[Any] | type[BaseModel]) -> Any:
+    """The JSON schema without its descriptions, so that rewording a docstring is not a new deployment."""
+    return undescribed(of.json_schema() if isinstance(of, TypeAdapter) else of.model_json_schema())
+
+
+def undescribed(schema: Any) -> Any:
+    if isinstance(schema, list):
+        return [undescribed(part) for part in schema]
+    if not isinstance(schema, dict):
+        return schema
+    kept = {}
+    for key, value in schema.items():
+        if key in ("properties", "patternProperties", "$defs"):
+            # The keys inside are names of fields and models. A field can be called description.
+            kept[key] = {name: undescribed(part) for name, part in value.items()}
+        elif key in ("const", "default", "enum", "examples", "discriminator"):
+            kept[key] = value
+        elif key != "description":
+            kept[key] = undescribed(value)
+    return kept
+
+
 @dataclass(frozen=True)
 class View[M: BaseModel]:
     name: str
@@ -252,7 +274,7 @@ class Loop[S, I]:
     def contract(self) -> list:
         """What the runtime and its workers must agree on."""
         signature = getattr(self.body, "signature", None)
-        return [self.name, self.state.json_schema(), self.inputs.json_schema(), signature]
+        return [self.name, shape(self.state), shape(self.inputs), signature]
 
 
 @dataclass
@@ -1017,9 +1039,7 @@ class App:
 
     @property
     def manifest(self) -> str:
-        views = [
-            [v.name, v.key, v.model.model_json_schema(), v.readiness, v.fields] for _, v in sorted(self.views.items())
-        ]
+        views = [[v.name, v.key, shape(v.model), v.readiness, v.fields] for _, v in sorted(self.views.items())]
         functions = [
             [
                 f.name,
@@ -1030,11 +1050,11 @@ class App:
                 sorted(a.name for a in f.committed),
                 sorted(o.name for o in f.observes),
                 [
-                    [k, t.state.json_schema(), t.inputs.json_schema(), getattr(t.body, "signature", None)]
+                    [k, shape(t.state), shape(t.inputs), getattr(t.body, "signature", None)]
                     for k, t in sorted(f.loops.items())
                 ],
-                f.args.json_schema(),
-                f.result.json_schema(),
+                shape(f.args),
+                shape(f.result),
             ]
             for _, f in sorted(self.functions.items())
         ]
@@ -1043,8 +1063,8 @@ class App:
                 a.name,
                 [bool(a.updater), bool(a.remover), bool(a.compensator), a.lookup_ms],
                 a.inverse_of.name if a.inverse_of else None,
-                a.payload.json_schema(),
-                a.result.json_schema(),
+                shape(a.payload),
+                shape(a.result),
                 a.timeout_ms,
                 a.rules.signature,
             ]
@@ -1056,8 +1076,8 @@ class App:
                 o.version,
                 o.ttl_ms,
                 o.timeout_ms,
-                o.args.json_schema(),
-                o.result.json_schema(),
+                shape(o.args),
+                shape(o.result),
                 o.rules.signature,
             ]
             for _, o in sorted(self.observables.items())

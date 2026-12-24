@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from mz_workflows import App, Ctx, EffectFailed, EffectUnknown, HelperCtx, ObservationFailed, ReadCtx
 from mz_workflows.agents import AgentStopped, Limits, Reply, Request, Run, ToolError
@@ -349,3 +349,34 @@ def test_settings_and_tools_are_part_of_the_manifest():
 
     assert build() == build()
     assert len({build(), build(instructions="b"), build(version="2"), build(turns=4)}) == 4
+
+
+def test_only_text_that_a_model_reads_is_part_of_the_manifest():
+    def build(row="a", output="a", tool="a"):
+        class Case(BaseModel):
+            id: str
+            text: str = Field(description=row)
+
+        class Note(BaseModel):
+            text: str
+
+        async def look(ctx: HelperCtx, case: Case) -> str:
+            return case.text
+
+        Case.__doc__, Note.__doc__, look.__doc__ = row, output, tool
+        Case.model_rebuild(force=True)
+        Note.model_rebuild(force=True)
+        app = App("one")
+        app.agent(
+            "support",
+            over=app.view("app.cases", "id", Case),
+            prompt=lambda case: case.text,
+            model=app.model("model", Scripted([DONE])),
+            output=Note,
+            instructions="a",
+            tools=[app.tool()(look)],
+        )
+        return app.manifest
+
+    assert build() == build(row="b")
+    assert len({build(), build(output="b"), build(tool="b")}) == 3

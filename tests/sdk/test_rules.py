@@ -4,7 +4,7 @@ from datetime import timedelta
 from typing import Annotated
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, create_model
 
 from mz_workflows import App, Live, Place, Proposal, ReadCtx, require, wait_for
 from mz_workflows.sdk.rules import MOST, REFUSE, RELEASE, SIZE, USAGE, Pool, call_policy, decision_policy
@@ -205,6 +205,37 @@ def test_the_manifest_covers_pools_and_places():
             }
         )
         == 4
+    )
+
+
+def test_the_manifest_ignores_docs_and_nothing_else():
+    def build(model):
+        app = App("one")
+        app.view("app.items", "id", model)
+        return app.manifest
+
+    def item(doc, **fields):
+        return create_model("Item", __doc__=doc, id=(str, ...), **fields)
+
+    one, two = (create_model("Part", __doc__=doc, n=(int, ...)) for doc in ("a", "b"))
+    assert build(item("a")) == build(item("b")) == build(item(None))
+    assert build(item("a", x=(int, Field(description="a")))) == build(item("a", x=(int, Field(description="b"))))
+    assert build(item("a", x=(one, ...))) == build(item("a", x=(two, ...)))
+    # A field or a value can be called description too.
+    default = [{"description": text} for text in "ab"]
+    assert (
+        len(
+            {
+                build(item("a")),
+                build(item("a", description=(str, ...))),
+                build(item("a", description=(int, ...))),
+                build(item("a", x=(dict, default[0]))),
+                build(item("a", x=(dict, default[1]))),
+                build(item("a", x=(int, Field(ge=1)))),
+                build(item("a", x=(int, Field(ge=2)))),
+            }
+        )
+        == 7
     )
 
 
