@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from mz_sdk_python import _native
 from mz_sdk_python.declarations import build
-from mz_workflows_host import expansion_pb2, host_pb2  # ty: ignore[import-not-found]
+from mz_workflows_host import expansion_pb2, host_pb2
 
 from mz_workflows_contracts import application_id, schema_pb2
 from mz_workflows_contracts.application import decode_application

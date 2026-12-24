@@ -224,8 +224,15 @@ def test_saga():
         return await saga.commit(charge, order.id)
 
     result = exported(app, "functions", "sell").result
-    # The names say nothing about the constraint, whose repr can differ between processes.
-    assert [found.name for found in result.definitions] == ["Blocked", "Compensated", "Succeeded"]
+    # A portable artifact carries the three variants without names of Python classes.
+    assert not result.definitions
+    tags = [
+        field.type.literal.values[0]
+        for variant in result.root.union.options
+        for field in variant.record.fields
+        if field.name == "status"
+    ]
+    assert sorted(tags) == ['"blocked"', '"compensated"', '"succeeded"']
     assert encode(result, {"status": "succeeded", "value": 1})
     refuses(result, {"status": "succeeded", "value": 0})
     with pytest.raises(ValueError):

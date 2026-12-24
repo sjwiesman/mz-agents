@@ -5,8 +5,8 @@ description = "Reactive Python workflows on Materialize"
 requires-python = ">=3.13"
 dependencies = [
     "greenlet>=3.5.6",
+    "mz-sdk-python",
     "mz-workflows-contracts",
-    "mz-workflows-core",
     "protobuf>=7.35.1",
     "pydantic>=2.12",
     "websockets>=15.0",
@@ -25,6 +25,8 @@ openai = [
 
 [dependency-groups]
 dev = [
+    # The Python core is the reference for the conformance tests. The SDK never imports it.
+    "mz-workflows-core",
     "mz-workflows-runtime",
     "pytest>=8",
     "grpcio-tools>=1.86",
@@ -38,9 +40,10 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.uv.workspace]
-members = ["packages/*"]
+members = ["packages/*", "sdk-core/python"]
 
 [tool.uv.sources]
+mz-sdk-python = { workspace = true }
 mz-workflows-contracts = { workspace = true }
 mz-workflows-core = { workspace = true }
 mz-workflows-runtime = { workspace = true }

@@ -1,6 +1,6 @@
 # Python host
 
-A worker host on the [Rust core](../README.md). It covers workflows and computes that read, call, sleep and commit actions, decisions, and the policies and handlers that these need. The Python SDK in `src/mz_workflows` does not use it.
+A worker host on the [Rust core](../README.md). It covers workflows and computes that read, call, sleep and commit actions, decisions, and the policies and handlers that these need. The [Python SDK](../../src/mz_workflows/) uses this package’s native session, protocol and planning modules behind its async API. The synchronous examples here exercise the same core with declarations that match the Java examples.
 
 From the repository root:
 
@@ -11,7 +11,7 @@ sdk-core/python/ship.sh <artifact-path> <websocket-address> <log-path>
 uv run --locked pytest -q sdk-core/python/tests
 ```
 
-[run.sh](run.sh) serves [pricing.py](example/pricing.py). [ship.sh](ship.sh) serves [shipping_worker.py](example/shipping_worker.py), which adds the operation ID of each booking to the log. Each exits with 0 after the server closes with 1000 or 1001, and with another status after anything else. [stage.py](stage.py) assembles the importable package in `sdk-core/target/python`, which has to be on `PYTHONPATH`. To make a wheel, run `stage.py` and then `maturin build --release` in this directory.
+[run.sh](run.sh) serves [pricing.py](example/pricing.py). [ship.sh](ship.sh) serves [shipping_worker.py](example/shipping_worker.py), which adds the operation ID of each booking to the log. Each exits with 0 after the server closes with 1000 or 1001, and with another status after anything else. [stage.py](stage.py) assembles the importable package in `sdk-core/target/python`, which has to be on `PYTHONPATH`. For normal development, `uv sync --locked` at the repository root builds the native extension directly. Run `scripts/check_wheels.sh` to test installed packages. After changing a host schema, run `uv run --locked python sdk-core/python/stage.py generate` to refresh the generated modules.
 
 ## Export declarations
 

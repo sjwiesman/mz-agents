@@ -111,16 +111,16 @@ def test_delayed_fetch(mz, monkeypatch):
     async def run():
         entered = asyncio.Event()
         release = asyncio.Event()
-        real = worker.evaluate
+        real = worker._job
         calls = []
 
-        async def delayed(app, invoke, exchange, read_at, batch_size):
+        async def delayed(*args):
             if not entered.is_set():
                 entered.set()
                 await release.wait()
-            return await real(app, invoke, exchange, read_at, batch_size)
+            await real(*args)
 
-        monkeypatch.setattr(worker, "evaluate", delayed)
+        monkeypatch.setattr(worker, "_job", delayed)
         async with running(mz, quotes(calls), 2) as db:
             await entered.wait()
             db.execute("UPDATE app.rates SET price=5 WHERE zone='West'")

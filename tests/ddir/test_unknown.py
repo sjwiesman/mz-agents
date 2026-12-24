@@ -149,7 +149,7 @@ def test_a_lost_undo_waits_for_a_person(mz):
             await demo.expect({"claim:A": "West"})
             demo.db.execute("DELETE FROM app.orders")
             await until(
-                demo, "SELECT action_key, target, reason FROM unknown_outcomes", [("West", None, "ConnectionError")]
+                demo, "SELECT action_key, target, reason FROM unknown_outcomes", [("West", None, "the provider failed")]
             )
             demo.db.execute("INSERT INTO app.orders VALUES ('B',1,'West')")
             await demo.expect({})

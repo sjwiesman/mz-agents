@@ -10,7 +10,7 @@ import pytest
 from example.holds import APPLICATION, REQUESTS, RESERVE, Request, holds
 from mz_sdk_python import ActionContext, Context, RequestRejected, Worker
 from mz_sdk_python.declarations import Action, Application, Workflow, build
-from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
+from mz_workflows_host import host_pb2 as pb
 from test_actions import IDLE, drive
 from test_python_host import runtime
 
@@ -56,7 +56,7 @@ def test_how_a_hold_ends(answer: dict[str, Any], end: pb.Input):
     ]
 
 
-def provide(worker: Worker, kind: int, **fields: Any) -> pb.ProviderResult:
+def provide(worker: Worker, kind: pb.RunProvider.Kind, **fields: Any) -> pb.ProviderResult:
     run = pb.RunProvider(
         token=5, kind=kind, name="reserve", timeout_ms=10_000, operation="op-2", owner="hold:r1", key="r1", **fields
     )

@@ -9,7 +9,7 @@ import pytest
 from example.reminders import APPLICATION, reminders
 from mz_sdk_python import Context, EffectRefused, Proposal, ReadContext, RequestRejected, Review, Worker
 from mz_sdk_python.declarations import Action, Application, Decision, Pool, View, Workflow, build
-from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
+from mz_workflows_host import host_pb2 as pb
 from pydantic import BaseModel
 from test_actions import IDLE, REJECTED, drive
 

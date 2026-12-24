@@ -26,6 +26,8 @@ NARROWER = {
 }
 SCALARS = {"null": pb.Type.NULL, "boolean": pb.Type.BOOLEAN, "number": pb.Type.NUMBER}
 FORMATS = {"date-time": pb.Type.TIMESTAMP, "decimal": pb.Type.DECIMAL}
+# The whole core schema of an int, bool or str that nothing customizes.
+PLAIN = ({"type": "int"}, {"type": "bool"}, {"type": "str"})
 
 
 class _Wire(GenerateJsonSchema):
@@ -74,6 +76,23 @@ def wire(of: TypeAdapter[Any], mode: Literal["serialization", "validation"] = "s
     )
     check_schema(schema)
     return schema
+
+
+@lru_cache(maxsize=1024)
+def plain(of: TypeAdapter[Any]) -> bool:
+    """Whether a type is an int, bool or str, or a fixed tuple of these, with nothing added to it.
+
+    Dumping a validated value of such a type changes nothing, except that JSON writes a tuple as a list.
+    A constraint, a serializer or a JSON schema of its own adds a key to the core schema, so only an exact
+    match counts. The config of an adapter is not in the core schema, so a caller still has to validate.
+    """
+    if type(of) is not TypeAdapter:
+        return False
+    core = of.core_schema
+    if core in PLAIN:
+        return True
+    items = core.get("items_schema", [])
+    return core == {"type": "tuple", "items_schema": items} and all(item in PLAIN for item in items)
 
 
 def identity(key: str | tuple[str, ...], target: pb.Schema) -> pb.Identity:

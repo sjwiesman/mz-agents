@@ -14,7 +14,7 @@ import pytest
 from mz_sdk_python import ActionContext, Context, EffectRefused, EffectUnknown, Worker
 from mz_sdk_python.declarations import Action, Pool, Take
 from mz_sdk_python.worker import _Connection
-from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
+from mz_workflows_host import host_pb2 as pb
 from pydantic import BaseModel
 from websockets.exceptions import ConnectionClosedOK
 
@@ -212,7 +212,9 @@ def test_the_caller_cannot_catch_an_error_in_a_policy():
     assert log == []
 
 
-def provide(worker: Worker, kind: int = pb.RunProvider.APPLY, timeout_ms: int = 10_000) -> pb.ProviderResult:
+def provide(
+    worker: Worker, kind: pb.RunProvider.Kind = pb.RunProvider.APPLY, timeout_ms: int = 10_000
+) -> pb.ProviderResult:
     """Run one provider job, and return its only input after the frame."""
     run = pb.RunProvider(
         token=5,

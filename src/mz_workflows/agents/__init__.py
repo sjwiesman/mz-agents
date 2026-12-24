@@ -50,8 +50,9 @@ Import Claude from mz_workflows.agents.anthropic and OpenAI from mz_workflows.ag
 with Scripted from mz_workflows.agents.testing. For another provider, implement Adapter.
 """
 
-from mz_workflows.agents.agent import Agent, AgentStopped, Limits, Proposed, Run
+from mz_workflows.agents.agent import Agent, AgentStopped, Proposed, Run
 from mz_workflows.agents.model import Adapter, Call, Exchange, Model, Reply, Request, Result, Turn
+from mz_workflows.agents.state import Limits
 from mz_workflows.agents.tools import Tool, ToolError
 
 __all__ = [

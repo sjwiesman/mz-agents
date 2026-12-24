@@ -14,7 +14,16 @@ app = quotes([])
 TARGET = "tests.ddir.test_cli:app"
 
 # Importing any of these in a runtime process raises ModuleNotFoundError.
-BLOCKED = ["examples", "greenlet", "mz_workflows", "mz_workflows_core", "pydantic", "tests"]
+BLOCKED = [
+    "examples",
+    "greenlet",
+    "mz_sdk_python",
+    "mz_workflows_host",
+    "mz_workflows",
+    "mz_workflows_core",
+    "pydantic",
+    "tests",
+]
 ISOLATED = f"import sys; sys.modules.update(dict.fromkeys({BLOCKED}))\n"
 RUNTIME = ISOLATED + "import runpy; runpy.run_module('mz_workflows_runtime.cli', run_name='__main__', alter_sys=True)"
 LOAD = """

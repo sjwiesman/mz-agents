@@ -7,7 +7,7 @@ functions and types behind that, and turns exceptions into what the model hears.
 import inspect
 import json
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, get_type_hints
 
@@ -16,17 +16,21 @@ from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationEr
 from mz_workflows.agents.model import ToolSpec
 from mz_workflows.sdk.app import Action, EffectFailed, EffectUnknown, Use, View
 from mz_workflows.sdk.policy import ObservationFailed
-from mz_workflows.sdk.worker import Ctx, EffectHandle
+from mz_workflows.sdk.worker import Ctx, Declined
 from mz_workflows_contracts import dumps
 from mz_workflows_contracts.application_pb2 import Function
-from mz_workflows_core.agent import UNKNOWN
-from mz_workflows_core.events import Enter, Left
-from mz_workflows_core.tools import Declined, Effect
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App
 
 log = logging.getLogger(__name__)
+
+# What the model hears if a tool lets EffectUnknown out. The core has the same words for an unknown
+# outcome that the tool never looked at.
+UNKNOWN = (
+    "Nobody knows yet whether this happened. Do not repeat it or do something else in its place. "
+    "Say in your answer that somebody has to check it."
+)
 
 
 class ToolError(Exception):
@@ -104,24 +108,6 @@ def build_tool(
         description += "\n\nThis proposes a change for review. It does not carry it out."
     spec = ToolSpec(name=name, description=description, parameters=schema)
     return Tool(name, body, spec, parameters, case, contextual, uses, maintain, commit, proposes)
-
-
-class ToolCtx(Ctx):
-    """The context of a step while one of its tools runs."""
-
-    def __init__(self, ctx: Ctx, tool: Function, effects: Mapping[str, Effect]):
-        super().__init__(ctx.driver, Enter(ctx.id, ctx.fn.name, ctx.raw))
-        self.core.enter_tool(self.id, tool, effects)
-
-    def _declare[T, R](self, kind: str, action: Action[T, R], value: T, delay: int | None = None) -> EffectHandle[R]:
-        try:
-            return super()._declare(kind, action, value, delay)
-        except Declined as exc:
-            raise ToolError(str(exc)) from None
-
-    def leave(self) -> Left:
-        """Wait for everything the tool started, however it ended."""
-        return self._settle(self.core.leave_tool(self.id))
 
 
 def scope(app: "App", tool: Tool) -> Function:

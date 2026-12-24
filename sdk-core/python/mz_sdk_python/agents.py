@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from types import GenericAlias
 from typing import TYPE_CHECKING, Any, Literal
 
-from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
+from mz_workflows_host import host_pb2 as pb
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
 
 from mz_workflows_contracts import application_pb2, decode_application, dumps, loads

@@ -16,9 +16,25 @@ build-backend = "maturin"
 
 [tool.maturin]
 module-name = "mz_sdk_python._native"
-# stage.py puts the host code and the generated schema there.
-python-source = "../target/python"
+# mz_workflows_host has the generated modules of sdk-core/proto. stage.py generate writes them.
 python-packages = ["mz_sdk_python", "mz_workflows_host"]
+locked = true
+
+[tool.uv]
+# An editable install has a compiled extension, so a change to the Rust code or its schemas rebuilds it.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "build.rs" },
+    { file = "src/**/*.rs" },
+    { file = "../Cargo.toml" },
+    { file = "../Cargo.lock" },
+    { file = "../core/Cargo.toml" },
+    { file = "../core/build.rs" },
+    { file = "../core/src/**/*.rs" },
+    { file = "../proto/*.proto" },
+    { file = "../../proto/**/*.proto" },
+]
 
 [tool.uv.sources]
-mz-workflows-contracts = { path = "../../packages/contracts" }
+mz-workflows-contracts = { workspace = true }

@@ -10,13 +10,14 @@ import sys
 import time
 from collections import Counter
 from contextlib import ExitStack
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from pydantic import BaseModel
 
 from examples.sandbox import sandbox
 from mz_workflows import App, Continue, Ctx, Iteration, Stop
 from mz_workflows.sdk import worker
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
 
 
 class Order(BaseModel):
@@ -71,22 +72,27 @@ async def main():
                 await asyncio.sleep(0.005)
 
     with ExitStack() as stack:
-        evaluate = worker.evaluate
+        job = worker._job
 
-        async def counted(app, invoke, exchange, *args):
-            if invoke.owner == "quote:slow":
+        async def counted(driver, raw, transport, batch_size):
+            if pb.Frame.FromString(raw).invoke.owner == "quote:slow":
                 stalled.set()
                 await release.wait()
 
-            async def count(request):
-                response = await exchange(request)
-                stats["fetches"] += int(response is not None)
-                stats["payload_bytes"] += request.ByteSize() + (response.ByteSize() if response is not None else 0)
+            async def send(message):
+                await transport.send(message)
+                # The size is 0 for the finish, which has no batch.
+                stats["payload_bytes"] += pb.Frame.FromString(message).batch.ByteSize()
+
+            async def recv():
+                response = await transport.recv()
+                stats["fetches"] += 1
+                stats["payload_bytes"] += len(response)
                 return response
 
-            return await evaluate(app, invoke, count, *args)
+            await job(driver, raw, Mock(send=send, recv=recv), batch_size)
 
-        stack.enter_context(patch.object(worker, "evaluate", counted))
+        stack.enter_context(patch.object(worker, "_job", counted))
         # The sandbox of each checkout imports its own engine. Both can be installed in this environment.
         ddir = "mz_workflows_runtime" in sys.modules
         if ddir:

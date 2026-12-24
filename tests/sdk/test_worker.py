@@ -151,9 +151,9 @@ def test_the_first_error_stands_and_nothing_is_sent_after_it(cleanup, error, cap
     ("reply", "message"),
     [
         (None, "missing lookup response"),
-        (pb.Frame(values=pb.Values()), "unexpected message"),
-        (pb.Frame(found=pb.Found()), "missing call reference"),
-        (pb.Frame(found=pb.Found(result='"a"', sealed=True)), "unexpected sealed answer"),
+        (pb.Frame(values=pb.Values()), "the reply does not answer the question"),
+        (pb.Frame(found=pb.Found()), "the reply has no call reference"),
+        (pb.Frame(found=pb.Found(result='"a"', sealed=True)), "only a frozen call has a sealed answer"),
     ],
 )
 def test_code_that_swallows_a_bad_reply_cannot_go_on(reply, message, nested, after):

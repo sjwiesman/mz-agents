@@ -27,12 +27,12 @@ class Mislabelled(BaseModel):
 @pytest.fixture
 def app():
     app = App("rules")
-    app.view("plans", "team", Plan)
+    app.view("app.plans", "team", Plan)
     return app
 
 
 def test_declarations_are_checked(app):
-    plans = app.views["plans"]
+    plans = app.views["app.plans"]
     calls = app.pool("calls", limit=1, window=timedelta(milliseconds=10))
     assert app.pools == {"calls": calls}
     for declare in (
@@ -130,7 +130,7 @@ def test_another_app_cannot_lend_its_pools(app):
     def choices(plan: Plan):
         yield from rules
 
-    @app.decision(over=app.views["plans"], rules=choices)
+    @app.decision(over=app.views["app.plans"], rules=choices)
     def choose(ctx: ReadCtx, plan: Plan) -> Proposal[str]:
         return Proposal("yes", otherwise="no")
 
@@ -163,7 +163,7 @@ def test_another_app_cannot_lend_its_pools(app):
 
 
 def test_amounts_known_to_be_negative_are_refused(app):
-    pool, live = app.pool("p", limit=10), app.views["plans"].live("a").tokens
+    pool, live = app.pool("p", limit=10), app.views["app.plans"].live("a").tokens
     for units in (-1, live - live - 1):
         for move in (pool.take, pool.add):
             with pytest.raises(ValueError, match="positive"):
@@ -266,7 +266,7 @@ def test_view_names_and_live_fields_are_checked():
 
 def test_a_long_sum_checks_each_price_once():
     app = App("sum")
-    plans = app.view("plans", "team", Plan)
+    plans = app.view("app.plans", "team", Plan)
     pool = app.pool("room", over=plans, limit=9, price="tokens")
     total = sum((pool.used(str(i % 50)) for i in range(200)), start=pool.used("0"))
     rules = [require(total <= 5000)]
@@ -280,8 +280,8 @@ def test_a_rule_reads_only_views_of_its_own_app():
     app, other = App("mine"), App("yours")
     pool = app.pool("p", limit=1)
     for owner in (app, other):
-        owner.view("plans", "team", Plan)
-    mine, yours = (owner.views["plans"].live("k").tokens for owner in (app, other))
+        owner.view("app.plans", "team", Plan)
+    mine, yours = (owner.views["app.plans"].live("k").tokens for owner in (app, other))
 
     rules: list = []
 
@@ -295,7 +295,7 @@ def test_a_rule_reads_only_views_of_its_own_app():
             if number is mine:
                 assert policy(app, ask, "k")
             else:
-                with pytest.raises(ValueError, match="view: plans"):
+                with pytest.raises(ValueError, match=r"view: app\.plans"):
                     policy(app, ask, "k")
 
 

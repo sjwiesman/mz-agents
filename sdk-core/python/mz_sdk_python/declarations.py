@@ -21,7 +21,7 @@ from datetime import timedelta
 from types import GenericAlias
 from typing import Any, Literal
 
-from mz_workflows_host import expansion_pb2, host_pb2  # ty: ignore[import-not-found]
+from mz_workflows_host import expansion_pb2, host_pb2
 from pydantic import BaseModel, TypeAdapter
 from pydantic.errors import PydanticUserError
 from pydantic.json_schema import GenerateJsonSchema

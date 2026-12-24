@@ -11,7 +11,7 @@ Events and answers are plain JSON. This module does not interpret them.
 import json
 from typing import Any
 
-from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
+from mz_workflows_host import host_pb2 as pb
 
 from mz_workflows_contracts import dumps
 

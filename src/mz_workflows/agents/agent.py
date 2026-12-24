@@ -10,22 +10,24 @@ from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, cast
 
+from mz_sdk_python.planning import Plan, PlanError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from mz_workflows.agents.model import Model, Request, Stopped
-from mz_workflows.agents.tools import Tool, ToolCtx, content, explain, failure, grants, scope
+from mz_workflows.agents.state import Limits, State
+from mz_workflows.agents.tools import Tool, ToolError, content, explain, failure, grants, scope
 from mz_workflows.sdk.app import Action, Compute, View, Workflow, encode
 from mz_workflows.sdk.loops import Continue, Iteration, Stop, build
 from mz_workflows.sdk.policy import ObservationFailed
 from mz_workflows.sdk.worker import Ctx
+from mz_workflows_contracts import dumps
 from mz_workflows_contracts.application_pb2 import Function
 from mz_workflows_contracts.protocol.session import ProtocolError
-from mz_workflows_core.agent import Ask, Call, Conversation, Limits, Prepare, Reply, State, Stepped, Task, Use
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App
 
-REPLY = TypeAdapter(Reply)
+STATE = TypeAdapter(State)
 # The fields of a Function that say what it may use.
 GRANTS = ("views", "outputs", "calls", "observes", "maintain", "commit")
 
@@ -140,50 +142,69 @@ class Steps:
 
     async def __call__(self, ctx: Ctx, i: int, state: State, inputs: Inputs) -> Iteration[State]:
         case = self.case.model_validate_json(inputs.case, strict=True)
-        run = Conversation(self.limits, state)
-        found = run.next([tool.name for tool in self.tools])
-        if isinstance(found, Use):
-            found = await self.use(ctx, run, case, found.call)
-        elif isinstance(found, Prepare):
-            account = self.account(case) if self.account else self.name
-            found = run.request(Task(self.name, account, self.instructions, inputs.prompt, self.specs, self.schema))
-            if isinstance(found, Ask):
-                found = await self.ask(ctx, run, found.request)
-        return Stop(state) if found.stop else Continue(state)
+        before = STATE.dump_python(state, mode="json")
+        run = Plan("agent", limits=asdict(self.limits), state=before)
+        found = run.send("next", tools=[tool.name for tool in self.tools])
+        if "use" in found:
+            found = await self.use(ctx, run, case, before["effects"], found["use"]["call"])
+        elif "prepare" in found:
+            task = {
+                "agent": self.name,
+                "account": self.account(case) if self.account else self.name,
+                "instructions": self.instructions,
+                "prompt": inputs.prompt,
+                "tools": self.specs,
+                "output": self.schema,
+            }
+            found = run.send("request", task=task)
+            if "ask" in found:
+                found = await self.ask(ctx, run, found["ask"]["request"])
+        after = STATE.validate_json(dumps(run.send("state")["state"]), strict=True)
+        return Stop(after) if found["stepped"]["stop"] else Continue(after)
 
-    async def ask(self, ctx: Ctx, run: Conversation, request: str) -> Stepped:
+    async def ask(self, ctx: Ctx, run: Plan, request: str) -> dict[str, Any]:
         """Get the next turn of the model, and check an answer against the output model."""
         try:
             reply = await ctx.call(self.model, Request.model_validate_json(request, strict=True))
         except ObservationFailed as exc:
-            return run.unanswered(str(exc))
-        found = run.replied(REPLY.validate_python(reply.model_dump()))
-        if isinstance(found, Stepped):
+            return run.send("unanswered", reason=str(exc))
+        found = run.send("replied", reply=reply.model_dump(mode="json"))
+        if "check" not in found:
             return found
         try:
-            answer = self.output.model_validate_json(json.dumps(found.output), strict=True, extra="forbid")
+            written = json.dumps(found["check"]["output"])
+            answer = self.output.model_validate_json(written, strict=True, extra="forbid")
             output = json.loads(encode(self.answers, answer))
         except ValueError as exc:
-            return run.rejected(explain(exc))
-        return run.accepted(output)
+            return run.send("rejected", reason=explain(exc))
+        return run.send("accepted", output=output)
 
-    async def use(self, ctx: Ctx, run: Conversation, case: BaseModel, call: Call) -> Stepped:
+    async def use(
+        self, ctx: Ctx, run: Plan, case: BaseModel, effects: dict[str, Any], call: dict[str, Any]
+    ) -> dict[str, Any]:
         """Run one call. Whatever goes wrong with it is the model's to hear about."""
-        tool = next(tool for tool in self.tools if tool.name == call.tool)
-        scoped = ToolCtx(ctx, self.scopes[tool.name], run.state.effects)
+        tool = next(tool for tool in self.tools if tool.name == call["tool"])
+        ctx._enter_tool(self.scopes[tool.name], effects)
         told = problem = None
         try:
-            value = await tool.run(scoped, case, call.arguments)
-            if target := tool.proposes:
-                told = run.propose(target.name, target.identity, encode(target.payload, value))
-            else:
-                told = content(tool, value)
+            value = await tool.run(ctx._for_tool(), case, call["arguments"])
+            told = propose(run, tool.proposes, value) if tool.proposes else content(tool, value)
         except ProtocolError:
             raise
         except Exception as exc:  # noqa: BLE001
             problem = failure(tool, exc)
         # The tool may have started more than the part that failed.
-        return run.used(scoped.leave(), told, problem)
+        return run.send("used", left=ctx._leave_tool(), content=told, failure=problem)
+
+
+def propose(run: Plan, action: Action, value: Any) -> str:
+    """Record a target for the workflow, and return what the model hears."""
+    payload = encode(action.payload, value)
+    try:
+        return run.send("propose", action=action.name, by={"fields": list(action.identity.fields)}, payload=payload)
+    except PlanError as exc:
+        # The run goes on without this proposal, for example because it has made too many.
+        raise ToolError(str(exc)) from None
 
 
 class Agent[B: BaseModel, T: BaseModel](Compute[[B, str], Run[T]]):

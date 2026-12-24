@@ -17,16 +17,35 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, get_type_hints
+from typing import TYPE_CHECKING, Any, NamedTuple, get_type_hints
 
+from mz_sdk_python.planning import Plan, PlanError, advance
 from pydantic import TypeAdapter
 
 from mz_workflows.sdk.app import Action, Compute, encode
-from mz_workflows_core.loops import Reached, Step, Walk, after, range_name
+from mz_workflows_contracts.protocol.session import ProtocolError
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App, Use
     from mz_workflows.sdk.worker import Ctx
+
+
+class CallPlan(Plan):
+    """A plan whose events come from other calls. One that does not fit is a protocol error."""
+
+    def send(self, event: str, **fields: Any) -> Any:
+        try:
+            return super().send(event, **fields)
+        except PlanError as exc:
+            raise ProtocolError(str(exc)) from exc
+
+
+class Reached(NamedTuple):
+    """Whether the loop stopped, the next position and the state there. Steps and ranges return this."""
+
+    stopped: bool
+    position: int
+    state: str
 
 
 @dataclass(frozen=True)
@@ -85,15 +104,15 @@ class Loop[S, I]:
 
     async def run(self, ctx: Ctx, state: str, inputs: str, first: int = 0, width: int | None = None) -> Reached:
         """Make the calls of the whole loop, or of one range if there is a width. The engine uses this."""
-        walk = Walk(state, inputs, first, width)
-        part = walk.next
-        while not isinstance(part, Reached):
-            if isinstance(part, Step):
-                found = await ctx.call(self.step, part.position, part.state, part.inputs)
+        plan = CallPlan("loop", state=state, inputs=inputs, first=first, width=width)
+        while "reached" not in plan.next:
+            if part := plan.next.get("step"):
+                found = await ctx.call(self.step, part["position"], part["state"], part["inputs"])
             else:
-                found = await ctx.call(self.split, part.first, part.width, part.state, part.inputs)
-            part = walk.resume(Reached(*found))
-        return part
+                part = plan.next["range"]
+                found = await ctx.call(self.split, part["first"], part["width"], part["state"], part["inputs"])
+            plan.send("resume", reached=Reached(*found)._asdict())
+        return Reached(**plan.next["reached"])
 
 
 def build(
@@ -114,13 +133,15 @@ def build(
         control = await body(ctx, i, states.validate_json(state, strict=True), given.validate_json(inputs, strict=True))
         if type(control) not in (Continue, Stop):
             raise ValueError("a loop must return Continue or Stop")
-        return after(i, isinstance(control, Stop), encode(states, control.state))
+        ended = {"position": i, "stopped": isinstance(control, Stop), "state": encode(states, control.state)}
+        _, found = advance("loop", None, "after", ended)
+        return Reached(**found["reached"])
 
     async def split(ctx, lo: int, width: int, state: str, inputs: str) -> tuple[bool, int, str]:
         return await loop.run(ctx, state, inputs, lo, width)
 
     step.__name__ = step_name or name
-    split.__name__ = range_name(step.__name__)
+    split.__name__ = f"{step.__name__}$range"
     first = app._register(Compute, None, uses, maintain, commit)(step)
     rest = app._register(Compute, None, [first], maintain, commit, recursive=True)(split)
     loop = app.loops[name] = Loop(name, body, states, given, first, rest)

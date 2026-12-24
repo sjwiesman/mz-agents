@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from types import GenericAlias
 from typing import Any, Concatenate, NoReturn, Protocol, get_type_hints, overload
 
-from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
+from mz_workflows_host import host_pb2 as pb
 from pydantic import BaseModel, TypeAdapter
 from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
 from websockets.sync.client import ClientConnection, connect
@@ -518,6 +518,7 @@ class _Connection:
         if run.token in self.stopped:
             self.stopped.remove(run.token)
             return self._step(pb.Input(unwound=pb.Unwound(token=run.token)))
+        assert ending is not None
         return self._step(ending)
 
     def _call(self, run: pb.Run) -> pb.Input:
@@ -553,7 +554,7 @@ class _Connection:
     def _step(self, operation: pb.Input) -> pb.Output:
         return pb.Output.FromString(self.session.step(operation.SerializeToString()))
 
-    def _end(self, error: BaseException, reason: int) -> NoReturn:
+    def _end(self, error: BaseException, reason: pb.Abort.Reason) -> NoReturn:
         if self.failure is None:
             self.failure = error
             try:

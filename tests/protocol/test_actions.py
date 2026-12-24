@@ -199,7 +199,7 @@ def test_what_a_handler_can_say_about_an_outcome():
         ("truck", pb.Outcome(result='"truck"')),
         (EffectFailed("full"), pb.Outcome(refusal="full")),
         (EffectUnknown("ask later"), pb.Outcome(unknown="ask later")),
-        (ConnectionError("secret"), pb.Outcome(unknown="ConnectionError")),
+        (ConnectionError("secret"), pb.Outcome(unknown="the provider failed")),
         (7, pb.Outcome(unknown="the receipt was invalid")),
     ):
         said[:] = [lambda value=value: says(value)] * 2

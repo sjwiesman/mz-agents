@@ -4,6 +4,8 @@ Each worker connects to a relay in this process, which routes whole assignments 
 README.md has the setup and the contract of a worker command.
 
     uv run --locked python -m tests.conformance.embedded.mixed sdk-java/build/tests/shipping.pb
+
+With --async-python the Python worker is async_shipping.py, on the async SDK.
 """
 
 import argparse
@@ -12,7 +14,8 @@ import hashlib
 import os
 import signal
 import subprocess
-from collections.abc import AsyncGenerator, Callable
+import sys
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,15 +28,19 @@ from websockets.asyncio.server import ServerConnection, serve
 
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import VERSION
+from tests.conformance.embedded.async_shipping import shipping
 from tests.conformance.embedded.check import ROOT, START, STEP, scratch
 from tests.conformance.standalone.check import OUTPUT, POOLS, RUNTIME
 
 # Each takes an artifact, an address and the log of its carrier.
-WORKERS = {"python": "sdk-core/python/ship.sh", "java": "sdk-java/ship.sh"}
+WORKERS = {"python": ("sdk-core/python/ship.sh",), "java": ("sdk-java/ship.sh",)}
+ASYNC_PYTHON = (sys.executable, "-m", "tests.conformance.embedded.async_shipping")
 MAX_FRAME = 8 << 20
 HISTORY = "SELECT operation, owner, action, subkey, result, status FROM mw.operation_history ORDER BY subkey"
 
 type Processes = dict[str, asyncio.subprocess.Process]
+# The command of each worker, by its name.
+type Commands = Mapping[str, tuple[str, ...]]
 
 
 class Order(NamedTuple):
@@ -173,7 +180,7 @@ async def until(ready: Callable[[], bool], processes: Processes, limit: float, w
 
 
 async def serve_orders(
-    scenario: Scenario, artifact: Path, url: str, logs: dict[str, Path], db: psycopg.Connection
+    scenario: Scenario, commands: Commands, artifact: Path, url: str, logs: dict[str, Path], db: psycopg.Connection
 ) -> list[Job]:
     """Run the scenario until its outputs are right, stop everything normally and return the jobs."""
     hosts: dict[str, Host] = {}
@@ -200,7 +207,7 @@ async def serve_orders(
         local = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
 
         def worker(name: str):
-            return launched(WORKERS[name], str(artifact), f"{local}/{name}", str(logs[name]))
+            return launched(*commands[name], str(artifact), f"{local}/{name}", str(logs[name]))
 
         async with worker("python") as python, worker("java") as java:
             workers = {"python": python, "java": java}
@@ -257,7 +264,7 @@ def verify(scenario: Scenario, jobs: list[Job], logs: dict[str, Path], db: psyco
         assert started == WORKERS.keys(), f"only {started} ran the workflow: {trace}"
 
 
-async def check(scenario: Scenario, artifact: Path) -> None:
+async def check(scenario: Scenario, commands: Commands, artifact: Path) -> None:
     with TemporaryDirectory() as directory, scratch() as (db, url):
         logs = {name: Path(directory) / f"{name}.log" for name in WORKERS}
         # The orders of the other check have no boxes.
@@ -268,11 +275,11 @@ async def check(scenario: Scenario, artifact: Path) -> None:
         for order in scenario.orders:
             db.execute("INSERT INTO app.orders VALUES (%s, %s, %s)", (order.id, order.boxes, order.zone))
         subprocess.run([*RUNTIME, "install", str(artifact), "--url", url], check=True, timeout=60)
-        jobs = await serve_orders(scenario, artifact, url, logs, db)
+        jobs = await serve_orders(scenario, commands, artifact, url, logs, db)
         verify(scenario, jobs, logs, db)
 
 
-async def lookup(artifact: Path) -> None:
+async def lookup(commands: Commands, artifact: Path) -> None:
     """Each worker can look up a booking made by the other without issuing a second write."""
     with TemporaryDirectory() as directory:
         log = Path(directory) / "carrier.log"
@@ -285,8 +292,8 @@ async def lookup(artifact: Path) -> None:
         async with serve(accept, "127.0.0.1", 0, ping_interval=None) as server, asyncio.timeout(START):
             address = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
             async with (
-                launched(WORKERS["java"], str(artifact), address, str(log)) as java,
-                launched(WORKERS["python"], str(artifact), address, str(log)) as python,
+                launched(*commands["java"], str(artifact), address, str(log)) as java,
+                launched(*commands["python"], str(artifact), address, str(log)) as python,
             ):
                 first, second = await connections.get(), await connections.get()
                 hellos = [pb.Frame.FromString(await socket.recv(decode=False)) for socket in (first, second)]
@@ -317,25 +324,34 @@ async def lookup(artifact: Path) -> None:
                 assert log.read_text().splitlines() == ["op-1", "op-2"]
 
 
-async def run(artifact: Path) -> None:
+async def run(commands: Commands, artifact: Path) -> None:
     task = asyncio.current_task()
     assert task
     # A terminated check still drops its database and stops its processes, as an interrupted one does.
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
-    await lookup(artifact)
+    await lookup(commands, artifact)
     print("cross-language lookups: ok", flush=True)
     # Runs share one Materialize, so they take turns.
     for name, scenario in SCENARIOS.items():
         print(f"{name}: running", flush=True)
-        await check(scenario, artifact)
+        await check(scenario, commands, artifact)
         print(f"{name}: ok", flush=True)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="tests.conformance.embedded.mixed", description=__doc__.splitlines()[0])
     parser.add_argument("artifact", type=Path, help="The built shipping application")
+    parser.add_argument("--async-python", action="store_true", help="Run the Python worker on the async SDK")
+    opts = parser.parse_args()
     # The workers run from the root of the repository.
-    asyncio.run(run(parser.parse_args().artifact.resolve(strict=True)))
+    artifact = opts.artifact.resolve(strict=True)
+    commands = WORKERS
+    if opts.async_python:
+        # Declaring the application does not touch the log.
+        if shipping(Path(os.devnull)).build_artifact() != artifact.read_bytes():
+            parser.error(f"the async Python application does not build {opts.artifact}")
+        commands = {**WORKERS, "python": ASYNC_PYTHON}
+    asyncio.run(run(commands, artifact))
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ from example.support import APPLICATION, SUPPORT, script, support
 from mz_sdk_python import Call, ModelRequest, ObservationFailed, Reply, Worker
 from mz_sdk_python.codec import encode
 from mz_sdk_python.declarations import build
-from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
+from mz_workflows_host import host_pb2 as pb
 from pydantic import TypeAdapter
 from test_actions import IDLE, drive
 from test_python_host import runtime
@@ -59,7 +59,7 @@ def left(effect: pb.Remembered | None = None, **missed: str) -> pb.Output:
     return resume(left=pb.Left(effects={"refund/o1": effect} if effect is not None else {}, **missed))
 
 
-def refund(**answer: str) -> pb.Remembered:
+def refund(**answer: Any) -> pb.Remembered:
     return pb.Remembered(kind="commit", target=REFUND, answer=pb.Answer(**answer))
 
 

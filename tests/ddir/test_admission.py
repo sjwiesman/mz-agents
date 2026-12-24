@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
 
 import pytest
 from pydantic import BaseModel
@@ -10,6 +11,7 @@ from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
 from mz_workflows import App, Ctx, Live, Proposal, ReadCtx, Review, wait_for
 from mz_workflows.sdk import worker
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.server import server
 from tests.ddir.desk import drive
@@ -39,16 +41,19 @@ def test_aba_before_binding(mz, monkeypatch, edit):
 
         ready = asyncio.Event()
         release = asyncio.Event()
-        original = worker.evaluate
+        original = worker._job
 
-        async def delay(*args):
-            value = await original(*args)
-            if not ready.is_set():
-                ready.set()
-                await release.wait()
-            return value
+        async def delay(driver, raw, transport, batch_size):
+            async def send(message):
+                # The runtime has every fact of the decision by now, but not its finish.
+                if pb.Frame.FromString(message).HasField("finish") and not ready.is_set():
+                    ready.set()
+                    await release.wait()
+                await transport.send(message)
 
-        monkeypatch.setattr(worker, "evaluate", delay)
+            await original(driver, raw, Mock(send=send, recv=transport.recv), batch_size)
+
+        monkeypatch.setattr(worker, "_job", delay)
         async with running(mz, app) as db:
             await ready.wait()
             if edit == "delete":

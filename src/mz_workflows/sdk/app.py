@@ -25,8 +25,8 @@ from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.sdk.policy import NO_RULES, Observable, Place, RuleSet, integer, milliseconds, receipt_type
 from mz_workflows.sdk.rules import Counter, Pool, Row, Rule, logical, sources
-from mz_workflows.sdk.schemas import identity, wire
-from mz_workflows_contracts import application_id, encode_application, identify, values
+from mz_workflows.sdk.schemas import identity, plain, wire
+from mz_workflows_contracts import identify, values
 from mz_workflows_contracts.protocol.session import ProtocolError
 
 if TYPE_CHECKING:
@@ -57,9 +57,15 @@ def encode(schema: TypeAdapter[Any], value: Any) -> str:
     It rejects lossy conversions before they can change the reuse key.
     """
     typed = schema.validate_python(value, strict=True)
-    text = values.encode(wire(schema), schema.dump_python(typed, mode="json", warnings="error"))
-    decoded = schema.validate_json(text, strict=True)
-    if schema.dump_python(typed) != schema.dump_python(decoded):
+    if plain(schema):
+        # A validated value already fits the wire schema, and dumping it would change nothing.
+        text = values.dumps(list(typed) if isinstance(typed, tuple) else typed)
+        same = typed == schema.validate_json(text, strict=True)
+    else:
+        text = values.encode(wire(schema), schema.dump_python(typed, mode="json", warnings="error"))
+        decoded = schema.validate_json(text, strict=True)
+        same = schema.dump_python(typed) == schema.dump_python(decoded)
+    if not same:
         raise ValueError("value does not round-trip through the declared schema")
     return text
 
@@ -1269,27 +1275,33 @@ class App:
 
     @property
     def specification(self) -> Application:
-        """Everything the runtime has to know about the app, without any code. It is not checked yet."""
-        from mz_workflows.sdk.export import specification
+        """Everything the runtime has to know about the app, without any code. This is the decoded artifact, so
+        it raises ValueError wherever build_artifact does.
+        """
+        from mz_workflows.sdk.export import build
 
-        return specification(self)
+        return build(self).specification
 
     def build_artifact(self) -> bytes:
-        """Check the specification and encode it for deployment. Equal declarations give equal bytes.
+        """Check the declarations and encode them for deployment. Equal declarations give equal bytes.
 
         It raises ValueError for anything the runtime cannot be told, such as a set, whose order is not
         defined. It also raises if an allocation depends on something that the engine cannot track.
         """
-        return encode_application(self.specification)
+        from mz_workflows.sdk.export import build
+
+        return build(self).data
 
     @property
     def fingerprint(self) -> str:
         """The ID of the artifact. A runtime and its workers must have the same one."""
-        return application_id(self.build_artifact())
+        from mz_workflows.sdk.export import build
+
+        return build(self).fingerprint
 
     @property
     def bindings(self) -> Bindings:
-        """What a worker runs for each name in the specification, taken from the registered declarations."""
+        """The artifact, and what a worker runs for each name in it. Both come from the same build."""
         from mz_workflows.sdk.export import bindings
 
         return bindings(self)

@@ -3,16 +3,28 @@
 import asyncio
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any
+from enum import StrEnum
+from typing import Annotated, Any, Literal, NamedTuple
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    PlainSerializer,
+    TypeAdapter,
+    WithJsonSchema,
+)
+from pydantic_core import core_schema
 
 from mz_workflows import ActionCtx, App, Continue, Ctx, Saga
 from mz_workflows.agents import Limits, Reply, Request
 from mz_workflows.agents.agent import Inputs, State, Steps
 from mz_workflows.agents.testing import Scripted, answer
 from mz_workflows.sdk.app import encode
+from mz_workflows.sdk.schemas import plain
 from mz_workflows.sdk.worker import call_provider, evaluate, inquire, perform
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 
@@ -61,6 +73,119 @@ def test_a_value_has_one_text():
 def test_a_value_without_a_wire_form_is_refused(of, value):
     with pytest.raises(ValueError):
         encode(TypeAdapter(of), value)
+
+
+class Text(str):
+    pass
+
+
+class Whole(int):
+    pass
+
+
+class Pair(NamedTuple):
+    count: int
+    name: str
+
+
+class Color(StrEnum):
+    RED = "red"
+
+
+class Tagged(str):
+    """A type that brings its own core schema."""
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source, handler):
+        return core_schema.no_info_after_validator_function(cls, handler(str))
+
+
+def outcome(schema: TypeAdapter[Any], value: Any) -> tuple[Any, ...]:
+    try:
+        return ("text", encode(schema, value))
+    except ValueError as exc:
+        return (type(exc), str(exc))
+
+
+@pytest.mark.parametrize("of", [int, bool, str, tuple[()], tuple[int], tuple[int, bool, str]], ids=str)
+def test_plain_types_encode_like_any_other(of, monkeypatch):
+    """The short path gives the same text, or the same error, for values that fit and values that do not."""
+    schema = TypeAdapter(of)
+    assert plain(schema)
+    scalars: list[Any] = [
+        0,
+        -1,
+        2**63 - 1,
+        -(2**63),
+        2**63,
+        -(2**63) - 1,
+        True,
+        False,
+        None,
+        1.0,
+        float("nan"),
+        Decimal(1),
+    ]
+    scalars += ["", "é", "e\u0301", "日本 🚚", '"\\/\b\n\x00\x7f\u2028', "\ud800", b"a"]
+    scalars += [Text("a"), Whole(3), Color.RED]
+    tuples = [(), [], [1], (1, True, "é"), (1, 1, "a"), (1, True, "\ud800"), (2**63, True, "a"), Pair(1, "a")]
+    samples = [*scalars, *tuples, *((item,) for item in scalars)]
+    short = [outcome(schema, value) for value in samples]
+    monkeypatch.setattr("mz_workflows.sdk.app.plain", lambda schema: False)
+    assert short == [outcome(schema, value) for value in samples]
+    assert any(found[0] == "text" for found in short)
+    assert any(found[0] != "text" for found in short)
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        TypeAdapter(float),
+        TypeAdapter(int | str),
+        TypeAdapter(Literal[1]),
+        TypeAdapter(Color),
+        TypeAdapter(Pair),
+        TypeAdapter(Tagged),
+        TypeAdapter(Slot),
+        TypeAdapter(list[int]),
+        TypeAdapter(tuple[int, ...]),
+        TypeAdapter(tuple[tuple[int]]),
+        TypeAdapter(tuple[int, float]),
+        TypeAdapter(Annotated[int, Field(gt=1)]),
+        TypeAdapter(Annotated[str, Field(max_length=1)]),
+        TypeAdapter(Annotated[int, AfterValidator(abs)]),
+        TypeAdapter(Annotated[int, PlainSerializer(str)]),
+        TypeAdapter(Annotated[int, WithJsonSchema({"type": "string"})]),
+        TypeAdapter(tuple[Annotated[int, Field(gt=1)]]),
+        TypeAdapter(Annotated[tuple[int], AfterValidator(tuple)]),
+    ],
+    ids=repr,
+)
+def test_an_adorned_type_is_not_plain(schema):
+    assert not plain(schema)
+
+
+def test_customization_still_applies():
+    limited = TypeAdapter(tuple[Annotated[int, Field(gt=1)]])
+    with pytest.raises(ValueError, match="greater than 1"):
+        encode(limited, (1,))
+    # The dump does not fit the schema of an integer.
+    with pytest.raises(ValueError):
+        encode(TypeAdapter(Annotated[int, PlainSerializer(str)]), 1)
+    with pytest.raises(ValueError, match="round-trip"):
+        encode(TypeAdapter(Annotated[int, AfterValidator(lambda value: value + 1)]), 1)
+
+
+@pytest.mark.parametrize("config", [ConfigDict(str_to_upper=True), ConfigDict(str_max_length=2)], ids=str)
+def test_the_config_of_a_plain_adapter_applies(config, monkeypatch):
+    """The core schema does not show it, so validation has to run on both paths."""
+    schema = TypeAdapter(tuple[str], config=config)
+    assert plain(schema)
+    samples = [("a",), ("ß",), ("abc",)]
+    short = [outcome(schema, value) for value in samples]
+    assert short != [outcome(TypeAdapter(tuple[str]), value) for value in samples]
+    monkeypatch.setattr("mz_workflows.sdk.app.plain", lambda schema: False)
+    assert short == [outcome(schema, value) for value in samples]
 
 
 def test_requests_and_results_are_canonical():

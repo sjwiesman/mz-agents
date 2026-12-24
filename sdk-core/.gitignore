@@ -1,1 +1,2 @@
 /target/
+/python/mz_sdk_python/_native*.so

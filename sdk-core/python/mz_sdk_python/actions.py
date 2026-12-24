@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from threading import TIMEOUT_MAX, Thread
 from time import monotonic
 
-from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
+from mz_workflows_host import host_pb2 as pb
 from pydantic import TypeAdapter
 
 from mz_workflows_contracts import identify, loads, rules_pb2

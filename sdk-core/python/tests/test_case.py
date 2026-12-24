@@ -6,7 +6,7 @@ import pytest
 from mz_sdk_python import Call, Context, ModelRequest, Reply, Worker
 from mz_sdk_python.codec import encode
 from mz_sdk_python.declarations import Action, Agent, Application, Model, Tool, View, Workflow, build
-from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
+from mz_workflows_host import host_pb2 as pb
 from pydantic import BaseModel, TypeAdapter
 from test_actions import IDLE, drive
 from test_python_host import runtime

@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
+from mz_workflows_host import host_pb2 as pb
 
 
 class RequestRejected(Exception):

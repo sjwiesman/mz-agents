@@ -66,12 +66,14 @@ Only `mz-workflows-sdk` imports your code. `mz-workflows` needs the artifact and
 
 | Package | What it has | Depends on |
 | --- | --- | --- |
-| [`mz-workflows`](src/mz_workflows/) | The Python SDK, its worker and `mz-workflows-sdk` | Contracts, core |
+| [`mz-workflows`](src/mz_workflows/) | The Python SDK, its worker and `mz-workflows-sdk` | Contracts, mz-sdk-python |
 | [`mz-workflows-runtime`](packages/runtime/) | The engine and `mz-workflows` | Contracts |
-| [`mz-workflows-core`](packages/core/) | The part of a worker that is the same in every language | Contracts |
+| [`mz-sdk-python`](sdk-core/python/) | PyO3 extension with the shared Rust core | Contracts |
+| [`com.materialize:workflows`](sdk-java/) | Java 27 SDK with a platform jar | Shared core via FFM |
+| [`mz-workflows-core`](packages/core/) | Python reference implementation for conformance tests only | Contracts |
 | [`mz-workflows-contracts`](packages/contracts/) | The [artifact](docs/contracts.md) and the [worker protocol](docs/protocol.md) | |
 
-To write an SDK in another language, start with [the SDK core](docs/sdk-core.md).
+To write an SDK in another language, start with [the embedded Rust core](sdk-core/README.md). Both SDKs own the network connection and execute user code. The core accepts and returns bytes. CI also runs the core as an import-free WebAssembly module.
 
 The runtime also needs a DDIR server. Outside a checkout, set `MZ_WORKFLOWS_DDIR_SERVER` to its path. Run `scripts/check_wheels.sh` to build every package and check each one in an environment of its own.
 

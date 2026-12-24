@@ -11,7 +11,7 @@ from example.trips import APPLICATION, FLIGHT, HOTEL, TRIPS, Trip, trips
 from mz_sdk_python import Context, Continue, SagaContext, Worker
 from mz_sdk_python.declarations import Action, Application, Loop, Saga, build
 from mz_sdk_python.planning import Plan, PlanError
-from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
+from mz_workflows_host import host_pb2 as pb
 from test_actions import IDLE, drive
 from test_python_host import runtime
 

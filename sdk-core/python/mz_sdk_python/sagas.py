@@ -7,7 +7,7 @@ values.
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from mz_workflows_host import host_pb2 as pb  # ty: ignore[import-not-found]
+from mz_workflows_host import host_pb2 as pb
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows_contracts import dumps, loads

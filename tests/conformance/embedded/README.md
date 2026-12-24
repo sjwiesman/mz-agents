@@ -14,7 +14,7 @@ The live stage needs Materialize at `$MZ_URL`, by default `localhost:16875`. It 
 | --- | --- |
 | `… check python` | Both stages for one worker |
 | `… check --stage recorded` | Only the trace, which needs no database |
-| `… check reference` | Both stages for the [worker on the current Python SDK](reference.py), which needs no Rust build |
+| `… check reference` | Both stages for the [async Python SDK](reference.py) with its installed extension |
 
 ## What it checks
 
@@ -27,7 +27,10 @@ The live stage needs Materialize at `$MZ_URL`, by default `localhost:16875`. It 
 
 ```sh
 uv run --locked python -m tests.conformance.embedded.mixed sdk-java/build/tests/shipping.pb
+uv run --locked python -m tests.conformance.embedded.mixed --async-python sdk-java/build/tests/shipping.pb
 ```
+
+The first command uses the synchronous Python example. The second uses [the async Python SDK](async_shipping.py) and compares its independently built artifact with Java’s before starting a worker.
 
 Both workers connect to a relay in the check. The relay requires equal hellos, sends every reply to the worker that has the assignment, and records who did what.
 

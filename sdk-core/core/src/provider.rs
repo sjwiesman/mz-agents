@@ -87,10 +87,12 @@ impl Handler {
         let (status, usage) = match value {
             Some(value) if measured => (Status::Result(value), usage),
             _ if self.kind == Kind::Observe => {
-                return Err(Error::Closed(
-                    closed::Code::HostFailed,
-                    "the observation or its usage was invalid",
-                ));
+                let reason = if measured {
+                    "the observation was invalid"
+                } else {
+                    "expected a usage from 0 to 10**15"
+                };
+                return Err(Error::Closed(closed::Code::HostFailed, reason));
             }
             // The write happened. Without a usage the whole estimate stays spent.
             _ if !measured => (Status::Unknown("the usage was invalid".into()), None),

@@ -1,7 +1,7 @@
 """The application of the live check, and a worker for it on the Python SDK.
 
 The embedded workers bind the same declarations to callbacks of their own. This worker takes the same
-two arguments as they do, so it shows that the check passes without the Rust core:
+two arguments as they do. It exercises the async SDK on the same Rust core.
 
     uv run --locked python -m tests.conformance.embedded.reference <artifact-path> <websocket-address>
 """
@@ -25,7 +25,7 @@ class Rate(BaseModel):
     price: int
 
 
-# The declarations of tests/protocol/traces.py without its action, which phase 1 cannot serve.
+# The declarations of tests/protocol/traces.py for the read and repeat scenarios.
 app = App("traces")
 orders = app.view("app.orders", "id", Order)
 rates = app.view("app.rates", "zone", Rate)
