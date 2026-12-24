@@ -720,6 +720,26 @@ An agent publishes a `Run`. It has `output`, `stopped` and `proposed(action)`.
 
 Pass `case=` instead of `over=`, and run it with `ctx.call(agent, case, prompt)` from a workflow that lists it in `uses=`. If its tools act, that workflow lists their actions too. An agent that only reads or proposes also works in helpers and with `ctx.freeze`.
 
+### Let an agent delegate to another
+
+A tool can run an agent. Register the specialist with `case=`, list it in the tool's `uses=`, and call it. If the specialist acts, the tool and the lead list its actions too. [Rescue](examples/agents/rescue/app.py) has one specialist that reads and one that acts.
+
+```python
+@app.tool(uses=[tracer])
+async def trace_parcel(ctx: HelperCtx, case: Order) -> Trace:
+    """Ask the tracer what happened to this parcel."""
+    run = await ctx.call(tracer, case, f"Parcel {case.tracking}")
+    if run.stopped:
+        raise ToolError(f"The tracer gave no answer: {run.stopped}")
+    return run.output
+```
+
+- **The lead sees the conclusion and none of the turns.** New evidence asks the specialist again. The lead hears about it only if the conclusion changes, so give a specialist a small typed output without free text.
+- **What a specialist holds belongs to the lead's row.** If a later run of the lead no longer delegates to it, its holds are released.
+- **Each agent has its own `Limits`.** Specialists run one at a time.
+
+### Decide before anything happens
+
 Use `proposes` if code must see the whole answer before anything happens. In [Restock](examples/agents/restock/app.py) the model picks a substitute part and a top price once. The purchase then waits for the price, the stock and the budget.
 
 ```python

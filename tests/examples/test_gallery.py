@@ -9,6 +9,7 @@ from examples.agents.dispatch import demo as dispatch
 from examples.agents.freight import demo as freight
 from examples.agents.oncall import demo as oncall
 from examples.agents.quality import demo as quality
+from examples.agents.rescue import demo as rescue
 from examples.agents.restock import demo as restock
 from examples.agents.support import demo as support
 from examples.workflows.checkout import demo as checkout
@@ -32,8 +33,8 @@ def test_workflow(mz, demo):
 
 @pytest.mark.parametrize(
     "demo",
-    [quality, freight, cash_application, dispatch, oncall, restock, support],
-    ids=["quality", "freight", "cash_application", "dispatch", "oncall", "restock", "support"],
+    [quality, freight, cash_application, dispatch, oncall, rescue, restock, support],
+    ids=["quality", "freight", "cash_application", "dispatch", "oncall", "rescue", "restock", "support"],
 )
 def test_agent(mz, monkeypatch, demo):
     monkeypatch.delenv("EXAMPLE_MODEL", raising=False)

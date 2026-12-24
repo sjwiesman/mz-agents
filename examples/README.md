@@ -65,6 +65,7 @@ Follow the [local setup](../README.md#try-it-locally), then run one at a time. *
 ```sh
 uv run python -m examples.agents.dispatch.demo
 uv run python -m examples.agents.oncall.demo
+uv run python -m examples.agents.rescue.demo
 uv run python -m examples.agents.restock.demo
 uv run python -m examples.agents.support.demo
 uv run python -m examples.agents.freight.demo
@@ -76,6 +77,7 @@ uv run python -m examples.agents.quality.demo
 | --- | --- | --- |
 | [Dispatch](agents/dispatch/app.py) · [scenario](agents/dispatch/demo.py) | A dock is full and a carrier refuses. The dock opens later. Another carrier never answers. | The agent takes the next option. A load that got nothing resumes from its refusal. An edit the model cannot see asks nothing. While nobody knows about a booking, no other carrier gets the load. |
 | [On call](agents/oncall/app.py) · [scenario](agents/oncall/demo.py) | Two hosts fail in a cluster that can spare one. The first recovers. | One host is drained and a person is paged about the other. The recovery puts the first back and drains the second. |
+| [Rescue](agents/rescue/app.py) · [scenario](agents/rescue/demo.py) | A lead agent delegates to two others. One traces a late parcel and the other holds a replacement. A lost parcel turns up. | A new scan with the same finding asks only the tracer. When the parcel moves, the hold goes back and the replacer of another order resumes and takes it. |
 | [Restock](agents/restock/app.py) · [scenario](agents/restock/demo.py) | The model proposes a part at a top price. The price is too high and then the budget is too small. | The purchase waits for both without another model call. An unapproved part goes to a person. |
 | [Support](agents/support/app.py) · [scenario](agents/support/demo.py) | One agent sorts tickets and another pays. A model asks for too much, a card is closed and a team is out of tokens. | The tool caps the refund, credit replaces the closed card, each order is paid once and the ticket over budget waits. |
 
