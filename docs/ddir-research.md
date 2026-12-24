@@ -1,6 +1,6 @@
 # What can a workflow remember?
 
-**Research on the DDIR branch, December 2026.** The [installed engine](../src/mz_workflows/runtime/engine.py) uses ranked matching and guarded publication. The [source-time experiments](../research/ddir/) are standalone. The SDK has no capture API.
+**Research on the DDIR branch, December 2026.** The [installed engine](../src/mz_workflows/runtime/engine.py) uses ranked matching and guarded publication. The [source-time experiments](https://github.com/sjwiesman/mz-agents/tree/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir) are standalone. The SDK has no capture API.
 
 Imagine a freight desk willing to pay up to $5 per pallet. Every worker is busy. The price goes from $9 to $4 and back to $9.
 
@@ -59,23 +59,23 @@ A first version could use these rules.
 - Preserve the source timestamp as provenance. Keep it separate from the later worker's read pin. New live reads use that worker's snapshot. The workflow cannot fetch arbitrary historical rows from the capture time.
 - Publish the result as an indexed view. Retain the binding while its identity can recur. One receipt per winning ID can still grow without bound. Dropping the receipt on withdrawal would allow a second win.
 
-The smallest implementation is [first.ddp](../research/ddir/first.ddp). Its input is a live relation plus a timestamp pulse. A count guards uniqueness. An anti-join removes earlier winners. Only fresh candidates join the pulse. Feedback stores the ID, payload and time. No worker, OCC ticket or later recheck of the live price is involved in this local transition.
+The smallest implementation is [first.ddp](https://github.com/sjwiesman/mz-agents/blob/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir/first.ddp). Its input is a live relation plus a timestamp pulse. A count guards uniqueness. An anti-join removes earlier winners. Only fresh candidates join the pulse. Feedback stores the ID, payload and time. No worker, OCC ticket or later recheck of the live price is involved in this local transition.
 
-**Observed with Materialize.** The [live test](../research/ddir/first.py) subscribes to an indexed view, waits for its initial snapshot, pauses consumption, then writes the two price changes in separate transactions. It verifies the current price is already $9 before draining the subscription. In one run the offer appeared at 1797382771503 and disappeared at 1797382771519. DDIR kept $4 at the earlier time. The adapter uses the runtime's [cut reader](../src/mz_workflows/runtime/bridge.py) and a separate DDIR program. No Python workflow ran. The output was read from DDIR. Wiring that result into the normal SDK and SQL mirror is future work.
+**Observed with Materialize.** The [live test](https://github.com/sjwiesman/mz-agents/blob/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir/first.py) subscribes to an indexed view, waits for its initial snapshot, pauses consumption, then writes the two price changes in separate transactions. It verifies the current price is already $9 before draining the subscription. In one run the offer appeared at 1797382771503 and disappeared at 1797382771519. DDIR kept $4 at the earlier time. The adapter uses the runtime's [cut reader](../src/mz_workflows/runtime/bridge.py) and a separate DDIR program. No Python workflow ran. The output was read from DDIR. Wiring that result into the normal SDK and SQL mirror is future work.
 
 ## Two variations worth separating
 
 ### Wait for a stable offer
 
-[stable.ddp](../research/ddir/stable.ddp) records the start of each uninterrupted run of the same payload. Schedule a copy for start + duration. Retraction before that time schedules a matching negative change. At equality they cancel. A change from $4 to $5 and back starts a new run. Decide what equality means in the upstream projection. Including a constantly changing timestamp could prevent a match forever.
+[stable.ddp](https://github.com/sjwiesman/mz-agents/blob/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir/stable.ddp) records the start of each uninterrupted run of the same payload. Schedule a copy for start + duration. Retraction before that time schedules a matching negative change. At equality they cancel. A change from $4 to $5 and back starts a new run. Decide what equality means in the upstream projection. Including a constantly changing timestamp could prevent a match forever.
 
-The [frontier test](../research/ddir/test_probes.py) starts two offers at time 1, withdraws one at 900001 and seals both inputs to 1000001 in a single request. The other offer produces one receipt at 900001. No intervening clock messages or polling are needed. The frontier still has to advance. If the source stalls, the rule waits.
+The [frontier test](https://github.com/sjwiesman/mz-agents/blob/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir/test_probes.py) starts two offers at time 1, withdraws one at 900001 and seals both inputs to 1000001 in a single request. The other offer produces one receipt at 900001. No intervening clock messages or polling are needed. The frontier still has to advance. If the source stalls, the rule waits.
 
 This suggests composing a view of stable candidates with capture. A cool-down after an accepted event is another use of scheduled retractions. A race between approval, cancellation and expiry can first reduce eligible branches by explicit priority and then capture the winner. Declare the tie rule. Keep the existing atomic release or conversion of provisional holdings when a decision has resources attached.
 
 ### Admit at the moment of eligibility
 
-[standing.ddp](../research/ddir/standing.ddp) goes further. It takes instructions and live quotes with a gross pallet limit. For each lane, subtract earlier bookings, gather current candidates in priority and ID order, and use `foldscan` to pass the remaining room to the next candidate. A large order can wait while a smaller one fits. Each winner gets the exact quantity, price and time. This single transition makes the internal allocation and the capture agree.
+[standing.ddp](https://github.com/sjwiesman/mz-agents/blob/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir/standing.ddp) goes further. It takes instructions and live quotes with a gross pallet limit. For each lane, subtract earlier bookings, gather current candidates in priority and ID order, and use `foldscan` to pass the remaining room to the next candidate. A large order can wait while a smaller one fits. Each winner gets the exact quantity, price and time. This single transition makes the internal allocation and the capture agree.
 
 | Cut | Change | Result in the test |
 | --- | --- | --- |
@@ -95,13 +95,13 @@ Do not expose a free-standing balance mutator yet. To integrate, give standing r
 
 ### Match workers by rank
 
-The [recursive reference](../research/ddir/recursive.ddp) picks the oldest waiting owner and the lowest free slot, removes both and repeats. Neither choice changes the order of the rest. [Assignment](../src/mz_workflows/runtime/ddp/program/assignment.ddp) computes two sorted prefixes and joins them by position. If two slots are free, only the first two owners can match. Every selected job keeps the same snapshot, fairness and reservation rules.
+The [recursive reference](https://github.com/sjwiesman/mz-agents/blob/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir/recursive.ddp) picks the oldest waiting owner and the lowest free slot, removes both and repeats. Neither choice changes the order of the rest. [Assignment](../src/mz_workflows/runtime/ddp/program/assignment.ddp) computes two sorted prefixes and joins them by position. If two slots are free, only the first two owners can match. Every selected job keeps the same snapshot, fairness and reservation rules.
 
 `reduce(limit K, ...)` bounds the prefix passed to the ranking code. The backing arrangement still stores the queue. One group orders all owners, so this is still a global decision. K is the configured listener limit, supplied as a literal at program load. A [late connection test](../tests/ddir/test_assignment.py) keeps one slot busy while the other 39 join and checks all free slots get work on that cut.
 
 ### Keep OCC only where there is a race
 
-The [formal proof](../formal/MODEL.md#ddir-assignment-and-guarded-publication) identifies when a check of source revisions gives the same verdicts as the [general resolver](../research/ddir/general.ddp).
+The [formal proof](../formal/MODEL.md#ddir-assignment-and-guarded-publication) identifies when a check of source revisions gives the same verdicts as the [general resolver](../tests/ddir/general.ddp).
 
 1. Each workflow response writes one owner. The [pump](../src/mz_workflows/runtime/engine.py) checks that every active slot and owner is unique and that each response matches its active assignment. A later assignment can start in the completion cut and sees that cut's changes.
 2. Only [source edits](../src/mz_workflows/runtime/ddp/program/guards.ddp) advance guarded keys, including withdrawals and readiness changes. Permanent proposals can read those keys. The inputs for revisions, reads and completed owners are separate.
@@ -109,7 +109,7 @@ The [formal proof](../formal/MODEL.md#ddir-assignment-and-guarded-publication) i
 
 [Source guards](../src/mz_workflows/runtime/ddp/program/resolver.ddp) keep just the most recent source change per guarded key. Reject a whole proposal if any of its keys changed after its pin, **including in this cut**. A change from A to B to A still invalidates it. The engine needs no recursive owner conflict loop, persistent owner version index or private current and retry outputs. Guarded source revisions, including absences, can still grow with the number of distinct keys.
 
-The [counterexample](../research/ddir/test_probes.py) bypasses the pump and sends two simultaneous writes to one owner. The general resolver retries ticket 2. The narrower rule would accept both. The installed pump rejects duplicate assignment or completion as a protocol error. Speculative duplicate workers, shared writable nodes or multi-owner writes would require arbitration again.
+The [counterexample](https://github.com/sjwiesman/mz-agents/blob/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir/test_probes.py) bypasses the pump and sends two simultaneous writes to one owner. The general resolver retries ticket 2. The narrower rule would accept both. The installed pump rejects duplicate assignment or completion as a protocol error. Speculative duplicate workers, shared writable nodes or multi-owner writes would require arbitration again.
 
 ### Source time in the runtime
 
@@ -139,7 +139,7 @@ Local Apple M4 Max, vendored release server. Values are milliseconds per cut, **
 | 1 | 32 | 4096 | 22.96 / 24.13 | 4.04 / 4.33 |
 | 4 | 32 | 4096 | 24.35 / 28.52 | 4.41 / 5.08 |
 
-[Dispatch](../research/ddir/dispatch.py) loads the full graph, continuously returns assigned slots without a proof and drains the assignment tail inside the timer. The queue oracle checked every assignment across 700 cuts, including warm-ups and configurations omitted above. A separate randomized check changes drivers and includes partial returns and duplicate completions. The benefit grows when many slots are available. Four dataflow workers did not improve these small global reductions.
+[Dispatch](https://github.com/sjwiesman/mz-agents/blob/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir/dispatch.py) loads the full graph, continuously returns assigned slots without a proof and drains the assignment tail inside the timer. The queue oracle checked every assignment across 700 cuts, including warm-ups and configurations omitted above. A separate randomized check changes drivers and includes partial returns and duplicate completions. The benefit grows when many slots are available. Four dataflow workers did not improve these small global reductions.
 
 | Dataflow workers | Returning jobs | General resolver | Source guards |
 | ---: | ---: | ---: | ---: |
@@ -148,7 +148,7 @@ Local Apple M4 Max, vendored release server. Values are milliseconds per cut, **
 | 1 | 256 | 27.19 / 28.28 | 9.78 / 10.37 |
 | 4 | 256 | 26.72 / 29.40 | 9.87 / 11.19 |
 
-[Guards](../research/ddir/guards.py) isolates the resolver. Four source keys change per cut. Jobs write distinct owners and check either zero or four source keys. A serial oracle checks accepted owner tickets and retries outside the timer. The comparison includes the narrower input records and removal of output indexes. It cannot isolate the cost of recursion alone.
+[Guards](https://github.com/sjwiesman/mz-agents/blob/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir/guards.py) isolates the resolver. Four source keys change per cut. Jobs write distinct owners and check either zero or four source keys. A serial oracle checks accepted owner tickets and retries outside the timer. The comparison includes the narrower input records and removal of output indexes. It cannot isolate the cost of recursion alone.
 
 ### Time through the SQL mirror
 
@@ -167,11 +167,11 @@ The median batch advance fell about 12%. End-to-end medians moved by only 1–2%
 
 ### Source-time experiment
 
-[Stable offers](../research/ddir/dwell.py) compares a clock join to `delay` on a source clock. With 10,000 unchanged offers on one worker, quiet cuts measured **1.05 / 1.15** versus **0.77 / 0.86**. Both captured all 10,000 offers at 37. This small improvement alone would be a weak reason to change clocks. The stronger result is the ability to skip empty times entirely and retain the exact deadline.
+[Stable offers](https://github.com/sjwiesman/mz-agents/blob/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir/dwell.py) compares a clock join to `delay` on a source clock. With 10,000 unchanged offers on one worker, quiet cuts measured **1.05 / 1.15** versus **0.77 / 0.86**. Both captured all 10,000 offers at 37. This small improvement alone would be a weak reason to change clocks. The stronger result is the ability to skip empty times entirely and retain the exact deadline.
 
 ## Reproduce
 
-Run from the DDIR checkout. The first group needs the vendored server only. The last three commands also need a local Materialize accepting the test connection or `MZ_URL`.
+The experiments live at [`c6908f9`](https://github.com/sjwiesman/mz-agents/tree/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir). Check out that commit to run them. The first group needs the vendored server only. The last three commands also need a local Materialize accepting the test connection or `MZ_URL`.
 
 ```sh
 scripts/build_ddir.sh --release

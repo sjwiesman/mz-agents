@@ -165,7 +165,7 @@ An expired review drops what it held. A provider call may have run, so list `exp
 - **A formal model.** [Lean and TLC](../../formal/MODEL.md#shared-balances) check the hold claim, the rounds, the waiting guarantee, penalties and timeouts. Each deliberate fault breaks the property it should.
 - **The tests notice broken rules.** Nineteen deliberate faults were each caught, nine in the waiting and timeout rules and four in the penalties. A twentieth, keeping the end time of a settled hold, only wastes memory and changes no answer.
 
-One worker, release build, milliseconds per cut at the median. Run `python -m research.ddir.ledger_latency`.
+One worker, release build, milliseconds per cut at the median. The [measurement script](https://github.com/sjwiesman/mz-agents/blob/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir/ledger_latency.py) runs at that commit.
 
 | Requests waiting on one pool | Unrelated pool changes | Limit moves, nobody fits | One is admitted | Cut after that |
 | ---: | ---: | ---: | ---: | ---: |

@@ -313,8 +313,7 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --
 -- One more file runs separately. When a worker asks for several receipts
 -- together, waits.ddp looks them up at the read pin. That query ends
--- after answering the group. The workflow keeps running. research/ddir
--- contains smaller experiments that exercise parts of the program.
+-- after answering the group. The workflow keeps running.
 --
 -- Three routes through the program
 --

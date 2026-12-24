@@ -57,4 +57,3 @@ let owners = replies(t, owner) * !stale_replies(t, _) |- (t, owner);
 --   intake and validation   wire_replies pairs a ticket with its owner
 --   guards                  edits and the checks required by each ticket
 --   nodes and admission     consume surviving owners
---   research/ddir/guards    can supply just these relations in isolation

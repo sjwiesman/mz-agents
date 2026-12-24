@@ -19,7 +19,7 @@ from mz_workflows.runtime.inputs import (
 from mz_workflows.runtime.server import pulse, server
 from mz_workflows.sdk.app import View
 from mz_workflows.sdk.rules import allocation_policy, call_policy, decision_policy, fact
-from research.ddir.direct import INPUTS, program
+from tests.ddir.programs import INPUTS, program
 
 ROOT = Question("claim", "")
 PROBES = """

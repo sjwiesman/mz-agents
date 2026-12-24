@@ -26,7 +26,7 @@ from mz_workflows.runtime.providers import History
 from mz_workflows.runtime.server import pulse, server
 from mz_workflows.sdk.app import App
 from mz_workflows.sdk.rules import call_policy
-from research.ddir.direct import INPUTS, program
+from tests.ddir.programs import INPUTS, program
 
 
 def test_parallel_assignment():

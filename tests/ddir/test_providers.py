@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from examples.sandbox import sandbox
 from mz_workflows import App, Ctx, Live
 from mz_workflows.runtime import engine
-from research.ddir import direct
+from tests.ddir import programs as direct
 from tests.ddir.test_quote import Order
 
 

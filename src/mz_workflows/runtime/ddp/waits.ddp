@@ -71,7 +71,7 @@ let blocked = absent | map((_, _) -> ((), ())) | distinct;
 --   candidates   () -> (0, commit), (1, hold)
 --
 -- The shared unit key works because this program owns exactly one group.
--- In the multi-group research probe the key must include the group ID.
+-- A query answering several groups needs the group ID in its key.
 let candidates = matches | map((i, a) -> ((), (i, a)));
 let ready = candidates(k, v) * !blocked(k, _) * !errors(k, _) |- (k, v);
 let missing = absent(k, i) * !errors(k, _) |- (k, i);

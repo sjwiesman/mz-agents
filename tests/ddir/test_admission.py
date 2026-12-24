@@ -12,8 +12,8 @@ from mz_workflows import App, Ctx, Live, Proposal, ReadCtx, Review, wait_for
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.server import server
 from mz_workflows.sdk import worker
-from research.ddir.direct import INPUTS, program
 from tests.ddir.desk import drive
+from tests.ddir.programs import INPUTS, program
 from tests.ddir.test_quote import Order, Rate, running, wait
 from tests.sdk.test_finalize import application, contract
 

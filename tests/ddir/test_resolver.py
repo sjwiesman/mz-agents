@@ -7,7 +7,7 @@ import pytest
 
 from mz_workflows.runtime.codec import Update, term
 from mz_workflows.runtime.server import ServerError, pulse, server
-from research.ddir.probes import GENERAL, GUARD_INPUTS, GUARDS
+from tests.ddir.programs import GENERAL, GUARD_INPUTS, GUARDS
 
 
 def test_resolver():

@@ -6,11 +6,30 @@ import pytest
 
 from mz_workflows.runtime import waits
 from mz_workflows.runtime.codec import Update
-from mz_workflows.runtime.engine import INPUTS
+from mz_workflows.runtime.engine import INPUTS, program
 from mz_workflows.runtime.inputs import COMMIT, MAINTAIN, OBSERVE, AssignmentId
 from mz_workflows.runtime.providers import Answer
 from mz_workflows.runtime.server import ServerError, server
-from research.ddir.ephemeral import OWNER, PRODUCER, SHARED, TARGET, answer, entry
+
+# Inject index entries directly, avoiding unrelated workflow and settlement state.
+PRODUCER = (
+    program(1).replace('output "receipts" =', "let actual_receipts =")
+    + """
+let fixtures = input "fixtures" : ((Text, Text, int, Owner), Answer);
+output "receipts" = actual_receipts + fixtures;
+"""
+)
+OWNER = ("work", "a")
+SHARED = ("", "")
+TARGET = '"charge"'
+
+
+def answer(r: str, version: int = 0):
+    return Answer(r, 1, f'"ok{version}"', SHARED)
+
+
+def entry(r: str, version: int = 0, diff: int = 1):
+    return "fixtures", Update((r, TARGET, COMMIT, SHARED), answer(r, version), diff)
 
 
 async def query(db, pin, questions, slot=0):

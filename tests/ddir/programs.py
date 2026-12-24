@@ -1,8 +1,17 @@
-"""Exercise operators below the worker intake with prevalidated ticket rows."""
+"""Programs that tests run in place of the installed one.
+
+The direct program takes prevalidated ticket rows below the worker intake. The general resolver keeps
+winning values as well as versions. The guards run the installed resolver by itself.
+"""
 
 from pathlib import Path
 
 from mz_workflows.runtime.programs import DEFINITIONS, PARTS, source
+
+ROOT = Path(__file__).parent
+GENERAL = source("types") + (ROOT / "general.ddp").read_text()
+GUARDS = source("types") + (ROOT / "guards.ddp").read_text() + source("program/resolver")
+GUARD_INPUTS = ("checks", "edits", "replies")
 
 INPUTS = (
     "authorize",
@@ -52,5 +61,5 @@ INPUTS = (
 
 def program(workers: int):
     core = (f"program/{name}" for name in PARTS if name not in ("intake", "validation", "dispatch"))
-    adapter = Path(__file__).with_suffix(".ddp").read_text()
+    adapter = (ROOT / "direct.ddp").read_text()
     return (source(*DEFINITIONS, *core) + "\n" + adapter).replace("limit WORKERS,", f"limit {workers},")

@@ -24,7 +24,7 @@ The [implementation plan](docs/plans/2026-12-22-ledger-implementation.md) gives 
 
 ### Stage 0
 
-[The general reference](research/ddir/general.ddp) carries winning versions and values across epochs. The installed [resolver](src/mz_workflows/runtime/ddp/program/resolver.ddp) keeps guarded source versions only. Run `scripts/build_ddir.sh` and `uv run pytest -q tests/ddir/test_resolver.py`. The tests compare 100 epochs to a serial execution and hold a delayed read through an update and compaction.
+[The general reference](tests/ddir/general.ddp) carries winning versions and values across epochs. The installed [resolver](src/mz_workflows/runtime/ddp/program/resolver.ddp) keeps guarded source versions only. Run `scripts/build_ddir.sh` and `uv run pytest -q tests/ddir/test_resolver.py`. The tests compare 100 epochs to a serial execution and hold a delayed read through an update and compaction.
 
 ### Stage 1
 
@@ -70,7 +70,7 @@ The [implementation plan and replay](docs/plans/2026-12-17-ddir-runtime-boundary
 
 ## DDIR research
 
-The [standalone programs](research/ddir/) test capturing first and stable offers and booking from a shared lane. [Source-time decisions](docs/ddir-research.md) describes the proposed SDK and open questions.
+The [standalone programs](https://github.com/sjwiesman/mz-agents/tree/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir) test capturing first and stable offers and booking from a shared lane. [Source-time decisions](docs/ddir-research.md) describes the proposed SDK and open questions.
 
 The [standing decisions design](docs/plans/2026-12-15-standing-decisions.md) proposes shared admission, alternatives and stateful views. Start with the [trading desk worked example](docs/plans/2026-12-15-standing-decisions.md#the-trading-desk).
 
