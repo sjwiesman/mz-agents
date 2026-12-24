@@ -20,11 +20,15 @@ MAX_DEPTH = 16
 
 @dataclass(frozen=True)
 class Continue[T]:
+    """Return this from a loop step to pass state on to the next step."""
+
     state: T
 
 
 @dataclass(frozen=True)
 class Stop[T]:
+    """Return this from a loop step to end the loop. ctx.loop returns the state."""
+
     state: T
 
 

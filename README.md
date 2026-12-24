@@ -63,6 +63,8 @@ uv run mz-workflows serve my_app:app
 
 Query `mw.workflow_outputs` for live results and `mw.decision_status` for the last completed result and its validity. Read permanent results from `mw.final_outputs`, open reviews from `mw.pending_decisions`, current limits from `mw.pool_balances` and the reason each request waits from `mw.waiting_requests`. Run `uv run mz-workflows maintain` to reclaim superseded mirror rows.
 
+To learn the SDK, start with `help(mz_workflows)` and `help(mz_workflows.agents)`. The doc comments say when to use each part, what it needs and how it fails. [Tests](tests/sdk/test_docs.py) register and type-check every example in them.
+
 ## Read the dataflow
 
 Start with the [shared types](src/mz_workflows/runtime/ddp/types.ddp). An `Owner` identifies a workflow and its driver key. A `NodeKey` adds the question that the owner asked. A worker receives an `AssignmentId` that pairs its slot with the epoch when it took the job. The [runtime](src/mz_workflows/runtime/engine.py) keeps the rules below installed as one program. For a wait with multiple members, a [temporary query](docs/ddir-ephemeral-queries.md) joins those positions to the same receipt index at the assignment timestamp.

@@ -88,6 +88,8 @@ def undescribed(schema: Any) -> Any:
 
 @dataclass(frozen=True)
 class View[M: BaseModel]:
+    """A view that app.view declared. Read a row with ctx.read(view, key)."""
+
     name: str
     key: str
     model: type[M]
@@ -95,26 +97,50 @@ class View[M: BaseModel]:
     fields: tuple[str, ...] = ()
 
     def live(self, key: str) -> Row:
-        """The row's live fields when the engine decides, which may differ from what the worker read."""
+        """The Live fields of a row, for a rule. The engine fills them in when it decides.
+
+            yield wait_for(rates.live("EUR").cents <= 120)
+
+        The value can differ from what the function read with ctx.read. While the row is missing, the
+        request waits.
+        """
         return Row(self, key, self.fields)
 
 
 class EffectFailed(Exception):
-    """A definitive action refusal. The requested write did not occur."""
+    """An action or allocation was refused, and nothing happened.
+
+    An await of ctx.maintain or ctx.commit raises it. Catch it and return a result, because an
+    exception that leaves a workflow stops the runtime. The message says why. A commit is refused for
+    good. A hold that a rule refused is tried again when the numbers change.
+
+    Raise it in an action handler if the service refused. Do not raise it after a timeout, because
+    the service may have done the work.
+    """
 
 
 class EffectUnknown(Exception):
     """An action may or may not have happened, for example because its request timed out.
 
-    This is not an EffectFailed, so code that tries something else after a failure does not run.
-    A workflow that does not catch it pauses until somebody settles the outcome, and then goes on
-    from the same call. Raise it in a lookup that cannot tell.
+    This is not an EffectFailed, so code that tries something else after a refusal does not run. A
+    workflow that does not catch it pauses until somebody finds out, and then goes on from the same
+    call. Catch it only to publish something in the meantime, and do not repeat the action under
+    another key.
+
+    Raise it in a lookup handler that cannot tell yet.
     """
 
 
 @dataclass(frozen=True)
 class ActionCtx:
-    """The provider deduplication ID, declaring workflow row and business key."""
+    """What an action handler can learn about its request. Take it as the first parameter.
+
+        id       identifies this request. Send it to the service as the idempotency key or reference
+        owner    the workflow row that asked
+        key      the key of the action
+
+    The id stays the same when a lookup handler asks about the request.
+    """
 
     id: str
     owner: str
@@ -142,6 +168,8 @@ def handler(body):
 
 @dataclass(eq=False)
 class Action[T, R]:
+    """Something a workflow can ask for, from app.action or app.allocation."""
+
     name: str
     key: Callable[[T], str]
     body: Callable[..., Coroutine[Any, Any, R]] | None
@@ -165,6 +193,7 @@ class Action[T, R]:
         return self.inverse_of.local if self.inverse_of else self.body is None
 
     async def invoke(self, ctx: ActionCtx, target: T | None, previous: T | None, receipt: R | None):
+        """Run the handler that fits the request. The engine uses this."""
         if self.local or self.body is None:
             raise ValueError("the engine carries out allocations")
         if target is None:
@@ -191,20 +220,55 @@ class Action[T, R]:
         return body
 
     def update(self, body):
+        """Register how to change a hold when its target changes and its key does not.
+
+            @book_van.update
+            async def resize(number: str, booking: Booking) -> str:
+                return await carrier.change(number, booking.pallets)
+
+        It takes the receipt and the new target, and returns the new receipt. Without it a workflow that
+        asks for another target waits, and the old hold stays.
+        """
         return self._attach("updater", body)
 
     def undo(self, body):
+        """Register how to end a hold. ctx.maintain needs it.
+
+            @book_van.undo
+            async def give_back(number: str) -> None:
+                await carrier.cancel(number)
+
+        It takes the latest receipt, with an optional ActionCtx before it, and returns None. Raise
+        EffectFailed only if the service refuses. The hold then stays and is not undone again.
+        """
         return self._attach("remover", body)
 
     def compensate(self, body):
+        """Register how a saga reverses a commit, for example with a refund.
+
+        It takes the receipt and returns None. A saga uses undo if this is missing. Nothing else uses it.
+        """
         return self._attach("compensator", body)
 
     def lookup(self, *, every: timedelta = timedelta(seconds=30)):
-        """Register a handler that finds out what became of a request with an unknown outcome.
+        """Register a handler that finds out what became of a request after a timeout or a lost answer.
 
-        It takes an ActionCtx whose id is the one that the request was sent with, and the target.
-        Return the receipt if the action happened. Raise EffectFailed only if it did not and never
-        will. Raise EffectUnknown to be asked again. The engine waits this long before each attempt.
+            @tender.lookup(every=timedelta(seconds=30))
+            async def find(ctx: ActionCtx, t: Tender) -> str:
+                if number := await carrier.find(reference=ctx.id):
+                    return number
+                raise EffectUnknown("not listed yet")
+
+        It takes the target, with an optional ctx: ActionCtx before it. ctx.id is the one that the request
+        was sent with. The workflow goes on with what this finds.
+
+        - Return the receipt if it happened.
+        - Raise EffectUnknown to be asked again.
+        - Raise EffectFailed only if it did not happen and never will. A request that is still under way
+          can arrive after you looked.
+
+        Args:
+            every: How long the engine waits before each attempt.
         """
         wait = milliseconds(every, minimum=1)
 
@@ -216,6 +280,7 @@ class Action[T, R]:
         return register
 
     def identify(self, raw: str) -> tuple[T, str]:
+        """Read a target from JSON and get its key. The engine uses this."""
         value = self.payload.validate_json(raw, strict=True)
         if value is None or encode(self.payload, value) != raw:
             raise ValueError("invalid target")
@@ -225,22 +290,39 @@ class Action[T, R]:
         return value, key
 
     def bind(self, raw: str) -> tuple[str, str, T]:
+        """Get the engine's name for the resource of a target. The engine uses this."""
         value, key = self.identify(raw)
         return digest("resource", [self.name, key]), key, value
 
     def outcome(self, clearing: bool) -> TypeAdapter:
+        """The type of the receipt, or of nothing for an undo. The engine uses this."""
         return TypeAdapter(type(None)) if clearing else self.result
 
 
 @dataclass(frozen=True, kw_only=True)
 class Page:
-    """Bind a result vector positionally to one bounded list of keyed driver records."""
+    """Let one decision settle a list of records together. Pass it as page= to app.decision.
+
+        batch = Page(items="orders", key="id", limit=32)
+
+        @app.decision(over=pages, uses=[limits], page=batch)
+        def screen(ctx: ReadCtx, page: OrderPage) -> list[bool]: ...
+
+    Return one value for each record, in the same order. Read a record's value with its own key, as
+    in ctx.read(screen, order_id). All of them become final together, or none does. Leave records that
+    are already decided out of the view. A decision with a page has no rules.
+
+        items    the list field of the row
+        key      the text field that identifies a record
+        limit    the most records in a list
+    """
 
     items: str
     key: str
     limit: int
 
     def element(self, driver: View, result: Any) -> TypeAdapter[Any]:
+        """The type of one record's value. The engine uses this."""
         integer(self.limit, minimum=1)
         field = driver.model.model_fields.get(self.items)
         records = field.annotation if field else None
@@ -259,7 +341,7 @@ class Page:
 
 @dataclass(eq=False)
 class Loop[S, I]:
-    """A step that repeats until it returns Stop. A loop that acts can only run inside a workflow."""
+    """What app.loop returns. Run it with ctx.loop."""
 
     name: str
     body: Callable[..., Awaitable[Iteration[S]]]
@@ -357,14 +439,14 @@ class Function:
 
 
 class Helper[**P, R](Function):
-    """Reusable read-only logic. Equal calls share one answer."""
+    """What app.helper returns. Ask it with ctx.call or ctx.freeze."""
 
     if TYPE_CHECKING:
         body: Callable[Concatenate[Any, P], Awaitable[R]]
 
 
 class Workflow[R](Function):
-    """A result for each row of a view that stays current."""
+    """What app.workflow returns. Read a result with ctx.read(workflow, key)."""
 
     if TYPE_CHECKING:
 
@@ -372,7 +454,7 @@ class Workflow[R](Function):
 
 
 class Decision[R](Function):
-    """A result for each row of a view that is decided once."""
+    """What app.decision returns. Read a result with ctx.read(decision, key). None means not made yet."""
 
     if TYPE_CHECKING:
 
@@ -402,6 +484,21 @@ def result_type(annotation: Any) -> Any:
 
 
 class App:
+    """Everything one deployment runs.
+
+        app = App("build-1")
+
+    Declare views first, then pools and actions, then helpers and loops, and then the workflows that
+    use them. Each declaration returns an object. Pass that object to uses=, maintain=, commit= and
+    ctx, and not its name.
+
+    A mistake in a declaration raises ValueError when the module is imported.
+
+    Args:
+        build: Names this version. Change it whenever code or configuration changes, and install the
+            app again. The runtime and its workers must have the same build.
+    """
+
     def __init__(self, build: str):
         if not build:
             raise ValueError("a build is required")
@@ -416,7 +513,26 @@ class App:
         self.loops: dict[str, Loop] = {}
 
     def view[M: BaseModel](self, name: str, key: str, model: type[M], *, readiness: str | None = None) -> View[M]:
-        """Declare a view. A rule can use the fields annotated Live at the moment the engine decides."""
+        """Declare a table or view of the database that workflows can read.
+
+            class Hall(BaseModel):
+                hall: str
+                seats: Live
+
+            halls = app.view("app.halls", "hall", Hall)
+
+        Rules can use a field annotated Live. It must be an integer. In Python it is an ordinary int with
+        the value that the function read. A rule gets the value at the moment the engine decides.
+
+        Args:
+            name: With its schema, as in app.halls.
+            key: The column that identifies a row. It is unique text without nulls. If rows need more
+                than one column, build the key in SQL, as in job || '/' || page.
+            model: The columns to read. Leave out what no function needs, because a change to a listed
+                column runs the workflow again.
+            readiness: A view with a single row whose column ready says whether the data is complete.
+                Use it if missing rows could mean a backfill.
+        """
         # The engine calls a live field view.field/key, and the prefix before a colon marks an undo.
         if not name or name[0] == "@" or "/" in name or ":" in name or name in self.views or not model.model_fields:
             raise ValueError(f"invalid or duplicate input: {name}")
@@ -447,14 +563,31 @@ class App:
         window: timedelta | None = None,
         reusable: bool = False,
     ) -> Pool:
-        """Declare something that can run out.
+        """Declare something that can run out, such as stock, seats, credit, tokens or connections.
 
-        The limit is a number, or a field of the view in over that is read at the pool's key.
-        A pool without a limit starts empty. What a request takes comes back after window,
-        or as soon as the request ends if the pool is reusable.
+            seats = app.pool("seats", over=halls, limit="seats")     # one limit for each hall
+            slots = app.pool("slots", limit=2, reusable=True)        # at most 2 calls at once
+            tokens = app.pool("tokens", limit=100_000, window=timedelta(minutes=1))
+            placed = app.pool("placed", limit=1)                     # one for each key
 
-        If over is an observable, the engine calls it with the pool's key to learn how much
-        there is, and counts again after each purchase. Such a pool takes no other options.
+        Rules take from it, as in seats.take("west", 3). Each key has a balance of its own. Use a counter
+        for something without a limit.
+
+        The limit is the whole supply. The engine subtracts what requests took, so the view must not.
+
+        While a key has no row in the view, requests for it wait and are not refused. If a caller can
+        make up a key, read the row first.
+
+        Args:
+            over: The view with the limit of each key. It can also be an observable that asks a provider
+                how much is left. That needs a ttl, takes no other option here, and only works with an
+                allocation that has applied_by.
+            limit: A number, or the name of a field of that view. Declare the field as Live and not as
+                int, as in seats: Live. Without a limit the pool starts empty, and rules fill it with add.
+            price: The name of a Live field with the value of one unit. The limit then counts value, and
+                the engine values everything taken at the current price.
+            window: What was taken comes back this long after the decision is made or the call ends.
+            reusable: What was taken comes back as soon as the call or review ends.
         """
         self._name(name)
         if isinstance(over, Observable):
@@ -483,7 +616,12 @@ class App:
         return self.pools[name]
 
     def counter(self, name: str, *, window: timedelta | None = None) -> Counter:
-        """Declare something to count. Each addition lasts for the window, or forever."""
+        """Declare something to count, such as failures or bookings. It has no limit of its own.
+
+            failures = app.counter("failures", window=timedelta(seconds=10))
+
+        Rules add to it and test it. Each addition lasts for the window, or forever without one.
+        """
         self._name(name)
         self.counters[name] = Counter(name, milliseconds(window))
         return self.counters[name]
@@ -499,7 +637,7 @@ class App:
             raise ValueError("a sampled pool needs an observable that maps (key: str) to int")
 
     def call_policy(self, call: Action | Observable, *args: Any, release: bool = False) -> Compiled | None:
-        """Evaluate the rules of one exact provider call."""
+        """Evaluate the rules of one exact provider call. The engine uses this."""
         rules = call.rules
         if rules.policy is None:
             return None
@@ -507,7 +645,10 @@ class App:
         return call_policy(self._own(rules.policy(*args)), **rules.line, release=release, firm=firm)
 
     def decision_policy(self, fn: Function, raw: str, accept: str = "", release: Iterable[str] = ()) -> Compiled | None:
-        """Evaluate the rules of one final decision. The labels name the ways a review can end."""
+        """Evaluate the rules of one final decision. The engine uses this.
+
+        The labels name the ways a review can end.
+        """
         rules = fn.rules
         if rules.policy is None:
             return None
@@ -516,7 +657,7 @@ class App:
         return decision_policy(found, accept=accept, release=release, wait=rules.wait, **rules.line)
 
     def allocation_policy(self, action: Action, target: Any) -> Compiled:
-        """Evaluate the rules of one exact allocation."""
+        """Evaluate the rules of one exact allocation. The engine uses this."""
         rules = action.rules
         assert rules.policy
         found = self._own(rules.policy(target), sampled=True)
@@ -553,12 +694,38 @@ class App:
         wait: bool = False,
         place: Place | None = None,
     ) -> Callable[[Callable[[T], Iterable[Rule]]], Action[T, T]]:
-        """Register the rules of something the engine sets aside itself.
+        """Register something the engine sets aside itself, such as stock, a seat or credit.
 
-        If a pool is short the allocation fails, or waits if wait is set. A failed hold is
-        tried again when the numbers it reads change. place applies while it waits. An
-        allocation with applied_by takes its key from the provider action that will use what
-        was set aside.
+        Use it when nothing outside has to change. Use app.action to call a provider.
+
+            @app.allocation(key=lambda cart: cart.id)
+            def reserve(cart: Cart):
+                yield stock.take(cart.sku, cart.units)
+                yield credit.take(cart.buyer, cart.cents)
+
+        The function takes the target and yields rules. It is a plain function and sees no live value.
+        All of it is taken together, or nothing is. A workflow uses it with ctx.maintain or ctx.commit
+        like any action, and the receipt is the target. It needs no undo handler.
+
+        Give the target a model of its own with only what is set aside. If it is the whole row, an edit to
+        a note or a status makes it a different request.
+
+        It keeps what it takes, so it cannot use a pool with a window or a reusable one, pool.add,
+        otherwise or estimate. Rules are tested when it is granted and not again. If it depends on
+        another hold, take both in one allocation, because the other one could end first.
+
+        A workflow that uses one cannot depend on the results of other workflows or on an observable with
+        a ttl. Decisions are fine.
+
+        Args:
+            key: Names what is set aside, across all workflows. Required unless applied_by is set. To let
+                a case try several places in turn, use a key for each, as in f"{load}/{dock}". A pool
+                with a limit of 1 for each case then keeps it from getting two.
+            wait: If a pool is short, wait in line. Without it the await raises EffectFailed. A refused
+                hold is tried again when the numbers change, but keeps no place in line.
+            place: Its place in line while it waits.
+            applied_by: For stock that a provider counts. The action that uses up what is set aside. The
+                allocation takes its key and target from it, and goes first in the workflow.
         """
         if applied_by is not None:
             if (
@@ -608,10 +775,31 @@ class App:
         rules: Callable[..., Iterable[Rule]] | None = None,
         place: Place | None = None,
     ) -> Callable[[Callable[P, Awaitable[R]]], Observable[P, R]]:
-        """Register a read-only provider call.
+        """Register a call to a service that only reads. Use app.action for anything that writes.
 
-        rules takes the same arguments as the call. The call waits until they all pass, in
-        the place that place gives it. An answer is read again after ttl, or never.
+            @app.observable(ttl=timedelta(minutes=1), rules=one_call)
+            async def exchange_rate(currency: str) -> int:
+                try:
+                    return await bank.rate(currency)
+                except bank.UnknownCurrency as exc:
+                    raise ObservationFailed(str(exc)) from exc
+
+        Workflows and helpers ask it with ctx.call. Each workflow row keeps its own answer for the same
+        arguments. To share one answer, let a workflow over the shared keys ask, and read its result.
+
+        The handler runs in a worker. It takes and returns typed values.
+
+        - Raise ObservationFailed if the service has no answer to give. The caller can catch it.
+        - Any other exception, or a timeout, stops the runtime. Retry inside the handler if that can
+          help.
+
+        Args:
+            version: Part of every question. Change it to ask them all again.
+            ttl: Ask again after this long. Without it an answer stays.
+            timeout: How long one call can take.
+            rules: Takes the arguments of the call and yields rules. The call waits until all of them
+                pass. require is an error here, so use wait_for.
+            place: Its place in line while it waits.
         """
         policy = RuleSet.of(rules, place)
         ttl_ms = None if ttl is None else milliseconds(ttl, minimum=1)
@@ -652,14 +840,37 @@ class App:
         rules: Callable[..., Iterable[Rule]] | None = None,
         place: Place | None = None,
     ):
-        """Register an external write. rules takes its target. rules and place work as for observable.
+        """Register a call to a service that changes something. Use app.allocation if only the engine's own
+        numbers change, and app.observable for a call that only reads.
 
-        A failed require also refuses the action. That is final for a commit, and a hold is tried
-        again when the numbers change.
+            @app.action(key=lambda t: t.load)
+            async def tender(ctx: ActionCtx, t: Tender) -> str:
+                try:
+                    return await carrier.book(t.load, reference=ctx.id)
+                except carrier.Declined as exc:
+                    raise EffectFailed(str(exc)) from exc
 
-        If the handler times out or raises anything but EffectFailed, nobody knows whether the
-        write happened. The engine then sends nothing more for this key until the outcome is
-        settled, by a lookup handler or by a row in mw.settlements.
+        The handler takes one target and returns a receipt. It can take ctx: ActionCtx before the target.
+        Annotate both, because a handler with an untyped ctx is refused.
+        Workflows ask for it with ctx.maintain or ctx.commit. Add handlers with undo, update, lookup and
+        compensate. ctx.maintain needs undo.
+
+        Give the target only what the request needs. If it is the whole row, an edit to a note or a status
+        makes it a different request.
+
+        - Send ctx.id to the service, so that it can recognize the request and you can look it up.
+        - Raise EffectFailed only if the service refused and nothing happened.
+        - After a timeout or any other exception nobody knows whether it happened. Do not turn those into
+          EffectFailed. The engine sends nothing more for this key until a lookup handler or a person
+          finds out. A person adds a row to mw.settlements.
+
+        Args:
+            key: Names what the call changes, across all workflows. It gets the target and returns text.
+                Two requests with the same key are the same request.
+            timeout: How long one call can take.
+            rules: Takes the target and yields rules. The call waits while a pool is short or a wait_for
+                fails. A failed require refuses it before anything is sent.
+            place: Its place in line while it waits.
         """
         policy = RuleSet.of(rules, place)
         timeout_ms = milliseconds(timeout, minimum=1)
@@ -693,10 +904,29 @@ class App:
         maintain: Iterable[Action] = (),
         commit: Iterable[Action] = (),
     ) -> Callable[[Callable[[Ctx, M], Awaitable[R]]], Workflow[R]]:
-        """Register a workflow with one result for each row of the view. The result stays current.
+        """Register a workflow. It gives each row of a view a result that follows every change.
 
-        uses lists every view, result, helper, observable and loop the body reads or calls.
-        maintain and commit list every action it can take, including those its loops take.
+            @app.workflow(over=orders, uses=[customers], maintain=[reserve], commit=[ship])
+            async def fulfill(ctx: Ctx, order: Order) -> str:
+                ...
+
+        Use app.decision if a result must never change, and app.saga for steps that are reversed on
+        failure.
+
+        The function runs when a row appears and again when something it read changes. Each run says
+        everything that should be true now. A hold that a run no longer asks for is undone. When the row
+        leaves the view, its result and its holds go away. Commits stay.
+
+        It must be async and annotate its result. The name of the function names the workflow. Other
+        functions read the result with ctx.read(fulfill, key). Return a value and not None if readers have
+        to tell "nothing" from "no such row".
+
+        Args:
+            over: The view whose rows start it.
+            uses: Every view, workflow, decision, helper, observable, loop and agent the body reads or
+                calls. What a helper uses comes with it.
+            maintain: Every action that the body, its acting loops and its acting agents can hold.
+            commit: Every action that they can commit.
         """
         maintain, commit = tuple(maintain), tuple(commit)
         if any(a.inverse_of for a in (*maintain, *commit)):
@@ -713,15 +943,33 @@ class App:
         place: Place | None = None,
         page: Page | None = None,
     ) -> Decide[M]:
-        """Register a synchronous function that decides each row of the view once and for all.
+        """Register a function that decides each row of a view once. The result never changes.
 
-        Return the value, or a Proposal if the rules or a reviewer have a say. rules takes the
-        row. The engine tests them when it decides, and publishes the otherwise result if one
-        fails.
+        Use it when the first valid answer must stand, such as a quote or who gets the last seat. Use
+        app.workflow if later changes should revise the result.
 
-        If a pool is short the decision fails, or waits if wait is set. A failed wait_for
-        always waits. The engine keeps the result while it waits, and the worker runs again
-        only if something it read changes. That does not lose its place in line.
+            def one_seat(request: Request):
+                yield seats.take(request.hall, 1)
+
+            @app.decision(over=requests, rules=one_seat)
+            def claim(ctx: ReadCtx, request: Request) -> Proposal[str]:
+                return Proposal("won", otherwise="lost")
+
+        The function is not async. It reads views and other decisions with ReadCtx, and nothing else. It
+        returns the result. If it has rules, or somebody has to approve, it returns a Proposal. The
+        result and everything the rules take become final together.
+
+        The result stays when the row goes away. To decide again, use a new key. Find results in
+        mw.final_outputs, or read them with ctx.read, where a missing decision reads as None.
+
+        Args:
+            over: The view whose rows start it.
+            uses: The views and decisions that the body reads.
+            rules: Takes the row and yields rules. If a require fails, the otherwise result is published.
+                While a wait_for fails, the decision waits.
+            wait: If a pool is short, wait in line. Without it the otherwise result is published.
+            place: Its place in line while it waits.
+            page: Decide a list of records together. See Page.
         """
         policy = RuleSet.of(rules, place, wait)
         if page is not None and not isinstance(page, Page):
@@ -739,6 +987,28 @@ class App:
         return self._register(Decision, over, uses, final=page or True, rules=policy)
 
     def saga(self, *, over: View, actions):
+        """Register commits that are reversed in turn if a later one is refused, such as a payment and then
+        a shipment.
+
+            @app.saga(over=orders, actions=[charge, send])
+            async def sell(saga: Saga, order: Order) -> str:
+                payment = await saga.commit(charge, order.id)
+                return await saga.commit(send, payment)
+
+        The result is Succeeded with the returned value, Compensated or Blocked. Do not catch
+        EffectFailed, because the engine handles the refusal.
+
+        The body only commits, one step after another. It reads nothing, and its rows must stay present
+        and unchanged until it ends. Use a new key for a new attempt. If two steps use the same action,
+        their targets need different keys.
+
+        If nobody knows whether a step happened, the saga waits. It goes neither on nor back.
+
+        Args:
+            over: The view whose rows start it.
+            actions: Every action it commits. Each needs a compensate or an undo handler. An allocation
+                needs neither.
+        """
         from mz_workflows.saga import register_saga
 
         return register_saga(self, over, tuple(actions))
@@ -746,16 +1016,44 @@ class App:
     def helper[**P, R](
         self, *, uses: Iterable[Use] = ()
     ) -> Callable[[Callable[Concatenate[HelperCtx, P], Awaitable[R]]], Helper[P, R]]:
-        """Register read-only logic that workflows and other helpers can call."""
+        """Register read-only logic that several functions share.
+
+            @app.helper(uses=[receipts])
+            async def received(ctx: HelperCtx, order: str, units: int) -> bool:
+                receipt = ctx.read(receipts, order)
+                return receipt is not None and receipt.units >= units
+
+        Call it with await ctx.call(received, order.id, order.units). If something it read changes, it
+        runs again, and the caller runs again only if the answer differs. ctx.freeze keeps its first
+        answer.
+
+        It is async, takes HelperCtx and typed arguments, and lists what it reads in uses=. The caller
+        lists only the helper.
+        """
         return self._register(Helper, None, uses)
 
     def loop[C, S, I](
         self, *, uses: Iterable[Use] = ()
     ) -> Callable[[Callable[[C, int, S, I], Awaitable[Iteration[S]]]], Loop[S, I]]:
-        """Register a step (ctx, i, state, inputs) that returns Continue or Stop.
+        """Register one step of a loop over many rows, so that a change does not repeat all of them.
 
-        Ask for HelperCtx in a loop that only reads. Ask for Ctx in one that maintains or
-        commits. Only a workflow can use that one, and it lists the actions itself.
+            @app.loop(uses=[pages])
+            async def add_page(ctx: HelperCtx, i: int, total: int, job: str) -> Iteration[int]:
+                page = ctx.read(pages, f"{job}/{i}")
+                if page is None:
+                    return Stop(total)
+                return Continue(total + page.count)
+
+        List the loop in uses= of the workflow or helper, and run it there with
+        await ctx.loop(add_page, init=0, inputs=job.id). A plain Python loop is fine for a few
+        rows, but it reads all of them again after every change.
+
+        A step takes ctx, its position from 0, the state so far and the inputs, in that order, whatever
+        their names. It returns Continue(state) or Stop(state). It cannot use variables of a surrounding
+        function, so pass what it needs in inputs. Keep the state small, because every step stores it.
+
+        Take HelperCtx in a loop that only reads. Take Ctx in one that maintains or commits. Only a
+        workflow can run that one, and the workflow lists the actions.
         """
         granted = self._uses(uses)
 
@@ -780,10 +1078,19 @@ class App:
         timeout: timedelta | None = None,
         place: Place | None = None,
     ) -> Model:
-        """Register a model that agents can share.
+        """Register a model that agents share.
 
-        rules takes a Turn, which has the account, the agent and the most tokens the call can
-        use. All agents with this model share its rules. The timeout is two minutes by default.
+            claude = app.model("claude", Claude("claude-opus-5-6"), rules=turn_rules)
+
+        Claude is in mz_workflows.agents.anthropic, OpenAI in mz_workflows.agents.openai and Scripted, for
+        tests, in mz_workflows.agents.testing.
+
+        Args:
+            adapter: Connects the provider. Only workers use its credentials.
+            rules: Takes a Turn and yields rules for one call, such as a token budget. All agents with
+                this model share them. As for an observable, use wait_for and not require.
+            timeout: How long one call can take. Two minutes by default.
+            place: Its place in line while it waits.
         """
         from mz_workflows.agents.model import MODEL_TIMEOUT, register_model
 
@@ -796,14 +1103,44 @@ class App:
         self, *, uses: Iterable[Use] = (), maintain: Iterable[Action] = (), commit: Iterable[Action] = ()
     ) -> Callable[[Callable[..., Any]], Tool]: ...
     def tool(self, *, uses=(), maintain=(), commit=(), proposes=None) -> Any:
-        """Let a model call this function.
+        """Let a model call this function. There are three kinds.
 
-        Its parameters can start with ctx and then case. The model never sees those two. It
-        fills in the rest from their annotations, and the docstring tells it when to call.
+            @app.tool(maintain=[reserve])                   # acts now
+            async def hold_dock(ctx: Ctx, case: Load, dock: str) -> str:
+                \"\"\"Hold a dock for this load. If it is full, try another.\"\"\"
+                await ctx.maintain(reserve, Slot(load=case.id, dock=dock))
+                return "Held."
 
-        A tool that lists actions takes Ctx and carries them out during the run. The model hears
-        the receipt or the failure. A tool with uses takes HelperCtx and reads. A tool with
-        proposes returns a target for that action, and the workflow decides what to do with it.
+            @app.tool(uses=[docks])                         # looks something up
+            async def dock_size(ctx: ReadCtx, dock: str) -> int:
+                \"\"\"How many loads fit at a dock.\"\"\"
+                row = ctx.read(docks, dock)
+                if row is None:
+                    raise ToolError(f"There is no dock {dock}.")
+                return row.spaces
+
+            @app.tool(proposes=purchase)                    # leaves it to the workflow
+            def suggest_part(case: Shortage, part: str) -> Purchase:
+                \"\"\"Suggest a part to buy.\"\"\"
+                return Purchase(shortage=case.id, part=part)
+
+        The first parameters can be ctx and then case, under exactly those names. The model sees neither.
+        case is the row or case of the run. The model fills in every other parameter, even one with the
+        type of the row. So take from case whatever the model must not choose. Annotate everything.
+
+        The docstring is required. The model reads it to decide when to call the tool.
+
+        An action that fails needs no try. The model hears why, as it does after a ToolError, and the run
+        goes on. In one run each action key can be asked for once, with one target. If the model can try
+        several, the key must contain its choice, as in f"{slot.load}/{slot.dock}". A tool can call
+        another agent that is listed in uses=.
+
+        Args:
+            uses: What it reads or calls. It takes ReadCtx or HelperCtx.
+            maintain: The actions it can hold. It takes Ctx.
+            commit: The actions it can commit. It takes Ctx.
+            proposes: The action whose target it returns. Nothing is carried out. The workflow gets the
+                targets from Run.proposed. It takes no ctx and nothing else can be listed.
         """
         from mz_workflows.agents.tools import build_tool
 
@@ -854,16 +1191,40 @@ class App:
         account: Any = None,
         limits: Limits | None = None,
     ) -> Any:
-        """Register an agent.
+        """Register an agent. A model chooses its steps, one tool call after another.
 
-        With over it is a workflow. Each row of the view gets a run that stays current, and
-        prompt turns the row into the question. maintain and commit list every action its tools
-        can take.
+            dispatcher = app.agent(
+                "dispatcher",
+                over=loads,
+                prompt=lambda load: load.notes,
+                model=claude,
+                output=Plan,
+                instructions="Hold one dock. If one is refused, try the next.",
+                tools=[hold_dock],
+                maintain=[reserve],
+            )
 
-        With case it is a function. Run it with ctx.call(agent, case, prompt) from a workflow
-        that lists it in uses=. If its tools act, that workflow lists their actions.
+        With over and prompt it is a workflow. Each row gets a run, and the result is a Run. With case it
+        is a function. Another function lists it in uses= and runs it with
+        await ctx.call(agent, case, prompt).
 
-        account says who pays, for the rules of the model.
+        The model sees the instructions, the prompt, the tools and their results. A change that none of
+        them shows asks the model nothing. When something a tool read or was refused changes, the run goes
+        on from that call.
+
+        Let rules and tools enforce what must hold. A model can ignore its instructions.
+
+        Args:
+            over: The view whose rows start a run. Needs prompt.
+            prompt: Turns the row into the question.
+            model: What app.model returned, and not the adapter itself.
+            case: The type of the case, in place of over. The prompt comes with each call.
+            output: A Pydantic model for the final answer. The model must match it.
+            instructions: The same for every run.
+            maintain, commit: With over, every action its tools can take. With case, list them on the
+                workflow that calls the agent.
+            account: Says who pays for a run, for the rules of the model.
+            limits: When to stop a run.
         """
         from mz_workflows.agents.agent import register_agent
 
@@ -993,7 +1354,9 @@ class App:
         return register
 
     def guard_sources(self, root: Function) -> set[str]:
-        """Enumerate every external input that can authorize a local settlement."""
+        """List every external input that can authorize a local settlement of a function. The engine uses
+        this.
+        """
         assert root.driver
         sources = {root.driver.name}
         pending, seen = [root], set()
@@ -1014,6 +1377,7 @@ class App:
         return sources
 
     def finalizers(self) -> list[tuple[str, str | None, str | None, int]]:
+        """List the decisions with their pages. The engine uses this."""
         return [
             (fn.name, page.items, page.key, page.limit) if isinstance(page, Page) else (fn.name, None, None, 1)
             for fn in self.functions.values()
@@ -1021,6 +1385,7 @@ class App:
         ]
 
     def guarded_sources(self) -> set[str]:
+        """List every external input that can authorize any local settlement. The engine uses this."""
         sources = set()
         for fn in self.functions.values():
             if fn.final or any(a.local for a in (*fn.maintained, *fn.committed)):
@@ -1028,6 +1393,7 @@ class App:
         return sources
 
     def applications(self) -> list[tuple[str, str]]:
+        """Pair each allocation that has applied_by with its provider action. The engine uses this."""
         pairs = []
         for allocation in self.actions.values():
             provider = allocation.applied_by
@@ -1039,6 +1405,7 @@ class App:
 
     @property
     def manifest(self) -> str:
+        """Everything that determines what the app does, as JSON. The engine compares it between processes."""
         views = [[v.name, v.key, shape(v.model), v.readiness, v.fields] for _, v in sorted(self.views.items())]
         functions = [
             [

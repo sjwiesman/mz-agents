@@ -12,7 +12,12 @@ from mz_workflows.sdk.rules import MOST, Rule
 
 
 class ObservationFailed(Exception):
-    """A terminal external read failure, distinct from a missing value."""
+    """An observable has no answer to give, for example because the thing does not exist.
+
+    Raise it in the handler of an observable. The await of ctx.call raises it in the workflow, which
+    can catch it. The answer is kept like any other, so asking again gives the same failure until its
+    ttl ends. Any other exception in the handler stops the runtime.
+    """
 
 
 class Retryable(Exception):
@@ -21,6 +26,15 @@ class Retryable(Exception):
 
 @dataclass(frozen=True)
 class Measured[T]:
+    """Report what a call used, so that it replaces the estimate that its rules took.
+
+        async def complete(team: str, prompt: str) -> Measured[str]:
+            reply = await service.complete(prompt)
+            return Measured(reply.text, reply.tokens)
+
+    Callers get only the value. The usage must not exceed the estimate.
+    """
+
     value: T
     units: int
 
@@ -46,10 +60,15 @@ def milliseconds(duration: timedelta | None, *, minimum: int = 0) -> int:
 
 @dataclass(frozen=True)
 class Place:
-    """Where a request stands in line for the numbers its rules read.
+    """Where a waiting request stands in line. Requests line up in the order they arrive.
 
-    It lines up as if it arrived defer later. Once it has waited reserve_after, later requests
-    cannot take the room it needs. None never holds a place.
+        Place(defer=timedelta(minutes=5))            lets urgent work go first
+        Place(reserve_after=timedelta(seconds=30))   lets smaller requests pass for that long
+
+    Args:
+        defer: Stand in line as if the request had arrived this much later.
+        reserve_after: After waiting this long, keep the room it needs from later requests. The
+            default does so at once. None never does, so it could wait forever.
     """
 
     defer: timedelta = timedelta(0)
@@ -100,6 +119,8 @@ NO_RULES = RuleSet()
 
 @dataclass(eq=False)
 class Observable[**P, R]:
+    """What app.observable returns. Ask it with ctx.call."""
+
     name: str
     body: Callable[P, Awaitable[R | Measured[R]]]
     version: str

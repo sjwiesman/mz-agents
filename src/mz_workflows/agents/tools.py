@@ -21,12 +21,18 @@ UNKNOWN = (
 
 
 class ToolError(Exception):
-    """Raise this in a tool to tell the model why its call cannot work. The run continues."""
+    """Raise this in a tool to tell the model why its call cannot work. The run continues.
+
+        raise ToolError(f"There is no dock {dock}.")
+
+    The model reads the message. Of other exceptions it learns only the type, except for a refused
+    action or observable, whose reason it sees.
+    """
 
 
 @dataclass(eq=False)
 class Tool[B: BaseModel]:
-    """A function a model can call. The model sees its name, docstring and parameters."""
+    """What app.tool returns. Pass it to tools= of an agent."""
 
     name: str
     body: Callable[..., Any]
@@ -40,6 +46,7 @@ class Tool[B: BaseModel]:
     proposes: Action | None = None
 
     async def run(self, ctx: HelperCtx, case: B, arguments: BaseModel) -> Any:
+        """Check the arguments that a model wrote and run the function. The engine uses this."""
         args: list[Any] = [ctx] if self.contextual else []
         if self.case:
             args.append(case)

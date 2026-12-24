@@ -25,12 +25,19 @@ log = logging.getLogger(__name__)
 
 
 class AgentStopped(Exception):
-    """The run ended without an answer. Check stopped before reading output."""
+    """The run ended without an answer, and something read its output. Check Run.stopped first."""
 
 
 @dataclass(frozen=True)
 class Limits:
-    """When to stop a run. A model that reaches calls or proposals is told so and can still answer."""
+    """When to stop a run.
+
+    Args:
+        turns: How often the model is asked. The run then stops with limit.
+        calls: How many tool calls it can make. After that the model is told to answer.
+        proposals: How many targets it can propose.
+        request_bytes: The size of one request. A larger one stops the run with limit.
+    """
 
     turns: int = 12
     calls: int = 24
@@ -44,12 +51,23 @@ class Limits:
 
 
 class Proposed(BaseModel):
+    """One target that the model proposed. Run.proposed gives them with their types."""
+
     action: str
     target: JsonValue
 
 
 class Run[T: BaseModel](BaseModel):
-    """How a run ended. What it held or committed stands either way."""
+    """How a run of an agent ended.
+
+        run = await ctx.call(buyer, case, case.bulletin)
+        if run.stopped:
+            return "needs a person"
+        return run.output.part
+
+    stopped is None if there is an answer. Otherwise it is limit, refused, truncated, schema or
+    failed, and detail says more. What the run held or committed stands either way.
+    """
 
     model_config = ConfigDict(serialize_by_alias=True, validate_by_name=True, validate_by_alias=True)
 
@@ -60,12 +78,17 @@ class Run[T: BaseModel](BaseModel):
 
     @property
     def output(self) -> T:
+        """The final answer, as the output model of the agent. Raises AgentStopped if the run has none."""
         if self.answer is None:
             raise AgentStopped(f"{self.stopped}: {self.detail}")
         return self.answer
 
     def proposed[A](self, action: Action[A, Any]) -> list[A]:
-        """The targets the model proposed for this action. A run that stopped proposes nothing."""
+        """The targets the model proposed for this action, with their types.
+
+        Check them and pass them to ctx.maintain or ctx.commit. The list is empty if the run stopped. A
+        later proposal for the same key replaces an earlier one.
+        """
         if self.stopped:
             return []
         return [
@@ -236,7 +259,14 @@ class Steps:
 
 
 class Agent[B: BaseModel, T: BaseModel](Helper[[B, str], Run[T]]):
-    """An agent that other code runs with ctx.call(agent, case, prompt)."""
+    """What app.agent returns when it has case=.
+
+        run = await ctx.call(tracer, order, f"Parcel {order.tracking}")
+
+    List it in uses=. If its tools only read or propose, helpers can call it and ctx.freeze can keep
+    its answer. If they act, only a workflow or an acting tool can call it, and that one lists the
+    actions too.
+    """
 
 
 def register_agent(

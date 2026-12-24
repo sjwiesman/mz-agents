@@ -47,10 +47,20 @@ _UNSET: Any = object()
 
 @dataclass(frozen=True)
 class Review[T]:
-    """The first matching outcome keyed by admission ID accepts or releases the proposed value.
+    """Wait for a row that approves or rejects a decision.
 
-    With a timeout the engine gives up that long after it admits the value, and publishes the
-    one released for the label expired. A vote at that same moment comes too late.
+        Review(votes, accept="approved", release={"rejected": "no", "expired": "no answer"},
+               timeout=timedelta(hours=1))
+
+    mw.pending_decisions lists what waits, with an admission_id. The view must be in uses= of the
+    decision, be keyed by that admission_id and have a text field named outcome. The first row whose
+    outcome is a known label decides, for good.
+
+    Args:
+        view: Where the answers appear.
+        accept: The outcome that publishes the proposed value and keeps what the rules took.
+        release: Other outcomes, each with the result to publish. They give back what was taken.
+        timeout: Give up after this long and publish the result for "expired", which release must have.
     """
 
     view: View
@@ -60,15 +70,22 @@ class Review[T]:
 
     @property
     def timeout_ms(self) -> int | None:
+        """The timeout in milliseconds. The engine uses this."""
         return None if self.timeout is None else milliseconds(self.timeout)
 
 
 @dataclass(frozen=True)
 class Proposal[T]:
-    """Return this from a decision whose rules or reviewer have a say.
+    """Return this from a decision that has rules or needs approval.
 
-    The engine publishes otherwise if a rule refuses the value. A decision still waiting for
-    its rules at the deadline gets otherwise too.
+        return Proposal("paid", otherwise="late", deadline=payment.pay_by)
+
+    Args:
+        value: The result if the rules pass and the reviewer accepts.
+        otherwise: The result if a rule refuses it. Give one exactly when the decision has rules.
+        review: Wait for somebody to approve. The rules hold what they took meanwhile.
+        deadline: Publish otherwise if the rules still wait at this time. It needs a timezone.
+            Without one a decision can wait forever.
     """
 
     value: T
@@ -85,7 +102,11 @@ def epoch_ms(when: datetime) -> int:
 
 
 class EffectHandle[R]:
-    """A declaration can be awaited repeatedly within the same execution."""
+    """What ctx.maintain, ctx.commit and a call of an observable return.
+
+    Await it for the receipt or the answer, or pass several to ctx.all. Awaiting it twice gives the
+    same answer.
+    """
 
     def __init__(
         self,
@@ -100,7 +121,9 @@ class EffectHandle[R]:
 
     @classmethod
     def answered(cls, ctx: "HelperCtx", action: Action[Any, R], answer: pb.Answer) -> "EffectHandle[R]":
-        """A handle for something an earlier step of the same loop already declared and awaited."""
+        """A handle for something an earlier step of the same loop already declared and awaited. The engine
+        uses this.
+        """
         handle = cls.__new__(cls)
         handle.query, handle.id, handle.ctx, handle.action, handle.answer = None, -1, ctx, action, answer
         return handle
@@ -109,6 +132,7 @@ class EffectHandle[R]:
         return self._one().__await__()
 
     def value(self) -> R:
+        """The receipt or answer, once it has arrived. The engine uses this. Await the handle instead."""
         assert self.answer
         if self.answer.HasField("unknown"):
             self.ctx.doubted = True
@@ -153,7 +177,11 @@ class Batch:
 
 
 class ReadCtx:
-    """What every function can do."""
+    """What every function can do: read.
+
+    A decision takes this. So can a helper, a loop or a tool that only reads rows. HelperCtx adds
+    calls, and Ctx adds changes. Ask for the smallest one that does the job.
+    """
 
     access: ClassVar[int] = 0
 
@@ -169,13 +197,17 @@ class ReadCtx:
         self.doubted = False
 
     def pause(self, exc: EffectUnknown):
-        """Stop until somebody settles the outcome this call read. Any other exception is a mistake."""
+        """Stop until somebody settles the outcome that this call read. The engine uses this.
+
+        Any other exception is a mistake.
+        """
         if not self.doubted:
             raise exc
         self.end.paused = True
 
     @staticmethod
     def remember(cache: dict, key, value):
+        """Keep a bounded number of parsed values. The engine uses this."""
         if len(cache) >= 128:
             del cache[next(iter(cache))]
         cache[key] = value
@@ -185,10 +217,15 @@ class ReadCtx:
     @overload
     def read[R](self, source: Workflow[R] | Decision[R], key: str) -> R | None: ...
     def read(self, source: Any, key: str) -> Any:
-        """The row of a view or the result of another workflow at this key, or None if there is none.
+        """Get the row of a view, or the result of a workflow or decision, at this key.
 
-        The function runs again when the answer changes. Reading a workflow that has a row for
-        the key but no result yet waits for the result.
+        It returns None if there is none. List the source in uses=. The function runs again when the
+        answer changes, and also when a missing row appears.
+
+            terms = ctx.read(customers, order.customer)
+
+        A workflow that has the row but no result yet makes this wait. A decision that is not made yet
+        reads as None, and so does a result that is itself None.
         """
         if not isinstance(key, str):
             raise TypeError("keys must be text")
@@ -212,21 +249,39 @@ class ReadCtx:
 
 
 class HelperCtx(ReadCtx):
-    """What helpers and loops can do. They read and ask, and change nothing."""
+    """What a helper or a read-only loop can do: read, call and repeat.
+
+    A workflow can do all of this too, through Ctx.
+    """
 
     access: ClassVar[int] = 1
 
     @property
     def read_at(self) -> int:
-        """The time of this execution in milliseconds. Use sleep_until to react to a later time."""
+        """When this run reads, in milliseconds since 1970.
+
+        A later time alone does not run the function again. Use ctx.sleep_until for that. A decision
+        cannot use the clock.
+        """
         if self.fn.final:
             raise ProtocolError("a decision cannot depend on the clock")
         return self._read_at
 
     def call[**P, R](self, fn: Helper[P, R] | Observable[P, R], *args: P.args, **kwargs: P.kwargs) -> Awaitable[R]:
-        """Ask a helper, an observable or an agent. The answer stays current.
+        """Ask a helper, an observable or an agent, and follow its answer.
 
-        An observable starts only once it is awaited. Pass several to ctx.all to ask them at once.
+            rate = await ctx.call(exchange_rate, "EUR")
+
+        List it in uses= and pass arguments by position. The function runs again when the answer
+        changes. Equal calls within one workflow row share an answer. Rows do not share answers.
+        Use ctx.freeze to keep the first answer of a helper.
+
+        An observable starts once it is awaited. Pass several to ctx.all to ask them at once. Await
+        helpers and agents one at a time.
+
+        Raises:
+            ObservationFailed: The observable has no answer to give. Asking again does not help. Catch
+                it, because an exception that leaves a workflow stops the runtime.
         """
         if kwargs:
             raise TypeError("pass arguments by position, so equal calls are equal questions")
@@ -237,9 +292,16 @@ class HelperCtx(ReadCtx):
         return fn.body(self, *args) if fn.step else self._call(fn, args, step=False)
 
     async def all(self, *handles: Awaitable) -> tuple:
-        """Wait for several observables or actions at once and return their answers in order.
+        """Wait for several observables and actions together, and return their answers in order.
 
-        Raises the first refusal in argument order once all the answers have arrived.
+            rate, slot = await ctx.all(ctx.call(exchange_rate, "EUR"), ctx.maintain(hold_dock, want))
+
+        They are independent. If one is refused, the others still go ahead and stay. Use one allocation
+        to take several things together or not at all, and separate awaits if one step depends on
+        another.
+
+        Raises:
+            EffectFailed, ObservationFailed: The first refusal in argument order, once all have answered.
         """
         effects = {}
         queries = {}
@@ -269,9 +331,17 @@ class HelperCtx(ReadCtx):
         return tuple(h.value() for h in known)
 
     async def loop[S, I](self, fn: Loop[S, I], *, init: S, inputs: I, name: str | None = None) -> S:
-        """Run the loop until it stops and return its last state.
+        """Run a loop from app.loop until it returns Stop, and return its last state.
 
-        Only the steps after a change run again. Name each use to run the same loop twice.
+            total = await ctx.loop(add_page, init=0, inputs=job.id)
+
+        List the loop in uses=, and not only what it reads. A change runs the step that read it again.
+        Later steps run only if the state they get has changed.
+
+        Args:
+            init: The state that the first step gets.
+            inputs: What every step gets unchanged. A step cannot see any other variable.
+            name: Needed only to run the same loop twice in one function.
         """
         name = fn.name if name is None else name
         if self.fn.loops.get(fn.name) is not fn:
@@ -326,12 +396,30 @@ class HelperCtx(ReadCtx):
 
 
 class Ctx(HelperCtx):
-    """What a workflow can do. It can also change things."""
+    """What a workflow can do: everything in HelperCtx, and change things.
+
+    An acting loop and an acting tool take this too.
+
+        ctx.maintain       hold something for as long as this asks for it
+        ctx.commit         do something once and keep it
+        ctx.freeze         keep the first answer of a helper
+        ctx.sleep_until    go on at a later time
+    """
 
     access: ClassVar[int] = 2
 
     async def freeze[**P, R](self, fn: Helper[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
-        """Keep the first valid answer of a helper or a read-only agent. Later changes no longer reach it."""
+        """Ask a helper or a read-only agent once and keep its first answer for this row.
+
+            enough = await ctx.freeze(received, order.id, order.units)
+
+        Later changes to what it read do not reach the workflow. Use ctx.call to follow them. The answer
+        belongs to these exact arguments, so add a revision to the arguments to ask again. It survives
+        if the row goes away and comes back.
+
+        To freeze an observable, wrap it in a helper. Read permissions and other things that must be
+        current outside the frozen call.
+        """
         if kwargs:
             raise TypeError("pass arguments by position, so equal calls are equal questions")
         if not self.fn.driver or fn not in self.fn.calls:
@@ -341,7 +429,29 @@ class Ctx(HelperCtx):
     def maintain[T, R](
         self, action: Action[T, R], value: T, *, promote_after: timedelta | None = None
     ) -> EffectHandle[R]:
-        """Keep this true for as long as the workflow asks for it. Await it if you need the receipt."""
+        """Hold this for as long as the workflow asks for it, then undo it.
+
+        Use commit for something that must stay. List the action in maintain=. An action needs an undo
+        handler, and an allocation gives back what it took on its own.
+
+        The hold ends when a later run no longer asks for it, or when the row leaves the view. If the
+        target changes, the update handler changes the hold. Without that handler the workflow waits and
+        the old hold stays. An allocation needs no handler and moves the difference. If the new amount
+        does not fit, the old one stays held. If another workflow row holds the key, this waits.
+
+        Await it for the receipt. Without an await it starts when the workflow returns or sleeps, and
+        the workflow does not hear of a failure.
+
+        Args:
+            promote_after: Make the hold permanent after this long. The action must be in commit= too.
+
+        Raises:
+            EffectFailed: It was refused and nothing is held. If a rule or a short pool refused it, the
+                engine tries again when the numbers change, and then runs the workflow again. If the
+                provider refused it, that is final for this row and target. Catch it and return a
+                result, because an exception that leaves a workflow stops the runtime.
+            EffectUnknown: Nobody knows whether it happened. See Ctx.commit.
+        """
         delay = None
         if promote_after is not None:
             if not self.fn.allows(action, "commit"):
@@ -350,7 +460,29 @@ class Ctx(HelperCtx):
         return self._declare("maintain", action, value, delay)
 
     def commit[T, R](self, action: Action[T, R], value: T) -> EffectHandle[R]:
-        """Do this once, for good. Await it if you need the receipt."""
+        """Do this once and keep it, even if the workflow stops asking or its row goes away.
+
+        Use maintain for something that should be undone when it is no longer wanted. List the action in
+        commit=.
+
+        The key of the action says what "once" means. All workflows share it, so a rerun or another
+        workflow with the same key and target gets the first receipt and sends nothing. A different
+        target for a used key never resolves, and the workflow waits. So the target must hold only what
+        defines the request, and a new attempt needs a new key.
+
+        If this row already holds the same target, the hold becomes permanent and nothing more is taken.
+        If it holds another target for this key, the commit waits, so change the hold first.
+
+        Await it for the receipt. Without an await it starts when the workflow returns or sleeps, and
+        the workflow does not hear of a failure.
+
+        Raises:
+            EffectFailed: It was refused and nothing happened. That is final for this key. Catch it and
+                return a result, because an exception that leaves a workflow stops the runtime.
+            EffectUnknown: Nobody knows whether it happened. Leave this alone unless you want to publish
+                something in the meantime. The workflow pauses, and goes on from here once a lookup
+                handler or a person finds out.
+        """
         return self._declare("commit", action, value)
 
     def _declare[T, R](self, kind: str, action: Action[T, R], value: T, delay: int | None = None) -> EffectHandle[R]:
@@ -365,7 +497,16 @@ class Ctx(HelperCtx):
         return self.effects.declare(self, action, kind, raw, declare) if self.effects else declare()
 
     async def sleep_until(self, when: datetime) -> None:
-        """Continue at this time. What the workflow asked for before it sleeps goes ahead."""
+        """Go on at this time. Code after it runs only then.
+
+            ctx.maintain(hold, order.id)
+            await ctx.sleep_until(order.expires_at)
+            ctx.commit(send_reminder, order.id)
+
+        What the workflow asked for before it sleeps starts now. The row has no current result until the
+        workflow returns. If something it read changes, it runs again and may never get here. The time
+        must have a timezone.
+        """
         if not self.fn.driver:
             raise ProtocolError("sleep_until requires a workflow")
         deadline = epoch_ms(when)
@@ -412,6 +553,7 @@ class Ctx(HelperCtx):
         return raw, final
 
     async def range(self) -> Boundary | None:
+        """Run a range of loop steps. The engine uses this."""
         span = self.span
         assert span
         answer = None
@@ -442,6 +584,7 @@ class Ctx(HelperCtx):
         return answer
 
     async def execute(self) -> str | None:
+        """Run the function that this context belongs to. The engine uses this."""
         raw = None
         try:
             value = self.fn.body(self, *self.fn.arguments(self.raw))

@@ -12,17 +12,30 @@ from mz_workflows.sdk.worker import Ctx, EffectHandle
 
 
 class Succeeded[T](BaseModel):
+    """Every step of a saga went through. value has what the body returned."""
+
     status: Literal["succeeded"] = "succeeded"
     value: T
 
 
 class Compensated(BaseModel):
+    """A step of a saga was refused, and every earlier one was reversed.
+
+    failed_action names the action that was refused, and reason says why.
+    """
+
     status: Literal["compensated"] = "compensated"
     failed_action: str
     reason: str
 
 
 class Blocked(BaseModel):
+    """A step of a saga was refused, and reversing an earlier one was refused too.
+
+    Somebody has to finish it. compensation names the action that could not be reversed, and the ones
+    before it stay in place. reason says why.
+    """
+
     status: Literal["blocked"] = "blocked"
     failed_action: str
     compensation: str
@@ -63,13 +76,19 @@ class _Refused(BaseException):
 
 
 class Saga:
-    """Each replay reconstructs the owned prefix from the same command and receipts."""
+    """What the body of an app.saga gets in place of ctx."""
 
     def __init__(self, ctx: Ctx):
         self._ctx = ctx
         self._stack: list[tuple[Action, int]] = []
 
     async def commit[T, R](self, action: Action[T, R], target: T) -> R:
+        """Do this step and return its receipt. The next step can use the receipt.
+
+        If it is refused, the body stops here and the earlier steps are reversed, the latest first. The
+        body never sees the failure, so do not catch EffectFailed. A step that another workflow had
+        already committed gives its receipt too, and the saga does not reverse it.
+        """
         handle = self._ctx.commit(action, target)
         try:
             value = await handle

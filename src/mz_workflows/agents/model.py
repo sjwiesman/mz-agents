@@ -23,7 +23,7 @@ type Stopped = Literal["limit", "refused", "truncated", "schema", "failed"]
 
 
 class Call(BaseModel):
-    """One tool the model wants to use. The arguments are whatever it wrote."""
+    """One tool the model wants to use. The arguments are whatever it wrote, not checked yet."""
 
     id: str
     tool: str
@@ -31,7 +31,7 @@ class Call(BaseModel):
 
 
 class Result(BaseModel):
-    """What the model is told about one of its calls."""
+    """What the model is told about one of its calls. error is set if the call failed."""
 
     id: str
     tool: str
@@ -40,10 +40,10 @@ class Result(BaseModel):
 
 
 class Reply(BaseModel):
-    """One turn of a model. It has calls, or an output, or a reason it stopped.
+    """One turn of a model, as an Adapter returns it. It has calls, or output, or stopped.
 
-    raw is the provider's own form of the turn. The adapter gets it back unchanged with the
-    next request, which a provider needs to continue its own reasoning.
+    raw is the provider's own form of the turn. The adapter gets it back unchanged with the next
+    request, which a provider needs to continue its own reasoning.
     """
 
     calls: list[Call] = Field(default_factory=list)
@@ -54,7 +54,9 @@ class Reply(BaseModel):
 
 
 class Exchange(BaseModel):
-    """A past turn with the results of its calls. note corrects a turn that had no usable answer."""
+    """A past turn with the results of its calls. note says what was wrong with a turn without a usable
+    answer.
+    """
 
     reply: Reply
     results: list[Result] = Field(default_factory=list)
@@ -68,11 +70,11 @@ class ToolSpec(BaseModel):
 
 
 class Request(BaseModel):
-    """Everything a model gets to see, and nothing else.
+    """Everything a model gets to see in one turn, for an Adapter to send.
 
-    The question is new only if one of these fields changes. An edit to a part of the case that
-    no prompt or tool result shows therefore asks nothing again. account and agent are for the
-    rules. An adapter does not send them.
+    The model is asked again only if one of these fields changes. An edit to the row that no prompt or
+    tool result shows asks nothing. account and agent are for the rules, and an adapter does not send
+    them.
     """
 
     agent: str
@@ -86,7 +88,19 @@ class Request(BaseModel):
 
 @dataclass(frozen=True)
 class Turn:
-    """What the rules of a model know about one call to it."""
+    """What the rules of a model know about one call to it.
+
+        def turn_rules(turn: Turn):
+            yield tokens.take(turn.account, turn.bound, estimate=True)
+
+    It has three fields:
+
+        account    who pays, from account= of the agent, or else the agent's name
+        agent      the name of the agent
+        bound      the most tokens the call can use, far more than it usually does
+
+    Take bound as an estimate. The usage that the adapter reports then replaces it.
+    """
 
     account: str
     agent: str
@@ -94,28 +108,39 @@ class Turn:
 
 
 class Adapter(ABC):
-    """Connect a provider. An instance holds settings and never a conversation."""
+    """Connect a model provider. Implement version and turn.
+
+        class Local(Adapter):
+            version = "local-1"
+
+            async def turn(self, request: Request) -> Reply:
+                ...
+
+    An instance holds settings and never a conversation, because any worker can take the next turn.
+    Claude and OpenAI are ready to use.
+    """
 
     max_tokens: int = 0
 
     @property
     @abstractmethod
     def version(self) -> str:
-        """Name every setting that changes answers. A new version asks every question again."""
+        """Names every setting that changes answers. A new version asks every question again."""
 
     @abstractmethod
     async def turn(self, request: Request) -> Reply | Measured[Reply]:
-        """Ask the provider once. Report the tokens it used with Measured.
+        """Ask the provider once. Return Measured(reply, tokens) to report the usage.
 
-        Raise ObservationFailed if asking again cannot help.
+        Raise ObservationFailed if asking again cannot help. The run then stops with failed. Any other
+        exception stops the runtime, so retry inside.
         """
 
     def bound(self, request: Request) -> int:
-        """The most tokens this turn can use. A token is at least one byte of the request."""
+        """The most tokens this turn can use, for Turn.bound. A token is at least one byte of the request."""
         return len(request.model_dump_json().encode()) + self.max_tokens + OVERHEAD
 
     def start(self) -> None:  # noqa: B027
-        """Build the client. Only a worker calls this, before it connects."""
+        """Build the client. Only a worker calls this, before it connects, so the runtime needs no key."""
 
 
 type Model = Observable[[Request], Reply]

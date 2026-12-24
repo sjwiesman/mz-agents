@@ -195,19 +195,39 @@ class Check:
     failure: tuple[Move, ...] = ()
 
     def otherwise(self, *moves: Move) -> Check:
-        """Make these moves if this test fails and the request is refused."""
+        """Add to a counter or a pool if this test is the one that fails. Only a decision can use it.
+
+            yield require(strikes.count(user) <= 2).otherwise(blocked.add(user))
+
+        The other changes of the request do not happen.
+        """
         if not self.firm:
             raise ValueError("a test that waits never fails")
         return replace(self, failure=self.failure + penalties(moves))
 
 
 def require(test: Test) -> Check:
-    """Refuse the request if the test fails."""
+    """Refuse the request if the test fails.
+
+        yield require(strikes.count(user) <= 2)
+
+    A decision publishes its otherwise result. A commit is refused for good. A hold is refused, and
+    tried again when the numbers change. An observable or a model cannot use it.
+
+    Yield it. The test compares live amounts with <=, >=, < or >, and Python cannot evaluate it, so
+    do not use it in an if.
+    """
     return Check(test, firm=True)
 
 
 def wait_for(test: Test) -> Check:
-    """Keep the request waiting until the test passes."""
+    """Keep the request waiting until the test passes.
+
+        yield wait_for(rates.live("EUR").cents <= 120)
+
+    It works everywhere and never refuses, so it has no otherwise. A decision can give up with the
+    deadline of its Proposal.
+    """
     return Check(test, firm=False)
 
 
@@ -220,19 +240,22 @@ class Take:
     failure: tuple[Move, ...] = ()
 
     def otherwise(self, *moves: Move) -> Take:
-        """Make these moves if the pool is short and the request is refused."""
+        """Add to a counter or a pool if this take is the one that does not fit. Only a decision that does
+        not wait can use it.
+        """
         return replace(self, failure=self.failure + penalties(moves))
 
 
 @dataclass(frozen=True)
 class Pool:
-    """Something that can run out. take lowers what is left and add raises it.
+    """Something that can run out, from app.pool.
 
-    The limit is a number or a field of the view, read at the pool's key. A pool without one
-    starts empty. A price field values every unit at the current price. What a request takes
-    comes back after its window, or when the request ends if the pool is reusable.
+        take(key, units)    use some of it. The request needs that much to be left
+        add(key, units)     put some back, or fill it
+        left(key)           what is left, for a test
+        used(key)           what is in use, for a test
 
-    A sampled pool has no limit of its own. The engine asks a provider for the count.
+    The key is text. Units are whole numbers.
     """
 
     name: str
@@ -248,13 +271,16 @@ class Pool:
             raise ValueError("a limit or price field needs a view")
 
     def id(self, key: str) -> str:
+        """The engine's name for the balance of a key."""
         return account(self.name, key)
 
     def field(self, name: str, key: str) -> Amount:
+        """A Live field of the view behind this pool. The engine uses this."""
         assert self.over is not None
         return getattr(self.over.live(key), name)
 
     def value(self, key: str, units: Amount | int) -> Amount:
+        """What a number of units counts against the limit, at the current price. The engine uses this."""
         size = amount(units)
         if set(size.facts) == {UNIT} and size.facts[UNIT] < 0:
             raise ValueError("take or add a positive number of units")
@@ -265,21 +291,46 @@ class Pool:
         return self.field(self.price, key) * units
 
     def used(self, key: str) -> Amount:
-        """What requests have taken, less what they have added, before this request moves anything."""
+        """What requests have taken from this key, less what they added. For use in require or wait_for.
+
+        It does not count what this request takes.
+        """
         return balance(self, key)
 
     def left(self, key: str) -> Amount:
+        """What this key still has. For use in require or wait_for.
+
+        take already tests that its units fit. Use left to keep a reserve, as in
+        require(stock.left(sku) >= 10). It does not count what this request takes.
+        """
         if self.sampled:
             return Amount({sample(self.name, key): 1}, {}) - self.used(key)
         limit = self.field(self.limit, key) if isinstance(self.limit, str) else self.limit
         return limit - self.used(key)
 
     def take(self, key: str, units: Amount | int, *, estimate: bool = False) -> Take:
-        """Use this much if it is left. A settlement replaces an estimate with the usage it reports."""
+        """Use this many units of a key. Yield it from rules.
+
+            yield stock.take(cart.sku, cart.units)
+
+        If they do not fit, a provider call waits. A decision or an allocation is refused, or waits if it
+        has wait=True. units can be a Live field.
+
+        Args:
+            estimate: For a provider call that reports its usage with Measured. This many units are held
+                until then. Without a report the whole estimate counts.
+        """
         return Take(self, key, self.value(key, units), estimate)
 
     def add(self, key: str, units: Amount | int) -> Move:
-        """Put units back, or top the pool up."""
+        """Put units into a key. Yield it from the rules of a decision or a provider call.
+
+            yield stock.take(move.source, move.units)
+            yield stock.add(move.destination, move.units)
+
+        A pool with a window gets its units back on its own and refuses this. So does an allocation,
+        which gives back what it took when it ends.
+        """
         if self.window_ms:
             raise ValueError("a pool with a window gets its units back when the window ends")
         return Move(self, self.id(key), self.value(key, units) * -1, live=self.price is not None)
@@ -287,17 +338,32 @@ class Pool:
 
 @dataclass(frozen=True)
 class Counter:
-    """Something to count, without a limit of its own. Each addition lasts for the window, or forever."""
+    """Something to count, from app.counter.
+
+        add(key)      count one more
+        count(key)    the count, for a test
+
+    The key is text and need not exist before.
+    """
 
     name: str
     window_ms: int = 0
 
     def count(self, key: str) -> Amount:
-        """The count before this request adds anything."""
+        """The count of this key before this request adds anything. For use in require or wait_for."""
         return balance(self, key)
 
     def add(self, key: str, n: int = 1, *, when: str | None = None) -> Move:
-        """Count now, or when a held request reaches the named outcome."""
+        """Count this request. Yield it from rules.
+
+            yield failures.add("carrier", when="failed")
+
+        Args:
+            n: How many to add.
+            when: Count only if the request ends this way. A provider call ends as done or failed. A
+                decision with a review ends as one of the review's labels. Without it the request counts
+                as soon as it goes ahead.
+        """
         if when in BUILT_IN:
             raise ValueError("when names an outcome such as failed")
         return Move(self, account(self.name, key), amount(n), when or "grant", self.window_ms)
