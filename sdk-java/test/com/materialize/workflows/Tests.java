@@ -1,0 +1,54 @@
+package com.materialize.workflows;
+
+/** Runs every test. A plain main keeps the build down to the JDK. */
+public final class Tests {
+    private int passed;
+    private int failed;
+
+    private Tests() {}
+
+    interface Body {
+        void run() throws Exception;
+    }
+
+    public static void main(String[] args) {
+        var tests = new Tests();
+        DefinitionTest.register(tests);
+        BindingTest.register(tests);
+        CompileTest.register(tests);
+        System.out.println(tests.passed + " passed, " + tests.failed + " failed");
+        if (tests.failed > 0 || tests.passed == 0) {
+            System.exit(1);
+        }
+    }
+
+    void test(String name, Body body) {
+        try {
+            body.run();
+            passed++;
+            System.out.println("ok    " + name);
+        } catch (Exception | AssertionError problem) {
+            failed++;
+            System.out.println("FAIL  " + name);
+            problem.printStackTrace(System.out);
+        }
+    }
+
+    static void equal(Object expected, Object actual) {
+        if (!expected.equals(actual)) {
+            throw new AssertionError("expected " + expected + "\n but got " + actual);
+        }
+    }
+
+    static void fails(Class<? extends Exception> type, String message, Body body) {
+        try {
+            body.run();
+        } catch (Exception problem) {
+            if (type.isInstance(problem) && String.valueOf(problem.getMessage()).contains(message)) {
+                return;
+            }
+            throw new AssertionError("expected " + type.getSimpleName() + " with: " + message, problem);
+        }
+        throw new AssertionError("expected " + type.getSimpleName() + " with: " + message);
+    }
+}

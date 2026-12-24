@@ -1,99 +1,57 @@
 # Design the Java SDK from application code
 
-**Proposal for `ddir-runtime`, December 24, 2026.** Review application code before settling the [Rust binding interface](2026-12-24-rust-sdk-core.md). Bring a small Java project to the first review that a developer can open, run, change and test without reading Python, Rust or the worker protocol. Names below are provisional.
+**Decision for `ddir-runtime`, December 24, 2026.** A Java application declares immutable, reusable definitions and binds implementations separately. The [shared Rust core](2026-12-24-rust-sdk-core.md) receives structural descriptions and serialized results. Only the Java host knows which method to invoke.
 
 ## A booking worker
 
-This is a companion to the [standalone booking fixture](../../tests/conformance/standalone/check.py). Give it its own artifact and a matching Python example. The original fixture sends the zone and constructs rules directly. Here the target is the order, keyed by ID, so the policy can compute the charge from the target alone. One nested compute reads the rate. The carrier is an ordinary service supplied by the application.
+The [shipping definitions](../../sdk-java/example/shipping/Shipping.java) and [worker bindings](../../sdk-java/example/shipping/ShippingApp.java) adapt the [standalone booking fixture](../../tests/conformance/standalone/check.py) by making the order the action target, keyed by ID. The policy can compute the charge from that order alone. It needs no ambient access to the workflow.
+
+Declare the action alongside the data types and resource definitions. A module that depends only on these declarations can use the same constant when authoring workflows or exporting the artifact.
 
 ```java
-package example;
-
-import com.materialize.workflows.Action;
-import com.materialize.workflows.ActionContext;
-import com.materialize.workflows.Application;
-import com.materialize.workflows.Compute;
-import com.materialize.workflows.EffectRefusedException;
-import com.materialize.workflows.EffectUnknownException;
-import com.materialize.workflows.Key;
-import com.materialize.workflows.Worker;
-import com.materialize.workflows.WorkflowContext;
-
-import java.io.IOException;
-import java.net.URI;
-import java.time.Duration;
-import java.util.List;
-
-public final class Shipping {
-    public record Order(String id, String zone, long boxes) {}
-    public record Rate(long price) {}
-
-    public interface Carrier {
-        String book(ActionContext operation, Order order)
-                throws IOException, InterruptedException, EffectRefusedException;
-    }
-
-    public static Application application(Carrier carrier) {
-        var app = Application.builder("shipping-1");
-        var orders = app.view("app.orders", Order.class, "id");
-        var rates = app.view("app.rates", Rate.class, "zone");
-        var trucks = app.pool("trucks", 5);
-
-        var quote = app.compute("quote", Order.class, Long.class)
-                .reads(rates)
-                .handle((ctx, order) -> {
-                    var rate = ctx.read(rates, order.zone()).orElseThrow();
-                    return Math.multiplyExact(rate.price(), order.boxes());
-                });
-
-        var book = app.action("book", Order.class, String.class)
+public static final Action<Order, String> BOOK =
+        Action.builder("book", Order.class, String.class)
                 .key(Key.field("id"))
                 .timeout(Duration.ofSeconds(5))
-                .rules(order -> List.of(trucks.take("all", order.boxes())))
-                .apply(carrier::book);
+                .lookupEvery(Duration.ofSeconds(30))
+                .limitedBy(TRUCKS)
+                .build();
+```
 
-        var shipping = new Fulfillment(quote, book);
-        app.workflow("ship", orders, String.class)
-                .calls(quote)
-                .commits(book)
-                .handle(shipping::ship);
+A worker supplies its policy and carrier. A second worker can bind a different client or a test double using the same definitions. No service client belongs in a static initializer.
 
-        return app.build();
-    }
+```java
+var app = Application.builder(Shipping.DEFINITION);
+app.bind(BOOK)
+        .rules(order -> List.of(TRUCKS.take("all", order.boxes())))
+        .apply(code::book)
+        .lookup(code::find);
+```
 
-    record Fulfillment(Compute<Order, Long> quote, Action<Order, String> book) {
-        String ship(WorkflowContext ctx, Order order) throws EffectUnknownException {
-            long price = ctx.call(quote, order);
-            try {
-                String truck = ctx.commit(book, order).await();
-                return truck + "/" + price;
-            } catch (EffectRefusedException refused) {
-                return "declined";
-            }
-        }
-    }
+A workflow references the declaration directly. The compiler checks that the target is an order and the receipt is a string.
 
-    public static void serve(URI endpoint, Carrier carrier)
-            throws IOException, InterruptedException {
-        try (var worker = Worker.connect(endpoint, application(carrier))) {
-            worker.run();
-        }
-    }
+```java
+long price = ctx.call(QUOTE, order);
+try {
+    String truck = ctx.commit(BOOK, order).await();
+    return truck + "/" + price;
+} catch (EffectRefusedException refused) {
+    return "declined";
 }
 ```
 
-The caller supplies the endpoint and carrier. In the real carrier, pass `operation.id()` as the external idempotency key. In a test, pass a lambda that records that ID and returns `"truck-1"`. For order A with three boxes and a rate of four, assert `"truck-1/12"`, one booking and three units charged. The example treats a missing rate as an application error. Include a variant with an explicit business fallback.
+Pass the action operation ID as the external idempotency key in a real carrier. In a test, use a lambda that records that ID and returns `"truck-1"`. For order A with three boxes and a rate of four, assert `"truck-1/12"`, one booking and three units charged. Treat a missing rate separately from a definitive refusal.
 
 ### Where the API should stay small
 
 Use builders where several independent options have defaults, such as timeouts, lookup intervals and grants. Use ordinary methods for calls and reads. A developer should be able to discover the operations available on a context through IDE completion. Keep registration separate from starting a worker so a build tool can export the artifact without opening a socket or acquiring provider credentials.
 
-Use the carrier interface as an adapter when a service already exists. For example, a service with a `reserve(String requestId, String zone)` method can use `application((op, order) -> client.reserve(op.id(), order.zone()))`. Its implementation needs no SDK dependency. Keep annotations optional and local to mapping data. Start with explicit registration so application composition, grant declarations and injected services are visible together.
+Use the carrier interface as an adapter when a service already exists. For example, a service with a `reserve(String requestId, String zone)` method can use `app.bind(BOOK).apply((op, order) -> client.reserve(op.id(), order.zone()))`. Its implementation needs no SDK dependency. Keep annotations optional and local to mapping data. Start with explicit registration so application composition, grant declarations and injected services are visible together.
 
 ## What the compiler can check
 
 - **Declare once, use typed references.** A view is a `View<Row>`. A compute is a `Compute<Input, Output>`. An action is an `Action<Target, Receipt>`. Use explicit portable names at registration. Keep method names, packages, lambda classes and generic type signatures out of fingerprints. Permit both lambdas and method references by giving each handler one functional interface. Provider interfaces allow checked I/O exceptions.
-- **Keep registration local.** The builder collects declarations. Terminal methods register and return typed handles. `build()` validates the complete graph through Rust and produces a shareable application. A callback can refer to a handle from another module. Detect a handle owned by another application in Java before erasing it to a name. Rust checks grants, including transitive action permissions. Report errors with the declaration, field path and reason before connecting. No classpath scan, dependency injection framework or generated client is required.
+- **Keep registration local.** The builder collects declarations. Each definition builder returns a reusable handle. Bind handlers explicitly and validate the registry against requirements derived by Rust before connecting. A callback can refer to a handle from another module. Reject a lookalike handle that is absent from the current registry before erasing it to a name. Rust checks grants, including transitive action permissions. Report errors with the declaration, field path and reason before connecting. No classpath scan, dependency injection framework or generated client is required.
 - **Expose capabilities through context interfaces.** Decisions receive a `ReadContext` with view and output reads. Workflows and computes receive a `WorkflowContext` that adds calls, freeze, observations, holds, commits and durable time. Providers receive operation metadata. Policies receive decoded inputs and construct logical rules. Rust chooses when to request each callback and enforces the active scope. The runtime evaluates live balances.
 - **Keep application types ordinary.** Support public records and scalar class literals first. Offer a composable descriptor such as `Types.listOf(Order.class)` for parameterized types. Bind a single input to a one-element argument tuple for computes. Also support explicit positional tuples for existing multi-argument contracts. A record and a tuple are distinct wire shapes. Reject raw collections and ambiguous conversions at build time. Resolve record accessors and constructors once and test named modules without deep reflection.
 - **Preserve value semantics.** Use `long`, finite `double`, `BigDecimal` and `Instant` for their [portable counterparts](../contracts.md). Check precision before conversion. Provide an explicit field alias for `unitPrice` mapped to `unit_price`. Use `Optional<Row>` for view reads because a row is a record. Where the contract distinguishes absence from a present null, expose those cases explicitly. Preserve omitted usage separately from measured zero. Reject invalid duration precision instead of rounding silently.
