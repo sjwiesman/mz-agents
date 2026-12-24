@@ -4,13 +4,12 @@ import json
 from typing import Any, NamedTuple
 
 from mz_workflows_contracts import ContractError, decode, digest, dumps, identify
-from mz_workflows_contracts.application import MAX_NUMBER
-from mz_workflows_contracts.application_pb2 import Allocation, Decision, Function, Observable, Provider, View
+from mz_workflows_contracts.application_pb2 import Allocation, Decision, Function, Observable, Provider
+from mz_workflows_contracts.decision import allows_pending
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_contracts.schema_pb2 import Schema
-from mz_workflows_contracts.values import alternatives, definitions, only
 
 from .inputs import COMMIT, MAINTAIN, OBSERVE, UNDO, DeclarationInput, Intent, StockInput
 from .registry import Deployed
@@ -18,9 +17,6 @@ from .rules import FACT, Compiled
 
 # The operation that each policy applies to. None says that the rules came out empty.
 type Policies = list[tuple[int, Compiled | None]]
-
-# The label that the engine selects when a review times out.
-EXPIRED = "expired"
 
 
 class Binding(NamedTuple):
@@ -53,30 +49,6 @@ def resource(action: str, key: str) -> str:
     return digest("resource", [action, key])
 
 
-def _has_outcome(view: View) -> bool:
-    known = definitions(view.row)
-    fields = {field.name: field.type for field in only(view.row.root, known, "record").fields}
-    found = alternatives(fields["outcome"], known) if "outcome" in fields else ()
-    return [of.WhichOneof("kind") for of in found] == ["text"]
-
-
-def allows_pending(deployed: Deployed, fn: Function, pending: pb.Until) -> bool:
-    """Only a single final result can wait on a declared view with a text outcome.
-
-    A review that can time out needs a result to release for the label expired.
-    """
-    return (
-        not fn.decision.HasField("page")
-        and pending.source in fn.views
-        and _has_outcome(deployed.views[pending.source])
-        and bool(pending.accept.strip())
-        and all(label.strip() and label != pending.accept for label in pending.release)
-        and (
-            not pending.HasField("timeout_ms") or (0 < pending.timeout_ms <= MAX_NUMBER and EXPIRED in pending.release)
-        )
-    )
-
-
 def final_values(deployed: Deployed, fn: Function, final: pb.Final, driver_args: str) -> list[str]:
     """All possible terminal alternatives must use the declared result schema."""
     fallback = final.otherwise if final.HasField("otherwise") else None
@@ -86,7 +58,7 @@ def final_values(deployed: Deployed, fn: Function, final: pb.Final, driver_args:
         raise ProtocolError("invalid decision deadline")
     others = [] if fallback is None else [fallback]
     if final.HasField("pending"):
-        if not allows_pending(deployed, fn, final.pending):
+        if not allows_pending(deployed.views, fn, final.pending):
             raise ProtocolError("invalid pending contract")
         others.extend(final.pending.release.values())
     for raw in others:

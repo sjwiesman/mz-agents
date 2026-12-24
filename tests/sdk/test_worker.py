@@ -1,0 +1,252 @@
+"""How the worker drives the core: whose objects it accepts, and how it unwinds user code."""
+
+import asyncio
+import logging
+from contextlib import suppress
+from datetime import UTC, datetime
+
+import pytest
+from pydantic import BaseModel
+
+from mz_workflows import App, Ctx, ReadCtx
+from mz_workflows.sdk.worker import evaluate
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import MAX_BATCH, ProtocolError
+
+
+class Row(BaseModel):
+    id: str
+
+
+def shop():
+    """Two calls of this give apps with the same names and different objects."""
+    app = App("shop")
+    rows = app.view("app.rows", "id", Row)
+
+    @app.action(key="self")
+    async def pay(target: str) -> str:
+        return target
+
+    @app.observable()
+    async def ask(key: str) -> str:
+        return key
+
+    @app.compute()
+    async def helper(ctx: Ctx, key: str) -> str:
+        return key
+
+    return app, rows, pay, ask, helper
+
+
+def job(name: str) -> pb.Invoke:
+    return pb.Invoke(owner=f"{name}:a", fn=name, args='{"id":"a"}')
+
+
+@pytest.mark.parametrize(
+    ("use", "message"),
+    [
+        ("read", "undeclared view"),
+        ("commit", "unauthorized commit"),
+        ("ask", "observation"),
+        ("call", "undeclared call"),
+    ],
+)
+def test_an_object_of_another_app_has_no_authority(use, message):
+    app, rows, pay, ask, helper = shop()
+    _, other_rows, other_pay, other_ask, other_helper = shop()
+
+    @app.workflow(over=rows, uses=[rows, ask, helper], commit=[pay])
+    async def root(ctx: Ctx, row: Row) -> bool:
+        match use:
+            case "read":
+                ctx.read(other_rows, "a")
+            case "commit":
+                ctx.commit(other_pay, "a")
+            case "ask":
+                await ctx.call(other_ask, "a")
+            case _:
+                await ctx.call(other_helper, "a")
+        return True
+
+    async def exchange(batch):
+        raise AssertionError(batch)
+
+    with pytest.raises(ProtocolError, match=message):
+        asyncio.run(evaluate(app, job("root"), exchange))
+
+
+def test_a_handle_does_not_outlive_its_invocation():
+    app, rows, pay, _, _ = shop()
+    kept = []
+
+    @app.workflow(over=rows, commit=[pay])
+    async def root(ctx: Ctx, row: Row) -> bool:
+        kept.append(ctx.commit(pay, "a"))
+        await ctx.all(kept[0])
+        return True
+
+    async def exchange(batch):
+        if batch.facts[-1].HasField("fetch"):
+            return pb.Frame(values=pb.Values(answers=[pb.Answer(result='"a"')]))
+
+    asyncio.run(evaluate(app, job("root"), exchange))
+    with pytest.raises(ProtocolError, match="different execution"):
+        asyncio.run(evaluate(app, job("root"), exchange))
+
+
+def test_full_batches_leave_before_the_function_returns():
+    app, rows, pay, _, _ = shop()
+    sent = []
+
+    @app.workflow(over=rows, commit=[pay])
+    async def root(ctx: Ctx, row: Row) -> int:
+        for i in range(MAX_BATCH + 1):
+            ctx.commit(pay, str(i))
+        return len(sent)
+
+    async def exchange(batch):
+        sent.append(batch)
+
+    finish = asyncio.run(evaluate(app.bindings, job("root"), exchange))
+    assert [(batch.first, len(batch.facts)) for batch in sent] == [(1, MAX_BATCH), (MAX_BATCH + 1, 2)]
+    assert sent[-1].facts[-1].end.result == "1" and finish.count == MAX_BATCH + 2
+
+
+@pytest.mark.parametrize("cleanup", ["nothing", "commit", "swallow"])
+@pytest.mark.parametrize("error", [ConnectionError("lost"), asyncio.CancelledError()])
+def test_the_first_error_stands_and_nothing_is_sent_after_it(cleanup, error, caplog):
+    app, rows, pay, _, _ = shop()
+    sent, unwound = [], []
+
+    @app.workflow(over=rows, uses=[rows], commit=[pay])
+    async def root(ctx: Ctx, row: Row) -> bool:
+        try:
+            ctx.read(rows, "a")
+        except BaseException:
+            unwound.append(True)
+            if cleanup == "commit":
+                ctx.commit(pay, "a")
+            if cleanup != "swallow":
+                raise
+        return True
+
+    async def exchange(batch):
+        sent.append(batch)
+        raise error
+
+    async def run():
+        with pytest.raises(type(error)) as raised:
+            await evaluate(app, job("root"), exchange)
+        assert raised.value is error
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(run())
+    assert unwound == [True] and len(sent) == 1
+    assert ("Cleanup in root failed" in caplog.text) == (cleanup != "nothing")
+
+
+@pytest.mark.parametrize("after", ["return", "commit", "insist", "raise"])
+@pytest.mark.parametrize(
+    ("stop", "sites", "end"),
+    [
+        ("read", ["fetch", "end"], pb.End(suspended=True)),
+        ("gap", ["lookup", "end", "end"], pb.End(suspended=True)),
+        ("child", ["lookup", "fetch", "end", "end"], pb.End(suspended=True)),
+        ("freeze", ["lookup", "end"], pb.End(step=True)),
+        ("ask", ["fetch", "end"], pb.End(suspended=True)),
+        ("sleep", ["end"], pb.End(deadline_ms=1000)),
+    ],
+)
+def test_code_that_swallows_a_suspension_cannot_replace_it(stop, sites, end, after, caplog):
+    app, rows, pay, ask, helper = shop()
+    facts = []
+
+    @app.compute(uses=[rows])
+    async def child(ctx: Ctx, key: str) -> str:
+        with suppress(BaseException):
+            ctx.read(rows, key)
+        return key
+
+    @app.workflow(over=rows, uses=[rows, ask, helper, child], commit=[pay])
+    async def root(ctx: Ctx, row: Row) -> bool:
+        with suppress(BaseException):
+            match stop:
+                case "read":
+                    ctx.read(rows, "a")
+                case "gap":
+                    await ctx.call(helper, "a")
+                case "child":
+                    await ctx.call(child, "a")
+                case "freeze":
+                    await ctx.freeze(helper, "a")
+                case "ask":
+                    await ctx.call(ask, "a")
+                case _:
+                    await ctx.sleep_until(datetime(1970, 1, 1, 0, 0, 1, tzinfo=UTC))
+        match after:
+            case "commit":
+                ctx.commit(pay, "a")
+            case "insist":
+                with suppress(BaseException):
+                    ctx.commit(pay, "a")
+            case "raise":
+                raise ValueError("cleanup")
+        return True
+
+    async def exchange(batch):
+        facts.extend(batch.facts)
+        last = batch.facts[-1]
+        if last.HasField("lookup"):
+            result = '"a"' if stop == "freeze" else None
+            return pb.Frame(found=pb.Found(reference=pb.Reference(position=0, occurrence="1"), result=result))
+        if last.HasField("fetch"):
+            if last.fetch.observations:
+                return pb.Frame(values=pb.Values(observations=[pb.Answer()]))
+            return pb.Frame(values=pb.Values(read_id=1, blocked=True))
+
+    with caplog.at_level(logging.ERROR):
+        finish = asyncio.run(evaluate(app, job("root"), exchange, batch_size=0 if stop == "gap" else 128))
+    assert [fact.WhichOneof("site") for fact in facts] == sites
+    assert facts[-1].end == end and finish.count == len(facts)
+    assert not any(fact.end.HasField("result") for fact in facts if fact.HasField("end"))
+    assert ("Cleanup in root failed" in caplog.text) == (after == "raise")
+
+
+def test_a_decision_that_swallows_a_suspension_proposes_nothing():
+    app, rows, _, _, _ = shop()
+    facts = []
+
+    @app.decision(over=rows, uses=[rows])
+    def choose(ctx: ReadCtx, row: Row) -> str:
+        with suppress(BaseException):
+            ctx.read(rows, "a")
+        return "yes"
+
+    async def exchange(batch):
+        facts.extend(batch.facts)
+        if batch.facts[-1].HasField("fetch"):
+            return pb.Frame(values=pb.Values(read_id=1, blocked=True))
+
+    finish = asyncio.run(evaluate(app, job("choose"), exchange))
+    assert facts[-1] == pb.Fact(end=pb.End(suspended=True)) and finish.count == len(facts) == 2
+
+
+def test_code_that_waits_outside_the_sdk_is_unwound():
+    app, rows, pay, _, _ = shop()
+    unwound = []
+
+    @app.workflow(over=rows, commit=[pay])
+    async def root(ctx: Ctx, row: Row) -> bool:
+        try:
+            await asyncio.sleep(0)
+        finally:
+            unwound.append(True)
+            ctx.commit(pay, "a")
+        return True
+
+    async def exchange(batch):
+        raise AssertionError(batch)
+
+    with pytest.raises(ProtocolError, match="only through the SDK"):
+        asyncio.run(evaluate(app, job("root"), exchange))
+    assert unwound == [True]

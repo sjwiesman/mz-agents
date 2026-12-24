@@ -18,12 +18,19 @@ from mz_workflows.sdk.app import Action, Function, Page, View
 from mz_workflows.sdk.policy import Observable, RuleSet
 from mz_workflows.sdk.rules import Counter, Pool
 from mz_workflows.sdk.schemas import wire
-from mz_workflows_contracts import ContractError, application_pb2 as pb, dumps
-from mz_workflows_contracts.application import VERSION
+from mz_workflows_contracts import (
+    ContractError,
+    application_id,
+    application_pb2 as pb,
+    dumps,
+    encode_application,
+)
+from mz_workflows_contracts.application import VERSION, Names
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App
     from mz_workflows.sdk.loops import Loop
+    from mz_workflows_contracts.rules_pb2 import Rules
 
 
 @dataclass(frozen=True)
@@ -31,17 +38,26 @@ class Bindings:
     """What a worker runs for each name in the specification with this fingerprint."""
 
     fingerprint: str
+    # The specification by name, for the core.
+    names: Names
+    views: Mapping[str, View]
     functions: Mapping[str, Function]
     actions: Mapping[str, Action]
     observables: Mapping[str, Observable]
+    # Evaluates the policy of one request.
+    request_rules: Callable[..., Rules | None]
 
 
 def bindings(app: App) -> Bindings:
+    spec = app.specification
     return Bindings(
-        app.fingerprint,
+        application_id(encode_application(spec)),
+        Names.of(spec),
+        MappingProxyType(dict(app.views)),
         MappingProxyType(dict(app.functions)),
         MappingProxyType(dict(app.actions)),
         MappingProxyType(dict(app.observables)),
+        app.request_rules,
     )
 
 

@@ -35,6 +35,14 @@ A pinned lookup never waits for the next source cut. A value in `rows` answers d
 
 The worker flushes before a dependent request, at 64 facts, around 64 KiB or at completion. The runtime streams bounded chunks into the pump and applies backpressure. A frame is limited to 8 MiB. The relay permits up to 512 active grants, 262,144 worker facts, 262,144 projected facts and 64 MiB of projected payload per assignment. A single projected fact can contain up to 8 MiB. Oversized attempts fail. The SDK retains the live stack and at most 128 memoized reads and 128 compute answers per frame. Declaration bindings survive only until their declaring frame closes.
 
+## The worker's core
+
+The [core](../packages/core/src/mz_workflows_core/invocation.py) is the part of a worker that is the same in every language. It is a state machine over the application, canonical JSON and protocol messages. It orders and batches facts, keeps the call stack, checks grants, remembers reads and answers, groups waits and decides how each call ends. It runs no user code and does no I/O.
+
+A binding calls a command for each request of the user's code. The command returns an [event](../packages/core/src/mz_workflows_core/events.py), or nothing if the runtime has to answer first. The binding then sends every staged batch and passes the reply back. [The Python binding](../src/mz_workflows/sdk/worker.py) owns the user's functions, types and policies, the greenlet that lets `ctx.read` wait, and the WebSocket. After an error or a cancellation it closes the core, so user code that unwinds cannot send anything more.
+
+The core also owns each suspension. Once a call has to stop, the core accepts only the command that suspends it, for the original reason. User code that catches the exception of the binding cannot declare more work or return a result instead. An unknown outcome does not stop a call by itself, so user code can catch `EffectUnknown` and go on.
+
 ## Rules
 
 The worker evaluates the policy of a request and sends the result as [logical rules](contracts.md#rules) in `Declaration.rules`, `Query.rules` or `Final.rules`. It does so once for each fact, on the target, arguments or driver row as they are on the wire. The runtime never runs a policy.

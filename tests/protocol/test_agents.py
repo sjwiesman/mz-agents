@@ -3,6 +3,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -265,12 +266,13 @@ def test_an_unknown_commit_holds_back_the_next_one():
 
     known = {"refund/1": Effect(kind="commit", target=key("1"), unknown="timed out")}
     effects: Any = Effects(pay, known)
+    ctx = SimpleNamespace(_recall=lambda action, answer: answer)
     with pytest.raises(ToolError, match="whether refund/1 happened"):
-        effects.declare(None, refund, "commit", key("2"), declare)
-    assert effects.declare(None, refund, "commit", key("1"), declare).answer.unknown == "timed out"
+        effects.declare(ctx, refund, "commit", key("2"), declare)
+    assert effects.declare(ctx, refund, "commit", key("1"), declare).unknown == "timed out"
     # Once it is settled, the next one goes ahead.
     effects.known["refund/1"] = Effect(kind="commit", target=key("1"), refusal="no")
-    assert effects.declare(None, refund, "commit", key("2"), lambda: "declared") == "declared"
+    assert effects.declare(ctx, refund, "commit", key("2"), lambda: "declared") == "declared"
 
 
 def test_registration():

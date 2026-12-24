@@ -24,10 +24,9 @@ from typing import (
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.sdk.policy import NO_RULES, Observable, Place, RuleSet, integer, milliseconds, receipt_type
-from mz_workflows.sdk.rules import EXPIRED, Counter, Pool, Row, Rule, logical, sources
+from mz_workflows.sdk.rules import Counter, Pool, Row, Rule, logical, sources
 from mz_workflows.sdk.schemas import identity, wire
 from mz_workflows_contracts import application_id, encode_application, identify, values
-from mz_workflows_contracts.application import MAX_NUMBER
 from mz_workflows_contracts.protocol.session import ProtocolError
 
 if TYPE_CHECKING:
@@ -363,36 +362,12 @@ class Function:
     element: TypeAdapter[Any] | None = None
     rules: RuleSet = NO_RULES
 
-    def allows(self, action: Action, kind: str) -> bool:
-        if kind == "maintain":
-            return action in self.maintained
-        return kind == "commit" and action in self.committed
-
     @property
     def source(self) -> str:
         return "@" + self.name
 
     def inputs(self) -> dict[str, View | Function]:
         return {v.name if isinstance(v, View) else v.source: v for v in self.reads}
-
-    def allows_pending(self, source: str, accept: str, release: Iterable[str], timeout_ms: int | None = None) -> bool:
-        """Only a single final result can wait on a declared view with a text outcome.
-
-        A review that can time out needs a result to release for the label expired.
-        """
-        view = self.inputs().get(source)
-        return (
-            self.final is True
-            and isinstance(view, View)
-            and (field := view.model.model_fields.get("outcome")) is not None
-            and field.annotation is str
-            and isinstance(accept, str)
-            and bool(accept.strip())
-            and all(isinstance(k, str) and k.strip() and k != accept for k in release)
-            and (
-                timeout_ms is None or (type(timeout_ms) is int and 0 < timeout_ms <= MAX_NUMBER and EXPIRED in release)
-            )
-        )
 
     def arguments(self, raw: str) -> tuple:
         if self.driver:

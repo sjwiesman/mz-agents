@@ -1,8 +1,13 @@
-"""A worker keeps only the values supplied for the current invocation."""
+"""Run Python functions for the core, which decides what each of their requests means.
+
+The core works with names, numbers and canonical JSON. This module has the objects, types, policies
+and code behind them. It turns the events of the core into values and exceptions, and carries its
+batches over a WebSocket. It keeps only the values supplied for the current invocation.
+"""
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, ClassVar, cast, overload
@@ -24,12 +29,15 @@ from mz_workflows.sdk.app import (
     Workflow,
     encode,
 )
+from mz_workflows.sdk.export import Bindings
 from mz_workflows.sdk.loops import Loop
 from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, RuleSet, integer, milliseconds
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import VERSION, ProtocolError, decode, reply
 from mz_workflows_contracts.rules_pb2 import Rules
-from mz_workflows_core.batch import Batch
+from mz_workflows_core import events
+from mz_workflows_core.batch import answer_kind
+from mz_workflows_core.invocation import Invocation
 
 if TYPE_CHECKING:
     from mz_workflows.agents.tools import Effects
@@ -40,7 +48,10 @@ Exchange = Callable[[pb.Batch], Awaitable[pb.Frame | None]]
 
 
 class _Blocked(BaseException):
-    pass
+    """Unwinds a call that cannot go on, past any `except Exception` in the user's code.
+
+    Code that catches it anyway gets it again from the next use of its context.
+    """
 
 
 _UNSET: Any = object()
@@ -109,54 +120,49 @@ class EffectHandle[R]:
     same answer.
     """
 
-    def __init__(
-        self,
-        ctx: "Ctx",
-        action: Action[Any, R] | Observable[..., R],
-        request: pb.Query | pb.Fact,
-    ):
-        self.query = request if isinstance(request, pb.Query) else None
-        self.id = ctx.batch.emit(request) if isinstance(request, pb.Fact) else 0
-        self.ctx, self.action = ctx, action
-        self.answer: pb.Answer | None = None
+    def __init__(self, ctx: "Ctx", action: Action[Any, R] | Observable[..., R], id: int):
+        self.ctx, self.action, self.id = ctx, action, id
 
-    @classmethod
-    def answered(cls, ctx: "Ctx", action: Action[Any, R], answer: pb.Answer) -> "EffectHandle[R]":
-        """A handle for something an earlier step of the same loop already declared and awaited. The engine
-        uses this.
-        """
-        handle = cls.__new__(cls)
-        handle.query, handle.id, handle.ctx, handle.action, handle.answer = None, -1, ctx, action, answer
-        return handle
+    @property
+    def answer(self) -> pb.Answer | None:
+        """What came of it, if that is known yet. The engine uses this. Await the handle instead."""
+        return self.ctx.driver.core.answer(self.ctx.id, self.id)
 
     def __await__(self):
         return self._one().__await__()
-
-    def value(self) -> R:
-        """The receipt or answer, once it has arrived. The engine uses this. Await the handle instead."""
-        assert self.answer
-        if self.answer.HasField("unknown"):
-            self.ctx.doubted = True
-            raise EffectUnknown(self.answer.unknown)
-        if self.answer.HasField("refusal"):
-            raise (ObservationFailed if self.query else EffectFailed)(self.answer.refusal)
-        return self.action.result.validate_json(self.answer.result, strict=True)
 
     async def _one(self) -> R:
         return (await self.ctx.all(self))[0]
 
 
-class Invocation(Batch):
-    """What all calls of one invocation share."""
+class Driver:
+    """Send what the core has staged, and bring back what it asked for.
 
-    def __init__(self, app: App, remaining: int, send: Callable[[pb.Batch], pb.Frame | None]):
-        super().__init__(send)
-        self.app, self.remaining = app, remaining
-        self.active: set[tuple[str, str]] = set()
+    User code runs in a greenlet, so that a plain ctx.read can wait. `switch` gives a batch to
+    `evaluate` and returns with the reply, or None if the batch has none.
+    """
 
-    def rules(self, of: RuleSet, arguments: Callable[[], tuple]) -> Rules | None:
-        """Rules see their arguments as the runtime does, whatever the caller did to its own objects."""
-        return self.app.request_rules(of, *arguments()) if of.policy else None
+    def __init__(self, app: Bindings, core: Invocation, switch: Callable[[pb.Batch], pb.Frame | None]):
+        self.app, self.core, self.switch = app, core, switch
+
+    def send(self) -> pb.Frame | None:
+        answer = None
+        while batch := self.core.take():
+            answer = self.switch(batch)
+        return answer
+
+    def settle(self, event: events.Event | None) -> events.Event:
+        """The event of a command. A command without one has asked the runtime."""
+        answer = self.send()
+        return self.core.receive(answer) if event is None else event
+
+
+def owned(known: Mapping[str, Any], item: Any, problem: str) -> str:
+    """The name of an object of this app. The core sees only names, and another app may use the same ones."""
+    name = getattr(item, "name", None)
+    if not isinstance(name, str) or known.get(name) is not item:
+        raise ProtocolError(problem)
+    return name
 
 
 class ReadCtx:
@@ -168,31 +174,24 @@ class ReadCtx:
 
     access: ClassVar[int] = 0
 
-    def __init__(self, fn: Function, raw: str, read_at: int, batch: Invocation):
-        self.fn, self.raw = fn, raw
-        self.batch = batch
-        self._read_at = read_at
-        self.reads: dict[tuple[str, str], pb.Values] = {}
-        self.computed: dict[tuple[str, str], tuple[pb.Reference, str]] = {}
-        self.end = pb.End(suspended=True)
+    def __init__(self, driver: Driver, call: events.Enter):
+        self.driver, self.id = driver, call.call
+        self.fn, self.raw = driver.app.functions[call.fn], call.args
         self.effects: Effects | None = None
-        self.doubted = False
 
-    def pause(self, exc: EffectUnknown):
-        """Stop until somebody settles the outcome that this call read. The engine uses this.
+    @property
+    def core(self) -> Invocation:
+        """The core, for a call that can still go on. One that has to stop unwinds again. The engine uses this."""
+        if self.driver.core.stopped(self.id):
+            raise _Blocked()
+        return self.driver.core
 
-        Any other exception is a mistake.
-        """
-        if not self.doubted:
-            raise exc
-        self.end.paused = True
-
-    @staticmethod
-    def remember(cache: dict, key, value):
-        """Keep a bounded number of parsed values. The engine uses this."""
-        if len(cache) >= 128:
-            del cache[next(iter(cache))]
-        cache[key] = value
+    def _settle(self, event: events.Event | None) -> Any:
+        """The event of a command, unless it says that this call has to stop."""
+        found = self.driver.settle(event)
+        if isinstance(found, events.Blocked):
+            raise _Blocked()
+        return found
 
     @overload
     def read[M: BaseModel](self, source: View[M], key: str) -> M | None: ...
@@ -211,23 +210,16 @@ class ReadCtx:
         """
         if not isinstance(key, str):
             raise TypeError("keys must be text")
-        if not any(source is v for v in self.fn.reads):
-            raise ProtocolError(f"undeclared view: add {getattr(source, 'name', source)!r} to uses=")
+        app = self.driver.app
+        known = app.views if isinstance(source, View) else app.functions
+        owned(known, source, f"undeclared view: add {getattr(source, 'name', source)!r} to uses=")
         name = source.name if isinstance(source, View) else source.source
-        values = self.reads.get((name, key))
-        if values is None:
-            query = pb.Fetch(fn=self.fn.name, source=name, key=key)
-            values = self.batch.ask(pb.Fact(fetch=query)).values
-            self.remember(self.reads, (name, key), values)
-        else:
-            self.batch.emit(pb.Fact(reread=values.read_id))
-        if values.blocked:
-            raise _Blocked()
-        if not values.HasField("payload"):
+        payload = self._settle(self.core.read(self.id, name, key)).payload
+        if payload is None:
             return None
         if isinstance(source, View):
-            return source.model.model_validate_json(values.payload, strict=True)
-        return (source.element or source.result).validate_json(values.payload, strict=True)
+            return source.model.model_validate_json(payload, strict=True)
+        return (source.element or source.result).validate_json(payload, strict=True)
 
 
 class Ctx(ReadCtx):
@@ -253,9 +245,7 @@ class Ctx(ReadCtx):
         A later time alone does not run the function again. Use ctx.sleep_until for that. A decision
         cannot use the clock.
         """
-        if self.fn.final:
-            raise ProtocolError("a decision cannot depend on the clock")
-        return self._read_at
+        return self.core.clock(self.id)
 
     def call[**P, R](self, fn: Compute[P, R] | Observable[P, R], *args: P.args, **kwargs: P.kwargs) -> Awaitable[R]:
         """Ask a compute, an observable or an agent, and follow its answer.
@@ -276,10 +266,9 @@ class Ctx(ReadCtx):
         if kwargs:
             raise TypeError("pass arguments by position, so equal calls are equal questions")
         if isinstance(fn, Observable):
-            if not any(fn is o for o in self.fn.observes):
-                raise ProtocolError(f"unauthorized observation: add {fn.name} to uses=")
-            return EffectHandle(self, fn, pb.Query(name=fn.name, args=encode(fn.args, args)))
-        return self._call(fn, args, step=False)
+            name = owned(self.driver.app.observables, fn, f"unauthorized observation: add {fn.name} to uses=")
+            return EffectHandle(self, fn, self.core.observe(self.id, name, encode(fn.args, args)))
+        return self._call(fn, args, freeze=False)
 
     async def all(self, *handles: Awaitable) -> tuple:
         """Wait for several observables and actions together, and return their answers in order.
@@ -293,38 +282,30 @@ class Ctx(ReadCtx):
         Raises:
             EffectFailed, ObservationFailed: The first refusal in argument order, once all have answered.
         """
-        effects = {}
-        queries = {}
         for h in handles:
             if not isinstance(h, EffectHandle):
                 raise TypeError("ctx.all takes observables and actions. Await computes and agents one at a time")
             if h.ctx is not self:
                 raise ProtocolError("handle belongs to a different execution")
-            if h.answer:
-                continue
-            if isinstance(h.query, pb.Query):
-                assert isinstance(h.action, Observable)
-                queries[h.query.name, h.query.args] = h.action
-            else:
-                effects[h.id] = h
         known = cast(tuple[EffectHandle, ...], handles)
-        if effects or queries:
-            observations = [self._question(observable, raw) for (_, raw), observable in queries.items()]
-            fetch = pb.Fetch(fn=self.fn.name, effects=effects, observations=observations)
-            values = self.batch.ask(pb.Fact(fetch=fetch)).values
-            answers = dict(zip(effects, values.answers, strict=True))
-            observed = dict(zip(queries, values.observations, strict=True))
-            if any(not a.WhichOneof("terminal") for a in (*answers.values(), *observed.values())):
-                raise _Blocked()
-            for h in known:
-                if not h.answer:
-                    query = h.query
-                    h.answer = observed[query.name, query.args] if isinstance(query, pb.Query) else answers[h.id]
-        return tuple(h.value() for h in known)
+        ids = [h.id for h in known]
+        rules = [self._question_rules(name, raw) for name, raw in self.core.questions(self.id, ids)]
+        found = self._settle(self.core.wait(self.id, ids, rules))
+        if isinstance(found, events.Unknown):
+            raise EffectUnknown(found.reason)
+        if isinstance(found, events.Refused):
+            raise (ObservationFailed if found.observation else EffectFailed)(found.reason)
+        return tuple(
+            h.action.result.validate_json(raw, strict=True) for h, raw in zip(known, found.results, strict=True)
+        )
 
-    def _question(self, observable: Observable, raw: str) -> pb.Query:
-        rules = self.batch.rules(observable.rules, lambda: observable.args.validate_json(raw, strict=True))
-        return pb.Query(name=observable.name, args=raw, rules=rules)
+    def _rules(self, of: RuleSet, arguments: Callable[[], tuple]) -> Rules | None:
+        """Rules see their arguments as the runtime does, whatever the caller did to its own objects."""
+        return self.driver.app.request_rules(of, *arguments()) if of.policy else None
+
+    def _question_rules(self, name: str, raw: str) -> Rules | None:
+        observable = self.driver.app.observables[name]
+        return self._rules(observable.rules, lambda: observable.args.validate_json(raw, strict=True))
 
     async def loop[S, I](self, fn: Loop[S, I], *, init: S, inputs: I) -> S:
         """Run a loop from app.loop until it returns Stop, and return its last state.
@@ -348,34 +329,12 @@ class Ctx(ReadCtx):
             width = lo
         return fn.state.validate_json(state, strict=True)
 
-    async def _call(self, fn: Function, args: tuple, *, step: bool) -> Any:
-        if fn not in self.fn.calls:
-            raise ProtocolError(f"undeclared call: add {fn.name} to uses=")
-        raw = encode(fn.args, args)
-        key = (fn.name, raw)
-        if not step and key in self.computed:
-            reference, value = self.computed[key]
-            self.batch.emit(pb.Fact(repeat=reference))
-        else:
-            request = pb.Lookup(caller=self.fn.name, fn=fn.name, args=raw, step=step)
-            found = self.batch.ask(pb.Fact(lookup=request)).found
-            if found.HasField("result"):
-                value = found.result
-            elif self.batch.remaining == 0:
-                # The engine starts a later run at this call, so a long computation continues there.
-                self.batch.emit(pb.Fact(end=pb.End(gap=True)))
-                raise _Blocked()
-            else:
-                self.batch.remaining -= 1
-                value = await Ctx(fn, raw, self._read_at, self.batch).execute()
-                if value is None:
-                    raise _Blocked()
-            if step and not found.sealed:
-                self.end.step = True
-                raise _Blocked()
-            if not step:
-                self.remember(self.computed, key, (found.reference, value))
-        return fn.result.validate_json(value, strict=True)
+    async def _call(self, fn: Function, args: tuple, *, freeze: bool) -> Any:
+        name = owned(self.driver.app.functions, fn, f"undeclared call: add {fn.name} to uses=")
+        event = self._settle(self.core.call(self.id, name, encode(fn.args, args), freeze=freeze))
+        if isinstance(event, events.Enter):
+            event = self._settle(await Ctx(self.driver, event).execute())
+        return fn.result.validate_json(event.value, strict=True)
 
     async def freeze[**P, R](self, fn: Compute[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
         """Ask a compute or a read-only agent once and keep its first answer for this row.
@@ -392,9 +351,7 @@ class Ctx(ReadCtx):
         """
         if kwargs:
             raise TypeError("pass arguments by position, so equal calls are equal questions")
-        if fn.maintained or fn.committed:
-            raise ProtocolError(f"cannot freeze {fn.name}: it acts, so it has to keep reacting")
-        return await self._call(fn, args, step=True)
+        return await self._call(fn, args, freeze=True)
 
     def maintain[T, R](
         self, action: Action[T, R], value: T, *, promote_after: timedelta | None = None
@@ -424,9 +381,7 @@ class Ctx(ReadCtx):
         """
         delay = None
         if promote_after is not None:
-            if not self.fn.allows(action, "commit"):
-                raise ProtocolError("promotion requires commit authority")
-            delay = integer(-((-promote_after) // timedelta(milliseconds=1)), minimum=1)
+            delay = -((-promote_after) // timedelta(milliseconds=1))
         return self._declare("maintain", action, value, delay)
 
     def commit[T, R](self, action: Action[T, R], value: T) -> EffectHandle[R]:
@@ -456,18 +411,27 @@ class Ctx(ReadCtx):
         return self._declare("commit", action, value)
 
     def _declare[T, R](self, kind: str, action: Action[T, R], value: T, delay: int | None = None) -> EffectHandle[R]:
-        if not self.fn.allows(action, kind):
-            raise ProtocolError(f"unauthorized {kind}")
+        name = owned(self.driver.app.actions, action, f"unauthorized {kind}")
+        self.core.authorize(self.id, name, kind, delay)
         raw = encode(action.payload, value)
 
         def declare() -> EffectHandle[R]:
-            rules = self.batch.rules(action.rules, lambda: (action.payload.validate_json(raw, strict=True),))
-            declaration = pb.Declaration(
-                action=action.name, payload=raw, kind=kind, promote_after_ms=delay, rules=rules
-            )
-            return EffectHandle(self, action, pb.Fact(declare=declaration))
+            rules = self._rules(action.rules, lambda: (action.payload.validate_json(raw, strict=True),))
+            handle = self.core.declare(self.id, name, kind, raw, promote_after_ms=delay, rules=rules)
+            self.driver.send()
+            return EffectHandle(self, action, handle)
 
         return self.effects.declare(self, action, kind, raw, declare) if self.effects else declare()
+
+    def _compensate(self, inverse: Action, forward: EffectHandle) -> EffectHandle:
+        """Ask for the reversal of a commit that this call obtained."""
+        handle = self.core.compensate(self.id, forward.id)
+        self.driver.send()
+        return EffectHandle(self, inverse, handle)
+
+    def _recall[R](self, action: Action[Any, R], answer: pb.Answer) -> EffectHandle[R]:
+        """A handle for something that an earlier step of the same loop declared and awaited."""
+        return EffectHandle(self, action, self.core.recall(self.id, answer))
 
     async def sleep_until(self, when: datetime) -> None:
         """Go on at this time. Code after it runs only then.
@@ -480,101 +444,103 @@ class Ctx(ReadCtx):
         workflow returns. If something it read changes, it runs again and may never get here. The time
         must have a timezone.
         """
-        deadline = epoch_ms(when)
-        if self.read_at < deadline:
-            self.end.deadline_ms = deadline
+        if self.core.sleep(self.id, epoch_ms(when)):
             raise _Blocked()
 
-    def _final(self, returned: Any) -> tuple[str, pb.Final]:
+    def _final(self, returned: Any) -> pb.Final:
         """The wire form of a decision. The runtime supplies the keys."""
         fn = self.fn
         proposal = returned if isinstance(returned, Proposal) else Proposal(returned)
-        if (proposal.otherwise is not _UNSET) != (fn.rules.policy is not None):
-            raise ProtocolError("return a Proposal with otherwise exactly when the decision has rules")
-        if proposal.deadline is not None and fn.rules.policy is None:
-            raise ProtocolError("a deadline needs rules to wait for")
-        review = proposal.review
-        if review is not None and (
-            not isinstance(review, Review)
-            or not isinstance(review.view, View)
-            or not isinstance(review.release, dict)
-            or fn.inputs().get(review.view.name) is not review.view
-            or not fn.allows_pending(review.view.name, review.accept, review.release, review.timeout_ms)
-        ):
-            raise ProtocolError(
-                "expected a Review with an outcome view listed in uses= and distinct labels on a decision "
-                "without a page, and a result for expired if it has a timeout"
-            )
-        raw = encode(fn.result, proposal.value)
-        final = pb.Final(result=raw, rules=self.batch.rules(fn.rules, lambda: fn.arguments(self.raw)))
+        final = pb.Final(result=encode(fn.result, proposal.value))
         if proposal.otherwise is not _UNSET:
             final.otherwise = encode(fn.result, proposal.otherwise)
         if proposal.deadline is not None:
-            # Any time in the past means the same thing, and zero on the wire means no deadline.
-            final.deadline_ms = max(epoch_ms(proposal.deadline), 1)
-        if review:
-            final.pending.CopyFrom(
-                pb.Until(
-                    source=review.view.name,
-                    accept=review.accept,
-                    release={k: encode(fn.result, v) for k, v in review.release.items()},
-                    timeout_ms=review.timeout_ms,
-                )
-            )
-        return raw, final
+            final.deadline_ms = epoch_ms(proposal.deadline)
+        if proposal.review is not None:
+            final.pending.CopyFrom(self._until(proposal.review))
+        rules = self._rules(fn.rules, lambda: fn.arguments(self.raw))
+        if rules is not None:
+            final.rules.CopyFrom(rules)
+        return final
 
-    async def execute(self) -> str | None:
+    def _until(self, review: Any) -> pb.Until:
+        if (
+            not isinstance(review, Review)
+            or not isinstance(review.view, View)
+            or self.driver.app.views.get(review.view.name) is not review.view
+            or not isinstance(review.release, dict)
+            or not all(isinstance(label, str) for label in (review.accept, *review.release))
+        ):
+            raise ProtocolError("expected a Review of a view of this app with text labels")
+        return pb.Until(
+            source=review.view.name,
+            accept=review.accept,
+            release={label: encode(self.fn.result, value) for label, value in review.release.items()},
+            timeout_ms=review.timeout_ms,
+        )
+
+    async def execute(self) -> events.Event:
         """Run the function that this context belongs to. The engine uses this."""
-        raw, question = None, (self.fn.name, self.raw)
-        if question in self.batch.active:
-            raise ProtocolError(f"{self.fn.name} calls itself with the same arguments")
-        self.batch.active.add(question)
+        core = self.driver.core
         try:
             value = self.fn.body(self, *self.fn.arguments(self.raw))
             if self.fn.final:
-                raw, final = self._final(value)
-                self.end.final.CopyFrom(final)
-            else:
-                value = await value
-                raw = self.end.result = encode(self.fn.result, value)
+                return self.core.decide(self.id, self._final(value))
+            result = await value
+            # A body that caught _Blocked can still return. self.core raises it again before the result counts.
+            return self.core.complete(self.id, encode(self.fn.result, result))
         except _Blocked:
             pass
-        except EffectUnknown as exc:
-            self.pause(exc)
-        self.batch.active.discard(question)
-        self.batch.emit(pb.Fact(end=self.end))
-        return raw
+        except Exception as exc:
+            if core.stopped(self.id):
+                # The suspension came first, so it stands.
+                log.exception("Cleanup in %s failed", self.fn.name)
+            # EffectUnknown is a mistake if this call has seen no unknown outcome.
+            elif not (isinstance(exc, EffectUnknown) and core.pause(self.id)):
+                raise
+        return core.suspend(self.id)
+
+
+def _unwind(fn: str, stop: Callable[[], Any]):
+    """Run the cleanup in the user's code. The error that led here stands, whatever goes wrong now."""
+    try:
+        stop()
+    except Exception:
+        log.exception("Cleanup in %s failed", fn)
 
 
 async def evaluate(
-    app: App, invoke: pb.Invoke, exchange: Exchange, read_at: int = 0, batch_size: int = 128
+    app: App | Bindings, invoke: pb.Invoke, exchange: Exchange, read_at: int = 0, batch_size: int = 128
 ) -> pb.Finish:
-    fn = app.functions[invoke.fn]
-    batch = Invocation(app, batch_size, getcurrent().switch)
-    ctx = Ctx(fn, invoke.args, read_at, batch)
-    body = ctx.execute()
+    bound = app.bindings if isinstance(app, App) else app
+    core = Invocation(bound.names, invoke.fn, invoke.args, read_at=read_at, budget=batch_size)
+    driver = Driver(bound, core, getcurrent().switch)
+    body = Ctx(driver, core.root).execute()
 
-    def execute():
+    def run() -> events.Event:
         try:
             body.send(None)
-        except StopIteration:
-            batch.flush()
-            return
-        body.close()
+        except StopIteration as done:
+            return driver.settle(done.value)
+        core.close()
+        _unwind(invoke.fn, body.close)
         raise ProtocolError("workflow code can suspend only through the SDK")
 
-    task = greenlet(execute)
+    task = greenlet(run)
     try:
-        request = task.switch()
+        found = task.switch()
         while not task.dead:
-            request = task.switch(await exchange(request))
-    finally:
+            found = task.switch(await exchange(found))
+    except BaseException:
+        # The core refuses every command from here on, so the user's code cannot ask for anything as it unwinds.
+        core.close()
         if not task.dead:
-            task.throw()
-    return pb.Finish(count=batch.count)
+            _unwind(invoke.fn, task.throw)
+        raise
+    return pb.Finish(count=found.count)
 
 
-async def perform(app: App, frame: pb.Frame) -> pb.Outcome:
+async def perform(app: App | Bindings, frame: pb.Frame) -> pb.Outcome:
     request = frame.act
     action = app.actions[request.action]
     return await call_provider(
@@ -586,7 +552,7 @@ async def perform(app: App, frame: pb.Frame) -> pb.Outcome:
     )
 
 
-async def inquire(app: App, frame: pb.Frame) -> pb.Outcome:
+async def inquire(app: App | Bindings, frame: pb.Frame) -> pb.Outcome:
     """Ask the provider what became of an operation that this worker or another one sent."""
     request = frame.inquire
     action = app.actions[request.action]
@@ -637,39 +603,36 @@ async def call_provider(provider: Action | Observable, *args: Any, invoke: Calla
 async def serve(app: App, url: str, *, batch_size: int = 128) -> None:
     if not 0 <= batch_size <= 1024:
         raise ValueError("batch_size must be between 0 and 1024")
-    for provider in app.observables.values():
+    bound = app.bindings
+    for provider in bound.observables.values():
         if provider.start:
             provider.start()
     async with connect(url, max_size=8 << 20) as socket:
-        await socket.send(pb.Frame(hello=pb.Hello(manifest=app.fingerprint, version=VERSION)).SerializeToString())
+        await socket.send(pb.Frame(hello=pb.Hello(manifest=bound.fingerprint, version=VERSION)).SerializeToString())
         async for raw in socket:
             pin = decode(raw, "invoke", "act", "observe", "inquire")
             if pin.assignment.slot <= 0 or pin.assignment.epoch <= 0:
                 raise ProtocolError("invalid assignment")
             if pin.HasField("observe"):
                 query = pin.observe.query
-                provider = app.observables[query.name]
+                provider = bound.observables[query.name]
                 args = provider.args.validate_json(query.args, strict=True)
                 await socket.send(reply(pin, outcome=await call_provider(provider, *args)))
                 continue
             if pin.HasField("act"):
-                await socket.send(reply(pin, outcome=await perform(app, pin)))
+                await socket.send(reply(pin, outcome=await perform(bound, pin)))
                 continue
             if pin.HasField("inquire"):
-                await socket.send(reply(pin, outcome=await inquire(app, pin)))
+                await socket.send(reply(pin, outcome=await inquire(bound, pin)))
                 continue
 
-            async def exchange(request: pb.Batch, pin=pin) -> pb.Frame | None:
-                await socket.send(reply(pin, batch=request))
-                match request.facts[-1].WhichOneof("site"):
-                    case "fetch":
-                        return decode(await socket.recv(), "values", pin=pin)
-                    case "lookup":
-                        return decode(await socket.recv(), "found", pin=pin)
-                return None
+            async def exchange(batch: pb.Batch, pin=pin) -> pb.Frame | None:
+                await socket.send(reply(pin, batch=batch))
+                kind = answer_kind(batch)
+                return decode(await socket.recv(), kind, pin=pin) if kind else None
 
             try:
-                result = await evaluate(app, pin.invoke, exchange, pin.assignment.epoch, batch_size)
+                result = await evaluate(bound, pin.invoke, exchange, pin.assignment.epoch, batch_size)
             except Exception as exc:  # noqa: BLE001
                 await socket.send(reply(pin, failure=type(exc).__name__))
             else:

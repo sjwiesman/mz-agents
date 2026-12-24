@@ -138,7 +138,7 @@ class Effects:
             effect, handle = self.fresh[key]
         elif effect := self.known.get(key):
             answer = pb.Answer(result=effect.result, refusal=effect.refusal, unknown=effect.unknown)
-            handle = EffectHandle.answered(ctx, action, answer)
+            handle = ctx._recall(action, answer)
         elif kind == "commit" and (open_ := self.undecided(action)):
             raise ToolError(f"Not attempted. Nobody knows yet whether {open_} happened. Say that in your answer.")
         else:
@@ -160,9 +160,9 @@ class Effects:
             await ctx.all(*(handle for _, handle in self.fresh.values() if not handle.answer))
         finally:
             for key, (effect, handle) in self.fresh.items():
-                if handle.answer:
-                    kind = handle.answer.WhichOneof("terminal")
-                    self.known[key] = effect.model_copy(update={kind: getattr(handle.answer, kind)})
+                if answer := handle.answer:
+                    kind = answer.WhichOneof("terminal")
+                    self.known[key] = effect.model_copy(update={kind: getattr(answer, kind)})
 
 
 def grants(tools: Sequence[Tool]) -> tuple[list[Use], tuple[Action, ...], tuple[Action, ...]]:

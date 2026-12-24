@@ -8,7 +8,6 @@ from pydantic import BaseModel, TypeAdapter, create_model
 
 from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, EffectUnknown, View, Workflow
 from mz_workflows.sdk.worker import Ctx, EffectHandle
-from mz_workflows_contracts.protocol import runtime_pb2 as pb
 
 
 class Succeeded[T](BaseModel):
@@ -80,7 +79,7 @@ class Saga:
 
     def __init__(self, ctx: Ctx):
         self._ctx = ctx
-        self._stack: list[tuple[Action, int]] = []
+        self._stack: list[tuple[Action, EffectHandle]] = []
 
     async def commit[T, R](self, action: Action[T, R], target: T) -> R:
         """Do this step and return its receipt. The next step can use the receipt.
@@ -96,15 +95,16 @@ class Saga:
             raise _Refused(action.name, str(exc)) from exc
         except EffectUnknown as exc:
             raise _Unknown from exc
-        assert handle.answer
-        if handle.answer.acquired:
-            self._stack.append((action, handle.id))
+        answer = handle.answer
+        assert answer
+        if answer.acquired:
+            self._stack.append((action, handle))
         return value
 
     async def _unwind(self, failure: _Refused, inverses: dict[Action, Action]):
-        for action, identifier in reversed(self._stack):
+        for action, forward in reversed(self._stack):
             try:
-                await EffectHandle(self._ctx, inverses[action], pb.Fact(compensate=identifier))
+                await self._ctx._compensate(inverses[action], forward)
             except EffectFailed as exc:
                 return Blocked(failed_action=failure.action, compensation=action.name, reason=str(exc))
         return Compensated(failed_action=failure.action, reason=failure.reason)
