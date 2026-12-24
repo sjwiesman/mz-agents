@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel
 
-from mz_workflows import ActionCtx, App, Continue, Ctx, Stop
+from mz_workflows import ActionCtx, App, Continue, Ctx, Iteration, Stop
 
 
 class Parcel(BaseModel):
@@ -26,7 +26,7 @@ async def deliver(op: ActionCtx, target: Scan) -> int:
 
 
 @app.loop(uses=[scans])
-async def archive(ctx: Ctx, i: int, acknowledged: int, parcel: str) -> Continue[int] | Stop[int]:
+async def archive(ctx: Ctx, i: int, acknowledged: int, parcel: str) -> Iteration[int]:
     scan = ctx.read(scans, f"{parcel}/{i + 1}")
     if scan is None:
         return Stop(acknowledged)

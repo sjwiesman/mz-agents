@@ -15,7 +15,7 @@ from unittest.mock import patch
 from pydantic import BaseModel
 
 from examples.sandbox import sandbox
-from mz_workflows import App, Continue, Ctx, Stop
+from mz_workflows import App, Continue, Ctx, Iteration, Stop
 from mz_workflows.sdk import worker
 
 
@@ -172,7 +172,7 @@ calls = Counter()
 
 
 @app.loop(uses=[rates])
-async def add(ctx: Ctx, i: int, state: int, size: int) -> Continue[int] | Stop[int]:
+async def add(ctx: Ctx, i: int, state: int, size: int) -> Iteration[int]:
     calls[size] += 1
     rate = ctx.read(rates, f"{size}/{i}")
     assert rate

@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, Field, PositiveInt
 
-from mz_workflows import App, Continue, Ctx, EffectFailed, Live, Stop
+from mz_workflows import App, Continue, Ctx, EffectFailed, Iteration, Live, Stop
 from mz_workflows.saga import Saga
 
 
@@ -90,7 +90,7 @@ lots = app.view("app.lots", "id", Cart)
 
 
 @app.loop()
-async def line(ctx: Ctx, i: int, state: int, cart: Cart) -> Continue[int] | Stop[int]:
+async def line(ctx: Ctx, i: int, state: int, cart: Cart) -> Iteration[int]:
     sku = sorted(cart.items)[i]
     part = Cart(id=f"{cart.id}/{sku}", items={sku: cart.items[sku]})
     try:

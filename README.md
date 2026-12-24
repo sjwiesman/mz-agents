@@ -192,11 +192,11 @@ At four units out of ten the invoice is short. Sleeping publishes the hold. Deli
 Suppose `jobs` drives one workflow per import and `pages` maps each page key to a row with a count. A loop body gets the position, incoming state and explicit inputs. Each call to it is one step.
 
 ```python
-from mz_workflows import Continue, Ctx, ReadCtx, Stop
+from mz_workflows import Continue, Ctx, Iteration, ReadCtx, Stop
 
 
 @app.loop(uses=[pages])
-async def count_page(ctx: ReadCtx, i: int, total: int, job_id: str) -> Continue[int] | Stop[int]:
+async def count_page(ctx: ReadCtx, i: int, total: int, job_id: str) -> Iteration[int]:
     page = ctx.read(pages, f"{job_id}/{i}")
     if page is None:
         return Stop(total)

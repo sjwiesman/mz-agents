@@ -41,7 +41,7 @@ from mz_workflows.sdk.rules import (
     sample,
     sources,
 )
-from mz_workflows.sdk.spans import Continue, Stop, signature
+from mz_workflows.sdk.spans import Iteration, signature
 
 if TYPE_CHECKING:
     from mz_workflows.agents import Adapter, Agent, Limits, Model, Run, Tool, Turn
@@ -240,7 +240,7 @@ class Loop[S, I]:
     """A step that repeats until it returns Stop. A loop that acts can only run inside a workflow."""
 
     name: str
-    body: Callable[..., Awaitable[Continue[S] | Stop[S]]]
+    body: Callable[..., Awaitable[Iteration[S]]]
     state: TypeAdapter[S]
     inputs: TypeAdapter[I]
     uses: Uses
@@ -729,7 +729,7 @@ class App:
 
     def loop[C, S, I](
         self, *, uses: Iterable[Use] = ()
-    ) -> Callable[[Callable[[C, int, S, I], Awaitable[Continue[S] | Stop[S]]]], Loop[S, I]]:
+    ) -> Callable[[Callable[[C, int, S, I], Awaitable[Iteration[S]]]], Loop[S, I]]:
         """Register a step (ctx, i, state, inputs) that returns Continue or Stop.
 
         Ask for HelperCtx in a loop that only reads. Ask for Ctx in one that maintains or

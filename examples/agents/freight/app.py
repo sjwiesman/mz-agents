@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from examples.agents import provider
 from examples.agents.freight.script import reply
-from mz_workflows import App, Continue, Ctx, HelperCtx, Stop
+from mz_workflows import App, Continue, Ctx, HelperCtx, Iteration, Stop
 from mz_workflows.agents import Turn
 
 
@@ -72,7 +72,7 @@ screen = app.agent(
 
 
 @app.loop(uses=[queue, screen])
-async def select_load(ctx: HelperCtx, i: int, state: Selection, lane: str) -> Continue[Selection] | Stop[Selection]:
+async def select_load(ctx: HelperCtx, i: int, state: Selection, lane: str) -> Iteration[Selection]:
     candidate = ctx.read(queue, f"{lane}/{i + 1}")
     if candidate is None:
         return Stop(state)

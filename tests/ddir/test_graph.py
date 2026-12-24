@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from mz_workflows import App, Continue, Ctx, HelperCtx, Stop
+from mz_workflows import App, Continue, Ctx, HelperCtx, Iteration, Stop
 from tests.ddir.test_quote import OUTPUT, Order, Rate, running, wait
 
 
@@ -87,7 +87,7 @@ turns = []
 
 
 @forest.loop(uses=[cells])
-async def weigh(ctx: Ctx, i: int, state: int, limit: int) -> Continue[int] | Stop[int]:
+async def weigh(ctx: Ctx, i: int, state: int, limit: int) -> Iteration[int]:
     turns.append(i)
     cell = ctx.read(cells, str(i))
     assert cell

@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel
 
-from mz_workflows import App, Continue, Ctx, Stop
+from mz_workflows import App, Continue, Ctx, Iteration, Stop
 
 
 class Batch(BaseModel):
@@ -34,7 +34,7 @@ async def remove(receipt: str) -> None:
 
 
 @app.loop(uses=[readings])
-async def inspect(ctx: Ctx, i: int, state: Progress, batch: str) -> Continue[Progress] | Stop[Progress]:
+async def inspect(ctx: Ctx, i: int, state: Progress, batch: str) -> Iteration[Progress]:
     key = f"{batch}/{i}"
     sample = ctx.read(readings, key)
     if sample is None:

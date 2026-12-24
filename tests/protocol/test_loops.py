@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from mz_workflows import App, Continue, Ctx, HelperCtx, Stop
+from mz_workflows import App, Continue, Ctx, HelperCtx, Iteration, Stop
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.spans import Span
@@ -18,7 +18,7 @@ calls = []
 
 
 @app.loop(uses=[driver])
-async def page(ctx: Ctx, i: int, state: int, length: int) -> Continue[int] | Stop[int]:
+async def page(ctx: Ctx, i: int, state: int, length: int) -> Iteration[int]:
     calls.append(i)
     ctx.read(driver, str(i))
     ctx.read(driver, str(i + 1))

@@ -15,7 +15,7 @@ from mz_workflows.sdk.app import (
 )
 from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Place
 from mz_workflows.sdk.rules import Counter, Pool, require, wait_for
-from mz_workflows.sdk.spans import Continue, Stop
+from mz_workflows.sdk.spans import Continue, Iteration, Stop
 from mz_workflows.sdk.worker import Ctx, EffectHandle, HelperCtx, Proposal, ReadCtx, Review
 
 __all__ = [
@@ -33,6 +33,7 @@ __all__ = [
     "EffectUnknown",
     "Helper",
     "HelperCtx",
+    "Iteration",
     "Live",
     "Loop",
     "Measured",

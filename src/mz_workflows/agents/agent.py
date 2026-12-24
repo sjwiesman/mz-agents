@@ -15,7 +15,7 @@ from mz_workflows.protocol.framed import digest
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.sdk.app import Action, EffectFailed, EffectUnknown, Helper, Loop, View, Workflow, encode
 from mz_workflows.sdk.policy import ObservationFailed
-from mz_workflows.sdk.spans import Continue, Stop, signature
+from mz_workflows.sdk.spans import Continue, Iteration, Stop, signature
 from mz_workflows.sdk.worker import Ctx, HelperCtx
 
 if TYPE_CHECKING:
@@ -142,7 +142,7 @@ class Steps:
         specs = [spec.model_dump() for spec in self.specs]
         return [self.model.name, self.instructions, specs, self.schema, asdict(self.limits)]
 
-    async def __call__(self, ctx: Ctx, i: int, state: State, inputs: Inputs) -> Continue[State] | Stop[State]:
+    async def __call__(self, ctx: Ctx, i: int, state: State, inputs: Inputs) -> Iteration[State]:
         case = self.case.model_validate_json(inputs.case, strict=True)
         if call := state.pending():
             state.history[-1].results.append(await self.use(ctx, state, case, call))

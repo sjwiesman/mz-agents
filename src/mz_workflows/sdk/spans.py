@@ -28,6 +28,13 @@ class Stop[T]:
     state: T
 
 
+type Iteration[S] = Continue[S] | Stop[S]
+"""What one step of a loop returns.
+
+`Continue(state)` passes the state to the next step. `Stop(state)` ends the loop, and `ctx.loop` returns the state.
+"""
+
+
 def signature(body: Callable) -> tuple[TypeAdapter, TypeAdapter]:
     """The state and input schemas of a loop step."""
     # A frozen callable can package a static policy with a named step. Per-call bindings
