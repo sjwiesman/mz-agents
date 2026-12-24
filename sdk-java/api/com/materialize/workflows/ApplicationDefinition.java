@@ -63,8 +63,8 @@ public final class ApplicationDefinition {
      * Builds the artifact that {@code mz-workflows install} takes and that a {@link Worker} opens. Equal
      * declarations give equal bytes. No code has to be bound.
      *
-     * <p>The native core checks and encodes the declarations. The system property
-     * {@code com.materialize.workflows.library} has the path of its shared library.
+     * <p>The native core checks and encodes the declarations. To override the platform jar, set
+     * {@code com.materialize.workflows.library} to the path of a compatible shared library.
      *
      * @return the bytes of the artifact
      * @throws IllegalArgumentException if the core refuses the declarations

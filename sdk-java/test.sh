@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build everything with build.sh, which lists the settings, then check the Javadoc and run the tests.
+# Build everything with build.sh, which lists the settings, then check the Javadoc and the
+# exported signatures, and run the tests.
 # The tests of the native core need the release build of sdk-core, and are skipped without it.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -18,6 +19,7 @@ path="$classes/api:$classes/example:$classes/worker:$libs/*"
 "${bin}javadoc" -quiet -Xdoclint:all -Werror -p "$libs" \
     --patch-module com.materialize.workflows="$classes/api" -d "$out/doc" \
     api/module-info.java api/com/materialize/workflows/*.java
+"${bin}java" -cp "$classes/api:$libs/*" test/CheckApi.java "$classes/api"
 
 native=()
 for library in ../sdk-core/target/release/libmz_sdk_ffi.{dylib,so}; do

@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- An application on the class path. release.sh adds the sources of the shipping example. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>example</groupId>
+  <artifactId>shipping</artifactId>
+  <version>1</version>
+
+  <properties>
+    <maven.compiler.release>27</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <workflows.version>0.1.0</workflows.version>
+  </properties>
+
+  <repositories>
+    <repository>
+      <id>workflows</id>
+      <url>file://${project.basedir}/../repository</url>
+    </repository>
+  </repositories>
+
+  <dependencies>
+    <dependency>
+      <groupId>com.materialize</groupId>
+      <artifactId>workflows</artifactId>
+      <version>${workflows.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.materialize</groupId>
+      <artifactId>workflows</artifactId>
+      <version>${workflows.version}</version>
+      <classifier>${workflows.platform}</classifier>
+      <scope>runtime</scope>
+    </dependency>
+  </dependencies>
+
+  <!-- This runs where it is built. To deploy elsewhere, name the platform of the deployment. -->
+  <profiles>
+    <profile>
+      <id>linux-x86_64</id>
+      <activation>
+        <os>
+          <name>linux</name>
+          <arch>amd64</arch>
+        </os>
+      </activation>
+      <properties>
+        <workflows.platform>linux-x86_64</workflows.platform>
+      </properties>
+    </profile>
+    <profile>
+      <id>macos-aarch64</id>
+      <activation>
+        <os>
+          <family>mac</family>
+          <arch>aarch64</arch>
+        </os>
+      </activation>
+      <properties>
+        <workflows.platform>macos-aarch64</workflows.platform>
+      </properties>
+    </profile>
+  </profiles>
+
+  <build>
+    <finalName>shipping</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.14.0</version>
+        <configuration>
+          <showWarnings>true</showWarnings>
+          <compilerArgs>
+            <arg>-Xlint:all</arg>
+            <arg>-Werror</arg>
+          </compilerArgs>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <version>3.8.1</version>
+        <executions>
+          <execution>
+            <phase>package</phase>
+            <goals>
+              <goal>copy-dependencies</goal>
+            </goals>
+            <configuration>
+              <includeScope>runtime</includeScope>
+              <outputDirectory>${project.build.directory}/lib</outputDirectory>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

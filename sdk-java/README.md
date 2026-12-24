@@ -2,6 +2,24 @@
 
 Declare workflows and actions as immutable constants, and bind the code that runs them in each application. The [shipping example](example/shipping/) shows how to declare and bind actions. The [Rust-backed worker](../sdk-core/README.md) runs workflows, computes and actions over text, integers, booleans, finite doubles, decimals, timestamps and records of these.
 
+## Add it to a project
+
+The SDK needs JDK 27. Depend on `com.materialize:workflows`, and at run time on the same version with the classifier of each platform that you deploy to. The classifier is `linux-x86_64` or `macos-aarch64`. The SDK is not published yet. [release.sh](release.sh) packages it into a local Maven repository.
+
+```kotlin
+implementation("com.materialize:workflows:0.1.0")
+runtimeOnly("com.materialize:workflows:0.1.0:linux-x86_64")
+```
+
+The [Maven](consumers/maven/pom.xml) and [Gradle](consumers/gradle/build.gradle.kts) projects are complete build files to start from. The core is native code, so allow native access when you start `java`:
+
+| Launch | Option |
+| --- | --- |
+| Module path | `--enable-native-access=com.materialize.workflows` |
+| Class path | `--enable-native-access=ALL-UNNAMED` |
+
+The SDK copies its library to `java.io.tmpdir`, loads it and deletes the copy. That directory has to allow execution. To use a library that you install yourself, set the system property `com.materialize.workflows.library` to its path. The property takes precedence over a platform jar.
+
 ## Declare, bind, use
 
 A definition has a name, types and grants. It has no code and belongs to no application.
@@ -77,8 +95,6 @@ sdk-java/export.sh shipping.pb
 
 Java describes the declarations with the messages of [application.proto](../proto/mz_workflows_contracts/application.proto). The core checks them, encodes them and computes the fingerprint. If it refuses them, both methods throw an `IllegalArgumentException` with the reason. `toJson` shows the same declarations as text and does not need the core.
 
-An application of your own sets the system property `com.materialize.workflows.library` to the path of the shared library and passes `--enable-native-access=com.materialize.workflows` to `java`.
-
 ## Run a worker
 
 [run.sh](run.sh) connects the [price and total functions](worker/traces/Traces.java) to a runtime. It exits with status 0 once the runtime closes the connection normally. It needs the release build of `sdk-core`.
@@ -104,13 +120,32 @@ sdk-java/test.sh
 JAVA_HOME=/path/to/jdk-27 JAVA_RELEASE=27 sdk-java/test.sh
 ```
 
-The script compiles with every lint as an error, checks the Javadoc, runs the tests and exports the example from the module path. With the release build of `sdk-core` it also tests the native core and exports the artifact. Output goes to `build/tests/`. The [compile tests](test/com/materialize/workflows/CompileTest.java) require one exact compiler error on the line of each mistake.
+The script compiles with every lint as an error, checks the Javadoc, checks that [exported signatures](test/CheckApi.java) have only types of the SDK and the JDK, runs the tests and exports the example from the module path. With the release build of `sdk-core` it also tests the native core and exports the artifact. Output goes to `build/tests/`. The [compile tests](test/com/materialize/workflows/CompileTest.java) require one exact compiler error on the line of each mistake.
 
 To check an export against the [shared contract](../docs/contracts.md) and print its fingerprint, run this from the root of the repository. The argument is optional, and compares the bytes of the artifact too.
 
 ```sh
 uv run --locked python sdk-java/test/check_export.py sdk-java/build/tests/shipping.pb < sdk-java/build/tests/shipping.json
 ```
+
+## Package
+
+[release.sh](release.sh) runs the tests, then packages the SDK for the platform it runs on. It also needs Gradle on the path, in a version that supports JDK 27, and the release build of `sdk-core`.
+
+```sh
+cargo build --locked --release --manifest-path sdk-core/Cargo.toml -p mz-sdk-ffi
+bash sdk-java/release.sh
+```
+
+`build/release/repository` is then a Maven repository with the modular jar, its Javadoc and one platform jar. The script builds the shipping example from it twice, with Maven for the class path and with Gradle for the module path. Both have to export the same artifact as the source build. Downloads stay in `build/`, and nothing is published.
+
+To run the example from the packages, set `JAVA_CONSUMER` to `maven` or `gradle`. `export.sh`, `ship.sh` and the shipping applications of `launch.sh` then use that build, and so do the cross-language checks that call them.
+
+```sh
+JAVA_CONSUMER=gradle uv run --locked python -m tests.conformance.embedded.paired
+```
+
+A full release has a platform jar from each platform. Run the script on Linux x86-64 and on macOS arm64, and copy one repository over the other. The Linux library needs a glibc at least as new as that of the machine that built it.
 
 ## Implementation checks
 

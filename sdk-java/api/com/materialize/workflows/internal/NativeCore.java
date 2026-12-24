@@ -10,6 +10,9 @@ import com.google.protobuf.Parser;
 import com.materialize.workflows.internal.host.BuildResult;
 import com.materialize.workflows.internal.host.Input;
 import com.materialize.workflows.internal.host.Output;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -17,6 +20,7 @@ import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
@@ -28,7 +32,7 @@ import java.nio.file.Path;
  */
 @SuppressWarnings("restricted") // The library has to be loaded, and an output has a length that only it knows.
 public final class NativeCore implements Core {
-    /** The system property with the path of the shared library. */
+    /** The system property with the path of the shared library. It takes precedence over a platform jar. */
     public static final String LIBRARY = "com.materialize.workflows.library";
 
     private static final int ABI_VERSION = 1;
@@ -46,11 +50,8 @@ public final class NativeCore implements Core {
 
     static {
         String path = System.getProperty(LIBRARY);
-        if (path == null) {
-            throw new IllegalStateException("set the system property " + LIBRARY + " to the path of the native core");
-        }
         var linker = Linker.nativeLinker();
-        var library = SymbolLookup.libraryLookup(Path.of(path), Arena.global());
+        var library = path == null ? packaged() : SymbolLookup.libraryLookup(Path.of(path), Arena.global());
         int version;
         try {
             version = (int) linker.downcallHandle(library.findOrThrow("mz_abi_version"), FunctionDescriptor.of(JAVA_INT))
@@ -59,7 +60,8 @@ public final class NativeCore implements Core {
             throw unexpected(broken);
         }
         if (version != ABI_VERSION) {
-            throw new IllegalStateException(path + " has ABI version " + version + ", not " + ABI_VERSION);
+            throw new IllegalStateException((path == null ? "the packaged native core" : path) + " has ABI version "
+                    + version + ", not " + ABI_VERSION);
         }
         var registration = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS);
         PLAN = linker.downcallHandle(library.findOrThrow("mz_plan"), registration);
@@ -71,6 +73,56 @@ public final class NativeCore implements Core {
                 library.findOrThrow("mz_step"), FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS));
         FREE = linker.downcallHandle(library.findOrThrow("mz_free"), FunctionDescriptor.ofVoid(ADDRESS));
         CLOSE = linker.downcallHandle(library.findOrThrow("mz_close"), FunctionDescriptor.ofVoid(ADDRESS));
+    }
+
+    /**
+     * Loads the library from the platform jar. Its directory is no legal package name, so a named module
+     * does not encapsulate it, and one lookup serves the class path and the module path.
+     */
+    private static SymbolLookup packaged() {
+        String platform = platform();
+        String file = System.mapLibraryName("mz_sdk_ffi");
+        String resource = "META-INF/com.materialize.workflows/" + platform + "/" + file;
+        try (var library = NativeCore.class.getClassLoader().getResourceAsStream(resource)) {
+            if (library == null) {
+                throw new IllegalStateException("no native core for " + platform
+                        + ": add the runtime dependency com.materialize:workflows with the classifier " + platform
+                        + ", or set the system property " + LIBRARY + " to the path of the library");
+            }
+            return extracted(library, file);
+        } catch (IOException failed) {
+            throw new UncheckedIOException("cannot extract the native core to java.io.tmpdir", failed);
+        }
+    }
+
+    /** The system loader needs a file, but only until it has mapped the library. */
+    private static SymbolLookup extracted(InputStream library, String file) throws IOException {
+        // Only this user can write to the new directory.
+        Path directory = Files.createTempDirectory("mz-workflows-");
+        Path copy = directory.resolve(file);
+        try {
+            Files.copy(library, copy);
+            return SymbolLookup.libraryLookup(copy, Arena.global());
+        } catch (IllegalArgumentException rejected) {
+            throw new IllegalStateException(
+                    "cannot load the packaged native core from " + directory
+                            + ": java.io.tmpdir has to allow execution, and Linux needs a compatible glibc",
+                    rejected);
+        } finally {
+            Files.deleteIfExists(copy);
+            Files.deleteIfExists(directory);
+        }
+    }
+
+    /** The classifier of the platform jar for this JVM. */
+    private static String platform() {
+        String system = System.getProperty("os.name") + " " + System.getProperty("os.arch");
+        return switch (system) {
+            case "Linux amd64" -> "linux-x86_64";
+            case "Mac OS X aarch64" -> "macos-aarch64";
+            default -> throw new IllegalStateException("there is no packaged native core for " + system
+                    + ": set the system property " + LIBRARY + " to the path of the library");
+        };
     }
 
     /** Null after {@link #close} and for a refused artifact. The library then rejects a step. */

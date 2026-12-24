@@ -1,22 +1,28 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Pins the libraries that build.sh compiles against. Maven compiles nothing. -->
+<!-- The published metadata of the SDK. It also pins the libraries that build.sh compiles against.
+     Maven compiles nothing here, and release.sh packages what build.sh compiled. -->
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.materialize</groupId>
   <artifactId>workflows</artifactId>
-  <version>0.0.0</version>
-  <packaging>pom</packaging>
+  <version>0.1.0</version>
+  <packaging>jar</packaging>
+  <name>Materialize workflows</name>
+  <description>Durable workflows as typed Java definitions. Needs JDK 27.</description>
 
+  <!-- No exported signature has a type of either library, so an application does not compile against them. -->
   <dependencies>
     <dependency>
       <groupId>com.google.protobuf</groupId>
       <artifactId>protobuf-java</artifactId>
       <version>4.35.1</version>
+      <scope>runtime</scope>
     </dependency>
     <dependency>
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-core</artifactId>
       <version>2.17.2</version>
+      <scope>runtime</scope>
     </dependency>
   </dependencies>
 </project>
