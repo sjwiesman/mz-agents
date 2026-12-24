@@ -1,6 +1,8 @@
 syntax = "proto3";
 package mz_workflows.protocol;
 
+import "mz_workflows_contracts/rules.proto";
+
 message Hello { string manifest = 1; uint32 version = 2; }
 message AssignmentId { uint32 slot = 1; int64 epoch = 2; }
 message Invoke {
@@ -8,13 +10,21 @@ message Invoke {
   string fn = 2;
   string args = 3;
 }
+// Rules are present exactly if the application has rule settings for the action, observable or
+// decision. An empty message means that nothing holds the request back.
 message Declaration {
   string action = 1;
   string payload = 2;
   string kind = 3;
   optional int64 promote_after_ms = 4;
+  mz_workflows_contracts.Rules rules = 5;
 }
-message Query { string name = 1; string args = 2; }
+message Query {
+  string name = 1;
+  string args = 2;
+  // Absent in an Observe, because the call is already admitted.
+  mz_workflows_contracts.Rules rules = 3;
+}
 message Observe {
   Query query = 1;
   reserved 2, 3;
@@ -82,6 +92,7 @@ message Final {
   optional string otherwise = 2;
   Until pending = 3;
   optional int64 deadline_ms = 4;
+  mz_workflows_contracts.Rules rules = 5;
 }
 message End {
   oneof outcome {
@@ -105,6 +116,7 @@ message Fact {
     Reference repeat = 4;
     End end = 5;
     uint32 reread = 6;
+    // The ordinal of the declaration to reverse. Its rules also say what the reversal needs.
     uint32 compensate = 7;
   }
 }

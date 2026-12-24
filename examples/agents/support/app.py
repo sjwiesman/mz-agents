@@ -74,12 +74,12 @@ model = app.model("model", provider.adapter(reply), rules=within_budget)
 
 # One ticket can claim an order, for a refund or for credit. The claim is permanent, because the
 # payment is.
-@app.allocation(key=lambda c: c.ticket)
+@app.allocation(key="ticket")
 def claim(c: Claim):
     yield refunded.take(c.order_id, 1)
 
 
-@app.action(key=lambda p: p.ticket)
+@app.action(key="ticket")
 async def refund(p: Payment) -> str:
     print("Refund", p.cents, "cents to card", p.card)
     if p.card == "closed":
@@ -87,13 +87,13 @@ async def refund(p: Payment) -> str:
     return f"refund-{p.order_id}"
 
 
-@app.action(key=lambda p: p.ticket)
+@app.action(key="ticket")
 async def credit(p: Payment) -> str:
     print("Credit", p.cents, "cents to the account of", p.order_id)
     return f"credit-{p.order_id}"
 
 
-@app.action(key=lambda case: case.ticket)
+@app.action(key="ticket")
 async def escalate(case: Case) -> Case:
     print("Escalate", case.ticket, case.reason)
     return case

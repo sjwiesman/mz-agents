@@ -19,6 +19,7 @@ from .deployment import registration, validate
 from .inputs import AssignmentId, Authorize, Evaluation, Service, Slot, Stage, WorkerEvent, changes
 from .programs import DEFINITIONS, PARTS, source
 from .providers import COMMAND, deliver, finding, history_row
+from .rules import Compiler
 from .server import Server, Tail, server
 from .stream import invoke
 
@@ -272,6 +273,7 @@ async def listen(
     # A provider call gets the time it was registered with, and some more to reply.
     longest = max((p.timeout_ms for p in (*app.actions.values(), *app.observables.values())), default=0)
     patience = max(timeout, longest / 1000 + 5)
+    compiler = Compiler(app.specification)
     events = asyncio.Queue[Event](maxsize=64)
     connected = 0
     peers = set()
@@ -287,7 +289,7 @@ async def listen(
                 raise ProtocolError("worker disconnected")
             async with asyncio.timeout(timeout if isinstance(job, Evaluation) else patience):
                 if isinstance(job, Evaluation):
-                    completion = await invoke(db, socket, app, events, job)
+                    completion = await invoke(db, socket, app, compiler, events, job)
                 else:
                     completion = await deliver(socket, app, events, job, slot)
             await events.put(completion)

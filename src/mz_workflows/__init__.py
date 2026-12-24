@@ -26,7 +26,7 @@ A compute is a part of a workflow that runs again on its own. It can do whatever
     orders = app.view("app.orders", "id", Order)
     stock = app.pool("stock", over=app.view("app.stock", "sku", Stock), limit="units")
 
-    @app.allocation(key=lambda r: r.order)
+    @app.allocation(key="order")
     def reserve(r: Reservation):
         yield stock.take(r.sku, r.units)
 

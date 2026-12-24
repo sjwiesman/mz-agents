@@ -56,7 +56,7 @@ booked = app.counter("booked")
 
 # Each alternative has a key of its own. A refused dock stays refused until it has room, and
 # the next dock is a new request.
-@app.allocation(key=lambda slot: f"{slot.load}/{slot.dock}")
+@app.allocation(key=("load", "dock"))
 def reserve(slot: Slot):
     yield room.take(slot.dock, 1)
     yield placed.take(slot.load, 1)  # one dock for each load
@@ -72,9 +72,7 @@ def one_carrier(tender: Tender):
 SITE: dict[tuple[str, str], str] = {}
 
 
-@app.action(
-    key=lambda tender: f"{tender.load}/{tender.carrier}", rules=one_carrier, timeout=timedelta(milliseconds=500)
-)
+@app.action(key=("load", "carrier"), rules=one_carrier, timeout=timedelta(milliseconds=500))
 async def tender(t: Tender) -> str:
     print("Offer", t.load, "to", t.carrier)
     if t.carrier == "Northway":

@@ -83,13 +83,13 @@ seats = app.pool("seats", over=inventory, limit="seats")
 
 # All or nothing. A new plan for the same attempt replaces the old one, which stays held if the new
 # one does not fit.
-@app.allocation(key=lambda plan: f"{plan.trip}/{plan.attempt}")
+@app.allocation(key=("trip", "attempt"))
 def hold(plan: Plan):
     for flight in sorted(set(plan.seats.values())):
         yield seats.take(f"{plan.trip}/{flight}", list(plan.seats.values()).count(flight))
 
 
-@app.action(key=lambda question: f"{question.trip}/{question.name}")
+@app.action(key=("trip", "name"))
 async def ask(question: Question) -> str:
     print(f"  To {question.name}: {question.text}")
     ASKED.put_nowait((question.trip, question.name, question.text))

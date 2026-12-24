@@ -1,0 +1,133 @@
+{
+  "null": {
+    "schema": {"root": {"scalar": "NULL"}},
+    "valid": ["null"],
+    "invalid": ["false", "0", "\"\"", ""]
+  },
+  "boolean": {
+    "schema": {"root": {"scalar": "BOOLEAN"}},
+    "valid": ["true", "false"],
+    "invalid": ["1", "\"true\"", "True"]
+  },
+  "integer": {
+    "schema": {"root": {"integer": {}}},
+    "valid": ["0", "-9223372036854775808", "9223372036854775807"],
+    "invalid": ["true", "1.0", "1e3", "-0", "01", "\"1\"", " 1", "9223372036854775808"]
+  },
+  "positive integer": {
+    "schema": {"root": {"integer": {"minimum": 1, "maximum": 10}}},
+    "valid": ["1", "10"],
+    "invalid": ["0", "11"]
+  },
+  "number": {
+    "schema": {"root": {"scalar": "NUMBER"}},
+    "valid": ["1.0", "0.1", "-0.0", "0.0001", "1e-05", "1e+16", "1.5e+300"],
+    "invalid": ["1", "0.10", "1e5", "1E+16", "1e999", "NaN", "Infinity", "\"1.0\""]
+  },
+  "decimal": {
+    "schema": {"root": {"scalar": "DECIMAL"}},
+    "valid": ["\"0\"", "\"0.00\"", "\"1.0\"", "\"1.00\"", "\"-12.50\"", "\"123456789012345678901234567890.123\""],
+    "invalid": ["1.00", "1", "\"\"", "\"-0.0\"", "\"01\"", "\".5\"", "\"5.\"", "\"+1\"", "\"1E+3\"", "\"NaN\"", "\"1\\n\""]
+  },
+  "timestamp": {
+    "schema": {"root": {"scalar": "TIMESTAMP"}},
+    "valid": ["\"2026-12-24T09:30:00Z\"", "\"2026-12-24T09:30:00.500000Z\""],
+    "invalid": [
+      "\"2026-12-24T09:30:00\"",
+      "\"2026-12-24T09:30:00+00:00\"",
+      "\"2026-12-24T10:30:00+01:00\"",
+      "\"2026-12-24 09:30:00Z\"",
+      "\"2026-12-24T09:30:00.5Z\"",
+      "\"2026-12-24T09:30:00.000000Z\"",
+      "\"2026-02-30T09:30:00Z\"",
+      "1766568600"
+    ]
+  },
+  "text": {
+    "schema": {"root": {"text": {}}},
+    "valid": ["\"\"", "\"é\"", "\"\\\"\\\\\\n\\u0001/\"", "\"🚚\""],
+    "invalid": ["null", "\"\\u00e9\"", "\"\\/\"", "\"\\ud83d\"", "\"open"]
+  },
+  "bounded text": {
+    "schema": {"root": {"text": {"min_length": 1, "max_length": 2}}},
+    "valid": ["\"a\"", "\"🚚🚚\""],
+    "invalid": ["\"\"", "\"abc\""]
+  },
+  "literal": {
+    "schema": {"root": {"literal": {"values": ["\"paid\"", "1", "null"]}}},
+    "valid": ["\"paid\"", "1", "null"],
+    "invalid": ["\"1\"", "true", "1.0", "\"trial\"", "[]"]
+  },
+  "nullable list": {
+    "schema": {"root": {"union": {"options": [{"list": {"item": {"text": {}}, "min_length": 1, "max_length": 2}}, {"scalar": "NULL"}]}}},
+    "valid": ["null", "[\"a\"]", "[\"a\",\"b\"]"],
+    "invalid": ["[]", "[\"a\",\"b\",\"c\"]", "[1]", "[\"a\", \"b\"]"]
+  },
+  "tuple": {
+    "schema": {"root": {"tuple": {"items": [{"text": {}}, {"integer": {}}]}}},
+    "valid": ["[\"a\",1]"],
+    "invalid": ["[\"a\"]", "[1,\"a\"]", "[\"a\",1,2]", "{}"]
+  },
+  "no arguments": {
+    "schema": {"root": {"tuple": {}}},
+    "valid": ["[]"],
+    "invalid": ["null", "[null]"]
+  },
+  "map with an aliased key": {
+    "schema": {
+      "root": {"map": {"key": {"ref": "Source"}, "value": {"integer": {"minimum": 1}}, "min_length": 1}},
+      "definitions": [{"name": "Source", "type": {"literal": {"values": ["\"alternative\"", "\"broker\"", "\"original\""]}}}]
+    },
+    "valid": ["{\"broker\":2}", "{\"alternative\":1,\"original\":3}"],
+    "invalid": ["{}", "{\"other\":1}", "{\"broker\":0}", "{\"original\":3,\"alternative\":1}", "{\"broker\":1,\"broker\":2}"]
+  },
+  "record": {
+    "schema": {
+      "root": {"record": {"fields": [
+        {"name": "note", "type": {"union": {"options": [{"text": {}}, {"scalar": "NULL"}]}}},
+        {"name": "price", "type": {"scalar": "DECIMAL"}}
+      ]}}
+    },
+    "valid": ["{\"note\":null,\"price\":\"1.00\"}", "{\"note\":\"x\",\"price\":\"1.0\"}"],
+    "invalid": [
+      "{\"price\":\"1.00\"}",
+      "{\"note\":null,\"price\":1.0}",
+      "{\"extra\":1,\"note\":null,\"price\":\"1.00\"}",
+      "{\"price\":\"1.00\",\"note\":null}",
+      "[]"
+    ]
+  },
+  "union of records": {
+    "schema": {
+      "root": {"union": {"options": [{"ref": "Refused"}, {"ref": "Succeeded"}]}},
+      "definitions": [
+        {"name": "Refused", "type": {"record": {"fields": [
+          {"name": "reason", "type": {"text": {}}},
+          {"name": "status", "type": {"literal": {"values": ["\"refused\""]}}}
+        ]}}},
+        {"name": "Succeeded", "type": {"record": {"fields": [
+          {"name": "status", "type": {"literal": {"values": ["\"succeeded\""]}}},
+          {"name": "value", "type": {"integer": {}}}
+        ]}}}
+      ]
+    },
+    "valid": ["{\"status\":\"succeeded\",\"value\":1}", "{\"reason\":\"full\",\"status\":\"refused\"}"],
+    "invalid": ["{\"status\":\"refused\",\"value\":1}", "{\"status\":\"succeeded\"}", "null"]
+  },
+  "recursive": {
+    "schema": {
+      "root": {"ref": "Tree"},
+      "definitions": [{"name": "Tree", "type": {"record": {"fields": [
+        {"name": "children", "type": {"list": {"item": {"ref": "Tree"}}}},
+        {"name": "id", "type": {"text": {}}}
+      ]}}}]
+    },
+    "valid": ["{\"children\":[{\"children\":[],\"id\":\"b\"}],\"id\":\"a\"}"],
+    "invalid": ["{\"children\":[{\"id\":\"b\"}],\"id\":\"a\"}"]
+  },
+  "json": {
+    "schema": {"root": {"scalar": "JSON"}},
+    "valid": ["null", "{\"a\":[1,1.0,\"1\",true,{}]}", "{\"Z\":1,\"a\":2,\"é\":3}"],
+    "invalid": ["{\"a\":1,\"Z\":2}", "[1,]", "[NaN]", "[1e999]", "[18446744073709551616]"]
+  }
+}

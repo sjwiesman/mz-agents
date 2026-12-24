@@ -28,13 +28,13 @@ inventory = app.view("app.inventory", "sku", Inventory)
 supply = app.pool("stock", over=inventory, limit="supply")
 
 
-@app.allocation(key=lambda cart: cart.id)
+@app.allocation(key="id")
 def stock(cart: Cart):
     for sku, units in cart.items.items():
         yield supply.take(sku, units)
 
 
-@app.action(key=str)
+@app.action(key="self")
 async def label(key: str) -> str:
     calls.append(key)
     if key.startswith("bad"):

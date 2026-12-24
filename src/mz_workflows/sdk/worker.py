@@ -147,8 +147,8 @@ class EffectHandle[R]:
 class Batch:
     """The sequence number of a declaration is its ID for the rest of the invocation."""
 
-    def __init__(self, remaining: int, send: Callable[[pb.Batch], pb.Frame | None]):
-        self.remaining, self.send = remaining, send
+    def __init__(self, app: App, remaining: int, send: Callable[[pb.Batch], pb.Frame | None]):
+        self.app, self.remaining, self.send = app, remaining, send
         self.count = 0
         self.active: set[tuple[str, str]] = set()
         self.pending = pb.Batch(first=1)
@@ -320,22 +320,29 @@ class Ctx(ReadCtx):
             if h.answer:
                 continue
             if isinstance(h.query, pb.Query):
-                queries[h.query.name, h.query.args] = h.query
+                assert isinstance(h.action, Observable)
+                queries[h.query.name, h.query.args] = h.action
             else:
                 effects[h.id] = h
         known = cast(tuple[EffectHandle, ...], handles)
         if effects or queries:
-            fetch = pb.Fetch(fn=self.fn.name, effects=effects, observations=queries.values())
+            observations = [self._question(observable, raw) for (_, raw), observable in queries.items()]
+            fetch = pb.Fetch(fn=self.fn.name, effects=effects, observations=observations)
             values = self.batch.ask(pb.Fact(fetch=fetch)).values
             answers = dict(zip(effects, values.answers, strict=True))
-            observations = dict(zip(queries, values.observations, strict=True))
-            if any(not a.WhichOneof("terminal") for a in (*answers.values(), *observations.values())):
+            observed = dict(zip(queries, values.observations, strict=True))
+            if any(not a.WhichOneof("terminal") for a in (*answers.values(), *observed.values())):
                 raise _Blocked()
             for h in known:
                 if not h.answer:
                     query = h.query
-                    h.answer = observations[query.name, query.args] if isinstance(query, pb.Query) else answers[h.id]
+                    h.answer = observed[query.name, query.args] if isinstance(query, pb.Query) else answers[h.id]
         return tuple(h.value() for h in known)
+
+    def _question(self, observable: Observable, raw: str) -> pb.Query:
+        """Rules see the arguments as the runtime does, whatever the caller did to its own objects."""
+        rules = self.batch.app.request_rules(observable.rules, *observable.args.validate_json(raw, strict=True))
+        return pb.Query(name=observable.name, args=raw, rules=rules)
 
     async def loop[S, I](self, fn: Loop[S, I], *, init: S, inputs: I) -> S:
         """Run a loop from app.loop until it returns Stop, and return its last state.
@@ -472,7 +479,10 @@ class Ctx(ReadCtx):
         raw = encode(action.payload, value)
 
         def declare() -> EffectHandle[R]:
-            declaration = pb.Declaration(action=action.name, payload=raw, kind=kind, promote_after_ms=delay)
+            rules = self.batch.app.request_rules(action.rules, action.payload.validate_json(raw, strict=True))
+            declaration = pb.Declaration(
+                action=action.name, payload=raw, kind=kind, promote_after_ms=delay, rules=rules
+            )
             return EffectHandle(self, action, pb.Fact(declare=declaration))
 
         return self.effects.declare(self, action, kind, raw, declare) if self.effects else declare()
@@ -514,7 +524,8 @@ class Ctx(ReadCtx):
                 "without a page, and a result for expired if it has a timeout"
             )
         raw = encode(fn.result, proposal.value)
-        final = pb.Final(result=raw)
+        # The body may have changed its row. The rules get the row that the runtime sent.
+        final = pb.Final(result=raw, rules=self.batch.app.request_rules(fn.rules, *fn.arguments(self.raw)))
         if proposal.otherwise is not _UNSET:
             final.otherwise = encode(fn.result, proposal.otherwise)
         if proposal.deadline is not None:
@@ -558,7 +569,7 @@ async def evaluate(
     app: App, invoke: pb.Invoke, exchange: Exchange, read_at: int = 0, batch_size: int = 128
 ) -> pb.Finish:
     fn = app.functions[invoke.fn]
-    batch = Batch(batch_size, getcurrent().switch)
+    batch = Batch(app, batch_size, getcurrent().switch)
     ctx = Ctx(fn, invoke.args, read_at, batch)
     body = ctx.execute()
 

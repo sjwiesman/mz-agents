@@ -35,7 +35,7 @@ def record(action: str, op: ActionCtx) -> None:
         print(json.dumps([action, op.key, op.id]), file=log)
 
 
-@app.action(key=lambda invoice: invoice)
+@app.action(key="self")
 async def hold(op: ActionCtx, target: str) -> str:
     record("set", op)
     return op.id
@@ -46,7 +46,7 @@ async def clear(op: ActionCtx, receipt: str) -> None:
     record("clear", op)
 
 
-@app.action(key=lambda invoice: invoice)
+@app.action(key="self")
 async def remind(op: ActionCtx, target: str) -> str:
     record("reminder", op)
     return f"sent-{op.key}"

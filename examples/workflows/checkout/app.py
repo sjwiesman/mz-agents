@@ -33,7 +33,7 @@ stock = app.pool("stock", over=inventory, limit="units")
 credit = app.pool("credit", over=accounts, limit="credit_cents")
 
 
-@app.allocation(key=lambda cart: cart.id)
+@app.allocation(key="id")
 def checkout(cart: Cart):
     for sku, units in cart.lines.items():
         yield stock.take(sku, units)

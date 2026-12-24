@@ -78,7 +78,8 @@ async def finished(demo: Demo, *cases: str) -> dict:
     """Wait until each run ended after the last answer it asked for. What the model says about that does not count."""
     waiting = """
         SELECT s.target::jsonb ->> 'case' FROM operation_history s
-        WHERE s.action = 'send' AND s.subkey NOT IN (SELECT id FROM app.mail)
+        WHERE s.action = 'send'
+        AND (s.target::jsonb ->> 'case') || '/' || (s.target::jsonb ->> 'reply_to') NOT IN (SELECT id FROM app.mail)
     """
     while True:
         await demo.drain.wait()

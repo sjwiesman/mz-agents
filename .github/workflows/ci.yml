@@ -70,8 +70,9 @@ jobs:
           scripts/gen_proto.sh
           uv run python -m tests.protocol.vectors
           uv run python -m tests.protocol.fixtures
+          uv run python -m tests.contracts.vectors
           git diff --exit-code
-      - run: uv run pytest -q tests/protocol tests/sdk
+      - run: uv run pytest -q tests/contracts tests/protocol tests/sdk
       - name: Wait for Materialize
         run: |
           for _ in {1..90}; do

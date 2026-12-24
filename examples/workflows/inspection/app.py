@@ -23,7 +23,7 @@ batches = app.view("app.batches", "batch", Batch)
 readings = app.view("app.readings", "sample", Reading)
 
 
-@app.action(key=str)
+@app.action(key="self")
 async def flag(target: str) -> str:
     return "flagged"
 

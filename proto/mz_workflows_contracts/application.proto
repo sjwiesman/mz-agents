@@ -1,0 +1,149 @@
+syntax = "proto3";
+package mz_workflows_contracts;
+
+import "mz_workflows_contracts/schema.proto";
+
+// Everything the runtime knows about an application. Every list of declarations or names is unique
+// and sorted, so equal applications have equal bytes. Durations are whole milliseconds.
+message Application {
+  uint32 version = 1;
+  string build = 2;
+  repeated View views = 3;
+  repeated Function functions = 4;
+  repeated Action actions = 5;
+  repeated Observable observables = 6;
+  repeated Pool pools = 7;
+  repeated Counter counters = 8;
+}
+
+message View {
+  // schema.relation
+  string name = 1;
+  string key_column = 2;
+  // A record. Its field names are the columns to read.
+  Schema row = 3;
+  // Integer fields that rules can use at the moment of the decision.
+  repeated string live_fields = 4;
+  // A relation with one row whose column ready says whether the data is complete. Empty for none.
+  string readiness = 5;
+}
+
+// The lists are capabilities. A function can reach nothing else.
+message Function {
+  string name = 1;
+  oneof kind {
+    Compute compute = 2;
+    Workflow workflow = 3;
+    Decision decision = 4;
+  }
+  Schema result = 5;
+  repeated string views = 6;
+  // Workflows and decisions whose results it reads.
+  repeated string outputs = 7;
+  // Computes it calls.
+  repeated string calls = 8;
+  repeated string observes = 9;
+  repeated string maintain = 10;
+  repeated string commit = 11;
+  // Canonical JSON that the workers must agree on, such as the instructions of an agent. The
+  // runtime does not interpret it. Empty for none.
+  string settings = 12;
+}
+// The arguments are a tuple.
+message Compute { Schema args = 1; }
+// The argument is a row of the view.
+message Workflow { string over = 1; }
+message Decision {
+  string over = 1;
+  Page page = 2;
+  // Present if the worker supplies rules with each proposal.
+  RuleSettings rules = 3;
+}
+// Settle a list of records together. The result is a list with one value for each.
+message Page {
+  string items = 1;
+  string key = 2;
+  uint32 limit = 3;
+}
+
+message Action {
+  string name = 1;
+  Schema target = 2;
+  Identity identity = 3;
+  oneof kind {
+    Provider provider = 4;
+    Allocation allocation = 5;
+    Inverse inverse = 6;
+  }
+}
+// A worker calls a service. The flags say which handlers it has besides the first.
+message Provider {
+  Schema receipt = 1;
+  int64 timeout_ms = 2;
+  bool update = 3;
+  bool undo = 4;
+  bool compensate = 5;
+  // The wait before each lookup. Zero if there is no lookup handler.
+  int64 lookup_ms = 6;
+  RuleSettings rules = 7;
+}
+// The runtime carries this out itself. The receipt is the target.
+message Allocation {
+  // The commit-only provider that uses up what is set aside. Empty for none.
+  string applied_by = 1;
+  RuleSettings rules = 2;
+}
+// A saga reverses an action. The target has the text fields operation, target and receipt, and
+// operation identifies it. The timeout is that of the action, and the receipt is null.
+message Inverse { string action = 1; }
+
+message Observable {
+  string name = 1;
+  // Part of every question.
+  string version = 2;
+  // A tuple.
+  Schema args = 3;
+  Schema result = 4;
+  int64 timeout_ms = 5;
+  // Zero keeps an answer.
+  int64 ttl_ms = 6;
+  RuleSettings rules = 7;
+}
+
+// The message is present if the worker supplies rules with the request.
+message RuleSettings {
+  // Wait in line if a pool is short. A provider call always does and leaves this unset.
+  bool wait = 1;
+  int64 defer_ms = 2;
+  // Absent never keeps room from later requests.
+  optional int64 reserve_after_ms = 3;
+}
+
+message Pool {
+  string name = 1;
+  oneof supply {
+    int64 fixed = 2;
+    LiveSupply live = 3;
+    // An observable from a key to what is left.
+    string sampled_by = 4;
+  }
+  // What was taken comes back after this long. Zero for never.
+  int64 window_ms = 5;
+  // What was taken comes back when the request ends.
+  bool reusable = 6;
+}
+message LiveSupply {
+  string view = 1;
+  oneof limit {
+    string field = 2;
+    int64 fixed = 3;
+  }
+  // The live value of one unit. Empty for none.
+  string price_field = 4;
+}
+
+message Counter {
+  string name = 1;
+  // Zero counts forever.
+  int64 window_ms = 2;
+}

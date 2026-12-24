@@ -4,7 +4,7 @@ import inspect
 from functools import wraps
 from typing import Literal, get_type_hints
 
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, TypeAdapter, create_model
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, EffectUnknown, View, Workflow
@@ -57,7 +57,7 @@ def inverse(action: Action) -> Action:
 
     return Action(
         action.name + "$compensate",
-        lambda a: a.operation,
+        "operation",
         perform,
         TypeAdapter(Acquisition),
         TypeAdapter(type(None)),
@@ -123,10 +123,12 @@ def register_saga(app: App, over: View, actions: tuple[Action, ...]):
         inverses[action] = app.actions.setdefault(undo.name, undo)
 
     def register(body):
-        hints = get_type_hints(body)
+        hints = get_type_hints(body, include_extras=True)
         if not inspect.iscoroutinefunction(body) or "return" not in hints:
             raise ValueError("expected an annotated async saga")
-        success = Succeeded[hints["return"]]  # ty: ignore[invalid-type-form]
+        # The name of Succeeded[...] would put the repr of the constraints into the schema, and that can
+        # contain a memory address.
+        success = create_model("Succeeded", __base__=Succeeded, value=(hints["return"], ...))
 
         @wraps(body)
         async def run(ctx, command):

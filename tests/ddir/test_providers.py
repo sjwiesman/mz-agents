@@ -27,7 +27,7 @@ def test_withdrawal_during_delivery(mz, monkeypatch, sent):
         release = asyncio.Event()
         calls = []
 
-        @app.action(key=str)
+        @app.action(key="self")
         async def hold(zone: str) -> str:
             calls.append("hold")
             if sent:
@@ -140,7 +140,7 @@ def test_group_resumes_once_with_all_answers(mz):
         source = app.view("app.orders", "id", Order)
         calls = []
 
-        @app.action(key=str)
+        @app.action(key="self")
         async def book(zone: str) -> str:
             calls.append("book")
             return zone
@@ -194,7 +194,7 @@ def test_commit_refusal_is_shared(mz):
         orders = app.view("app.orders", "id", Order)
         calls = []
 
-        @app.action(key=str)
+        @app.action(key="self")
         async def buy(zone: str) -> str:
             calls.append(zone)
             raise EffectFailed("sold out")

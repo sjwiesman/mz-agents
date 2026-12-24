@@ -11,20 +11,10 @@ from pathlib import Path
 
 from mz_workflows.runtime.codec import Change, Update
 from mz_workflows.runtime.programs import source
+from mz_workflows.runtime.rules import UNIT, USAGE
 from mz_workflows.runtime.server import pulse, server
-from mz_workflows.sdk.rules import (
-    BUILT_IN,
-    EXPIRED,
-    UNIT,
-    USAGE,
-    Amount,
-    Check,
-    Move,
-    Row,
-    Rule,
-    amount,
-    grouped,
-)
+from mz_workflows.sdk.rules import EXPIRED, Amount, Check, Move, Pool, Row, Rule, Take
+from mz_workflows_contracts.rules import RESERVED
 
 CALLERS = Path(__file__).with_name("ddp")
 LEDGER = source("types", "functions/decide") + (CALLERS / "ledger.ddp").read_text()
@@ -39,6 +29,36 @@ class View:
 
     def live(self, key: str) -> Row:
         return Row(self, key)
+
+
+def lower(amount: Amount) -> tuple[Bag[str], Bag[str]]:
+    """Multiples of facts and of balances. This does not use the compiler of the runtime, so it can check it."""
+    facts, accounts = Bag({UNIT: amount.constant}), Bag()
+    for (kind, of, key, field), n in amount.terms.items():
+        owner = amount.sources[of]
+        if kind == "live":
+            facts[f"{owner.name}.{field}/{key}"] += n
+            continue
+        accounts[f"{owner.name}/{key}"] += -n if kind == "left" else n
+        if kind == "left":
+            assert isinstance(owner, Pool)
+            if isinstance(owner.limit, str):
+                assert owner.over
+                facts[f"{owner.over.name}.{owner.limit}/{key}"] += n
+            else:
+                facts[UNIT] += n * owner.limit
+    return Bag({k: n for k, n in facts.items() if n}), Bag({k: n for k, n in accounts.items() if n})
+
+
+def worth(source, key: str, units: Amount) -> Bag[str]:
+    """The facts that a change adds up to. A priced pool counts the price of its units."""
+    facts, accounts = lower(units)
+    if accounts:
+        raise ValueError("a move cannot depend on a balance")
+    if isinstance(source, Pool) and source.price:
+        assert source.over
+        return Bag({f"{source.over.name}.{source.price}/{key}": units.constant})
+    return facts
 
 
 def request(
@@ -73,61 +93,79 @@ def request(
         raise ValueError("a timeout must be positive")
     if timeout_ms is not None and not outcomes:
         raise ValueError("only a held request can time out")
-    if set(outcomes) & set(BUILT_IN):
+    if set(outcomes) & set(RESERVED):
         raise ValueError("settles_on names outcomes such as approved")
 
-    checks, takes, moves = grouped(rules)
+    # The facts and balances of each condition, whether it refuses, and what that costs.
+    conditions: list[tuple[Bag[str], Bag[str], bool, tuple[Move, ...]]] = []
+    takes: dict[tuple[Pool, str], list[Take]] = defaultdict(list)
+    moves: list[Move] = []
+    for rule in rules:
+        match rule:
+            case Check():
+                conditions.append((*lower(rule.test.excess), rule.firm, rule.failure))
+            case Take():
+                takes[rule.pool, rule.key].append(rule)
+            case Move():
+                moves.append(rule)
+            case _:
+                raise TypeError("yield require(...), wait_for(...), or a pool or counter change")
     for (pool, key), group in takes.items():
         failure = tuple(move for take in group for move in take.failure)
         if wait and failure:
             raise ValueError("a take that waits never fails")
         if pool.reusable and not outcomes:
             raise ValueError("a reusable pool needs settles_on to know when the units come back")
-        total = sum((take.units for take in group), amount(0))
-        checks.append(Check(total <= pool.left(key), not wait, failure))
+        facts, accounts = lower(pool.left(key) * -1)
+        for take in group:
+            facts.update(worth(pool, key, take.units))
+        conditions.append((facts, accounts, not wait, failure))
 
     reserve = -1 if reserve_after_ms is None else reserve_after_ms
-    penalties: list[tuple[int, Move]] = []
     rows: list[Change] = [("asks", Update(name, (defer_ms, deadline, reserve, timeout_ms or 0)))]
-    for c, check in enumerate(checks):
-        for channel, terms in (("fact_terms", check.test.excess.facts), ("account_terms", check.test.excess.accounts)):
-            rows.extend((channel, Update(name, (c, int(check.firm), k, n))) for k, n in terms.items())
-        penalties.extend((c, move) for move in check.failure)
+    for c, (facts, accounts, firm, _) in enumerate(conditions):
+        for channel, terms in (("fact_terms", facts), ("account_terms", accounts)):
+            rows.extend((channel, Update(name, (c, int(firm), k, n))) for k, n in terms.items() if n)
 
-    def post(move: Move, *events: str, condition: int = 0):
-        if move.units.accounts:
-            raise ValueError("a move cannot depend on a balance")
+    def post(balance: str, units: Bag[str], *events: str, lasts: int = 0, live: bool = False, condition: int = 0):
         for event in events:
-            for rate, n in move.units.facts.items():
+            for rate, n in units.items():
                 # A hold keeps the price it was granted at and lasts until it settles.
-                live, lasts = (0, 0) if event == "held" else (int(move.live), move.lasts)
-                rows.append(("posts", Update(name, (event, move.account, n, rate, live, lasts, condition))))
+                kept = (0, 0) if event == "held" else (int(live), lasts)
+                rows.append(("posts", Update(name, (event, balance, n, rate, *kept, condition))))
 
-    for condition, move in penalties:
-        post(move, move.event, condition=condition)
-    for move in moves:
-        if move.event == "grant" and outcomes:
-            post(move, "held", *outcomes)
+    def change(move: Move, *events: str, condition: int = 0):
+        balance, units = f"{move.source.name}/{move.key}", worth(move.source, move.key, move.units)
+        if isinstance(move.source, Pool):
+            units = Bag({rate: -n for rate, n in units.items()})
+            post(balance, units, *events, live=move.source.price is not None, condition=condition)
         else:
-            post(move, move.event)
+            post(balance, units, *events, lasts=move.source.window_ms, condition=condition)
+
+    for c, (_, _, _, failure) in enumerate(conditions):
+        for move in failure:
+            change(move, "refuse", condition=c)
+    for move in moves:
+        change(move, *((move.when,) if move.when else ("held", *outcomes) if outcomes else ("grant",)))
     for (pool, key), group in takes.items():
-        metered = False
+        balance, metered = f"{pool.name}/{key}", False
         for take in group:
-            move = Move(pool, pool.id(key), take.units, lasts=pool.window_ms, live=pool.price is not None)
             if not outcomes:
-                post(move, "grant")
+                events = ("grant",)
             elif pool.reusable:
-                post(move, "held")
+                events = ("held",)
             elif take.estimate:
                 # Nothing reports usage for a hold that timed out, so its estimate stands.
-                post(move, "held", *(event for event in outcomes if event == EXPIRED))
+                events = ("held", *(event for event in outcomes if event == EXPIRED))
                 metered = True
             else:
-                post(move, "held", *outcomes)
+                events = ("held", *outcomes)
+            units = worth(pool, key, take.units)
+            post(balance, units, *events, lasts=pool.window_ms, live=pool.price is not None)
         if metered:
             # One report covers every estimate this request made on the pool.
-            usage = Move(pool, pool.id(key), Amount({USAGE: 1}, {}), lasts=pool.window_ms)
-            post(usage, *(event for event in outcomes if event != EXPIRED))
+            settled = (event for event in outcomes if event != EXPIRED)
+            post(balance, Bag({USAGE: 1}), *settled, lasts=pool.window_ms)
     return rows
 
 
@@ -268,7 +306,7 @@ class Desk:
     def left(self, pool, key):
         """What the next request would find, with every held take counted."""
         limit = self.facts[f"{pool.over.name}.{pool.limit}/{key}"] if isinstance(pool.limit, str) else pool.limit
-        return limit - self.serial.balance(pool.id(key), 0)
+        return limit - self.serial.balance(f"{pool.name}/{key}", 0)
 
     async def close(self, at=None):
         t = at or self.db.epoch + 1

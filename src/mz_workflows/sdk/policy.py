@@ -4,11 +4,12 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 from inspect import isasyncgenfunction, iscoroutinefunction
-from typing import Any, get_args, get_origin
+from typing import Annotated, Any, get_args, get_origin
 
 from pydantic import TypeAdapter
 
-from mz_workflows.sdk.rules import MOST, Rule
+from mz_workflows.sdk.rules import Rule
+from mz_workflows_contracts.application import MAX_NUMBER
 
 
 class ObservationFailed(Exception):
@@ -40,11 +41,16 @@ class Measured[T]:
 
 
 def receipt_type(annotation: Any) -> Any:
+    """A handler returns its receipt directly or inside a Measured. Constraints on either apply to it."""
+    if get_origin(annotation) is Annotated:
+        inner, *metadata = get_args(annotation)
+        inner = receipt_type(inner)
+        return Annotated[inner, *metadata]
     return get_args(annotation)[0] if get_origin(annotation) is Measured else annotation
 
 
 def integer(value: int, *, minimum: int = 0) -> int:
-    if type(value) is not int or not minimum <= value <= MOST:
+    if type(value) is not int or not minimum <= value <= MAX_NUMBER:
         raise ValueError(f"expected a whole number from {minimum} to 10**15")
     return value
 
@@ -102,11 +108,6 @@ class RuleSet:
             raise ValueError("a place in line needs rules")
         reserve = None if place.reserve_after is None else milliseconds(place.reserve_after)
         return cls(policy, milliseconds(place.defer), reserve, wait)
-
-    @property
-    def line(self) -> dict[str, Any]:
-        """Where a request with these rules stands in line."""
-        return {"defer_ms": self.defer_ms, "reserve_after_ms": self.reserve_after_ms}
 
     @property
     def signature(self) -> list:

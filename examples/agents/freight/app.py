@@ -93,7 +93,7 @@ async def select_load(ctx: Ctx, i: int, state: Selection, lane: str) -> Iteratio
     )
 
 
-@app.action(key=lambda reservation: reservation.lane)
+@app.action(key="lane")
 async def standby(reservation: Reservation) -> Reservation:
     print("Reserve standby trailer", reservation.lane, "for", reservation.load_id)
     return reservation

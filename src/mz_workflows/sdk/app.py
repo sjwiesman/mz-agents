@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -24,34 +25,28 @@ from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.protocol.framed import digest, same
 from mz_workflows.sdk.policy import NO_RULES, Observable, Place, RuleSet, integer, milliseconds, receipt_type
-from mz_workflows.sdk.rules import (
-    EXPIRED,
-    FACT,
-    MOST,
-    Compiled,
-    Counter,
-    Move,
-    Pool,
-    Row,
-    Rule,
-    Take,
-    allocation_policy,
-    call_policy,
-    decision_policy,
-    sample,
-    sources,
-)
+from mz_workflows.sdk.rules import EXPIRED, Counter, Pool, Row, Rule, logical, sources
+from mz_workflows.sdk.schemas import identity, wire
+from mz_workflows_contracts import application_id, encode_application, identify
+from mz_workflows_contracts.application import MAX_NUMBER
 
 if TYPE_CHECKING:
     from mz_workflows.agents import Adapter, Agent, Limits, Model, Run, Tool, Turn
+    from mz_workflows.sdk.export import Bindings
     from mz_workflows.sdk.loops import Iteration, Loop
     from mz_workflows.sdk.worker import Ctx, Proposal, ReadCtx
+    from mz_workflows_contracts.application_pb2 import Application
+    from mz_workflows_contracts.rules_pb2 import Rules
+    from mz_workflows_contracts.schema_pb2 import Identity
 
 DEFAULT_TIMEOUT = timedelta(seconds=10)
 
 _LIVE = object()
 # An integer field that a rule can use at the moment the engine decides.
 Live = Annotated[int, _LIVE]
+
+# A field of the target, several fields, or "self" for a target that is text or an integer.
+type Key = str | tuple[str, ...]
 
 
 def encode(schema: TypeAdapter[Any], value: Any) -> str:
@@ -148,22 +143,28 @@ class ActionCtx:
 
 
 def handler(body):
-    """Normalize an optional leading context and validate the public signature."""
+    """Normalize an optional leading context and validate the public signature.
+
+    It returns the arguments and receipt twice, as annotated for the schemas and then without
+    constraints. Two spellings of a constraint can be unequal, so handlers are matched without them.
+    """
     params = list(inspect.signature(body).parameters.values())
-    hints = get_type_hints(body)
+    hints, plain = get_type_hints(body, include_extras=True), get_type_hints(body)
     if (
         not inspect.iscoroutinefunction(body)
         or "return" not in hints
         or any(p.kind != p.POSITIONAL_OR_KEYWORD or p.default is not p.empty or p.name not in hints for p in params)
     ):
         raise ValueError("expected an annotated async handler with required positional arguments")
-    types = tuple(hints[p.name] for p in params)
-    contextual = types[:1] == (ActionCtx,)
+    contextual = bool(params) and plain[params[0].name] is ActionCtx
 
     async def invoke(ctx, *args):
         return await (body(ctx, *args) if contextual else body(*args))
 
-    return invoke, types[int(contextual) :], receipt_type(hints["return"])
+    def types(of):
+        return tuple(of[p.name] for p in params[int(contextual) :]), receipt_type(of["return"])
+
+    return invoke, types(hints), types(plain)
 
 
 @dataclass(eq=False)
@@ -171,13 +172,14 @@ class Action[T, R]:
     """Something a workflow can ask for, from app.action or app.allocation."""
 
     name: str
-    key: Callable[[T], str]
+    key: Key
     body: Callable[..., Coroutine[Any, Any, R]] | None
     payload: TypeAdapter[T]
     result: TypeAdapter[R]
 
     timeout_ms: int
     rules: RuleSet = NO_RULES
+    # The target and receipt without constraints. The schemas above enforce those for every handler.
     types: tuple[Any, Any] | None = None
     updater: Callable | None = None
     remover: Callable | None = None
@@ -186,6 +188,11 @@ class Action[T, R]:
     lookup_ms: int = 0
     inverse_of: Action | None = None
     applied_by: Action | None = None
+    # The key as the specification has it.
+    identity: Identity = field(init=False)
+
+    def __post_init__(self):
+        self.identity = identity(self.key, wire(self.payload))
 
     @property
     def local(self) -> bool:
@@ -210,7 +217,7 @@ class Action[T, R]:
         if self.types is None or getattr(self, field) is not None:
             raise ValueError("invalid or duplicate action handler")
         target, receipt = self.types
-        call, args, result = handler(body)
+        call, _, (args, result) = handler(body)
         expected = {"updater": ((receipt, target), receipt), "finder": ((target,), receipt)}.get(
             field, ((receipt,), type(None))
         )
@@ -282,12 +289,9 @@ class Action[T, R]:
     def identify(self, raw: str) -> tuple[T, str]:
         """Read a target from JSON and get its key. The engine uses this."""
         value = self.payload.validate_json(raw, strict=True)
-        if value is None or encode(self.payload, value) != raw:
+        if encode(self.payload, value) != raw:
             raise ValueError("invalid target")
-        key = self.key(value)
-        if not isinstance(key, str) or not key:
-            raise ValueError("action keys must be nonempty text")
-        return value, key
+        return value, identify(self.identity, json.loads(raw))
 
     def bind(self, raw: str) -> tuple[str, str, T]:
         """Get the engine's name for the resource of a target. The engine uses this."""
@@ -334,6 +338,8 @@ class Page:
         key = model.model_fields.get(self.key)
         if not key or key.annotation is not str:
             raise ValueError("final page requires a text key field")
+        if get_origin(result) is Annotated:
+            result = get_args(result)[0]
         if get_origin(result) is not list or not get_args(result):
             raise ValueError("final page requires a typed list result")
         return TypeAdapter(get_args(result)[0])
@@ -402,7 +408,9 @@ class Function:
             and isinstance(accept, str)
             and bool(accept.strip())
             and all(isinstance(k, str) and k.strip() and k != accept for k in release)
-            and (timeout_ms is None or (type(timeout_ms) is int and 0 < timeout_ms <= MOST and EXPIRED in release))
+            and (
+                timeout_ms is None or (type(timeout_ms) is int and 0 < timeout_ms <= MAX_NUMBER and EXPIRED in release)
+            )
         )
 
     def arguments(self, raw: str) -> tuple:
@@ -445,9 +453,13 @@ type Use = View | Function | Observable | Loop
 
 
 def result_type(annotation: Any) -> Any:
-    """A decision returns its result directly or inside a Proposal."""
+    """A decision returns its result directly or inside a Proposal. Constraints on either apply to it."""
     from mz_workflows.sdk.worker import Proposal
 
+    if get_origin(annotation) is Annotated:
+        inner, *metadata = get_args(annotation)
+        inner = result_type(inner)
+        return Annotated[inner, *metadata]
     if get_origin(annotation) is Proposal:
         return get_args(annotation)[0]
     if get_origin(annotation) in (Union, UnionType):
@@ -609,60 +621,27 @@ class App:
         if args != (str,) or hints["return"] is not int:
             raise ValueError("a sampled pool needs an observable that maps (key: str) to int")
 
-    def call_policy(self, call: Action | Observable, *args: Any, release: bool = False) -> Compiled | None:
-        """Evaluate the rules of one exact provider call. The engine uses this."""
-        rules = call.rules
+    def request_rules(self, rules: RuleSet, *args: Any) -> Rules | None:
+        """Evaluate the rules of one exact request for the runtime, or return None if it takes none. A worker
+        uses this.
+
+        The names on the wire stand for the pools, counters and views of this app. Another app may use
+        the same names, so everything that the rules read or change has to belong to this one.
+        """
         if rules.policy is None:
             return None
-        firm = isinstance(call, Action)
-        return call_policy(self._own(rules.policy(*args)), **rules.line, release=release, firm=firm)
-
-    def decision_policy(self, fn: Function, raw: str, accept: str = "", release: Iterable[str] = ()) -> Compiled | None:
-        """Evaluate the rules of one final decision. The engine uses this.
-
-        The labels name the ways a review can end.
-        """
-        rules = fn.rules
-        if rules.policy is None:
-            return None
-        (driver,) = fn.arguments(raw)
-        found = self._own(rules.policy(driver))
-        return decision_policy(found, accept=accept, release=release, wait=rules.wait, **rules.line)
-
-    def allocation_policy(self, action: Action, target: Any) -> Compiled:
-        """Evaluate the rules of one exact allocation. The engine uses this."""
-        rules = action.rules
-        assert rules.policy
-        found = self._own(rules.policy(target), sampled=True)
-        policy = allocation_policy(found, wait=rules.wait, **rules.line)
-        taken = [rule.pool for rule in found if isinstance(rule, Take)]
-        added = [rule.source for rule in found if isinstance(rule, Move)]
-        sampled = {pool.sampled for pool in taken} | {True for pool in added if isinstance(pool, Pool) and pool.sampled}
-        if sampled and sampled != {action.applied_by is not None}:
-            raise ValueError("sampled pools require applied_by and cannot mix with other pools")
-        counted = {t.name for t in policy.terms if t.part == FACT and t.name.startswith("@")}
-        if counted - {sample(rule.pool.name, rule.key) for rule in found if isinstance(rule, Take)}:
-            raise ValueError("take from a sampled pool to learn its count")
-        return policy
-
-    def _own(self, rules: Iterable[Rule], *, sampled: bool = False) -> list[Rule]:
-        """Check that the rules read and change what belongs to this app. Another app may use the same names.
-
-        Only an allocation makes the engine count a sampled pool. Others would wait for a count forever.
-        """
-        rules = list(rules)
+        found = list(rules.policy(*args))
+        named = logical(found)
         known = {id(source) for part in (self.pools, self.counters, self.views) for source in part.values()}
-        for source in sources(rules):
+        for source in sources(found):
             if id(source) not in known:
                 raise ValueError(f"unknown pool, counter or view: {source.name}")
-            if isinstance(source, Pool) and source.sampled and not sampled:
-                raise ValueError(f"only an allocation can use a sampled pool: {source.name}")
-        return rules
+        return named
 
     def allocation[T](
         self,
         *,
-        key: Callable[[Any], str] | None = None,
+        key: Key | None = None,
         applied_by: Action | None = None,
         wait: bool = False,
         place: Place | None = None,
@@ -671,7 +650,7 @@ class App:
 
         Use it when nothing outside has to change. Use app.action to call a provider.
 
-            @app.allocation(key=lambda cart: cart.id)
+            @app.allocation(key="id")
             def reserve(cart: Cart):
                 yield stock.take(cart.sku, cart.units)
                 yield credit.take(cart.buyer, cart.cents)
@@ -691,9 +670,10 @@ class App:
         a ttl. Decisions are fine.
 
         Args:
-            key: Names what is set aside, across all workflows. Required unless applied_by is set. To let
-                a case try several places in turn, use a key for each, as in f"{load}/{dock}". A pool
-                with a limit of 1 for each case then keeps it from getting two.
+            key: Names what is set aside, across all workflows. Required unless applied_by is set. It is
+                a field of the target, a tuple of fields, or "self" if the target is text or an integer.
+                To let a case try several places in turn, use a key for each, as in ("load", "dock"). A
+                pool with a limit of 1 for each case then keeps it from getting two.
             wait: If a pool is short, wait in line. Without it the await raises EffectFailed. A refused
                 hold is tried again when the numbers change, but keeps no place in line.
             place: Its place in line while it waits.
@@ -715,23 +695,26 @@ class App:
         def register(body) -> Action:
             name = body.__name__
             params = list(inspect.signature(body).parameters.values())
-            hints = get_type_hints(body)
+            hints = get_type_hints(body, include_extras=True)
             if (
                 not name.isidentifier()
                 or name in self.actions
-                or not callable(key)
+                or key is None
                 or len(params) != 1
                 or params[0].kind != inspect.Parameter.POSITIONAL_OR_KEYWORD
                 or params[0].default is not inspect.Parameter.empty
                 or params[0].name not in hints
             ):
                 raise ValueError("expected a unique synchronous allocation with one typed target")
-            payload = hints[params[0].name]
+            target = TypeAdapter(hints[params[0].name])
             if applied_by and any(a.applied_by is applied_by for a in self.actions.values()):
                 raise ValueError("a provider can apply only one allocation")
-            if applied_by and (not applied_by.types or applied_by.types[0] != payload):
+            if applied_by and (
+                not applied_by.types
+                or applied_by.types[0] != get_type_hints(body)[params[0].name]
+                or shape(applied_by.payload) != shape(target)
+            ):
                 raise ValueError("allocation and provider must take the same target")
-            target = TypeAdapter(payload)
             rules = RuleSet.of(body, place, wait)
             action = Action(name, key, None, target, target, 0, rules, applied_by=applied_by)
             self.actions[name] = action
@@ -787,7 +770,7 @@ class App:
             params = list(inspect.signature(body).parameters.values())
             if any(p.kind != p.POSITIONAL_OR_KEYWORD or p.default is not p.empty for p in params):
                 raise ValueError("expected required positional arguments")
-            hints = get_type_hints(body)
+            hints = get_type_hints(body, include_extras=True)
             types = tuple(hints[p.name] for p in params)
             schema = TypeAdapter(tuple[types])  # ty: ignore[invalid-type-form]
             obs = Observable(
@@ -808,7 +791,7 @@ class App:
     def action(
         self,
         *,
-        key: Callable[[Any], str],
+        key: Key,
         timeout: timedelta = DEFAULT_TIMEOUT,
         rules: Callable[..., Iterable[Rule]] | None = None,
         place: Place | None = None,
@@ -816,7 +799,7 @@ class App:
         """Register a call to a service that changes something. Use app.allocation if only the engine's own
         numbers change, and app.observable for a call that only reads.
 
-            @app.action(key=lambda t: t.load)
+            @app.action(key="load")
             async def tender(ctx: ActionCtx, t: Tender) -> str:
                 try:
                     return await carrier.book(t.load, reference=ctx.id)
@@ -838,8 +821,9 @@ class App:
           finds out. A person adds a row to mw.settlements.
 
         Args:
-            key: Names what the call changes, across all workflows. It gets the target and returns text.
-                Two requests with the same key are the same request.
+            key: Names what the call changes, across all workflows. It is a field of the target, a tuple
+                of fields, or "self" if the target is text or an integer. Two requests with the same key
+                are the same request.
             timeout: How long one call can take.
             rules: Takes the target and yields rules. The call waits while a pool is short or a wait_for
                 fails. A failed require refuses it before anything is sent.
@@ -850,8 +834,8 @@ class App:
 
         def register(body) -> Action:
             name = body.__name__
-            create, args, result = handler(body)
-            if not name.isidentifier() or name in self.actions or not callable(key) or len(args) != 1:
+            create, (args, result), (targets, receipt) = handler(body)
+            if not name.isidentifier() or name in self.actions or len(args) != 1:
                 raise ValueError("expected a unique async action with one target")
 
             action = Action(
@@ -862,7 +846,7 @@ class App:
                 TypeAdapter(result),
                 timeout_ms,
                 policy,
-                (args[0], result),
+                (targets[0], receipt),
             )
             self.actions[name] = action
             return action
@@ -1107,8 +1091,8 @@ class App:
 
         An action that fails needs no try. The model hears why, as it does after a ToolError, and the run
         goes on. In one run each action key can be asked for once, with one target. If the model can try
-        several, the key must contain its choice, as in f"{slot.load}/{slot.dock}". A tool can call
-        another agent that is listed in uses=.
+        several, the key must contain its choice, as in key=("load", "dock"). A tool can call another
+        agent that is listed in uses=.
 
         Args:
             uses: What it reads or calls.
@@ -1293,7 +1277,7 @@ class App:
                 if self.actions.get(action.name) is not action:
                     raise ValueError("unregistered action")
             granted.check(name, maintain, commit)
-            hints = get_type_hints(body)
+            hints = get_type_hints(body, include_extras=True)
             params = list(inspect.signature(body).parameters.values())
             if final and params and getattr(hints.get(params[0].name), "access", 0):
                 raise ValueError(f"{name}: a decision only reads, so it takes ReadCtx")
@@ -1385,6 +1369,33 @@ class App:
         return sorted(pairs)
 
     @property
+    def specification(self) -> Application:
+        """Everything the runtime has to know about the app, without any code. It is not checked yet."""
+        from mz_workflows.sdk.export import specification
+
+        return specification(self)
+
+    def build_artifact(self) -> bytes:
+        """Check the specification and encode it for deployment. Equal declarations give equal bytes.
+
+        It raises ValueError for anything the runtime cannot be told, such as a set, whose order is not
+        defined.
+        """
+        return encode_application(self.specification)
+
+    @property
+    def fingerprint(self) -> str:
+        """The ID of the artifact. A runtime and its workers must have the same one."""
+        return application_id(self.build_artifact())
+
+    @property
+    def bindings(self) -> Bindings:
+        """What a worker runs for each name in the specification. The engine uses this."""
+        from mz_workflows.sdk.export import bindings
+
+        return bindings(self)
+
+    @property
     def manifest(self) -> str:
         """Everything that determines what the app does, as JSON. The engine compares it between processes."""
         views = [[v.name, v.key, shape(v.model), v.readiness, v.fields] for _, v in sorted(self.views.items())]
@@ -1406,6 +1417,7 @@ class App:
         actions = [
             [
                 a.name,
+                list(a.identity.fields),
                 [bool(a.updater), bool(a.remover), bool(a.compensator), a.lookup_ms],
                 a.inverse_of.name if a.inverse_of else None,
                 shape(a.payload),
@@ -1442,4 +1454,4 @@ class App:
         if contracts := self.finalizers():
             manifest.append(sorted(contracts))
             manifest.append(sorted((fn.name, fn.rules.signature) for fn in self.functions.values() if fn.rules.policy))
-        return digest("json-v11", manifest)
+        return digest("json-v12", manifest)

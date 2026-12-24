@@ -14,9 +14,11 @@ from mz_workflows.runtime.deployment import registration
 from mz_workflows.runtime.engine import INPUTS, LOOKUPS, program
 from mz_workflows.runtime.evidence import Policy
 from mz_workflows.runtime.inputs import COMMIT, OBSERVE, WaitGroup
+from mz_workflows.runtime.rules import Compiler
 from mz_workflows.runtime.server import ServerError, pulse, server
 from tests.ddir.test_quote import Order, Rate
 from tests.protocol.relay import Relay
+from tests.rules import request
 
 # Success and refusal records enter through the same visibility rules as
 # provider replies. Their times can advance independently of the worker.
@@ -108,7 +110,7 @@ def test_mixed_wait_at_pin(missing):
     orders = app.view("orders", "id", Order)
     cap = app.pool("lookup", limit=10, window=timedelta(seconds=1))
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def buy(name: str) -> str:
         return name
 
@@ -128,8 +130,8 @@ def test_mixed_wait_at_pin(missing):
         return "ok"
 
     job = pb.Invoke(fn="work", owner="work:1", args='{"boxes":1,"zone":"west"}')
-    policy = Policy(app, job.owner)
-    q = policy.question(work, pb.Query(name="ask", args='["west"]'))
+    policy = Policy(app, Compiler(app.specification), job.owner)
+    q = policy.question(work, pb.Query(name="ask", args='["west"]', rules=request(app, ask, "west")))
     resources = {k: buy.bind(f'"{k}"')[0] for k in ("a", "b")}
     resources["obs"] = q.fingerprint
     records = {
@@ -199,7 +201,7 @@ def test_invalid_group_never_publishes(damage):
     app = App("invalid")
     orders = app.view("orders", "id", Order)
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def buy(name: str) -> str:
         return name
 
@@ -266,7 +268,7 @@ def test_only_the_acquiring_saga_gets_a_grant():
     app = App("saga")
     orders = app.view("orders", "id", Order)
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def buy(name: str) -> str:
         return name
 

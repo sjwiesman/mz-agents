@@ -65,13 +65,13 @@ stock = app.pool("stock", over=shelves, limit="units")
 replaced = app.pool("replaced", limit=1)
 
 
-@app.allocation(key=lambda hold: f"{hold.order}/{hold.warehouse}")
+@app.allocation(key=("order", "warehouse"))
 def reserve(hold: Hold):
     yield stock.take(f"{hold.warehouse}/{hold.sku}", 1)
     yield replaced.take(hold.order, 1)  # one replacement for each order
 
 
-@app.action(key=lambda email: f"{email.order}/{email.topic}")
+@app.action(key=("order", "topic"))
 async def send(email: Email) -> str:
     print("Tell the customer of", email.order, "that it is", email.topic)
     return email.topic

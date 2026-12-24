@@ -54,7 +54,7 @@ stock = app.pool("stock", over=offers, limit="units")
 spend = app.pool("spend", over=budgets, limit="cents")
 
 
-@app.allocation(key=lambda p: p.shortage, wait=True)
+@app.allocation(key="shortage", wait=True)
 def purchase(p: Purchase):
     price = offers.live(p.part).cents
     yield wait_for(price <= p.at_most)

@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from mz_workflows import App, Ctx
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.runtime.inputs import AssignmentId, Evaluation
+from mz_workflows.runtime.rules import Compiler
 from mz_workflows.runtime.stream import Stream
 from mz_workflows.sdk.worker import evaluate
 
@@ -65,7 +66,8 @@ async def worker(n):
 async def relay(n):
     sink = Sink()
     job = Evaluation(AssignmentId(1, 1), ("root", "k"), "root", Row(count=n).model_dump_json())
-    stream = Stream(sink, app, job, sink)  # ty: ignore[invalid-argument-type]
+    compiler = Compiler(app.specification)
+    stream = Stream(sink, app, compiler, job, sink)  # ty: ignore[invalid-argument-type]
     end = pb.Fact(end=pb.End(result="true"))
     for i in range(n):
         call = pb.Fact(lookup=pb.Lookup(caller="root", fn="child", args=f"[{10_000_000 + i}]"))

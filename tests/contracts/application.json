@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "build": "shop-1",
+  "views": [
+    {
+      "name": "app.accounts",
+      "key_column": "name",
+      "row": {"root": {"record": {"fields": [{"name": "limit_cents", "type": {"integer": {}}}]}}},
+      "live_fields": ["limit_cents"]
+    },
+    {
+      "name": "app.batches",
+      "key_column": "id",
+      "row": {
+        "root": {"record": {"fields": [
+          {"name": "id", "type": {"text": {}}},
+          {"name": "orders", "type": {"list": {"item": {"ref": "Item"}}}}
+        ]}},
+        "definitions": [{"name": "Item", "type": {"record": {"fields": [
+          {"name": "id", "type": {"text": {}}},
+          {"name": "units", "type": {"integer": {}}}
+        ]}}}]
+      }
+    },
+    {
+      "name": "app.limits",
+      "key_column": "side",
+      "row": {"root": {"record": {"fields": [
+        {"name": "ceiling", "type": {"integer": {}}},
+        {"name": "price", "type": {"integer": {"minimum": 1}}}
+      ]}}},
+      "live_fields": ["ceiling", "price"]
+    },
+    {
+      "name": "app.orders",
+      "key_column": "id",
+      "row": {"root": {"record": {"fields": [
+        {"name": "buyer", "type": {"text": {}}},
+        {"name": "due", "type": {"scalar": "TIMESTAMP"}},
+        {"name": "price", "type": {"scalar": "DECIMAL"}},
+        {"name": "sku", "type": {"text": {}}},
+        {"name": "units", "type": {"integer": {"minimum": 1}}}
+      ]}}},
+      "readiness": "app.loaded"
+    }
+  ],
+  "functions": [
+    {
+      "name": "admit",
+      "decision": {"over": "app.orders", "rules": {"wait": true, "defer_ms": 300000, "reserve_after_ms": 30000}},
+      "result": {"root": {"literal": {"values": ["\"admitted\"", "\"declined\""]}}},
+      "views": ["app.accounts"]
+    },
+    {
+      "name": "fulfill",
+      "workflow": {"over": "app.orders"},
+      "result": {"root": {"union": {"options": [{"text": {}}, {"scalar": "NULL"}]}}},
+      "views": ["app.accounts"],
+      "outputs": ["admit"],
+      "calls": ["quote"],
+      "maintain": ["charge"],
+      "commit": ["purchase", "reserve"]
+    },
+    {
+      "name": "quote",
+      "compute": {"args": {"root": {"tuple": {"items": [{"text": {}}, {"integer": {}}]}}}},
+      "result": {"root": {"scalar": "DECIMAL"}},
+      "calls": ["quote"],
+      "observes": ["model"],
+      "settings": "{\"instructions\":\"Be brief.\",\"turns\":12}"
+    },
+    {
+      "name": "screen",
+      "decision": {"over": "app.batches", "page": {"items": "orders", "key": "id", "limit": 32}},
+      "result": {"root": {"list": {"item": {"scalar": "BOOLEAN"}}}}
+    },
+    {
+      "name": "sell",
+      "workflow": {"over": "app.orders"},
+      "result": {"root": {"text": {}}},
+      "commit": ["charge", "charge$compensate"]
+    }
+  ],
+  "actions": [
+    {
+      "name": "charge",
+      "target": {"root": {"record": {"fields": [
+        {"name": "cents", "type": {"integer": {}}},
+        {"name": "order", "type": {"text": {}}}
+      ]}}},
+      "identity": {"fields": ["order"]},
+      "provider": {
+        "receipt": {"root": {"text": {}}},
+        "timeout_ms": 10000,
+        "update": true,
+        "undo": true,
+        "lookup_ms": 30000,
+        "rules": {"reserve_after_ms": 0}
+      }
+    },
+    {
+      "name": "charge$compensate",
+      "target": {"root": {"record": {"fields": [
+        {"name": "operation", "type": {"text": {}}},
+        {"name": "receipt", "type": {"text": {}}},
+        {"name": "target", "type": {"text": {}}}
+      ]}}},
+      "identity": {"fields": ["operation"]},
+      "inverse": {"action": "charge"}
+    },
+    {
+      "name": "purchase",
+      "target": {"root": {"record": {"fields": [
+        {"name": "order", "type": {"text": {}}},
+        {"name": "sku", "type": {"text": {}}},
+        {"name": "units", "type": {"integer": {"minimum": 1}}}
+      ]}}},
+      "identity": {"fields": ["order", "sku"]},
+      "provider": {"receipt": {"root": {"text": {}}}, "timeout_ms": 10000}
+    },
+    {
+      "name": "reserve",
+      "target": {"root": {"record": {"fields": [
+        {"name": "order", "type": {"text": {}}},
+        {"name": "sku", "type": {"text": {}}},
+        {"name": "units", "type": {"integer": {"minimum": 1}}}
+      ]}}},
+      "identity": {"fields": ["order", "sku"]},
+      "allocation": {"applied_by": "purchase", "rules": {}}
+    }
+  ],
+  "observables": [
+    {
+      "name": "available",
+      "version": "1",
+      "args": {"root": {"tuple": {"items": [{"text": {}}]}}},
+      "result": {"root": {"integer": {}}},
+      "timeout_ms": 10000,
+      "ttl_ms": 30000
+    },
+    {
+      "name": "model",
+      "version": "scripted-1",
+      "args": {"root": {"tuple": {"items": [{"scalar": "JSON"}]}}},
+      "result": {"root": {"scalar": "JSON"}},
+      "timeout_ms": 120000,
+      "rules": {"reserve_after_ms": 0}
+    }
+  ],
+  "pools": [
+    {"name": "credit", "live": {"view": "app.accounts", "field": "limit_cents"}},
+    {"name": "gpus", "fixed": 4, "reusable": true},
+    {"name": "placed", "fixed": 0},
+    {"name": "room", "live": {"view": "app.limits", "field": "ceiling", "price_field": "price"}},
+    {"name": "stock", "sampled_by": "available"},
+    {"name": "tokens", "fixed": 100000, "window_ms": 60000}
+  ],
+  "counters": [
+    {"name": "bought"},
+    {"name": "failures", "window_ms": 5000}
+  ]
+}

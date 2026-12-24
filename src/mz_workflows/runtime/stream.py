@@ -33,6 +33,7 @@ from .inputs import (
     WaitGroup,
 )
 from .providers import Answer
+from .rules import Compiled, Compiler
 from .server import Server, point
 from .waits import resolve
 
@@ -53,6 +54,8 @@ class Grant:
     raw: str
     position: int = 0
     declarations: dict[int, Intent] = field(default_factory=dict)
+    # The same declarations as the worker sent them. A compensation derives its rules from here.
+    sent: dict[int, pb.Declaration] = field(default_factory=dict)
     acquired: dict[int, Acquisition] = field(default_factory=dict)
     waiting: bool = False
     step: bool = False
@@ -65,9 +68,11 @@ class Grant:
 class Stream:
     """Only the current call can request data. A return retires its grant."""
 
-    def __init__(self, db: Server, app: App, job: Evaluation, events: asyncio.Queue):
+    def __init__(self, db: Server, app: App, compiler: Compiler, job: Evaluation, events: asyncio.Queue):
         self.db, self.job, self.events = db, job, events
-        self.policy = Policy(app, ":".join(job.owner))
+        self.policy = Policy(app, compiler, ":".join(job.owner))
+        # The rules of every request so far, by resource, operation and target.
+        self.quoted: dict[tuple[str, int, str], Compiled | None] = {}
         self.stack = [Grant("", app.functions[job.fn], job.args)]
         self.sequence = self.count = self.size = self.buffered = 0
         self.rows: list[Change] = []
@@ -122,9 +127,6 @@ class Stream:
                         raise ProtocolError("forward read")
                     await self.emit("reread", (frame.site(), fact.reread - 1))
                 case "declare":
-                    action = self.policy.app.actions.get(fact.declare.action)
-                    if action and action.inverse_of:
-                        raise ProtocolError("expected a compensation reference")
                     await self.declare(frame, fact.declare)
                 case "compensate":
                     identifier = fact.compensate
@@ -136,7 +138,7 @@ class Stream:
                         action=forward.request.name + "$compensate", kind="commit", payload=acquired.model_dump_json()
                     )
                     await self.emit("reverse", (frame.position, forward.position))
-                    await self.declare(frame, inverse)
+                    await self.declare(frame, inverse, frame.sent[identifier])
                 case "end":
                     await self.close(frame, fact.end)
                     self.stack.pop()
@@ -208,12 +210,17 @@ class Stream:
         return pb.Values(read_id=pos + 1, payload=row.value or None, blocked=bool(row.blocked))
 
     async def rules(self, intent: Intent, policies: Policies):
+        """Equal rules for one request collapse in the engine. Different ones would be added together."""
         for kind, policy in policies:
-            await self.emit("rule", RuleInput.of(intent.resource, kind, intent.request.target, policy))
+            if self.quoted.setdefault((intent.resource, kind, intent.request.target), policy) != policy:
+                raise ProtocolError("conflicting rules for one request")
+            if policy:
+                await self.emit("rule", RuleInput.of(intent.resource, kind, intent.request.target, policy))
 
-    async def declare(self, frame: Grant, declaration: pb.Declaration):
-        binding = self.policy.bind(frame.fn, declaration, frame.site())
+    async def declare(self, frame: Grant, declaration: pb.Declaration, forward: pb.Declaration | None = None):
+        binding = self.policy.bind(frame.fn, declaration, frame.site(), forward)
         intent = frame.declarations[self.sequence] = binding.intent
+        frame.sent[self.sequence] = declaration
         await self.emit("intent", intent)
         await self.rules(intent, binding.policies)
         for stock in binding.stock:
@@ -320,23 +327,26 @@ class Stream:
 
     async def final(self, frame: Grant, final: pb.Final):
         values = final_values(frame.fn, final, frame.raw)
+        policy = self.policy.decision(frame.fn, final)
         pending = final.pending
         site = (pending.source, pending.accept, final.otherwise, final.deadline_ms, pending.timeout_ms)
         await self.emit("proposal", (uuid4().hex, len(values), *site))
         for i, value in enumerate(values, 1):
             await self.emit("item", (i, value))
-        if policy := self.policy.app.decision_policy(frame.fn, frame.raw, pending.accept, pending.release):
+        if policy:
             await self.emit("rule", RuleInput.of("", COMMIT, "", policy))
         for branch in pending.release.items():
             await self.emit("branch", branch)
 
 
-async def invoke(db: Server, socket: ServerConnection, app: App, events: asyncio.Queue, job: Evaluation) -> Completion:
+async def invoke(
+    db: Server, socket: ServerConnection, app: App, compiler: Compiler, events: asyncio.Queue, job: Evaluation
+) -> Completion:
     pin = pb.Frame(
         assignment=pb.AssignmentId(slot=job.id.slot, epoch=job.id.epoch),
         invoke=pb.Invoke(owner=":".join(job.owner), fn=job.fn, args=job.args),
     )
-    stream = Stream(db, app, job, events)
+    stream = Stream(db, app, compiler, job, events)
     await socket.send(pin.SerializeToString())
     while True:
         frame = decode(await socket.recv(), "batch", "finish", "failure", pin=pin)

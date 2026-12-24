@@ -16,7 +16,7 @@ latest = app.view("app.latest", "parcel", Scan)
 events = app.view("app.events", "event_id", Scan)
 
 
-@app.action(key=lambda scan: scan.parcel)
+@app.action(key="parcel")
 async def display(target: Scan) -> str:
     return target.location
 
@@ -31,7 +31,7 @@ async def remove(receipt: str) -> None:
     print("Removed", receipt)
 
 
-@app.action(key=lambda scan: scan.event_id)
+@app.action(key="event_id")
 async def export_scan(target: Scan) -> str:
     # The archive accepts the immutable event ID as its business key.
     return f"archived/{target.event_id}"

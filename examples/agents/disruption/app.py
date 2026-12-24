@@ -115,7 +115,7 @@ assigned = app.pool("assigned", limit=NO_LIMIT)
 sourced = app.pool("sourced", limit=1)
 
 
-@app.action(key=lambda email: f"{email.case}/{email.reply_to}")
+@app.action(key=("case", "reply_to"))
 async def send(email: Email) -> str:
     print(f"  To the supplier of {email.case}: {email.text}")
     deliver(email.case, email.reply_to, email.text)
@@ -128,14 +128,14 @@ def one_purchase(p: Purchase):
 
 
 # The key has the units, so a refused purchase can be tried again with fewer.
-@app.action(key=lambda p: f"{p.case}/{p.source}/{p.units}", rules=one_purchase)
+@app.action(key=("case", "source", "units"), rules=one_purchase)
 async def purchase(p: Purchase) -> str:
     return order_desk(p.case, p.source, p.units)
 
 
 # A broker order takes its stock and money here, in one hold. If it relied on a separate reservation, a
 # rerun could drop the reservation and leave the order standing, because rules are tested once.
-@app.allocation(key=lambda a: f"{a.case}/{a.order}/{a.source}")
+@app.allocation(key=("case", "order", "source"))
 def assign(a: Assignment):
     if a.source == "broker":
         yield broker_stock.take(a.case, a.units)

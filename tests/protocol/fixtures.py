@@ -4,8 +4,10 @@ from pathlib import Path
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import VERSION, reply
+from mz_workflows_contracts.rules_pb2 import Add, Amount, Balance, Check, Rule, Rules, Take, Term
 
 OUT = Path(__file__).with_name("frames.txt")
+ONE = Amount(constant=1)
 
 
 def frames() -> str:
@@ -20,6 +22,12 @@ def frames() -> str:
         act=pb.Act(operation="op", owner="review:i", action="hold", key="i", target='"i"'),
     )
     query = pb.Query(name="price", args='["vendor"]')
+    take = Take(pool="seats", key="west", units=Amount(constant=2), otherwise=[Add(counter="lost", key="i", units=ONE)])
+    left = Term(times=-1, left=Balance(name="seats", key="west"))
+    check = Check(amount=Amount(constant=1, terms=[left]), on_failure=Check.WAIT)
+    ruled = pb.Declaration(action="hold", payload='"i"', kind="commit", rules=Rules(rules=[Rule(check=check)]))
+    # A policy that yields nothing still sends its rules.
+    asked = pb.Query(name="price", args='["vendor"]', rules=Rules())
 
     def batch(*facts, first=1):
         return reply(pin, batch=pb.Batch(first=first, facts=facts))
@@ -46,6 +54,7 @@ def frames() -> str:
                             source="app.results", accept="ok", release={"expired": "false"}, timeout_ms=4000
                         ),
                         deadline_ms=43,
+                        rules=Rules(rules=[Rule(take=take)]),
                     )
                 )
             )
@@ -55,6 +64,7 @@ def frames() -> str:
         "declaration": batch(
             pb.Fact(declare=declaration), pb.Fact(fetch=pb.Fetch(fn="review", effects=[1], observations=[query]))
         ),
+        "rules": batch(pb.Fact(declare=ruled), pb.Fact(fetch=pb.Fetch(fn="review", effects=[1], observations=[asked]))),
         "answers": reply(
             pin,
             values=pb.Values(answers=[pb.Answer(result="null", acquired=True)], observations=[pb.Answer()]),

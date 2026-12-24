@@ -5,8 +5,10 @@ import re
 import subprocess
 from collections import Counter
 from datetime import timedelta
+from typing import Literal
 
 import pytest
+from pydantic import BaseModel
 
 from mz_workflows.runtime import engine, inputs, waits
 from mz_workflows.runtime.codec import Update
@@ -28,9 +30,9 @@ from mz_workflows.runtime.inputs import (
     WaitGroup,
 )
 from mz_workflows.runtime.providers import Answer, History
+from mz_workflows.runtime.rules import Compiled, Term
 from mz_workflows.runtime.server import binary, point, pulse, server
 from mz_workflows.saga import Acquisition
-from mz_workflows.sdk.rules import Compiled, Term
 from tests.ddir.programs import GENERAL, GUARDS, INPUTS, program
 
 PROGRAM = program(1)
@@ -216,13 +218,17 @@ def test_requests_share_one_ticket_and_preserve_json():
     from tests.ddir.test_quote import Order
     from tests.protocol.relay import Relay
 
+    class Hold(BaseModel):
+        slot: Literal["k"]
+        value: str
+
     app = App("quotes")
     driver = app.view("orders", "id", Order)
     cap = app.pool("cap", limit=10, window=timedelta(milliseconds=500))
     fixed = app.pool("fixed", limit=10, window=timedelta(milliseconds=500))
 
-    @app.action(key=lambda _: "k", rules=lambda value: [cap.take("A", 2, estimate=True), fixed.take("A", 3)])
-    async def hold(value: str) -> str:
+    @app.action(key="slot", rules=lambda target: [cap.take("A", 2, estimate=True), fixed.take("A", 3)])
+    async def hold(target: Hold) -> str:
         return "ok"
 
     @app.observable(rules=lambda zone: [cap.take("A", 2, estimate=True)])
@@ -231,18 +237,20 @@ def test_requests_share_one_ticket_and_preserve_json():
 
     @app.workflow(over=driver, uses=[ask], commit=[hold])
     async def quote(ctx: Ctx, row: Order) -> str:
-        ctx.commit(hold, "null")
+        ctx.commit(hold, Hold(slot="k", value="null"))
         return await ctx.call(ask, row.zone)
 
     relay = Relay(app, pb.Invoke(owner="quote:A", fn="quote", args='{"boxes":1,"zone":"西"}'))
     asyncio.run(relay.run())
+    assert [intent.request.key for intent in relay.values("intent")] == ["k"]
+    held = '{"slot":"k","value":"null"}'
     rules = [v for v in relay.values("rule") if isinstance(v, RuleInput)]
     assert Counter(
         (v.kind, v.target, t.name, t.units) for v in rules for t in v.policy.terms if t.event == "held"
     ) == Counter(
         [
-            (inputs.COMMIT, '"null"', "cap/A", 2),
-            (inputs.COMMIT, '"null"', "fixed/A", 3),
+            (inputs.COMMIT, held, "cap/A", 2),
+            (inputs.COMMIT, held, "fixed/A", 3),
             (inputs.OBSERVE, '["西"]', "cap/A", 2),
         ]
     )

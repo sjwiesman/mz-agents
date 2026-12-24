@@ -3315,7 +3315,7 @@ async def weigh(ctx: Ctx, order: Order) -> int:
           setup: base(
             '    state: str',
             `# A stand-in for a booking service.
-@app.action(key=str)
+@app.action(key="self")
 async def book(key: str) -> str:
     print("Book", key)
     return "slot-" + key

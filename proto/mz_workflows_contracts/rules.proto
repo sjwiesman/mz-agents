@@ -1,0 +1,66 @@
+syntax = "proto3";
+package mz_workflows_contracts;
+
+// The rules of one exact request. The worker fills in every key and constant. The runtime fills in
+// live values when it decides. All checks and takes pass together, and then all changes happen.
+message Rules { repeated Rule rules = 1; }
+message Rule {
+  oneof rule {
+    Check check = 1;
+    Take take = 2;
+    Add add = 3;
+  }
+}
+
+// constant + the sum of times * value
+message Amount {
+  int64 constant = 1;
+  repeated Term terms = 2;
+}
+message Term {
+  int64 times = 1;
+  oneof value {
+    LiveField live = 2;
+    // What requests have taken from a pool, less what they added.
+    Balance used = 3;
+    // The limit of a pool less what is used.
+    Balance left = 4;
+    // The count of a counter.
+    Balance count = 5;
+  }
+}
+message LiveField { string view = 1; string key = 2; string field = 3; }
+message Balance { string name = 1; string key = 2; }
+
+// Passes while the amount is at most zero.
+message Check {
+  enum Failure {
+    FAILURE_UNSPECIFIED = 0;
+    WAIT = 1;
+    REFUSE = 2;
+  }
+  Amount amount = 1;
+  Failure on_failure = 2;
+  // The only changes that happen if this check refuses the request.
+  repeated Add otherwise = 3;
+}
+// Use units of a pool. They must fit. A priced pool counts units and applies the price itself.
+message Take {
+  string pool = 1;
+  string key = 2;
+  Amount units = 3;
+  // The usage that the provider reports replaces the units.
+  bool estimate = 4;
+  repeated Add otherwise = 5;
+}
+// Put units into a pool, or count in a counter.
+message Add {
+  oneof to {
+    string pool = 1;
+    string counter = 2;
+  }
+  string key = 3;
+  Amount units = 4;
+  // The outcome that makes a counter count. Empty counts once the request goes ahead.
+  string when = 5;
+}

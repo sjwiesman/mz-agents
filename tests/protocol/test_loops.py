@@ -72,7 +72,7 @@ restricted = App("readonly")
 view = restricted.view("a.driver", "id", Row)
 
 
-@restricted.action(key=str)
+@restricted.action(key="self")
 async def hold(target: str) -> str:
     return "held"
 
@@ -82,7 +82,7 @@ async def clear(receipt: str) -> None:
     pass
 
 
-@restricted.action(key=str)
+@restricted.action(key="self")
 async def send(target: str) -> str:
     return "sent"
 
@@ -126,7 +126,7 @@ acting = App("acts")
 acting_rows = acting.view("a.v", "id", Row)
 
 
-@acting.action(key=str)
+@acting.action(key="self")
 async def mark(target: str) -> str:
     return target
 
@@ -160,7 +160,7 @@ def test_a_call_that_acts_cannot_be_frozen():
     app = App("frozen")
     rows = app.view("a.v", "id", Row)
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def pay(target: str) -> str:
         return target
 

@@ -17,7 +17,7 @@ app = App("workspaces-1")
 subscriptions = app.view("app.subscriptions", "workspace", Subscription)
 
 
-@app.action(key=str)
+@app.action(key="self")
 async def provision(ctx: ActionCtx, workspace: str) -> str:
     print("Provisioning", workspace)
     return ctx.id

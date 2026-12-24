@@ -1,3 +1,4 @@
+from mz_workflows_contracts import rules_pb2 as _rules_pb2
 from google.protobuf.internal import containers as _containers
 from google.protobuf import descriptor as _descriptor
 from google.protobuf import message as _message
@@ -33,24 +34,28 @@ class Invoke(_message.Message):
     def __init__(self, owner: _Optional[str] = ..., fn: _Optional[str] = ..., args: _Optional[str] = ...) -> None: ...
 
 class Declaration(_message.Message):
-    __slots__ = ("action", "payload", "kind", "promote_after_ms")
+    __slots__ = ("action", "payload", "kind", "promote_after_ms", "rules")
     ACTION_FIELD_NUMBER: _ClassVar[int]
     PAYLOAD_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     PROMOTE_AFTER_MS_FIELD_NUMBER: _ClassVar[int]
+    RULES_FIELD_NUMBER: _ClassVar[int]
     action: str
     payload: str
     kind: str
     promote_after_ms: int
-    def __init__(self, action: _Optional[str] = ..., payload: _Optional[str] = ..., kind: _Optional[str] = ..., promote_after_ms: _Optional[int] = ...) -> None: ...
+    rules: _rules_pb2.Rules
+    def __init__(self, action: _Optional[str] = ..., payload: _Optional[str] = ..., kind: _Optional[str] = ..., promote_after_ms: _Optional[int] = ..., rules: _Optional[_Union[_rules_pb2.Rules, _Mapping]] = ...) -> None: ...
 
 class Query(_message.Message):
-    __slots__ = ("name", "args")
+    __slots__ = ("name", "args", "rules")
     NAME_FIELD_NUMBER: _ClassVar[int]
     ARGS_FIELD_NUMBER: _ClassVar[int]
+    RULES_FIELD_NUMBER: _ClassVar[int]
     name: str
     args: str
-    def __init__(self, name: _Optional[str] = ..., args: _Optional[str] = ...) -> None: ...
+    rules: _rules_pb2.Rules
+    def __init__(self, name: _Optional[str] = ..., args: _Optional[str] = ..., rules: _Optional[_Union[_rules_pb2.Rules, _Mapping]] = ...) -> None: ...
 
 class Observe(_message.Message):
     __slots__ = ("query",)
@@ -180,16 +185,18 @@ class Until(_message.Message):
     def __init__(self, source: _Optional[str] = ..., accept: _Optional[str] = ..., release: _Optional[_Mapping[str, str]] = ..., timeout_ms: _Optional[int] = ...) -> None: ...
 
 class Final(_message.Message):
-    __slots__ = ("result", "otherwise", "pending", "deadline_ms")
+    __slots__ = ("result", "otherwise", "pending", "deadline_ms", "rules")
     RESULT_FIELD_NUMBER: _ClassVar[int]
     OTHERWISE_FIELD_NUMBER: _ClassVar[int]
     PENDING_FIELD_NUMBER: _ClassVar[int]
     DEADLINE_MS_FIELD_NUMBER: _ClassVar[int]
+    RULES_FIELD_NUMBER: _ClassVar[int]
     result: str
     otherwise: str
     pending: Until
     deadline_ms: int
-    def __init__(self, result: _Optional[str] = ..., otherwise: _Optional[str] = ..., pending: _Optional[_Union[Until, _Mapping]] = ..., deadline_ms: _Optional[int] = ...) -> None: ...
+    rules: _rules_pb2.Rules
+    def __init__(self, result: _Optional[str] = ..., otherwise: _Optional[str] = ..., pending: _Optional[_Union[Until, _Mapping]] = ..., deadline_ms: _Optional[int] = ..., rules: _Optional[_Union[_rules_pb2.Rules, _Mapping]] = ...) -> None: ...
 
 class End(_message.Message):
     __slots__ = ("result", "suspended", "deadline_ms", "step", "gap", "final", "paused")

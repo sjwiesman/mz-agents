@@ -1,4 +1,4 @@
-"""Which call rules does the SDK accept, and what does it store for them?"""
+"""Which rules does the SDK send, and what does the runtime make of them?"""
 
 from datetime import timedelta
 from typing import Annotated
@@ -7,7 +7,10 @@ import pytest
 from pydantic import BaseModel, Field, create_model
 
 from mz_workflows import App, Live, Place, Proposal, ReadCtx, require, wait_for
-from mz_workflows.sdk.rules import MOST, REFUSE, RELEASE, SIZE, USAGE, Pool, call_policy, decision_policy
+from mz_workflows.runtime.rules import REFUSE, RELEASE, SIZE, USAGE
+from mz_workflows.sdk.rules import logical
+from mz_workflows_contracts.application import MAX_NUMBER
+from tests.rules import call_policy, decision_policy, policy
 
 
 class Plan(BaseModel):
@@ -106,7 +109,7 @@ def test_rules_use_only_registered_names(app):
         return key
 
     with pytest.raises(ValueError, match="unknown pool"):
-        app.call_policy(ask, "a")
+        policy(app, ask, "a")
 
 
 def test_another_app_cannot_lend_its_pools(app):
@@ -120,7 +123,7 @@ def test_another_app_cannot_lend_its_pools(app):
     async def ask(key: str) -> str:
         return key
 
-    @app.allocation(key=str)
+    @app.allocation(key="self")
     def hold(key: str):
         yield from rules
 
@@ -131,13 +134,13 @@ def test_another_app_cannot_lend_its_pools(app):
     def choose(ctx: ReadCtx, plan: Plan) -> Proposal[str]:
         return Proposal("yes", otherwise="no")
 
-    row = Plan(team="a", tokens=1, name="a").model_dump_json()
+    row = Plan(team="a", tokens=1, name="a")
 
     def compile_each():
         return (
-            lambda: app.call_policy(ask, "a"),
-            lambda: app.allocation_policy(hold, "a"),
-            lambda: app.decision_policy(choose, row),
+            lambda: policy(app, ask, "a"),
+            lambda: policy(app, hold, "a"),
+            lambda: policy(app, choose, row),
         )
 
     for bad in (
@@ -151,12 +154,12 @@ def test_another_app_cannot_lend_its_pools(app):
         ours.take("a", 1).otherwise(theirs.add("a", 1)),
     ):
         rules[:] = [ours.take("a", 1), bad]
-        for policy in compile_each():
+        for compile_rules in compile_each():
             with pytest.raises(ValueError, match="unknown pool, counter or view"):
-                policy()
+                compile_rules()
     rules[:] = [ours.take("a", 1), wait_for(count.count("a") <= 1), count.add("a")]
-    for policy in compile_each():
-        assert policy()
+    for compile_rules in compile_each():
+        assert compile_rules()
 
 
 def test_amounts_known_to_be_negative_are_refused(app):
@@ -171,13 +174,13 @@ def test_a_place_in_line_needs_rules(app):
     with pytest.raises(ValueError):
         app.observable(place=Place(defer=timedelta(milliseconds=5)))
     with pytest.raises(ValueError):
-        app.action(key=str, rules=lambda key: [], place=Place(defer=timedelta(milliseconds=-1)))
+        app.action(key="self", rules=lambda key: [], place=Place(defer=timedelta(milliseconds=-1)))
 
-    async def policy(key):
+    async def later(key):
         return []
 
     with pytest.raises(ValueError):
-        app.action(key=str, rules=policy)
+        app.action(key="self", rules=later)
 
 
 def test_the_manifest_covers_pools_and_places():
@@ -206,6 +209,19 @@ def test_the_manifest_covers_pools_and_places():
         )
         == 4
     )
+
+
+def test_the_manifest_covers_keys():
+    def build(key):
+        app = App("one")
+
+        @app.action(key=key)
+        async def move(plan: Plan) -> str:
+            return plan.name
+
+        return app.manifest
+
+    assert len({build(key) for key in ("team", "name", ("team", "name"), ("name", "team"))}) == 4
 
 
 def test_the_manifest_ignores_docs_and_nothing_else():
@@ -248,17 +264,16 @@ def test_view_names_and_live_fields_are_checked():
     assert app.view("items", "team", Plan).fields == ("tokens",)
 
 
-def test_a_long_sum_checks_each_price_once(monkeypatch):
+def test_a_long_sum_checks_each_price_once():
     app = App("sum")
     plans = app.view("plans", "team", Plan)
     pool = app.pool("room", over=plans, limit=9, price="tokens")
-    looked_up = []
-    field = Pool.field
-    monkeypatch.setattr(Pool, "field", lambda *args: looked_up.append(args) or field(*args))
     total = sum((pool.used(str(i % 50)) for i in range(200)), start=pool.used("0"))
-    policy = decision_policy([require(total <= 5000)])
-    assert policy and len(looked_up) == 50
-    assert sum(term.event == SIZE for term in policy.terms) == 50
+    rules = [require(total <= 5000)]
+    [rule] = logical(rules).rules
+    assert sorted(term.times for term in rule.check.amount.terms) == [4] * 49 + [5]
+    compiled = decision_policy(rules)
+    assert compiled and sum(term.event == SIZE for term in compiled.terms) == 50
 
 
 def test_a_rule_reads_only_views_of_its_own_app():
@@ -278,19 +293,26 @@ def test_a_rule_reads_only_views_of_its_own_app():
         for rule in (wait_for(number <= 5), pool.take("k", number), pool.add("k", number)):
             rules[:] = [rule]
             if number is mine:
-                assert app.call_policy(ask, "k")
+                assert policy(app, ask, "k")
             else:
                 with pytest.raises(ValueError, match="view: plans"):
-                    app.call_policy(ask, "k")
+                    policy(app, ask, "k")
 
 
 def test_numbers_have_a_range(app):
-    pool, counter = app.pool("p", limit=MOST), app.counter("c", window=timedelta(milliseconds=MOST))
-    assert decision_policy([pool.take("a", MOST), require(counter.count("a") * 1000 <= MOST)])
-    for rule in (pool.take("a", MOST + 1), counter.add("a", MOST + 1), require(counter.count("a") * 1001 <= 1)):
-        with pytest.raises(ValueError, match="at most"):
+    pool, counter = app.pool("p", limit=MAX_NUMBER), app.counter("c", window=timedelta(milliseconds=MAX_NUMBER))
+    assert decision_policy([pool.take("a", MAX_NUMBER), require(counter.count("a") * 1000 <= MAX_NUMBER)])
+    for rule, message in (
+        (pool.take("a", MAX_NUMBER + 1), "at most"),
+        (pool.take("a", 2**63), "at most"),
+        (counter.add("a", MAX_NUMBER + 1), "at most"),
+        (require(counter.count("a") * 1001 <= 1), "too often"),
+        # Each part is in range, and the engine still has to add them up.
+        (require(counter.count("a") + pool.used("a") * 600 - pool.left("a") * 600 <= 1), "at most"),
+    ):
+        with pytest.raises(ValueError, match=message):
             decision_policy([rule])
-    for options in ({"limit": MOST + 1}, {"window": timedelta(milliseconds=MOST + 1)}):
+    for options in ({"limit": MAX_NUMBER + 1}, {"window": timedelta(milliseconds=MAX_NUMBER + 1)}):
         with pytest.raises(ValueError, match="whole number"):
             app.pool("q", **options)
     for window in (timedelta(microseconds=5), 5):

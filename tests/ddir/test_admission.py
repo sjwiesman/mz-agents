@@ -173,7 +173,7 @@ def test_a_waiting_undo_names_its_pool(mz):
         orders = app.view("app.orders", "id", Order)
         calls = app.pool("calls", limit=1, window=timedelta(seconds=3))
 
-        @app.action(key=lambda zone: zone, rules=lambda zone: [calls.take("p", 1)])
+        @app.action(key="self", rules=lambda zone: [calls.take("p", 1)])
         async def hold(zone: str) -> str:
             return zone
 

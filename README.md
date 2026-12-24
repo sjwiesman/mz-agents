@@ -301,7 +301,7 @@ from datetime import timedelta
 from mz_workflows import ActionCtx, Ctx
 
 
-@app.action(key=str)
+@app.action(key="self")
 async def provision(ctx: ActionCtx, workspace: str) -> str:
     return await provider.create(workspace, idempotency_key=ctx.id)
 
@@ -320,7 +320,7 @@ async def access(ctx: Ctx, row: Subscription) -> str | None:
     return await ctx.maintain(provision, row.workspace, promote_after=timedelta(days=90))
 ```
 
-The action name and the nonempty text returned by `key(target)` identify one resource across all workflows. Include tenant and business generation when they distinguish resources. The full target determines whether a receipt matches. Declare a key once per decision, including across loop iterations.
+The action name and its key identify one resource across all workflows. The key comes from the target alone. Name one field, or several as in `key=("load", "dock")`. Use `"self"` if the target is text or an integer. Each field is always text or always an integer, and never empty text. Several fields are joined with `/`, and inside each of them `~` becomes `~0` and `/` becomes `~1`. Include tenant and business generation when they distinguish resources. The full target determines whether a receipt matches. Declare a key once per decision, including across loop iterations.
 
 | Current state | `maintain` | `commit` |
 | --- | --- | --- |
@@ -385,7 +385,7 @@ inventory = app.view("app.inventory", "sku", Inventory)  # units: Live
 stock = app.pool("stock", over=inventory, limit="units")
 
 
-@app.allocation(key=lambda cart: cart.id)
+@app.allocation(key="id")
 def reserve(cart: Cart):
     for sku, units in cart.lines.items():
         yield stock.take(sku, units)
@@ -564,7 +564,7 @@ async def available(sku: str) -> int:
 inventory = app.pool("stock", over=available)
 
 
-@app.action(key=lambda order: order.id)
+@app.action(key="id")
 async def purchase(order: Order) -> str:
     return await warehouse.purchase(order)
 
@@ -661,7 +661,7 @@ from mz_workflows.agents.anthropic import Claude
 claude = app.model("claude", Claude("claude-opus-5-6"))
 
 
-@app.allocation(key=lambda slot: f"{slot.load}/{slot.dock}")
+@app.allocation(key=("load", "dock"))
 def reserve(slot: Slot):
     yield room.take(slot.dock, 1)
     yield placed.take(slot.load, 1)  # one dock for each load

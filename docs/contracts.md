@@ -1,0 +1,53 @@
+# Portable contracts
+
+`mz_workflows_contracts` defines what crosses between the runtime and an SDK in any language. The [messages](../proto/mz_workflows_contracts/) describe an [application](../proto/mz_workflows_contracts/application.proto), its [values](../proto/mz_workflows_contracts/schema.proto) and the [rules](../proto/mz_workflows_contracts/rules.proto) of a request. The [package](../src/mz_workflows_contracts/) checks them. It imports no SDK and runs no user code. The [worker protocol](protocol.md#rules) carries the rules. It does not exchange the application yet.
+
+## Values
+
+A value has one canonical JSON text in UTF-8.
+
+- No whitespace. Object keys are unique and sorted by Unicode code point.
+- Text is valid Unicode. Only `"`, `\` and the characters below U+0020 are escaped. The escapes are `\"`, `\\`, `\b`, `\f`, `\n`, `\r` and `\t`, and otherwise `\u` with four lowercase hex digits.
+- An integer has 64 bits and a sign, and no point or exponent.
+- A number is a finite binary64. It has the fewest digits that read back as the same number. From 0.0001 up to but excluding 10^16 it is written plainly with at least one digit after the point, as in `1.0`. Outside that range it has a signed exponent of at least two digits, as in `1e-05` and `1.5e+300`. Zero is `0.0` or `-0.0`.
+- A decimal is text without an exponent. `"1.0"` and `"1.00"` are different values. Zero has no sign.
+- A timestamp is text in UTC, as in `"2026-12-24T09:30:00Z"`. A fraction has six digits and is left out if it is zero.
+- Lists and objects nest at most 100 levels.
+
+`decode` rejects every other spelling. The structural schema has no field for a pattern or for bounds on a number or decimal, so a binding enforces those itself. A set has no kind, because its order is not defined. Aliases disappear in the schema. A type alias becomes a definition, and a field has only the name it has on the wire.
+
+Materialize spells decimals, timestamps and spacing in its JSON differently. A source row has to be converted to its schema before it counts as a value here.
+
+## Identity
+
+An ID is the SHA-256 of the canonical text of `["mz-workflows-1", namespace, value]`, in lowercase hex.
+
+The key of an action comes from its target. It is the target itself, one field, or several fields joined with `/`. Each part is text or an integer. In a joined key `~` becomes `~0` and `/` becomes `~1`, so that `a/b` with `c` differs from `a` with `b/c`. A single part is not escaped. A key is never empty.
+
+The ID of an application is the SHA-256 of its encoding. The encoding has the fields in ascending order of their numbers, omits defaults of fields without presence, and has no unknown fields. Lists of declarations and names are sorted by code point. The version of the contract is part of the application.
+
+## Building
+
+The Python SDK writes an application to a file and prints its ID. This imports the app and needs no database.
+
+```sh
+uv run python -m mz_workflows.sdk.build examples.workflows.trading.app:app --out trading.pb
+```
+
+`App.bindings` resolves the names in the file to Python functions and types, and only a worker uses it.
+
+## Rules
+
+The worker evaluates a policy and sends the result as `Rules`, with exact keys and whole-number constants. A live field or a balance appears only as a term of a linear amount, because the runtime reads it at the moment of the decision. A check passes while its amount is at most zero, so `used + 5 <= count` is `used - count + 5`.
+
+`check_rules` covers names, shapes and bounds. A request has at most 1000 rules, counting each change in an `otherwise`. An amount has at most 100 terms. A constant is at most 10^15, and a balance counts at most 1000 times. The [policy compiler](../src/mz_workflows/runtime/rules.py) decides which rules suit a call, a decision or an allocation.
+
+## Fixtures
+
+The JSON files in [tests/contracts](../tests/contracts/) hold valid and invalid cases for any implementation. Applications and rules are in ProtoJSON. `vectors.json` has the expected bytes and IDs. After a change run
+
+```sh
+scripts/gen_proto.sh
+uv run python -m tests.contracts.vectors
+uv run pytest -q tests/contracts
+```

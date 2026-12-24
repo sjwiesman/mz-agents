@@ -1,0 +1,74 @@
+{
+  "valid": {
+    "no rules": {},
+    "an estimate, a live limit and a failure count": {"rules": [
+      {"take": {"pool": "tokens", "key": "support", "units": {"constant": 2000}, "estimate": true}},
+      {"check": {
+        "amount": {"constant": -120, "terms": [{"times": 1, "live": {"view": "app.limits", "key": "EUR", "field": "price"}}]},
+        "on_failure": "WAIT"
+      }},
+      {"add": {"counter": "failures", "key": "support", "units": {"constant": 1}, "when": "failed"}}
+    ]},
+    "an overdraft adds a strike": {"rules": [
+      {"check": {"amount": {"terms": [{"times": 1, "count": {"name": "failures", "key": "ann"}}]}, "on_failure": "REFUSE"}},
+      {"take": {
+        "pool": "credit",
+        "key": "ann",
+        "units": {"constant": 500},
+        "otherwise": [{"counter": "failures", "key": "ann", "units": {"constant": 1}}]
+      }}
+    ]},
+    "a trade moves two sides of a priced pool": {"rules": [
+      {"take": {"pool": "room", "key": "ABC/buy", "units": {"constant": 20}}},
+      {"add": {"pool": "room", "key": "ABC/sell", "units": {"constant": 20}}}
+    ]},
+    "an assignment stays within what was bought": {"rules": [
+      {"check": {
+        "amount": {"constant": 300, "terms": [
+          {"times": 1, "used": {"name": "placed", "key": "c1/original"}},
+          {"times": -1, "count": {"name": "bought", "key": "c1/original"}}
+        ]},
+        "on_failure": "REFUSE",
+        "otherwise": [{"pool": "credit", "key": "ann", "units": {"constant": 1}}]
+      }},
+      {"take": {
+        "pool": "credit",
+        "key": "ann",
+        "units": {"terms": [{"times": 300, "live": {"view": "app.limits", "key": "EUR", "field": "price"}}]}
+      }}
+    ]},
+    "a take keeps a reserve": {"rules": [
+      {"check": {"amount": {"constant": 10, "terms": [{"times": -1, "left": {"name": "stock", "key": "drive"}}]}, "on_failure": "REFUSE"}},
+      {"take": {"pool": "stock", "key": "drive", "units": {"constant": 1000000000000000}}}
+    ]}
+  },
+  "invalid": [
+    {"error": "expected a check", "rule": {}},
+    {"error": "unknown pool", "rule": {"take": {"pool": "other", "key": "a", "units": {"constant": 1}}}},
+    {"error": "unknown pool", "rule": {"take": {"pool": "bought", "key": "a", "units": {"constant": 1}}}},
+    {"error": "key cannot be empty", "rule": {"take": {"pool": "stock", "units": {"constant": 1}}}},
+    {"error": "positive number", "rule": {"take": {"pool": "stock", "key": "a", "units": {"constant": -1}}}},
+    {"error": "10\\*\\*15", "rule": {"take": {"pool": "stock", "key": "a", "units": {"constant": 1000000000000001}}}},
+    {"error": "depend on a balance", "rule": {"take": {"pool": "stock", "key": "a", "units": {"terms": [{"times": 1, "count": {"name": "bought", "key": "a"}}]}}}},
+    {"error": "whole units", "rule": {"take": {"pool": "room", "key": "a", "units": {"terms": [{"times": 1, "live": {"view": "app.limits", "key": "a", "field": "price"}}]}}}},
+    {"error": "plain number", "rule": {"take": {"pool": "credit", "key": "a", "estimate": true, "units": {"terms": [{"times": 1, "live": {"view": "app.limits", "key": "a", "field": "price"}}]}}}},
+    {"error": "already names", "rule": {"take": {"pool": "credit", "key": "a", "otherwise": [{"counter": "bought", "key": "a", "units": {"constant": 1}, "when": "failed"}]}}},
+    {"error": "waits or refuses", "rule": {"check": {"amount": {"constant": 1}}}},
+    {"error": "never fails", "rule": {"check": {"on_failure": "WAIT", "otherwise": [{"counter": "bought", "key": "a", "units": {"constant": 1}}]}}},
+    {"error": "needs a value", "rule": {"check": {"on_failure": "WAIT", "amount": {"terms": [{"times": 1}]}}}},
+    {"error": "unknown live field", "rule": {"check": {"on_failure": "WAIT", "amount": {"terms": [{"times": 1, "live": {"view": "app.orders", "key": "a", "field": "units"}}]}}}},
+    {"error": "unknown counter", "rule": {"check": {"on_failure": "WAIT", "amount": {"terms": [{"times": 1, "count": {"name": "stock", "key": "a"}}]}}}},
+    {"error": "too often or not at all", "rule": {"check": {"on_failure": "WAIT", "amount": {"terms": [{"left": {"name": "stock", "key": "a"}}]}}}},
+    {"error": "too often or not at all", "rule": {"check": {"on_failure": "WAIT", "amount": {"terms": [{"times": 1001, "used": {"name": "stock", "key": "a"}}]}}}},
+    {"error": "each value once", "rule": {"check": {"on_failure": "WAIT", "amount": {"terms": [
+      {"times": 1, "used": {"name": "stock", "key": "a"}},
+      {"times": 2, "used": {"name": "stock", "key": "a"}}
+    ]}}}},
+    {"error": "needs a pool or a counter", "rule": {"add": {"key": "a", "units": {"constant": 1}}}},
+    {"error": "unknown counter", "rule": {"add": {"counter": "other", "key": "a", "units": {"constant": 1}}}},
+    {"error": "outcome such as failed", "rule": {"add": {"counter": "bought", "key": "a", "units": {"constant": 1}, "when": "grant"}}},
+    {"error": "depends on the outcome", "rule": {"add": {"pool": "credit", "key": "a", "units": {"constant": 1}, "when": "done"}}},
+    {"error": "back on its own", "rule": {"add": {"pool": "tokens", "key": "a", "units": {"constant": 1}}}},
+    {"error": "adds a plain number", "rule": {"add": {"counter": "bought", "key": "a", "units": {"terms": [{"times": 1, "live": {"view": "app.limits", "key": "a", "field": "price"}}]}}}}
+  ]
+}

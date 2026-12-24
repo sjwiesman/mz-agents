@@ -13,6 +13,7 @@ from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.evidence import final_values
 from mz_workflows.sdk.worker import evaluate
 from tests.protocol.relay import terminal
+from tests.rules import policy
 
 
 class Item(BaseModel):
@@ -36,12 +37,12 @@ def test_a_page_takes_no_rules():
     with pytest.raises(ValueError, match="without a page"):
         app.decision(over=source, rules=transfer, page=Page(items="lines", key="id", limit=4))
     fn = app.decision(over=source, rules=transfer)(send)
-    raw = Item(units=4, price=5).model_dump_json()
+    row = Item(units=4, price=5)
 
-    def moves(*review) -> list[tuple]:
-        policy = app.decision_policy(fn, raw, *review)
-        assert policy
-        return sorted((t.event, t.name, t.units) for t in policy.terms if t.event and t.units and "/" in t.name)
+    def moves(accept="", release=()) -> list[tuple]:
+        found = policy(app, fn, row, accept=accept, release=release)
+        assert found
+        return sorted((t.event, t.name, t.units) for t in found.terms if t.event and t.units and "/" in t.name)
 
     # Without a review the units move at the grant. With one they are held until a label lands.
     assert {(name, n) for event, name, n in moves() if event == "grant"} == {("stock/A", 4), ("stock/B", -5)}
@@ -54,9 +55,9 @@ def test_a_page_takes_no_rules():
 
     send.__name__ = "rent"
     leased = app.decision(over=source, rules=rent)(send)
-    with pytest.raises(ValueError):
-        app.decision_policy(leased, raw)
-    assert app.decision_policy(leased, raw, "approved", ["rejected"])
+    with pytest.raises(ValueError, match="needs a review"):
+        policy(app, leased, row)
+    assert policy(app, leased, row, accept="approved", release=["rejected"])
 
 
 def test_wire_alternatives():
@@ -181,10 +182,11 @@ def test_a_waiting_decision():
         review = Review(statuses, accept="yes", release={"expired": "late"}, timeout=timedelta(milliseconds=50))
         return Proposal("sold", otherwise="gone", review=review, deadline=when + timedelta(microseconds=1))
 
-    raw = Item(units=4, price=5).model_dump_json()
-    policy = app.decision_policy(sale, raw)
-    assert policy and (policy.defer_ms, policy.reserve_ms) == (7, -1)
-    assert not any(term.event == "refuse" for term in policy.terms)
+    item = Item(units=4, price=5)
+    raw = item.model_dump_json()
+    found = policy(app, sale, item)
+    assert found and (found.defer_ms, found.reserve_ms) == (7, -1)
+    assert not any(term.event == "refuse" for term in found.terms)
 
     trace = terminal(app, pb.Invoke(owner="sale:A", fn="sale", args=raw)).final
     assert (trace.deadline_ms, trace.pending.timeout_ms) == (int(when.timestamp() * 1000) + 1, 50)
@@ -209,4 +211,4 @@ def test_a_waiting_decision():
     late.__name__ = "strict"
     strict = app.decision(over=items, rules=fine, wait=True)(late)
     with pytest.raises(ValueError, match="otherwise"):
-        app.decision_policy(strict, raw)
+        policy(app, strict, item)

@@ -28,7 +28,7 @@ app = App("itinerary-2")
 orders = app.view("app.orders", "trip", Order)
 
 
-@app.action(key=lambda b: f"{b.trip}/{b.leg}")
+@app.action(key=("trip", "leg"))
 async def reserve(ctx: ActionCtx, booking: Booking) -> Voucher:
     if booking.item == "sold-out":
         raise EffectFailed("unavailable")

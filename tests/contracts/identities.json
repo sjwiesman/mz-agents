@@ -1,0 +1,64 @@
+{
+  "schemas": {
+    "text": {"root": {"text": {}}},
+    "integer": {"root": {"integer": {}}},
+    "nullable": {"root": {"union": {"options": [{"text": {}}, {"scalar": "NULL"}]}}},
+    "purchase": {
+      "root": {"ref": "Purchase"},
+      "definitions": [{"name": "Purchase", "type": {"record": {"fields": [
+        {"name": "case", "type": {"text": {}}},
+        {"name": "mixed", "type": {"literal": {"values": ["\"1\"", "1"]}}},
+        {"name": "note", "type": {"union": {"options": [{"text": {}}, {"scalar": "NULL"}]}}},
+        {"name": "price", "type": {"scalar": "DECIMAL"}},
+        {"name": "source", "type": {"literal": {"values": ["\"alternative\"", "\"original\""]}}},
+        {"name": "units", "type": {"integer": {}}}
+      ]}}}]
+    },
+    "email or letter": {"root": {"union": {"options": [
+      {"record": {"fields": [{"name": "email", "type": {"text": {}}}, {"name": "order", "type": {"text": {}}}]}},
+      {"record": {"fields": [{"name": "order", "type": {"text": {}}}, {"name": "street", "type": {"text": {}}}]}}
+    ]}}}
+  },
+  "valid": [
+    {"schema": "text", "fields": [], "target": "\"a/b\"", "key": "a/b"},
+    {"schema": "integer", "fields": [], "target": "-7", "key": "-7"},
+    {
+      "schema": "purchase",
+      "fields": ["case"],
+      "target": "{\"case\":\"a/b\",\"mixed\":1,\"note\":null,\"price\":\"1.00\",\"source\":\"original\",\"units\":7}",
+      "key": "a/b"
+    },
+    {
+      "schema": "purchase",
+      "fields": ["case", "source", "units"],
+      "target": "{\"case\":\"B\",\"mixed\":1,\"note\":null,\"price\":\"1.00\",\"source\":\"original\",\"units\":7}",
+      "key": "B/original/7"
+    },
+    {
+      "schema": "purchase",
+      "fields": ["units", "case"],
+      "target": "{\"case\":\"a/b~c\",\"mixed\":1,\"note\":null,\"price\":\"1.00\",\"source\":\"original\",\"units\":7}",
+      "key": "7/a~1b~0c"
+    },
+    {"schema": "email or letter", "fields": ["order"], "target": "{\"order\":\"o1\",\"street\":\"Main\"}", "key": "o1"}
+  ],
+  "empty": [
+    {"schema": "text", "fields": [], "target": "\"\""},
+    {
+      "schema": "purchase",
+      "fields": ["case", "units"],
+      "target": "{\"case\":\"\",\"mixed\":1,\"note\":null,\"price\":\"1.00\",\"source\":\"original\",\"units\":7}"
+    }
+  ],
+  "invalid": [
+    {"schema": "nullable", "fields": []},
+    {"schema": "text", "fields": ["case"]},
+    {"schema": "purchase", "fields": []},
+    {"schema": "purchase", "fields": ["missing"]},
+    {"schema": "purchase", "fields": ["note"]},
+    {"schema": "purchase", "fields": ["price"]},
+    {"schema": "purchase", "fields": ["mixed"]},
+    {"schema": "purchase", "fields": ["case", "case"]},
+    {"schema": "email or letter", "fields": ["email"]}
+  ]
+}

@@ -16,10 +16,11 @@ from mz_workflows.runtime.inputs import (
     Question,
     RuleInput,
 )
+from mz_workflows.runtime.rules import fact
 from mz_workflows.runtime.server import pulse, server
 from mz_workflows.sdk.app import View
-from mz_workflows.sdk.rules import allocation_policy, call_policy, decision_policy, fact
 from tests.ddir.programs import INPUTS, program
+from tests.rules import allocation_policy, call_policy, decision_policy
 
 ROOT = Question("claim", "")
 PROBES = """
@@ -132,6 +133,7 @@ class Desk:
         request = binding.intent.request
         ticket = self.declare(name, request.name, request.kind, request.target, binding.intent.resource)
         for kind, policy in binding.policies:
+            assert policy
             self.pulse("rules", ticket, (ROOT, RuleInput.of(binding.intent.resource, kind, request.target, policy)))
         for stock in binding.stock:
             self.pulse("stock", ticket, (ROOT, stock))

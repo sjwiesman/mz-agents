@@ -31,7 +31,7 @@ def room_to_run(job: Job):
     yield failures.add("studio", when="failed")
 
 
-@app.action(key=lambda job: job.id, rules=room_to_run)
+@app.action(key="id", rules=room_to_run)
 async def render(job: Job) -> str:
     started.append(job.id)
     if not await finished[job.id]:

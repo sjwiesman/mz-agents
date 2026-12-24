@@ -13,7 +13,10 @@ from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.runtime.bridge import publish
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.evidence import Policy
-from mz_workflows.sdk.rules import MOST, UNIT, Pool, allocation_policy
+from mz_workflows.runtime.rules import UNIT, Compiler, account
+from mz_workflows.sdk.rules import Pool
+from mz_workflows_contracts.application import MAX_NUMBER
+from tests.rules import allocation_policy, request as supplied
 
 from .desk import drive
 from .functions.serial import Serial, request
@@ -468,15 +471,15 @@ def test_products_beyond_the_range_leave_no_room():
     cash = app.pool("cash", over=view, limit="units", price="price")
 
     async def scenario(desk):
-        desk.live(view, "k", units=MOST, price=1)
+        desk.live(view, "k", units=MAX_NUMBER, price=1)
         desk.decide("first", [cash.take("k", 3_000_000_000)])
         assert await desk.cut() == ["first"]
         # The units in use are now worth 12 * 10**18, more than a 64-bit integer holds.
         desk.live(view, "k", price=4_000_000_000)
         desk.decide("one", [cash.take("k", 1)])
-        desk.decide("many", [cash.take("k", MOST)])
+        desk.decide("many", [cash.take("k", MAX_NUMBER)])
         assert await desk.cut() == [] and desk.refused == ["many", "one"]
-        assert MOST < await desk.balance("cash/k") <= 2 * MOST
+        assert MAX_NUMBER < await desk.balance("cash/k") <= 2 * MAX_NUMBER
         desk.live(view, "k", price=1)
         desk.decide("again", [cash.take("k", 1)])
         assert await desk.cut() == ["again"]
@@ -486,11 +489,11 @@ def test_products_beyond_the_range_leave_no_room():
 
 
 def test_the_longest_delays_keep_their_order():
-    pool = App("late").pool("seats", limit=5, window=timedelta(milliseconds=MOST))
+    pool = App("late").pool("seats", limit=5, window=timedelta(milliseconds=MAX_NUMBER))
 
     async def scenario(desk):
-        desk.decide("last", [pool.take("h", 5)], wait=True, defer_ms=MOST)
-        desk.decide("first", [pool.take("h", 5)], wait=True, reserve_after_ms=MOST)
+        desk.decide("last", [pool.take("h", 5)], wait=True, defer_ms=MAX_NUMBER)
+        desk.decide("first", [pool.take("h", 5)], wait=True, reserve_after_ms=MAX_NUMBER)
         assert await desk.cut() == ["first"]
         desk.decide("more", [pool.take("h", 1)])
         assert await desk.cut() == [] and desk.refused == ["more"]
@@ -827,7 +830,7 @@ def test_a_recount_clears_the_quantity_that_was_booked(held):
     async def count(sku: str) -> int:
         return 0
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def hold(sku: str) -> str:
         return sku
 
@@ -842,7 +845,9 @@ def test_a_recount_clears_the_quantity_that_was_booked(held):
         return item.sku
 
     def bind(action, kind):
-        return Policy(app, "buy:k").bind(buy, pb.Declaration(action=action, kind=kind, payload='"k"'))
+        rules = supplied(app, seat, "k") if action == "seat" else None
+        declared = pb.Declaration(action=action, kind=kind, payload='"k"', rules=rules)
+        return Policy(app, Compiler(app.specification), "buy:k").bind(buy, declared)
 
     async def scenario(desk):
         desk.pending += [
@@ -1257,8 +1262,8 @@ def test_random_cuts_against_one_queue(seed):
                 if random.random() < 0.2:
                     allocated.remove(name)
                     desk.withdraw(name)
-                    for account, n in takes_of[name]:
-                        serial.post(account, UNIT, -n, 0, t)
+                    for balance, n in takes_of[name]:
+                        serial.post(balance, UNIT, -n, 0, t)
             for i in range(random.randrange(4)):
                 kind = random.choice("123")
                 name, units = f"{kind}{t:02}{i}", [random.randrange(20 if kind > "1" else 5) for _ in pools]
@@ -1278,7 +1283,7 @@ def test_random_cuts_against_one_queue(seed):
                     desk.ask(name, lambda takes=takes: takes, **line)
                     rows = request(name, takes, wait=True, settles_on="done", **line)
                 load(serial, name, rows)
-                takes_of[name] = [(pool.id("k"), n) for pool, n in zip(pools, units, strict=True) if n]
+                takes_of[name] = [(account(pool.name, "k"), n) for pool, n in zip(pools, units, strict=True) if n]
             for name in sorted(held - fresh):
                 if random.random() < 0.4:
                     held.remove(name)

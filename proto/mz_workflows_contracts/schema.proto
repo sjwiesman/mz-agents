@@ -1,0 +1,55 @@
+syntax = "proto3";
+package mz_workflows_contracts;
+
+// The structure of a JSON value. docs/contracts.md defines the canonical text of each kind.
+message Schema {
+  Type root = 1;
+  // Sorted by name. A type refers to these with ref, also from inside itself.
+  repeated Definition definitions = 2;
+}
+message Definition { string name = 1; Type type = 2; }
+message Type {
+  enum Scalar {
+    SCALAR_UNSPECIFIED = 0;
+    // Any canonical value.
+    JSON = 1;
+    NULL = 2;
+    BOOLEAN = 3;
+    // A finite binary64 number. Its text always has a point or an exponent.
+    NUMBER = 4;
+    // Text such as "1.00". The scale is part of the value.
+    DECIMAL = 5;
+    // Text in UTC such as "2026-12-24T09:30:00Z".
+    TIMESTAMP = 6;
+  }
+  oneof kind {
+    Scalar scalar = 1;
+    Integer integer = 2;
+    Text text = 3;
+    Literal literal = 4;
+    List list = 5;
+    Tuple tuple = 6;
+    Map map = 7;
+    Record record = 8;
+    Union union = 9;
+    string ref = 10;
+  }
+}
+message Integer { optional int64 minimum = 1; optional int64 maximum = 2; }
+// Lengths of text count Unicode code points.
+message Text { uint32 min_length = 1; optional uint32 max_length = 2; }
+// Each value is the canonical JSON of a scalar, such as "\"paid\"" or "1". Sorted.
+message Literal { repeated string values = 1; }
+message List { Type item = 1; uint32 min_length = 2; optional uint32 max_length = 3; }
+message Tuple { repeated Type items = 1; }
+// The key type allows only text.
+message Map { Type key = 1; Type value = 2; uint32 min_length = 3; optional uint32 max_length = 4; }
+// A value has exactly these fields, under their names on the wire. Sorted by name.
+message Record { repeated Field fields = 1; }
+message Field { string name = 1; Type type = 2; }
+// A value matches at least one option. It does not say which.
+message Union { repeated Type options = 1; }
+
+// How a target names the resource that it changes. No fields means the target itself, one field
+// means the value of that field, and more are joined in this order.
+message Identity { repeated string fields = 1; }

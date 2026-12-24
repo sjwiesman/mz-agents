@@ -81,7 +81,11 @@ def held(demo: Demo, trip_id: str) -> dict[str, str]:
 
 async def finished(demo: Demo, *trips: str) -> dict:
     """Wait until each run ended after the last answer it asked for."""
-    waiting = "SELECT 1 FROM operation_history WHERE action = 'ask' AND subkey NOT IN (SELECT id FROM app.answers)"
+    waiting = """
+        SELECT 1 FROM operation_history
+        WHERE action = 'ask'
+        AND (target::jsonb ->> 'trip') || '/' || (target::jsonb ->> 'name') NOT IN (SELECT id FROM app.answers)
+    """
     while True:
         await demo.drain.wait()
         if not demo.rows(waiting):

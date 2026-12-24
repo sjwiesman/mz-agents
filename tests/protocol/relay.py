@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.runtime.inputs import AssignmentId, Evaluation
+from mz_workflows.runtime.rules import Compiler
 from mz_workflows.runtime.stream import Stream
 from mz_workflows.sdk.worker import evaluate
 
@@ -18,7 +19,7 @@ class Relay:
         self.db = db or AsyncMock()
         if db is None:
             self.db.peek.return_value = []
-        self.stream = Stream(self.db, app, self.job, self.events)
+        self.stream = Stream(self.db, app, Compiler(app.specification), self.job, self.events)
         self.facts = []
         self.rows = []
 

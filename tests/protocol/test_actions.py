@@ -11,6 +11,7 @@ from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.codec import Update
 from mz_workflows.runtime.evidence import Policy
+from mz_workflows.runtime.rules import Compiler
 from mz_workflows.sdk.worker import evaluate, inquire, perform
 from tests.protocol.relay import Relay
 
@@ -23,7 +24,7 @@ def test_grants_and_handler_types():
     app = App("grants")
     commands = app.view("app.commands", "id", Command)
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def provision(name: str) -> int:
         return len(name)
 
@@ -52,7 +53,7 @@ def test_grants_and_handler_types():
 
     fn = app.workflow(over=commands, maintain=[provision])(root)
     job = pb.Invoke(fn="root", owner="root:a", args='{"name":"a"}')
-    policy = Policy(app, job.owner)
+    policy = Policy(app, Compiler(app.specification), job.owner)
     with pytest.raises(ProtocolError, match="lifecycle"):
         policy.bind(fn, pb.Declaration(action="provision", kind="commit", payload='"a"'))
     with pytest.raises(ProtocolError, match="promotion"):
@@ -69,7 +70,7 @@ def test_lifecycle_bound_receipt():
     app = App("grants")
     commands = app.view("app.commands", "id", Command)
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def provision(name: str) -> int:
         return len(name)
 
@@ -101,8 +102,13 @@ def test_saga_provenance_and_refusal():
     commands = app.view("app.commands", "id", Command)
     calls = []
     shared = app.pool("shared", limit=10, window=timedelta(seconds=1))
+    quoted = []
 
-    @app.action(key=str, rules=lambda name: [shared.take(name, len(name))])
+    def rules(name: str):
+        quoted.append(name)
+        yield shared.take(name, len(name))
+
+    @app.action(key="self", rules=rules)
     async def provision(name: str) -> int:
         return len(name)
 
@@ -134,6 +140,8 @@ def test_saga_provenance_and_refusal():
     # The inverse is charged for the original target, on a balance the forward actions never touch.
     held = [(t.name, t.units) for v in relay.values("rule") for t in v.policy.terms if t.event == "held"]
     assert held == [("shared/abc", 3), ("shared/3", 1), ("release:shared/abc", 3)]
+    # The compensation carries no rules, and nothing evaluates the policy again for it.
+    assert quoted == ["abc", "3"]
     request = pb.Act(operation="undo", owner=job.owner, key="a", action=inverse.name, target=inverse.target)
     assert asyncio.run(perform(app, pb.Frame(act=request))).result == "null"
     assert calls == [(ActionCtx("undo", job.owner, "abc"), 3)]
@@ -143,7 +151,7 @@ def test_body_exception_does_not_start_compensation():
     app = App("commands")
     commands = app.view("app.commands", "id", Command)
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def reserve(name: str) -> str:
         return name
 
@@ -170,7 +178,7 @@ def test_what_a_handler_can_say_about_an_outcome():
     app = App("outcomes")
     said: list = []
 
-    @app.action(key=str, timeout=timedelta(milliseconds=20))
+    @app.action(key="self", timeout=timedelta(milliseconds=20))
     async def book(load: str) -> str:
         return await said.pop()()
 
@@ -206,7 +214,7 @@ def test_a_workflow_pauses_on_an_unknown_outcome_it_does_not_catch(caught):
     app = App("pause")
     source = app.view("app.commands", "id", Command)
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def book(load: str) -> str:
         return load
 

@@ -41,7 +41,7 @@ unpaid = app.view("billing.unpaid_invoices", "invoice_id", Invoice)
 policy = app.view("billing.dunning_policy", "policy_id", Policy)
 
 
-@app.action(key=lambda reminder: f"{reminder.invoice_id}/{reminder.number}")
+@app.action(key=("invoice_id", "number"))
 async def send_reminder(reminder: Reminder) -> None:
     print(
         f"{reminder.invoice_id} reminder {reminder.number} for {reminder.customer_id}, "
@@ -49,7 +49,7 @@ async def send_reminder(reminder: Reminder) -> None:
     )
 
 
-@app.action(key=lambda hold: hold.invoice_id)
+@app.action(key="invoice_id")
 async def suspend(hold: Suspension) -> Suspension:
     print(f"Place a hold on {hold.customer_id} for {hold.invoice_id}")
     return hold

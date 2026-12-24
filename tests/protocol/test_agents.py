@@ -40,7 +40,7 @@ def play(replies, limits=None, output=Answer):
     script = Scripted(replies)
     model = app.model("model", script)
 
-    @app.action(key=lambda r: r.ticket)
+    @app.action(key="ticket")
     async def refund(r: Refund) -> str:
         return "paid"
 
@@ -189,7 +189,7 @@ def test_what_the_model_hears_about_an_action(outcome, tool, told):
     script = Scripted([call(tool), DONE])
     model = app.model("model", script)
 
-    @app.action(key=lambda r: r.ticket)
+    @app.action(key="ticket")
     async def refund(r: Refund) -> str:
         return "paid"
 
@@ -248,7 +248,7 @@ def test_what_the_model_hears_about_an_action(outcome, tool, told):
 def test_an_unknown_commit_holds_back_the_next_one():
     app = App("agent")
 
-    @app.action(key=lambda r: r.ticket)
+    @app.action(key="ticket")
     async def refund(r: Refund) -> str:
         return "paid"
 
@@ -278,11 +278,11 @@ def test_registration():
     tickets = app.view("app.tickets", "id", Ticket)
     model = app.model("model", Scripted([DONE]))
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def pay(ticket: str) -> str:
         return ticket
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def other(ticket: str) -> str:
         return ticket
 

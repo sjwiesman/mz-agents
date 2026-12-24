@@ -28,7 +28,7 @@ async def available(sku: str) -> int:
 inventory = app.pool("stock", over=available)
 
 
-@app.action(key=lambda order: order.order_id)
+@app.action(key="order_id")
 async def purchase(order: Order) -> str:
     if warehouse[order.sku] < order.units:
         raise EffectFailed("insufficient warehouse stock")

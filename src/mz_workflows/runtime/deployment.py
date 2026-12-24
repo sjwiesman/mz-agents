@@ -8,9 +8,9 @@ import psycopg
 
 from mz_workflows.runtime.install import adapter
 from mz_workflows.sdk.app import App
-from mz_workflows.sdk.rules import UNIT, fact
 
 from .codec import Change, Update
+from .rules import UNIT, account, fact
 from .server import ROOT
 
 
@@ -77,7 +77,8 @@ def registration(app: App) -> Iterator[Change]:
     for pool in app.pools.values():
         for measure, field in (("limit", pool.limit), ("price", pool.price)):
             if pool.over and isinstance(field, str):
-                yield "pools", Update(pool.over.name, (measure, pool.id(""), fact(pool.over.name, field, "")))
+                prefixes = account(pool.name, ""), fact(pool.over.name, field, "")
+                yield "pools", Update(pool.over.name, (measure, *prefixes))
     for name, count in app.samplers.items():
         yield "sample_sources", Update(name, count.name)
     for name, items, _, limit in app.finalizers():

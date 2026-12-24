@@ -21,7 +21,7 @@ app = App("reviews-1")
 inbox = app.view("app.inbox", "ticket", Assignment)
 
 
-@app.action(key=lambda task: f"{task.ticket}/{task.generation}")
+@app.action(key=("ticket", "generation"))
 async def notify(op: ActionCtx, target: Reminder) -> str:
     return f"sent/{op.key}"
 

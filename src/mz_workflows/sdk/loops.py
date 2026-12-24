@@ -69,7 +69,7 @@ def signature(body: Callable) -> tuple[TypeAdapter, TypeAdapter]:
         or any(p.kind != p.POSITIONAL_OR_KEYWORD or p.default is not p.empty for p in params)
     ):
         raise ValueError("expected a named async loop(ctx, i, state, inputs) without captured variables")
-    hints = get_type_hints(target)
+    hints = get_type_hints(target, include_extras=True)
     return TypeAdapter(hints[params[2].name]), TypeAdapter(hints[params[3].name])
 
 

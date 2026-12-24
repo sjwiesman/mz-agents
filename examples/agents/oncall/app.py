@@ -52,12 +52,12 @@ model = app.model("model", provider.adapter(reply))
 out_of_service = app.pool("out_of_service", over=clusters, limit="may_drain")
 
 
-@app.allocation(key=lambda drain: drain.host)
+@app.allocation(key="host")
 def permit(drain: Drain):
     yield out_of_service.take(drain.cluster, 1)
 
 
-@app.action(key=lambda drain: drain.host)
+@app.action(key="host")
 async def drain(target: Drain) -> Drain:
     print("Drain", target.host)
     return target
@@ -68,7 +68,7 @@ async def restore(target: Drain) -> None:
     print("Restore", target.host)
 
 
-@app.action(key=lambda page: page.host)
+@app.action(key="host")
 async def page(target: Page) -> str:
     print("Page someone about", target.host, target.summary)
     return target.host

@@ -15,7 +15,7 @@ def booking(name: str):
     app = App(name)
     log = []
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def hold(target: str) -> str:
         log.append(f"hold {target}")
         return target
@@ -24,7 +24,7 @@ def booking(name: str):
     async def release(receipt: str) -> None:
         log.append(f"release {receipt}")
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def book(target: str) -> str:
         log.append(f"book {target}")
         if target == "full":
@@ -211,7 +211,7 @@ def test_allocation_inside_a_compute(mz):
         orders = app.view("app.orders", "id", Request)
         pool = app.pool("stock", over=app.view("app.stock", "sku", Stock), limit="units")
 
-        @app.allocation(key=lambda r: r.order)
+        @app.allocation(key="order")
         def reserve(r: Reservation):
             yield pool.take("box", r.units)
 

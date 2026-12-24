@@ -55,7 +55,7 @@ def one_request(turn: Turn):
 model = app.model("model", provider.adapter(reply), rules=one_request)
 
 
-@app.action(key=str)
+@app.action(key="self")
 async def block(shipment: str) -> str:
     print("Block dispatch", shipment)
     return shipment
@@ -105,7 +105,7 @@ dispatcher = app.agent(
 )
 
 
-@app.action(key=lambda job: job.case_id)
+@app.action(key="case_id")
 async def assign(job: Job) -> Job:
     print("Assign corrective work", job)
     return job

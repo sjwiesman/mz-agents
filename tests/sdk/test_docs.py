@@ -88,19 +88,19 @@ SHOP = {
     "blocked": 'blocked = app.counter("blocked")',
     "one_call": "def one_call(currency: str) -> Iterator[Any]:\n    yield tokens.take(currency, 1)\n",
     "turn_rules": "def turn_rules(turn: Turn) -> Iterator[Any]:\n    yield tokens.take(turn.account, 1)\n",
-    "reserve": "@app.allocation(key=lambda o: o.id)\ndef reserve(o: Order):\n    yield stock.take(o.sku, 1)\n",
-    "hold": "@app.action(key=str)\nasync def hold(o: str) -> str:\n    return o\n"
+    "reserve": "@app.allocation(key='id')\ndef reserve(o: Order):\n    yield stock.take(o.sku, 1)\n",
+    "hold": "@app.action(key='self')\nasync def hold(o: str) -> str:\n    return o\n"
     "@hold.undo\nasync def unhold(receipt: str) -> None: pass\n",
-    "hold_dock": "@app.allocation(key=lambda o: o.id)\ndef hold_dock(o: Order):\n    yield stock.take(o.sku, 1)\n",
-    "send_reminder": "@app.action(key=str)\nasync def send_reminder(o: str) -> str:\n    return o\n",
-    "ship": "@app.action(key=lambda o: o.id)\nasync def ship(o: Order) -> str:\n    return o.id\n",
-    "purchase": "@app.action(key=lambda p: p.part)\nasync def purchase(p: Purchase) -> str:\n    return p.part\n",
-    "charge": "@app.action(key=str)\nasync def charge(o: str) -> str:\n    return o\n"
+    "hold_dock": "@app.allocation(key='id')\ndef hold_dock(o: Order):\n    yield stock.take(o.sku, 1)\n",
+    "send_reminder": "@app.action(key='self')\nasync def send_reminder(o: str) -> str:\n    return o\n",
+    "ship": "@app.action(key='id')\nasync def ship(o: Order) -> str:\n    return o.id\n",
+    "purchase": "@app.action(key='part')\nasync def purchase(p: Purchase) -> str:\n    return p.part\n",
+    "charge": "@app.action(key='self')\nasync def charge(o: str) -> str:\n    return o\n"
     "@charge.compensate\nasync def refund(receipt: str) -> None: pass\n",
-    "send": "@app.action(key=str)\nasync def send(o: str) -> str:\n    return o\n"
+    "send": "@app.action(key='self')\nasync def send(o: str) -> str:\n    return o\n"
     "@send.compensate\nasync def recall(receipt: str) -> None: pass\n",
-    "book_van": "@app.action(key=lambda b: b.id)\nasync def book_van(b: Booking) -> str:\n    return b.id\n",
-    "tender": "@app.action(key=lambda t: t.load)\nasync def tender(t: Tender) -> str:\n    return t.load\n",
+    "book_van": "@app.action(key='id')\nasync def book_van(b: Booking) -> str:\n    return b.id\n",
+    "tender": "@app.action(key='load')\nasync def tender(t: Tender) -> str:\n    return t.load\n",
     "exchange_rate": "@app.observable()\nasync def exchange_rate(currency: str) -> int:\n    return 1\n",
     "received": "@app.compute()\nasync def received(ctx: Ctx, order: str, units: int) -> bool:\n    return True\n",
     "add_page": "@app.loop()\nasync def add_page(ctx: Ctx, i: int, s: int, job: str) -> Iteration[int]:\n"
@@ -114,11 +114,9 @@ STUB_BODY = "invalid-implicit-return-in-function-with-stub-body"
 
 # These describe a reader of their own, or say the same thing about different things.
 LOCAL = {
-    "App.tool": {
-        "reserve": "@app.allocation(key=lambda s: s.dock)\ndef reserve(s: Slot):\n    yield seats.take(s.dock, 1)\n"
-    },
+    "App.tool": {"reserve": "@app.allocation(key='dock')\ndef reserve(s: Slot):\n    yield seats.take(s.dock, 1)\n"},
     "App.agent": {
-        "reserve": "@app.allocation(key=lambda s: s.dock)\ndef reserve(s: Slot):\n    yield seats.take(s.dock, 1)\n",
+        "reserve": "@app.allocation(key='dock')\ndef reserve(s: Slot):\n    yield seats.take(s.dock, 1)\n",
         "hold_dock": "@app.tool(maintain=[reserve])\nasync def hold_dock(ctx: Ctx, dock: str) -> str:\n"
         '    """Hold a dock."""\n'
         "    await ctx.maintain(reserve, Slot(load=dock, dock=dock))\n    return dock\n",
@@ -252,7 +250,7 @@ def one(*rules):
 
 
 def test_a_hold_needs_an_undo_handler(app):
-    @app.action(key=str)
+    @app.action(key="self")
     async def book(room: str) -> str:
         return room
 
@@ -318,6 +316,6 @@ def test_a_comparison_cannot_be_used_in_an_if(app):
 def test_an_action_takes_one_target(app):
     with pytest.raises(ValueError):
 
-        @app.action(key=str)
+        @app.action(key="self")
         async def book(ctx: ActionCtx, room: str, night: str) -> str:
             return room

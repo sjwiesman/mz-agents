@@ -10,8 +10,10 @@ from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
 from mz_workflows.runtime.evidence import Policy
 from mz_workflows.runtime.inputs import MAINTAIN, StockInput
+from mz_workflows.runtime.rules import POST, Compiled, Compiler
 from mz_workflows.sdk.app import encode
-from mz_workflows.sdk.rules import MOST, POST, Compiled
+from mz_workflows_contracts.application import MAX_NUMBER
+from tests.rules import policy, request as supplied
 
 
 class Limit(BaseModel):
@@ -19,8 +21,9 @@ class Limit(BaseModel):
     label: str
 
 
-def taken(policy: Compiled) -> dict[str, int]:
-    return {t.name: t.units for t in policy.terms if t.part == POST}
+def taken(compiled: Compiled | None) -> dict[str, int]:
+    assert compiled
+    return {t.name: t.units for t in compiled.terms if t.part == POST}
 
 
 def test_allocation_rules():
@@ -36,15 +39,15 @@ def test_allocation_rules():
         stock.take("a", True)
     rules: list = []
 
-    @app.allocation(key=str)
+    @app.allocation(key="self")
     def request(n: int):
         yield from rules
 
     for invalid, message in (
         ([], "empty"),
         ([foreign.take("a", 1)], "unknown pool"),
-        ([stock.take("a", MOST + 1)], "at most"),
-        ([stock.take("a", MOST), stock.take("a", 1)], "at most"),
+        ([stock.take("a", MAX_NUMBER + 1)], "at most"),
+        ([stock.take("a", MAX_NUMBER), stock.take("a", 1)], "at most"),
         ([stock.add("a", 1)], None),
         ([drawers.take("a", 1)], None),
         ([seen.add("a")], None),
@@ -53,9 +56,9 @@ def test_allocation_rules():
     ):
         rules[:] = invalid
         with pytest.raises(ValueError, match=message):
-            app.allocation_policy(request, 1)
+            policy(app, request, 1)
     rules[:] = [stock.take("a", 2), stock.take("a", 2)]
-    assert taken(app.allocation_policy(request, 1)) == {"stock/a": 4}
+    assert taken(policy(app, request, 1)) == {"stock/a": 4}
     with pytest.raises(ValueError):
         request.undo(lambda _: None)
 
@@ -70,7 +73,7 @@ def test_only_an_allocation_can_use_a_sampled_pool():
 
     stock = app.pool("stock", over=count)
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def buy(n: int) -> int:
         return n
 
@@ -84,8 +87,8 @@ def test_only_an_allocation_can_use_a_sampled_pool():
         return ""
 
     # A line of zero units still needs the count, because its test reads it.
-    declared = pb.Declaration(action="take", kind="commit", payload="2")
-    bound = Policy(app, "go:k").bind(go, declared)
+    declared = pb.Declaration(action="take", kind="commit", payload="2", rules=supplied(app, take, 2))
+    bound = Policy(app, Compiler(app.specification), "go:k").bind(go, declared)
     assert [(row.pool, row.key) for row in bound.stock] == [("stock", "a"), ("stock", "b")]
 
     for number, rule in enumerate((wait_for(stock.left("a") >= 1), stock.add("a", 1))):
@@ -96,7 +99,7 @@ def test_only_an_allocation_can_use_a_sampled_pool():
         ask.__name__ = f"ask{number}"
         call = app.observable(rules=lambda key, rule=rule: [rule])(ask)
         with pytest.raises(ValueError, match="only an allocation"):
-            app.call_policy(call, "k")
+            policy(app, call, "k")
 
 
 def test_local_grants_and_guard_coverage():
@@ -106,7 +109,7 @@ def test_local_grants_and_guard_coverage():
 
     quoted = []
 
-    @app.allocation(key=lambda item: item.label)
+    @app.allocation(key="label")
     def hold(item: Limit):
         quoted.append(item.units)
         yield stock.take("warehouse", item.units)
@@ -131,22 +134,24 @@ def test_local_grants_and_guard_coverage():
     with pytest.raises(ValueError, match="expiring"):
         app.workflow(over=source, uses=[cost], commit=[hold])(decide)
 
-    policy = Policy(app, "take:A")
-    target = encode(hold.payload, Limit(label="A", units=4))
-    req = pb.Declaration(action="hold", kind="maintain", payload=target)
-    [(kind, rules)] = policy.bind(take, req).policies
+    grants = Policy(app, Compiler(app.specification), "take:A")
+
+    def declare(units: int) -> pb.Declaration:
+        target = Limit(label="A", units=units)
+        rules = supplied(app, hold, target)
+        return pb.Declaration(action="hold", kind="maintain", payload=encode(hold.payload, target), rules=rules)
+
+    req, smaller = declare(4), declare(3)
+    assert quoted == [4, 3]
+    [(kind, rules)] = grants.bind(take, req).policies
     assert (kind, taken(rules)) == (MAINTAIN, {"stock/warehouse": 4})
-    same = pb.Declaration.FromString(req.SerializeToString())
-    assert quoted == [4]
-    other = Policy(app, "take:A")
-    other.bind(take, same)
-    same.payload = encode(hold.payload, Limit(label="A", units=3))
-    [(_, rules)] = policy.bind(take, same).policies
+    [(_, rules)] = grants.bind(take, smaller).policies
     assert taken(rules) == {"stock/warehouse": 3}
-    assert quoted == [4, 4, 3]
+    # The runtime compiles what the worker sent and never evaluates the policy itself.
+    assert quoted == [4, 3]
     req.kind = "commit"
     with pytest.raises(ProtocolError, match="lifecycle"):
-        policy.bind(take, req)
+        grants.bind(take, req)
 
 
 def test_inverse_cannot_be_granted_as_an_allocation():
@@ -154,7 +159,7 @@ def test_inverse_cannot_be_granted_as_an_allocation():
     source = app.view("app.quota", "id", Limit)
     quota = app.pool("quota", over=source, limit="units")
 
-    @app.allocation(key=str)
+    @app.allocation(key="self")
     def take(key: str):
         yield quota.take(key, 1)
 
@@ -194,7 +199,7 @@ def test_sample_contracts():
     with pytest.raises(ValueError, match="no other options"):
         app.pool("c", over=balance, limit="units")
 
-    @app.action(key=lambda item: item.label)
+    @app.action(key="label")
     async def apply(item: Limit) -> str:
         return item.label
 
@@ -204,17 +209,17 @@ def test_sample_contracts():
 
     assert reserve.key is apply.key
     assert app.applications() == [("reserve", "apply")]
-    assert taken(app.allocation_policy(reserve, Limit(units=2, label="a"))) == {"cap/a": 2}
+    assert taken(policy(app, reserve, Limit(units=2, label="a"))) == {"cap/a": 2}
     assert StockInput._fields == ("resource", "target", "pool", "key", "provider")
 
-    @app.allocation(key=str)
+    @app.allocation(key="self")
     def unpaired(item: str):
         yield cap.take(item, 1)
 
     with pytest.raises(ValueError, match="require applied_by"):
-        app.allocation_policy(unpaired, "a")
+        policy(app, unpaired, "a")
     with pytest.raises(ValueError, match="no separate key"):
-        app.allocation(key=str, applied_by=apply)
+        app.allocation(key="self", applied_by=apply)
 
     def duplicate(item: Limit):
         yield cap.take(item.label, item.units)

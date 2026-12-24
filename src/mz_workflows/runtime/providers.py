@@ -12,7 +12,7 @@ from mz_workflows import App
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError, decode
 from mz_workflows.sdk.app import encode
-from mz_workflows.sdk.rules import MOST
+from mz_workflows_contracts.application import MAX_NUMBER
 
 from .codec import Change, Update
 from .inputs import (
@@ -127,7 +127,7 @@ async def deliver(socket: ServerConnection, app: App, events: asyncio.Queue, job
         raise ProtocolError(f"provider {name} needs a definitive reply")
     if kind == SAMPLE:
         # A count that rules cannot use is no count at all.
-        return Settlement(job.id, count if ok and abs(count := int(result)) <= MOST else -1)
+        return Settlement(job.id, count if ok and abs(count := int(result)) <= MAX_NUMBER else -1)
     return Settlement(job.id, ProviderReply(DONE if ok else REFUSED, result, usage))
 
 

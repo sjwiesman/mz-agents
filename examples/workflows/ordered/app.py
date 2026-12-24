@@ -19,7 +19,7 @@ parcels = app.view("app.parcels", "parcel", Parcel)
 scans = app.view("app.scans", "scan_id", Scan)
 
 
-@app.action(key=lambda scan: f"{scan.parcel}/{scan.ordinal}")
+@app.action(key=("parcel", "ordinal"))
 async def deliver(op: ActionCtx, target: Scan) -> int:
     print(f"Archived {op.key} at {target.location}")
     return target.ordinal

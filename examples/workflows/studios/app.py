@@ -14,7 +14,7 @@ app = App("studios-1")
 winners = app.view("app.winners", "studio", Allocation, readiness="app.coverage")
 
 
-@app.action(key=lambda allocation: allocation.studio)
+@app.action(key="studio")
 async def reserve(target: Allocation) -> str:
     return target.team
 

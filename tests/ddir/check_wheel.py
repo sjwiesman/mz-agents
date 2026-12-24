@@ -11,6 +11,9 @@ with TemporaryDirectory() as directory:
     with ZipFile(sys.argv[1]) as wheel:
         wheel.extractall(package)
     sys.path.insert(0, directory)
+    import mz_workflows_contracts
+
+    assert Path(mz_workflows_contracts.__path__[0]) == package / "mz_workflows_contracts"
     from mz_workflows.runtime import engine, programs, waits
 
     assert package / root == programs.DDP_ROOT

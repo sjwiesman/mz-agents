@@ -2,6 +2,7 @@ import asyncio
 import json
 from datetime import timedelta
 from decimal import Decimal
+from typing import Literal
 
 import pytest
 from pydantic import BaseModel, TypeAdapter
@@ -108,7 +109,7 @@ def test_nested_helpers_cannot_declare_writes() -> None:
     app = App("test")
     view = app.view("a.v", "id", Row)
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def forbidden(target: str) -> str:
         return "sent"
 
@@ -129,11 +130,15 @@ def test_nested_helpers_cannot_declare_writes() -> None:
 
 
 def test_suspension_evidence():
+    class Setting(BaseModel):
+        name: Literal["same"]
+        value: str
+
     app = App("effects")
     driver = app.view("a.v", "id", Row)
 
-    @app.action(key=lambda value: "same")
-    async def set_value(target: str) -> str:
+    @app.action(key="name")
+    async def set_value(target: Setting) -> str:
         return "ok"
 
     @set_value.undo
@@ -142,13 +147,14 @@ def test_suspension_evidence():
 
     @app.workflow(over=driver, maintain=[set_value])
     async def root(ctx: Ctx, row: Row) -> str:
-        return await ctx.maintain(set_value, "value")
+        return await ctx.maintain(set_value, Setting(name="same", value="value"))
 
     app.workflow(over=driver, maintain=[set_value])(second_root)
 
     invoke = pb.Invoke(fn="root", owner="root:x", args='{"qty":1}')
     relay = Relay(app, invoke, epoch=42)
     asyncio.run(relay.run())
+    assert [intent.request.key for intent in relay.values("intent")] == ["same"]
     assert relay.values("use") == [((1, 1), (1, 0, "", 0, ""))]
     assert relay.facts[-1].end.suspended
     assert list(relay.facts[1].fetch.effects) == [1]
@@ -237,7 +243,7 @@ def test_policy_validation_and_timeout():
     from mz_workflows.sdk.worker import call_provider
 
     with pytest.raises(ValueError):
-        App("test").action(key=str, timeout=timedelta(milliseconds=0))
+        App("test").action(key="self", timeout=timedelta(milliseconds=0))
     with pytest.raises(ValueError):
         App("test").observable(timeout=timedelta(microseconds=1))
     with pytest.raises(ValueError):

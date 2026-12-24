@@ -16,6 +16,16 @@ class Order(BaseModel):
     zone: str
 
 
+class Load(BaseModel):
+    order: str
+    carrier: str
+
+
+class Leg(BaseModel):
+    order: str
+    item: str
+
+
 async def until(demo, query, expected):
     async with asyncio.timeout(20):
         while (rows := demo.rows(query)) != expected:
@@ -29,23 +39,23 @@ def booking(sent, *, lost=("West",)):
     source = app.view("app.orders", "id", Order)
     booked = app.counter("booked")
 
-    def once(load: tuple[str, str]):
-        yield require(booked.count(load[0]) <= 0)
-        yield booked.add(load[0], when="done")
+    def once(load: Load):
+        yield require(booked.count(load.order) <= 0)
+        yield booked.add(load.order, when="done")
 
-    @app.action(key=lambda load: "/".join(load), rules=once, timeout=timedelta(milliseconds=200))
-    async def book(load: tuple[str, str]) -> str:
-        sent.append(load[1])
-        if load[1] in lost:
+    @app.action(key=("order", "carrier"), rules=once, timeout=timedelta(milliseconds=200))
+    async def book(load: Load) -> str:
+        sent.append(load.carrier)
+        if load.carrier in lost:
             await asyncio.sleep(5)
-        return f"truck from {load[1]}"
+        return f"truck from {load.carrier}"
 
     @app.workflow(over=source, commit=[book])
     async def ship(ctx: Ctx, order: Order) -> str:
         try:
-            return await ctx.commit(book, (order.id, order.zone))
+            return await ctx.commit(book, Load(order=order.id, carrier=order.zone))
         except EffectFailed as failed:
-            return f"{failed}, then {await ctx.commit(book, (order.id, 'East'))}"
+            return f"{failed}, then {await ctx.commit(book, Load(order=order.id, carrier='East'))}"
 
     return app, book
 
@@ -94,7 +104,7 @@ def test_a_lookup_settles_it_without_a_person(mz):
         app, book = booking(sent)
 
         @book.lookup(every=timedelta(milliseconds=300))
-        async def find(ctx: ActionCtx, load: tuple[str, str]) -> str:
+        async def find(ctx: ActionCtx, load: Load) -> str:
             asked.append(ctx.id)
             if len(asked) < 3:
                 raise EffectUnknown("not in the list yet")
@@ -121,7 +131,7 @@ def test_a_lost_undo_waits_for_a_person(mz):
         app, calls = App("undo"), []
         source = app.view("app.orders", "id", Order)
 
-        @app.action(key=str)
+        @app.action(key="self")
         async def hold(zone: str) -> str:
             calls.append("hold")
             return zone
@@ -159,9 +169,9 @@ def test_a_rule_that_refuses_a_booking_says_why(mz):
 
         @app.workflow(over=app.views["app.orders"], commit=[book])
         async def again(ctx: Ctx, order: Order) -> str:
-            await ctx.commit(book, (order.id, order.zone))
+            await ctx.commit(book, Load(order=order.id, carrier=order.zone))
             try:
-                return await ctx.commit(book, (order.id, "North"))
+                return await ctx.commit(book, Load(order=order.id, carrier="North"))
             except EffectFailed as failed:
                 return str(failed)
 
@@ -177,12 +187,12 @@ def test_a_saga_stops_until_each_outcome_is_known(mz):
         app, calls = App("trip"), []
         source = app.view("app.orders", "id", Order)
 
-        @app.action(key="/".join)
-        async def reserve(leg: tuple[str, str]) -> str:
-            calls.append(leg[1])
-            if leg[1] == "room":
+        @app.action(key=("order", "item"))
+        async def reserve(leg: Leg) -> str:
+            calls.append(leg.item)
+            if leg.item == "room":
                 raise ConnectionError
-            return leg[1]
+            return leg.item
 
         @reserve.compensate
         async def cancel(receipt: str) -> None:
@@ -191,9 +201,9 @@ def test_a_saga_stops_until_each_outcome_is_known(mz):
 
         @app.saga(over=source, actions=[reserve])
         async def book(saga: Saga, order: Order) -> str:
-            await saga.commit(reserve, (order.id, "rail"))
+            await saga.commit(reserve, Leg(order=order.id, item="rail"))
             try:
-                await saga.commit(reserve, (order.id, "room"))
+                await saga.commit(reserve, Leg(order=order.id, item="room"))
             except Exception:  # noqa: BLE001
                 calls.append("swallowed")
             return "booked"

@@ -173,7 +173,7 @@ def test_saga_grants_stay_internal_and_reject_duplicate_resources():
     app = App("permissions")
     commands = app.view("app.commands", "id", Command)
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def take(name: str) -> str:
         return name
 
@@ -220,7 +220,7 @@ def test_reject_skipping_an_earned_inverse():
     app = App("order")
     commands = app.view("app.commands", "id", Command)
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def take(name: str) -> str:
         return name
 
@@ -270,7 +270,7 @@ def test_a_pause_needs_an_unknown_outcome(outcome):
     app = App("pause")
     orders = app.view("app.orders", "id", Row)
 
-    @app.action(key=str)
+    @app.action(key="self")
     async def take(name: str) -> str:
         return name
 

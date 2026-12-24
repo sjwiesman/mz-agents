@@ -1,6 +1,6 @@
 # Pinned function evaluation
 
-This branch uses version 4 of the [worker protocol](../proto/mz_workflows/protocol/runtime.proto). Upgrade the runtime and workers together. The [SQL reference](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/docs/protocol.md) documents the earlier protocol.
+This branch uses version 5 of the [worker protocol](../proto/mz_workflows/protocol/runtime.proto). Upgrade the runtime and workers together. The [SQL reference](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/docs/protocol.md) documents the earlier protocol.
 
 Use a trusted local worker. Application code must be deterministic. The protocol can verify granted access and the structure of the supplied evidence. It cannot prove that arbitrary code computed its answer correctly.
 
@@ -22,18 +22,29 @@ An `Invoke` supplies the owner, function and arguments. The worker runs that que
 | `reread` | Use a previous read ID from this call again at a new position. |
 | `lookup` | Ask a registered child question. The runtime supplies an occurrence reference. A hit also supplies the result. On a miss the next facts execute under the new child grant. |
 | `repeat` | Cite an earlier child reference from the same caller. DDIR verifies its first use and resolves the dependency. |
-| `declare` | Declare a lifecycle, action and target once. The fact ordinal is the declaration ID. |
-| `fetch` for a group | Ask for receipts by declaration ID and observations by name and arguments. The response preserves order within each list. |
-| `compensate` | Name an earned forward declaration. The runtime derives the inverse target from the pinned receipt. This fact's ordinal names the new declaration. |
-| `end` | Return a value or a final decision, or report a suspension. Retire the current grant and resume its caller. |
+| `declare` | Declare a lifecycle, action and target once, with the [rules](#rules) of the request. The fact ordinal is the declaration ID. |
+| `fetch` for a group | Ask for receipts by declaration ID and observations by name, arguments and rules. The response preserves order within each list. |
+| `compensate` | Name an earned forward declaration. The runtime derives the inverse target from the pinned receipt and the rules from that declaration. This fact's ordinal names the new declaration. |
+| `end` | Return a value or a final decision with its rules, or report a suspension. Retire the current grant and resume its caller. |
 
 For example, a root asks for a price, the child reads West and returns 4, and the root uses the same child again. The five facts are a lookup, a fetch, the child's return, a repeat and the root's return of 8. A single `Finish(count=5)` completes the entire invocation. Before finish neither the child nor the root is available for reuse.
 
-The [relay](../src/mz_workflows/runtime/stream.py) checks access before serving data or calling application policy. It validates canonical values against the registered schemas. Resource identity, charges, allocations and operation provenance come from trusted code and pinned data. Application values remain JSON. The engine uses the same fixed records for every deployment.
+The [relay](../src/mz_workflows/runtime/stream.py) checks access before serving data or looking at rules. It validates canonical values against the registered schemas. It derives resource identity and operation provenance itself. The worker supplies the rules, which say what a request takes. Application values remain JSON. The engine uses the same fixed records for every deployment.
 
 A pinned lookup never waits for the next source cut. A value in `rows` answers directly. On a miss the relay checks the source-wide block at the same pin before reporting absence. An ordinary call uses `reuse`. A step uses `steps`, where a seal takes precedence over a live answer. Only a sealed step lets the calling workflow continue immediately.
 
 The worker flushes before a dependent request, at 64 facts, around 64 KiB or at completion. The runtime streams bounded chunks into the pump and applies backpressure. A frame is limited to 8 MiB. The relay permits up to 512 active grants, 262,144 worker facts, 262,144 projected facts and 64 MiB of projected payload per assignment. A single projected fact can contain up to 8 MiB. Oversized attempts fail. The SDK retains the live stack and at most 128 memoized reads and 128 compute answers per frame. Declaration bindings survive only until their declaring frame closes.
+
+## Rules
+
+The worker evaluates the policy of a request and sends the result as [logical rules](contracts.md#rules) in `Declaration.rules`, `Query.rules` or `Final.rules`. It does so once for each fact, on the target, arguments or driver row as they are on the wire. The runtime never runs a policy.
+
+- The field is present exactly when the application declares rules for that action, observable or decision, even if the policy yields none. The relay rejects a missing or unexpected field, after it has checked that the caller may make the request at all.
+- Rules name pools, counters and live fields. Their limits, prices and windows, and the place in line, come from the application. The [compiler](../src/mz_workflows/runtime/rules.py) checks names and bounds and turns the rules into the rows that DDIR stores.
+- One assignment can send the same request twice only with the same rules.
+- The release of a hold follows the rules that the hold was declared with. A compensation follows the rules of the forward declaration it names, and the worker sends none for it.
+
+The worker chooses the keys and amounts. The relay can tell that a rule is well formed, and not that it is the one the application's policy yields.
 
 ## Finish and publication
 
@@ -51,7 +62,7 @@ A decision reads only declared sources and returns a value or a `Proposal`. The 
 
 ## Final allocations and conditional results
 
-The runtime evaluates the registered policy on the pinned driver and sends its rules with the proposal. It validates all possible result values, including the fallback and release alternatives. [Admission](../src/mz_workflows/runtime/ddp/program/admission.ddp) tests the rules and the business keys. A proposal that has to wait stays in the engine, and the worker hears nothing more about it. A pending decision binds its review source, acceptance label and release alternatives. Only the first qualifying resolution settles it. A terminal binding survives later edits.
+The worker evaluates the policy on the pinned driver, whatever the body did to its copy, and sends the rules with the proposal. The runtime compiles them and validates all possible result values, including the fallback and release alternatives. [Admission](../src/mz_workflows/runtime/ddp/program/admission.ddp) tests the rules and the business keys. A proposal that has to wait stays in the engine, and the worker hears nothing more about it. A pending decision binds its review source, acceptance label and release alternatives. Only the first qualifying resolution settles it. A terminal binding survives later edits.
 
 `Final.deadline_ms` is the time at which a decision that still waits for its rules settles for `otherwise`. It requires rules. `Until.timeout_ms` counts from the grant and requires a release value for the label `expired`. The engine selects that value when the time comes. Both fields are positive milliseconds, and leaving one out sets no limit.
 

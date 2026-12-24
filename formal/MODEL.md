@@ -31,6 +31,7 @@ Start with the [resolver theorem](lean/Model.lean) and the [bounded resolver](sp
 
 - One live runtime relays complete native timestamps from `SUBSCRIBE`. Progress strictly past a timestamp closes it. Every ticket at that timestamp becomes visible together. Ticket order breaks ties. No earlier ticket can arrive after closure.
 - Trusted writers use fresh tickets, one snapshot per evaluation, one atomic insert per proposal, one access per key and at least one write. A pin is nonnegative. Provider charges are nonnegative with an absolute ceiling. Local allocations have one signed adjustment per key. Only the verified lifecycle or a backed credit from a registered policy can reduce usage. Application views are trusted to project authorized outcomes for the immutable admission.
+- The worker is trusted to send the [rules](../docs/protocol.md#rules) that the registered policy yields for the exact request, and the same ones in every invocation. The runtime checks their names, bounds and shape, and takes limits, prices and windows from the application. It cannot tell a wrong key or amount from the intended one. The claims below hold for the rules as sent. A release or compensation follows the forward rules of the same invocation, so it cannot name other balances.
 - Worker code is deterministic given explicit inputs, recorded reads and children. A read includes absence. Calls with effects are represented by declarations and receipts. The runtime checks provider authorization at delivery. A local allocation validates its covered evidence during resolution.
 - A provider's actual charge is bounded by its quote. An unresolved call can stay unresolved. The finite `Cycle` progress check assumes fair execution and eventual replies. The `Hold` check assumes weak fairness for continuously enabled holds.
 - Failure recovery, resuming subscriptions, mixed code versions and provider internals are outside the model. The [earlier models](https://github.com/sjwiesman/mz-agents/tree/78c90ebb25b1fda406d5b9c1105fc1f590215cb7/formal) are available in Git history.
@@ -121,7 +122,7 @@ Payload retention is a separate obligation. Keep the selected roots and their de
 
 ## Allocations and decisions
 
-[Rules](../src/mz_workflows/sdk/rules.py) · [Decisions](../src/mz_workflows/runtime/ddp/program/admission.ddp) · [Allocations](../src/mz_workflows/runtime/ddp/program/allocations.ddp) · [TLC lifecycle](spec/Hold.tla) · [TLC resolution](spec/Resolution.tla) · [TLC waiting](spec/Waiting.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_ledger.py)
+[Rules](../src/mz_workflows/runtime/rules.py) · [Decisions](../src/mz_workflows/runtime/ddp/program/admission.ddp) · [Allocations](../src/mz_workflows/runtime/ddp/program/allocations.ddp) · [TLC lifecycle](spec/Hold.tla) · [TLC resolution](spec/Resolution.tla) · [TLC waiting](spec/Waiting.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_ledger.py)
 
 Both follow the rule in [Shared balances](#shared-balances). This section covers what differs.
 

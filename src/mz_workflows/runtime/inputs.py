@@ -5,9 +5,8 @@ from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 from uuid import uuid4
 
-from mz_workflows.sdk.rules import Compiled, fact
-
 from .codec import Change, Items, Update
+from .rules import Compiled, fact
 from .server import pulse
 
 # These tags cross the boundary as the Operation enum in receipts.ddp. Undo appears in

@@ -11,7 +11,7 @@
     placed = app.pool("placed", limit=1)
     claude = app.model("claude", Claude("claude-opus-5-6"))
 
-    @app.allocation(key=lambda slot: f"{slot.load}/{slot.dock}")
+    @app.allocation(key=("load", "dock"))
     def reserve(slot: Slot):
         yield room.take(slot.dock, 1)
         yield placed.take(slot.load, 1)                # one dock for each load

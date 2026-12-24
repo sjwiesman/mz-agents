@@ -89,7 +89,7 @@ reader = app.agent(
 )
 
 
-@app.action(key=lambda item: item.payment)
+@app.action(key="payment")
 async def review(item: WorkItem) -> WorkItem:
     print("Open exception", item.payment, item.reason)
     return item
@@ -106,7 +106,7 @@ async def close(item: WorkItem) -> None:
     print("Close exception", item.payment)
 
 
-@app.action(key=lambda allocation: allocation.payment)
+@app.action(key="payment")
 async def submit(op: ActionCtx, allocation: Allocation) -> Submitted:
     # A real ledger must deduplicate payment IDs and atomically check the open-item revisions.
     print("Queue approved allocation", allocation.model_dump_json())
