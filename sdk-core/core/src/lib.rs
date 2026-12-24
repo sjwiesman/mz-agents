@@ -10,17 +10,44 @@ extern crate alloc;
 
 mod application;
 mod batch;
+mod generated;
 mod invocation;
+mod registration;
+mod rules;
 mod session;
+mod validation;
+mod values;
 
 #[allow(dead_code, clippy::all)]
 mod proto {
     include!(concat!(env!("OUT_DIR"), "/_includes.rs"));
 }
 
+pub use generated::expand;
+pub use registration::build;
 pub use session::Session;
 
-use proto::mz_workflows::host::{closed, rejected};
+use alloc::vec::Vec;
+use prost::Message;
+use proto::mz_workflows::host::{RuleRequest, RuleResult, closed, rejected, rule_result};
+
+/// Check policy output against an installed application. No session or provider is needed.
+pub fn rules(input: &[u8]) -> Vec<u8> {
+    use rule_result::Result::{Error, Rules};
+    let result = match RuleRequest::decode(input) {
+        Ok(request) if request.encode_to_vec() == input => {
+            match rules::normalize_rules(&request.artifact, &request.rules) {
+                Ok(bytes) => Rules(bytes),
+                Err(error) => Error(error),
+            }
+        }
+        _ => Error("invalid rule request".into()),
+    };
+    RuleResult {
+        result: Some(result),
+    }
+    .encode_to_vec()
+}
 
 /// Why an input has no ordinary transfer. The messages contain no application values.
 #[derive(Debug)]

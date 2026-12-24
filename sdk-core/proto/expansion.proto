@@ -1,0 +1,109 @@
+// The private authoring input of the core, for an application with loops, sagas or agents.
+//
+// A host describes each of them once. The core writes the functions, actions and observables that they
+// stand for and builds the result like any other application. The answer is a BuildResult of host.proto.
+//
+// The order of a list has no meaning, except for the tools of an agent.
+syntax = "proto3";
+package mz_workflows.host;
+
+import "mz_workflows_contracts/application.proto";
+import "mz_workflows_contracts/schema.proto";
+
+option java_multiple_files = true;
+option java_package = "com.materialize.workflows.internal.host";
+
+message Expansion {
+  // Every declaration that is not described below. A function that runs a loop has the name of the
+  // loop in calls, and one that runs an agent with a case has the name of the agent there.
+  mz_workflows_contracts.Application application = 1;
+  repeated Model models = 2;
+  repeated Loop loops = 3;
+  repeated Saga sagas = 4;
+  repeated Agent agents = 5;
+}
+
+// What a loop step or a tool can use. The names mean the same as in a Function.
+message Grants {
+  repeated string views = 1;
+  repeated string outputs = 2;
+  repeated string calls = 3;
+  repeated string observes = 4;
+  repeated string maintain = 5;
+  repeated string commit = 6;
+}
+
+// Becomes an observable from a request to a reply. The core owns the schemas of both.
+message Model {
+  string name = 1;
+  // Names every setting that changes answers, such as the model of the provider.
+  string version = 2;
+  // Two minutes if absent.
+  optional int64 timeout_ms = 3;
+  // Present if the worker supplies rules with the request.
+  mz_workflows_contracts.RuleSettings rules = 4;
+}
+
+// Becomes the compute NAME, which runs one step, and NAME$range, which runs a stretch of steps.
+message Loop {
+  string name = 1;
+  mz_workflows_contracts.Schema state = 2;
+  mz_workflows_contracts.Schema inputs = 3;
+  Grants grants = 4;
+}
+
+// Becomes the workflow NAME, and an inverse ACTION$compensate for each action. Sagas share inverses.
+message Saga {
+  string name = 1;
+  string over = 2;
+  // What the body returns. The workflow wraps it with the outcome of the saga.
+  mz_workflows_contracts.Schema value = 3;
+  repeated string actions = 4;
+}
+
+// Becomes the function NAME and a loop NAME$turn whose steps ask the model and run the tools.
+message Agent {
+  string name = 1;
+  oneof subject {
+    // The view whose rows each start a run. NAME is a workflow.
+    string over = 2;
+    // The type of the case that a caller passes with the prompt. NAME is a compute.
+    mz_workflows_contracts.Schema case = 3;
+  }
+  // One of the models of this message.
+  string model = 4;
+  string instructions = 5;
+  // The final answer.
+  mz_workflows_contracts.Schema output = 6;
+  // The same type as the JSON Schema object that the model gets.
+  string output_json_schema = 7;
+  // In the order in which the model gets them.
+  repeated Tool tools = 8;
+  // With over, every action that the tools can take. With a case the core derives them.
+  repeated string maintain = 9;
+  repeated string commit = 10;
+  Limits limits = 11;
+}
+
+message Tool {
+  string name = 1;
+  // Tells the model when to use the tool. The core adds what a proposal means.
+  string description = 2;
+  // The JSON Schema object of the arguments that the model writes, without the context and the case.
+  string parameters_json_schema = 3;
+  Grants grants = 4;
+  // The action whose target the tool returns. Such a tool has no grants. Empty for none.
+  string proposes = 5;
+}
+
+// When to stop a run. An absent limit has its default.
+message Limits {
+  // 12, and at least 1.
+  optional int64 turns = 1;
+  // 24.
+  optional int64 calls = 2;
+  // 4.
+  optional int64 proposals = 3;
+  // 262144, and at least 1.
+  optional int64 request_bytes = 4;
+}

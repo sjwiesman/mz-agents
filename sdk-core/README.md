@@ -11,7 +11,27 @@ rustup target add wasm32-unknown-unknown
 bash scripts/check_sdk_core.sh
 ```
 
+To build the module alone, run the following from the repository root. This only requires Cargo and the Rust target.
+
+```sh
+cargo build --manifest-path sdk-core/Cargo.toml --locked --release --target wasm32-unknown-unknown
+```
+
 The module is `sdk-core/target/wasm32-unknown-unknown/release/mz_sdk_ffi.wasm`. The target build includes the Rust session and byte buffer adapter. The protobuf compiler runs on the build host. Neither Python nor the JVM links into the module. Node is a test consumer.
+
+## Build an application
+
+The [Python](python/example/shipping.py) and [Java](../sdk-java/example/shipping/Shipping.java) shipping examples declare the same views, compute, action, pool and workflow. The host translates types into structural declarations, then Rust checks them and returns one artifact and fingerprint. The worker can open that artifact in either language. Executing the booking action is a separate phase.
+
+```sh
+cargo build --manifest-path sdk-core/Cargo.toml --locked --release --workspace
+out=$(mktemp -d)
+sdk-core/python/export.sh "$out/python.pb"
+sdk-java/export.sh "$out/java.pb"
+cmp "$out/python.pb" "$out/java.pb"
+```
+
+The [Java host](../sdk-java/README.md) needs JDK 27, Maven and protoc. Both examples run without a provider. CI also compares artifacts that add a loop, a saga and an agent through the private [expansion schema](proto/expansion.proto). The [generated declarations test](tests/test_expansion.py) compares those features against the existing Python implementation on native Rust and Wasm. The [logical rule tests](tests/test_rules.py) check normalized policy output against the runtime contract.
 
 ## Drive the module
 

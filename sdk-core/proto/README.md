@@ -8,9 +8,16 @@ It covers functions that read, call computes and return a value. The [plan](../.
 
 | Function | Returns |
 | --- | --- |
+| `build(declarations)` | A serialized `BuildResult` containing the canonical artifact and fingerprint or a validation error |
+| `expand(request)` | A serialized `BuildResult` after expanding the models, loops, sagas and agents in an [Expansion](expansion.proto) |
+| `rules(request)` | A serialized `RuleResult` with normalized logical rules or an error, given a `RuleRequest` |
 | `open(artifact bytes)` | A session and a serialized `Output` with the hello frame and `Idle`. An invalid artifact gives `Closed` and no session |
 | `step(session, serialized Input)` | A serialized `Output` |
 | `close(session)` | Nothing. It releases the session |
+
+The builder accepts a serialized [Application](../../proto/mz_workflows_contracts/application.proto) with declarations in any order. It sorts sets, preserves tuple and identity order, normalizes settings and inlines nonrecursive definitions. The host can write the result to disk without loading a provider. Opening an artifact checks its exact bytes so a worker never changes the fingerprint of an installed application.
+
+A rule request carries the artifact and the [policy output](../../proto/mz_workflows_contracts/rules.proto). The core combines repeated terms, drops zero coefficients and preserves the order of rules and their failure actions. The runtime validates the result independently and compiles the rules. An empty rules message is a successful result with presence.
 
 The host owns the socket, the callbacks and all waiting. Each call returns before the host runs a callback or does I/O. The core retains no pointer into host memory. Only the adapter sees native handles and buffers. The host never decodes a frame. [runtime.proto](../../proto/mz_workflows_contracts/protocol/runtime.proto) alone defines the frames.
 
@@ -60,6 +67,7 @@ Rust uses `prost-build` with `sdk-core/proto` as its include directory. The pref
 ```sh
 out=$(mktemp -d)
 uv run --locked python -m grpc_tools.protoc -I mz_workflows_host=sdk-core/proto \
-  --python_out="$out" --pyi_out="$out" mz_workflows_host/host.proto
-protoc -I sdk-core/proto --java_out="$out" sdk-core/proto/host.proto
+  -I proto --python_out="$out" --pyi_out="$out" mz_workflows_host/{host,expansion}.proto
+protoc -I sdk-core/proto -I proto --java_out="$out" host.proto expansion.proto \
+  mz_workflows_contracts/{schema,application}.proto
 ```

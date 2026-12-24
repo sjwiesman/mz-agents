@@ -61,10 +61,10 @@ public final class DefinitionTest {
                   "functions": [
                     {"name": "quote", "compute": {"args": {"root": {"tuple": {"items": [ORDER_TYPE]}}}},
                      "result": {"root": {"integer": {}}},
-                     "views": ["app.rates"], "calls": [], "commit": []},
+                     "views": ["app.rates"]},
                     {"name": "ship", "workflow": {"over": "app.orders"},
                      "result": {"root": {"text": {}}},
-                     "views": [], "calls": ["quote"], "commit": ["book"]}
+                     "calls": ["quote"], "commit": ["book"]}
                   ],
                   "actions": [
                     {"name": "book", "target": ORDER, "identity": {"fields": ["id"]},

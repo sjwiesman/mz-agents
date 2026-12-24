@@ -32,3 +32,16 @@ done
 "${bin}java" -p "$classes/api:$classes/example:$libs" -m example.shipping/shipping.ExportDeclarations \
     > "$out/shipping.json"
 echo "exported $out/shipping.json"
+
+if [[ ${#native[@]} -gt 0 ]]; then
+    fingerprint="$(bash export.sh "$out/shipping.pb")"
+    if [[ "$fingerprint" != "$(shasum -a 256 < "$out/shipping.pb" | cut -c1-64)" ]]; then
+        echo "the fingerprint $fingerprint is not the digest of $out/shipping.pb" >&2
+        exit 1
+    fi
+    echo "exported $out/shipping.pb $fingerprint"
+
+    "${bin}java" --enable-native-access=ALL-UNNAMED "${native[@]}" -cp "$out/test:$path" \
+        com.materialize.workflows.RegistrationTest "$out/expanded.pb"
+    echo "exported $out/expanded.pb"
+fi

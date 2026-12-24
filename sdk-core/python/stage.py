@@ -28,8 +28,14 @@ def stage() -> Path:
             shutil.copy(source, package)
         shutil.copy(LIBRARY, package / "_native.abi3.so")
         # sdk-core/proto/README.md explains the prefix.
-        include = f"-Imz_workflows_host={HERE.parent / 'proto'}"
-        if protoc.main(["protoc", include, f"--python_out={scratch}", "mz_workflows_host/host.proto"]) != 0:
+        arguments = [
+            f"-Imz_workflows_host={HERE.parent / 'proto'}",
+            f"-I{HERE.parents[1] / 'proto'}",
+            f"--python_out={scratch}",
+            "mz_workflows_host/host.proto",
+            "mz_workflows_host/expansion.proto",
+        ]
+        if protoc.main(["protoc", *arguments]) != 0:
             raise RuntimeError("protoc failed")
         for built in [path for path in scratch.rglob("*") if path.is_file()]:
             staged = STAGED / built.relative_to(scratch)

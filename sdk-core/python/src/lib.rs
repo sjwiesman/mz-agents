@@ -15,6 +15,18 @@ mod _native {
     #[pyclass]
     struct Session(Option<mz_sdk_core::Session>);
 
+    /// Build the artifact and its fingerprint from structural declarations.
+    #[pyfunction]
+    fn build<'py>(py: Python<'py>, declarations: &[u8]) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &mz_sdk_core::build(declarations))
+    }
+
+    /// Expand the high-level declarations before building the artifact.
+    #[pyfunction]
+    fn expand<'py>(py: Python<'py>, declarations: &[u8]) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &mz_sdk_core::expand(declarations))
+    }
+
     /// Open an artifact. There is no session if the output is `Closed`.
     #[pyfunction]
     fn open<'py>(py: Python<'py>, artifact: &[u8]) -> (Option<Session>, Bound<'py, PyBytes>) {

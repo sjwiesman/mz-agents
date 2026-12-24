@@ -61,6 +61,53 @@ pub extern "C" fn mz_abi_version() -> u32 {
     ABI_VERSION
 }
 
+/// Build an application without opening a session.
+///
+/// # Safety
+/// The caller follows the rules for memory in the header.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mz_build(data: *const u8, len: usize, out: *mut MzBuffer) -> i32 {
+    unsafe { transform(data, len, out, mz_sdk_core::build) }
+}
+
+/// Expand loops, sagas and agents before building an artifact.
+///
+/// # Safety
+/// The caller follows the rules for memory in the header.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mz_expand(data: *const u8, len: usize, out: *mut MzBuffer) -> i32 {
+    unsafe { transform(data, len, out, mz_sdk_core::expand) }
+}
+
+/// Normalize policy output without opening a worker session.
+///
+/// # Safety
+/// The caller follows the rules for memory in the header.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mz_rules(data: *const u8, len: usize, out: *mut MzBuffer) -> i32 {
+    unsafe { transform(data, len, out, mz_sdk_core::rules) }
+}
+
+unsafe fn transform(
+    data: *const u8,
+    len: usize,
+    out: *mut MzBuffer,
+    run: fn(&[u8]) -> Vec<u8>,
+) -> i32 {
+    if out.is_null() {
+        return INVALID_ARGUMENT;
+    }
+    unsafe { out.write(MzBuffer::EMPTY) };
+    let Some(input) = (unsafe { borrow(data, len) }) else {
+        return INVALID_ARGUMENT;
+    };
+    let Some(output) = contain(|| run(input)) else {
+        return PANICKED;
+    };
+    unsafe { out.write(MzBuffer::new(output)) };
+    OK
+}
+
 /// # Safety
 /// The caller follows the rules for memory in the header.
 #[unsafe(no_mangle)]

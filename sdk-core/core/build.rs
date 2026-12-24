@@ -10,6 +10,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         contracts.join("mz_workflows_contracts/application.proto"),
         contracts.join("mz_workflows_contracts/protocol/runtime.proto"),
         host.join("host.proto"),
+        host.join("expansion.proto"),
     ];
 
     println!("cargo:rerun-if-env-changed=PROTOC");

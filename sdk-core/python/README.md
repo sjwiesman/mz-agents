@@ -12,6 +12,10 @@ uv run --locked pytest -q sdk-core/python/tests
 
 [run.sh](run.sh) serves [pricing.py](example/pricing.py). It exits with 0 after the server closes with 1000 or 1001, and with another status after anything else. [stage.py](stage.py) assembles the importable package in `sdk-core/target/python`, which has to be on `PYTHONPATH`. To make a wheel, run `stage.py` and then `maturin build --release` in this directory.
 
+## Export declarations
+
+[Shipping](example/shipping.py) uses immutable definitions. After building the extension, run `sdk-core/python/export.sh /tmp/shipping.pb` to export the artifact and print its fingerprint. Rust checks the portable declarations. The [cross-language check](../README.md#build-an-application) compares the result with the Java export.
+
 ## Write callbacks
 
 A callback is a plain function. Pydantic checks its arguments and result against the annotations.

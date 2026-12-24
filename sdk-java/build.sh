@@ -11,6 +11,12 @@ javac="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
 release=(${JAVA_RELEASE:+--release "$JAVA_RELEASE"})
 flags=(-Xlint:all,-requires-automatic -Werror ${release[@]+"${release[@]}"})
 
+# What an application declares, relative to ../proto as in the imports of these files.
+contracts=(mz_workflows_contracts/application.proto mz_workflows_contracts/schema.proto)
+
+# What this host exchanges with the core, relative to ../sdk-core/proto.
+host=(host.proto expansion.proto)
+
 digest() { shasum -a 256 | cut -c1-16; }
 
 # Run a command that fills a new directory, which gets its name only once it is complete.
@@ -29,10 +35,12 @@ fetch() { mvn -q -B dependency:copy-dependencies -DincludeScope=runtime -Doutput
 compile() {
     local out="$1"
     mkdir -p "$out/generated"
-    "${PROTOC:-protoc}" -I ../sdk-core/proto --java_out="$out/generated" host.proto
+    "${PROTOC:-protoc}" -I ../sdk-core/proto -I ../proto --java_out="$out/generated" \
+        "${host[@]}" "${contracts[@]}"
     # The lint flags are for our own code, so the generated classes are compiled first.
     "$javac" -nowarn -proc:none ${release[@]+"${release[@]}"} -cp "$libs/*" -d "$out/api" \
-        "$out"/generated/com/materialize/workflows/internal/host/*.java
+        "$out"/generated/com/materialize/workflows/internal/host/*.java \
+        "$out"/generated/mz_workflows_contracts/*.java
     "$javac" "${flags[@]}" -p "$libs" --patch-module com.materialize.workflows="$out/api" -d "$out/api" \
         api/module-info.java api/com/materialize/workflows/*.java api/com/materialize/workflows/internal/*.java
     # The examples see the compiled API only, as a named module.
@@ -46,7 +54,8 @@ once "$libs" fetch
 inputs="$(
     "$javac" -version 2>&1
     echo "${JAVA_RELEASE:-}"
-    find api example worker build.sh pom.xml ../sdk-core/proto/host.proto -type f -print0 \
+    find api example worker build.sh pom.xml \
+        "${host[@]/#/../sdk-core/proto/}" "${contracts[@]/#/../proto/}" -type f -print0 \
         | xargs -0 shasum -a 256 | LC_ALL=C sort
 )"
 classes="build/classes-$(digest <<< "$inputs")"

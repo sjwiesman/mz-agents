@@ -7,6 +7,9 @@ import com.materialize.workflows.internal.NativeCore;
 import com.materialize.workflows.internal.host.Closed;
 import com.materialize.workflows.internal.host.Input;
 import java.net.URI;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import mz_workflows_contracts.ApplicationOuterClass;
 import shipping.Shipping;
 import traces.Traces;
 
@@ -24,6 +27,8 @@ final class WorkerTest {
             System.out.println("skip  the native core, because sdk-core has no release build");
         } else {
             tests.test("the native core refuses an invalid artifact", WorkerTest::refused);
+            tests.test("the native core builds an artifact from declarations alone", WorkerTest::built);
+            tests.test("the native core says why it refuses declarations", WorkerTest::unbuildable);
         }
     }
 
@@ -56,5 +61,30 @@ final class WorkerTest {
         var worker = Worker.create(Traces.application(), INVALID, NOWHERE);
         fails(IllegalStateException.class, "CODE_INVALID_ARTIFACT", worker::run);
         fails(IllegalStateException.class, "runs once", worker::run);
+    }
+
+    private static void built() throws Exception {
+        byte[] artifact = Shipping.DEFINITION.buildArtifact();
+        // A definition is sorted already, so the core has nothing to change.
+        equal(Export.application(Shipping.DEFINITION), ApplicationOuterClass.Application.parseFrom(artifact));
+        var hex = HexFormat.of();
+        String digest = hex.formatHex(MessageDigest.getInstance("SHA-256").digest(artifact));
+        equal(digest, Shipping.DEFINITION.fingerprint());
+
+        var same = ApplicationDefinition.of("shipping-1", Shipping.BOOK, Shipping.SHIP);
+        equal(hex.formatHex(artifact), hex.formatHex(same.buildArtifact()));
+        var other = ApplicationDefinition.of("shipping-2", Shipping.SHIP);
+        equal(false, digest.equals(other.fingerprint()));
+
+        try (var core = new NativeCore(Traces.DEFINITION.buildArtifact())) {
+            equal(false, core.opened().hasClosed());
+        }
+    }
+
+    private static void unbuildable() {
+        var type = IllegalArgumentException.class;
+        fails(type, "not an application", () -> NativeCore.build(INVALID));
+        var unnamed = Export.application(Shipping.DEFINITION).toBuilder().clearBuild().build();
+        fails(type, "build", () -> NativeCore.build(unnamed.toByteArray()));
     }
 }

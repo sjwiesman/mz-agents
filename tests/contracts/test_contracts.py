@@ -165,9 +165,9 @@ def clear(kind: str, name: str, field: str) -> Callable[[Application], None]:
     return lambda app: named(getattr(app, kind), name).ClearField(field)
 
 
-@pytest.mark.parametrize(
-    ("edit", "error"),
-    [
+def invalid_applications() -> list[tuple[Callable[[Application], object], str]]:
+    """The same registration mistakes exercise the runtime contract and both embedded targets."""
+    return [
         (lambda app: setattr(app, "version", 2), "version"),
         (lambda app: setattr(app, "build", ""), "build"),
         (lambda app: app.views.add(name="app.accounts"), "sorted"),
@@ -214,8 +214,10 @@ def clear(kind: str, name: str, field: str) -> Callable[[Application], None]:
         (change("functions", "fulfill", "outputs", ["admit", "sell"]), "fulfill: .* direct views .* in fulfill"),
         (change("functions", "quote", "outputs", ["sell"]), "fulfill: .* direct views .* in quote"),
         (change("observables", "model", "ttl_ms", 5), "fulfill: .* expiring observations, including in quote"),
-    ],
-)
+    ]
+
+
+@pytest.mark.parametrize(("edit", "error"), invalid_applications())
 def test_invalid_applications(edit, error):
     app = application()
     edit(app)

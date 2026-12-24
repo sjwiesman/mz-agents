@@ -14,25 +14,18 @@ The whole file needs Node and both builds:
     uv run --locked pytest -q sdk-core/tests/test_parity.py
 """
 
-import ctypes
-import json
-import subprocess
-import sys
-from collections.abc import Iterator
 from importlib import import_module
-from pathlib import Path
 from typing import Any
 
 import pytest
-from grpc_tools import protoc
+from conftest import Native, Wasm
 
+from mz_workflows_contracts import application_id, decode_application, encode_application, schema_pb2 as schema
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from tests.conformance.test_registration import application as generated
+from tests.contracts.test_contracts import invalid_applications
+from tests.contracts.vectors import application
 from tests.protocol.traces import app, traces
-
-HERE = Path(__file__).parent
-TARGET = HERE.parent / "target"
-NATIVE = TARGET / "release" / f"libmz_sdk_ffi.{'dylib' if sys.platform == 'darwin' else 'so'}"
-WASM = TARGET / "wasm32-unknown-unknown" / "release" / "mz_sdk_ffi.wasm"
 
 # The name of one field of a oneof, and the fields of its message. A token is a name until `Session` resolves it.
 type Choice = tuple[str, Any]
@@ -43,83 +36,6 @@ IDLE: Choice = ("idle", {})
 AWAIT: Choice = ("await_reply", {})
 CANCEL: Choice = ("abort", {"reason": "REASON_CANCELLED"})
 CANCELLED: Choice = ("closed", {"code": "CODE_CANCELLED"})
-
-
-class MzBuffer(ctypes.Structure):
-    _fields_ = [("data", ctypes.c_void_p), ("len", ctypes.c_size_t)]
-
-
-class Native:
-    """The C ABI of the shared library."""
-
-    def __init__(self, path: Path):
-        self.lib = ctypes.CDLL(str(path))
-        handle, size, out = ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(MzBuffer)
-        for name, result, arguments in [
-            ("mz_abi_version", ctypes.c_uint32, []),
-            ("mz_open", ctypes.c_int32, [handle, size, ctypes.POINTER(handle), out]),
-            ("mz_step", ctypes.c_int32, [handle, handle, size, out]),
-            ("mz_free", None, [out]),
-            ("mz_close", None, [handle]),
-        ]:
-            function = getattr(self.lib, name)
-            function.restype, function.argtypes = result, arguments
-        assert self.lib.mz_abi_version() == 1
-        self.held: tuple[MzBuffer, bytes] | None = None
-
-    def open(self, artifact: bytes) -> tuple[int, bytes]:
-        session = ctypes.c_void_p()
-        output = self._call(lambda data, size, out: self.lib.mz_open(data, size, ctypes.byref(session), out), artifact)
-        return session.value or 0, output
-
-    def step(self, session: int, data: bytes) -> bytes:
-        return self._call(lambda *arguments: self.lib.mz_step(session, *arguments), data)
-
-    def close(self, session: int) -> None:
-        self.lib.mz_close(session)
-        self._release()
-
-    def _call(self, invoke, data: bytes) -> bytes:
-        memory, buffer = ctypes.create_string_buffer(data), MzBuffer()
-        assert invoke(memory, len(data), ctypes.byref(buffer)) == 0
-        # The core may not keep a pointer to its input.
-        ctypes.memset(memory, 0xFF, len(memory))
-        output = ctypes.string_at(buffer.data, buffer.len)
-        self._release()
-        self.held = buffer, output
-        return output
-
-    def _release(self) -> None:
-        """Free the output of the call before, which has to survive the call that has just returned."""
-        if self.held:
-            buffer, output = self.held
-            assert ctypes.string_at(buffer.data, buffer.len) == output
-            self.lib.mz_free(ctypes.byref(buffer))
-            self.held = None
-
-
-class Wasm:
-    """The same calls to the Wasm module, which wasm_host.mjs makes in a Node process."""
-
-    def __init__(self, node: subprocess.Popen[str]):
-        self.node = node
-
-    def ask(self, op: str, session: int = 0, data: bytes = b"") -> dict[str, Any]:
-        assert self.node.stdin and self.node.stdout
-        print(json.dumps({"op": op, "session": session, "data": data.hex()}), file=self.node.stdin, flush=True)
-        reply = self.node.stdout.readline()
-        assert reply, f"Node stopped with status {self.node.wait()} during {op}"
-        return json.loads(reply)
-
-    def open(self, artifact: bytes) -> tuple[int, bytes]:
-        reply = self.ask("open", data=artifact)
-        return reply["session"], bytes.fromhex(reply["data"])
-
-    def step(self, session: int, data: bytes) -> bytes:
-        return bytes.fromhex(self.ask("step", session, data)["data"])
-
-    def close(self, session: int) -> None:
-        self.ask("close", session)
 
 
 class Session:
@@ -260,25 +176,85 @@ def check(host: Any, engines: list[Native | Wasm]) -> None:
         assert wasm.ask("memory") == before
 
 
-@pytest.fixture(scope="module")
-def host(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Any]:
-    """The generated module of host.proto, under the name that sdk-core/proto/README.md gives it."""
-    out = tmp_path_factory.mktemp("host")
-    arguments = [f"-Imz_workflows_host={HERE.parent / 'proto'}", f"--python_out={out}", "mz_workflows_host/host.proto"]
-    assert protoc.main(["protoc", *arguments]) == 0
-    with pytest.MonkeyPatch.context() as patch:
-        patch.syspath_prepend(out)
-        yield import_module("mz_workflows_host.host_pb2")
-
-
 def test_the_fixtures_are_consistent(host):
     check(host, [])
 
 
-def test_native_and_wasm_give_the_same_outputs(host):
-    for path in (NATIVE, WASM):
-        assert path.exists(), f"{path} is missing. The top of this file has the commands that build it."
-    command = ["node", str(HERE / "wasm_host.mjs"), str(WASM)]
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as node:
-        check(host, [Native(NATIVE), Wasm(node)])
-    assert node.returncode == 0
+def test_native_and_wasm_give_the_same_outputs(host, engines):
+    check(host, engines)
+
+
+def build(host, engines, declarations: bytes):
+    native, wasm = (engine.build(declarations) for engine in engines)
+    assert wasm == native
+    result = host.BuildResult.FromString(native)
+    if result.error:
+        assert not result.artifact and not result.fingerprint
+    else:
+        assert result.fingerprint == application_id(result.artifact)
+        assert encode_application(decode_application(result.artifact)) == result.artifact
+    return result
+
+
+def test_registration(host, engines):
+    original = encode_application(application())
+    for raw in [original, app.build_artifact(), generated().build_artifact()]:
+        result = build(host, engines, raw)
+        assert not result.error, result.error
+        assert build(host, engines, result.artifact) == result
+        shuffled = decode_application(raw)
+        shuffled.functions.reverse()
+        shuffled.views.reverse()
+        assert build(host, engines, shuffled.SerializeToString()) == result
+    for bad in [b"", original[:-1], original + b"\xfa\x01\x00", original + b"\x08\x01"]:
+        assert build(host, engines, bad).error
+
+
+def test_expand_a_loop_in_both_targets(host, engines):
+    expansion = import_module("mz_workflows_host.expansion_pb2")
+    integer = schema.Schema(root=schema.Type(integer=schema.Integer()))
+    request = expansion.Expansion(application=application())
+    request.loops.add(name="walk", state=integer, inputs=integer)
+    raw = request.SerializeToString()
+    native, wasm = (engine.expand(raw) for engine in engines)
+    assert native == wasm
+    result = host.BuildResult.FromString(native)
+    assert not result.error, result.error
+    artifact = decode_application(result.artifact)
+    assert {"walk", "walk$range"} <= {fn.name for fn in artifact.functions}
+    assert result == build(host, engines, result.artifact)
+
+
+@pytest.mark.parametrize(("edit", "error"), invalid_applications())
+def test_registration_mistakes(host, engines, edit, error):
+    declarations = application()
+    edit(declarations)
+    result = build(host, engines, declarations.SerializeToString())
+    if error == "canonical":
+        # Only the builder may normalize settings. An installed artifact must already be canonical.
+        assert not result.error
+        built = decode_application(result.artifact)
+        assert next(fn.settings for fn in built.functions if fn.name == "quote") == '{"a":2,"b":1}'
+    else:
+        assert result.error, error
+
+
+def test_numbers_and_unicode_in_settings(host, engines):
+    """Check binary64 spellings throughout the exponent range, including subnormal values."""
+    import json
+    import math
+    import random
+    import struct
+
+    from mz_workflows_contracts import dumps
+
+    random_bytes = random.Random(8324).randbytes
+    numbers = [struct.unpack(">d", random_bytes(8))[0] for _ in range(4096)]
+    values = {"😀": [-0.0, 5e-324, 1e-5, 1e16], "\ue000": [v for v in numbers if math.isfinite(v)]}
+    declarations = application()
+    quote = next(fn for fn in declarations.functions if fn.name == "quote")
+    quote.settings = json.dumps(values)
+    result = build(host, engines, declarations.SerializeToString())
+    assert not result.error, result.error
+    normalized = decode_application(result.artifact)
+    assert next(fn.settings for fn in normalized.functions if fn.name == "quote") == dumps(values)

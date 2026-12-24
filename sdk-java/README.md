@@ -46,6 +46,26 @@ try {
 - **Refused and unknown are separate checked exceptions.** Only an unknown outcome can leave a workflow. `catch (Exception e)` would treat both alike, so do not use it around `await`.
 - **Types are public records of `String`, `long`, `double`, `boolean`, `BigDecimal`, `Instant` and other such records.** A module exports the package of its records. Use `@WireName("unit_price")` if a column has another name.
 
+## Export an artifact
+
+`mz-workflows install` takes an artifact, and a worker opens the same bytes. Building one needs only the declarations and the native core. It needs no bound code, client or connection.
+
+```java
+Files.write(path, Shipping.DEFINITION.buildArtifact());
+System.out.println(Shipping.DEFINITION.fingerprint());
+```
+
+[export.sh](export.sh) does this for the shipping example. It needs the release build of `sdk-core`.
+
+```sh
+cargo build --locked --release --manifest-path sdk-core/Cargo.toml -p mz-sdk-ffi
+sdk-java/export.sh shipping.pb
+```
+
+Java describes the declarations with the messages of [application.proto](../proto/mz_workflows_contracts/application.proto). The core checks them, encodes them and computes the fingerprint. If it refuses them, both methods throw an `IllegalArgumentException` with the reason. `toJson` shows the same declarations as text and does not need the core.
+
+An application of your own sets the system property `com.materialize.workflows.library` to the path of the shared library and passes `--enable-native-access=com.materialize.workflows` to `java`.
+
 ## Run a worker
 
 [run.sh](run.sh) connects the [price and total functions](worker/traces/Traces.java) to a runtime. It exits with status 0 once the runtime closes the connection normally. It needs the release build of `sdk-core`.
@@ -65,17 +85,17 @@ sdk-java/test.sh
 JAVA_HOME=/path/to/jdk-27 JAVA_RELEASE=27 sdk-java/test.sh
 ```
 
-The script compiles with every lint as an error, checks the Javadoc, runs the tests and exports the example from the module path. Output goes to `build/tests/`. The [compile tests](test/com/materialize/workflows/CompileTest.java) require one exact compiler error on the line of each mistake.
+The script compiles with every lint as an error, checks the Javadoc, runs the tests and exports the example from the module path. With the release build of `sdk-core` it also tests the native core and exports the artifact. Output goes to `build/tests/`. The [compile tests](test/com/materialize/workflows/CompileTest.java) require one exact compiler error on the line of each mistake.
 
-To check an export against the [shared contract](../docs/contracts.md) and print its fingerprint, run this from the root of the repository.
+To check an export against the [shared contract](../docs/contracts.md) and print its fingerprint, run this from the root of the repository. The argument is optional, and compares the bytes of the artifact too.
 
 ```sh
-uv run --locked python sdk-java/test/check_export.py < sdk-java/build/tests/shipping.json
+uv run --locked python sdk-java/test/check_export.py sdk-java/build/tests/shipping.pb < sdk-java/build/tests/shipping.json
 ```
 
 ## Implementation checks
 
-Phase 1 runs one prebuilt artifact through Rust from Java.
+Phase 1 runs one prebuilt artifact through Rust from Java. Phase 2 also builds the artifact through Rust.
 
 | Status | Work | Done when |
 | --- | --- | --- |
@@ -88,8 +108,9 @@ Phase 1 runs one prebuilt artifact through Rust from Java.
 | Done | FFM adapter for open, step and close | No native type is in an exported signature |
 | Done | Unwinding when an invocation suspends or is cancelled | `catch (Throwable)` and `finally` cannot finish a stopped call |
 | Done | `Worker` with `read` and nested `call` over a WebSocket | The [integration check](../tests/conformance/embedded/) passes for Java |
-| Decide | How nested records are named in schemas | Java and Python give one fingerprint for the same declarations |
+| Done | Artifact and fingerprint through the core | `check_export.py` accepts the bytes from `export.sh` |
+| Done | One form for nested records in the [core](../sdk-core/core/src/registration.rs) | Java and Python give one fingerprint for the same declarations |
 
-The last item matters for phase 2. The export writes nested records inline. The [Python SDK](../src/mz_workflows/sdk/schemas.py) refers to named definitions, which take their names from classes. Both are valid, but their bytes differ, so registration has to settle on one form.
+Java declares nested records inline. The [Python SDK](../src/mz_workflows/sdk/schemas.py) refers to named definitions, which take their names from classes. The core replaces each such reference with the type it names, unless the type contains itself.
 
 Later phases add `maintain`, undo, update, `awaitAll`, freeze, timers, reads of other results, decisions, allocations, observables, counters, live or priced pools, lists, optional values, loops, sagas and agents.

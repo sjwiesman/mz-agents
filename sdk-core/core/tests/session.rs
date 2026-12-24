@@ -24,9 +24,20 @@ const MAX_FRAME: usize = 8 << 20;
 
 fn artifact() -> contracts::Application {
     use contracts::function::Kind;
+    use contracts::r#type::Kind as Shape;
+    let text = || contracts::Type {
+        kind: Some(Shape::Text(Default::default())),
+    };
+    let schema = |root| {
+        Some(contracts::Schema {
+            root: Some(root),
+            definitions: vec![],
+        })
+    };
     let function = |name: &str, kind: Kind, views: &[&str], calls: &[&str]| contracts::Function {
         name: name.into(),
         kind: Some(kind),
+        result: schema(text()),
         views: views.iter().map(|&name| name.into()).collect(),
         calls: calls.iter().map(|&name| name.into()).collect(),
         ..Default::default()
@@ -42,10 +53,29 @@ fn artifact() -> contracts::Application {
     contracts::Application {
         version: 1,
         build: "test".into(),
+        views: vec![contracts::View {
+            name: over(),
+            key_column: "id".into(),
+            row: schema(contracts::Type {
+                kind: Some(Shape::Record(contracts::Record {
+                    fields: vec![contracts::Field {
+                        name: "id".into(),
+                        r#type: Some(text()),
+                    }],
+                })),
+            }),
+            ..Default::default()
+        }],
         functions: vec![
             function(
                 "child",
-                Kind::Compute(contracts::Compute::default()),
+                Kind::Compute(contracts::Compute {
+                    args: schema(contracts::Type {
+                        kind: Some(Shape::Tuple(contracts::Tuple {
+                            items: vec![text()],
+                        })),
+                    }),
+                }),
                 &["a.rows"],
                 &["child"],
             ),

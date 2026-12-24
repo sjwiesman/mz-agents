@@ -35,11 +35,14 @@ jobs:
           chmod +x "$PROTOC"
           echo "PROTOC=$PROTOC" >> "$GITHUB_ENV"
           JAVA_RELEASE=27 bash sdk-java/test.sh
-          uv run --locked python sdk-java/test/check_export.py < sdk-java/build/tests/shipping.json
+          uv run --locked python sdk-java/test/check_export.py sdk-java/build/tests/shipping.pb < sdk-java/build/tests/shipping.json
       - name: Check Python and Java workers against Materialize and DDIR
         run: |
           cargo build --locked --release --manifest-path sdk-core/Cargo.toml -p mz-sdk-python
-          uv run --locked pytest -q sdk-core/python/tests
+          MZ_TEST_EXPANDED_PATH="$RUNNER_TEMP/expanded.pb" uv run --locked pytest -q sdk-core/python/tests
+          cmp "$RUNNER_TEMP/expanded.pb" sdk-java/build/tests/expanded.pb
+          sdk-core/python/export.sh "$RUNNER_TEMP/shipping.pb"
+          cmp "$RUNNER_TEMP/shipping.pb" sdk-java/build/tests/shipping.pb
           eval "$(bash scripts/build_ddir.sh --release)"
           uv run --locked python -m tests.conformance.embedded.check
 

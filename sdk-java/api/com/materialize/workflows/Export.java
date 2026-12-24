@@ -1,121 +1,143 @@
 package com.materialize.workflows;
 
-import java.util.LinkedHashMap;
+import com.google.protobuf.Descriptors.EnumValueDescriptor;
+import com.google.protobuf.Message;
 import java.util.List;
-import java.util.Map;
+import mz_workflows_contracts.ApplicationOuterClass;
+import mz_workflows_contracts.SchemaOuterClass;
+import mz_workflows_contracts.SchemaOuterClass.Schema;
+import mz_workflows_contracts.SchemaOuterClass.Type;
 
-/** Writes declarations as ProtoJSON, with the field names of application.proto. */
+/**
+ * Describes declarations as the messages of application.proto. The native core checks them and decides
+ * the bytes of the artifact.
+ */
 final class Export {
     private static final int CONTRACT_VERSION = 1;
 
     private Export() {}
 
-    static String application(ApplicationDefinition app) {
+    static ApplicationOuterClass.Application application(ApplicationDefinition app) {
+        var out = ApplicationOuterClass.Application.newBuilder()
+                .setVersion(CONTRACT_VERSION)
+                .setBuild(app.buildId());
+        app.views().forEach(view -> out.addViews(view(view)));
+        app.functions().forEach(function -> out.addFunctions(function(function)));
+        app.actions().forEach(action -> out.addActions(action(action)));
+        app.pools().forEach(pool -> out.addPools(pool(pool)));
+        return out.build();
+    }
+
+    /**
+     * Writes a message as ProtoJSON on one line, with the field names of the schema. Like every ProtoJSON
+     * writer it leaves out defaults without presence. It covers the kinds of field in application.proto.
+     */
+    static String json(Message message) {
         var out = new StringBuilder();
-        write(out, object(
-                "version", CONTRACT_VERSION,
-                "build", app.buildId(),
-                "views", app.views().stream().map(Export::view).toList(),
-                "functions", app.functions().stream().map(Export::function).toList(),
-                "actions", app.actions().stream().map(Export::action).toList(),
-                "pools", app.pools().stream().map(Export::pool).toList()));
+        write(out, message);
         return out.toString();
     }
 
-    private static Map<String, Object> view(View<?> view) {
-        return object("name", view.name(), "key_column", view.keyColumn(), "row", schema(view.type()));
+    private static ApplicationOuterClass.View view(View<?> view) {
+        return ApplicationOuterClass.View.newBuilder()
+                .setName(view.name())
+                .setKeyColumn(view.keyColumn())
+                .setRow(schema(view.type()))
+                .build();
     }
 
-    private static Map<String, Object> function(Definition definition) {
+    private static ApplicationOuterClass.Function function(Definition definition) {
         return switch (definition) {
             case Compute<?, ?> compute -> {
                 // The arguments are a tuple, so a compute with one input has one element.
-                var args = object("root", object("tuple", object("items", List.of(type(compute.inputType())))));
-                yield function(
-                        compute.name(), "compute", object("args", args), compute.outputType(), compute.grants());
+                var args = SchemaOuterClass.Tuple.newBuilder().addItems(type(compute.inputType()));
+                yield function(compute.name(), compute.outputType(), compute.grants())
+                        .setCompute(ApplicationOuterClass.Compute.newBuilder()
+                                .setArgs(Schema.newBuilder().setRoot(Type.newBuilder().setTuple(args))))
+                        .build();
             }
-            case Workflow<?, ?> workflow -> {
-                var over = object("over", workflow.over().name());
-                yield function(workflow.name(), "workflow", over, workflow.outputType(), workflow.grants());
-            }
+            case Workflow<?, ?> workflow -> function(workflow.name(), workflow.outputType(), workflow.grants())
+                    .setWorkflow(ApplicationOuterClass.Workflow.newBuilder().setOver(workflow.over().name()))
+                    .build();
             case View<?> _, Pool _, Action<?, ?> _ -> throw new AssertionError(definition);
         };
     }
 
-    private static Map<String, Object> function(
-            String name, String kind, Object details, ValueType result, Grants grants) {
-        return object(
-                "name", name,
-                kind, details,
-                "result", schema(result),
-                "views", names(grants.views()),
-                "calls", names(grants.computes()),
-                "commit", names(grants.actions()));
+    private static ApplicationOuterClass.Function.Builder function(String name, ValueType result, Grants grants) {
+        return ApplicationOuterClass.Function.newBuilder()
+                .setName(name)
+                .setResult(schema(result))
+                .addAllViews(names(grants.views()))
+                .addAllCalls(names(grants.computes()))
+                .addAllCommit(names(grants.actions()));
     }
 
-    private static Map<String, Object> action(Action<?, ?> action) {
-        var provider = object("receipt", schema(action.receiptType()), "timeout_ms", action.timeoutMillis());
-        if (action.lookupMillis() > 0) {
-            provider.put("lookup_ms", action.lookupMillis());
-        }
+    private static ApplicationOuterClass.Action action(Action<?, ?> action) {
+        var provider = ApplicationOuterClass.Provider.newBuilder()
+                .setReceipt(schema(action.receiptType()))
+                .setTimeoutMs(action.timeoutMillis())
+                .setLookupMs(action.lookupMillis());
         if (!action.pools().isEmpty()) {
             // Zero keeps room for a waiting request at once. An absent field would never keep it.
-            provider.put("rules", object("reserve_after_ms", 0));
+            provider.setRules(ApplicationOuterClass.RuleSettings.newBuilder().setReserveAfterMs(0));
         }
-        return object(
-                "name", action.name(),
-                "target", schema(action.targetType()),
-                "identity", object("fields", action.key().fields()),
-                "provider", provider);
+        return ApplicationOuterClass.Action.newBuilder()
+                .setName(action.name())
+                .setTarget(schema(action.targetType()))
+                .setIdentity(SchemaOuterClass.Identity.newBuilder().addAllFields(action.key().fields()))
+                .setProvider(provider)
+                .build();
     }
 
-    private static Map<String, Object> pool(Pool pool) {
-        return object("name", pool.name(), "fixed", pool.limit());
+    private static ApplicationOuterClass.Pool pool(Pool pool) {
+        return ApplicationOuterClass.Pool.newBuilder()
+                .setName(pool.name())
+                .setFixed(pool.limit())
+                .build();
     }
 
     private static List<String> names(List<? extends Definition> definitions) {
         return definitions.stream().map(Definition::name).toList();
     }
 
-    private static Map<String, Object> schema(ValueType type) {
-        return object("root", type(type));
+    private static Schema schema(ValueType type) {
+        return Schema.newBuilder().setRoot(type(type)).build();
     }
 
-    private static Map<String, Object> type(ValueType type) {
-        return switch (type) {
-            case ValueType.Scalar scalar -> switch (scalar) {
-                case TEXT -> object("text", object());
-                case INTEGER -> object("integer", object());
-                case NUMBER, BOOLEAN, DECIMAL, TIMESTAMP -> object("scalar", scalar.name());
-            };
-            case ValueType.Struct struct -> {
-                var fields = struct.fields().entrySet().stream()
-                        .map(field -> object("name", field.getKey(), "type", type(field.getValue())))
-                        .toList();
-                yield object("record", object("fields", fields));
+    private static Type type(ValueType type) {
+        var out = Type.newBuilder();
+        switch (type) {
+            case ValueType.Scalar scalar -> {
+                switch (scalar) {
+                    case TEXT -> out.setText(SchemaOuterClass.Text.getDefaultInstance());
+                    case INTEGER -> out.setInteger(SchemaOuterClass.Integer.getDefaultInstance());
+                    case NUMBER -> out.setScalar(Type.Scalar.NUMBER);
+                    case BOOLEAN -> out.setScalar(Type.Scalar.BOOLEAN);
+                    case DECIMAL -> out.setScalar(Type.Scalar.DECIMAL);
+                    case TIMESTAMP -> out.setScalar(Type.Scalar.TIMESTAMP);
+                }
             }
-        };
-    }
-
-    /** Pairs of a name and a value, in this order. */
-    private static Map<String, Object> object(Object... pairs) {
-        var found = new LinkedHashMap<String, Object>();
-        for (int i = 0; i < pairs.length; i += 2) {
-            found.put((String) pairs[i], pairs[i + 1]);
+            case ValueType.Struct struct -> {
+                var fields = SchemaOuterClass.Record.newBuilder();
+                struct.fields().forEach((name, field) -> fields.addFields(
+                        SchemaOuterClass.Field.newBuilder().setName(name).setType(type(field))));
+                out.setRecord(fields);
+            }
         }
-        return found;
+        return out.build();
     }
 
     private static void write(StringBuilder out, Object value) {
         switch (value) {
-            case Map<?, ?> map -> {
+            case Message message -> {
                 out.append('{');
                 String separator = "";
-                for (var entry : map.entrySet()) {
+                // The fields that are set, in the order of their numbers.
+                for (var field : message.getAllFields().entrySet()) {
                     out.append(separator);
-                    write(out, entry.getKey());
+                    Json.quote(out, field.getKey().getName());
                     out.append(':');
-                    write(out, entry.getValue());
+                    write(out, field.getValue());
                     separator = ",";
                 }
                 out.append('}');
@@ -130,8 +152,10 @@ final class Export {
                 }
                 out.append(']');
             }
+            case EnumValueDescriptor constant -> Json.quote(out, constant.getName());
             case String text -> Json.quote(out, text);
-            default -> out.append(value);
+            case Number _, Boolean _ -> out.append(value);
+            default -> throw new AssertionError(value.getClass());
         }
     }
 }

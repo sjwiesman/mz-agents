@@ -52,6 +52,12 @@ function call(invoke, input) {
 }
 
 const operations = {
+  rules: ({ data }) =>
+    call((start, length, _, out) => core.mz_rules(start, length, out), Buffer.from(data, "hex")),
+  expand: ({ data }) =>
+    call((start, length, _, out) => core.mz_expand(start, length, out), Buffer.from(data, "hex")),
+  build: ({ data }) =>
+    call((start, length, _, out) => core.mz_build(start, length, out), Buffer.from(data, "hex")),
   open: ({ data }) => call(core.mz_open, Buffer.from(data, "hex")),
   step: ({ session, data }) =>
     call((start, length, _, out) => core.mz_step(session, start, length, out), Buffer.from(data, "hex")),

@@ -9,4 +9,4 @@ cd "$(dirname "$0")/.."
     cargo build --release --locked -p mz-sdk-ffi --target wasm32-unknown-unknown
     cargo build --release --locked -p mz-sdk-ffi
 )
-uv run --locked pytest -q sdk-core/tests/test_parity.py
+uv run --locked pytest -q sdk-core/tests

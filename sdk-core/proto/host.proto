@@ -7,6 +7,29 @@ package mz_workflows.host;
 option java_multiple_files = true;
 option java_package = "com.materialize.workflows.internal.host";
 
+// Build takes an Application containing structural declarations. Exactly one of the artifact
+// (with its fingerprint) and a nonempty error is present. No callback registry is required.
+message BuildResult {
+  bytes artifact = 1;
+  string fingerprint = 2;
+  string error = 3;
+}
+
+// Normalize the logical rules of one policy without invoking a provider.
+// The inputs are a prebuilt Application and Rules from the contract.
+message RuleRequest {
+  bytes artifact = 1;
+  bytes rules = 2;
+}
+
+message RuleResult {
+  oneof result {
+    // Serialized Rules, possibly empty.
+    bytes rules = 1;
+    string error = 2;
+  }
+}
+
 // One step of a session. Exactly one operation is set.
 //
 // A token names one callback from its Run until the core accepts its Complete or Unwound, or the

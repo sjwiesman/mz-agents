@@ -6,6 +6,8 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.Parser;
+import com.materialize.workflows.internal.host.BuildResult;
 import com.materialize.workflows.internal.host.Input;
 import com.materialize.workflows.internal.host.Output;
 import java.lang.foreign.Arena;
@@ -34,6 +36,8 @@ public final class NativeCore implements Core {
     /** {@code MzBuffer}. A size_t has 64 bits on every platform with a JDK that this SDK supports. */
     private static final MemoryLayout BUFFER = MemoryLayout.structLayout(ADDRESS, JAVA_LONG);
 
+    private static final MethodHandle BUILD;
+    private static final MethodHandle EXPAND;
     private static final MethodHandle OPEN;
     private static final MethodHandle STEP;
     private static final MethodHandle FREE;
@@ -56,6 +60,9 @@ public final class NativeCore implements Core {
         if (version != ABI_VERSION) {
             throw new IllegalStateException(path + " has ABI version " + version + ", not " + ABI_VERSION);
         }
+        var registration = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS);
+        BUILD = linker.downcallHandle(library.findOrThrow("mz_build"), registration);
+        EXPAND = linker.downcallHandle(library.findOrThrow("mz_expand"), registration);
         OPEN = linker.downcallHandle(
                 library.findOrThrow("mz_open"), FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS));
         STEP = linker.downcallHandle(
@@ -68,6 +75,44 @@ public final class NativeCore implements Core {
     private MemorySegment session;
 
     private final Output opened;
+
+    /**
+     * Checks and encodes a serialized {@code mz_workflows_contracts.Application}. This opens no session.
+     *
+     * @return the artifact and its fingerprint
+     * @throws IllegalArgumentException if the core refuses the declarations, with its reason
+     */
+    public static BuildResult build(byte[] declarations) {
+        return register(BUILD, declarations);
+    }
+
+    /**
+     * Like {@link #build}, for a serialized {@code Expansion} of expansion.proto.
+     *
+     * @return the artifact and its fingerprint
+     * @throws IllegalArgumentException if the core refuses the declarations, with its reason
+     */
+    public static BuildResult expand(byte[] declarations) {
+        return register(EXPAND, declarations);
+    }
+
+    private static BuildResult register(MethodHandle function, byte[] declarations) {
+        try (var arena = Arena.ofConfined()) {
+            var out = arena.allocate(BUFFER);
+            int status;
+            try {
+                status = (int) function.invokeExact(
+                        arena.allocateFrom(JAVA_BYTE, declarations), (long) declarations.length, out);
+            } catch (Throwable broken) {
+                throw unexpected(broken);
+            }
+            BuildResult result = take(status, out, BuildResult.parser());
+            if (!result.getError().isEmpty()) {
+                throw new IllegalArgumentException(result.getError());
+            }
+            return result;
+        }
+    }
 
     /** Opens a session on the bytes of an artifact. */
     public NativeCore(byte[] artifact) {
@@ -83,7 +128,7 @@ public final class NativeCore implements Core {
             }
             session = handle.get(ADDRESS, 0);
             try {
-                opened = take(status, out);
+                opened = take(status, out, Output.parser());
             } catch (RuntimeException | Error failed) {
                 close();
                 throw failed;
@@ -108,7 +153,7 @@ public final class NativeCore implements Core {
             } catch (Throwable broken) {
                 throw unexpected(broken);
             }
-            return take(status, out);
+            return take(status, out, Output.parser());
         }
     }
 
@@ -123,7 +168,7 @@ public final class NativeCore implements Core {
         }
     }
 
-    private static Output take(int status, MemorySegment out) {
+    private static <M> M take(int status, MemorySegment out, Parser<M> parser) {
         if (status != 0) {
             throw new IllegalStateException("the native core failed with status " + status);
         }
@@ -140,7 +185,7 @@ public final class NativeCore implements Core {
             }
         }
         try {
-            return Output.parseFrom(bytes);
+            return parser.parseFrom(bytes);
         } catch (InvalidProtocolBufferException malformed) {
             throw new IllegalStateException("the native core returned a malformed output", malformed);
         }

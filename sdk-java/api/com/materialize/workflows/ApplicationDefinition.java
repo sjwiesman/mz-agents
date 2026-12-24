@@ -1,5 +1,7 @@
 package com.materialize.workflows;
 
+import com.materialize.workflows.internal.NativeCore;
+import com.materialize.workflows.internal.host.BuildResult;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.SortedMap;
@@ -12,8 +14,8 @@ import java.util.TreeMap;
  * static final ApplicationDefinition DEFINITION = ApplicationDefinition.of("shipping-1", SHIP);
  * }
  *
- * <p>A build tool can {@linkplain #toJson export} it without a provider, a credential or a connection. A
- * worker passes it to {@link Application#builder}.
+ * <p>A build tool can {@linkplain #buildArtifact export} it without a provider, a credential or a
+ * connection. A worker passes it to {@link Application#builder}.
  */
 public final class ApplicationDefinition {
     private final String build;
@@ -56,16 +58,45 @@ public final class ApplicationDefinition {
     }
 
     /**
+     * Builds the artifact that {@code mz-workflows install} takes and that a {@link Worker} opens. Equal
+     * declarations give equal bytes. No code has to be bound.
+     *
+     * <p>The native core checks and encodes the declarations. The system property
+     * {@code com.materialize.workflows.library} has the path of its shared library.
+     *
+     * @return the bytes of the artifact
+     * @throws IllegalArgumentException if the core refuses the declarations
+     */
+    public byte[] buildArtifact() {
+        return built().getArtifact().toByteArray();
+    }
+
+    /**
+     * Computes the ID of the artifact. The runtime accepts a worker only if both have the same one. Like
+     * {@link #buildArtifact} this needs the native core.
+     *
+     * @return the SHA-256 of the artifact in lowercase hex
+     * @throws IllegalArgumentException if the core refuses the declarations
+     */
+    public String fingerprint() {
+        return built().getFingerprint();
+    }
+
+    /**
      * Writes the declarations as the ProtoJSON of {@code mz_workflows_contracts.Application}. Equal
      * declarations give equal text.
      *
-     * <p>This is the input to registration and not the artifact that {@code mz-workflows install} takes.
-     * The shared contract checks it, encodes it and computes its fingerprint.
+     * <p>This shows what {@link #buildArtifact} passes to the native core. It does not need the core, so
+     * nothing has checked the declarations as a whole.
      *
      * @return one line of JSON
      */
     public String toJson() {
-        return Export.application(this);
+        return Export.json(Export.application(this));
+    }
+
+    private BuildResult built() {
+        return NativeCore.build(Export.application(this).toByteArray());
     }
 
     Collection<View<?>> views() {
