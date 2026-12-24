@@ -8,6 +8,7 @@ import pytest
 from mz_workflows import App, Continue, Ctx, Iteration, Stop
 from mz_workflows.protocol import runtime_pb2 as pb
 from mz_workflows.protocol.session import ProtocolError
+from mz_workflows.sdk.app import Compute
 from mz_workflows.sdk.spans import Span
 from mz_workflows.sdk.worker import evaluate
 from tests.protocol.relay import Relay
@@ -215,3 +216,23 @@ def test_external_suspension_requires_a_provider():
 
     with pytest.raises(ProtocolError, match="SDK"):
         asyncio.run(evaluate(local, pb.Invoke(fn=invalid.name, args='{"qty":1}'), exchange))
+
+
+def test_a_call_to_itself_needs_other_arguments():
+    app = App("circle")
+    rows = app.view("a.v", "id", Row)
+
+    async def spin(ctx: Ctx, n: int) -> int:
+        return await ctx.call(spinning, n)
+
+    spinning = app._register(Compute, None, [], recursive=True)(spin)
+
+    @app.workflow(over=rows, uses=[spinning])
+    async def root(ctx: Ctx, row: Row) -> int:
+        return await ctx.call(spinning, 1)
+
+    async def exchange(request):
+        return pb.Frame(found=pb.Found())
+
+    with pytest.raises(ProtocolError, match="itself with the same arguments"):
+        asyncio.run(evaluate(app, pb.Invoke(fn="root", args='{"qty":1}'), exchange))

@@ -3,9 +3,11 @@
 import asyncio
 from datetime import UTC, datetime
 
+import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, Ctx, EffectFailed, Iteration, Live, Stop
+from mz_workflows.sdk.app import Compute
 from tests.ddir.test_quote import OUTPUT, Order, Rate, running, wait
 
 
@@ -235,5 +237,63 @@ def test_allocation_inside_a_compute(mz):
             await wait(db, OUTPUT, [("A17", "reserved")])
             db.execute("INSERT INTO app.orders VALUES ('C',3,'West')")
             await wait(db, OUTPUT, [("A17", "reserved"), ("C", "reserved")])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("batch_size", [128, 2])
+def test_a_compute_calls_itself(mz, batch_size):
+    """Each level is its own question. A small budget ends a run early and a later one goes on."""
+
+    async def run():
+        app, orders, rates, *_ = booking("recursive")
+        runs = []
+
+        async def climb(ctx: Ctx, n: int) -> int:
+            runs.append(n)
+            if n == 0:
+                rate = ctx.read(rates, "West")
+                assert rate
+                return rate.price
+            return n + await ctx.call(climbing, n - 1)
+
+        climbing = app._register(Compute, None, [rates], recursive=True)(climb)
+
+        @app.workflow(over=orders, uses=[climbing])
+        async def plan(ctx: Ctx, order: Order) -> int:
+            return await ctx.call(climbing, 5)
+
+        async with running(mz, app, batch_size=batch_size) as db:
+            await wait(db, OUTPUT, [("A17", 19)])
+            db.execute("UPDATE app.rates SET price=5 WHERE zone='West'")
+            await wait(db, OUTPUT, [("A17", 20)])
+            assert set(runs) == set(range(6))
+
+    asyncio.run(run())
+
+
+def test_many_calls_continue_across_runs(mz):
+    """The budget ends a run inside a nested call too. Nothing that finished runs again."""
+
+    async def run():
+        app, orders, *_ = booking("fanout")
+        runs = []
+
+        @app.compute()
+        async def leaf(ctx: Ctx, n: int) -> int:
+            runs.append(n)
+            return n
+
+        @app.compute(uses=[leaf])
+        async def group(ctx: Ctx, n: int) -> int:
+            return sum([await ctx.call(leaf, n * 10 + i) for i in range(10)])
+
+        @app.workflow(over=orders, uses=[group])
+        async def plan(ctx: Ctx, order: Order) -> int:
+            return sum([await ctx.call(group, n) for n in range(4)])
+
+        async with running(mz, app, 2, batch_size=16) as db:
+            await wait(db, OUTPUT, [("A17", sum(range(40)))])
+            assert sorted(runs) == list(range(40))
 
     asyncio.run(run())

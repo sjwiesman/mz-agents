@@ -1297,7 +1297,17 @@ class App:
                 raise ValueError(f"not registered with this app: {item.name}")
         return granted
 
-    def _register(self, kind, driver, uses, maintain=(), commit=(), final: bool | Page = False, rules=NO_RULES):
+    def _register(
+        self,
+        kind,
+        driver,
+        uses,
+        maintain=(),
+        commit=(),
+        final: bool | Page = False,
+        rules=NO_RULES,
+        recursive=False,
+    ):
         granted = self._uses(uses)
         if final and (
             granted.calls
@@ -1353,6 +1363,8 @@ class App:
                 final.element(driver, result) if isinstance(final, Page) else None,
                 rules,
             )
+            if recursive:
+                fn.calls += (fn,)
             if driver and any(a.local for a in (*maintain, *commit)):
                 self.guard_sources(fn)
             self.functions[name] = fn

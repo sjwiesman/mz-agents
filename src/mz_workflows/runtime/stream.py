@@ -348,6 +348,10 @@ class Stream:
             elif kind not in ("step", "suspended", "paused", "deadline_ms"):
                 raise ProtocolError("invalid leaf return")
             await self.emit("span", (astuple(span), boundary_input(boundary)))
+        elif kind == "gap":
+            # The assigned question always runs, so every run makes progress.
+            if not frame.handle or frame.position or not end.gap:
+                raise ProtocolError("invalid gap")
         elif kind == "final" and fn.final:
             result = end.final.result
             await self.final(frame, end.final)

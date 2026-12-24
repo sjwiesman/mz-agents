@@ -151,6 +151,7 @@ class Batch:
     def __init__(self, remaining: int, send: Callable[[pb.Batch], pb.Frame | None]):
         self.remaining, self.send = remaining, send
         self.count = 0
+        self.active: set[tuple[str, str]] = set()
         self.pending = pb.Batch(first=1)
 
     def emit(self, fact: pb.Fact) -> int:
@@ -391,7 +392,12 @@ class Ctx(ReadCtx):
             found = self.batch.ask(pb.Fact(lookup=request)).found
             if found.HasField("result"):
                 value = found.result
+            elif self.batch.remaining == 0:
+                # The engine starts a later run at this call, so a long computation continues there.
+                self.batch.emit(pb.Fact(end=pb.End(gap=True)))
+                raise _Blocked()
             else:
+                self.batch.remaining -= 1
                 value = await Ctx(fn, raw, self._read_at, self.batch).execute()
                 if value is None:
                     raise _Blocked()
@@ -581,7 +587,10 @@ class Ctx(ReadCtx):
 
     async def execute(self) -> str | None:
         """Run the function that this context belongs to. The engine uses this."""
-        raw = None
+        raw, question = None, (self.fn.name, self.raw)
+        if question in self.batch.active:
+            raise ProtocolError(f"{self.fn.name} calls itself with the same arguments")
+        self.batch.active.add(question)
         try:
             value = self.fn.body(self, *self.fn.arguments(self.raw))
             if self.fn.final:
@@ -594,6 +603,7 @@ class Ctx(ReadCtx):
             pass
         except EffectUnknown as exc:
             self.pause(exc)
+        self.batch.active.discard(question)
         self.batch.emit(pb.Fact(end=self.end))
         return raw
 
