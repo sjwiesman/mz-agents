@@ -22,6 +22,7 @@ from mz_workflows_contracts import (
     identify,
     loads,
 )
+from mz_workflows_contracts.application import Names, tracked_views
 from mz_workflows_contracts.application_pb2 import Application
 from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_contracts.schema_pb2 import Identity, Schema
@@ -210,6 +211,9 @@ def clear(kind: str, name: str, field: str) -> Callable[[Application], None]:
         (change("functions", "screen", "decision.rules.wait", True), "no rules"),
         (change("functions", "sell", "workflow.over", "app.missing"), "unknown driver"),
         (clear("functions", "sell", "workflow"), "needs a kind"),
+        (change("functions", "fulfill", "outputs", ["admit", "sell"]), "fulfill: .* direct views .* in fulfill"),
+        (change("functions", "quote", "outputs", ["sell"]), "fulfill: .* direct views .* in quote"),
+        (change("observables", "model", "ttl_ms", 5), "fulfill: .* expiring observations, including in quote"),
     ],
 )
 def test_invalid_applications(edit, error):
@@ -217,6 +221,16 @@ def test_invalid_applications(edit, error):
     edit(app)
     with pytest.raises(ContractError, match=error):
         check_application(app)
+
+
+def test_tracked_views():
+    app = application()
+    assert tracked_views(Names.of(app)) == {"app.accounts", "app.batches", "app.orders"}
+    named(app.functions, "quote").views.append("app.limits")
+    # A workflow without an allocation can read any result.
+    named(app.functions, "sell").outputs.append("fulfill")
+    check_application(app)
+    assert tracked_views(Names.of(app)) == {"app.accounts", "app.batches", "app.limits", "app.orders"}
 
 
 def test_names_the_engine_can_address():

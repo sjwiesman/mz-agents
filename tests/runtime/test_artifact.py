@@ -19,10 +19,8 @@ from tests.contracts.test_contracts import named
 from tests.contracts.vectors import application
 
 
-def deployed(edit=lambda app: None):
-    app = application()
-    edit(app)
-    return load(encode_application(app))
+def deployed():
+    return load(encode_application(application()))
 
 
 def test_load():
@@ -36,16 +34,11 @@ def test_load():
         load(raw[:-1])
 
 
-@pytest.mark.parametrize(
-    ("edit", "error"),
-    [
-        (lambda app: named(app.functions, "fulfill").outputs.append("sell"), "direct views"),
-        (lambda app: setattr(named(app.observables, "model"), "ttl_ms", 5), "expiring"),
-    ],
-)
-def test_graphs_an_allocation_cannot_depend_on(edit, error):
-    with pytest.raises(ContractError, match=error):
-        deployed(edit)
+def test_load_does_not_trust_the_sdk_to_check_the_graph():
+    app = application()
+    named(app.observables, "model").ttl_ms = 5
+    with pytest.raises(ContractError, match="expiring"):
+        load(app.SerializeToString(deterministic=True))
 
 
 def test_registration():

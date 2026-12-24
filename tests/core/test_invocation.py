@@ -1,7 +1,9 @@
 """Script the core as a binding would, with a specification and protocol messages alone."""
 
+import gc
 import subprocess
 import sys
+import weakref
 
 import pytest
 
@@ -240,16 +242,6 @@ def test_the_budget_ends_in_a_gap():
     assert [fact.end.WhichOneof("outcome") for fact in sent(core)[2:]] == ["gap", "suspended", "suspended"]
 
 
-def test_a_call_to_itself_needs_other_arguments():
-    core, root = start()
-    core.call(root, "child", "[1]")
-    child = core.receive(found())
-    assert isinstance(child, Enter)
-    core.call(child.call, "child", "[1]")
-    with pytest.raises(ProtocolError, match="itself with the same arguments"):
-        core.receive(found())
-
-
 @pytest.mark.parametrize("hit", [True, False])
 def test_a_frozen_answer_counts_once_it_is_sealed(hit):
     core, root = start()
@@ -265,7 +257,7 @@ def test_a_frozen_answer_counts_once_it_is_sealed(hit):
 
     core, root = start()
     core.call(root, "child", "[1]", freeze=True)
-    assert core.receive(found(result="4", sealed=True)) == Returned("4")
+    assert core.receive(pb.Frame(found=pb.Found(result="4", sealed=True))) == Returned("4")
     # A live call of the same question is another request.
     assert core.call(root, "child", "[1]") is None
 
@@ -373,7 +365,6 @@ def test_a_timer_stops_a_call_until_its_time():
         (lambda core, call: core.authorize(call, "hold", "maintain", 0), "positive delay"),
         (lambda core, call: core.wait(call, [core.observe(call, "ask", "[]")], []), "rules of each question"),
         (lambda core, call: core.read(call + 1, "a.rows", "k"), "not running"),
-        (lambda core, call: core.receive(values()), "nothing was asked"),
     ],
 )
 def test_a_refused_command_stages_nothing(command, message):
@@ -385,24 +376,82 @@ def test_a_refused_command_stages_nothing(command, message):
     assert len(sent(core)) == 1
 
 
-@pytest.mark.parametrize(
-    ("frame", "message"),
-    [
-        (None, "missing lookup response"),
-        (found(), "unexpected message"),
-        (pb.Frame(), "unexpected message"),
-        (answers(), "one answer for each member"),
-        (answers(pb.Answer(result="1"), pb.Answer(result="2")), "one answer for each member"),
-        (answers(observations=[pb.Answer(result="1")]), "one answer for each member"),
-    ],
-)
-def test_a_bad_reply_is_an_error(frame, message):
-    core, root = start()
+def test_an_unknown_function_cannot_start():
+    with pytest.raises(ProtocolError, match="unknown function: other"):
+        Invocation(NAMES, "other", "{}")
+
+
+def ask_nothing(core: Invocation, root: int):
+    core.declare(root, "pay", "commit", "1")
+
+
+def ask_a_group(core: Invocation, root: int):
     core.wait(root, [core.declare(root, "pay", "commit", "1")], [])
     with pytest.raises(ProtocolError, match="still open"):
         core.complete(root, "1")
-    with pytest.raises(ProtocolError, match=message):
+
+
+def ask_a_call(core: Invocation, root: int):
+    core.call(root, "child", "[1]")
+
+
+def ask_a_freeze(core: Invocation, root: int):
+    core.call(root, "child", "[1]", freeze=True)
+
+
+def ask_in_a_circle(core: Invocation, root: int):
+    core.call(root, "child", "[1]")
+    child = core.receive(found())
+    assert isinstance(child, Enter)
+    core.call(child.call, "child", "[1]")
+
+
+@pytest.mark.parametrize(
+    ("ask", "frame", "message"),
+    [
+        (ask_nothing, values(), "nothing was asked"),
+        (ask_a_group, None, "missing lookup response"),
+        (ask_a_group, found(), "unexpected message"),
+        (ask_a_group, pb.Frame(), "unexpected message"),
+        (ask_a_group, answers(), "one answer for each member"),
+        (ask_a_group, answers(pb.Answer(result="1"), pb.Answer(result="2")), "one answer for each member"),
+        (ask_a_group, answers(observations=[pb.Answer(result="1")]), "one answer for each member"),
+        (ask_a_call, values(), "unexpected message"),
+        (ask_a_call, pb.Frame(found=pb.Found()), "missing call reference"),
+        (ask_a_call, pb.Frame(found=pb.Found(reference=pb.Reference())), "missing call reference"),
+        (ask_a_call, pb.Frame(found=pb.Found(result="4")), "missing call reference"),
+        (ask_a_call, found(result="4", sealed=True), "unexpected sealed answer"),
+        (ask_a_freeze, pb.Frame(found=pb.Found()), "missing call reference"),
+        (ask_a_freeze, pb.Frame(found=pb.Found(result="4")), "missing call reference"),
+        (ask_a_freeze, found(sealed=True), "unexpected sealed answer"),
+        (ask_in_a_circle, found(), "itself with the same arguments"),
+    ],
+)
+def test_a_bad_reply_ends_the_invocation(ask, frame, message):
+    core, root = start()
+    ask(core, root)
+    with pytest.raises(ProtocolError, match=message) as first:
         core.receive(frame)
+    reason, caught = str(first.value), weakref.ref(first.value)
+    # Neither the exception nor what its catcher does to it reaches the core.
+    first.value.args = ("changed",)
+    del first
+    gc.collect()
+    assert caught() is None
+    core.close()
+    for command in (
+        lambda: core.receive(frame),
+        lambda: core.read(root, "a.rows", "k"),
+        lambda: core.declare(root, "pay", "commit", "2"),
+        lambda: core.pause(root),
+        lambda: core.complete(root, "1"),
+        lambda: core.suspend(root),
+    ):
+        with pytest.raises(ProtocolError) as again:
+            command()
+        assert str(again.value) == reason
+        again.value.args = ("changed",)
+    assert core.take() is None and not core.stopped(root)
 
 
 def until(
@@ -483,7 +532,7 @@ def test_nothing_happens_after_the_end():
     core.close()
     core.close()
     assert core.take() is None and core.answer(root, pay) is None
-    with pytest.raises(ProtocolError, match="nothing was asked"):
+    with pytest.raises(ProtocolError, match="closed"):
         core.receive(answers(pb.Answer(result="1")))
     with pytest.raises(ProtocolError, match="closed"):
         core.complete(root, "1")

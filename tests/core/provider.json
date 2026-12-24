@@ -1,0 +1,178 @@
+{
+  "application": {
+    "actions": [
+      {"name": "book", "provider": {"timeout_ms": 20, "update": true, "undo": true, "lookup_ms": 1000}},
+      {"name": "book$compensate", "inverse": {"action": "book"}},
+      {"name": "pay", "provider": {"timeout_ms": 10000}},
+      {"name": "stock", "allocation": {}},
+      {"name": "stock$compensate", "inverse": {"action": "stock"}}
+    ],
+    "observables": [{"name": "rate", "timeout_ms": 50}]
+  },
+  "commands": {
+    "apply": {
+      "frame": {"act": {"action": "book", "operation": "op", "owner": "ship:1", "key": "1", "target": "\"1\""}},
+      "gives": {"kind": "apply", "name": "book", "timeout_ms": 20, "target": "\"1\"", "operation": "op", "owner": "ship:1", "key": "1"}
+    },
+    "a null target is a target": {
+      "frame": {"act": {"action": "pay", "target": "null"}},
+      "gives": {"kind": "apply", "name": "pay", "timeout_ms": 10000, "target": "null"}
+    },
+    "update": {
+      "frame": {"act": {"action": "book", "target": "2", "previous": "1", "receipt": "\"r\""}},
+      "gives": {"kind": "update", "name": "book", "timeout_ms": 20, "receipt": "\"r\"", "target": "2"}
+    },
+    "undo": {
+      "frame": {"act": {"action": "book", "previous": "1", "receipt": "null"}},
+      "gives": {"kind": "undo", "name": "book", "timeout_ms": 20, "receipt": "null"}
+    },
+    "compensate": {
+      "frame": {"act": {"action": "book$compensate", "target": "{}"}},
+      "gives": {"kind": "apply", "name": "book$compensate", "timeout_ms": 20, "target": "{}"}
+    },
+    "look up an update": {
+      "frame": {"inquire": {"action": "book", "operation": "op", "target": "2", "previous": "1", "receipt": "\"r\""}},
+      "gives": {"kind": "lookup", "name": "book", "timeout_ms": 20, "target": "2", "operation": "op"}
+    },
+    "observe": {
+      "frame": {"observe": {"query": {"name": "rate", "args": "[\"EUR\"]"}}},
+      "gives": {"kind": "observe", "name": "rate", "timeout_ms": 50, "args": "[\"EUR\"]"}
+    },
+    "no update handler": {
+      "frame": {"act": {"action": "pay", "target": "2", "previous": "1", "receipt": "1"}},
+      "error": "pay has no update handler"
+    },
+    "no undo handler": {"frame": {"act": {"action": "pay", "receipt": "1"}}, "error": "pay has no undo handler"},
+    "no lookup handler": {"frame": {"inquire": {"action": "pay", "target": "1"}}, "error": "pay has no lookup handler"},
+    "an inverse is only applied": {
+      "frame": {"act": {"action": "book$compensate", "receipt": "1"}},
+      "error": "book$compensate has no undo handler"
+    },
+    "update without a receipt": {
+      "frame": {"act": {"action": "book", "target": "2", "previous": "1"}},
+      "error": "update needs a receipt"
+    },
+    "undo without a receipt": {"frame": {"act": {"action": "book"}}, "error": "undo needs a receipt"},
+    "lookup without a target": {"frame": {"inquire": {"action": "book"}}, "error": "lookup needs a target"},
+    "allocation": {"frame": {"act": {"action": "stock", "target": "1"}}, "error": "no provider for action: stock"},
+    "inverse of an allocation": {
+      "frame": {"act": {"action": "stock$compensate", "target": "1"}},
+      "error": "no provider for action: stock$compensate"
+    },
+    "unknown action": {"frame": {"act": {"action": "gone", "target": "1"}}, "error": "no provider for action: gone"},
+    "unknown observable": {"frame": {"observe": {"query": {"name": "gone"}}}, "error": "unknown observable: gone"},
+    "not for a provider": {"frame": {"invoke": {}}, "error": "expected a request for a provider"}
+  },
+  "outcomes": {
+    "result": {"kind": "apply", "event": {"returned": {"value": "1"}}, "gives": {"result": "1"}},
+    "null result": {"kind": "undo", "event": {"returned": {"value": "null"}}, "gives": {"result": "null"}},
+    "usage": {"kind": "observe", "event": {"returned": {"value": "1", "usage": 7}}, "gives": {"result": "1", "usage": 7}},
+    "zero usage": {"kind": "observe", "event": {"returned": {"value": "1", "usage": 0}}, "gives": {"result": "1", "usage": 0}},
+    "most usage": {
+      "kind": "apply",
+      "event": {"returned": {"value": "1", "usage": 1000000000000000}},
+      "gives": {"result": "1", "usage": 1000000000000000}
+    },
+    "too much usage": {
+      "kind": "apply",
+      "event": {"returned": {"value": "1", "usage": 1000000000000001}},
+      "gives": {"unknown": "the usage was invalid"}
+    },
+    "negative usage": {
+      "kind": "update",
+      "event": {"returned": {"value": "1", "usage": -1}},
+      "gives": {"unknown": "the usage was invalid"}
+    },
+    "negative usage of an undo": {
+      "kind": "undo",
+      "event": {"returned": {"value": "null", "usage": -1}},
+      "gives": {"unknown": "the usage was invalid"}
+    },
+    "invalid receipt and usage": {
+      "kind": "apply",
+      "event": {"invalid": {"usage": -1}},
+      "gives": {"unknown": "the usage was invalid"}
+    },
+    "too much usage of an observation": {
+      "kind": "observe",
+      "event": {"returned": {"value": "1", "usage": 1000000000000001}},
+      "error": "expected a usage from 0 to 10**15"
+    },
+    "negative usage of an observation": {
+      "kind": "observe",
+      "event": {"invalid": {"usage": -1}},
+      "error": "expected a usage from 0 to 10**15"
+    },
+    "a lookup has no usage": {"kind": "lookup", "event": {"returned": {"value": "1", "usage": 0}}, "gives": {"result": "1"}},
+    "a lookup ignores an invalid usage": {
+      "kind": "lookup",
+      "event": {"returned": {"value": "1", "usage": -1}},
+      "gives": {"result": "1"}
+    },
+    "invalid receipt": {"kind": "apply", "event": {"invalid": {}}, "gives": {"unknown": "the receipt was invalid"}},
+    "invalid receipt with usage": {
+      "kind": "update",
+      "event": {"invalid": {"usage": 0}},
+      "gives": {"unknown": "the receipt was invalid", "usage": 0}
+    },
+    "invalid receipt from a lookup": {
+      "kind": "lookup",
+      "event": {"invalid": {"usage": 3}},
+      "gives": {"unknown": "the receipt was invalid"}
+    },
+    "invalid observation": {"kind": "observe", "event": {"invalid": {}}, "error": "the observation was invalid"},
+    "timeout": {"kind": "apply", "event": {"timedout": {"timeout_ms": 10000}}, "gives": {"unknown": "no answer within 10 seconds"}},
+    "short timeout": {"kind": "lookup", "event": {"timedout": {"timeout_ms": 20}}, "gives": {"unknown": "no answer within 0.02 seconds"}},
+    "long timeout": {
+      "kind": "observe",
+      "event": {"timedout": {"timeout_ms": 1234567891}},
+      "gives": {"unknown": "no answer within 1234567.891 seconds"}
+    },
+    "refused action": {
+      "kind": "undo",
+      "event": {"raised": {"error": "EffectFailed", "meaning": "effect_failed", "message": "full"}},
+      "gives": {"refusal": "full"}
+    },
+    "refused lookup": {
+      "kind": "lookup",
+      "event": {"raised": {"error": "EffectFailed", "meaning": "effect_failed", "message": ""}},
+      "gives": {"refusal": ""}
+    },
+    "refused observation": {
+      "kind": "observe",
+      "event": {"raised": {"error": "ObservationFailed", "meaning": "observation_failed", "message": "no"}},
+      "gives": {"refusal": "no"}
+    },
+    "an action cannot fail as an observation": {
+      "kind": "apply",
+      "event": {"raised": {"error": "ObservationFailed", "meaning": "observation_failed", "message": "no"}},
+      "gives": {"unknown": "ObservationFailed"}
+    },
+    "an observation cannot fail as an action": {
+      "kind": "observe",
+      "event": {"raised": {"error": "EffectFailed", "meaning": "effect_failed", "message": "no"}},
+      "gives": {"unknown": "EffectFailed"}
+    },
+    "retryable": {
+      "kind": "apply",
+      "event": {"raised": {"error": "Retryable", "meaning": "retryable", "message": "busy"}},
+      "gives": {"retryable": "busy"}
+    },
+    "a retryable lookup still does not know": {
+      "kind": "lookup",
+      "event": {"raised": {"error": "Retryable", "meaning": "retryable", "message": "busy"}},
+      "gives": {"unknown": "busy"}
+    },
+    "unknown": {
+      "kind": "lookup",
+      "event": {"raised": {"error": "EffectUnknown", "meaning": "unknown", "message": "not listed yet"}},
+      "gives": {"unknown": "not listed yet"}
+    },
+    "unknown without a reason": {
+      "kind": "apply",
+      "event": {"raised": {"error": "EffectUnknown", "meaning": "unknown"}},
+      "gives": {"unknown": "the outcome is unknown"}
+    },
+    "any other error": {"kind": "apply", "event": {"raised": {"error": "ConnectionError"}}, "gives": {"unknown": "ConnectionError"}}
+  }
+}

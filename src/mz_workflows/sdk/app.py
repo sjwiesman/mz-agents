@@ -182,19 +182,11 @@ class Action[T, R]:
         """The engine carries out an allocation itself, so it has no handler. Neither does its inverse."""
         return self.inverse_of.local if self.inverse_of else self.body is None
 
-    async def invoke(self, ctx: ActionCtx, target: T | None, previous: T | None, receipt: R | None):
-        """Run the handler that fits the request. The engine uses this."""
-        if self.local or self.body is None:
-            raise ValueError("the engine carries out allocations")
-        if target is None:
-            if not self.remover:
-                raise ValueError("missing undo handler")
-            return await self.remover(ctx, receipt)
-        if previous is not None:
-            if not self.updater:
-                raise ValueError("missing update handler")
-            return await self.updater(ctx, receipt, target)
-        return await self.body(ctx, target)
+    async def invoke(self, kind: str, ctx: ActionCtx, *args: Any) -> Any:
+        """Run the handler that the core chose, with the receipt before the target. A worker uses this."""
+        call = {"apply": self.body, "update": self.updater, "undo": self.remover, "lookup": self.finder}[kind]
+        assert call, f"the specification has no {kind} handler"
+        return await call(ctx, *args)
 
     def _attach(self, field: str, body):
         if self.types is None or getattr(self, field) is not None:
@@ -270,12 +262,12 @@ class Action[T, R]:
         return register
 
     def identify(self, raw: str) -> tuple[T, str]:
-        """Read a target from its canonical text and get its key. The engine uses this."""
+        """Read a target from its canonical text and get its key. A worker uses this."""
         value = self.payload.validate_json(raw, strict=True)
         return value, identify(self.identity, values.decode(wire(self.payload), raw))
 
     def outcome(self, clearing: bool) -> TypeAdapter:
-        """The type of the receipt, or of nothing for an undo. The engine uses this."""
+        """The type of the receipt, or of nothing for an undo. A worker uses this."""
         return NOTHING if clearing else self.result
 
 
@@ -302,7 +294,7 @@ class Page:
     limit: int
 
     def element(self, driver: View, result: Any) -> TypeAdapter[Any]:
-        """The type of one record's value. The engine uses this."""
+        """The type of one record's value. Registration uses this."""
         integer(self.limit, minimum=1)
         field = driver.model.model_fields.get(self.items)
         records = field.annotation if field else None
@@ -321,7 +313,7 @@ class Page:
         return TypeAdapter(get_args(result)[0])
 
     def check(self, raw: str, row: BaseModel):
-        """Results go to records by position, so the model of the row must keep their order. The engine uses
+        """Results go to records by position, so the model of the row must keep their order. A worker uses
         this.
         """
         supplied = [record.get(self.key) for record in json.loads(raw)[self.items]]
@@ -436,11 +428,12 @@ class App:
     use them. Each declaration returns an object. Pass that object to uses=, maintain=, commit= and
     ctx, and not its name.
 
-    A mistake in a declaration raises ValueError when the module is imported.
+    A mistake in a declaration raises ValueError when the module is imported. What an allocation can
+    depend on through other functions is checked by build_artifact, and so before a worker starts.
 
     Args:
         build: Names this version. Change it whenever code or configuration changes, and install the
-            app again. The runtime and its workers must have the same build.
+            app again. The build is part of the artifact, and a worker must match the installed one.
     """
 
     def __init__(self, build: str):
@@ -941,10 +934,10 @@ class App:
         runs again, and the caller runs again only if the answer differs. So return only what the caller
         needs. ctx.freeze keeps its first answer.
 
-        A workflow is a compute that the engine calls for each row of a view, so a compute can do whatever
-        a workflow can. It can hold, commit, sleep, and call other computes. What it asks for belongs to
-        the row of the workflow. A hold ends when the compute no longer asks for it, or when nothing calls
-        the compute any more.
+        A workflow is a compute that starts from a row of a view. The runtime assigns the row, and a worker
+        runs the function. So a compute can do whatever a workflow can. It can hold, commit,
+        sleep, and call other computes. What it asks for belongs to the row of the workflow. A hold ends
+        when the compute no longer asks for it, or when nothing calls the compute any more.
 
         It is async and takes ctx and typed arguments. Catch EffectFailed and ObservationFailed inside it,
         because an exception that leaves a compute stops the runtime, as in a workflow.
@@ -1269,27 +1262,10 @@ class App:
             )
             if recursive:
                 fn.calls += (fn,)
-            if driver and any(a.local for a in (*maintain, *commit)):
-                self._check_sources(fn)
             self.functions[name] = fn
             return fn
 
         return register
-
-    @staticmethod
-    def _check_sources(root: Function):
-        """An allocation settles in the engine, so everything that can authorize it is a direct input."""
-        pending, seen = [root], set()
-        while pending:
-            fn = pending.pop()
-            if fn in seen:
-                continue
-            seen.add(fn)
-            if any(isinstance(source, Function) and not source.final for source in fn.reads):
-                raise ValueError("allocations require direct views or final outputs, including in computes")
-            if any(obs.ttl_ms is not None for obs in fn.observes):
-                raise ValueError("allocations cannot depend on expiring observations")
-            pending.extend(fn.calls)
 
     @property
     def specification(self) -> Application:
@@ -1302,7 +1278,7 @@ class App:
         """Check the specification and encode it for deployment. Equal declarations give equal bytes.
 
         It raises ValueError for anything the runtime cannot be told, such as a set, whose order is not
-        defined.
+        defined. It also raises if an allocation depends on something that the engine cannot track.
         """
         return encode_application(self.specification)
 
@@ -1313,7 +1289,7 @@ class App:
 
     @property
     def bindings(self) -> Bindings:
-        """What a worker runs for each name in the specification. The engine uses this."""
+        """What a worker runs for each name in the specification, taken from the registered declarations."""
         from mz_workflows.sdk.export import bindings
 
         return bindings(self)

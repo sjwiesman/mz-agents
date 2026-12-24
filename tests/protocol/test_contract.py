@@ -152,7 +152,7 @@ def test_nested_helpers_cannot_declare_writes() -> None:
         return await ctx.call(unsafe)
 
     async def exchange(request):
-        return pb.Frame(found=pb.Found())
+        return pb.Frame(found=pb.Found(reference=pb.Reference(occurrence="1")))
 
     with pytest.raises(ProtocolError, match="commit"):
         asyncio.run(evaluate(app, pb.Invoke(fn="root", args='{"qty":1}'), exchange))

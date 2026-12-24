@@ -131,10 +131,11 @@ def test_local_grants_and_guard_coverage():
     async def decide(ctx: Ctx, row: Limit) -> Limit:
         return await ctx.commit(hold, row)
 
-    with pytest.raises(ValueError, match="direct view"):
-        app.workflow(over=source, uses=[take], commit=[hold])(decide)
-    with pytest.raises(ValueError, match="expiring"):
-        app.workflow(over=source, uses=[cost], commit=[hold])(decide)
+    for used, error in ((take, "direct views"), (cost, "expiring")):
+        app.workflow(over=source, uses=[used], commit=[hold])(decide)
+        with pytest.raises(ValueError, match=f"function decide: .*{error}"):
+            app.build_artifact()
+        del app.functions["decide"]
 
     deployed = load(app.build_artifact())
     grants, fn = Policy(deployed, "take:A"), deployed.functions[take.name]

@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "build": "generated",
+  "views": [{"name": "app.orders", "key_column": "id"}],
+  "functions": [
+    {
+      "name": "buyer",
+      "workflow": {"over": "app.orders"},
+      "calls": ["buyer$turn", "buyer$turn$range"],
+      "maintain": ["reserve"]
+    },
+    {
+      "name": "buyer$turn",
+      "compute": {},
+      "views": ["app.orders"],
+      "observes": ["model"],
+      "maintain": ["reserve"],
+      "settings": {
+        "body": {
+          "model": "model",
+          "instructions": "Hold the order, then suggest a charge.",
+          "tools": ["hold", "suggest"],
+          "limits": {"turns": 12, "calls": 24, "proposals": 4, "request_bytes": 262144},
+          "permissions": {
+            "hold": {"views": ["app.orders"], "maintain": ["reserve"]},
+            "suggest": {"proposes": "charge"}
+          }
+        }
+      }
+    },
+    {
+      "name": "buyer$turn$range",
+      "compute": {},
+      "calls": ["buyer$turn", "buyer$turn$range"],
+      "maintain": ["reserve"]
+    },
+    {
+      "name": "climb",
+      "compute": {},
+      "views": ["app.orders"],
+      "maintain": ["reserve"],
+      "settings": {"body": null}
+    },
+    {
+      "name": "climb$range",
+      "compute": {},
+      "calls": ["climb", "climb$range"],
+      "maintain": ["reserve"]
+    },
+    {
+      "name": "sell",
+      "workflow": {"over": "app.orders"},
+      "commit": ["charge", "charge$compensate", "reserve", "reserve$compensate"]
+    }
+  ],
+  "actions": [
+    {"name": "charge", "identity": {}, "provider": {"timeout_ms": "10000", "compensate": true}},
+    {"name": "charge$compensate", "identity": {"fields": ["operation"]}, "inverse": {"action": "charge"}},
+    {"name": "reserve", "identity": {}, "allocation": {"rules": {"reserve_after_ms": "0"}}},
+    {"name": "reserve$compensate", "identity": {"fields": ["operation"]}, "inverse": {"action": "reserve"}}
+  ],
+  "observables": [{"name": "model", "version": "scripted", "timeout_ms": "120000"}]
+}

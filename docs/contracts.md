@@ -1,6 +1,6 @@
 # Portable contracts
 
-`mz_workflows_contracts` defines what crosses between the runtime and an SDK in any language. The [messages](../proto/mz_workflows_contracts/) describe an [application](../proto/mz_workflows_contracts/application.proto), its [values](../proto/mz_workflows_contracts/schema.proto) and the [rules](../proto/mz_workflows_contracts/rules.proto) of a request. The [package](../packages/contracts/src/mz_workflows_contracts/) checks them. It imports no SDK and runs no user code. The [worker protocol](protocol.md#rules) is part of the package and carries the rules. It does not exchange the application yet.
+`mz_workflows_contracts` defines what crosses between the runtime and an SDK in any language. The [messages](../proto/mz_workflows_contracts/) describe an [application](../proto/mz_workflows_contracts/application.proto), its [values](../proto/mz_workflows_contracts/schema.proto) and the [rules](../proto/mz_workflows_contracts/rules.proto) of a request. The [package](../packages/contracts/src/mz_workflows_contracts/) checks them. It imports no SDK and runs no user code. The [worker protocol](protocol.md#rules) is part of the package and carries the rules. It does not carry the application. `mz-workflows install` stores the encoded application, the artifact, in the database, and the runtime loads it from there. A worker sends only the fingerprint of its own artifact when it connects, and the runtime rejects one that differs.
 
 ## Values
 
@@ -16,7 +16,7 @@ A value has one canonical JSON text in UTF-8.
 
 `decode` rejects every other spelling. The structural schema has no field for a pattern or for bounds on a number or decimal, so a binding enforces those itself. A set has no kind, because its order is not defined. Aliases disappear in the schema. A type alias becomes a definition, and a field has only the name it has on the wire.
 
-Materialize spells decimals, timestamps and spacing in its JSON differently. A source row has to be converted to its schema before it counts as a value here.
+These rules cover the values that a worker sends. Source rows are raw JSON. Materialize spells numbers, timestamps and spacing differently, and the runtime passes its text to the worker unchanged. The worker parses a row by its schema and encodes any part of it again before using it as an argument, target or result.
 
 ## Identity
 
@@ -24,17 +24,17 @@ An ID is the SHA-256 of the canonical text of `["mz-workflows-1", namespace, val
 
 The key of an action comes from its target. It is the target itself, one field, or several fields joined with `/`. Each part is text or an integer. In a joined key `~` becomes `~0` and `/` becomes `~1`, so that `a/b` with `c` differs from `a` with `b/c`. A single part is not escaped. A key is never empty.
 
-The ID of an application is the SHA-256 of its encoding. The encoding has the fields in ascending order of their numbers, omits defaults of fields without presence, and has no unknown fields. Lists of declarations and names are sorted by code point. The version of the contract is part of the application.
+The ID of an application, also called its fingerprint, is the SHA-256 of its encoding. The encoding has the fields in ascending order of their numbers, omits defaults of fields without presence, and has no unknown fields. Lists of declarations and names are sorted by code point. The version of the contract is part of the application.
 
 ## Building
 
 The Python SDK writes an application to a file and prints its ID. This imports the app and needs no database.
 
 ```sh
-uv run python -m mz_workflows.sdk.cli build examples.workflows.trading.app:app --out trading.pb
+uv run mz-workflows-sdk build examples.workflows.trading.app:app --out trading.pb
 ```
 
-`App.bindings` resolves the names in the file to Python functions and types, and only a worker uses it.
+`App.bindings` maps the same names to Python functions and types. It comes from the declarations registered when the worker imports the app, never from the file. Only a worker uses it.
 
 ## Rules
 

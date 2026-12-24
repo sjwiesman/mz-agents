@@ -1,7 +1,7 @@
 """Check an application, and give it one encoding and one ID.
 
-These checks cover what each declaration says and names. The runtime decides whether it can support
-the whole graph of functions.
+These checks cover what each declaration says and names, and what each function can depend on through
+the functions it calls.
 """
 
 import hashlib
@@ -32,6 +32,9 @@ NAME = re.compile(r"[^@/:][^/:]*")
 RELATION = re.compile(r"[^.]+\.[^.]+")
 # A live value is addressed as view.field/key.
 LIVE_FIELD = re.compile(r"[^./\0]+")
+# The fields of a function that list what it can change, and everything that it can use.
+ACTS = ("maintain", "commit")
+GRANTS = ("views", "outputs", "calls", "observes", *ACTS)
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,12 @@ class Names:
             observables={observable.name: observable for observable in app.observables},
             pools={pool.name: pool for pool in app.pools},
             counters={counter.name: counter for counter in app.counters},
+        )
+
+    def local(self, action: pb.Action) -> bool:
+        """The engine carries out an allocation itself, and so its inverse."""
+        return action.HasField("allocation") or (
+            action.HasField("inverse") and self.actions[action.inverse.action].HasField("allocation")
         )
 
 
@@ -111,6 +120,48 @@ def check_application(app: pb.Application):
     reversed_by = [action.inverse.action for action in app.actions if action.HasField("inverse")]
     if len(set(reversed_by)) != len(reversed_by):
         raise ContractError("an action can have only one inverse")
+    tracked_views(names)
+
+
+def missing(needs: pb.Function, has: pb.Function, kinds: Iterable[str] = GRANTS) -> list[str]:
+    """What the first function lists under these fields and the second does not."""
+    return [name for kind in kinds for name in sorted(set(getattr(needs, kind)) - set(getattr(has, kind)))]
+
+
+def tracked_views(names: Names) -> set[str]:
+    """Every view that can authorize a decision or an allocation, through any number of calls.
+
+    The engine settles those without asking a worker again, so it has to notice each change to what
+    they depend on. It cannot do that for the result of a workflow or an answer that expires. The
+    names of every declaration must be known already.
+    """
+    found = set()
+    for root in names.functions.values():
+        # The caller of a compute lists its allocations, so the workflow covers them.
+        if root.HasField("compute"):
+            continue
+        acts = any(names.local(names.actions[name]) for name in (*root.maintain, *root.commit))
+        if not (acts or root.HasField("decision")):
+            continue
+        found.add(root.workflow.over or root.decision.over)
+        pending, seen = [root.name], set()
+        while pending:
+            name = pending.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            fn = names.functions[name]
+            if any(not names.functions[output].HasField("decision") for output in fn.outputs):
+                raise ContractError(
+                    f"function {root.name}: allocations require direct views or final outputs, including in {name}"
+                )
+            if any(names.observables[observed].ttl_ms for observed in fn.observes):
+                raise ContractError(
+                    f"function {root.name}: allocations cannot depend on expiring observations, including in {name}"
+                )
+            found.update(fn.views)
+            pending.extend(fn.calls)
+    return found
 
 
 def _number(value: int, minimum: int = 0):
@@ -276,8 +327,7 @@ def _function(fn: pb.Function, names: Names):
             raise ContractError(f"maintain needs an undo handler: {name}")
     # Each header names every change that its calls can make.
     for name in fn.calls:
-        used = names.functions[name]
-        if set(used.maintain) - set(fn.maintain) or set(used.commit) - set(fn.commit):
+        if missing(names.functions[name], fn, ACTS):
             raise ContractError(f"list the actions of {name}")
     match fn.WhichOneof("kind"):
         case "compute":

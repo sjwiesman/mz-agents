@@ -145,6 +145,63 @@ def test_the_first_error_stands_and_nothing_is_sent_after_it(cleanup, error, cap
     assert ("Cleanup in root failed" in caplog.text) == (cleanup != "nothing")
 
 
+@pytest.mark.parametrize("after", ["return", "commit", "insist", "call"])
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize(
+    ("reply", "message"),
+    [
+        (None, "missing lookup response"),
+        (pb.Frame(values=pb.Values()), "unexpected message"),
+        (pb.Frame(found=pb.Found()), "missing call reference"),
+        (pb.Frame(found=pb.Found(result='"a"', sealed=True)), "unexpected sealed answer"),
+    ],
+)
+def test_code_that_swallows_a_bad_reply_cannot_go_on(reply, message, nested, after):
+    app, rows, pay, _, helper = shop()
+    sent, caught = [], []
+
+    async def body(ctx: Ctx) -> str:
+        try:
+            await ctx.call(helper, "a")
+        except ProtocolError as exc:
+            caught.append(str(exc))
+            exc.args = ("changed",)
+        match after:
+            case "commit":
+                ctx.commit(pay, "a")
+            case "insist":
+                with suppress(BaseException):
+                    ctx.commit(pay, "a")
+            case "call":
+                await ctx.call(helper, "b")
+        return "done"
+
+    @app.compute(uses=[helper], commit=[pay])
+    async def child(ctx: Ctx) -> str:
+        return await body(ctx)
+
+    @app.workflow(over=rows, uses=[helper, child], commit=[pay])
+    async def root(ctx: Ctx, row: Row) -> str:
+        if not nested:
+            return await body(ctx)
+        with suppress(ProtocolError):
+            await ctx.call(child)
+        return "done"
+
+    async def exchange(batch):
+        sent.append(batch)
+        if nested and len(sent) == 1:
+            return pb.Frame(found=pb.Found(reference=pb.Reference(occurrence="1")))
+        return reply
+
+    with pytest.raises(ProtocolError, match=message) as raised:
+        asyncio.run(evaluate(app, job("root"), exchange))
+    # The original reason stands, whatever the user's code did to the exception.
+    assert caught == [str(raised.value)]
+    # Only the questions left. Nothing follows the one with the bad reply.
+    assert [fact.WhichOneof("site") for batch in sent for fact in batch.facts] == ["lookup"] * (1 + nested)
+
+
 @pytest.mark.parametrize("after", ["return", "commit", "insist", "raise"])
 @pytest.mark.parametrize(
     ("stop", "sites", "end"),

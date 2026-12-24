@@ -7,13 +7,13 @@ batches over a WebSocket. It keeps only the values supplied for the current invo
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, cast, overload
 
 from greenlet import getcurrent, greenlet
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 from websockets.asyncio.client import connect
 
 from mz_workflows.sdk.app import (
@@ -35,7 +35,7 @@ from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Ret
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import VERSION, ProtocolError, decode, reply
 from mz_workflows_contracts.rules_pb2 import Rules
-from mz_workflows_core import events
+from mz_workflows_core import events, provider
 from mz_workflows_core.batch import answer_kind
 from mz_workflows_core.invocation import Invocation
 
@@ -526,89 +526,86 @@ async def evaluate(
 
 
 async def perform(app: App | Bindings, frame: pb.Frame) -> pb.Outcome:
-    request = frame.act
-    action = app.actions[request.action]
-    return await call_provider(
-        action,
-        ActionCtx(request.operation, request.owner, request.key),
-        action.payload.validate_json(request.target, strict=True) if request.HasField("target") else None,
-        action.payload.validate_json(request.previous, strict=True) if request.HasField("previous") else None,
-        action.result.validate_json(request.receipt, strict=True) if request.HasField("receipt") else None,
-    )
+    """Run the handler that the core chooses for a request, and report how it ended."""
+    bound = app.bindings if isinstance(app, App) else app
+    command = provider.command(bound.names, frame)
+    if command.kind == "observe":
+        observable = bound.observables[command.name]
+        return await call_provider(observable, *observable.args.validate_json(command.args, strict=True))
+    action = bound.actions[command.name]
+    args: list[Any] = [command.kind, ActionCtx(command.operation, command.owner, command.key)]
+    if command.receipt is not None:
+        args.append(action.result.validate_json(command.receipt, strict=True))
+    if command.target is not None:
+        args.append(action.payload.validate_json(command.target, strict=True))
+    schema = action.outcome(command.kind == "undo")
+    event = await _run(action.name, command.timeout_ms, schema, action.invoke, args)
+    return provider.outcome(command.kind, event)
 
 
-async def inquire(app: App | Bindings, frame: pb.Frame) -> pb.Outcome:
-    """Ask the provider what became of an operation that this worker or another one sent."""
-    request = frame.inquire
-    action = app.actions[request.action]
-    assert action.finder
-    outcome = await call_provider(
-        action,
-        ActionCtx(request.operation, request.owner, request.key),
-        action.payload.validate_json(request.target, strict=True),
-        invoke=action.finder,
-    )
-    # The usage was settled with the call. A lookup that could not run is asked again.
-    outcome.ClearField("usage")
-    return pb.Outcome(unknown=outcome.retryable) if outcome.HasField("retryable") else outcome
+# A lookup is a request like any other. The core tells them apart by their frames.
+inquire = perform
 
 
-async def call_provider(provider: Action | Observable, *args: Any, invoke: Callable | None = None) -> pb.Outcome:
-    invoke = invoke or (provider.invoke if isinstance(provider, Action) else provider.body)
+async def call_provider(observable: Observable, *args: Any) -> pb.Outcome:
+    event = await _run(observable.name, observable.timeout_ms, observable.result, observable.body, args)
+    return provider.outcome("observe", event)
+
+
+MEANINGS: dict[type[Exception], provider.Meaning] = {
+    Retryable: "retryable",
+    EffectFailed: "effect_failed",
+    ObservationFailed: "observation_failed",
+    EffectUnknown: "unknown",
+}
+
+
+async def _run(
+    name: str, timeout_ms: int, schema: TypeAdapter, call: Callable[..., Awaitable], args: Iterable[Any]
+) -> provider.Event:
+    """Call a handler and describe what came of it. The core decides what that means."""
     try:
-        async with asyncio.timeout(provider.timeout_ms / 1000):
-            receipt = await invoke(*args)
-    except Retryable as exc:
-        return pb.Outcome(retryable=str(exc))
-    except (EffectFailed, ObservationFailed) as exc:
-        if isinstance(provider, Observable) != isinstance(exc, ObservationFailed):
-            return pb.Outcome(unknown=type(exc).__name__)
-        return pb.Outcome(refusal=str(exc))
-    except EffectUnknown as exc:
-        return pb.Outcome(unknown=str(exc) or "the outcome is unknown")
+        async with asyncio.timeout(timeout_ms / 1000):
+            returned = await call(*args)
+    except tuple(MEANINGS) as exc:
+        meaning = next(meaning for kind, meaning in MEANINGS.items() if isinstance(exc, kind))
+        return provider.Raised(type(exc).__name__, meaning, str(exc))
     except TimeoutError:
-        return pb.Outcome(unknown=f"no answer within {provider.timeout_ms / 1000:g} seconds")
+        return provider.TimedOut(timeout_ms)
     except Exception as exc:
-        # A transport or handler failure gives no evidence of non-delivery. The message could hold
-        # anything, so only the log gets it.
-        log.exception("Provider %s failed", provider.name)
-        return pb.Outcome(unknown=type(exc).__name__)
-    schema = provider.outcome(args[1] is None) if isinstance(provider, Action) else provider.result
-    value, usage = (receipt.value, integer(receipt.units)) if isinstance(receipt, Measured) else (receipt, None)
+        # The message could hold anything, so only the log gets it.
+        log.exception("Provider %s failed", name)
+        return provider.Raised(type(exc).__name__)
+    value, usage = (returned.value, _units(returned.units)) if isinstance(returned, Measured) else (returned, None)
     try:
-        return pb.Outcome(result=encode(schema, value), usage=usage)
+        return provider.Returned(encode(schema, value), usage)
+    except Exception:
+        # Validators and serializers of the user's types can raise anything, and the handler is already done.
+        log.exception("Provider %s returned an invalid value", name)
+        return provider.Invalid(usage)
+
+
+def _units(units: Any) -> int:
+    """The core takes only whole numbers, and -1 is no valid usage."""
+    try:
+        return integer(units)
     except ValueError:
-        if isinstance(provider, Observable):
-            raise
-        # The write happened, and what came back is not a receipt.
-        log.exception("Action %s returned an invalid receipt", provider.name)
-        return pb.Outcome(unknown="the receipt was invalid", usage=usage)
+        return -1
 
 
 async def serve(app: App, url: str, *, batch_size: int = 128) -> None:
     if not 0 <= batch_size <= 1024:
         raise ValueError("batch_size must be between 0 and 1024")
     bound = app.bindings
-    for provider in bound.observables.values():
-        if provider.start:
-            provider.start()
+    for observable in bound.observables.values():
+        if observable.start:
+            observable.start()
     async with connect(url, max_size=8 << 20) as socket:
         await socket.send(pb.Frame(hello=pb.Hello(manifest=bound.fingerprint, version=VERSION)).SerializeToString())
         async for raw in socket:
-            pin = decode(raw, "invoke", "act", "observe", "inquire")
-            if pin.assignment.slot <= 0 or pin.assignment.epoch <= 0:
-                raise ProtocolError("invalid assignment")
-            if pin.HasField("observe"):
-                query = pin.observe.query
-                provider = bound.observables[query.name]
-                args = provider.args.validate_json(query.args, strict=True)
-                await socket.send(reply(pin, outcome=await call_provider(provider, *args)))
-                continue
-            if pin.HasField("act"):
+            pin = provider.assigned(raw)
+            if not pin.HasField("invoke"):
                 await socket.send(reply(pin, outcome=await perform(bound, pin)))
-                continue
-            if pin.HasField("inquire"):
-                await socket.send(reply(pin, outcome=await inquire(bound, pin)))
                 continue
 
             async def exchange(batch: pb.Batch, pin=pin) -> pb.Frame | None:

@@ -90,7 +90,8 @@
     {
       "receive": {"frame": {"found": {"reference": {"occurrence": "1"}}}},
       "error": {"protocol": "quote calls itself with the same arguments"}
-    }
+    },
+    {"suspend": {"call": 1}, "error": {"protocol": "quote calls itself with the same arguments"}}
   ],
   "a frozen answer stops the call until it is sealed": [
     {"start": {"fn": "support", "args": "{}"}, "gives": {"enter": {"call": 1, "fn": "support", "args": "{}"}}},
@@ -266,9 +267,88 @@
       "sends": [{"first": 1, "facts": [{"end": {"result": "\"later\""}}]}]
     }
   ],
-  "a malformed reply is an error": [
+  "an unknown function cannot start": [
+    {"start": {"fn": "other", "args": "{}"}, "error": {"protocol": "unknown function: other"}}
+  ],
+  "a reply that nothing asked for ends the invocation": [
     {"start": {"fn": "support", "args": "{}"}, "gives": {"enter": {"call": 1, "fn": "support", "args": "{}"}}},
     {"receive": {"frame": {"values": {}}}, "error": {"protocol": "nothing was asked"}},
+    {"complete": {"call": 1, "result": "\"done\""}, "error": {"protocol": "nothing was asked"}}
+  ],
+  "a missing reply ends the invocation": [
+    {"start": {"fn": "support", "args": "{}"}, "gives": {"enter": {"call": 1, "fn": "support", "args": "{}"}}},
+    {
+      "read": {"call": 1, "source": "app.accounts", "key": "ann"},
+      "sends": [{"first": 1, "facts": [{"fetch": {"fn": "support", "source": "app.accounts", "key": "ann"}}]}]
+    },
+    {"receive": {"frame": null}, "error": {"protocol": "missing lookup response"}},
+    {"complete": {"call": 1, "result": "\"done\""}, "error": {"protocol": "missing lookup response"}}
+  ],
+  "an empty reply ends the invocation": [
+    {"start": {"fn": "support", "args": "{}"}, "gives": {"enter": {"call": 1, "fn": "support", "args": "{}"}}},
+    {
+      "read": {"call": 1, "source": "app.accounts", "key": "ann"},
+      "sends": [{"first": 1, "facts": [{"fetch": {"fn": "support", "source": "app.accounts", "key": "ann"}}]}]
+    },
+    {"receive": {"frame": {}}, "error": {"protocol": "unexpected message"}},
+    {"complete": {"call": 1, "result": "\"done\""}, "error": {"protocol": "unexpected message"}}
+  ],
+  "a reply of the wrong kind ends the invocation": [
+    {"start": {"fn": "support", "args": "{}"}, "gives": {"enter": {"call": 1, "fn": "support", "args": "{}"}}},
+    {
+      "read": {"call": 1, "source": "app.accounts", "key": "ann"},
+      "sends": [{"first": 1, "facts": [{"fetch": {"fn": "support", "source": "app.accounts", "key": "ann"}}]}]
+    },
+    {
+      "receive": {"frame": {"found": {"result": "1", "reference": {"occurrence": "1"}}}},
+      "error": {"protocol": "unexpected message"}
+    },
+    {"complete": {"call": 1, "result": "\"done\""}, "error": {"protocol": "unexpected message"}}
+  ],
+  "a miss needs a reference": [
+    {"start": {"fn": "support", "args": "{}"}, "gives": {"enter": {"call": 1, "fn": "support", "args": "{}"}}},
+    {
+      "call": {"call": 1, "fn": "quote", "args": "[\"pen\",1]"},
+      "sends": [{"first": 1, "facts": [{"lookup": {"caller": "support", "fn": "quote", "args": "[\"pen\",1]"}}]}]
+    },
+    {"receive": {"frame": {"found": {}}}, "error": {"protocol": "missing call reference"}},
+    {"suspend": {"call": 1}, "error": {"protocol": "missing call reference"}}
+  ],
+  "a live answer needs a reference": [
+    {"start": {"fn": "support", "args": "{}"}, "gives": {"enter": {"call": 1, "fn": "support", "args": "{}"}}},
+    {
+      "call": {"call": 1, "fn": "quote", "args": "[\"pen\",1]"},
+      "sends": [{"first": 1, "facts": [{"lookup": {"caller": "support", "fn": "quote", "args": "[\"pen\",1]"}}]}]
+    },
+    {"receive": {"frame": {"found": {"result": "\"2.00\""}}}, "error": {"protocol": "missing call reference"}},
+    {"suspend": {"call": 1}, "error": {"protocol": "missing call reference"}}
+  ],
+  "a live call cannot get a sealed answer": [
+    {"start": {"fn": "support", "args": "{}"}, "gives": {"enter": {"call": 1, "fn": "support", "args": "{}"}}},
+    {
+      "call": {"call": 1, "fn": "quote", "args": "[\"pen\",1]"},
+      "sends": [{"first": 1, "facts": [{"lookup": {"caller": "support", "fn": "quote", "args": "[\"pen\",1]"}}]}]
+    },
+    {
+      "receive": {"frame": {"found": {"result": "\"2.00\"", "sealed": true, "reference": {"occurrence": "1"}}}},
+      "error": {"protocol": "unexpected sealed answer"}
+    },
+    {"suspend": {"call": 1}, "error": {"protocol": "unexpected sealed answer"}}
+  ],
+  "a sealed answer needs a result": [
+    {"start": {"fn": "support", "args": "{}"}, "gives": {"enter": {"call": 1, "fn": "support", "args": "{}"}}},
+    {
+      "call": {"call": 1, "fn": "quote", "args": "[\"pen\",1]", "freeze": true},
+      "sends": [{"first": 1, "facts": [{"lookup": {"caller": "support", "fn": "quote", "args": "[\"pen\",1]", "step": true}}]}]
+    },
+    {
+      "receive": {"frame": {"found": {"sealed": true, "reference": {"occurrence": "1"}}}},
+      "error": {"protocol": "unexpected sealed answer"}
+    },
+    {"suspend": {"call": 1}, "error": {"protocol": "unexpected sealed answer"}}
+  ],
+  "a reply with too many answers ends the invocation": [
+    {"start": {"fn": "support", "args": "{}"}, "gives": {"enter": {"call": 1, "fn": "support", "args": "{}"}}},
     {
       "declare": {"call": 1, "action": "purchase", "kind": "commit", "payload": "{\"order\":\"o1\",\"sku\":\"pen\",\"units\":2}"},
       "gives": 2
@@ -281,16 +361,11 @@
       ]}]
     },
     {"complete": {"call": 1, "result": "\"done\""}, "error": {"protocol": "a question is still open"}},
-    {"receive": {"frame": null}, "error": {"protocol": "missing lookup response"}},
-    {"receive": {"frame": {}}, "error": {"protocol": "unexpected message"}},
-    {
-      "receive": {"frame": {"found": {"result": "1", "reference": {"occurrence": "1"}}}},
-      "error": {"protocol": "unexpected message"}
-    },
     {
       "receive": {"frame": {"values": {"answers": [{"result": "1"}, {"result": "2"}]}}},
       "error": {"protocol": "expected one answer for each member"}
-    }
+    },
+    {"complete": {"call": 1, "result": "\"done\""}, "error": {"protocol": "expected one answer for each member"}}
   ],
   "an answer of the wrong kind is an error": [
     {"start": {"fn": "support", "args": "{}"}, "gives": {"enter": {"call": 1, "fn": "support", "args": "{}"}}},
@@ -312,7 +387,7 @@
     },
     {"close": {}},
     {"complete": {"call": 1, "result": "\"done\""}, "error": {"protocol": "the invocation is closed"}},
-    {"receive": {"frame": {"values": {}}}, "error": {"protocol": "nothing was asked"}}
+    {"receive": {"frame": {"values": {}}}, "error": {"protocol": "the invocation is closed"}}
   ],
   "a timer stops the call until its time": [
     {

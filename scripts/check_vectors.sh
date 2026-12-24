@@ -12,7 +12,7 @@ import sys
 found = [name for name in ("mz_workflows", "mz_workflows_runtime", "pydantic") if importlib.util.find_spec(name)]
 sys.exit(f"the environment of the core has {found}" if found else 0)
 EOF
-"${core[@]}" pytest -q tests/contracts tests/conformance/test_core.py
+"${core[@]}" pytest -q tests/contracts tests/conformance/test_core.py tests/core/test_provider.py
 
-# Registration and the policy compiler belong to the runtime.
-uv run --locked pytest -q tests/conformance/test_runtime.py
+# Installation and the policy compiler belong to the runtime. The generated declarations need the SDK.
+uv run --locked pytest -q tests/conformance/test_runtime.py tests/conformance/test_registration.py

@@ -15,8 +15,10 @@ Only `read`, `call`, `wait` and `leave_tool` can return None in place of an even
 every batch that `take` gives it and passes the reply to the last one to `receive`, which returns the
 event. After any other command it sends what is staged, and there is no reply.
 
-Calls and handles are numbers. Only the call on top of the stack can use a command. An error is the
-end of the invocation unless the user's code handles it.
+Calls and handles are numbers. Only the call on top of the stack can use a command. An error of a command
+is the end of the invocation unless the user's code handles it. An error of `receive` always is, because
+the runtime may have entered a call that the core has not. The core keeps only the message, and every later
+command raises a new ProtocolError with it.
 
 After Blocked, or once `sleep` or `pause` returns True, the call has to stop. `suspend` is then the only
 command it can use, even if the user's code catches whatever the binding unwinds it with.
@@ -61,14 +63,18 @@ class Invocation:
     """
 
     def __init__(self, names: Names, fn: str, args: str, *, read_at: int = 0, budget: int = 128):
+        function = names.functions.get(fn)
+        if function is None:
+            raise ProtocolError(f"unknown function: {fn}")
         self.names, self.read_at, self.budget = names, read_at, budget
         self.batch = Batch()
         self.stack: list[Frame] = []
         self.question: Question | None = None
-        self.closed = False
+        # Why the invocation is closed. An exception would keep the frames of the user's code alive.
+        self.closed: str | None = None
         # Calls and handles share one sequence, so a number never means two things.
         self.ids = 0
-        self.root = self._enter(Frame(self._id(), names.functions[fn], args))
+        self.root = self._enter(Frame(self._id(), function, args))
 
     # Transport
 
@@ -77,9 +83,23 @@ class Invocation:
         return self.batch.take()
 
     def receive(self, frame: pb.Frame | None) -> Event:
-        """Take the reply to the open question. The binding has checked which assignment it is for."""
+        """Take the reply to the open question. The binding has checked which assignment it is for.
+
+        Any error closes the invocation, even if the user's code catches it.
+        """
+        self._check_open()
+        try:
+            return self._receive(frame)
+        except ProtocolError as error:
+            self.close(str(error))
+            raise
+        except Exception:
+            self.close()
+            raise
+
+    def _receive(self, frame: pb.Frame | None) -> Event:
         question = self.question
-        if self.closed or question is None:
+        if question is None:
             raise ProtocolError("nothing was asked")
         if frame is None:
             raise ProtocolError("missing lookup response")
@@ -96,9 +116,13 @@ class Invocation:
             case Group():
                 return self._answers(top, question, frame.values)
 
-    def close(self):
-        """Stop at an error or a cancellation. Nothing more is sent, whatever the user's code does as it unwinds."""
-        self.closed = True
+    def close(self, reason: str = "the invocation is closed"):
+        """Stop at an error or a cancellation. Nothing more is sent, whatever the user's code does as it unwinds.
+
+        The first reason stands if this is called again.
+        """
+        if self.closed is None:
+            self.closed = reason
         self.question = None
         self.stack.clear()
         self.batch = Batch()
@@ -322,9 +346,12 @@ class Invocation:
             raise ProtocolError("the call has to stop")
         return frame
 
+    def _check_open(self):
+        if self.closed is not None:
+            raise ProtocolError(self.closed)
+
     def _top(self, call: int) -> Frame:
-        if self.closed:
-            raise ProtocolError("the invocation is closed")
+        self._check_open()
         if self.question is not None:
             raise ProtocolError("a question is still open")
         if not self.stack or self.stack[-1].id != call:
@@ -360,9 +387,15 @@ class Invocation:
         return Row(values.payload if values.HasField("payload") else None)
 
     def _found(self, frame: Frame, call: Call, found: pb.Found) -> Event:
+        if found.sealed:
+            # Nothing repeats a sealed answer, so it needs no reference.
+            if not call.freeze or not found.HasField("result"):
+                raise ProtocolError("unexpected sealed answer")
+            return Returned(found.result)
+        # The runtime never sends an empty occurrence.
+        if not found.reference.occurrence:
+            raise ProtocolError("missing call reference")
         if found.HasField("result"):
-            if call.freeze and found.sealed:
-                return Returned(found.result)
             return self._returned(frame, call, found.reference, found.result)
         if self.budget == 0:
             # The engine starts a later run at this call, so a long computation continues there.

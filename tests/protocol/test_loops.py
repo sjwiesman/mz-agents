@@ -179,7 +179,7 @@ async def caller(ctx: Ctx, row: Row) -> int:
 @pytest.mark.parametrize("mode", range(4))
 def test_read_only(mode):
     async def exchange(request):
-        return pb.Frame(found=pb.Found())
+        return pb.Frame(found=pb.Found(reference=pb.Reference(occurrence="1")))
 
     job = pb.Invoke(fn="caller", owner="caller:k", args=f'{{"qty":{mode}}}')
     with pytest.raises(ProtocolError, match=r"unauthorized (commit|maintain)"):
@@ -237,7 +237,7 @@ def test_a_call_that_acts_cannot_be_frozen():
         return await ctx.freeze(settle)
 
     async def exchange(request):
-        return pb.Frame(found=pb.Found())
+        return pb.Frame(found=pb.Found(reference=pb.Reference(occurrence="1")))
 
     with pytest.raises(ProtocolError, match="cannot freeze settle"):
         asyncio.run(evaluate(app, pb.Invoke(fn="root", args='{"qty":1}'), exchange))
@@ -312,7 +312,7 @@ def test_a_call_to_itself_needs_other_arguments():
         return await ctx.call(spinning, 1)
 
     async def exchange(request):
-        return pb.Frame(found=pb.Found())
+        return pb.Frame(found=pb.Found(reference=pb.Reference(occurrence="1")))
 
     with pytest.raises(ProtocolError, match="itself with the same arguments"):
         asyncio.run(evaluate(app, pb.Invoke(fn="root", args='{"qty":1}'), exchange))

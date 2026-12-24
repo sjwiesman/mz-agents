@@ -14,13 +14,11 @@ The binding keeps the effects with the run and passes them to its next tool.
 from dataclasses import dataclass, field, replace
 
 from mz_workflows_contracts import identify, loads
-from mz_workflows_contracts.application import Names
+from mz_workflows_contracts.application import ACTS, Names, missing
 from mz_workflows_contracts.application_pb2 import Function
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.schema_pb2 import Identity
-
-GRANTS = ("views", "outputs", "calls", "observes", "maintain", "commit")
 
 
 class Declined(Exception):
@@ -62,12 +60,10 @@ def identity(action: str, by: Identity, payload: str) -> str:
 
 def check_tool(names: Names, step: Function, tool: Function):
     """A tool has no more than its step has, and it lists every action of what it calls."""
-    for kind in GRANTS:
-        if extra := set(getattr(tool, kind)) - set(getattr(step, kind)):
-            raise ProtocolError(f"{step.name} cannot grant {min(extra)} to tool {tool.name}")
+    if extra := missing(tool, step):
+        raise ProtocolError(f"{step.name} cannot grant {extra[0]} to tool {tool.name}")
     for name in tool.calls:
-        used = names.functions[name]
-        if set(used.maintain) - set(tool.maintain) or set(used.commit) - set(tool.commit):
+        if missing(names.functions[name], tool, ACTS):
             raise ProtocolError(f"tool {tool.name} must list the actions of {name}")
 
 

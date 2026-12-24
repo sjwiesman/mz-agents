@@ -71,6 +71,8 @@ Only `mz-workflows-sdk` imports your code. `mz-workflows` needs the artifact and
 | [`mz-workflows-core`](packages/core/) | The part of a worker that is the same in every language | Contracts |
 | [`mz-workflows-contracts`](packages/contracts/) | The [artifact](docs/contracts.md) and the [worker protocol](docs/protocol.md) | |
 
+To write an SDK in another language, start with [the SDK core](docs/sdk-core.md).
+
 The runtime also needs a DDIR server. Outside a checkout, set `MZ_WORKFLOWS_DDIR_SERVER` to its path. Run `scripts/check_wheels.sh` to build every package and check each one in an environment of its own.
 
 Query `mw.workflow_outputs` for live results and `mw.decision_status` for the last completed result and its validity. Read permanent results from `mw.final_outputs`, open reviews from `mw.pending_decisions`, current limits from `mw.pool_balances` and the reason each request waits from `mw.waiting_requests`. Run `uv run mz-workflows maintain` to reclaim superseded mirror rows.
@@ -122,7 +124,7 @@ The SDK supports keyed reads, reactive computes, incremental loops, frozen answe
 | `await ctx.commit(action, target)` | Done once, for good | Workflows, computes, loops |
 | `await ctx.sleep_until(when)` | Publish the reached declarations and wake at a deadline | Workflows, computes, loops |
 
-**A workflow is a compute that the runtime calls for each row of a view.** So a compute can do whatever a workflow can: read, call, hold, commit, sleep and freeze. The engine tracks its evidence separately. A change reruns the compute, and its caller only if the answer differs. What a compute asks for belongs to the row of the workflow. A hold ends when the compute no longer asks for it, or when nothing calls the compute. Everything takes `Ctx` except a decision, which only reads and takes `ReadCtx`.
+**A workflow is a compute that starts from a row of a view.** The runtime assigns each row to a worker, and the worker runs the function. So a compute can do whatever a workflow can: read, call, hold, commit, sleep and freeze. The engine tracks its evidence separately. A change reruns the compute, and its caller only if the answer differs. What a compute asks for belongs to the row of the workflow. A hold ends when the compute no longer asks for it, or when nothing calls the compute. Everything takes `Ctx` except a decision, which only reads and takes `ReadCtx`.
 
 **`uses=` lists everything a function reads**, including views, computes, observables, loops, agents and other workflows. A compute brings what it uses itself. `maintain=` and `commit=` list actions. Whoever uses a compute, loop or agent that acts lists its actions too, so the header of a workflow names everything it can change. Registration checks this.
 
@@ -276,7 +278,7 @@ def quote(ctx: ReadCtx, request: Request) -> int | None:
     return rate.cents * request.units if rate else None
 ```
 
-The driver key identifies the decision within `quote`. Give a new request a new key. A list, a rejection and JSON null are all legitimate single results. A decision has nothing to wait for, so it is a plain function. Publication happens later, when Materialize validates the driver, fetched keys and source readiness together. A withdrawal before that cutoff cancels the attempt. A changed rate causes another attempt if the request is still eligible.
+The driver key identifies the decision within `quote`. Give a new request a new key. A list, a rejection and JSON null are all legitimate single results. A decision has nothing to wait for, so it is a plain function. Publication happens later, when DDIR validates the driver, fetched keys and source readiness together. A withdrawal before that cutoff cancels the attempt. A changed rate causes another attempt if the request is still eligible.
 
 Another workflow lists `quote` in `uses=` and calls `ctx.read(quote, request_id)`. This also works inside another decision or a workflow that uses allocations. Missing and pending results both appear absent. A downstream decision can permanently publish a fallback on that absence. To require a published result, join the driver to `mw.final_outputs` in SQL before running the workflow. SQL readers use the indexed materialized view directly.
 
@@ -823,7 +825,7 @@ Invalidation immediately retracts the current return. For reporting during repai
 
 Duplicate keys block the affected key. A null key blocks the projection. Supply `readiness="schema.coverage"` when empty data could indicate a backfill or outage. That view must contain exactly one row with `ready = true` before the engine can rely on presence or absence. Without this optional check the projection is assumed complete.
 
-To reclaim unreachable history, run `uv run mz-workflows maintain --limit 128`. Run **one maintainer per installation**. It checkpoints the retained graph and drains obsolete rows in batches of whole tickets, progress markers and old images. With `enable_repeat_row` enabled, the command writes exact negative copies of the retired rows. Otherwise it deletes by ID. Only the local setup script changes this system flag. Keep the database for the lifetime of its commitments and seals.
+To reclaim superseded output mirror rows, run `uv run mz-workflows maintain --limit 128`. Run **one maintainer per installation**. It retires up to that many rows in each batch until none are left. With `enable_repeat_row` enabled, the command writes exact negative copies of the retired rows. Otherwise it deletes them by key and epoch. Only the local setup script changes this system flag. Keep the database for the lifetime of its commitments and seals.
 
 The [protocol](docs/protocol.md) explains the transaction boundaries and current limits. See [PLAN.md](PLAN.md) for tests and measurements.
 

@@ -1,7 +1,8 @@
 """Workflows that stay correct while their data changes.
 
-A workflow is a function from one row to a result. The engine runs it for each row of a
-Materialize view, and again when something it read changes. What it asked for changes with it.
+A workflow is a function from one row to a result. The runtime assigns each row of a Materialize
+view to a worker, which runs the function. When something it read changes, the runtime assigns
+the row again. What it asked for changes with it.
 A compute is a part of a workflow that runs again on its own. It can do whatever a workflow can.
 
     from pydantic import BaseModel
