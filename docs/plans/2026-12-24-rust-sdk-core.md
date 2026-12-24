@@ -4,7 +4,7 @@
 
 The first release should let an application author use the same workflow semantics from Python and Java. Adding a third language should require a native value adapter, callback dispatch, transport, packaging and idiomatic public APIs. It should require no changes to the runtime or to the algorithms in Rust.
 
-**First deliverable.** Use the existing [booking scenario](../../tests/conformance/standalone/check.py) as the target. Add a nested price calculation to exercise a cache hit. Run it with a scripted provider and a fixed artifact. A reader should be able to put the two host loops side by side and see the same transitions. Keep the current Python implementation runnable as an oracle until the replacement passes.
+**First deliverable.** Start with a price calculation from the [booking scenario](../../tests/conformance/standalone/check.py). Run a read, nested call and repeat with a fixed artifact in phase 1. Add the scripted provider when phase 3 introduces effects. A reader should be able to put the two host loops side by side and see the same transitions. Keep the current Python implementation runnable as an oracle until the replacement passes.
 
 ## The boundary
 
@@ -33,6 +33,12 @@ Both host boxes belong to the same SDK process. The runtime remains a separate d
 | Values | Canonical JSON, presence, key escaping, exact identities, portable state and error codes | Convert native values to and from the supported structural types, report local diagnostics |
 
 Pure predicates and arithmetic can execute inside Rust. A user-supplied policy always executes in the host. The worker is trusted to compute its intended charges. The runtime can validate their shape and enforce them. A fingerprint identifies declarations, so application owners must change the build ID when behavior changes.
+
+### Declare once and bind per worker
+
+An immutable description contains portable names, structural types, grants, action identity, timeouts and required capabilities. The host keeps any associated class or codec locally. An application collects declarations and a build ID. Exporting it never constructs a service, imports a provider implementation or requires credentials. The same definitions can be used by an artifact exporter, a test and multiple workers with different clients.
+
+Each worker supplies a fresh registry of bindings. Before opening a connection, compare the registry with the requirements derived from the declarations. Reject missing, duplicate or unexpected handlers and mismatched declaration references. Changing a lookup interval changes the artifact. Replacing a carrier client does not. A behavior change still requires a new build ID. Test these invariants in both languages.
 
 ## One execution model
 

@@ -1,0 +1,159 @@
+// The private interface between the Rust worker core and the SDK that embeds it. See README.md.
+//
+// Network messages are opaque bytes here. Their schema is runtime.proto, and only the core reads it.
+syntax = "proto3";
+package mz_workflows.host;
+
+option java_multiple_files = true;
+option java_package = "com.materialize.workflows.internal.host";
+
+// One step of a session. Exactly one operation is set.
+//
+// A token names one callback from its Run until the core accepts its Complete or Unwound, or the
+// session closes. Tokens are positive and a session never uses one twice.
+message Input {
+  oneof operation {
+    // One complete binary WebSocket message. Valid after Idle and AwaitReply.
+    bytes frame = 1;
+    Read read = 2;
+    Call call = 3;
+    Complete complete = 4;
+    Unwound unwound = 5;
+    Abort abort = 6;
+  }
+}
+
+// Read a row at the timestamp of the assignment.
+message Read {
+  int64 token = 1;
+  // The name of a view, or "@" and the name of a workflow or decision for its result.
+  string source = 2;
+  string key = 3;
+}
+
+// Ask a compute.
+message Call {
+  int64 token = 1;
+  string fn = 2;
+  // A canonical JSON array of the positional arguments.
+  string args = 3;
+}
+
+// The callback returned.
+message Complete {
+  int64 token = 1;
+  // Canonical JSON. A callback that returns nothing has the result null.
+  string result = 2;
+}
+
+// The callback that Unwind names has ended, and its cleanup has run.
+message Unwound {
+  int64 token = 1;
+}
+
+// End the session from any state. The host sends this before it unwinds any callback.
+message Abort {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    // The host is shutting down, or its connection is gone. The core sends nothing more.
+    REASON_CANCELLED = 1;
+    // A callback raised an error, or the host cannot go on. The core reports the failure of an open job.
+    REASON_HOST_FAILED = 2;
+  }
+  // Any other value counts as REASON_HOST_FAILED.
+  Reason reason = 1;
+}
+
+// The host sends every frame in order and then acts on the transfer, which is always set. The
+// transfer says who has control and so which input is valid next. Abort is always valid.
+message Output {
+  // Complete binary WebSocket messages.
+  repeated bytes frames = 1;
+  oneof transfer {
+    Idle idle = 2;
+    AwaitReply await_reply = 3;
+    Run run = 4;
+    Resume resume = 5;
+    Unwind unwind = 6;
+    Rejected rejected = 7;
+    Closed closed = 8;
+  }
+}
+
+// No job is open. The next input is the frame of an assignment.
+message Idle {}
+
+// The callback that asked stays suspended. The next input is the frame of the reply.
+message AwaitReply {}
+
+// Start a callback, which then has control. Its caller, if any, stays suspended.
+message Run {
+  int64 token = 1;
+  string fn = 2;
+  // JSON. An array of the positional arguments of a compute, or the row of a workflow. The text of a
+  // row is as Materialize wrote it and need not be canonical.
+  string args = 3;
+}
+
+// Give control back to a callback with the answer to its Read or Call.
+message Resume {
+  int64 token = 1;
+  // JSON. Absent only if a Read found no row, while the text null is a value. The text of a row is as
+  // Materialize wrote it and need not be canonical.
+  optional string value = 2;
+}
+
+// The callback cannot go on in this job. The host unwinds it and answers Unwound, even if its
+// cleanup fails. A later job runs the function from the top.
+message Unwind {
+  int64 token = 1;
+}
+
+// The core refused the input. Nothing changed, there are no frames, and the last transfer that was
+// not Rejected still applies.
+message Rejected {
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    // The bytes are not an Input, or no known operation is set.
+    CODE_INVALID_INPUT = 1;
+    // The operation is not valid after the last transfer.
+    CODE_UNEXPECTED_INPUT = 2;
+    // The token is unknown, has ended or belongs to a suspended callback.
+    CODE_INACTIVE_TOKEN = 3;
+    // The callback has to unwind. Only Unwound is valid for it.
+    CODE_STOPPED = 4;
+    // The function does not declare the source or compute.
+    CODE_NOT_GRANTED = 5;
+  }
+  // The token of the input, or zero if it has none.
+  int64 token = 1;
+  Code code = 2;
+  // For people. The text can change, and it contains no application values.
+  string message = 3;
+}
+
+// The session is over. The host unwinds the callbacks that remain, without another step.
+message Closed {
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    // The host sent REASON_CANCELLED.
+    CODE_CANCELLED = 1;
+    // The host sent REASON_HOST_FAILED.
+    CODE_HOST_FAILED = 2;
+    // The artifact cannot be opened.
+    CODE_INVALID_ARTIFACT = 3;
+    // The runtime sent a message that is malformed, out of order or for another assignment.
+    CODE_PROTOCOL_ERROR = 4;
+    // The core does not implement the assigned job.
+    CODE_UNSUPPORTED_JOB = 5;
+    // A function called itself with the same arguments.
+    CODE_RECURSIVE_CALL = 6;
+    // The job exceeds the size of a frame or the number of facts.
+    CODE_LIMIT_EXCEEDED = 7;
+    // A defect in the core, including a panic.
+    CODE_INTERNAL = 8;
+  }
+  Code code = 1;
+  // For people. The text can change, and it contains no application values.
+  string message = 2;
+}
