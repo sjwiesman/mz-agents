@@ -6,6 +6,7 @@ from itertools import count
 from mz_workflows.sdk.app import View
 from mz_workflows_runtime.codec import NONE, Items, Tagged, Update, checked, optional, some
 from mz_workflows_runtime.evidence import Binding
+from mz_workflows_runtime.identities import RuleFact, account_name, fact_name
 from mz_workflows_runtime.inputs import (
     DECISION,
     WAITING,
@@ -28,7 +29,6 @@ from mz_workflows_runtime.inputs import (
     WaitReason,
 )
 from mz_workflows_runtime.providers import ANSWER, Answer
-from mz_workflows_runtime.rules import fact
 from mz_workflows_runtime.server import pulse, server
 from tests.ddir.programs import INPUTS, Job, Proposal, WireIntent, program
 from tests.rules import allocation_policy, call_policy, decision_policy
@@ -67,7 +67,7 @@ class Desk:
         self.fields: dict[tuple[str, str], dict[str, int | None]] = {}
         self.pulses: list[tuple] = []
         self.pending = [
-            ("constants", Update("", 1)),
+            ("constants", Update(RuleFact.UNIT(), 1)),
             ("nonce", Update((), ("run", "short: "))),
             ("bindings", Update("orders", ("claim", "@claim"))),
             ("bindings", Update("requests", ("book", "@book"))),
@@ -198,7 +198,7 @@ class Desk:
             if values:
                 self.pending.append(("rows", Update((view.name, key), str(values), diff)))
             self.pending += [
-                ("facts", Update((view.name, key), (fact(view.name, field, key), value), diff))
+                ("facts", Update((view.name, key), (field, value), diff))
                 for field, value in values.items()
                 if value is not None
             ]
@@ -285,19 +285,22 @@ class Desk:
             found.setdefault(owner, []).append(waits_for(reason))
         return {owner: sorted(rows) for owner, rows in found.items()}
 
-    async def balance(self, account: str) -> int:
-        """The use counted when the last cut opened, including everything held."""
-        return sum(row.value for row in await self.db.peek("balances_now", self.db.epoch, account))
+    async def balance(self, account: str | Tagged) -> int:
+        """The use counted when the last cut opened, including everything held. A name must stand for one account."""
+        rows = await self.db.peek("balances_now", self.db.epoch)
+        found = [row.value for row in rows if account in (row.key, account_name(row.key))]
+        assert len(found) < 2, account
+        return sum(found)
 
 
 def waits_for(reason: Tagged) -> tuple[str, str, int]:
     match WaitReason.of(reason), reason.payload:
         case WaitReason.SHORT_BALANCE, (account, needs):
-            return "balance", account, needs
-        case WaitReason.UNMET_FIELD, name:
-            return "field", name, 0
-        case WaitReason.MISSING_NUMBER, name:
-            return "missing", name, 0
+            return "balance", account_name(account), needs
+        case WaitReason.UNMET_FIELD, fact:
+            return "field", fact_name(fact), 0
+        case WaitReason.MISSING_NUMBER, fact:
+            return "missing", fact_name(fact), 0
         case WaitReason.NO_WORKER, _:
             return "worker", "", 0
     return "never", "", 0

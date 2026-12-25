@@ -6,7 +6,8 @@ from typing import Any, Literal, NamedTuple, Self
 from uuid import uuid4
 
 from .codec import Change, Items, OneOf, Tagged, Update, Variant, checked, option
-from .rules import Compiled, fact
+from .identities import ACCOUNT, RULE_FACT
+from .rules import Compiled
 from .server import pulse
 
 
@@ -246,7 +247,7 @@ def source_change(
         case "members" if n is not None and p is not None:
             value = (payload, n, p)
         case "facts" if label is not None and n is not None:
-            value = (fact(source, label, key), n)
+            value = (label, n)
         case "labels" if label is not None:
             value = (label, payload)
         case "by_hand" if n is not None and p is not None:
@@ -385,7 +386,7 @@ class WaitReason(Variant):
 class WaitBalance(NamedTuple):
     """The balance that stops a request, and what the request would take from it. That is 0 if it only reads."""
 
-    account: str
+    account: Tagged  # an Account
     needs: int
 
 
@@ -401,16 +402,16 @@ class WaitingRequest(NamedTuple):
 
 
 # The lasting name of a request with one reason, and whose request it is.
-WAITING = (str, OneOf(((str, int), str, str, (), ())))
+WAITING = (str, OneOf(((ACCOUNT, int), RULE_FACT, RULE_FACT, (), ())))
 WAITING_REQUEST = ((str, str), option((str, str)), option(int))
 
 
 class PoolBinding(NamedTuple):
-    """The field of a view that gives a pool its limit or price. A key follows each prefix."""
+    """The field of a view that gives a pool its limit or price. A row of the view supplies the key of both."""
 
     measure: Literal["limit", "price"]
-    account_prefix: str
-    field_prefix: str
+    pool: str
+    field: str
 
 
 class Reference(NamedTuple):

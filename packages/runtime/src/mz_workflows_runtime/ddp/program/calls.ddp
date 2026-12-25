@@ -11,8 +11,9 @@
 
 -- 1. What does a call need?
 --
--- Python evaluates the rules for one exact request and sends them as one
--- policy. functions/rules.ddp lists the rules of the first call above.
+-- A worker evaluates the policy for one exact request. The runtime compiles
+-- the result and sends it as one list of rules. functions/rules.ddp lists the
+-- rules of the first call above.
 --
 --   rules_saved     node -> RuleInput
 --   current_rules   retained and replacement rules on reachable nodes

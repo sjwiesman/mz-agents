@@ -2,8 +2,8 @@
 --
 -- A view is a table of results defined by a query. Materialize keeps the
 -- view up to date as the underlying data changes. A materialized workflow
--- keeps an answer up to date for each row in a view. You write an async
--- Python function that computes the answer for one row. The workflow
+-- keeps an answer up to date for each row in a view. You write a
+-- function that computes the answer for one row. The workflow
 -- engine remembers which data the function read and runs it again when
 -- those inputs change. Applications can query the answers in Materialize.
 --
@@ -51,9 +51,9 @@
 --
 -- Who does the work?
 --
--- A worker is a process that runs your Python function. One run is an
+-- A worker is a process that runs your function. One run is an
 -- invocation. During an invocation the worker reports facts such as
--- "I read the West rate" and "I returned $12". The runtime is the Python
+-- "I read the West rate" and "I returned $12". The runtime is the
 -- process that carries data between workers, Materialize and the engine.
 --
 -- The engine runs these files as a DDIR program. DDIR is a language for
@@ -146,12 +146,12 @@
 --
 -- See vendor/differential-dataflow/interactive/LANGUAGE.md for the grammar.
 
--- 1. How does Python send a value to DDIR?
+-- 1. How does the runtime send a value to DDIR?
 --
 -- The runtime encodes text as a list of UTF-8 bytes and application
 -- values as JSON text. Even JSON null takes four bytes. This leaves zero
--- bytes available to signal absence. A struct groups named fields. Python
--- sends their values in the order they are declared here.
+-- bytes available to signal absence. A struct groups named fields. The
+-- runtime sends their values in the order they are declared here.
 type Text = List(int);
 type Json = Text;
 
@@ -256,6 +256,34 @@ struct Partition = { pool: Text, key: Text };
 --   FailedCount      0   ()        refused, or gave a number that rules cannot use
 --   Counted          1   units     counted this many, perhaps none
 enum CountResult = FailedCount | Counted int;
+
+-- Which number does a rule read, and which balance does it change?
+--
+-- A fact is a number that somebody else maintains. The unit is a fact that is
+-- always 1. An account is a balance that the engine keeps for one key of a pool
+-- or counter. Undoing a hold must work even if its pool is used up, so an undo
+-- draws on an account of its own. A rate says what one unit of a change is worth.
+--
+--   variant         lane   payload                    how people see it
+--   Unit               0   ()                         the constant 1
+--   LiveField          1   (desks, seats, 42)         desks.seats/42
+--   SampledCount       2   Partition (drives, West)   @drives/West
+--
+--   PoolUse            0   Partition (seats, 42)      seats/42
+--   UndoUse            1   Partition (seats, 42)      seats/42, marked as an undo
+--   CounterUse         2   (strikes, A)               strikes/A
+--
+--   PricedAt           0   a RuleFact                 Unit for units without a price
+--   ReportedUsage      1   ()                         the provider says how much it was
+--
+-- Joins compare the parts. A name is only for people, because two of them can be
+-- equal. A pool called desks.seats has the same name for key 42 as the live
+-- field above.
+struct FieldKey = { view: Text, field: Text, key: Text };
+struct CounterKey = { counter: Text, key: Text };
+enum RuleFact = Unit | LiveField FieldKey | SampledCount Partition;
+enum Account = PoolUse Partition | UndoUse Partition | CounterUse CounterKey;
+enum Rate = PricedAt RuleFact | ReportedUsage;
 
 -- A question names a function and what it was asked. The workflow's
 -- top-level call is the root. Its argument is the driver row, which can

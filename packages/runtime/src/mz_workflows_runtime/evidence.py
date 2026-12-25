@@ -12,6 +12,7 @@ from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_contracts.schema_pb2 import Schema
 
 from .codec import optional
+from .identities import partition_order
 from .inputs import DeclarationInput, DeclarationSite, Operation, StockInput
 from .registry import Deployed
 from .rules import Compiled
@@ -115,9 +116,9 @@ class Policy:
         if provider := action.allocation.applied_by:
             # The engine counts again once this provider call has settled.
             applied = resource(provider, key)
-            for sampled in sorted({name for _, policy in policies if policy for name in policy.sampled}):
-                pool, _, part = sampled[1:].partition("/")
-                stock.append(StockInput(name, declaration.payload, pool, part, applied))
+            sampled = {partition for _, policy in policies if policy for partition in policy.sampled}
+            for partition in sorted(sampled, key=partition_order):
+                stock.append(StockInput(name, declaration.payload, partition.pool, partition.key, applied))
         return Binding(DeclarationSite(pos, name, request), policies, stock)
 
     def policies(self, declaration: pb.Declaration, kind: Operation) -> Policies:

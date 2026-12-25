@@ -5,13 +5,14 @@
     use         40       the operation, and the receipt if the workflow acquired it
 
 A size says what a fact means and not how DDIR stores it. A worker sees which replies are too large, so a
-new variant, field or packed name must leave every number here as it is.
+new variant or field must leave every number here as it is. A name counts as identities.py writes it.
 """
 
 from collections.abc import Iterable
 
 from .codec import Tagged, present
-from .rules import Compiled, Completion, Ending, OnFailure, PostingEvent
+from .identities import account_name, fact_name, partition_name, rate_name
+from .rules import Compiled, Completion, Ending, OnFailure, Operand, PostingEvent
 
 # One staged fact, and everything that one assignment stages.
 MAX_FACT, MAX_STAGED = 8 << 20, 64 << 20
@@ -63,7 +64,8 @@ def policy_size(policy: Compiled) -> int:
     texts: list[tuple[str, str, str]] = []
     for term in policy.conditions:
         event = "refuse" if OnFailure.of(term.on_failure) is OnFailure.REFUSE else ""
-        texts.append((term.operand.payload, event, present(term.taking) or ""))
-    texts.extend((term.fact, "size", present(term.taking) or "") for term in policy.sizes)
-    texts.extend((term.account, event_text(term.event), term.rate) for term in policy.postings)
+        name = fact_name if Operand.of(term.operand) is Operand.FACT_VALUE else account_name
+        texts.append((name(term.operand.payload), event, partition_name(present(term.taking))))
+    texts.extend((fact_name(term.fact), "size", partition_name(present(term.taking))) for term in policy.sizes)
+    texts.extend((account_name(term.account), event_text(term.event), rate_name(term.rate)) for term in policy.postings)
     return sum(RULE_TERM + text_size(term) for term in texts)

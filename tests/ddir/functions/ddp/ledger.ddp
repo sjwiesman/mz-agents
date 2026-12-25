@@ -28,24 +28,27 @@
 -- ReviewEnded with a label, such as approved or rejected. The engine chooses
 -- the label expired itself when a hold reaches its timeout.
 --
---   Ann pays 60 for good          (OnGrant, drawn/Ann, 60, "", 0, None)
---   a strike if condition 1 fails (OnRefusal 1, strikes/Ann, 1, "", 0, Some 10)
---   usage once it is done         (OnEnd (ReviewEnded done), tokens/A, 1, @usage, 0, Some 20)
+--   Ann pays 60 for good          (OnGrant, drawn/Ann, 60, Some "", 0, None)
+--   a strike if condition 1 fails (OnRefusal 1, strikes/Ann, 1, Some "", 0, Some 10)
+--   usage once it is done         (OnEnd (ReviewEnded done), tokens/A, 1, None, 0, Some 20)
 --
 -- A posting is units times a rate. A live posting is priced again whenever
--- the rate changes. Otherwise the rate is fixed at the decision. The rate
--- @usage stands for the amount measured by the settlement.
+-- the rate changes. Otherwise the rate is fixed at the decision. A posting
+-- without a rate gets its amount from the settlement.
+--
+-- decide is generic in accounts and facts. The engine passes the variants of
+-- types.ddp. Here both are plain text that the test chooses.
 type Id = Text;
-type Account = Text;
-type Fact = Text;
+type AccountName = Text;
+type FactName = Text;
 struct Post = {
-    event: PostingEvent, account: Account, units: int, rate: Fact, live: int, lasts: Option(Millis)
+    event: PostingEvent, account: AccountName, units: int, rate: Option(FactName), live: int, lasts: Option(Millis)
 };
 let asks = input "asks" : (Id, (Millis, Millis, Option(Millis), Millis));
-let fact_terms = input "fact_terms" : (Id, (int, OnFailure, Fact, int));
-let account_terms = input "account_terms" : (Id, (int, OnFailure, Account, int));
+let fact_terms = input "fact_terms" : (Id, (int, OnFailure, FactName, int));
+let account_terms = input "account_terms" : (Id, (int, OnFailure, AccountName, int));
 let posts = input "posts" : (Id, Post);
-let facts_in = input "facts" : (Fact, int);
+let facts_in = input "facts" : (FactName, int);
 let settled_in = input "settled" : (Id, (Text, int));
 
 -- Two rows for one fact give no answer. Requests that need it wait.
@@ -66,7 +69,7 @@ let facts = facts_in(f, v) * fact_counts(f, 1) |- (f, v);
 -- wins a tie with a reply, and a later reply finds nothing left to settle.
 --
 --   hold_ends   request -> time at which the hold expires, if it has a timeout
-var held : (Id, (Account, int));
+var held : (Id, (AccountName, int));
 var later : (Id, Post);
 var hold_ends : (Id, Millis);
 let timed_out = hold_ends | delay((_, end) -> (end)) | map((i, _) -> (i, ("expired", 0)));
@@ -76,8 +79,8 @@ let open_holds = held(i, h) * !ended(i, _) |- (i, h);
 let open_later = later(i, p) * !ended(i, _) |- (i, p);
 let landed = later | join(settled) | filter((_, (p : Post, (label, _))) -> (p.event, label inject ReviewEnded inject OnEnd) eq)
     | map((i, (p : Post, (_, usage))) ->
-        let metered = (p.rate, "@usage") eq in
-        (i, (p.account, (metered, "", p.rate) select, (metered, (p.units, usage) mul, p.units) select, p.lasts)));
+        let (metered, rate) = p.rate match (None (_ -> (1, "")), Some (rate -> (0, rate))) in
+        (i, (p.account, rate, (metered, (p.units, usage) mul, p.units) select, p.lasts)));
 
 -- 3. What are the balances now?
 --
@@ -89,8 +92,8 @@ let landed = later | join(settled) | filter((_, (p : Post, (label, _))) -> (p.ev
 -- from the changes that made it. A row that appears at 12 carries the time
 -- 12. Subtract the copy from one cut earlier and one time remains.
 var decided : (Id, (Text, Millis));
-var booked : ((Account, Fact), int);
-var timed : (Id, (Account, Fact, int, Millis));
+var booked : ((AccountName, FactName), int);
+var timed : (Id, (AccountName, FactName, int, Millis));
 let settlements = settled | map((i, _) -> (i, ())) | lift;
 let settled_now = settlements - (settlements | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
@@ -152,13 +155,13 @@ let reservers = current(i, (_, _, Some(after), _)) * arrived(i, t) |- (i, (t, af
 --
 --   priced      request -> (posting, amount at today's rate)
 let wanted = posts(i, p) * ?current(i, _) |- (i, p);
-let metered = wanted | filter((_, p : Post) -> (p.rate, "@usage") eq);
-let rated = (wanted - metered) | map((i, p : Post) -> (p.rate, (i, p)));
+let metered = wanted | filter((_, p : Post) -> p.rate match (None (_ -> 1), Some (_ -> 0)));
+let rated = (wanted - metered) | map((i, p : Post) -> (p.rate match (None (_ -> ""), Some (rate -> rate)), (i, p)));
 let unrated = (rated - (rated(r, v) * facts(r, _) |- (r, v))) | map((_, (i, _)) -> (i, ())) | distinct;
 let priced = (metered | map((i, p) -> (i, (p, 0))))
     + (rated | join(facts, (_, ((i, p : Post), v)) ->
         let amount = (p.units, v) mul in
-        (i, ((p.event, p.account, (p.live, p.units, amount) select, (p.live, p.rate, "") select, p.live, p.lasts), amount))));
+        (i, ((p.event, p.account, (p.live, p.units, amount) select, (p.live, p.rate, "" inject Some) select, p.live, p.lasts), amount))));
 
 -- 5. Decide.
 --
@@ -209,7 +212,8 @@ set decided = closing;
 -- overdraft starts a cooldown.
 let outcomes = (verdict::granted | map((i, _) -> ((i, () inject OnGrant), ())))
     + (verdict::failed | map((i, c) -> ((i, c inject OnRefusal), ())));
-let posted = priced | map((i, (p : Post, _)) -> ((i, p.event), (p.account, p.rate, p.units, p.lasts)))
+let posted = priced | map((i, (p : Post, _)) ->
+        ((i, p.event), (p.account, p.rate match (None (_ -> ""), Some (rate -> rate)), p.units, p.lasts)))
     | join(outcomes, ((i, _), (v, _)) -> ((), (i, v)))
     | join(now, (_, ((i, (a, r, n, lasts)), t)) -> (i, (a, r, n, lasts, t)));
 set booked = booked_open + (posted(_, (a, r, n, None(), _)) |- ((a, r), n));

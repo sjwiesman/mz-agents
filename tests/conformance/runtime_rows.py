@@ -11,6 +11,7 @@ from typing import Any
 
 from mz_workflows_contracts.application_pb2 import Application
 from mz_workflows_runtime.codec import NONE, OneOf, Tagged, Update, checked, option, present, some
+from mz_workflows_runtime.identities import Account, Rate, RuleFact
 from mz_workflows_runtime.rules import (
     Compiled,
     Completion,
@@ -37,10 +38,14 @@ ENDS = {Completion.DONE: "done", Completion.FAILED: "failed"}
 
 # The shape of a rule, written out here so that a changed row is an error.
 UNITS = ((), ())
-TEST = (int, OneOf((str, str)), int, OneOf(UNITS), option(str))
-SIZE = (int, str, int, option(str))
+PARTITION = (str, str)
+FACT = OneOf(((), (str, str, str), PARTITION))
+ACCOUNT = OneOf((PARTITION, PARTITION, (str, str)))
+RATE = OneOf((FACT, ()))
+TEST = (int, OneOf((FACT, ACCOUNT)), int, OneOf(UNITS), option(PARTITION))
+SIZE = (int, FACT, int, option(PARTITION))
 EVENT = OneOf(((), (), int, OneOf((OneOf(UNITS), str))))
-POSTING = (EVENT, str, int, str, OneOf(((), (), ())), option(int))
+POSTING = (EVENT, ACCOUNT, int, RATE, OneOf(((), (), ())), option(int))
 RULE = OneOf((TEST, SIZE, POSTING))
 
 
@@ -62,64 +67,64 @@ def flag(value: Any) -> bool:
 
 
 class Rows:
-    """Names in a row are packed text. The declarations of the application say what each one stands for."""
+    """Identities in a row are variants with named parts. Each part must be something the application declares."""
 
     def __init__(self, app: Application):
-        pools = {f"{pool.name}/": ("used", pool.name) for pool in app.pools}
-        counters = {f"{counter.name}/": ("count", counter.name) for counter in app.counters}
-        expect(not pools.keys() & counters.keys(), "a pool and a counter with one name")
-        self.balances = pools | counters
-        self.fields = {f"{view.name}.{field}/": (view.name, field) for view in app.views for field in view.live_fields}
+        self.pools = {pool.name for pool in app.pools}
+        self.counters = {counter.name for counter in app.counters}
+        self.fields = {(view.name, field) for view in app.views for field in view.live_fields}
 
     @staticmethod
-    def split(prefixes: dict[str, tuple[str, str]], name: str) -> tuple[str, str, str]:
-        found = [(*parts, name.removeprefix(prefix)) for prefix, parts in prefixes.items() if name.startswith(prefix)]
-        expect(len(found) == 1 and found[0][2] != "", name)
-        return found[0]
+    def named(declared: set[str], parts: tuple[str, str]) -> Fact:
+        name, key = parts
+        expect(name in declared and key != "", parts)
+        return {"name": name, "key": key}
 
-    def balance(self, name: str) -> Fact:
+    def balance(self, account: Tagged) -> Fact:
         """What requests use of a pool, what undoing uses of it, or the count of a counter."""
-        undo = name.startswith("release:")
-        kind, of, key = self.split(self.balances, name.removeprefix("release:"))
-        expect(kind == "used" or not undo, name)
-        return {"undo_used" if undo else kind: {"name": of, "key": key}}
+        match Account.of(account):
+            case Account.POOL_USE:
+                return {"used": self.named(self.pools, account.payload)}
+            case Account.UNDO_USE:
+                return {"undo_used": self.named(self.pools, account.payload)}
+            case Account.COUNTER_USE:
+                return {"count": self.named(self.counters, account.payload)}
 
     def pool(self, taking: Tagged) -> Fact | None:
-        """The pool key that an allocation takes from. A present name is never empty."""
-        name = present(taking)
-        if name is None:
-            return None
-        found = self.balance(name)
-        expect("used" in found, name)
-        return found["used"]
+        """The pool key that an allocation takes from."""
+        partition = present(taking)
+        return None if partition is None else self.named(self.pools, partition)
 
-    def value(self, name: str, times: int) -> Fact:
+    def value(self, fact: Tagged, times: int) -> Fact:
         """A number of units, or a multiple of a number that changes."""
-        if name == "":
-            return {"constant": times}
-        if name.startswith("@"):
-            kind, of, key = self.split(self.balances, name[1:])
-            expect(kind == "used", name)
-            return {"times": times, "sampled": {"name": of, "key": key}}
-        view, field, key = self.split(self.fields, name)
-        return {"times": times, "live": {"view": view, "field": field, "key": key}}
+        match RuleFact.of(fact):
+            case RuleFact.UNIT:
+                return {"constant": times}
+            case RuleFact.SAMPLED_COUNT:
+                return {"times": times, "sampled": self.named(self.pools, fact.payload)}
+            case RuleFact.LIVE_FIELD:
+                view, field, key = fact.payload
+                expect((view, field) in self.fields and key != "", fact)
+                return {"times": times, "live": {"view": view, "field": field, "key": key}}
 
-    def amount(self, terms: Iterable[tuple[str, int]], value: Callable[[str, int], Fact]) -> list[Fact]:
+    @staticmethod
+    def amount(terms: Iterable[tuple[Tagged, int]], value: Callable[[Tagged, int], Fact]) -> list[Fact]:
         """Add up the multiples of each value. A live value stays at zero times, because it is still read."""
-        totals: dict[str, int] = defaultdict(int)
-        for name, times in terms:
-            totals[name] += times
-        return [value(name, times) for name, times in totals.items() if name or times]
+        totals: dict[Tagged, int] = defaultdict(int)
+        for identity, times in terms:
+            totals[identity] += times
+        found = [value(identity, times) for identity, times in totals.items()]
+        return [term for term in found if term != {"constant": 0}]
 
     def condition(self, number: int, group: list[ConditionTerm]) -> Fact:
         """The terms of one condition agree on everything but what they multiply."""
         first = group[0]
         expect(all((term.on_failure, term.taking) == (first.on_failure, first.taking) for term in group), group)
         named = [(Operand.of(term.operand), term.operand.payload, term.units) for term in group]
-        facts = [(name, units) for operand, name, units in named if operand is Operand.FACT_VALUE]
-        balances = [(name, units) for operand, name, units in named if operand is Operand.BALANCE]
+        facts = [(fact, units) for operand, fact, units in named if operand is Operand.FACT_VALUE]
+        balances = [(account, units) for operand, account, units in named if operand is Operand.BALANCE]
         amount = self.amount(facts, self.value)
-        amount += self.amount(balances, lambda name, times: {"times": times, **self.balance(name)})
+        amount += self.amount(balances, lambda account, times: {"times": times, **self.balance(account)})
         on_failure = FAILURES[OnFailure.of(first.on_failure)]
         return {"number": number, "amount": amount, "on_failure": on_failure, "taking": self.pool(first.taking)}
 
@@ -149,11 +154,11 @@ class Rows:
         """Rows that differ only in what they multiply are one change."""
         row = group[0]
         change = PostingChange.of(row.change)
-        if any(term.rate == "@usage" for term in group):
+        if any(Rate.of(term.rate) is Rate.REPORTED_USAGE for term in group):
             expect(len(group) == 1 and change is PostingChange.RAISES, group)
             amount = [{"estimate": row.units}]
         else:
-            amount = self.amount([(term.rate, term.units) for term in group], self.value)
+            amount = self.amount([(term.rate.payload, term.units) for term in group], self.value)
         lasts = present(row.lasts)
         expect(lasts is None or lasts > 0, row)
         return {
@@ -217,15 +222,13 @@ class Rows:
                     ttl == NONE or (ttl == some(ttl.payload) and type(ttl.payload) is int and ttl.payload > 0), update
                 )
                 return {"observable": {"observable": observable, "ttl_ms": present(ttl)}}
-            case "constants", "", 1:
+            case "constants", Tagged() as fact, 1 if fact == RuleFact.UNIT():
                 # The compiler writes a constant as a multiple of this row.
                 return {"unit": {}}
             case "tracked", str(view), ():
                 return {"tracked": {"view": view}}
-            case "pools", str(view), (("limit" | "price") as measure, str(account), str(prefix)):
-                expect(account in self.balances and prefix in self.fields, update)
-                (kind, pool), (source, field) = self.balances[account], self.fields[prefix]
-                expect(kind == "used" and source == view, update)
+            case "pools", str(view), (("limit" | "price") as measure, str(pool), str(field)):
+                expect(pool in self.pools and (view, field) in self.fields, update)
                 return {"pool": {"pool": pool, "measure": measure, "view": view, "field": field}}
             case "sample_sources", str(pool), str(observable):
                 return {"sample": {"pool": pool, "observable": observable}}

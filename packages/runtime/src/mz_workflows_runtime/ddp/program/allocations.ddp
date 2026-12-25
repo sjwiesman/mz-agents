@@ -32,19 +32,20 @@ let allocation_rules = allocation_offers | map((k : Applicant, offer : Offer) ->
 
 -- 2. What does the owner already have?
 --
---   allocated    resource -> (account, price, units) of a live hold
+--   allocated    resource -> (Account, price, units) of a live hold
 --   reversible   (owner, operation, forward action) -> the same for a commit
 --
--- A hold becomes permanent by promotion, which changes no balance. A saga can
--- compensate for an earlier purchase if a later action fails. The purchase
--- is the acquisition. Its registered undo action is the inverse.
+-- The price is a RuleFact, as in a PostingKey. A hold becomes permanent by
+-- promotion, which changes no balance. A saga can compensate for an earlier
+-- purchase if a later action fails. The purchase is the acquisition. Its
+-- registered undo action is the inverse.
 --
 -- An undo of a hold can look up R directly. A saga inverse has its own
 -- resource. Use the registered forward name and original operation to find
 -- the exact units that acquisition earned.
-var allocated : (Text, (Text, Text, int));
+var allocated : (Text, (Account, RuleFact, int));
 let inverses = input "inverses" : (Text, (Text, Text));
-var reversible : ((Owner, Text, Text), (Text, Text, int));
+var reversible : ((Owner, Text, Text), (Account, RuleFact, int));
 
 --   inverses    cancel -> (book, encoded inverse result)
 --   reversing   inverse resource -> ((A17, operation X, book), result)
@@ -65,7 +66,7 @@ let undo_legs = reversing | map((r, (key, _)) -> (key, r))
 --   leg_changes   (R, seats/West, price) -> 1, (R, seats/East, price) -> 1
 --
 -- A policy may mention West twice. Add the amounts before comparing. Units
--- that follow a price keep its name. Any other price is multiplied in now. If it
+-- that follow a price keep its fact. Any other price is multiplied in now. If it
 -- is missing the request waits and these legs go unused, see
 -- functions/rules.ddp. A promotion changes nothing. An undo
 -- has no rules, so everything it had goes back.
@@ -75,11 +76,12 @@ let undo_legs = reversing | map((r, (key, _)) -> (key, r))
 let moving = allocation_offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Promote) ne)
     | map((k : Applicant, _) -> (k.resource, k));
 let allocation_terms = allocation_rules | flatmap((k, p : Policy) -> (k, p.terms) cap_list);
-let fixed_units = allocation_terms(k, Posts(PostingRule { account, units, rate, change = Raises(), .. }))
-    |- (rate, (k, account, units));
-let target_legs = (allocation_terms(k, Posts(PostingRule { account, units, rate, change = FollowsPrice(), .. }))
-        |- ((k, account, rate), units))
-    + (fixed_units | join(facts, (_, ((r, a, n), v)) -> ((r, a, ""), (n, v) mul))) | sum;
+let fixed_units = allocation_terms(k, Posts(PostingRule { account, units, rate = PricedAt(price), change = Raises(), .. }))
+    |- (price, (k, account, units));
+let target_legs = (allocation_terms(k, Posts(PostingRule {
+            account, units, rate = PricedAt(price), change = FollowsPrice(), .. }))
+        |- ((k, account, price), units))
+    + (fixed_units | join(facts, (_, ((r, a, n), v)) -> ((r, a, () inject Unit), (n, v) mul))) | sum;
 let prior_legs = undo_legs + (allocated | join(moving, (_, (leg, k)) -> (k, leg)));
 let leg_changes = target_legs + (prior_legs | map((r, (a, rate, n)) -> ((r, a, rate), (0, n) sub))) | sum;
 
@@ -114,30 +116,30 @@ let given_back = change_by_resource(r, (a, rate, n)) * releasing(r, _) |- (rate,
 -- two seats to one. Every other condition applies to any new target.
 --
 --   growing      (applicant, account) pairs that need more
---   tested       applicant -> (account it takes from here, Tests or Sizes rule)
+--   tested       applicant -> (partition it takes from here, Tests or Sizes rule)
 --   conditions   applicant -> the rules to test
 --   credits      the same conditions, less what R already has
 --
--- For a target of 1, West is the account of its pool condition and is not in
+-- For a target of 1, West is the partition of its pool condition and is not in
 -- growing, so that condition and its sizes drop out. A rule with None there
 -- applies to any new target.
 let growing = leg_changes | filter((_, n) -> (n, 0) gt) | map(((r, a, _), _) -> ((r, a), ())) | distinct;
 let tested = (allocation_terms(k, Tests(test)) |- (k, test) | map((k, test : ConditionTerm) -> (k, (test.taking, test inject Tests))))
     + (allocation_terms(k, Sizes(size)) |- (k, size) | map((k, size : SizeTerm) -> (k, (size.taking, size inject Sizes))));
-let of_pools = tested(k, (Some(a), rule)) |- ((k, a), rule);
+let of_pools = tested(k, (Some(partition), rule)) |- ((k, partition inject PoolUse), rule);
 let conditions = (tested(k, (None(), rule)) |- (k, rule)) + (of_pools((k, a), rule) * growing((k, a), _) |- (k, rule));
 let credits = conditions(k, Tests(ConditionTerm { condition, operand = Balance(a), units, on_failure, .. }))
         |- ((k, a), (condition, on_failure, units))
     | join(prior_legs | map((k, (a, rate, n)) -> ((k, a), (rate, n))), ((k, _), ((condition, on_failure, m), (rate, n))) ->
         (k, ConditionTerm { condition, operand = rate inject FactValue, units = (0, (m, n) mul) sub, on_failure,
-            taking = ("", 0) branch Option map_variant None (_ -> ()) } inject Tests));
+            taking = (Partition { pool = "", key = "" }, 0) branch Option map_variant None (_ -> ()) } inject Tests));
 
 -- The change itself follows its price. A smaller amount needs no price.
 let by_price = change_by_resource(r, v) * !releasing(r, _) |- (r, v) | map((r, (a, rate, n)) -> (rate, (r, a, n)));
 let returned_unpriced = by_price(p, v) * !prices(p, _) |- (p, v) | filter((_, (_, _, n)) -> (n, 0) lt);
 let change_rules = by_price - returned_unpriced | map((rate, (r, a, n)) ->
-    (r, PostingRule { event = () inject OnGrant, account = a, units = n, rate, change = () inject FollowsPrice,
-        lasts = (0, 0) branch Option map_variant None (_ -> ()) } inject Posts));
+    (r, PostingRule { event = () inject OnGrant, account = a, units = n, rate = rate inject PricedAt,
+        change = () inject FollowsPrice, lasts = (0, 0) branch Option map_variant None (_ -> ()) } inject Posts));
 
 let resize_rules = conditions + credits + change_rules | map((k, rule) -> (k inject Allocating, rule));
 
@@ -210,7 +212,7 @@ let legs_by_resource = target_legs | map(((k, a, rate), n) -> (k, (a, rate, n)))
     | join(winners, (k : Applicant, (leg, _)) -> (k.resource, leg));
 set allocated = allocated - (allocated(r, leg) * local_wins(r, _) |- (r, leg))
     + (legs_by_resource(r, leg) * new_holds(r, _) |- (r, leg));
-let allocation_changes = change_by_resource(r, (a, rate, n)) * winners(r, _) |- (PostingKey { account = a, rate }, n);
+let allocation_changes = change_by_resource(r, (account, price, n)) * winners(r, _) |- (PostingKey { account, price }, n);
 set allocation_since = allocation_times(k, t) * !winners(k, _) |- (k, t);
 
 -- 9. Which operation supplied this receipt?
@@ -366,14 +368,14 @@ let buying = allocation_offers(Applicant { resource, owner }, Offer { request = 
 -- quantity, so read the amount from the legs. A promotion charges nothing new
 -- and buys what its hold already had.
 --
---   bought   (local resource, account) -> units
+--   bought   (local resource, Account) -> units
 let promoted = local_wins | filter((_, offer : Offer) -> (offer.request.kind, () inject Promote) eq);
 let bought_now = local_wins | filter((_, offer : Offer) -> (offer.request.kind, () inject Commit) eq);
 let bought = (legs_by_resource(r, (a, _, n)) * bought_now(r, _) |- ((r, a), n))
     + (allocated(r, (a, _, n)) * promoted(r, _) |- ((r, a), n));
 let acquired = buying(k, v) * winners(k, _) |- (k, v)
     | map((a : Applicant, (v, p : Partition, provider, sampler)) ->
-        ((a.resource, ((p.pool, "/") append, p.key) append), (v, p, provider, sampler)))
+        ((a.resource, p inject PoolUse), (v, p, provider, sampler)))
     | join(bought, (_, ((v, partition, provider, sampler), units)) ->
         ((provider, v), SampleRequest { partition, units, sampler }));
 set acquisitions = unfinished_stock + acquired;
@@ -394,7 +396,13 @@ let ask = needed_counts(k, v) * !unavailable_counts(k, _) |- (k, v);
 --   sampling   synthetic resource -> Offer
 --
 -- The offer names the partition and the lifetime of the count.
--- A synthetic owner lets the count travel through the normal service path.
+-- A synthetic owner lets the count travel through the normal service path. The
+-- resource only names the local job. It keeps one job per partition and breaks
+-- ties between jobs that arrive together. No pool has a slash in its name, so
+-- different partitions have different resources. The worker never sees it. Its
+-- Observe query has the observable and its arguments, under a fresh
+-- authorization ID. The count comes back under the Partition of the offer, so
+-- nothing has to take the name apart.
 let sampling = ask | map((p : Partition, s : Sampler) ->
     let resource = ((p.pool, "/") append, p.key) append in
     let owner = ((0, 0) range, resource) in

@@ -306,6 +306,7 @@ let personal = awaited + (readers | map((r, (o, pos, kind, target, evidence)) ->
 def test_count_overlapping_purchase():
     """A sample clears a purchase unless it failed or began before the settlement. It can find nothing."""
     from mz_workflows_runtime.codec import Update
+    from mz_workflows_runtime.identities import Account, RuleFact
     from mz_workflows_runtime.inputs import CountResult
     from mz_workflows_runtime.server import pulse, server
 
@@ -336,8 +337,9 @@ output "supply" = sampled;
                 (8, 5, CountResult.COUNTED(0)),
             ]:
                 await db.advance(pulse("counts", ("cap", "stock"), (start, n, t + 10), t), t)
-                assert await db.peek("corrections", t) == ([Update(("cap/stock", ""), -2)] if t == 8 else [])
-                assert await db.peek("supply", t) == ([Update("cap/stock", 0)] if t == 8 else [])
+                debited = Account.POOL_USE(("cap", "stock")), RuleFact.UNIT()
+                assert await db.peek("corrections", t) == ([Update(debited, -2)] if t == 8 else [])
+                assert await db.peek("supply", t) == ([Update(("cap", "stock"), 0)] if t == 8 else [])
 
     asyncio.run(run())
 

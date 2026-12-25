@@ -10,10 +10,10 @@ from mz_workflows_contracts import application_id
 from mz_workflows_contracts.protocol.session import ProtocolError
 
 from .codec import Change, Update, optional
+from .identities import RuleFact
 from .inputs import PoolBinding
 from .install import adapter
 from .registry import Deployed, driver, load
-from .rules import UNIT, account, fact
 from .server import ROOT
 
 
@@ -104,15 +104,14 @@ def registration(deployed: Deployed) -> Iterator[Change]:
         yield "actions", Update(action.name, int(local or action.provider.update))
     for obs in app.observables:
         yield "observables", Update(obs.name, optional(obs.ttl_ms or None))
-    yield "constants", Update(UNIT, 1)
+    yield "constants", Update(RuleFact.UNIT(), 1)
     for source in sorted(deployed.tracked):
         yield "tracked", Update(source)
     for pool in app.pools:
         live = pool.live
         for measure, field in (("limit", live.field), ("price", live.price_field)):
             if field:
-                binding = PoolBinding(measure, account(pool.name, ""), fact(live.view, field, ""))
-                yield "pools", Update(live.view, binding)
+                yield "pools", Update(live.view, PoolBinding(measure, pool.name, field))
         if pool.sampled_by:
             yield "sample_sources", Update(pool.name, pool.sampled_by)
     for fn in app.functions:

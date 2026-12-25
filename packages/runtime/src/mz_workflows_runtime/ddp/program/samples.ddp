@@ -106,7 +106,7 @@ let covered = awaiting | join(good, (k, (v, _)) -> (k, v));
 let remaining_stock = awaiting - covered;
 set unsettled = remaining_stock;
 let reconcile = covered | map((p : Partition, debit : PendingDebit) ->
-    (PostingKey { account = ((p.pool, "/") append, p.key) append, rate = "" }, (0, debit.units) sub));
+    (PostingKey { account = p inject PoolUse, price = () inject Unit }, (0, debit.units) sub));
 
 -- 5. How long can another purchase rely on this count?
 --
@@ -128,14 +128,13 @@ let current_counts = counts_now - (counts_now | delay((_, (_, end)) -> (end)));
 set samples = current_counts;
 
 -- usable_counts temporarily hides even an unexpired count during a purchase.
--- Only Counted reaches sampled, keyed by account. A FailedCount cannot become
+-- Only Counted reaches sampled. A FailedCount cannot become
 -- an offer of zero supply.
 --
---   sampled     drives/West -> 8
+--   sampled     Partition (drives, West) -> 8
 --   reconcile   PostingKey for drives/West -> -2, for the units the count covers
 let usable_counts = current_counts(k, v) * !in_flight(k, _) |- (k, v);
-let sampled = usable_counts((pool, key), (Counted(n), _)) |- ((pool, key), n)
-    | map(((pool, key), n) -> (((pool, "/") append, key) append, n));
+let sampled = usable_counts(partition, (Counted(n), _)) |- (partition, n);
 
 -- Place in the program
 --   allocations  links purchases to local debits and asks for new counts

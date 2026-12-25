@@ -16,11 +16,11 @@ from mz_workflows_runtime.bridge import publish
 from mz_workflows_runtime.codec import Update, present, some
 from mz_workflows_runtime.deployment import load as load_artifact
 from mz_workflows_runtime.evidence import Policy
-from mz_workflows_runtime.rules import UNIT, account
+from mz_workflows_runtime.identities import Account
 from tests.rules import allocation_policy, request as supplied
 
 from .desk import drive
-from .functions.serial import Serial, request
+from .functions.serial import UNIT, Serial, request
 
 
 class Limit(BaseModel):
@@ -644,7 +644,7 @@ def test_a_negative_price_makes_a_balance_unknown():
 
     async def used(desk):
         rows = await desk.db.peek("balances", desk.db.epoch)
-        return {row.key[0]: row.value for row in rows if row.key == ("used", "room/h")}
+        return {row.key[0]: row.value for row in rows if row.key == ("used", Account.POOL_USE(("room", "h")))}
 
     async def scenario(desk):
         desk.live(limits, "h", units=10, price=1)
@@ -679,7 +679,7 @@ def test_a_live_expression_holds_what_it_adds_up_to(kind):
         return {
             m: n
             for (m, a), n in [(r.key, r.value) for r in await desk.db.peek("balances", desk.db.epoch)]
-            if a == "seats/h"
+            if a == Account.POOL_USE(("seats", "h"))
         }
 
     async def scenario(desk):
@@ -1328,7 +1328,7 @@ def test_random_cuts_against_one_queue(seed):
                     desk.ask(name, lambda takes=takes: takes, **line)
                     rows = request(name, takes, wait=True, settles_on="done", **line)
                 load(serial, name, rows)
-                takes_of[name] = [(account(pool.name, "k"), n) for pool, n in zip(pools, units, strict=True) if n]
+                takes_of[name] = [(f"{pool.name}/k", n) for pool, n in zip(pools, units, strict=True) if n]
             for name in sorted(held - fresh):
                 if random.random() < 0.4:
                     held.remove(name)

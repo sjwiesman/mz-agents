@@ -82,9 +82,11 @@ let copies = promotions_due(id, (operation, resource, Offer { owner, request, co
 --   commands   assignment -> ((operation, reservation), optional usage limit)
 --
 -- A send without an estimate has no limit. One command per assignment depends
--- on a single bound. Python requires all estimates of a call to be equal.
+-- on a single bound. A call can estimate its use of several pools, but the
+-- provider reports one usage. The policy compiler in rules.py therefore rejects
+-- a call whose estimates differ, and distinct leaves one bound.
 let sends = granted | filter((_, (_, v : Reservation)) -> (v.offer.request.kind, () inject Promote) ne);
-let bounds = later(Running(id), EndPosting { units, rate = "@usage", .. }) |- (id, units inject Some) | distinct;
+let bounds = later(Running(id), EndPosting { units, rate = ReportedUsage(), .. }) |- (id, units inject Some) | distinct;
 
 --   (2, 7)  payment with an estimate of 60   limit Some(60)
 --   (3, 7)  payment without one              limit None
