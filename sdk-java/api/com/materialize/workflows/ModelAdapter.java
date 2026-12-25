@@ -32,6 +32,33 @@ public interface ModelAdapter extends MeasuredModelHandler {
     }
 
     /**
+     * Says how many tokens one turn can use at most, which rules see as {@link Turn#bound}. The default is
+     * the size of the request in bytes, plus {@link #maxTokens}, plus room for what a provider adds.
+     *
+     * <p>Override it if the provider counts differently. This adapter has the model write each reply twice:
+     *
+     * {@snippet :
+     * public long bound(ModelRequest request) {
+     *     return ModelAdapter.super.bound(request) + maxTokens();
+     * }
+     * }
+     *
+     * <p>The rules of a turn can run again on any worker, so the result must depend only on the request and
+     * on settings that {@link #version} names. Do no I/O, such as asking the provider to count, and read no
+     * clock or other changing state. Do not use the client that {@link #start} builds, because this must
+     * work before that. Turns can overlap, so it also has to be safe for use by several threads.
+     *
+     * <p>Only the rules of a model that is bound with {@link Application.ModelBinding#adapter} use it. An
+     * exception fails the policy.
+     *
+     * @param request everything the model gets to see, as {@link #reply} gets it
+     * @return the most tokens that the request and its reply can use, zero or more
+     */
+    default long bound(ModelRequest request) {
+        return TokenBound.estimate(request.write(), maxTokens());
+    }
+
+    /**
      * Builds the client. Only a worker calls this, before it connects, so building an artifact needs no
      * credentials.
      *

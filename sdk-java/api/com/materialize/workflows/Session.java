@@ -283,9 +283,13 @@ final class Session {
             PageKeys.check(page, run.getArgs(), row);
         }
         Proposal<O> proposal = decision.handler().decide(context, row);
+        if (proposal == null) {
+            throw new IllegalArgumentException(
+                    decision.definition() + ": the handler returned null and not a Proposal, whose result can be null");
+        }
         Class<O> type = decision.definition().output();
         var end = Decide.newBuilder().setToken(run.getToken()).setResult(Json.write(proposal.result(), type));
-        proposal.otherwise().ifPresent(other -> end.setOtherwise(Json.write(other, type)));
+        proposal.otherwise().ifPresent(other -> end.setOtherwise(Json.write(other.result(), type)));
         proposal.deadline().ifPresent(time -> end.setDeadlineMs(Checks.epochMilliseconds("the deadline", time)));
         proposal.review().ifPresent(review -> {
             declared(review.view());

@@ -162,7 +162,7 @@ record Callbacks(
     }
 
     /** A model. Its policy judges who asks and how much the turn can use, and not what it says. */
-    record Consulted(Model definition, MeasuredModelHandler handler, Policy<Turn> policy)
+    record Consulted(Model definition, MeasuredModelHandler handler, TokenBound bound, Policy<Turn> policy)
             implements Observer<ModelRequest, Turn, ModelReply> {
         @Override
         public ModelRequest question(String arguments) {
@@ -186,12 +186,9 @@ record Callbacks(
 
         @Override
         public Turn subject(String payload) {
-            String request = Json.items(payload).getFirst();
-            var fields = Json.members(request);
+            var fields = Json.members(Json.items(payload).getFirst());
             return new Turn(
-                    Json.text(fields.get("account")),
-                    Json.text(fields.get("agent")),
-                    TokenBound.of(definition, request));
+                    Json.text(fields.get("account")), Json.text(fields.get("agent")), bound.measure(payload));
         }
 
         @Override

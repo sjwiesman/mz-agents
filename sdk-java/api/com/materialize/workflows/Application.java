@@ -551,15 +551,18 @@ public final class Application {
     public static final class ModelBinding {
         private final Model definition;
         private MeasuredModelHandler handler;
+        private TokenBound bound;
         private Policy<Turn> policy;
         private Runnable start;
 
         private ModelBinding(Model definition) {
             this.definition = definition;
+            this.bound = TokenBound.of(definition.maxTokens());
         }
 
         /**
-         * Binds an adapter and starts its client when a worker starts.
+         * Binds an adapter and starts its client when a worker starts. The rules get the
+         * {@linkplain ModelAdapter#bound bound} of the adapter.
          *
          * @param adapter a provider with the settings used to define this model
          * @return this binding
@@ -573,6 +576,7 @@ public final class Application {
             if (handler != null || start != null) {
                 throw new IllegalStateException(definition + " already has a reply handler or startup hook");
             }
+            bound = TokenBound.of(adapter);
             return replyMeasured(adapter).start(() -> {
                 try {
                     adapter.start();
@@ -646,7 +650,7 @@ public final class Application {
         }
 
         private Callbacks.Consulted callback() {
-            return new Callbacks.Consulted(definition, handler, policy);
+            return new Callbacks.Consulted(definition, handler, bound, policy);
         }
     }
 

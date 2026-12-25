@@ -43,7 +43,10 @@ final class ModelSchema {
     private static final String DEFINITIONS = "#/$defs/";
     private static final String NULL = "{\"type\":\"null\"}";
 
-    /** A record component. The description, title and default are null if there is none. */
+    /**
+     * A record component. The description, title and default are null if there is none. The extra keywords
+     * are those of {@link SchemaJson}.
+     */
     private record Field(
             String where,
             String name,
@@ -51,7 +54,8 @@ final class ModelSchema {
             AnnotatedType annotated,
             String description,
             String title,
-            String fallback) {}
+            String fallback,
+            Map<String, String> extra) {}
 
     /** The components in their own order. */
     private static final ClassValue<List<Field>> FIELDS = new ClassValue<>() {
@@ -394,7 +398,7 @@ final class ModelSchema {
         return annotated(field);
     }
 
-    /** The type of a component with its own title and description. */
+    /** The type of a component with its own title, description and extra keywords, which come last. */
     private SortedMap<String, String> annotated(Field field) {
         var out = schema(field.type(), field.annotated());
         if (field.title() != null) {
@@ -403,6 +407,7 @@ final class ModelSchema {
         if (field.description() != null) {
             out.put("description", Json.quote(field.description()));
         }
+        out.putAll(field.extra());
         return out;
     }
 
@@ -479,14 +484,7 @@ final class ModelSchema {
         Description description = component.getAnnotation(Description.class);
         Title title = component.getAnnotation(Title.class);
         DefaultJson fallback = component.getAnnotation(DefaultJson.class);
-        String json = null;
-        if (fallback != null) {
-            try {
-                json = Json.write(Json.read(fallback.value(), Object.class), Object.class);
-            } catch (IllegalArgumentException invalid) {
-                throw new IllegalArgumentException(where + ": @DefaultJson is not a JSON value", invalid);
-            }
-        }
+        SchemaJson extra = component.getAnnotation(SchemaJson.class);
         return new Field(
                 where,
                 ValueType.wireName(component),
@@ -494,7 +492,38 @@ final class ModelSchema {
                 component.getAnnotatedType(),
                 description == null ? null : Checks.text(where, "a description", description.value()),
                 title == null ? null : Checks.text(where, "a title", title.value()),
-                json);
+                fallback == null ? null : canonical(where + ": @DefaultJson", fallback.value()),
+                extra == null ? Map.of() : extra(where + ": @SchemaJson", extra.value()));
+    }
+
+    private static String canonical(String where, String json) {
+        try {
+            return Json.write(Json.read(json, Object.class), Object.class);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException(where + " is not a JSON value", invalid);
+        }
+    }
+
+    /** The extra keywords by name. This checks only what the rest of this class relies on. */
+    private static Map<String, String> extra(String where, String json) {
+        String object = canonical(where, json);
+        if (!object.startsWith("{")) {
+            throw new IllegalArgumentException(where + " is not a JSON object");
+        }
+        var extra = Json.members(object);
+        for (String reserved : List.of("$defs", "$ref", "default")) {
+            if (extra.containsKey(reserved)) {
+                throw new IllegalArgumentException(where + " cannot set " + reserved);
+            }
+        }
+        // An Optional or a sealed interface takes the options apart.
+        String anyOf = extra.get("anyOf");
+        if (anyOf != null
+                && !(anyOf.startsWith("[{")
+                        && Json.items(anyOf).stream().allMatch(option -> option.startsWith("{")))) {
+            throw new IllegalArgumentException(where + ": anyOf is not a list of objects");
+        }
+        return extra;
     }
 
     /** The complete default, once its type and the constructor of its record accept it. */

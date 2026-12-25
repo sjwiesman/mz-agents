@@ -182,8 +182,9 @@ public interface WorkflowContext extends ReadContext {
      * String seat = ctx.maintain(RESERVE, request).await();
      * }
      *
-     * <p>If the target changes and its key does not, the workflow waits and the old hold stays. It also
-     * waits while another row holds the key.
+     * <p>If the target changes under the same key, an {@linkplain Action.Builder#updatable() updatable}
+     * action changes the hold. An allocation moves the difference when it fits. Otherwise the old hold
+     * stays and the workflow waits. It also waits while another row holds the key.
      *
      * @param action an action that the definition lists in maintains
      * @param target what to hold

@@ -13,17 +13,35 @@ import java.util.Optional;
  *
  * <p>It is immutable. Each method returns another proposal.
  *
+ * <p>A result can be null only if the decision publishes {@code Void} or {@code Object}. This one only
+ * records that a row is done:
+ *
+ * {@snippet :
+ * return Proposal.<Void>of(null).otherwise(null);
+ * }
+ *
+ * <p>To publish a value that can be absent, use an {@link Inline} record as {@link Decision} shows.
+ *
  * @param result the result if the rules pass and the reviewer accepts
- * @param otherwise the result if a rule refuses it. It is present exactly if the decision has rules
+ * @param otherwise the result if a rule refuses it. It is present exactly if the decision has rules, even
+ *     if the result in it is null
  * @param deadline when to publish {@code otherwise} if the rules still wait
  * @param review who has to approve
  * @param <O> the result
  */
 public record Proposal<O>(
-        O result, Optional<O> otherwise, Optional<Instant> deadline, Optional<Review<O>> review) {
-    /** Checks that nothing is null. */
+        O result, Optional<Fallback<O>> otherwise, Optional<Instant> deadline, Optional<Review<O>> review) {
+    /**
+     * What to publish if a rule refuses the proposed result. An {@code Optional} cannot hold null, so this
+     * tells a null result from none.
+     *
+     * @param result the other result
+     * @param <O> the result
+     */
+    public record Fallback<O>(O result) {}
+
+    /** Checks that no option is null. The result can be. */
     public Proposal {
-        Objects.requireNonNull(result, "result");
         Objects.requireNonNull(otherwise, "otherwise");
         Objects.requireNonNull(deadline, "deadline");
         Objects.requireNonNull(review, "review");
@@ -32,7 +50,7 @@ public record Proposal<O>(
     /**
      * Proposes a result. That is all a decision without rules or a review needs.
      *
-     * @param result the result
+     * @param result the result, which can be null if the decision publishes {@code Void} or {@code Object}
      * @param <O> the result
      * @return the proposal
      */
@@ -44,11 +62,11 @@ public record Proposal<O>(
      * Sets what to publish if a rule refuses the result. A decision with rules needs this, and one without
      * cannot have it.
      *
-     * @param result the other result
+     * @param result the other result. Null is a result too, and does not mean that there is none
      * @return the proposal
      */
     public Proposal<O> otherwise(O result) {
-        return new Proposal<>(this.result, Optional.of(result), deadline, review);
+        return new Proposal<>(this.result, Optional.of(new Fallback<>(result)), deadline, review);
     }
 
     /**

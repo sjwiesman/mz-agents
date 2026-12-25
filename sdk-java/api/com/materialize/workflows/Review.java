@@ -1,6 +1,8 @@
 package com.materialize.workflows;
 
 import java.time.Duration;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -16,9 +18,16 @@ import java.util.Optional;
  * <p>{@code mw.pending_decisions} lists what waits, with an {@code admission_id}. The view has that ID as
  * its key and a text column {@code outcome}. The first row whose outcome is a known label decides, for good.
  *
+ * <p>{@code Map.of} takes no null. If the decision publishes {@code Void}, add the outcomes one by one:
+ *
+ * {@snippet :
+ * Review.<Void>of(VOTES, "approved", Map.of()).release("rejected", null)
+ * }
+ *
  * @param view where the answers appear. The decision lists it in reads
  * @param accept the outcome that publishes the proposed result and keeps what the rules took
- * @param release each other outcome with the result to publish. It gives back what the rules took
+ * @param release each other outcome with the result to publish, which can be null if the decision publishes
+ *     {@code Void} or {@code Object}. It gives back what the rules took
  * @param timeout how long to wait before publishing the result for {@code expired}
  * @param <O> the result of the decision
  */
@@ -33,7 +42,8 @@ public record Review<O>(View<?> view, String accept, Map<String, O> release, Opt
             throw new IllegalArgumentException(where + ": the view needs a text field outcome");
         }
         Checks.text(where, "an outcome", accept);
-        release = Map.copyOf(release);
+        // Map.copyOf rejects a null result.
+        release = Collections.unmodifiableMap(new LinkedHashMap<>(release));
         for (String outcome : release.keySet()) {
             Checks.text(where, "an outcome", outcome);
         }
@@ -61,6 +71,24 @@ public record Review<O>(View<?> view, String accept, Map<String, O> release, Opt
      */
     public static <O> Review<O> of(View<?> view, String accept, Map<String, O> release) {
         return new Review<>(view, accept, release, Optional.empty());
+    }
+
+    /**
+     * Adds an outcome that does not accept.
+     *
+     * @param outcome the outcome
+     * @param result the result to publish, which can be null if the decision publishes {@code Void} or
+     *     {@code Object}
+     * @return the review
+     * @throws IllegalArgumentException if the outcome is empty, accepts or has a result already
+     */
+    public Review<O> release(String outcome, O result) {
+        if (release.containsKey(outcome)) {
+            throw new IllegalArgumentException("review in " + view + ": " + outcome + " has a result already");
+        }
+        var results = new LinkedHashMap<>(release);
+        results.put(outcome, result);
+        return new Review<>(view, accept, results, timeout);
     }
 
     /**

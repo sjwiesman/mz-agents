@@ -12,6 +12,20 @@ package com.materialize.workflows;
  * <p>The code is bound in each application with {@link Application.Builder#bind(Decision)}. It can only
  * read, and returns a {@link Proposal}. The result and everything that its rules take become final together.
  *
+ * <p>A decision without a result publishes {@code Void}. For a result that can be absent, use an
+ * {@link Inline} record:
+ *
+ * {@snippet :
+ * @Inline
+ * public record Seat(Optional<String> number) {}
+ *
+ * static final Decision<Request, Seat> ASSIGN = Decision.builder("assign", REQUESTS, Seat.class).build();
+ * }
+ *
+ * <p>It publishes the text or null. Reading it returns empty while the row is not decided, and then a
+ * {@code Seat}, which has no number if the result is null. Reading a {@code Void} result always returns
+ * empty.
+ *
  * @param <I> the row to decide
  * @param <O> the result
  */
@@ -42,7 +56,7 @@ public final class Decision<I, O> implements Definition {
      *
      * @param name the portable name, which no workflow or compute of the application shares
      * @param over the view whose rows start it. To read other rows of it, list it in reads too
-     * @param output a public record or a scalar
+     * @param output a public record, a scalar or {@code Void}
      * @param <I> the row to decide
      * @param <O> the result
      * @return a builder

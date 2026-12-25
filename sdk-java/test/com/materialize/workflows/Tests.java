@@ -38,6 +38,9 @@ public final class Tests {
         PageTest.register(tests);
         ModelSchemaTest.register(tests);
         StructuralTest.register(tests);
+        SchemaJsonTest.register(tests);
+        TokenBoundTest.register(tests);
+        NullDecisionTest.register(tests);
         System.out.println(tests.passed + " passed, " + tests.failed + " failed");
         if (tests.failed > 0 || tests.passed == 0) {
             System.exit(1);
