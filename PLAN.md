@@ -10,7 +10,7 @@ The [testing strategy](docs/plans/2026-12-24-testing-strategy.md) starts with mi
 
 ### DDIR types
 
-The [DDIR type plan](docs/plans/2026-12-24-ddir-types.md) fixes zero quantities in waiting requests and introduces native options, enums and named records inside the runtime. The DDIR codec stays private to the runtime. SDKs in any language use the unchanged [portable contracts](docs/contracts.md) and [worker protocol](docs/protocol.md).
+The [DDIR type plan](docs/plans/2026-12-24-ddir-types.md) fixes zero quantities in waiting requests and introduces native options, enums and named records inside the runtime. The DDIR codec stays private. The [portable contracts](docs/contracts.md) and [worker protocol](docs/protocol.md) stay unchanged. Verify both directions with mixed Python, Java and JavaScript/Wasm workers and a standalone suite that a replacement runtime can run without either SDK core.
 
 ### Pinned reads and grouped waits
 
