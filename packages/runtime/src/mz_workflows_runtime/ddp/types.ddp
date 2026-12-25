@@ -246,12 +246,24 @@ enum Guard = RowRevision RowKey | Readiness Text;
 -- (pallets, West).
 struct Partition = { pool: Text, key: Text };
 
--- A question names a function and the arguments it was asked to use.
--- The workflow's top-level call is the root. Its arguments come from
--- the driver, so its saved question has empty argument bytes. A function
--- called by the workflow is a helper. Even a helper with no arguments
--- has an encoded argument list.
-struct Question = { fn: Text, args: Text };
+-- A question names a function and what it was asked. The workflow's
+-- top-level call is the root. Its argument is the driver row, which can
+-- change while the saved question stays the same, so Root carries just the
+-- function. A function called by the workflow is a helper. Its encoded
+-- arguments are part of the question, even for an empty argument list.
+--
+-- An invocation is what a worker receives. A workflow gets the current
+-- driver row and saves its answer under Root. A repair can run one helper
+-- alone, with the arguments of its question.
+--
+--   variant       lane   payload              example
+--   Root             0   function             quote
+--   Helper           1   function, arguments  (price, ["West"])
+--   RunWorkflow      0   driver row           {"boxes":3,"zone":"West"}
+--   RunHelper        1   function, arguments  (price, ["West"])
+struct HelperCall = { fn: Text, args: Json };
+enum Question = Root Text | Helper HelperCall;
+enum Invocation = RunWorkflow Json | RunHelper HelperCall;
 
 -- The engine saves each answer and the facts that justify it in a
 -- graph. A node represents one question for one owner. An edge records
@@ -265,6 +277,19 @@ struct NodeKey = { owner: Owner, question: Question };
 -- which is also the read pin. A reply for (2, 7) cannot release the next
 -- job on the same slot, (2, 10).
 struct AssignmentId = { slot: int, epoch: Epoch };
+
+-- How did a request end?
+--
+-- An observation only reads. An action can change the world. Both use the
+-- same alternatives, and each one carries the text that explains it. An
+-- empty refusal is still a refusal.
+--
+--   variant   lane   payload
+--   Success      0   JSON. The provider did it, or the engine set it aside
+--   Refusal      1   reason. The provider says that it did not and will not
+--   Unfit        2   reason. A rule failed. A commit is over. A hold is tried again
+--   Unknown      3   reason. It may have happened. doubts.ddp waits to find out
+enum Outcome = Success Json | Refusal Text | Unfit Text | Unknown Text;
 
 -- How does work get out of DDIR?
 --
@@ -366,7 +391,7 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --   bindings, releases         permanent decisions and review alternatives
 --   balances, history          limits, use and operation records
 --   allocations                local results due to enter the next epoch
---   invalid                    faults that prevent normal processing
+--   invalid                    why a reply was rejected, by ticket
 --
 --   LOOKUPS
 --   rows, blocked              read a row or determine source readiness

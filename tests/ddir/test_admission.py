@@ -13,6 +13,7 @@ from mz_workflows import App, Ctx, Live, Proposal, ReadCtx, Review, wait_for
 from mz_workflows.sdk import worker
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.inputs import Invocation
 from mz_workflows_runtime.server import server
 from tests.ddir.desk import drive
 from tests.ddir.programs import INPUTS, program
@@ -507,7 +508,7 @@ def test_page_eligibility(keys):
                     *(("members", Update(owner, (key, i, len(keys)))) for i, key in enumerate(keys, 1)),
                 ]
             )
-            expected = [Update((1, 1), (owner, ("review", "payload")))] if keys == ["x", "y"] else []
+            expected = [Update((1, 1), (owner, Invocation.RUN_WORKFLOW("payload")))] if keys == ["x", "y"] else []
             assert await db.peek("assigned", 1) == expected
 
     asyncio.run(run())

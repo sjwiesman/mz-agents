@@ -247,7 +247,7 @@ let readers = input "probe_readers" : (Text, (Owner, int, int, Text, Text, int))
 let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) ->
     let answer = ((tag, 1) eq, v inject Success, v inject Refusal) select in
     let evidence = (tag, answer inject Observed, v inject Applied) select in
-    (r, ((o, ("fn", "")), pos, (((), kind) branch Operation, "fn", "", target, 0, 0),
+    (r, ((o, "fn" inject Root), pos, (((), kind) branch Operation, "fn", "", target, 0, 0),
          evidence inject Consumed)))) |""",
         )
     )

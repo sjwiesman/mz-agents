@@ -1,0 +1,158 @@
+"""Map the worker protocol to the private facts of one invocation, and explain why facts were rejected.
+
+    runtime.proto                          fact
+    End.outcome                            CallEnd
+    Answer.terminal, Answer.acquired       UseResult for an action, ObservationResult for an observation
+    Values.payload, Values.blocked         ReadResult
+    the optional fields of Final           options in DecisionSite
+
+Each choice of the worker or the engine keeps a variant of its own here. Nothing depends on how an SDK
+represents it. A oneof without a value is an error, and so is a flag that a worker sets to false.
+"""
+
+from collections.abc import Iterable
+
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import ProtocolError
+
+from .codec import Tagged, Update, checked, optional
+from .inputs import (
+    DONE,
+    REFUSED,
+    UNKNOWN,
+    VALIDATION_ERROR,
+    CallEnd,
+    DecisionSite,
+    FaultSite,
+    Handle,
+    ObservationResult,
+    Outcome,
+    ReadResult,
+    Reason,
+    RowAnswer,
+    UseResult,
+    ValidationError,
+)
+from .providers import Answer
+
+# One broken reply can fail a check at every site. The first few say what is wrong.
+SHOWN = 5
+
+
+def ending(end: pb.End) -> Tagged:
+    match end.WhichOneof("outcome"):
+        case "result":
+            return CallEnd.RETURNED(end.result)
+        case "final":
+            return CallEnd.DECIDED()
+        case "suspended" if end.suspended:
+            return CallEnd.STOPPED()
+        case "deadline_ms":
+            return CallEnd.TIMER(end.deadline_ms)
+        case "gap" if end.gap:
+            return CallEnd.WORK_LIMIT()
+        case "step" if end.step:
+            return CallEnd.FREEZE()
+        case "paused" if end.paused:
+            return CallEnd.PAUSE()
+    raise ProtocolError("invalid terminal fact")
+
+
+def used(record: Answer | None, owner: tuple[str, str]) -> Tagged:
+    """What an action's answer allows the owner to do. Only a success that it acquired can be reversed."""
+    if record is None:
+        return UseResult.UNANSWERED()
+    if record.acquired_by == owner:
+        if record.success != DONE:
+            raise ProtocolError("only a success can be acquired")
+        return UseResult.ACQUIRED((record.operation, record.value))
+    ended = {DONE: UseResult.OBTAINED, REFUSED: UseResult.DECLINED, UNKNOWN: UseResult.IN_DOUBT}
+    return ended[record.success](record.operation)
+
+
+def observed(record: Answer | None) -> Tagged:
+    if record is None:
+        return ObservationResult.NO_ANSWER()
+    if record.success == UNKNOWN:
+        # An observation changes nothing, so its provider must give a definitive reply.
+        raise ProtocolError("an observation cannot have an unknown outcome")
+    ended = Outcome.SUCCESS if record.success == DONE else Outcome.REFUSAL
+    return ObservationResult.ANSWERED(ended(record.value))
+
+
+def answer(reply: pb.Answer, record: Answer | None, *, acquired: bool = False):
+    """Tell the worker. An answer without a terminal says that the member is not available."""
+    if record is None:
+        return
+    if record.success == DONE:
+        reply.result = record.value
+    elif record.success == REFUSED:
+        reply.refusal = record.value
+    else:
+        reply.unknown = record.value
+    if acquired:
+        reply.acquired = True
+
+
+def read(row: RowAnswer | None, *, blocked: bool) -> Tagged:
+    """The answer to a read. Without a row, the source says whether absence can be trusted."""
+    if row is None:
+        return ReadResult.BLOCKED() if blocked else ReadResult.MISSING()
+    return ReadResult.BLOCKED() if row.blocked else ReadResult.PRESENT(row.value)
+
+
+def values(position: int, result: Tagged) -> pb.Values:
+    """The same answer as the worker sees it. Its IDs of reads start at 1."""
+    found = ReadResult.of(result)
+    reply = pb.Values(read_id=position + 1, blocked=found is ReadResult.BLOCKED)
+    if found is ReadResult.PRESENT:
+        reply.payload = checked(str, result.payload)
+    return reply
+
+
+def decision(admission: str, size: int, final: pb.Final) -> DecisionSite:
+    pending = final.pending if final.HasField("pending") else None
+    return DecisionSite(
+        admission,
+        size,
+        optional(final.otherwise if final.HasField("otherwise") else None),
+        optional(final.deadline_ms if final.HasField("deadline_ms") else None),
+        optional(None if pending is None else (pending.source, pending.accept)),
+        optional(pending.timeout_ms if pending is not None and pending.HasField("timeout_ms") else None),
+    )
+
+
+def explain(rejected: Iterable[Update]) -> str:
+    """Say which rules a batch of replies broke and where, without anything that a worker wrote.
+
+    A reason is one of ours, and the relay numbers every call and position itself.
+    """
+    found = []
+    for row in rejected:
+        error = ValidationError(*checked(VALIDATION_ERROR, row.value))
+        found.append((checked(int, row.key), Reason.of(error.reason), _place(error.site)))
+    lines = [
+        f"ticket {ticket}: {reason.name.lower().replace('_', ' ')}{place}"
+        for ticket, reason, place in sorted(found, key=lambda row: (row[0], row[1].value, row[2]))
+    ]
+    more = len(lines) - SHOWN
+    return "; ".join(lines[:SHOWN]) + (f"; and {more} more" if more > 0 else "")
+
+
+def _place(site: Tagged) -> str:
+    match FaultSite.of(site), site.payload:
+        case FaultSite.AT_FACT, ordinal:
+            return f" at fact {ordinal}"
+        case FaultSite.IN_CALL, Tagged() as handle:
+            return f" in {_call(handle)}"
+        case FaultSite.AT_POSITION, (Tagged() as handle, position):
+            return f" in {_call(handle)} at position {position}"
+    return ""
+
+
+def _call(handle: Tagged) -> str:
+    if Handle.of(handle) is Handle.ROOT_HANDLE:
+        return "the root"
+    name = str(handle.payload)
+    # The relay names calls with numbers. Any other text did not come from it.
+    return f"call {name}" if name.isascii() and name.isdigit() else "a call"

@@ -13,6 +13,7 @@ from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.evidence import Policy
+from mz_workflows_runtime.inputs import UseResult
 from tests.protocol.relay import Relay
 
 
@@ -92,7 +93,7 @@ def test_lifecycle_bound_receipt():
     declaration, fetch, end = relay.facts
     assert declaration.declare.promote_after_ms == 1
     assert list(fetch.fetch.effects) == [1] and end.end.result == "1"
-    assert relay.values("use") == [((1, 1), (1, 0, "op", 2, ""))]
+    assert relay.values("use") == [((1, 1), (1, 0, UseResult.OBTAINED("op")))]
     assert len(relay.values("intent")) == 1
     with pytest.raises(ProtocolError, match="unknown declaration"):
         asyncio.run(Relay(app, job).exchange(pb.Batch(first=1, facts=[fetch])))

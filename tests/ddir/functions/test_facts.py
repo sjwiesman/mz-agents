@@ -1,13 +1,14 @@
 import asyncio
 
 from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.inputs import Question
 
 from .harness import check
 
 
 def test_new_call_can_drop_all_actions_without_affecting_another_owner():
-    a = (("quote", "A17"), ("price", "West"))
-    b = (("quote", "B9"), ("price", "West"))
+    a = (("quote", "A17"), Question.HELPER(("price", "West")))
+    b = (("quote", "B9"), Question.HELPER(("price", "West")))
     asyncio.run(
         check(
             "facts",

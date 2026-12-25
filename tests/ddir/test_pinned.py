@@ -13,8 +13,9 @@ from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.deployment import load, registration
 from mz_workflows_runtime.engine import INPUTS, LOOKUPS, program
 from mz_workflows_runtime.evidence import Policy
-from mz_workflows_runtime.inputs import COMMIT, OBSERVE, WaitGroup
+from mz_workflows_runtime.inputs import COMMIT, OBSERVE, Outcome, Question, Reason, UseResult, WaitGroup
 from mz_workflows_runtime.server import ServerError, pulse, server
+from tests.ddir.programs import Evidence, Expectation
 from tests.ddir.test_quote import Order, Rate
 from tests.protocol.relay import Relay
 from tests.rules import request
@@ -33,7 +34,7 @@ let settled = external + local_records + (injected
 """,
     )
     + """
-output "dependencies" = wire_intents | map((_, (_, v : WireIntent)) -> (v.resource, (v.awaited, v.observed)));
+output "dependencies" = wire_intents | map((_, (_, v : WireIntent)) -> (v.resource, v.expectation));
 output "consumed" = wire_receipt_uses | map((_, (_, op)) -> (op, ()));
 output "costs_at" = wire_rules | flatmap((_, (_, v : RuleInput)) -> (v.resource, v.policy.terms) cap_list)
     | filter((_, rule : Rule) -> (rule.event, "held") eq) | map((r, rule : Rule) -> (r, rule.units));
@@ -180,7 +181,7 @@ def test_mixed_wait_at_pin(missing):
             assert not await db.peek("invalid", 13)
             deps = {row.key: row.value for row in await db.peek("dependencies", 13)}
             for name in ("a", "b"):
-                assert deps[resources[name]] == (int(name in missing), 0)
+                assert deps[resources[name]] == (Expectation.WAITING() if name in missing else Expectation.DECLARED())
             assert {row.key for row in await db.peek("consumed", 13)} == (
                 set() if missing else {resources["a"], resources["b"]}
             )
@@ -188,7 +189,8 @@ def test_mixed_wait_at_pin(missing):
                 assert q.fingerprint not in deps
                 assert not await db.peek("costs_at", 13)
             else:
-                assert deps[q.fingerprint] == ((1, 0) if missing else (0, 1))
+                seen = Expectation.CONSUMED(Evidence.OBSERVED(Outcome.SUCCESS('"secret"')))
+                assert deps[q.fingerprint] == (Expectation.WAITING() if missing else seen)
                 assert await db.peek("costs_at", 13) == [Update(q.fingerprint, 1)]
             # A late observation already expired at finish is still missing.
             if missing == ("obs",):
@@ -200,8 +202,19 @@ def test_mixed_wait_at_pin(missing):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("damage", ["duplicate", "truncated", "outside", "continued", "unknown", "leak", "hidden"])
-def test_invalid_group_never_publishes(damage):
+@pytest.mark.parametrize(
+    "damage, reasons",
+    [
+        ("duplicate", {Reason.REPEATED_MEMBER}),
+        ("truncated", {Reason.WRONG_GROUP_SIZE, Reason.MISPLACED_MEMBER, Reason.WORK_AFTER_WAIT}),
+        ("outside", {Reason.MISPLACED_MEMBER, Reason.REPEATED_MEMBER}),
+        ("continued", {Reason.WORK_AFTER_WAIT}),
+        ("unknown", {Reason.UNKNOWN_DECLARATION, Reason.REPEATED_WAIT}),
+        ("leak", {Reason.PARTIAL_ANSWER}),
+        ("hidden", {Reason.NEEDLESS_HIDING, Reason.UNEXPLAINED_STOP}),
+    ],
+)
+def test_invalid_group_never_publishes(damage, reasons):
     from tests.ddir.test_stream import rejected
 
     app = App("invalid")
@@ -234,15 +247,15 @@ def test_invalid_group_never_publishes(damage):
                 elif damage == "unknown":
                     site = site._replace(declaration=-1)
                 elif damage == "leak" and site.position == group.first:
-                    site = site._replace(operation="hidden", status=2)
+                    site = site._replace(result=UseResult.OBTAINED("hidden"))
                 elif damage == "hidden":
                     relay.rows[i] = "hidden", replace(row, value=(seq, h, (group, site.position)))
                     continue
                 relay.rows[i] = name, replace(row, value=(seq, h, (group, site)))
             if name == "end" and damage == "continued":
-                seq, h, (q, node, size, step) = row.value
-                relay.rows[i] = name, replace(row, value=(seq, h, (q, node, size + 1, step)))
-        await rejected(relay)
+                seq, h, site = row.value
+                relay.rows[i] = name, replace(row, value=(seq, h, site._replace(size=site.size + 1)))
+        await rejected(relay, *reasons)
 
     asyncio.run(run())
 
@@ -353,7 +366,7 @@ def test_step_and_reactive_call_at_stalled_pin(warm):
             await db.stage(relay.rows)
             await db.advance(pulse("finish", relay.job.id, (1, len(relay.rows)), 11), 11)
             assert await db.peek("evaluate", 11)
-            key = (("work", "1"), ("rate", '["west"]'))
+            key = (("work", "1"), Question.HELPER(("rate", '["west"]')))
             assert await db.peek("steps", 11, key) == [Update(key, (1, "4"))]
             await db.advance(
                 [

@@ -10,7 +10,7 @@ from mz_workflows import App, Live
 from mz_workflows_runtime.bridge import Cut
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.engine import closed_batches, output_batches
-from mz_workflows_runtime.inputs import Slot
+from mz_workflows_runtime.inputs import CallEnd, Invocation, Question, Slot
 from mz_workflows_runtime.server import Tail, pulse, server
 from tests.ddir.programs import INPUTS, program
 
@@ -74,7 +74,7 @@ def test_deadlines_inside_a_frontier_jump():
                 due = start + (500 if owner[1] == "a" else 900)
                 changes.extend(pulse("done", job.key, (), reply))
                 changes.extend(pulse("replies", ticket, owner, reply))
-                changes.extend(pulse("returns", ticket, (("quote", ""), ("", due, 0)), reply))
+                changes.extend(pulse("returns", ticket, (Question.ROOT("quote"), CallEnd.TIMER(due)), reply))
             await db.advance(changes, reply)
             assert not [r for r in assignments.drain(reply) if r.diff > 0]
 
@@ -83,9 +83,9 @@ def test_deadlines_inside_a_frontier_jump():
             end = start + 1_000_000
             await db.advance([("rows", Update(("orders", "c"), "c", -1, start + 900))], end)
             assigned = [r for r in assignments.drain(end) if r.diff > 0]
-            assert sorted((r.time, r.value) for r in assigned) == [
-                (start + 500, (("quote", "a"), ("quote", "a"))),
-                (start + 900, (("quote", "b"), ("quote", "b"))),
+            assert sorted(((r.time, r.value) for r in assigned), key=lambda row: row[0]) == [
+                (start + 500, (("quote", "a"), Invocation.RUN_WORKFLOW("a"))),
+                (start + 900, (("quote", "b"), Invocation.RUN_WORKFLOW("b"))),
             ]
             for row in assigned:
                 assert isinstance(row.key, tuple) and row.key[1] == row.time

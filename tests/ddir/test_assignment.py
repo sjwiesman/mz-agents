@@ -9,15 +9,15 @@ import pytest
 from mz_workflows.sdk.app import App
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime import inputs
-from mz_workflows_runtime.codec import NONE, Update, optional, some
+from mz_workflows_runtime.codec import NONE, Tagged, Update, optional, some
 from mz_workflows_runtime.engine import dispatch
 from mz_workflows_runtime.inputs import (
     COMMIT,
     MAINTAIN,
     AssignmentId,
+    CallEnd,
     DeclarationInput,
-    Intent,
-    NodeInput,
+    Invocation,
     ProviderReply,
     Question,
     RuleInput,
@@ -25,7 +25,7 @@ from mz_workflows_runtime.inputs import (
 )
 from mz_workflows_runtime.providers import History
 from mz_workflows_runtime.server import pulse, server
-from tests.ddir.programs import INPUTS, program
+from tests.ddir.programs import INPUTS, Expectation, WireIntent, program, service
 from tests.rules import call_policy
 
 
@@ -65,7 +65,7 @@ def test_parallel_assignment():
                 for slot, o in zip(sorted(slots - held.keys()), ready, strict=False):
                     del queue[o]
                     held[slot] = (epoch, o)
-                    expected.add(Update((slot, epoch), (o, ("quote", values[o])), 1, epoch))
+                    expected.add(Update((slot, epoch), (o, Invocation.RUN_WORKFLOW(values[o])), 1, epoch))
                     seen.add(o)
                 await db.advance(changes)
                 changes = []
@@ -78,9 +78,14 @@ def test_parallel_assignment():
 def test_exact_completion():
     slot = Slot(1)
     slots = {1: slot}
-    assigned = {"evaluate": [Update((1, 3), (("quote", "a"), ("price", "4")))]}
+    assigned = {"evaluate": [Update((1, 3), (("quote", "a"), Invocation.RUN_HELPER(("price", "4"))))]}
     dispatch(slots, 3, assigned.copy())
-    assert slot.epoch == 3 and slot.jobs.get_nowait().id == AssignmentId(1, 3)
+    job = AssignmentId(1, 3)
+    assert slot.epoch == 3 and slot.jobs.get_nowait() == inputs.Evaluation(job, ("quote", "a"), "price", "4")
+    dispatch({1: Slot(1)}, 3, {"evaluate": [Update(job, (("quote", "a"), Invocation.RUN_WORKFLOW("4")))]})
+    for value in (("quote", "4"), Tagged(2, "4"), Invocation.RUN_WORKFLOW(("price", "4")), Invocation.RUN_HELPER("4")):
+        with pytest.raises(ValueError, match="shape"):
+            dispatch({1: Slot(1)}, 3, {"evaluate": [Update(job, (("quote", "a"), value))]})
     with pytest.raises(ProtocolError):
         dispatch(slots, 3, assigned.copy())
     with pytest.raises(ProtocolError):
@@ -105,14 +110,14 @@ def test_late_connections():
             rows = [("bindings", Update("orders", ("quote", "@quote"))), ("slots", Update(40))]
             rows.extend(("rows", Update(("orders", f"{i:02}"), str(i))) for i in range(41))
             await db.advance(rows)
-            assert assignments.drain(1) == [Update((40, 1), (("quote", "00"), ("quote", "0")), 1, 1)]
+            assert assignments.drain(1) == [Update((40, 1), (("quote", "00"), Invocation.RUN_WORKFLOW("0")), 1, 1)]
             await db.advance([("slots", Update(i)) for i in range(1, 40)])
             assert {r for r in assignments.drain(2) if r.diff > 0} == {
-                Update((i, 2), (("quote", f"{i:02}"), ("quote", str(i))), 1, 2) for i in range(1, 40)
+                Update((i, 2), (("quote", f"{i:02}"), Invocation.RUN_WORKFLOW(str(i))), 1, 2) for i in range(1, 40)
             }
             await db.advance(pulse("done", (40, 1), (), 3))
             assert [r for r in assignments.drain(3) if r.diff > 0] == [
-                Update((40, 3), (("quote", "40"), ("quote", "40")), 1, 3)
+                Update((40, 3), (("quote", "40"), Invocation.RUN_WORKFLOW("40")), 1, 3)
             ]
 
     asyncio.run(run())
@@ -124,8 +129,9 @@ def test_service_wins_age_tie():
     async def check():
         async with server(program(1), INPUTS) as db:
             owner = ("quote", "Z")
-            root = Question("quote", "")
-            intent = Intent(0, "stock", DeclarationInput(MAINTAIN, "hold", "Z", "42", -1), 1, "")
+            root = Question.ROOT("quote")
+            request = DeclarationInput(MAINTAIN, "hold", "Z", "42", -1)
+            intent = WireIntent(0, "stock", request, Expectation.WAITING())
             await db.advance(
                 [
                     ("bindings", Update("orders", ("quote", "@quote"))),
@@ -135,14 +141,13 @@ def test_service_wins_age_tie():
                     ("slots", Update(1)),
                     *pulse("done", (1, 0), (), 1),
                     *pulse("replies", 1, owner, 1),
-                    *pulse("returns", 1, (root, NodeInput("", 0, 0)), 1),
+                    *pulse("returns", 1, (root, CallEnd.STOPPED()), 1),
                     *pulse("intents", 1, (root, intent), 1),
                 ]
             )
-            service = ("", "stock")
-            assert await db.peek("assigned", 1) == [Update((1, 1), (service, service))]
+            assert await db.peek("assigned", 1) == [Update((1, 1), service("stock"))]
             await db.advance([*pulse("done", (1, 1), (), 2)])
-            assert await db.peek("assigned", 2) == [Update((1, 2), (("quote", "A"), ("quote", "7")))]
+            assert await db.peek("assigned", 2) == [Update((1, 2), (("quote", "A"), Invocation.RUN_WORKFLOW("7")))]
 
     asyncio.run(check())
 
@@ -157,14 +162,14 @@ def test_transfer_after_replacement():
     async def run():
         async with server(program(1), INPUTS) as db:
             owner = ("quote", "Z")
-            root = Question("quote", "")
+            root = Question.ROOT("quote")
 
             def decide(target, t):
-                intent = Intent(0, "stock", DeclarationInput(MAINTAIN, "hold", "Z", target, 10), 0, "")
+                intent = WireIntent(0, "stock", DeclarationInput(MAINTAIN, "hold", "Z", target, 10))
                 return [
                     *pulse("done", (1, t - 1), (), t),
                     *pulse("replies", 1, owner, t),
-                    *pulse("returns", 1, (root, NodeInput("42", 0, 0)), t),
+                    *pulse("returns", 1, (root, CallEnd.RETURNED("42")), t),
                     *pulse("intents", 1, (root, intent), t),
                 ]
 
@@ -191,8 +196,7 @@ def test_transfer_after_replacement():
                 [row] = await db.peek("history", start + 2)
                 assert isinstance(row.value, tuple) and row.value[0] == op
             await db.advance([], 13)
-            service = ("", "stock")
-            assert await db.peek("assigned", 13) == [Update((1, 13), (service, service))]
+            assert await db.peek("assigned", 13) == [Update((1, 13), service("stock"))]
             await db.advance(pulse("authorize", (1, 13), "copy", 14), 14)
             assert not await db.peek("delivery", 14)
             await db.advance(pulse("done", (1, 13), (), 15), 15)
@@ -223,7 +227,7 @@ def test_reserved_usage(usage, charged):
             "\n    + (call_holds | map((_, v) -> v)) | sum;"
         )
         async with server(program(1) + spent, INPUTS) as db:
-            q = Question("quote", "")
+            q = Question.ROOT("quote")
             request = DeclarationInput(MAINTAIN, "hold", "Z", "42", -1)
             rows = [
                 ("constants", Update("", 1)),
@@ -233,8 +237,8 @@ def test_reserved_usage(usage, charged):
                 ("capabilities", Update((0, "hold"), (0, -1))),
                 *pulse("done", (1, 0), (), 1),
                 *pulse("replies", 1, ("quote", "Z"), 1),
-                *pulse("returns", 1, (q, NodeInput("42", 0, 0)), 1),
-                *pulse("intents", 1, (q, Intent(0, "stock", request, 0, "")), 1),
+                *pulse("returns", 1, (q, CallEnd.RETURNED("42")), 1),
+                *pulse("intents", 1, (q, WireIntent(0, "stock", request)), 1),
             ]
             assert policy
             rows.extend(pulse("rules", 1, (q, RuleInput.of("stock", MAINTAIN, "42", policy)), 1))
@@ -258,7 +262,7 @@ def test_exact_saga_acquisition():
     async def run():
         async with server(program(1), INPUTS) as db:
             owner = ("trip", "A")
-            root = Question("trip", "")
+            root = Question.ROOT("trip")
             forward = DeclarationInput(COMMIT, "book", "seat", "42", -1)
             await db.advance(
                 [
@@ -271,8 +275,8 @@ def test_exact_saga_acquisition():
                     ("slots", Update(1)),
                     *pulse("done", (1, 0), (), 1),
                     *pulse("replies", 1, owner, 1),
-                    *pulse("returns", 1, (root, NodeInput("", 0, 0)), 1),
-                    *pulse("intents", 1, (root, Intent(0, "seat", forward, 1, "")), 1),
+                    *pulse("returns", 1, (root, CallEnd.STOPPED()), 1),
+                    *pulse("intents", 1, (root, WireIntent(0, "seat", forward, Expectation.WAITING())), 1),
                 ]
             )
             await db.advance(pulse("authorize", (1, 1), "booked", 2))
@@ -284,14 +288,13 @@ def test_exact_saga_acquisition():
             ):
                 changes = [
                     *pulse("replies", 1, owner, t),
-                    *pulse("returns", 1, (root, NodeInput("", 0, 0)), t),
-                    *pulse("intents", 1, (root, Intent(0, "refund", inverse, 1, "")), t),
+                    *pulse("returns", 1, (root, CallEnd.STOPPED()), t),
+                    *pulse("intents", 1, (root, WireIntent(0, "refund", inverse, Expectation.WAITING())), t),
                     *pulse("compensations", 1, (root, "refund", "{}", acquired), t),
                 ]
                 if t == 4:
                     changes.extend(pulse("done", (1, 3), (), t))
                 await db.advance(changes)
-                service = ("", "refund")
-                assert await db.peek("assigned", t) == ([Update((1, t), (service, service))] if t == 7 else [])
+                assert await db.peek("assigned", t) == ([Update((1, t), service("refund"))] if t == 7 else [])
 
     asyncio.run(run())

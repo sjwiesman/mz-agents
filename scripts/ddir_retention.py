@@ -4,6 +4,7 @@ import asyncio
 
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.engine import INPUTS, LOOKUPS, TAILS, program
+from mz_workflows_runtime.inputs import CallEnd, EndSite, Handle, Question
 from mz_workflows_runtime.server import ServerError, pulse, server
 from scripts.compare_runtime import resident_kib
 
@@ -13,7 +14,7 @@ async def main():
         # Each source change assigns a new root. Finish at the next cut
         # with no mirror or provider history in the measurement.
         owner = ("quote", "a")
-        question = ("quote", "")
+        question = Question.ROOT("quote")
         key = ("orders", "a")
         rows = [("slots", Update(1)), ("bindings", Update("orders", ("quote", "@quote")))]
         for turn in range(1, 2001):
@@ -24,7 +25,8 @@ async def main():
             rows.append(("rows", Update(key, value)))
             pin = await db.advance(rows)
             assignment = (1, pin)
-            await db.stage([("end", Update(assignment, (1, "", (question, (value, 0, 0), 0, 0))))])
+            end = EndSite(question, CallEnd.RETURNED(value), 0)
+            await db.stage([("end", Update(assignment, (1, Handle.ROOT_HANDLE(), end)))])
             await db.advance(pulse("finish", assignment, (1, 1), epoch))
             rows = []
             floor = 200 if 100 <= turn <= 1000 else epoch

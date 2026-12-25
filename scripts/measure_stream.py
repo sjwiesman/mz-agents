@@ -32,9 +32,9 @@ from pydantic import BaseModel
 from mz_workflows import App, Ctx
 from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import Tagged, Update
 from mz_workflows_runtime.deployment import load
-from mz_workflows_runtime.inputs import AssignmentId, Evaluation, NodeInput, Question, Stage
+from mz_workflows_runtime.inputs import AssignmentId, CallEnd, Evaluation, Question, Stage
 from mz_workflows_runtime.stream import Stream
 
 
@@ -88,8 +88,8 @@ class Engine:
     """
 
     def __init__(self):
-        self.results: dict[Question, str] = {}
-        self.ends: list[tuple[Question, NodeInput]] = []
+        self.results: dict[Tagged, str] = {}
+        self.ends: list[tuple[Tagged, Tagged]] = []
         self.peeks: list[list[Update]] = []
 
     async def peek(self, index: str, epoch: int, key: Any) -> list[Update]:
@@ -101,17 +101,19 @@ class Engine:
     async def put(self, stage: Stage):
         for channel, row in stage.rows:
             if channel == "end":
-                _, _, (question, node, *_) = cast(Any, row.value)
-                self.ends.append((question, node))
+                _, _, site = cast(Any, row.value)
+                self.ends.append((site.question, site.end))
 
-    def publish(self) -> Question | None:
+    def publish(self) -> tuple[str, str] | None:
         """Accept the finished assignment, and return the call that its budget did not cover."""
         gap = None
-        for question, node in self.ends:
-            if node.gap:
-                gap = question
-            elif node.result:
-                self.results[question] = node.result
+        for question, end in self.ends:
+            match CallEnd.of(end):
+                case CallEnd.WORK_LIMIT:
+                    # Only a call can end this way, so its question has a function and arguments.
+                    gap = cast(tuple[str, str], question.payload)
+                case CallEnd.RETURNED:
+                    self.results[question] = cast(str, end.payload)
         self.ends.clear()
         return gap
 
@@ -136,7 +138,7 @@ def relay_of(run: Run, engine: Engine | Script) -> Stream:
 async def record(children: int, budget: int = BUDGET, *, complete: bool = True) -> list[Run]:
     """Run the root once, or until it returns. The call that ran out of budget goes before the root."""
     engine = Engine()
-    start = Question("root", Row(count=children).model_dump_json())
+    start = ("root", Row(count=children).model_dump_json())
     runs: list[Run] = []
     question = start
     while True:
@@ -147,7 +149,7 @@ async def record(children: int, budget: int = BUDGET, *, complete: bool = True) 
         await _record(run, engine, budget)
         gap = engine.publish()
         # The engine knows a root by its owner and stores no arguments for it.
-        if not complete or Question("root", "") in engine.results:
+        if not complete or Question.ROOT("root") in engine.results:
             break
         question = gap or start
     found = describe(runs)
