@@ -94,7 +94,7 @@ def test_a_waiting_decision_reruns_only_for_what_it_read(mz):
         app = App("limit")
         orders = app.view("app.orders", "id", Order)
         rates = app.view("app.rates", "zone", LiveRate)
-        stop = datetime.now(UTC) + timedelta(seconds=6)
+        stop: datetime | None = None
         calls = []
 
         def cheap(order: Order):
@@ -102,6 +102,10 @@ def test_a_waiting_decision_reruns_only_for_what_it_read(mz):
 
         @app.decision(over=orders, rules=cheap)
         def buy(ctx: ReadCtx, order: Order) -> Proposal[str]:
+            nonlocal stop
+            # The first call fixes the deadline every call shares, so slow setup cannot use up the window.
+            if stop is None:
+                stop = datetime.now(UTC) + timedelta(seconds=6)
             calls.append((order.zone, order.boxes))
             return Proposal(f"bought {order.boxes}", otherwise="late", deadline=stop)
 
@@ -122,6 +126,7 @@ def test_a_waiting_decision_reruns_only_for_what_it_read(mz):
             db.execute("UPDATE app.rates SET price=3 WHERE zone='West'")
             query = "SELECT row_key,value FROM mw.final_outputs ORDER BY row_key"
             await wait(db, query, [("A17", "bought 2")])
+            assert stop is not None
             assert datetime.now(UTC) < stop
             await wait(db, query, [("A17", "bought 2"), ("B9", "late")])
             assert datetime.now(UTC) >= stop
