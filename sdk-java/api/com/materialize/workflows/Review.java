@@ -28,7 +28,8 @@ public record Review<O>(View<?> view, String accept, Map<String, O> release, Opt
     /** Checks the view, the labels and the timeout. */
     public Review {
         String where = "review in " + Objects.requireNonNull(view, "view");
-        if (view.type().fields().get("outcome") != ValueType.Scalar.TEXT) {
+        ValueType field = view.type().fields().get("outcome");
+        if (field != ValueType.Scalar.TEXT && !(field instanceof ValueType.Text)) {
             throw new IllegalArgumentException(where + ": the view needs a text field outcome");
         }
         Checks.text(where, "an outcome", accept);

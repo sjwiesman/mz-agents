@@ -53,6 +53,8 @@ public final class DefinitionTest {
 
     public record Vote(String outcome) {}
 
+    public record Label(@Length(max = 8) String outcome) {}
+
     private static final View<Vote> VOTES = View.of("app.votes", Vote.class, "admission");
 
     private static void decision() {
@@ -162,6 +164,7 @@ public final class DefinitionTest {
 
         fails(type, "needs a text field outcome", () -> Review.of(Shipping.RATES, "yes", Map.of("no", "no")));
         fails(type, "cannot both accept and release", () -> Review.of(VOTES, "yes", Map.of("yes", "no")));
+        Review.of(View.of("app.labels", Label.class, "id"), "yes", Map.of("no", "no"));
         var review = Review.of(VOTES, "yes", Map.of("no", "no"));
         fails(type, "a timeout needs a result for expired", () -> review.timeout(Duration.ofHours(1)));
         fails(type, "must be whole milliseconds", () -> review.timeout(Duration.ZERO));

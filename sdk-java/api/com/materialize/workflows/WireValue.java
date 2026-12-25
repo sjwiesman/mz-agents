@@ -9,10 +9,7 @@ import java.lang.annotation.Target;
  * The portable text of an enum constant, if it differs from the Java name.
  *
  * {@snippet :
- * public enum Status {
- *     @WireValue("paid") PAID,
- *     @WireValue("open") OPEN
- * }
+ * public enum Status { @WireValue("paid") PAID, @WireValue("open") OPEN }
  * }
  */
 @Retention(RetentionPolicy.RUNTIME)
