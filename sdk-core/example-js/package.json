@@ -1,0 +1,16 @@
+{
+  "name": "mz-sdk-core-example-js",
+  "version": "0.0.0",
+  "description": "A sample host for the worker core on Node and WebAssembly",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.2"
+  },
+  "scripts": {
+    "test": "node --test test.mjs"
+  },
+  "dependencies": {
+    "protobufjs": "7.6.6"
+  }
+}

@@ -1,4 +1,4 @@
-"""Run the embedded Python and Java workers against a recorded trace and against a real runtime.
+"""Run the embedded workers against a recorded trace and against a real runtime.
 
 Each worker is a command that gets an artifact and an address. README.md has the setup and that contract.
 
@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[3]
 WORKERS = {
     "python": ["sdk-core/python/run.sh"],
     "java": ["sdk-java/run.sh"],
+    "wasm": ["node", "sdk-core/example-js/traces.mjs"],
     "reference": [sys.executable, "-m", "tests.conformance.embedded.reference"],
 }
 # The first start of a worker can compile its host code.

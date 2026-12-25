@@ -1,10 +1,11 @@
-"""Let the Python and the Java worker share the jobs of one shipping application.
+"""Let two workers in different languages share the jobs of one shipping application.
 
 Each worker connects to a relay in this process, which routes whole assignments and records them.
 README.md has the setup and the contract of a worker command.
 
     uv run --locked python -m tests.conformance.embedded.mixed sdk-java/build/tests/shipping.pb
 
+The default workers are Python and Java. Choose any two with --workers, for example --workers java wasm.
 With --async-python the Python worker is async_shipping.py, on the async SDK.
 """
 
@@ -33,13 +34,17 @@ from tests.conformance.embedded.check import ROOT, START, STEP, scratch
 from tests.conformance.standalone.check import OUTPUT, POOLS, RUNTIME
 
 # Each takes an artifact, an address and the log of its carrier.
-WORKERS = {"python": ("sdk-core/python/ship.sh",), "java": ("sdk-java/ship.sh",)}
+WORKERS = {
+    "python": ("sdk-core/python/ship.sh",),
+    "java": ("sdk-java/ship.sh",),
+    "wasm": ("node", "sdk-core/example-js/shipping.mjs"),
+}
 ASYNC_PYTHON = (sys.executable, "-m", "tests.conformance.embedded.async_shipping")
 MAX_FRAME = 8 << 20
 HISTORY = "SELECT operation, owner, action, subkey, result, status FROM mw.operation_history ORDER BY subkey"
 
 type Processes = dict[str, asyncio.subprocess.Process]
-# The command of each worker, by its name.
+# The command of each of the two workers, by its name.
 type Commands = Mapping[str, tuple[str, ...]]
 
 
@@ -62,12 +67,15 @@ class Scenario(NamedTuple):
     orders: list[Order]
 
 
-SCENARIOS = {
-    "python then java": Scenario([("python", "java")], [WEST]),
-    "java then python": Scenario([("java", "python")], [WEST]),
-    # The runtime alone decides which worker gets a job. Together the orders fill the trucks.
-    "two slots": Scenario([("python",), ("java",)], [WEST, EAST]),
-}
+def scenarios(commands: Commands) -> dict[str, Scenario]:
+    """The scenarios for these two workers, each with the name to report."""
+    first, second = commands
+    return {
+        f"{first} then {second}": Scenario([(first, second)], [WEST]),
+        f"{second} then {first}": Scenario([(second, first)], [WEST]),
+        # The runtime alone decides which worker gets a job. Together the orders fill the trucks.
+        "two slots": Scenario([(first,), (second,)], [WEST, EAST]),
+    }
 
 
 class Host(NamedTuple):
@@ -209,8 +217,9 @@ async def serve_orders(
         def worker(name: str):
             return launched(*commands[name], str(artifact), f"{local}/{name}", str(logs[name]))
 
-        async with worker("python") as python, worker("java") as java:
-            workers = {"python": python, "java": java}
+        first, second = commands
+        async with worker(first) as one, worker(second) as two:
+            workers = {first: one, second: two}
             processes = {"runtime": runtime, **workers}
             await until(lambda: hosts.keys() == workers.keys(), processes, START, "hello from both workers")
             expected = pb.Hello(manifest=hashlib.sha256(artifact.read_bytes()).hexdigest(), version=VERSION)
@@ -230,7 +239,7 @@ async def serve_orders(
                     await runtime.wait()
             async with asyncio.timeout(STEP):
                 statuses = {name: await process.wait() for name, process in workers.items()}
-            assert statuses == {"python": 0, "java": 0}, f"exit statuses after a normal close: {statuses}"
+            assert statuses == dict.fromkeys(workers, 0), f"exit statuses after a normal close: {statuses}"
     return jobs
 
 
@@ -261,12 +270,12 @@ def verify(scenario: Scenario, jobs: list[Job], logs: dict[str, Path], db: psyco
     else:
         # Both slots are free when the two orders arrive, so each worker starts one of them.
         started = {job.host for job in jobs if job.work == "ship"}
-        assert started == WORKERS.keys(), f"only {started} ran the workflow: {trace}"
+        assert started == logs.keys(), f"only {started} ran the workflow: {trace}"
 
 
 async def check(scenario: Scenario, commands: Commands, artifact: Path) -> None:
     with TemporaryDirectory() as directory, scratch() as (db, url):
-        logs = {name: Path(directory) / f"{name}.log" for name in WORKERS}
+        logs = {name: Path(directory) / f"{name}.log" for name in commands}
         # The orders of the other check have no boxes.
         db.execute("DROP TABLE app.orders")
         db.execute("CREATE TABLE app.orders (id text, boxes int, zone text)")
@@ -281,6 +290,7 @@ async def check(scenario: Scenario, commands: Commands, artifact: Path) -> None:
 
 async def lookup(commands: Commands, artifact: Path) -> None:
     """Each worker can look up a booking made by the other without issuing a second write."""
+    left, right = commands.values()
     with TemporaryDirectory() as directory:
         log = Path(directory) / "carrier.log"
         connections: asyncio.Queue[ServerConnection] = asyncio.Queue()
@@ -292,8 +302,8 @@ async def lookup(commands: Commands, artifact: Path) -> None:
         async with serve(accept, "127.0.0.1", 0, ping_interval=None) as server, asyncio.timeout(START):
             address = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
             async with (
-                launched(*commands["java"], str(artifact), address, str(log)) as java,
-                launched(*commands["python"], str(artifact), address, str(log)) as python,
+                launched(*left, str(artifact), address, str(log)) as one,
+                launched(*right, str(artifact), address, str(log)) as two,
             ):
                 first, second = await connections.get(), await connections.get()
                 hellos = [pb.Frame.FromString(await socket.recv(decode=False)) for socket in (first, second)]
@@ -320,7 +330,7 @@ async def lookup(commands: Commands, artifact: Path) -> None:
                         else:
                             assert answer.outcome == pb.Outcome(result='"truck-A"')
                 await asyncio.gather(first.close(), second.close())
-                assert await asyncio.gather(java.wait(), python.wait()) == [0, 0]
+                assert await asyncio.gather(one.wait(), two.wait()) == [0, 0]
                 assert log.read_text().splitlines() == ["op-1", "op-2"]
 
 
@@ -332,7 +342,7 @@ async def run(commands: Commands, artifact: Path) -> None:
     await lookup(commands, artifact)
     print("cross-language lookups: ok", flush=True)
     # Runs share one Materialize, so they take turns.
-    for name, scenario in SCENARIOS.items():
+    for name, scenario in scenarios(commands).items():
         print(f"{name}: running", flush=True)
         await check(scenario, commands, artifact)
         print(f"{name}: ok", flush=True)
@@ -342,15 +352,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="tests.conformance.embedded.mixed", description=__doc__.splitlines()[0])
     parser.add_argument("artifact", type=Path, help="The built shipping application")
     parser.add_argument("--async-python", action="store_true", help="Run the Python worker on the async SDK")
+    parser.add_argument("--workers", nargs=2, choices=WORKERS, default=("python", "java"), help="Two different workers")
     opts = parser.parse_args()
     # The workers run from the root of the repository.
     artifact = opts.artifact.resolve(strict=True)
-    commands = WORKERS
+    commands = {name: WORKERS[name] for name in opts.workers}
+    if len(commands) != 2:
+        parser.error("choose two different workers")
     if opts.async_python:
+        if "python" not in commands:
+            parser.error("--async-python needs a Python worker")
         # Declaring the application does not touch the log.
         if shipping(Path(os.devnull)).build_artifact() != artifact.read_bytes():
             parser.error(f"the async Python application does not build {opts.artifact}")
-        commands = {**WORKERS, "python": ASYNC_PYTHON}
+        commands["python"] = ASYNC_PYTHON
     asyncio.run(run(commands, artifact))
 
 
