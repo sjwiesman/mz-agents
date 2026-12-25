@@ -4,7 +4,7 @@ import asyncio
 from itertools import count
 
 from mz_workflows.sdk.app import View
-from mz_workflows_runtime.codec import Items, Update
+from mz_workflows_runtime.codec import Items, Update, optional
 from mz_workflows_runtime.evidence import Binding
 from mz_workflows_runtime.inputs import (
     COMMIT,
@@ -176,11 +176,11 @@ class Desk:
                 if value is not None
             ]
 
-    def settle(self, name: str, success: int = 1, usage: int = -1):
+    def settle(self, name: str, success: int = 1, usage: int | None = None):
         slot = self.running.pop(name)
         assert not any(event[:2] == ("authorize", slot) for event in self.pulses), "a call settles after it is sent"
         self.pulse("done", slot, ())
-        self.pulse("settlements", slot, ProviderReply(success, "null", usage))
+        self.pulse("settlements", slot, ProviderReply(success, "null", optional(usage)))
 
     def find(self, name: str, happened: int, value: str = "null"):
         """Write down by hand what became of a call with an unknown outcome."""

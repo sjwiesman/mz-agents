@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from mz_workflows.saga import Acquisition
 from mz_workflows_runtime import engine, inputs, waits
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import Update, some
 from mz_workflows_runtime.inputs import (
     AssignmentId,
     Command,
@@ -205,7 +205,7 @@ def test_provider_events_release_the_original_slot():
     job = AssignmentId(2, 7)
     done = list(pulse("service_done", (2, 7), (), 19))
     assert list(inputs.changes(inputs.Settlement(job), 3, 19)) == done
-    for channel, outcome in [("reports", 0), ("settlements", ProviderReply(0, "refused", 0))]:
+    for channel, outcome in [("reports", 0), ("settlements", ProviderReply(0, "refused", some(0)))]:
         assert list(inputs.changes(inputs.Settlement(job, outcome), 3, 19)) == [
             *done,
             *pulse(channel, (2, 7), outcome, 19),

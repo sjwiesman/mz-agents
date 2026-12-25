@@ -30,12 +30,13 @@ output "service" = assigned(id, (Service(r), _)) |- (id, r);
 --
 -- Suppose the payment still matches at 14. Flatten its authorized offer and
 -- usage bound into the field order expected by the provider adapter. The
--- operation variant crosses the boundary as its integer ordinal. The old
+-- operation variant crosses the boundary as its integer ordinal. The bound
+-- stays an option, so a call without an estimate has no bound at all. The old
 -- target and receipt let the adapter update or undo a previous operation.
 -- A lookup asks about the operation in prior.
 struct Command = {
     operation: Text, owner: Owner, kind: int, name: Text, key: Text,
-    target: Text, old: Text, receipt: Text, prior: Text, limit: int
+    target: Text, old: Text, receipt: Text, prior: Text, limit: Option(int)
 };
 
 --   send   (2, 12) -> Command

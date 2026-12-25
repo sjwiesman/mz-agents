@@ -332,7 +332,9 @@ class Model:
             for rule, units in self.sized[name]:
                 match rule:
                     case Take(pool="win"):
-                        self.post(Leg(f"win/{rule.key}", "", usage if rule.estimate and usage >= 0 else units), now)
+                        self.post(
+                            Leg(f"win/{rule.key}", "", usage if rule.estimate and usage is not None else units), now
+                        )
                     case Add():
                         rate = fact("price", rule.key) if rule.pool == "cash" else ""
                         self.post(Leg(f"{rule.pool}/{rule.key}", rate, -units), now)
@@ -716,14 +718,14 @@ def check_everything(seed, cuts):
                 del reviews[name]
                 desk.vote(name, label)
             settled = {
-                n: (random.choice([DONE, DONE, DONE, REFUSED, REFUSED, UNKNOWN]), random.choice([-1, 0, 1]))
+                n: (random.choice([DONE, DONE, DONE, REFUSED, REFUSED, UNKNOWN]), random.choice([None, 0, 1]))
                 for n, at in running.items()
                 if at < t - 1 and random.random() < 0.4
             }
             for name, (ok, usage) in settled.items():
                 del running[name]
                 metered = any(isinstance(rule, Take) and rule.estimate for rule in kinds[name].spec)
-                desk.settle(kinds[name].resource, success=ok, usage=usage if metered else -1)
+                desk.settle(kinds[name].resource, success=ok, usage=usage if metered else None)
             found = {n: random.choice([DONE, REFUSED]) for n in model.doubts if random.random() < 0.3}
             for name, happened in found.items():
                 desk.find(kinds[name].resource, happened)

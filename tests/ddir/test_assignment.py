@@ -9,7 +9,7 @@ import pytest
 from mz_workflows.sdk.app import App
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime import inputs
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import NONE, Update, optional, some
 from mz_workflows_runtime.engine import dispatch
 from mz_workflows_runtime.inputs import (
     COMMIT,
@@ -187,7 +187,7 @@ def test_transfer_after_replacement():
                 await db.advance(pulse("authorize", key, op, start + 1), start + 1)
                 [cmd] = await db.peek("delivery", start + 1, key)
                 assert isinstance(cmd.value, tuple) and cmd.value[:2] == (op, "stock")
-                await db.advance(settle("stock", start, ProviderReply(1, "null", -1), start + 2), start + 2)
+                await db.advance(settle("stock", start, ProviderReply(1, "null", NONE), start + 2), start + 2)
                 [row] = await db.peek("history", start + 2)
                 assert isinstance(row.value, tuple) and row.value[0] == op
             await db.advance([], 13)
@@ -202,14 +202,14 @@ def test_transfer_after_replacement():
             key = ("stock", "99", COMMIT, ("", ""))
             expected = [Update(key, ("second", 1, "null", ("", "")))]
             assert await db.peek("receipts", 15, key) == expected
-            await db.advance(settle("stock", 5, ProviderReply(0, "late", 0), 17), 17)
+            await db.advance(settle("stock", 5, ProviderReply(0, "late", some(0)), 17), 17)
             assert not await db.peek("history", 17)
             assert await db.peek("receipts", 17, key) == expected
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("usage, charged", [(-1, 5), (0, 0), (2, 2)])
+@pytest.mark.parametrize("usage, charged", [(None, 5), (0, 0), (2, 2), (5, 5)])
 def test_reserved_usage(usage, charged):
     """Only an estimate gives back what the provider did not use. Settlement starts its window."""
 
@@ -241,8 +241,8 @@ def test_reserved_usage(usage, charged):
             await db.advance(rows)
             await db.advance(pulse("authorize", (1, 1), "send", 2))
             [cmd] = await db.peek("delivery", 2)
-            assert isinstance(cmd.value, tuple) and cmd.value[-1] == 5
-            await db.advance(settle("stock", 1, ProviderReply(1, "null", usage), 7), 27)
+            assert isinstance(cmd.value, tuple) and cmd.value[-1] == some(5)
+            await db.advance(settle("stock", 1, ProviderReply(1, "null", optional(usage)), 7), 27)
             for name, amount in [("fixed", 5), ("metered", charged)]:
                 key = f"{name}/A"
                 assert await db.peek("spent", 6, key) == [Update(key, 5)]
@@ -277,7 +277,7 @@ def test_exact_saga_acquisition():
             )
             await db.advance(pulse("authorize", (1, 1), "booked", 2))
             assert await db.peek("delivery", 2)
-            await db.advance(settle("seat", 1, ProviderReply(1, "null", -1), 3))
+            await db.advance(settle("seat", 1, ProviderReply(1, "null", NONE), 3))
             inverse = DeclarationInput(COMMIT, "cancel", "booked", "{}", -1)
             for t, acquired in enumerate(
                 [("wrong", "42", "null"), ("booked", "43", "null"), ("booked", "42", "0"), ("booked", "42", "null")], 4

@@ -33,7 +33,7 @@ let facts = constants + (sampled | map((a, n) -> (("@", a) append, n))) + (facts
 --
 --   held_amounts   holder -> (account, amount)
 --   later          holder -> postings for the ways it can end
---   outcomes_now   holder -> (how it ended, reported usage, time)
+--   outcomes_now   holder -> (how it ended, optional usage, time)
 --   landed         (account, price) -> (units, expiry or zero)
 --
 -- At 12 a call that held 60 reports 35. The 60 leaves and the 35 lands.
@@ -41,8 +41,13 @@ let facts = constants + (sampled | map((a, n) -> (("@", a) append, n))) + (facts
 -- finish. A call that never reached the provider has no ending, so nothing
 -- lands. A review that ends as rejected drops everything it held.
 --
--- At the rate @usage the settlement supplies the amount. A reply without a
--- report leaves the estimate standing. A reported zero costs nothing.
+-- At the rate @usage the settlement supplies the amount. A review never reports
+-- usage and has no posting at that rate.
+--
+--   estimate   reported usage   lands
+--         60   None                60     the estimate stands
+--         60   Some(0)              0     the call cost nothing
+--         60   Some(35)            35
 --
 -- A call can also end with an unknown outcome. Count it as done. A carrier that
 -- may have a booking then keeps the load from being booked twice.
@@ -64,14 +69,15 @@ var held_amounts : (Holder, (Text, int));
 var later : (Holder, Rule);
 let outcomes_now = (settled_calls | map((id, v) -> (id inject Running, v)))
     + (resolutions | map((id, (label, _, _)) -> ((), (id, label)))
-        | join(resolution_time, (_, ((id, label), t)) -> (id inject Review, (label, -1, t))));
+        | join(resolution_time, (_, ((id, label), t)) -> (id inject Review, (label, (0, 0) branch Option map_variant None (_ -> ()), t))));
 let released = (done | map((id, _) -> (id inject Running, ()))) + (resolved | map((id, _) -> (id inject Review, ())));
 let open_amounts = held_amounts(h, v) * !released(h, _) |- (h, v);
 let open_later = later(h, v) * !released(h, _) |- (h, v);
 let call_ends = later | join(outcomes_now)
     | map((h, (rule : Rule, (event, usage, t))) ->
         let metered = (rule.rate, "@usage") eq in
-        let units = ((metered, (usage, 0) ge) all, usage, rule.units) select in
+        let spent = (rule.units, usage) cap_sum match (None ((estimate, _) -> estimate), Some ((_, n) -> n)) in
+        let units = (metered, spent, rule.units) select in
         (h, (rule.event, event, (rule.name, (metered, "", rule.rate) select),
          (units, ((rule.lasts, 0) gt, (t, rule.lasts) add, 0) select))));
 var assumed : (AssignmentId, ((Text, Text), (int, Millis)));

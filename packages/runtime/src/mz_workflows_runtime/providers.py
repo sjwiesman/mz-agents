@@ -11,7 +11,7 @@ from mz_workflows_contracts.application import MAX_NUMBER
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError, decode
 
-from .codec import Change, Update, checked
+from .codec import Change, Update, checked, option, optional, present
 from .evidence import canonical
 from .inputs import (
     DONE,
@@ -48,7 +48,7 @@ class History(NamedTuple):
 
 
 HISTORY = (str, (str, str), str, str, str, str, str, str, str, int)
-COMMAND = (str, (str, str), int, str, str, str, str, str, str, int)
+COMMAND = (str, (str, str), int, str, str, str, str, str, str, option(int))
 BY_HAND = ((str, str), (int, str, int))
 
 
@@ -84,7 +84,6 @@ async def deliver(
         return Settlement(job.id)
     operation, owner, kind, name, key, target, old, previous, prior, limit = command
     who = ":".join(owner)
-    usage = -1
     if kind in (OBSERVE, SAMPLE):
         frame = pb.Frame(
             id=operation,
@@ -107,10 +106,11 @@ async def deliver(
     await socket.send(frame.SerializeToString())
     outcome = decode(await socket.recv(), "outcome", pin=frame).outcome
     # No usage figure leaves the estimate in place. An explicit zero gives all of it back.
-    if outcome.HasField("usage"):
-        usage = outcome.usage
-        if usage < 0 or (limit >= 0 and usage > limit):
-            raise ProtocolError("provider exceeded its declared reservation")
+    reported = outcome.usage if outcome.HasField("usage") else None
+    bound = present(limit)
+    if reported is not None and (reported < 0 or (bound is not None and reported > bound)):
+        raise ProtocolError("provider exceeded its declared reservation")
+    usage = optional(reported)
     ok = outcome.HasField("result")
     if ok:
         result = outcome.result
