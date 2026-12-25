@@ -12,7 +12,8 @@ release=(${JAVA_RELEASE:+--release "$JAVA_RELEASE"})
 flags=(-Xlint:all,-requires-automatic -Werror ${release[@]+"${release[@]}"})
 
 # What an application declares and what its policies return, relative to ../proto as in the imports.
-contracts=(mz_workflows_contracts/{application,schema,rules}.proto)
+# Only the in-memory test peer reads runtime frames. The worker passes them through to the core.
+contracts=(mz_workflows_contracts/{application,schema,rules,protocol/runtime}.proto)
 
 # What this host exchanges with the core, relative to ../sdk-core/proto.
 host=(host.proto expansion.proto)
@@ -40,7 +41,8 @@ compile() {
     # The lint flags are for our own code, so the generated classes are compiled first.
     "$javac" -nowarn -proc:none ${release[@]+"${release[@]}"} -cp "$libs/*" -d "$out/api" \
         "$out"/generated/com/materialize/workflows/internal/host/*.java \
-        "$out"/generated/mz_workflows_contracts/*.java
+        "$out"/generated/mz_workflows_contracts/*.java \
+        "$out"/generated/mz_workflows_contracts/protocol/*.java
     "$javac" "${flags[@]}" -p "$libs" --patch-module com.materialize.workflows="$out/api" -d "$out/api" \
         api/module-info.java api/com/materialize/workflows/*.java api/com/materialize/workflows/internal/*.java
     # The examples see the compiled API only, as a named module.

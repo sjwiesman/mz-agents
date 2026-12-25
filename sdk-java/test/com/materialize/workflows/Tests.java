@@ -41,6 +41,7 @@ public final class Tests {
         SchemaJsonTest.register(tests);
         TokenBoundTest.register(tests);
         NullDecisionTest.register(tests);
+        WorkerTestKitTest.register(tests);
         System.out.println(tests.passed + " passed, " + tests.failed + " failed");
         if (tests.failed > 0 || tests.passed == 0) {
             System.exit(1);

@@ -428,7 +428,7 @@ final class Session {
     }
 
     /** The core adds this to the name of an action for the action that reverses it. */
-    private static final String COMPENSATE = "$compensate";
+    static final String COMPENSATE = "$compensate";
 
     /** Its target has the target and the receipt of the original action, both as text. */
     private <T, R> Service<?> reversal(RunProvider run, Callbacks.Provider<T, R> provider) {
