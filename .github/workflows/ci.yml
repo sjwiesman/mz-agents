@@ -18,7 +18,23 @@ jobs:
       - name: Build and replay native and import-free Wasm sessions
         run: |
           rustup target add wasm32-unknown-unknown
-          bash scripts/check_sdk_core.sh
+          MZ_SDK_CYCLES=100000 bash scripts/check_sdk_core.sh
+      - name: Check the standalone C binding and fixture generation
+        run: |
+          uv run --locked python sdk-core/example-c/generate.py
+          git diff --exit-code -- sdk-core/example-c/fixtures.h
+          CFLAGS="-g -fsanitize=address,undefined -fno-omit-frame-pointer" sh sdk-core/example-c/test.sh
+  sdk-sanitizers:
+    name: Native SDK memory safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.13'
+      - run: rustup toolchain install nightly-2026-09-02 --profile minimal
+      - run: bash scripts/check_sdk_sanitizers.sh
   sdk:
     name: Java and Python workers
     runs-on: ubuntu-latest
@@ -63,6 +79,10 @@ jobs:
           rustup target add wasm32-unknown-unknown
           cargo build --manifest-path sdk-core/Cargo.toml --locked --release --target wasm32-unknown-unknown
           JAVA_RELEASE=27 MZ_PLAN_HOSTS=1 uv run --locked pytest -q sdk-core/tests/test_plans.py
+      - name: Verify benchmark workloads and frame counts
+        run: |
+          bash sdk-core/bench/test.sh --jobs 200 --warmup 100 --rounds 1
+          uv run --locked python -m tests.conformance.embedded.bench --sessions 1 2 --jobs 20 --replays 4 --repeat 1
 
   sdk-release:
     name: Packaged SDKs on ${{ matrix.os }}
@@ -96,6 +116,7 @@ jobs:
           mvn -q -f sdk-java/pom.xml dependency:copy -Dartifact=com.google.protobuf:protoc:4.35.1:exe:${{ matrix.protoc }} -DoutputDirectory="$RUNNER_TEMP"
           export PROTOC="$RUNNER_TEMP/protoc-4.35.1-${{ matrix.protoc }}.exe"
           chmod +x "$PROTOC"
+          sh sdk-core/example-c/test.sh
           bash sdk-java/release.sh
           for consumer in maven gradle; do
             JAVA_CONSUMER=$consumer uv run --locked python -m tests.conformance.embedded.paired
