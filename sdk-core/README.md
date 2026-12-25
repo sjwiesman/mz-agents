@@ -1,6 +1,6 @@
 # Embedded worker core
 
-This is the core that every SDK runs. It checks and encodes artifacts, orders facts, keeps the call stack, checks grants, decides how each call and provider request ends, and plans loops, sagas and agents. The host owns callbacks, native types and the network. [The SDK core and language bindings](../docs/sdk-core.md) divides the work in detail and says [how to write a binding](../docs/sdk-core.md#write-a-binding).
+This is the core that every SDK runs. It checks and encodes artifacts, orders facts, keeps the call stack, checks grants, decides how each call and provider request ends, and plans loops, sagas and agents. It also writes canonical values and keys, the text that a model hears after a tool, and the requests to Claude and OpenAI. The host owns callbacks, native types and the network. [The SDK core and language bindings](../docs/sdk-core.md) divides the work in detail and says [how to write a binding](../docs/sdk-core.md#write-a-binding).
 
 | Directory | Contents |
 | --- | --- |
@@ -10,8 +10,9 @@ This is the core that every SDK runs. It checks and encodes artifacts, orders fa
 | [proto](proto/README.md) | The messages between a host and the core |
 | [tests](tests/) | Comparisons of native and Wasm |
 | [example-c](example-c/README.md) | A host in C for one recorded job, without a socket |
+| [example-js](example-js/) | A small worker on Node 24 and the Wasm module. It uses no SDK |
 
-The production Python SDK is [src/mz_workflows](../src/mz_workflows/). It uses the extension of `python/` and has an async worker of its own. The [Java SDK](../sdk-java/README.md) calls the C ABI. The Python package [packages/core](../packages/core/) is a [reference for tests](../docs/conformance.md#the-reference-core), and no SDK uses it.
+The production Python SDK is [src/mz_workflows](../src/mz_workflows/). It uses the extension of `python/` and has an async worker of its own. The [Java SDK](../sdk-java/README.md) calls the C ABI. [SDK parity](../docs/sdk-parity.md) compares what they offer. The Python package [packages/core](../packages/core/) is a [reference for tests](../docs/conformance.md#the-reference-core), and no SDK uses it.
 
 ## Check a change
 
@@ -36,6 +37,8 @@ uv run --locked python sdk-core/python/stage.py generate
 | [test_tools.py](tests/test_tools.py) | The grants and remembered requests of a tool, and compensation. It compares them with the Python reference |
 | [test_plans.py](tests/test_plans.py) | Loops, sagas and agents, from the shared vectors |
 | [test_expansion.py](tests/test_expansion.py), [test_rules.py](tests/test_rules.py) | Generated declarations and logical rules |
+| [test_values.py](tests/test_values.py) | Canonical text, validation and keys, from the shared contract cases |
+| [test_model_plan.py](tests/test_model_plan.py) | Requests, responses, statuses, usage and token bounds for Claude and OpenAI |
 | [test_resilience.py](tests/test_resilience.py) | Fuzzed input to the C ABI, Wasm and the Python extension |
 
 The tests give the same bytes to both builds and compare what they answer. They fail if a build is missing. [Conformance vectors](../docs/conformance.md#what-checks-the-rust-core) says which shared files Rust replays and which it does not.
@@ -64,13 +67,34 @@ cargo build --manifest-path sdk-core/Cargo.toml --locked --release --target wasm
 
 The module is `sdk-core/target/wasm32-unknown-unknown/release/mz_sdk_ffi.wasm`. It has the same functions as the C library, and `mz_alloc` and `mz_dealloc` for the arguments of a call. It has no imports, so it needs no WASI, OS service or JavaScript callback. The test instantiates it with an empty import object.
 
-[wasm_host.mjs](tests/wasm_host.mjs) shows the buffer lifetimes. A host copies its input into linear memory, calls the function and copies the result before releasing it. Obtain a new view of memory after a call that can grow it. Discard the instance on a trap.
+A host copies its input into linear memory, calls the function and copies the result before releasing it. Obtain a new view of memory after a call that can grow it. Discard the instance on a trap. [core.mjs](example-js/core.mjs) does all of this. [wasm_host.mjs](tests/wasm_host.mjs) is the driver of the tests.
 
-This consumer is a test, and no SDK runs on Wasm. An empty import table also cannot prove that a code path never tries to use an unavailable service. Keep I/O, clocks, random inputs, executors and logging out of the core, and run new transitions on both targets.
+### Run the JavaScript worker
+
+[example-js](example-js/) needs Node 24.2 or later and protobufjs, which loads the `.proto` files at run time. No generated code is checked in.
+
+| File | Contents |
+| --- | --- |
+| [core.mjs](example-js/core.mjs) | Loads the module, copies buffers, and exposes `build`, `encode` and sessions |
+| [worker.mjs](example-js/worker.mjs) | The socket, callbacks, policies, and handlers with timeouts |
+| [traces.mjs](example-js/traces.mjs) | A worker for a prebuilt artifact with a compute and a workflow |
+| [shipping.mjs](example-js/shipping.mjs) | Builds and serves the shipping application, with an action and a lookup |
+
+After building the module, run
+
+```sh
+npm ci --prefix sdk-core/example-js --ignore-scripts
+node sdk-core/example-js/shipping.mjs /tmp/wasm.pb
+uv run --locked python -m tests.conformance.embedded.check --stage recorded wasm
+```
+
+The second command writes the artifact and prints its fingerprint. The [embedded checks](../tests/conformance/embedded/README.md) also run this worker against Materialize, alone and beside a Python or Java worker. It is a sample and covers [part of the core](../docs/sdk-core.md#limits-of-the-hosts). Neither SDK runs on Wasm.
+
+An empty import table cannot prove that a code path never tries to use an unavailable service. Keep I/O, clocks, random inputs, executors and logging out of the core, and run new transitions on both targets.
 
 ## Compare artifacts between languages
 
-The [async Python](../tests/conformance/embedded/async_shipping.py), [synchronous Python](python/example/shipping.py) and [Java](../sdk-java/example/shipping/Shipping.java) shipping examples declare the same views, compute, action, pool and workflow. Each host describes its types, and the core returns the artifact and its fingerprint. Exporting needs no provider. The Java host needs JDK 27, Maven and protoc.
+The [async Python](../tests/conformance/embedded/async_shipping.py), [synchronous Python](python/example/shipping.py), [Java](../sdk-java/example/shipping/Shipping.java) and [JavaScript](example-js/shipping.mjs) shipping examples declare the same views, compute, action, pool and workflow. Each host describes its types, and the core returns the artifact and its fingerprint. Exporting needs no provider. The Java host needs JDK 27, Maven and protoc.
 
 ```sh
 cargo build --manifest-path sdk-core/Cargo.toml --locked --release --workspace
@@ -80,7 +104,7 @@ sdk-java/export.sh "$out/java.pb"
 cmp "$out/python.pb" "$out/java.pb"
 ```
 
-The [mixed execution check](../tests/conformance/embedded/mixed.py) runs this workflow with a worker of each language. It switches languages while the receipt is missing, and verifies one operation and one charge. It needs Materialize and DDIR. The [guide to the embedded checks](../tests/conformance/embedded/README.md) also has those that need no database.
+The [mixed execution check](../tests/conformance/embedded/mixed.py) runs this workflow with workers of any two languages. It switches languages while the receipt is missing, and verifies one operation and one charge. It needs Materialize and DDIR. The [guide to the embedded checks](../tests/conformance/embedded/README.md) also has those that need no database.
 
 ## Verify a new binding
 

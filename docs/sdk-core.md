@@ -2,7 +2,7 @@
 
 Every SDK runs the same [Rust core](../sdk-core/README.md). The core decides what each request of the user's code means, in what order facts leave and how each call ends. A binding, also called a host, runs the user's code, converts its types and owns the socket.
 
-Read this to write a binding or to change one. The [host operations](../sdk-core/proto/README.md) define each message between a host and the core. The [C sample](../sdk-core/example-c/README.md) drives one recorded job without a socket, and is the shortest code to start from. The [protocol](protocol.md) defines the frames that the host passes through as bytes, and the [contracts](contracts.md) define values and the artifact. The project is alpha software, so names can change.
+Read this to write a binding or to change one. To compare what the SDKs offer to an application, see [SDK parity](sdk-parity.md). The [host operations](../sdk-core/proto/README.md) define each message between a host and the core. The [C sample](../sdk-core/example-c/README.md) drives one recorded job without a socket. The [JavaScript sample](../sdk-core/example-js/) is a small worker that serves a real runtime. The [protocol](protocol.md) defines the frames that the host passes through as bytes, and the [contracts](contracts.md) define values and the artifact. The project is alpha software, so names can change.
 
 ## Which code runs
 
@@ -11,7 +11,8 @@ Read this to write a binding or to change one. The [host operations](../sdk-core
 | [Python SDK](../src/mz_workflows/), `mz_workflows` | The PyO3 extension in `mz-sdk-python` | Production Python. Its API is async |
 | [`mz_sdk_python.Worker`](../sdk-core/python/README.md) | The same extension | A synchronous host for conformance checks. Its declarations match the Java ones |
 | [Java SDK](../sdk-java/README.md), `com.materialize:workflows` | The [C ABI](../sdk-core/ffi/include/mz_sdk_ffi.h), with the Foreign Function and Memory API of JDK 27 | Java applications |
-| [Wasm consumer](../sdk-core/tests/wasm_host.mjs) | The same ABI in a module without imports | A test. No SDK runs on Wasm |
+| [JavaScript sample](../sdk-core/example-js/worker.mjs) | The same ABI in a Wasm module without imports, on Node 24 | A sample with an event loop, promises and protobufjs. It is not an SDK |
+| [Wasm test driver](../sdk-core/tests/wasm_host.mjs) | The same module | Comparisons of native and Wasm |
 
 The package [`mz-workflows-core`](../packages/core/) is a second implementation of the core, in Python. It is a [reference for tests](conformance.md#the-reference-core) and a development dependency. No SDK imports it.
 
@@ -19,8 +20,8 @@ The package [`mz-workflows-core`](../packages/core/) is a second implementation 
 
 | Part | Owns | Never has |
 | --- | --- | --- |
-| Core | Checks and encoding of the artifact, call stack, order of facts, grants, remembered answers, waits, suspension, normalized rules, the plans of loops, sagas and agents, the choice of a provider's handler and the meaning of how it ends | Callbacks, I/O, a clock, native types, credentials |
-| Host | Declarations, user code, native types, evaluation of policies, handlers and their timeouts, calls to models, the socket | Any say in whether evidence is valid |
+| Core | Checks and encoding of the artifact, call stack, order of facts, grants, remembered answers, waits, suspension, normalized rules, the plans of loops, sagas and agents, the choice of a provider's handler and the meaning of how it ends, what a model hears after a tool, the requests and responses of Claude and OpenAI | Callbacks, I/O, a clock, native types, credentials |
+| Host | Declarations, user code, native types, evaluation of policies, handlers and their timeouts, HTTP calls to models with their retries, the JSON Schemas that a model reads, the socket | Any say in whether evidence is valid |
 | [Runtime](../packages/runtime/) | Database, pinned reads, validation of facts, compilation of rules, worker slots | The SDK, the core, user code |
 | [DDIR program](../packages/runtime/src/mz_workflows_runtime/ddp/) | Work selection, validity, admission, balances, operations | Application code |
 
@@ -38,7 +39,9 @@ The package [`mz-workflows-core`](../packages/core/) is a second implementation 
 
 ## Write a binding
 
-You need [the C header](../sdk-core/ffi/include/mz_sdk_ffi.h), [host.proto](../sdk-core/proto/host.proto) and a protobuf library. Generate the messages as the [host operations](../sdk-core/proto/README.md#generate) show. A binding needs no change to the core or the runtime.
+You need [the C header](../sdk-core/ffi/include/mz_sdk_ffi.h), [host.proto](../sdk-core/proto/host.proto) and a protobuf library. Generate the messages as the [host operations](../sdk-core/proto/README.md#generate) show, or load the `.proto` files at run time as [core.mjs](../sdk-core/example-js/core.mjs) does. A binding needs no change to the core or the runtime.
+
+Load the native library if your language can call C. Use the Wasm module if it has a Wasm engine and you want one file for every platform. Both have the same functions and give the same answers. For Python, use the PyO3 extension.
 
 ### 1. Load the library
 
@@ -46,6 +49,7 @@ You need [the C header](../sdk-core/ffi/include/mz_sdk_ffi.h), [host.proto](../s
 2. Copy each output and release it with `mz_free`. The library keeps no pointer to an input.
 3. Never overlap two calls on one session, including `mz_close`. Different sessions are independent.
 4. After `MZ_PANICKED` from a session, only `mz_close` is useful. After a trap in Wasm, discard the instance.
+5. In Wasm, allocate the arguments with `mz_alloc` and make a new view of the memory after every call, because a call can grow it.
 
 An invalid artifact or a refused operation is an ordinary output with `MZ_OK`. Another status means a bad argument or a panic.
 
@@ -70,13 +74,25 @@ A session runs one job at a time. For parallel work open more connections, each 
 
 ### 4. Run user code
 
-- **Keep the caller suspended while it waits.** A read has to wait for a frame in the middle of user code. The Python SDK uses a greenlet, and Java blocks a virtual thread. In the synchronous Python host the callback drives the session itself, so a nested callback runs on top of its caller.
+- **Keep the caller suspended while it waits.** A read has to wait for a frame in the middle of user code. The Python SDK uses a greenlet, Java blocks a virtual thread, and the JavaScript sample awaits a promise. In the synchronous Python host the callback drives the session itself, so a nested callback runs on top of its caller.
 - **Resolve objects to names** and reject those of another application. The core sees names only.
 - **Encode before an operation and decode after an answer.** The core checks the targets of actions, the arguments of observables and the values of providers against their schemas. It leaves the arguments and results of functions to the runtime.
 - **Evaluate a policy on a fresh decoding** of the payload in `RunPolicy`, because user code can change its own objects.
 - **Keep refused and unknown apart.** They are different errors, so that a fallback for a refusal does not run after an unknown outcome. If the error for an unknown outcome leaves the function, send `pause`.
 - **Unwind when the core says so.** After `Unwind`, raise something that ordinary handlers do not catch, let the cleanup run and send `unwound`. User code can catch it anyway. The core then rejects each further request with `CODE_STOPPED`, and the host unwinds again.
 - **Abort before you unwind after an error or a cancellation**, so that cleanup cannot ask for more work.
+
+### Write values
+
+`mz_value` works on one JSON value outside a session, so a binding does not have to write canonical JSON on its own. The PyO3 extension calls it `value`.
+
+| Operation | Takes | Gives |
+| --- | --- | --- |
+| `canonicalize` | JSON text in any spelling | The canonical text |
+| `validate` | Canonical text and a schema | The same text, or an error |
+| `identify` | A target, its schema and its identity | The key of the action |
+
+Keep the type while you write the text. If the host turns `1.0` into `1` or rounds a large integer first, the core cannot tell. The JavaScript sample refuses every number that is not a safe integer for this reason.
 
 ### Call providers
 
@@ -115,6 +131,21 @@ An inverse is applied like any action. Its target has the text fields `operation
 
 [generated.json](../tests/conformance/generated.json) has the names, kinds, grants and references of one example of each.
 
+### Tools
+
+1. Send `EnterTool` before the code of a tool runs. The core then allows only the grants that the artifact lists for that tool.
+2. Run the tool with the same operations as any function.
+3. Send `LeaveTool`. The core first waits for what the tool asked for and did not await, and then returns those outcomes.
+4. Report how the tool ended with the `used` event. The core writes what the model hears, including the warning after an unknown outcome.
+
+Send the type name of an unexpected exception and never its message. The [fields of `used`](../sdk-core/proto/README.md#loops-sagas-and-agents) cover every way a tool can end.
+
+### Call a model
+
+The `model` machine of `mz_plan` covers Claude and OpenAI. It writes the body of a request, reads the response, and gives the version, the usage and an upper bound on the tokens. It says for each HTTP status whether another try can help. The host has the key, sends the body, waits between tries and enforces the timeout. [Ask a provider](../sdk-core/proto/README.md#ask-a-provider) has the events.
+
+[anthropic.py](../src/mz_workflows/agents/anthropic.py) uses the provider's own client, and [ProviderClient.java](../sdk-java/api/com/materialize/workflows/ProviderClient.java) sends the body over HTTP. For any other provider, the host writes the whole adapter.
+
 ## Check a binding
 
 These need no database. The Java checks need JDK 27, Maven and protoc.
@@ -126,17 +157,29 @@ uv run --locked pytest -q sdk-core/python/tests tests/sdk tests/test_packages.py
 sdk-java/test.sh
 uv run --locked python -m tests.conformance.embedded.check --stage recorded reference python java
 uv run --locked python -m tests.conformance.embedded.paired
+uv run --locked python -m tests.conformance.embedded.providers
 ```
 
-The last two run each worker as a process and compare its frames. There `reference` is the async Python SDK and `python` the synchronous host. For a new language, first replay the nested call and the missing receipt of [traces.json](../tests/protocol/traces.json). Then give it a worker command like those in [the embedded checks](../tests/conformance/embedded/README.md#what-a-worker-command-does).
+The last three run workers as processes and compare their frames. There `reference` is the async Python SDK and `python` the synchronous host. For a new language, first replay the nested call and the missing receipt of [traces.json](../tests/protocol/traces.json). Then give it a worker command like those in [the embedded checks](../tests/conformance/embedded/README.md#what-a-worker-command-does), and run it beside an existing worker. For the JavaScript sample, build the Wasm module and run
+
+```sh
+npm ci --prefix sdk-core/example-js --ignore-scripts
+uv run --locked python -m tests.conformance.embedded.check --stage recorded wasm
+```
 
 [The checks of the core](../sdk-core/README.md#check-a-change) compare native and Wasm, and [Conformance vectors](conformance.md) lists what each fixture covers. The live checks need Materialize and a DDIR server. Run one at a time.
 
 ```sh
 eval "$(bash scripts/build_ddir.sh --release)"
-uv run --locked python -m tests.conformance.embedded.check --stage live reference python java
+uv run --locked python -m tests.conformance.embedded.check --stage live reference python java wasm
+uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm --async-python sdk-java/build/tests/shipping.pb
+uv run --locked python -m tests.conformance.embedded.live_plans
+uv run --locked python -m tests.conformance.embedded.live_providers
+uv run --locked python -m tests.conformance.embedded.agent_workflow
 MZ_REQUIRED=1 bash scripts/check_standalone.sh
 ```
+
+The [guide to these checks](../tests/conformance/embedded/README.md) says what each one covers.
 
 The [standalone worker](../tests/conformance/standalone/check.py) of the last command knows only the protobuf messages. It shows that the runtime needs neither an SDK nor the core.
 
@@ -148,14 +191,14 @@ The core handles every kind of assignment in the protocol. The hosts expose diff
 
 | Host | Coverage |
 | --- | --- |
-| `mz_workflows` | The widest. It also has allocations, counters, general observables, decisions over a page, and live, priced and windowed pools |
-| `mz_sdk_python.Worker` | Views, computes, workflows, decisions, actions, holds, fixed pools, loops, sagas, models and agents. It has none of the extras above |
-| Java | Similar to the synchronous Python host. Collection types, allocations, priced pools and general observables are missing. See the [Java guide](../sdk-java/README.md) |
+| `mz_workflows` and Java | Every kind of declaration, including allocations, observables, decisions over a page, agents over a view, and live, priced and windowed pools. [SDK parity](sdk-parity.md) lists the differences |
+| `mz_sdk_python.Worker` | Views, computes, workflows, decisions, actions, holds, fixed pools, loops, sagas, models and agents. It has no allocations, counters, general observables, pages, or live, priced or windowed pools |
+| JavaScript sample | Workflows and computes that read, call and commit, with policies and lookups. It refuses an artifact with decisions, observables, allocations or actions that can be updated or undone, and it handles only safe integers |
 
-- **Passing on Wasm means that the core is portable.** It does not mean that an SDK runs there.
+- **Passing on Wasm means that the core and one small host work there.** Neither SDK runs on Wasm.
 - **The host interface has no compatibility promise.** The core and its host ship together. The versions of the ABI, the artifact and the protocol are independent.
-- **Hosts write some of the text that a model reads.** Messages for invalid arguments and failed tools come from the host and can contain the name of a native exception. They are part of the next request, so another language can ask the model a different question.
-- **Generated declarations come from one builder.** All three hosts use the Rust expander for loops, models, sagas and agents. The hosts still register native callbacks for the resulting names. [A test](../sdk-core/tests/test_expansion.py) compares the async SDK’s declarations with a hand-written expansion request and checks that names of finite nested host types do not affect loop settings.
+- **Hosts write some of the text that a model reads.** The core words how a tool ended. The host still describes invalid arguments and names the type of an unexpected exception. These are part of the next request, so another language can ask the model a different question.
+- **Generated declarations come from one builder.** Both SDKs and the synchronous Python host use the Rust expander for loops, models, sagas and agents. The hosts still register native callbacks for the resulting names. [A test](../sdk-core/tests/test_expansion.py) compares the async SDK’s declarations with a hand-written expansion request and checks that names of finite nested host types do not affect loop settings.
 
 ## Artifact and worker identity
 
@@ -166,11 +209,11 @@ The core handles every kind of assignment in the protocol. The hosts expose diff
 
 ## Values and types
 
-The [contracts](contracts.md#values) define the one text of each value. The host writes the values of its callbacks, so these points need care in another language.
+The [contracts](contracts.md#values) define the one text of each value. The host writes the values of its callbacks, so these points need care in another language. [`mz_value`](#write-values) takes over the spelling.
 
 - **Text is the identity.** The core and DDIR compare arguments, targets and results as text. A different spelling is a different question.
 - **Source rows are not canonical.** Rows and the arguments of a workflow or decision are as Materialize wrote them. They can have spaces, `1` for a number and a timestamp with another offset. Parse them by the row's schema. Encode a value again before it becomes an argument or target. Results of other workflows and decisions are canonical.
-- **Floats need their own writer.** Common libraries write `1e-5` and `1e16`, and the contract has `1e-05` and `1e+16`. `1` and `1.0` differ, so a parser has to keep them apart.
+- **Floats have one spelling.** Common libraries write `1e-5` and `1e16`, and the contract has `1e-05` and `1e+16`. `canonicalize` corrects this. `1` and `1.0` differ, so the host has to keep them apart.
 - **Integers have 64 bits.** A language whose numbers are doubles needs another type for them.
 - **Text length counts code points**, and object keys sort by code point. That is the order of UTF-8 bytes and not of UTF-16.
 - **A schema is structural.** It has no patterns, no multiples, no bounds on numbers or decimals and no optional fields. The host enforces the first three and always writes every field. A union does not say which option matched.

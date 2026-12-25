@@ -73,7 +73,7 @@ Only `mz-workflows-sdk` imports your code. `mz-workflows` needs the artifact and
 | [`mz-workflows-core`](packages/core/) | Python reference implementation for conformance tests only | Contracts |
 | [`mz-workflows-contracts`](packages/contracts/) | The [artifact](docs/contracts.md) and the [worker protocol](docs/protocol.md) | |
 
-To write an SDK in another language, start with [the embedded Rust core](sdk-core/README.md). Both SDKs own the network connection and execute user code. The core accepts and returns bytes. CI also runs the core as an import-free WebAssembly module.
+Java applications start with the [Java guide](sdk-java/README.md). [SDK parity](docs/sdk-parity.md) compares it with Python. Both SDKs own the network connection and execute user code, and the shared [Rust core](sdk-core/README.md) accepts and returns bytes. To write an SDK in another language, follow the [binding guide](docs/sdk-core.md#write-a-binding). A [JavaScript sample](sdk-core/example-js/) runs the core as a WebAssembly module without imports.
 
 The runtime also needs a DDIR server. Outside a checkout, set `MZ_WORKFLOWS_DDIR_SERVER` to its path. Run `scripts/check_wheels.sh` to build every package and check each one in an environment of its own.
 
