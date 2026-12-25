@@ -78,7 +78,7 @@ jobs:
           uv run --locked python -m tests.conformance.embedded.live_plans
           rustup target add wasm32-unknown-unknown
           cargo build --manifest-path sdk-core/Cargo.toml --locked --release --target wasm32-unknown-unknown
-          JAVA_RELEASE=27 MZ_PLAN_HOSTS=1 uv run --locked pytest -q sdk-core/tests/test_plans.py
+          JAVA_RELEASE=27 MZ_PLAN_HOSTS=1 uv run --locked pytest -q sdk-core/tests/test_plans.py sdk-core/tests/test_values.py
       - name: Verify benchmark workloads and frame counts
         run: |
           bash sdk-core/bench/test.sh --jobs 200 --warmup 100 --rounds 1

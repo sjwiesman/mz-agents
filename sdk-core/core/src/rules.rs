@@ -42,9 +42,9 @@ type Result<T = ()> = core::result::Result<T, String>;
 
 /// Normalize serialized `Rules` for a serialized `Application`, which must be a built artifact.
 pub fn normalize_rules(application: &[u8], rules: &[u8]) -> Result<Vec<u8>> {
-    let app: pb::Application = decode("application", application)?;
+    let app: pb::Application = crate::decode_message("application", application)?;
     validation::validate(&app)?;
-    let mut rules: pb::Rules = decode("rules", rules)?;
+    let mut rules: pb::Rules = crate::decode_message("rules", rules)?;
     normalize(&app, &mut rules)?;
     Ok(rules.encode_to_vec())
 }
@@ -66,15 +66,6 @@ pub(crate) fn normalize(app: &pb::Application, rules: &mut pb::Rules) -> Result 
         normalize_rule(app, rule).map_err(|error| format!("rule {i}: {error}"))?;
     }
     Ok(())
-}
-
-/// Decoding drops unknown fields, which could change what a message means.
-fn decode<M: Message + Default>(what: &str, raw: &[u8]) -> Result<M> {
-    let message = M::decode(raw).map_err(|_| format!("invalid {what}"))?;
-    if message.encode_to_vec() != raw {
-        return Err(format!("{what}: unknown fields or a noncanonical encoding"));
-    }
-    Ok(message)
 }
 
 fn require(ok: bool, error: &str) -> Result {

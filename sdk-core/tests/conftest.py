@@ -34,6 +34,7 @@ class Native:
             ("mz_expand", ctypes.c_int32, [handle, size, out]),
             ("mz_plan", ctypes.c_int32, [handle, size, out]),
             ("mz_rules", ctypes.c_int32, [handle, size, out]),
+            ("mz_value", ctypes.c_int32, [handle, size, out]),
             ("mz_open", ctypes.c_int32, [handle, size, ctypes.POINTER(handle), out]),
             ("mz_step", ctypes.c_int32, [handle, handle, size, out]),
             ("mz_free", None, [out]),
@@ -52,6 +53,9 @@ class Native:
 
     def rules(self, request: bytes) -> bytes:
         return self._call(self.lib.mz_rules, request)
+
+    def value(self, request: bytes) -> bytes:
+        return self._call(self.lib.mz_value, request)
 
     def expand(self, declarations: bytes) -> bytes:
         return self._call(self.lib.mz_expand, declarations)
@@ -112,6 +116,9 @@ class Wasm:
 
     def rules(self, request: bytes) -> bytes:
         return bytes.fromhex(self.ask("rules", data=request)["data"])
+
+    def value(self, request: bytes) -> bytes:
+        return bytes.fromhex(self.ask("value", data=request)["data"])
 
     def expand(self, declarations: bytes) -> bytes:
         return bytes.fromhex(self.ask("expand", data=declarations)["data"])

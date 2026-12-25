@@ -30,6 +30,39 @@ message RuleResult {
   }
 }
 
+// Work on one JSON value outside a session. Exactly one operation is set.
+message ValueRequest {
+  string json = 1;
+  oneof operation {
+    // Give the value its canonical text. The input can have any spelling.
+    Canonicalize canonicalize = 2;
+    // Check canonical text against a schema and return it. Another spelling is an error.
+    Validate validate = 3;
+    // Check canonical text like validate, and return its key.
+    Identify identify = 4;
+  }
+}
+
+message Canonicalize {}
+
+message Validate {
+  bytes schema = 1; // Serialized contract Schema.
+}
+
+message Identify {
+  bytes schema = 1; // Serialized contract Schema.
+  bytes identity = 2; // Serialized contract Identity, which has to fit the schema.
+}
+
+message ValueResult {
+  oneof result {
+    // Canonical JSON, or the plain text of a key.
+    string value = 1;
+    // For people. The text can change, and it can name parts of the value.
+    string error = 2;
+  }
+}
+
 // One step of a session. Exactly one operation is set.
 //
 // A token names a single active callback. A policy, provider or nested function has its own

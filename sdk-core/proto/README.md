@@ -11,6 +11,7 @@ The [plan](../../docs/plans/2026-12-24-rust-sdk-core.md) describes the division 
 | `build(declarations)` | A serialized `BuildResult` containing the canonical artifact and fingerprint or a validation error |
 | `expand(request)` | A serialized `BuildResult` after expanding the models, loops, sagas and agents in an [Expansion](expansion.proto) |
 | `rules(request)` | A serialized `RuleResult` with normalized logical rules or an error, given a `RuleRequest` |
+| `value(request)` | A serialized `ValueResult` with canonical JSON, a key or an error, given a `ValueRequest` |
 | `open(artifact bytes)` | A session and a serialized `Output` with the hello frame and `Idle`. An invalid artifact gives `Closed` and no session |
 | `step(session, serialized Input)` | A serialized `Output` |
 | `close(session)` | Nothing. It releases the session |
@@ -18,6 +19,8 @@ The [plan](../../docs/plans/2026-12-24-rust-sdk-core.md) describes the division 
 The builder accepts a serialized [Application](../../proto/mz_workflows_contracts/application.proto) with declarations in any order. It sorts sets, preserves tuple and identity order, normalizes settings and inlines nonrecursive definitions. The host can write the result to disk without loading a provider. Opening an artifact checks its exact bytes so a worker never changes the fingerprint of an installed application.
 
 A rule request carries the artifact and the [policy output](../../proto/mz_workflows_contracts/rules.proto). The core combines repeated terms, drops zero coefficients and preserves the order of rules and their failure actions. The runtime validates the result independently and compiles the rules. An empty rules message is a successful result with presence.
+
+A value request works outside a session. Use `canonicalize` to normalize arbitrary JSON text. Use `validate` with a serialized Schema to require **already canonical** text. Use `identify` with a Schema and Identity to validate a target and derive its key, including the escaping of compound keys. Pass an empty Identity for a scalar target. The result is plain text for a key and JSON text for the other two operations.
 
 The host owns the socket, the callbacks and all waiting. Each call returns before the host runs a callback or does I/O. The core retains no pointer into host memory. Only the adapter sees native handles and buffers. The host never decodes a frame. [runtime.proto](../../proto/mz_workflows_contracts/protocol/runtime.proto) alone defines the frames.
 

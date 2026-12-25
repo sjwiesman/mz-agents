@@ -29,10 +29,22 @@ pub use generated::expand;
 pub use planning::plan;
 pub use registration::build;
 pub use session::Session;
+pub use values::value;
 
 use alloc::{string::String, vec::Vec};
 use prost::Message;
 use proto::mz_workflows::host::{RuleRequest, RuleResult, closed, rejected, rule_result};
+
+/// Decoding drops unknown fields, which could change what a message means.
+fn decode_message<M: Message + Default>(what: &str, raw: &[u8]) -> Result<M, String> {
+    let message = M::decode(raw).map_err(|_| alloc::format!("invalid {what}"))?;
+    if message.encode_to_vec() != raw {
+        return Err(alloc::format!(
+            "{what}: unknown fields or a noncanonical encoding"
+        ));
+    }
+    Ok(message)
+}
 
 /// Check policy output against an installed application. No session or provider is needed.
 pub fn rules(input: &[u8]) -> Vec<u8> {

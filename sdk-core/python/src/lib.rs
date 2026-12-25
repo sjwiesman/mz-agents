@@ -33,6 +33,12 @@ mod _native {
         PyBytes::new(py, &mz_sdk_core::plan(request))
     }
 
+    /// Canonicalize, validate or identify one JSON value.
+    #[pyfunction]
+    fn value<'py>(py: Python<'py>, request: &[u8]) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &mz_sdk_core::value(request))
+    }
+
     /// Open an artifact. There is no session if the output is `Closed`.
     #[pyfunction]
     fn open<'py>(py: Python<'py>, artifact: &[u8]) -> (Option<Session>, Bound<'py, PyBytes>) {

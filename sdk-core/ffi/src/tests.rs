@@ -237,7 +237,7 @@ fn the_header_has_the_same_constants() {
 
 #[test]
 fn stateless_operations_distinguish_bad_pointers_from_bad_input() {
-    for run in [mz_build, mz_expand, mz_rules, mz_plan] {
+    for run in [mz_build, mz_expand, mz_rules, mz_plan, mz_value] {
         unsafe {
             let mut out = unwritten();
             assert_eq!(run(null(), 1, &mut out), INVALID_ARGUMENT);

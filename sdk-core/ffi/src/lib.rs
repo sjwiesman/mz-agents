@@ -97,6 +97,15 @@ pub unsafe extern "C" fn mz_rules(data: *const u8, len: usize, out: *mut MzBuffe
     unsafe { transform(data, len, out, mz_sdk_core::rules) }
 }
 
+/// Canonicalize, validate or identify one JSON value.
+///
+/// # Safety
+/// The caller follows the rules for memory in the header.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mz_value(data: *const u8, len: usize, out: *mut MzBuffer) -> i32 {
+    unsafe { transform(data, len, out, mz_sdk_core::value) }
+}
+
 unsafe fn transform(
     data: *const u8,
     len: usize,

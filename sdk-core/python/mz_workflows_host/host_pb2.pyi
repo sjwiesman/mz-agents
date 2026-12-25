@@ -33,6 +33,44 @@ class RuleResult(_message.Message):
     error: str
     def __init__(self, rules: _Optional[bytes] = ..., error: _Optional[str] = ...) -> None: ...
 
+class ValueRequest(_message.Message):
+    __slots__ = ("json", "canonicalize", "validate", "identify")
+    JSON_FIELD_NUMBER: _ClassVar[int]
+    CANONICALIZE_FIELD_NUMBER: _ClassVar[int]
+    VALIDATE_FIELD_NUMBER: _ClassVar[int]
+    IDENTIFY_FIELD_NUMBER: _ClassVar[int]
+    json: str
+    canonicalize: Canonicalize
+    validate: Validate
+    identify: Identify
+    def __init__(self, json: _Optional[str] = ..., canonicalize: _Optional[_Union[Canonicalize, _Mapping]] = ..., validate: _Optional[_Union[Validate, _Mapping]] = ..., identify: _Optional[_Union[Identify, _Mapping]] = ...) -> None: ...
+
+class Canonicalize(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class Validate(_message.Message):
+    __slots__ = ("schema",)
+    SCHEMA_FIELD_NUMBER: _ClassVar[int]
+    schema: bytes
+    def __init__(self, schema: _Optional[bytes] = ...) -> None: ...
+
+class Identify(_message.Message):
+    __slots__ = ("schema", "identity")
+    SCHEMA_FIELD_NUMBER: _ClassVar[int]
+    IDENTITY_FIELD_NUMBER: _ClassVar[int]
+    schema: bytes
+    identity: bytes
+    def __init__(self, schema: _Optional[bytes] = ..., identity: _Optional[bytes] = ...) -> None: ...
+
+class ValueResult(_message.Message):
+    __slots__ = ("value", "error")
+    VALUE_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    value: str
+    error: str
+    def __init__(self, value: _Optional[str] = ..., error: _Optional[str] = ...) -> None: ...
+
 class Input(_message.Message):
     __slots__ = ("call_budget", "frame", "read", "call", "complete", "unwound", "abort", "declare", "wait", "policy_result", "provider_result", "pause", "observe", "clock", "sleep", "decide", "inspect", "compensate", "enter_tool", "leave_tool")
     CALL_BUDGET_FIELD_NUMBER: _ClassVar[int]

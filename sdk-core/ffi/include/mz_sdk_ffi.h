@@ -16,8 +16,8 @@
  *   - No function calls back into the host or waits for I/O.
  *
  * Failures
- *   - MZ_OK means the output holds a serialized BuildResult, RuleResult or Output. A Rejected or Closed transfer is such an
- *     output and no failure of the call.
+ *   - MZ_OK means the output holds a serialized BuildResult, RuleResult, ValueResult or Output. A
+ *     Rejected or Closed transfer is such an output and no failure of the call.
  *   - With any other status the output is {NULL, 0} and needs no mz_free.
  *   - The native library contains panics, and Rust's panic handler reports them on stderr. A panic in
  *     WebAssembly is a trap. Discard the whole instance after a trap.
@@ -58,6 +58,9 @@ int32_t mz_plan(const uint8_t *data, size_t len, MzBuffer *out);
 
 /* RuleResult from a RuleRequest. The runtime still compiles and enforces the resulting rules. */
 int32_t mz_rules(const uint8_t *data, size_t len, MzBuffer *out);
+
+/* ValueResult from a ValueRequest, which canonicalizes, validates or identifies one JSON value. */
+int32_t mz_value(const uint8_t *data, size_t len, MzBuffer *out);
 
 /* The version of this ABI. Compare it with MZ_ABI_VERSION before any other call. */
 uint32_t mz_abi_version(void);

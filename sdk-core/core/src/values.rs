@@ -8,8 +8,10 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use prost::Message;
 use serde_json::{Number, Value};
 
+use crate::proto::mz_workflows::host::{ValueRequest, ValueResult, value_request, value_result};
 use crate::proto::mz_workflows_contracts as pb;
 use pb::r#type::{Kind, Scalar};
 
@@ -27,6 +29,42 @@ type Types<'a> = BTreeMap<&'a str, &'a pb::Type>;
 
 /// An absent message reads as an empty one, which every check rejects because it has no kind.
 static EMPTY: pb::Type = pb::Type { kind: None };
+
+/// Canonicalize, validate or identify one value, as a serialized `ValueRequest` asks.
+pub fn value(input: &[u8]) -> Vec<u8> {
+    let result = match answer(input) {
+        Ok(value) => value_result::Result::Value(value),
+        Err(error) => value_result::Result::Error(error),
+    };
+    ValueResult {
+        result: Some(result),
+    }
+    .encode_to_vec()
+}
+
+fn answer(input: &[u8]) -> Result<String, String> {
+    use value_request::Operation::{Canonicalize, Identify, Validate};
+    let ValueRequest { json, operation } = crate::decode_message("value request", input)?;
+    // Matching a value and deriving a key both rely on a checked schema.
+    let checked = |raw: &[u8]| {
+        let schema: pb::Schema = crate::decode_message("schema", raw)?;
+        check_schema(&schema)?;
+        Ok::<_, String>(schema)
+    };
+    match operation.ok_or("a value request needs an operation")? {
+        Canonicalize(_) => canonical(&json),
+        Validate(of) => {
+            decode(&checked(&of.schema)?, &json)?;
+            Ok(json)
+        }
+        Identify(of) => {
+            let schema = checked(&of.schema)?;
+            let identity = crate::decode_message("identity", &of.identity)?;
+            check_identity(&identity, &schema)?;
+            identify(&identity, &schema, &json)
+        }
+    }
+}
 
 /// The canonical text of any JSON text.
 ///
