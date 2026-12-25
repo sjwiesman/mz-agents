@@ -1,8 +1,9 @@
-"""Run an agent over a view on the async Python SDK and the Java SDK, sharing its jobs.
+"""Run an agent over a view on the async Python SDK and a second SDK, sharing its jobs.
 
-This application and sdk-java/example/shipping/Dispatch.java are written separately. The check compares
+This application and the `dispatch` example of the second SDK are written separately. The check compares
 their artifacts and runs both workers against a real runtime. The relay switches languages after every
-assignment, and a second run starts with the other language. It needs the setup of `mixed`.
+assignment, and a second run starts with the other language. It needs the setup of `mixed`. MZ_SECOND_SDK
+chooses the second SDK as in `paired`.
 
     uv run --locked python -m tests.conformance.embedded.agent_workflow
 
@@ -23,6 +24,7 @@ from mz_workflows.sdk.worker import serve
 from tests.conformance.embedded.check import scratch
 from tests.conformance.embedded.live_plans import live
 from tests.conformance.embedded.live_providers import State, reach
+from tests.conformance.embedded.paired import HOSTS
 
 
 class Load(BaseModel):
@@ -107,12 +109,12 @@ CREATED: State = {
 DELETED: State = {OUTPUTS: [], STOCK: [], TOKENS: SPENT, HISTORY: [HELD, RELEASED]}
 
 
-async def check(*, java_first: bool) -> set[tuple[str, str | None]]:
+async def check(*, python_first: bool) -> set[tuple[str, str | None]]:
     """Return which kinds of job each worker had."""
     with scratch() as (db, url):
         db.execute("CREATE TABLE app.loads (id text, account text, notes text)")
         db.execute("INSERT INTO app.loads VALUES ('A', 'acme', 'Two pallets.')")
-        async with live(COMMAND, "Dispatch", url, java_first=java_first) as (runtime, jobs):
+        async with live(COMMAND, "Dispatch", url, python_first=python_first) as (runtime, jobs):
             await reach(db, runtime, "answer and held dock", CREATED)
             db.execute("DELETE FROM app.loads WHERE id = 'A'")
             await reach(db, runtime, "released dock", DELETED)
@@ -136,8 +138,8 @@ async def check(*, java_first: bool) -> set[tuple[str, str | None]]:
 
 
 async def main() -> None:
-    kinds = await check(java_first=False) | await check(java_first=True)
-    assert kinds == {(host, kind) for host in ("python", "java") for kind in ("invoke", "observe")}, kinds
+    kinds = await check(python_first=True) | await check(python_first=False)
+    assert kinds == {(host, kind) for host in HOSTS for kind in ("invoke", "observe")}, kinds
     print("Agent workflow with the model and the workflow on both workers passed")
 
 

@@ -1,7 +1,13 @@
-"""Check the public SDKs against one another at assignment boundaries."""
+"""Check the public SDKs against one another at assignment boundaries.
+
+The first worker is Python. The second is Java, or the SDK that MZ_SECOND_SDK names: java or typescript.
+The variable applies to every check that uses `paired`. The TypeScript examples have to be built.
+"""
 
 import asyncio
+import os
 import subprocess
+import sys
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -15,25 +21,39 @@ from mz_workflows_contracts.protocol.session import VERSION
 from tests.conformance.embedded.check import ROOT, START
 from tests.conformance.embedded.mixed import launched, until
 
+SECOND_SDK = os.environ.get("MZ_SECOND_SDK", "java")
+if SECOND_SDK not in ("java", "typescript"):
+    sys.exit(f"MZ_SECOND_SDK is java or typescript, not {SECOND_SDK!r}")
+# The names of the two workers, in the order of their connections.
+HOSTS = ("python", SECOND_SDK)
+
+
+def second_command(example: str) -> tuple[str, ...]:
+    """The command of an example on the second SDK, by the name of its Java class."""
+    if SECOND_SDK == "typescript":
+        return ("node", f"sdk-typescript/build/examples/{example.lower()}.js")
+    return ("sdk-java/launch.sh", "example.shipping/shipping." + example)
+
 
 @asynccontextmanager
 async def paired(
-    python: str | tuple[str, ...], java: str, *, export: Path | None = None
+    python: str | tuple[str, ...], example: str, *, export: Path | None = None
 ) -> AsyncGenerator[tuple[ServerConnection, ServerConnection]]:
-    """Export independently, then serve the same bytes. Connections are returned in argument order.
+    """Export independently, then serve the same bytes. Connections are returned in the order of HOSTS.
 
     Python is the name of an example, or a command that takes the arguments of launch.sh after its name.
+    The other argument names the example on the second SDK, as in `second_command`.
     """
     commands = (
         ("sdk-core/python/launch.sh", python) if isinstance(python, str) else python,
-        ("sdk-java/launch.sh", "example.shipping/shipping." + java),
+        second_command(example),
     )
     with TemporaryDirectory() as directory:
-        artifacts = [Path(directory) / name for name in ("python.pb", "java.pb")]
+        artifacts = [Path(directory) / f"{name}.pb" for name in HOSTS]
         for command, path in zip(commands, artifacts, strict=True):
             subprocess.run([*command, path], check=True, timeout=START, cwd=ROOT)
         artifact = artifacts[0].read_bytes()
-        assert artifact == artifacts[1].read_bytes()
+        assert artifact == artifacts[1].read_bytes(), f"{' and '.join(HOSTS)} build different artifacts"
         decode_application(artifact)
         if export is not None:
             export.write_bytes(artifact)
@@ -46,14 +66,15 @@ async def paired(
 
         async with serve(accept, "127.0.0.1", 0) as server, AsyncExitStack() as stack, asyncio.timeout(START):
             address = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
-            hosts = []
-            for command in commands:
+            sockets = []
+            for name, command in zip(HOSTS, commands, strict=True):
                 process = await stack.enter_async_context(launched(*command, str(artifacts[0]), address))
-                await until(lambda: not connections.empty(), {command[1]: process}, START, "worker connection")
+                await until(lambda: not connections.empty(), {name: process}, START, "worker connection")
                 socket = await connections.get()
-                assert pb.Frame.FromString(await socket.recv(decode=False)) == hello
-                hosts.append(socket)
-            yield hosts[0], hosts[1]
+                actual = pb.Frame.FromString(await socket.recv(decode=False))
+                assert actual == hello, f"{name} said {actual}, expected {hello}"
+                sockets.append(socket)
+            yield sockets[0], sockets[1]
 
 
 async def invoke(socket: ServerConnection, fn: str, epoch: int, expected: pb.End) -> None:
@@ -69,8 +90,8 @@ async def invoke(socket: ServerConnection, fn: str, epoch: int, expected: pb.End
 async def reminders() -> None:
     proposal = pb.Final(result='"yes"', otherwise='"no"')
     proposal.rules.rules.add().take.CopyFrom(rules.Take(pool="trucks", key="all", units=rules.Amount(constant=1)))
-    async with paired("reminders", "Reminders") as (python, java):
-        for first, second in ((python, java), (java, python)):
+    async with paired("reminders", "Reminders") as (python, other):
+        for first, second in ((python, other), (other, python)):
             await invoke(first, "remind", 1000, pb.End(deadline_ms=2000))
             await invoke(second, "remind", 2100, pb.End(result="2100"))
             await invoke(second, "approve", 2200, pb.End(final=proposal))
@@ -118,8 +139,8 @@ async def run(
 
 
 async def returns() -> None:
-    async with paired("returns", "Returns") as (python, java):
-        loops = [await run(socket, "count", 10) for socket in (python, java)]
+    async with paired("returns", "Returns") as (python, other):
+        loops = [await run(socket, "count", 10) for socket in (python, other)]
         assert loops[0] == loops[1]
         assert [fact.lookup.fn for fact in loops[0] if fact.HasField("lookup")] == [
             "items",
@@ -132,7 +153,7 @@ async def returns() -> None:
         picked = pb.Answer(result='"A"', acquired=True)
         refused = pb.Answer(refusal="closed")
         undone = pb.Answer(result="null")
-        for first, second in ((python, java), (java, python)):
+        for first, second in ((python, other), (other, python)):
             stopped = await run(first, "pack", 20, picked, pb.Answer())
             assert stopped[-1] == pb.Fact(end=pb.End(suspended=True))
             replay = await run(second, "pack", 30, picked, refused, undone)
@@ -157,9 +178,9 @@ async def returns() -> None:
 
 async def advice() -> None:
     """The other worker answers each model request. A proposal must never issue a write."""
-    async with paired("advice", "Advice") as (python, java):
-        first = await run(python, "advise", 60, model=java)
-        second = await run(java, "advise", 60, model=python)
+    async with paired("advice", "Advice") as (python, other):
+        first = await run(python, "advise", 60, model=other)
+        second = await run(other, "advise", 60, model=python)
         assert first == second
         assert not any(fact.HasField("declare") for fact in first)
         assert sum(len(fact.fetch.observations) for fact in first) == 2
@@ -177,8 +198,8 @@ async def advice() -> None:
 
 async def holds() -> None:
     """Apply a hold on one worker and release it on the other."""
-    async with paired("holds", "Holds") as (python, java):
-        for first, second in ((python, java), (java, python)):
+    async with paired("holds", "Holds") as (python, other):
+        for first, second in ((python, other), (other, python)):
             receipt = '"seat-A"'
             facts = [
                 pb.Fact(declare=pb.Declaration(action="reserve", kind="maintain", payload=ROW)),

@@ -1,7 +1,8 @@
-"""Check that the async Python SDK and the Java SDK give providers, rules and allocations the same meaning.
+"""Check that the async Python SDK and a second SDK give providers, rules and allocations the same meaning.
 
-This application and sdk-java/example/shipping/Providers.java are written separately. The check compares
-their artifacts, starts both workers and plays the runtime for them. It needs no database.
+This application and the `providers` example of the second SDK are written separately. The check compares
+their artifacts, starts both workers and plays the runtime for them. It needs no database. MZ_SECOND_SDK
+chooses the second SDK as in `paired`.
 
     uv run --locked python -m tests.conformance.embedded.providers
 
@@ -294,10 +295,10 @@ async def allocations(first: ServerConnection, second: ServerConnection, epochs:
 async def check() -> None:
     command = (sys.executable, "-m", "tests.conformance.embedded.providers")
     epochs = iter(range(1, 1000))
-    async with paired(command, "Providers") as (python, java):
+    async with paired(command, "Providers") as (python, other):
         for scenario in (observations, bookings, allocations):
-            await scenario(python, java, epochs)
-            await scenario(java, python, epochs)
+            await scenario(python, other, epochs)
+            await scenario(other, python, epochs)
             print(f"{scenario.__name__.capitalize()} in both directions passed", flush=True)
 
 

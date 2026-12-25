@@ -1,4 +1,7 @@
-"""Run scripted providers against a real runtime. Switch languages after every assignment."""
+"""Run scripted providers against a real runtime. Switch languages after every assignment.
+
+MZ_SECOND_SDK chooses the second SDK as in `paired`.
+"""
 
 import asyncio
 import signal
@@ -14,7 +17,7 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import VERSION
 from tests.conformance.embedded.check import START, STEP, scratch
 from tests.conformance.embedded.mixed import Host, Job, launched, relay, until
-from tests.conformance.embedded.paired import paired
+from tests.conformance.embedded.paired import HOSTS, paired
 from tests.conformance.standalone.check import RUNTIME
 
 OUTPUT = "SELECT workflow, value FROM mw.workflow_outputs WHERE row_key = 'A' ORDER BY workflow"
@@ -22,7 +25,7 @@ OUTPUT = "SELECT workflow, value FROM mw.workflow_outputs WHERE row_key = 'A' OR
 
 @asynccontextmanager
 async def live(
-    python: str | tuple[str, ...], java: str, url: str, *, java_first: bool = False
+    python: str | tuple[str, ...], example: str, url: str, *, python_first: bool = True
 ) -> AsyncGenerator[tuple[asyncio.subprocess.Process, list[Job]]]:
     """Install the application that both SDKs export, and serve it until this block ends.
 
@@ -31,12 +34,12 @@ async def live(
     jobs: list[Job] = []
     with TemporaryDirectory() as folder:
         artifact = Path(folder) / "app.pb"
-        async with paired(python, java, export=artifact) as sockets:
+        async with paired(python, example, export=artifact) as sockets:
             subprocess.run([*RUNTIME, "install", str(artifact), "--url", url], check=True, timeout=START)
             hello = pb.Hello(version=VERSION, manifest=application_id(artifact.read_bytes()))
             raw = pb.Frame(hello=hello).SerializeToString()
-            hosts = [Host("python", sockets[0], raw), Host("java", sockets[1], raw)]
-            if java_first:
+            hosts = [Host(name, socket, raw) for name, socket in zip(HOSTS, sockets, strict=True)]
+            if not python_first:
                 hosts.reverse()
             command = [*RUNTIME, "run", "--port", "0", "--workers", "1", "--url", url]
             async with launched(*command, stdout=asyncio.subprocess.PIPE) as runtime:
@@ -60,7 +63,7 @@ async def check(example: str, expected: list[tuple[str, Any]]) -> None:
             await until(lambda: db.execute(OUTPUT).fetchall() == expected, {"runtime": runtime}, START, example)
         trace = [(job.host, job.work, job.outcome) for job in jobs]
         print(f"{example} assignments {trace}", flush=True)
-        assert {job.host for job in jobs} == {"python", "java"}
+        assert {job.host for job in jobs} == set(HOSTS), trace
         actions = [job.work for job in jobs if job.request.HasField("act")]
         if example == "Returns":
             assert actions == ["pick", "send", "pick$compensate"], trace

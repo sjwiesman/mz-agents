@@ -2,6 +2,7 @@
 
 One request is priced, booked and allocated, then edited, then deleted. The relay switches languages after
 every assignment, and a second run starts with the other language. It needs the setup of `mixed`.
+MZ_SECOND_SDK chooses the second SDK as in `paired`.
 
     uv run --locked python -m tests.conformance.embedded.live_providers
 """
@@ -15,6 +16,7 @@ import psycopg
 from tests.conformance.embedded.check import STEP, scratch
 from tests.conformance.embedded.live_plans import live
 from tests.conformance.embedded.mixed import until
+from tests.conformance.embedded.paired import HOSTS
 from tests.conformance.embedded.providers import MORE, WEST
 
 PYTHON = (sys.executable, "-m", "tests.conformance.embedded.providers")
@@ -81,13 +83,13 @@ async def reach(db: psycopg.Connection, runtime: asyncio.subprocess.Process, wha
         raise AssertionError(f"{error}: expected {expected}, got {actual}") from None
 
 
-async def check(*, java_first: bool) -> None:
+async def check(*, python_first: bool) -> None:
     with scratch() as (db, url):
         db.execute("CREATE TABLE app.requests (id text, zone text, units int)")
         db.execute("CREATE TABLE app.sites (zone text, cents int, price int)")
         db.execute("INSERT INTO app.sites VALUES ('west', 100, 4)")
         db.execute("INSERT INTO app.requests VALUES ('A', 'west', 3)")
-        async with live(PYTHON, "Providers", url, java_first=java_first) as (runtime, jobs):
+        async with live(PYTHON, "Providers", url, python_first=python_first) as (runtime, jobs):
             # Tokens expire, quotes go stale and the allocation becomes permanent after one minute.
             # The three steps normally take a few seconds.
             await reach(db, runtime, "created request", CREATED)
@@ -98,7 +100,7 @@ async def check(*, java_first: bool) -> None:
 
     trace = [(job.host, job.work, job.outcome) for job in jobs]
     print(f"Providers assignments {trace}", flush=True)
-    assert {job.host for job in jobs} == {"python", "java"}, trace
+    assert {job.host for job in jobs} == set(HOSTS), trace
     quotes = [job.request.observe.query.args for job in jobs if job.request.HasField("observe")]
     assert quotes == ['["west",3]', '["west",5]'], quotes
     # No worker sees the allocation. Each later call gets the receipt that the one before returned.
@@ -113,8 +115,8 @@ async def check(*, java_first: bool) -> None:
 
 
 async def main() -> None:
-    for java_first in (False, True):
-        await check(java_first=java_first)
+    for python_first in (True, False):
+        await check(python_first=python_first)
 
 
 if __name__ == "__main__":
