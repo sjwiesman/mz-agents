@@ -66,7 +66,8 @@ Both SDKs have each feature in these tables. The last column has the strongest e
 | Read a view | `ctx.read` | `ctx.read` | Live in `mixed` |
 | Read the result of a workflow | `ctx.read` | `ctx.read` | Live in `live_providers` |
 | Read a decision, saga or view agent | `ctx.read` | `ctx.read`, `ctx.readItem` | Separate |
-| Call a compute or observable | `ctx.call` | `ctx.call` | Live in `mixed` and `live_providers` |
+| Call a compute | `ctx.call` | `ctx.call` | Live in `mixed` |
+| Ask an observable | `ctx.call` | `ctx.observe` | Live in `live_providers` |
 | Keep the first answer of a compute or agent | `ctx.freeze` | `ctx.freeze` | Separate |
 | Commit | `ctx.commit` | `ctx.commit` | Live in `mixed` |
 | Hold | `ctx.maintain` | `ctx.maintain` | Live in `live_providers` |
@@ -124,7 +125,8 @@ Python provides `evaluate`, `perform` and `call_provider` in [worker.py](../src/
 - **Token bounds.** The default uses the same Rust planner. A custom adapter can implement `bound` in either language. See [TokenBoundTest](../sdk-java/test/com/materialize/workflows/TokenBoundTest.java).
 - **Declarations and code.** Python registers a function with a decorator. Java declares an immutable constant and binds code to it in an `Application`, which reports all missing code at once.
 - **Waiting.** Python functions are async. Java functions block a virtual thread.
-- **Failures.** Java uses checked exceptions and can also return an `Outcome` from `ctx.outcome`. Python catches exceptions.
+- **Observables.** Python uses `ctx.call` for computes and observables. In Java `ctx.call` returns the answer of a compute, and `ctx.observe` returns an effect to await.
+- **Failures.** Java uses checked exceptions and can also return an `Outcome` from `effect.outcome()`. Python catches exceptions.
 - **Rules.** Python compares with operators. Java has methods such as `atMost`.
 - **Generic records.** Java rejects records with type parameters. Declare a record for each use.
 - **Dates and UUIDs.** Both are text in the artifact. Python converts them through pydantic. In Java wrap a `String` in an `@Inline` record.

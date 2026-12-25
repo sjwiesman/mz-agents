@@ -53,7 +53,7 @@ public final class FunctionBuilder<D> {
     /**
      * Grants questions to these observables.
      *
-     * @param observables what the code passes to {@link WorkflowContext#call(Observable, Object)}
+     * @param observables what the code passes to {@link WorkflowContext#observe(Observable, Object)}
      * @return this builder
      */
     public FunctionBuilder<D> observes(Observable<?, ?>... observables) {

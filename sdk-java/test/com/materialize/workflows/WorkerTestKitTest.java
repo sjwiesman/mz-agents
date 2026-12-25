@@ -181,7 +181,7 @@ final class WorkerTestKitTest {
     private static String ship(WorkflowContext ctx, Order order) throws EffectUnknownException {
         long price = ctx.call(QUOTE, order);
         var truck = ctx.commit(BOOK, order);
-        var toll = ctx.call(TOLL, order.zone());
+        var toll = ctx.observe(TOLL, order.zone());
         try {
             ctx.awaitAll(truck, toll);
             return truck.await() + "/" + (price + toll.await());

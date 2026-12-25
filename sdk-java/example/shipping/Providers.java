@@ -112,7 +112,7 @@ public final class Providers {
 
     private static long price(WorkflowContext ctx, Request request) throws EffectUnknownException {
         try {
-            return ctx.call(QUOTE, new Question(request.zone(), request.units())).await();
+            return ctx.observe(QUOTE, new Question(request.zone(), request.units())).await();
         } catch (EffectRefusedException refused) {
             // Only -1 is right, because a question fails in its own way.
             return refused instanceof ObservationFailedException ? -1 : -2;

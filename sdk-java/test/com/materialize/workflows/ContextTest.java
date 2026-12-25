@@ -289,12 +289,9 @@ final class ContextTest {
 
     private static void mixed() throws Exception {
         var app = asking((ctx, order) -> {
-            Effect<Long> rate = ctx.call(RATE, order.id());
+            Effect<Long> rate = ctx.observe(RATE, order.id());
             Effect<String> seat = ctx.maintain(SEAT, order.id());
-            equal(Optional.empty(), ctx.outcome(rate));
-            Effect<String> foreign = () -> "invented";
-            fails(IllegalArgumentException.class, "belongs to the invocation", () -> ctx.awaitAll(rate, foreign));
-            fails(IllegalArgumentException.class, "belongs to the invocation", () -> ctx.outcome(foreign));
+            equal(Optional.empty(), rate.outcome());
             try {
                 ctx.awaitAll(rate, seat);
                 long cents = rate.await();
@@ -312,17 +309,17 @@ final class ContextTest {
 
     private static void failed() throws Exception {
         var app = asking((ctx, order) -> {
-            Effect<Long> rate = ctx.call(RATE, order.id());
+            Effect<Long> rate = ctx.observe(RATE, order.id());
             Effect<String> seat = ctx.maintain(SEAT, order.id());
             try {
                 ctx.awaitAll(rate, seat);
                 return "";
             } catch (ObservationFailedException missing) {
-                equal(Optional.of(new Effect.Refused<Long>("no rate")), ctx.outcome(rate));
-                equal(Optional.of(new Effect.Returned<>("12A")), ctx.outcome(seat));
+                equal(Optional.of(new Effect.Refused<Long>("no rate")), rate.outcome());
+                equal(Optional.of(new Effect.Returned<>("12A")), seat.outcome());
                 return "observation: " + missing.getMessage();
             } catch (EffectRefusedException refused) {
-                equal(Optional.of(new Effect.Unknown<>("timed out")), ctx.outcome(seat));
+                equal(Optional.of(new Effect.Unknown<>("timed out")), seat.outcome());
                 return "action: " + refused.getMessage();
             }
         });

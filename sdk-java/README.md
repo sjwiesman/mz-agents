@@ -69,9 +69,11 @@ try {
 - **One `reads` can mix sources.** `reads(RATES, SHIP, CLAIM)` lists a view, a workflow and a decision. Sagas and agents over a view work too. A decision can read only views and other decisions, each kind in a `reads` call of its own.
 - **`ApplicationDefinition.of(build, SHIP)` collects what `SHIP` refers to.** One name has one definition, and a lookalike is an error. Refer to the constant and do not build it twice.
 - **Refused and unknown are separate checked exceptions.** Only an unknown outcome can leave a workflow. `catch (Exception e)` would treat both alike, so do not use it around `await`.
+- **Call a compute, observe an observable.** `ctx.call(QUOTE, order)` returns the answer. `ctx.observe(EXCHANGE_RATE, "EUR")` returns an `Effect`, as `commit` and `maintain` do, so one `awaitAll` can wait for observations and actions.
+- **An `Effect` belongs to one invocation.** `await()` returns its result or throws. After a failed `ctx.awaitAll(first, second)`, `first.outcome()` shows how that request ended. Do not store an effect or use it on another thread. Applications cannot implement the interface.
 - **A handler can run again from the top.** Keep I/O in the handlers of actions, observables and models. Use `ctx.readAt()` and `ctx.sleepUntil(instant)` for time.
 
-The Javadoc of [WorkflowContext](api/com/materialize/workflows/WorkflowContext.java) describes every operation, including `freeze` and `awaitAll`.
+The Javadoc of [WorkflowContext](api/com/materialize/workflows/WorkflowContext.java) describes every operation, including `freeze` and `awaitAll`. That of [Effect](api/com/materialize/workflows/Effect.java) describes the handles.
 
 ## Describe values with records
 

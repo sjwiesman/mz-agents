@@ -4,6 +4,7 @@ import com.materialize.workflows.internal.host.Answer;
 import com.materialize.workflows.internal.host.Left;
 import com.materialize.workflows.internal.host.Remembered;
 import java.util.Map;
+import java.util.Optional;
 import mz_workflows_contracts.ApplicationOuterClass.Function;
 
 /** What the code behind loops, sagas and agents can do beyond a {@link WorkflowContext}. Text is JSON. */
@@ -31,6 +32,12 @@ interface Host extends WorkflowContext {
 
     /** Waits for a request and returns its outcome, whatever it is. */
     Answer settle(long handle);
+
+    /** Waits for a request and returns its receipt or answer, as {@link Effect#await} does. */
+    <R> R await(long handle, Class<R> receipt) throws EffectRefusedException, EffectUnknownException;
+
+    /** Shows how a request ended, as {@link Effect#outcome} does. */
+    <R> Optional<Effect.Outcome<R>> outcome(long handle, Class<R> receipt);
 
     /** Asks a model and waits for its reply. */
     String observe(String name, String arguments) throws EffectRefusedException, EffectUnknownException;

@@ -76,7 +76,7 @@ public interface WorkflowContext extends ReadContext {
      * for the answer, so one that nobody awaits is never asked.
      *
      * {@snippet :
-     * long cents = ctx.call(EXCHANGE_RATE, "EUR").await();
+     * long cents = ctx.observe(EXCHANGE_RATE, "EUR").await();
      * }
      *
      * <p>Equal questions of one row share an answer. If the service has none to give, the await throws an
@@ -88,7 +88,7 @@ public interface WorkflowContext extends ReadContext {
      * @param <R> the answer
      * @return a handle for the answer
      */
-    <I, R> Effect<R> call(Observable<I, R> observable, I input);
+    <I, R> Effect<R> observe(Observable<I, R> observable, I input);
 
     /**
      * Asks a compute once and keeps its first answer for this row. Later changes to what the compute read
@@ -236,14 +236,14 @@ public interface WorkflowContext extends ReadContext {
      * each result with its own type and does not wait again.
      *
      * {@snippet :
-     * var rate = ctx.call(EXCHANGE_RATE, "EUR");
+     * var rate = ctx.observe(EXCHANGE_RATE, "EUR");
      * var truck = ctx.commit(BOOK, order);
      * ctx.awaitAll(rate, truck);
      * return truck.await() + " for " + rate.await();
      * }
      *
      * <p>Like {@link #awaitAll(List)} it reports the first failure in the order of the arguments, once all
-     * of them have an outcome. {@link #outcome} shows the others.
+     * of them have an outcome. {@link Effect#outcome} shows the others.
      *
      * @param effects requests that this invocation has made
      * @throws EffectRefusedException if a request was refused. For an observation it is an
@@ -252,28 +252,6 @@ public interface WorkflowContext extends ReadContext {
      * @throws IllegalArgumentException if an effect is not from this invocation
      */
     void awaitAll(Effect<?>... effects) throws EffectRefusedException, EffectUnknownException;
-
-    /**
-     * Shows how a request ended, without waiting for it and without an exception. Use it once a wait for
-     * several requests has failed.
-     *
-     * {@snippet :
-     * try {
-     *     ctx.awaitAll(outbound, inbound);
-     *     return "booked";
-     * } catch (EffectRefusedException refused) {
-     *     return ctx.outcome(outbound).orElseThrow() instanceof Effect.Returned<String> ? "one way" : "none";
-     * }
-     * }
-     *
-     * <p>It does not replace {@link Effect#await}. Only that lets an unknown outcome pause the workflow.
-     *
-     * @param effect a request that this invocation has made
-     * @param <R> the receipt or the answer
-     * @return the outcome, or empty if this invocation has not waited for it
-     * @throws IllegalArgumentException if the effect is not from this invocation
-     */
-    <R> Optional<Effect.Outcome<R>> outcome(Effect<R> effect);
 
     /**
      * Returns the time of this invocation. It is the same throughout the invocation, and a later one can

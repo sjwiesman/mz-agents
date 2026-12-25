@@ -20,6 +20,7 @@ import com.materialize.workflows.internal.host.Decide;
 import com.materialize.workflows.internal.host.Declare;
 import com.materialize.workflows.internal.host.Idle;
 import com.materialize.workflows.internal.host.Input;
+import com.materialize.workflows.internal.host.Inspect;
 import com.materialize.workflows.internal.host.Output;
 import com.materialize.workflows.internal.host.Pause;
 import com.materialize.workflows.internal.host.PolicyResult;
@@ -105,6 +106,7 @@ final class SessionTest {
         tests.test("time comes from the assignment, and a later time unwinds", SessionTest::time);
         tests.test("a frozen call says so", SessionTest::freeze);
         tests.test("a grouped wait keeps the order of its list", SessionTest::grouped);
+        tests.test("a handle works only in its invocation and on its thread", SessionTest::handles);
         tests.test("a grouped wait is refused or pauses as one", SessionTest::groupedFailures);
         tests.test("a decision ends with its proposal", SessionTest::decided);
         tests.test("a decision runs its policy on the original row", SessionTest::ruled);
@@ -340,21 +342,7 @@ final class SessionTest {
                 (ctx, zone) -> {
                     fails(IllegalArgumentException.class, "is not part of it", () -> ctx.read(twin, zone));
                     fails(IllegalArgumentException.class, "valid Unicode", () -> ctx.read(RATES, "\ud800"));
-                    var found = new AtomicReference<Throwable>();
-                    try {
-                        Thread.ofVirtual()
-                                .start(() -> {
-                                    try {
-                                        ctx.read(RATES, zone);
-                                    } catch (Throwable problem) {
-                                        found.set(problem);
-                                    }
-                                })
-                                .join();
-                    } catch (InterruptedException interrupted) {
-                        throw new AssertionError(interrupted);
-                    }
-                    equal(IllegalStateException.class, found.get().getClass());
+                    failsElsewhere(() -> ctx.read(RATES, zone));
                     return 1L;
                 },
                 (ctx, order) -> ctx.call(PRICE, order.zone()));
@@ -362,6 +350,40 @@ final class SessionTest {
                 .on(complete(1, "1"), IDLE)
                 .on(CANCEL, CLOSED)
                 .run(app);
+    }
+
+    /** Requires that another thread cannot do this. */
+    private static void failsElsewhere(Tests.Body body) {
+        var found = new AtomicReference<Throwable>();
+        try {
+            Thread.ofVirtual()
+                    .start(() -> {
+                        try {
+                            fails(IllegalStateException.class, "only the thread that runs a handler", body);
+                        } catch (Throwable problem) {
+                            found.set(problem);
+                        }
+                    })
+                    .join();
+        } catch (InterruptedException interrupted) {
+            throw new AssertionError(interrupted);
+        }
+        if (found.get() != null) {
+            throw new AssertionError("the other thread was not stopped", found.get());
+        }
+    }
+
+    /** Requires the signal for an invocation that has unwound or a session that is over. */
+    private static void failsEnded(Tests.Body body) {
+        try {
+            body.run();
+        } catch (Error ended) {
+            equal("the invocation has ended", ended.getMessage());
+            return;
+        } catch (Exception other) {
+            throw new AssertionError(other);
+        }
+        throw new AssertionError("the operation has to fail");
     }
 
     /** The shipping workflow with another carrier. Its price is 12. */
@@ -530,8 +552,6 @@ final class SessionTest {
             var b = ctx.commit(NOTE, "b");
             try {
                 equal(List.of(), ctx.awaitAll(List.<Effect<String>>of()));
-                Effect<String> foreign = () -> "invented";
-                fails(IllegalArgumentException.class, "belongs to the invocation", () -> ctx.awaitAll(List.of(a, foreign)));
                 var receipts = ctx.awaitAll(List.of(b, a));
                 fails(UnsupportedOperationException.class, "", () -> receipts.add("c"));
                 return String.join("+", receipts) + "+" + a.await();
@@ -545,6 +565,82 @@ final class SessionTest {
                 .on(complete(1, "\"B+A+A\""), IDLE)
                 .on(CANCEL, CLOSED)
                 .run(app);
+    }
+
+    /**
+     * One session runs three jobs. The first completes, the second suspends and the third misuses the handles
+     * of both. All three handles have the same number, so only the invocation tells them apart.
+     */
+    private static void handles() throws Exception {
+        var kept = new ArrayList<Effect<String>>();
+        var app = notes((ctx, _) -> {
+            var own = ctx.commit(NOTE, "a");
+            kept.add(own);
+            if (kept.size() == 1) {
+                return "first";
+            }
+            if (kept.size() == 2) {
+                try {
+                    return own.await();
+                } catch (EffectRefusedException refused) {
+                    throw new AssertionError(refused);
+                }
+            }
+            var completed = kept.get(0);
+            var suspended = kept.get(1);
+            for (var old : List.of(completed, suspended)) {
+                String message = "belongs to the invocation";
+                fails(IllegalArgumentException.class, message, () -> ctx.awaitAll(List.of(own, old)));
+                fails(IllegalArgumentException.class, message, () -> ctx.awaitAll(own, old));
+            }
+            // The core knows that the first invocation is not in control.
+            fails(IllegalStateException.class, "CODE_INACTIVE_TOKEN", completed::await);
+            fails(IllegalStateException.class, "CODE_INACTIVE_TOKEN", completed::outcome);
+            // The second has unwound, so its handle does not reach the core.
+            failsEnded(suspended::await);
+            failsEnded(suspended::outcome);
+            failsElsewhere(own::await);
+            failsElsewhere(own::outcome);
+            failsElsewhere(() -> ctx.awaitAll(own));
+            return "third";
+        });
+        var inspect = Input.newBuilder()
+                .setInspect(Inspect.newBuilder().setToken(1).setHandle(7))
+                .build();
+        var wait = Input.newBuilder()
+                .setWait(Wait.newBuilder().setToken(2).addHandles(7))
+                .build();
+        String row = "{\"zone\": \"West\"}";
+        new Script()
+                .receive("one", start(1, "notify", row))
+                .on(note(1, "a"), handle(1))
+                .on(complete(1, "\"first\""), IDLE)
+                .receive("two", start(2, "notify", row))
+                .on(note(2, "a"), handle(2))
+                .on(wait, unwind(2))
+                .on(unwound(2), IDLE)
+                .receive("three", start(3, "notify", row))
+                .on(note(3, "a"), handle(3))
+                .on(waits(7), rejected(1, Rejected.Code.CODE_INACTIVE_TOKEN))
+                .on(inspect, rejected(1, Rejected.Code.CODE_INACTIVE_TOKEN))
+                .on(complete(3, "\"third\""), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(app);
+
+        // The session is over, so nothing reaches the core from any handle.
+        for (var old : kept) {
+            failsEnded(old::await);
+            failsEnded(old::outcome);
+            failsElsewhere(old::await);
+            failsElsewhere(old::outcome);
+        }
+    }
+
+    /** Gives handle 7 to the callback with this token. */
+    private static Output handle(long token) {
+        return Output.newBuilder()
+                .setResume(Resume.newBuilder().setToken(token).setHandle(7))
+                .build();
     }
 
     private static void groupedFailures() throws Exception {
@@ -680,8 +776,12 @@ final class SessionTest {
     }
 
     private static Input note(String text) {
+        return note(1, text);
+    }
+
+    private static Input note(long token, String text) {
         return Input.newBuilder()
-                .setDeclare(Declare.newBuilder().setToken(1).setAction("note").setTarget("\"" + text + "\""))
+                .setDeclare(Declare.newBuilder().setToken(token).setAction("note").setTarget("\"" + text + "\""))
                 .build();
     }
 

@@ -308,6 +308,8 @@ final class AgentTest {
         final List<String> asked = new ArrayList<>();
         /** What the run had asked for when each tool started. */
         final List<Map<String, Remembered>> entered = new ArrayList<>();
+        /** The receipt of each request. Its index is the handle. */
+        private final List<Object> receipts = new ArrayList<>();
 
         private final Application app;
         private final Host host;
@@ -338,6 +340,7 @@ final class AgentTest {
                     yield null;
                 }
                 case "leave" -> tools.pop().build();
+                case "await" -> receipts.get(Math.toIntExact((Long) given[0]));
                 case "maintain", "commit" -> request(method.getName(), (Action<?, ?>) given[0], given[1]);
                 default -> throw new AssertionError("unexpected " + method);
             };
@@ -358,7 +361,7 @@ final class AgentTest {
         }
 
         /** The receipt of an allocation is its target, and the other action has none. */
-        private Effect<Object> request(String kind, Action<?, ?> action, Object target) {
+        private Effect<?> request(String kind, Action<?, ?> action, Object target) {
             String json = Json.write(target, action.target());
             boolean empty = action.receipt() == Void.class;
             asked.add(kind + " " + action.name() + " " + json);
@@ -368,7 +371,8 @@ final class AgentTest {
                     .setTarget(json)
                     .setAnswer(Answer.newBuilder().setResult(empty ? "null" : json))
                     .build());
-            return () -> empty ? null : target;
+            receipts.add(empty ? null : target);
+            return new Session.Requested<>(host, action.receipt(), receipts.size() - 1);
         }
     }
 }

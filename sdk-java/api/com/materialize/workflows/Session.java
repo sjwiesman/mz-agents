@@ -752,7 +752,7 @@ final class Session {
         }
 
         @Override
-        public <I, R> Effect<R> call(Observable<I, R> observable, I input) {
+        public <I, R> Effect<R> observe(Observable<I, R> observable, I input) {
             usable();
             declared(observable);
             String arguments = Json.writeArguments(input, observable.input());
@@ -874,9 +874,7 @@ final class Session {
         @Override
         public String observe(String name, String arguments) throws EffectRefusedException, EffectUnknownException {
             usable();
-            Resume answer = await(question(name, arguments));
-            check(answer);
-            return answer.getResults(0);
+            return result(question(name, arguments));
         }
 
         /** Registers a question and returns its handle. The core asks it in the first wait for the handle. */
@@ -890,6 +888,18 @@ final class Session {
             usable();
             var wait = Wait.newBuilder().setToken(token).addHandles(handle);
             return request(this, Input.newBuilder().setWait(wait).build());
+        }
+
+        /** Waits for one request and returns the JSON of its result. */
+        private String result(long handle) throws EffectRefusedException, EffectUnknownException {
+            Resume answer = await(handle);
+            check(answer);
+            return answer.getResults(0);
+        }
+
+        @Override
+        public <R> R await(long handle, Class<R> receipt) throws EffectRefusedException, EffectUnknownException {
+            return Json.read(result(handle), receipt);
         }
 
         private static void check(Resume answer) throws EffectRefusedException, EffectUnknownException {
@@ -950,11 +960,10 @@ final class Session {
         }
 
         @Override
-        public <R> Optional<Effect.Outcome<R>> outcome(Effect<R> effect) {
-            Requested<R> request = own(effect);
-            Answer answer = inspect(request.handle());
+        public <R> Optional<Effect.Outcome<R>> outcome(long handle, Class<R> receipt) {
+            Answer answer = inspect(handle);
             return switch (answer.getTerminalCase()) {
-                case RESULT -> Optional.of(new Effect.Returned<>(Json.read(answer.getResult(), request.receipt())));
+                case RESULT -> Optional.of(new Effect.Returned<>(Json.read(answer.getResult(), receipt)));
                 case REFUSAL -> Optional.of(new Effect.Refused<>(answer.getRefusal()));
                 case UNKNOWN -> Optional.of(new Effect.Unknown<>(answer.getUnknown()));
                 case TERMINAL_NOT_SET -> Optional.empty();
@@ -962,7 +971,7 @@ final class Session {
         }
 
         private <R> Requested<R> own(Effect<R> effect) {
-            if (effect instanceof Requested<R> request && request.context() == this) {
+            if (effect instanceof Requested<R> request && request.host() == this) {
                 return request;
             }
             throw new IllegalArgumentException("an effect belongs to the invocation that asked for it");
@@ -986,11 +995,19 @@ final class Session {
         }
     }
 
-    /** A request under the handle that the core gave it. The core remembers the outcome for a repeated await. */
-    private record Requested<R>(Context context, Class<R> receipt, long handle) implements Effect<R> {
+    /**
+     * A request under the handle that the core gave it. The core remembers the outcome for a repeated await.
+     * It also rejects a handle whose invocation is not in control.
+     */
+    record Requested<R>(Host host, Class<R> receipt, long handle) implements Effect<R> {
         @Override
         public R await() throws EffectRefusedException, EffectUnknownException {
-            return context.<R>awaitAll(List.of(this)).getFirst();
+            return host.await(handle, receipt);
+        }
+
+        @Override
+        public Optional<Outcome<R>> outcome() {
+            return host.outcome(handle, receipt);
         }
     }
 }

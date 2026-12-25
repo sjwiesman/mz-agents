@@ -21,6 +21,8 @@ final class CompileTest {
     private static final String INCOMPATIBLE = "compiler.err.prob.found.req";
     private static final String ABSENT = "compiler.err.cant.resolve.location.args";
 
+    private static final String SEALED = "compiler.err.cant.inherit.from.sealed";
+
     private static final String CONSUMER = """
             package consumer;
 
@@ -42,6 +44,11 @@ final class CompileTest {
                                 .key(Key.field("invoiceId"))
                                 .timeout(Duration.ofSeconds(10))
                                 .build();
+
+                static final Observable<String, Long> EXCHANGE_RATE =
+                        Observable.builder("exchange_rate", String.class, Long.class).build();
+
+                /* member */
 
                 interface Payments {
                     PaymentReceipt charge(ActionContext request, Payment payment) throws IOException, EffectRefusedException;
@@ -102,6 +109,12 @@ final class CompileTest {
         accepts(tests, "a wait for different receipts", "run",
                 "var truck = ctx.commit(BOOK, order); var paid = ctx.commit(CHARGE, payment); "
                         + "ctx.awaitAll(List.of(truck, paid)); String number = truck.await();");
+        accepts(tests, "an observation", "run", "long cents = ctx.observe(EXCHANGE_RATE, \"EUR\").await();");
+        accepts(tests, "a switch over an outcome", "run",
+                "String how = switch (ctx.commit(BOOK, order).outcome().orElseThrow()) { "
+                        + "case Effect.Returned<String>(var truck) -> truck; "
+                        + "case Effect.Refused<String>(var reason) -> reason; "
+                        + "case Effect.Unknown<String>(var reason) -> reason; };");
         accepts(tests, "a decision bound with its rules", "bind",
                 "app.bind(CLAIM).rules(order -> List.of(TRUCKS.take(\"all\", order.boxes()))).handle(Consumer::decide);");
         accepts(tests, "a proposal with a review", "decide",
@@ -114,6 +127,7 @@ final class CompileTest {
 
         rejects(tests, "a commit in a decision", "decide", "ctx.commit(BOOK, order);", ABSENT);
         rejects(tests, "a call in a decision", "decide", "ctx.call(QUOTE, order);", ABSENT);
+        rejects(tests, "an observation in a decision", "decide", "ctx.observe(EXCHANGE_RATE, \"EUR\");", ABSENT);
         rejects(tests, "the clock in a decision", "decide", "ctx.readAt();", ABSENT);
         rejects(tests, "a sleep in a decision", "decide", "ctx.sleepUntil(java.time.Instant.EPOCH);", ABSENT);
         rejects(tests, "another result of the wrong type", "decide", "Proposal.of(\"won\").otherwise(1L);", INCOMPATIBLE);
@@ -129,6 +143,19 @@ final class CompileTest {
         rejects(tests, "a receipt used as another type", "run",
                 "String id = ctx.commit(CHARGE, payment).await();", INCOMPATIBLE);
         rejects(tests, "a call with the wrong input", "run", "ctx.call(QUOTE, payment);", MISMATCH);
+        rejects(tests, "a call of an observable", "run", "ctx.call(EXCHANGE_RATE, \"EUR\");", MISMATCH);
+        rejects(tests, "an observation of a compute", "run", "ctx.observe(QUOTE, order);", MISMATCH);
+        rejects(tests, "an observation with the wrong question", "run",
+                "ctx.observe(EXCHANGE_RATE, order);", MISMATCH);
+        rejects(tests, "an outcome asked of the context", "run", "ctx.outcome(ctx.commit(BOOK, order));", ABSENT);
+        rejects(tests, "an outcome used as another type", "run",
+                "java.util.Optional<Effect.Outcome<String>> how = ctx.commit(CHARGE, payment).outcome();",
+                INCOMPATIBLE);
+        rejects(tests, "a lambda as an effect", "run", "Effect<String> fake = () -> \"invented\";", INCOMPATIBLE);
+        rejects(tests, "a class as an effect", "member",
+                "static final class Fake implements Effect<String> { public String await() { return \"\"; } "
+                        + "public java.util.Optional<Outcome<String>> outcome() { return java.util.Optional.empty(); } }",
+                SEALED);
         rejects(tests, "a row used as another type", "run",
                 "Order row = ctx.read(RATES, order.zone()).orElseThrow();", INCOMPATIBLE);
         rejects(tests, "a read of an action", "run", "ctx.read(CHARGE, \"A\");", MISMATCH);
