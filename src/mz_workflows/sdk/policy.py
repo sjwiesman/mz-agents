@@ -22,7 +22,15 @@ class ObservationFailed(Exception):
 
 
 class Retryable(Exception):
-    """The provider definitively refused this attempt without performing a write."""
+    """The service turned this attempt away and did nothing, but may accept a later one.
+
+    Raise it in the handler of an action or an observable, and only if it is certain that nothing
+    happened. After a timeout or a lost connection the service may have done the work, so let those
+    exceptions propagate. A workflow cannot catch it. It stops the runtime, so retry inside the handler
+    first if that can help. A lookup that raises it is asked again.
+
+    The message goes into the operation history, so do not put secrets in it.
+    """
 
 
 @dataclass(frozen=True)

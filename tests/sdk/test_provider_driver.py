@@ -7,9 +7,8 @@ from typing import Annotated, Any
 import pytest
 from pydantic import AfterValidator, BaseModel
 
-from mz_workflows import ActionCtx, App, EffectFailed, Measured, ObservationFailed
+from mz_workflows import ActionCtx, App, EffectFailed, Measured, ObservationFailed, Retryable
 from mz_workflows.sdk import worker
-from mz_workflows.sdk.policy import Retryable
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 
@@ -118,6 +117,66 @@ def test_a_worker_rejects_the_wrong_key_before_running_any_handler(monkeypatch):
     with pytest.raises(ProtocolError, match="key"):
         asyncio.run(worker.serve(app, "ws://test"))
     assert not seen
+
+
+def test_a_worker_starts_its_observables_before_it_connects(monkeypatch):
+    app, seen = App("starts"), []
+
+    @app.observable(start=lambda: seen.append("first"))
+    async def first(key: str) -> str:
+        return key
+
+    @app.observable(start=lambda: seen.append("second"))
+    async def second(key: str) -> str:
+        return key
+
+    def connect(url, **options):
+        seen.append("connect")
+        return Socket([])
+
+    monkeypatch.setattr(worker, "connect", connect)
+    assert app.build_artifact()
+    assert not seen
+    asyncio.run(worker.serve(app, "ws://test"))
+    assert seen == ["first", "second", "connect"]
+
+
+def test_a_failed_start_ends_the_worker_before_it_connects(monkeypatch):
+    app, connected = App("starts"), []
+
+    def start() -> None:
+        raise RuntimeError("no credential")
+
+    @app.observable(start=start)
+    async def ask(key: str) -> str:
+        return key
+
+    monkeypatch.setattr(worker, "connect", lambda url, **options: connected.append(url))
+    with pytest.raises(RuntimeError, match="no credential"):
+        asyncio.run(worker.serve(app, "ws://test"))
+    assert not connected
+
+
+def test_a_start_hook_stays_out_of_the_artifact():
+    def fingerprint(start) -> str:
+        app = App("starts")
+
+        @app.observable(start=start)
+        async def ask(key: str) -> str:
+            return key
+
+        return app.fingerprint
+
+    assert fingerprint(lambda: None) == fingerprint(None)
+
+
+async def begin() -> None: ...
+
+
+@pytest.mark.parametrize("start", [begin, "begin"])
+def test_a_start_hook_is_a_synchronous_function(start):
+    with pytest.raises(ValueError, match="synchronous"):
+        App("starts").observable(start=start)
 
 
 def ends(says: Any, *, observe: bool = False) -> pb.Outcome:

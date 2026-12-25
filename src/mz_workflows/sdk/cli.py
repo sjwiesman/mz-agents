@@ -15,6 +15,17 @@ from mz_workflows.sdk.worker import serve
 from mz_workflows_contracts import application_id
 
 
+def call_budget(text: str) -> int:
+    """The range that serve accepts, checked before the application is imported."""
+    try:
+        calls = int(text)
+    except ValueError:
+        calls = -1
+    if not 0 <= calls <= 1024:
+        raise argparse.ArgumentTypeError(f"expected a number from 0 to 1024, not {text}")
+    return calls
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="mz-workflows-sdk")
     target = argparse.ArgumentParser(add_help=False)
@@ -28,6 +39,13 @@ def main() -> None:
         default="ws://127.0.0.1:8888/connect",
         help="The address that mz-workflows run printed (default: %(default)s)",
     )
+    command.add_argument(
+        "--call-budget",
+        type=call_budget,
+        default=128,
+        metavar="CALLS",
+        help="The nested calls without a stored answer that one job can run, from 0 to 1024 (default: %(default)s)",
+    )
     opts = parser.parse_args()
     # A console script has its own directory on the import path, where python -m has the working directory.
     sys.path.insert(0, os.getcwd())
@@ -36,7 +54,7 @@ def main() -> None:
     if not isinstance(app, App):
         parser.error("expected an App")
     if opts.command == "serve":
-        asyncio.run(serve(app, opts.connect))
+        asyncio.run(serve(app, opts.connect, batch_size=opts.call_budget))
         return
     try:
         raw = app.build_artifact()

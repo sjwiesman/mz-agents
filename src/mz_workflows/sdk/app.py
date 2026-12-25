@@ -713,6 +713,7 @@ class App:
         timeout: timedelta = DEFAULT_TIMEOUT,
         rules: Callable[..., Iterable[Rule]] | None = None,
         place: Place | None = None,
+        start: Callable[[], None] | None = None,
     ) -> Observe:
         """Register a call to a service that only reads. Use app.action for anything that writes.
 
@@ -739,12 +740,17 @@ class App:
             rules: Takes the arguments of the call and yields rules. The call waits until all of them
                 pass. require is an error here, so use wait_for.
             place: Its place in line while it waits.
+            start: A synchronous function that prepares the client, so that a missing credential fails
+                at once. Each worker calls it before it connects, so it can run more than once. What it
+                raises ends the worker. Building the artifact does not call it.
         """
         policy = RuleSet.of(rules, place)
         ttl_ms = None if ttl is None else milliseconds(ttl, minimum=1)
         timeout_ms = milliseconds(timeout, minimum=1)
         if not version:
             raise ValueError("observations require a version")
+        if start is not None and (not callable(start) or inspect.iscoroutinefunction(start)):
+            raise ValueError("start must be a synchronous function")
 
         def register(body) -> Observable:
             name = body.__name__
@@ -765,6 +771,7 @@ class App:
                 ttl_ms,
                 timeout_ms,
                 policy,
+                start,
             )
             self.observables[name] = obs
             return obs
