@@ -16,6 +16,7 @@ from mz_workflows_contracts.protocol.session import ProtocolError, decode
 from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.evidence import Policy
+from mz_workflows_runtime.inputs import ReadResult, UseResult
 from tests.contracts.vectors import application
 from tests.protocol import fixtures, vectors
 from tests.protocol.relay import Relay, terminal
@@ -131,7 +132,10 @@ def test_unknown_absent_and_present_null() -> None:
     )
     asyncio.run(relay.run())
     assert relay.facts[-1].end.result == "true"
-    assert relay.values("read") == [(0, "a.v", "missing", "", 0), (1, "a.v", "present", '{"qty":null}', 0)]
+    assert relay.values("read") == [
+        (0, "a.v", "missing", ReadResult.MISSING()),
+        (1, "a.v", "present", ReadResult.PRESENT('{"qty":null}')),
+    ]
 
 
 def test_nested_helpers_cannot_declare_writes() -> None:
@@ -184,7 +188,7 @@ def test_suspension_evidence():
     relay = Relay(app, invoke, epoch=42)
     asyncio.run(relay.run())
     assert [intent.request.key for intent in relay.values("intent")] == ["same"]
-    assert relay.values("use") == [((1, 1), (1, 0, "", 0, ""))]
+    assert relay.values("use") == [((1, 1), (1, 0, UseResult.UNANSWERED()))]
     assert relay.facts[-1].end.suspended
     assert list(relay.facts[1].fetch.effects) == [1]
     for bad in (
@@ -321,6 +325,6 @@ def test_limits_and_backpressure():
         with pytest.raises(ProtocolError, match="too many"):
             await stream.emit("read", ())
         with pytest.raises(ProtocolError, match="data limit"):
-            await Relay(app, invoke).stream.emit("read", "x" * ((8 << 20) + 1))
+            await Relay(app, invoke).stream.emit("read", (), "x" * (8 << 20))
 
     asyncio.run(run())

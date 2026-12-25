@@ -25,30 +25,30 @@ struct WireRequest = { kind: int, name: Text, key: Text, target: Text, update: i
 -- 2. Supply prevalidated ticket rows.
 --
 --   replies       3 -> (quote,A17)
---   final_reads   3 -> ((prices,West), missing bit)
+--   final_reads   3 -> ((prices,West), Present $4)
 --
 -- A permanent ticket also carries a proposal, positioned page results,
 -- rules and review alternatives. These feed guards and admission
 -- without manufacturing an EndSite for each test case.
 let wire_replies = input "replies" : (Ticket, Owner);
-let wire_final_reads = input "final_reads" : (Ticket, (RowKey, int));
+let wire_final_reads = input "final_reads" : (Ticket, (RowKey, ReadResult));
 let wire_proposals = input "proposals" : (Ticket, Proposal);
 let wire_results = input "results" : (Ticket, (int, Json));
 let wire_decision_rules = input "decision_rules" : (Ticket, Policy);
 let wire_branches = input "branches" : (Ticket, (Text, Json));
 
--- Graph tests supply individual answers and read positions. A call cites a
+-- Graph tests supply how each call ended and what it read at each position. A call cites a
 -- handle. Resolve it either through a cached reference or through the local
 -- question-to-handle relation. A step marks the caller separately.
-let wire_returns = input "returns" : (Ticket, (Question, NodeInput));
-let wire_evidence = input "evidence" : (Ticket, (Question, ReadInput));
+let wire_returns = input "returns" : (Ticket, (Question, CallEnd));
+let wire_evidence = input "evidence" : (Ticket, (Question, Read));
 let wire_references = input "references" : ((Ticket, Text), Reference);
 let wire_local_handles = input "local_handles" : ((Ticket, Question), Text);
 let wire_calls = input "calls" : (Ticket, (Question, EdgeInput));
 let wire_step_requests = input "step_requests" : ((Ticket, Question), ());
 
--- A declaration and a use have different positions. Keep operation IDs on
--- the uses. Attach acquisition evidence, provider counts and rules to the
+-- A declaration and a use have different positions. An intent already says
+-- what its caller expects. Keep operation IDs on the uses. Attach acquisition evidence, provider counts and rules to the
 -- question whose proof will replace them.
 let wire_receipt_uses = input "receipt_uses" : ((Ticket, Question, int), (int, Text));
 let wire_intents = input "intents" : (Ticket, (Question, WireIntent));
@@ -59,11 +59,11 @@ let wire_rules = input "rules" : (Ticket, (Question, RuleInput));
 -- 3. What does the harness observe?
 --
 -- Return the exact assignment independently of a proposed write. For an
--- evaluation, assigned carries the owner and question. For a service, the
+-- evaluation, assigned carries the owner and invocation. For a service, the
 -- empty workflow field lets tests recognize the resource in the same shape.
 let wire_done = input "done" : (AssignmentId, ()) ;
-output "assigned" = assigned | map((id, (job, call)) ->
-    (id, (job match (Service (r -> ("", r)), Evaluate (owner -> owner)), call)));
+output "assigned" = assigned | map((id, (job, invocation)) ->
+    (id, (job match (Service (r -> ("", r)), Evaluate (owner -> owner)), invocation)));
 
 --   delivery   assignment -> (operation, resource, original offer, bound)
 --

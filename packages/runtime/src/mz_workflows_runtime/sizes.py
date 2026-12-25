@@ -1,0 +1,45 @@
+"""Count what an assignment stages against the limits in docs/protocol.md.
+
+    fact        fixed    texts
+    read        16       orders, A17 and the row that the worker got
+    use         40       the operation, and the receipt if the workflow acquired it
+
+A size says what a fact means and not how DDIR stores it. A worker sees which replies are too large, so a
+new variant, field or packed name must leave every number here as it is.
+"""
+
+from collections.abc import Iterable
+
+from .rules import Compiled
+
+# One staged fact, and everything that one assignment stages.
+MAX_FACT, MAX_STAGED = 8 << 20, 64 << 20
+
+# What each fact counts before its texts. The table in docs/protocol.md has the texts.
+FIXED = {
+    "link": 16,
+    "hit": 0,
+    "read": 16,
+    "reread": 16,
+    "intent": 40,
+    "reverse": 16,
+    "stock": 0,
+    "use": 40,
+    "observation": 56,
+    "hidden": 24,
+    "rule": 24,
+    "proposal": 56,
+    "item": 8,
+    "branch": 0,
+    "end": 32,
+}
+RULE_TERM = 32
+
+
+def text_size(texts: Iterable[str]) -> int:
+    return sum(len(text.encode()) for text in texts)
+
+
+def policy_size(policy: Compiled) -> int:
+    """The terms of a request's rules. Each has a balance or a value, an event, and a rate or an allocation's pool."""
+    return sum(RULE_TERM + text_size((term.name, term.event, term.rate)) for term in policy.terms)

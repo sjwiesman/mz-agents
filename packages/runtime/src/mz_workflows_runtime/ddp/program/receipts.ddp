@@ -26,13 +26,7 @@
 --   Consumed   an action operation ID or an observation outcome was used
 --
 -- Two actions returning identical bytes can be different operations.
--- An observation instead depends on its outcome, including the refusal tag.
---
---   Success   the provider did it, or the engine set it aside
---   Refusal   the provider says that it did not happen and will not
---   Unfit     a rule failed. A commit is over. A hold is tried again
---   Unknown   it may have happened. doubts.ddp waits for somebody to find out
-enum Outcome = Success Json | Refusal Text | Unfit Text | Unknown Text;
+-- An observation instead depends on its Outcome, including the refusal tag.
 enum Evidence = Applied Text | Observed Outcome;
 enum Expectation = Declared | Waiting | Consumed Evidence;
 
@@ -48,11 +42,14 @@ enum Operation = Observe | Maintain | Commit | Promote | Undo | Sample | Lookup;
 struct Request = { kind: Operation, name: Text, key: Text, target: Text, update: int, delay: Millis };
 struct Intent = { position: int, resource: Text, request: Request, expectation: Expectation };
 
+-- Intake sends the same thing in terms of the worker's declaration. The kind is
+-- still a number and the capability is missing. Part 3 below adds both.
+struct WireIntent = { position: int, resource: Text, request: DeclarationInput, expectation: Expectation };
+
 -- The runtime code forwarding worker facts is the relay. It supplies
 -- the trusted resource and target. Deployment supplies capabilities,
 -- the permitted operations keyed by (is observation, name). The time
--- to live (ttl) limits reuse. A missing observation has tag 0, a value
--- 1 and a refusal 2, including an empty refusal string.
+-- to live (ttl) limits reuse.
 struct Capability = { update: int, ttl: Millis };
 let capabilities = input "capabilities" : ((int, Text), Capability);
 
@@ -78,8 +75,8 @@ let untouched = declarations(k, v) * !earliest(k, _) |- (k, v);
 -- consumed_inputs retains the declaration key for this join but writes the
 -- use position into the payload. A declaration can exist for a long time
 -- before its answer affects the caller's control flow.
-let consumed_inputs = declarations | join(earliest, (k, ((_, r, req, wait, _, _), (pos, op))) ->
-    (k, (pos, r, req, wait, op, 0)));
+let consumed_inputs = declarations | join(earliest, (k, (d : WireIntent, (position, op))) ->
+    (k, WireIntent { position, resource = d.resource, request = d.request, expectation = op inject Applied inject Consumed }));
 
 -- Ordinary commits can adopt a compatible hold immediately. Give them zero
 -- promotion delay. A saga is a sequence of actions with registered ways
@@ -89,46 +86,40 @@ let consumed_inputs = declarations | join(earliest, (k, ((_, r, req, wait, _, _)
 let sagas = input "sagas" : (Text, ());
 let incoming = untouched + consumed_inputs
     | map(((t, q, _), v) -> (t, (q, v)));
-let commitments = incoming(t, ((fn, args), (pos, r, (2, name, key, target, delay), wait, v, tag)))
-    * !sagas(fn, _) |- (t, ((fn, args), (pos, r, (2, name, key, target, delay), wait, v, tag)));
+let by_function = incoming | map((t, (q : Question, v)) ->
+    (q match (Root (fn -> fn), Helper ((fn, _) -> fn)), (t, q, v)));
+let commitments = by_function(fn, (t, q, (pos, r, (2, name, key, target, delay), e)))
+    * !sagas(fn, _) |- (t, (q, (pos, r, (2, name, key, target, delay), e)));
 
 --   incoming      ticket -> (question, declaration or use)
+--   by_function   the same requests by the function that made them
 --   commitments   commits whose function is absent from sagas
 --   adopt         those same requests with immediate adoption enabled
 --
 -- The subtraction below removes the old terms before adding their
 -- replacement. Each declaration contributes one intent either way.
-let adopt = commitments | map((t, (q, (pos, r, (kind, name, key, target, _), wait, v, tag))) ->
-    (t, (q, (pos, r, (kind, name, key, target, 0), wait, v, tag))));
+let adopt = commitments | map((t, (q, (pos, r, (kind, name, key, target, _), e))) ->
+    (t, (q, (pos, r, (kind, name, key, target, 0), e))));
 
--- 3. Recover a typed Intent.
+-- 3. Complete the request.
 --
--- Move the capability lookup ahead of construction. For an observation,
--- the tag tells us whether an outcome exists. For an action, nonempty
--- operation bytes prove use. Without either, awaited distinguishes a wait
--- from a declaration that let the worker continue.
+-- Intake already says what the caller expects. The capability adds how an
+-- action accepts a new target and how long an observation lasts. Only an
+-- observation has a time to live of its own. An action keeps the promotion
+-- delay from its declaration.
 --
---   observed tag   expected bytes   awaited   resulting expectation
---        2              empty           0       Consumed(Observed(Refusal))
---        0              empty           1       Waiting
---        0              empty           0       Declared
---
--- The last two lines use unanswered. A consumed action instead has a
--- nonempty operation ID even when its returned JSON value is null.
+--   incoming                    capability   intent
+--   (3, X, hold, Consumed)      (1, -1)      update 1, delay from the hold
+--   (4, Y, observe, Waiting)    (0, 20)      update 0, delay 20
 let intents = incoming - commitments + adopt
-    | map((t, (q, (position, resource, (kind, name, key, target, delay), awaited, expected, observed))) ->
-        (((kind, 0) eq, name), (t, q, position, resource, kind, key, target, delay, awaited, expected, observed)))
-    | join(capabilities, ((observe, name), ((t, q, position, resource, kind, key, target, promotion, awaited, expected, observed),
-        (update, ttl))) ->
+    | map((t, (q, (position, resource, (kind, name, key, target, delay), expectation))) ->
+        (((kind, 0) eq, name), (t, q, position, resource, kind, key, target, delay, expectation)))
+    | join(capabilities, ((observe, name), ((t, q, position, resource, kind, key, target, promotion, expectation), (update, ttl))) ->
         let delay = (observe, ttl, promotion) select in
-        let observation = ((observed, 1) eq, expected inject Success, expected inject Refusal) select in
-        let evidence = (observe, observation inject Observed, expected inject Applied) select in
-        let present = (observe, observed, expected len) select in
-        let unanswered = (awaited, () inject Waiting, () inject Declared) select in
         (t, (q, Intent {
             position, resource,
             request = Request { kind = ((), kind) branch Operation, name, key, target, update, delay },
-            expectation = (present, evidence inject Consumed, unanswered) select
+            expectation
         })));
 
 --   uses            NodeKey -> Intent

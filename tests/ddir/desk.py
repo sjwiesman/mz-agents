@@ -10,19 +10,19 @@ from mz_workflows_runtime.inputs import (
     COMMIT,
     MAINTAIN,
     UNDO,
+    CallEnd,
     DeclarationInput,
-    Intent,
-    NodeInput,
     ProviderReply,
     Question,
+    ReadResult,
     RuleInput,
 )
 from mz_workflows_runtime.rules import fact
 from mz_workflows_runtime.server import pulse, server
-from tests.ddir.programs import INPUTS, program
+from tests.ddir.programs import INPUTS, WireIntent, program
 from tests.rules import allocation_policy, call_policy, decision_policy
 
-ROOT = Question("claim", "")
+ROOT = Question.ROOT("claim")
 PROBES = """
 output "balances_now" = opening | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n));
 output "granted_now" = (paid_entries | map((_, e : Entry) -> (e.key.key, ()))) + (local_wins | map((r, _) -> (r, ())));
@@ -90,8 +90,10 @@ class Desk:
         accept, *release = review or ("",)
         if name not in self.proposed:
             self.appear(name, page)
-        for key, missing in [*((key, 0) for key in reads), *((("@book", key), 1) for key in absent)]:
-            self.pulse("final_reads", ticket, (key, missing))
+        for key in reads:
+            self.pulse("final_reads", ticket, (key, ReadResult.PRESENT("1")))
+        for key in absent:
+            self.pulse("final_reads", ticket, (("@book", key), ReadResult.MISSING()))
         self.pulse("done", (99, ticket), ())
         self.pulse("replies", ticket, ("review" if page else "book", name))
         terms = ("votes", accept, "{}") if review else ("", "", "")
@@ -153,9 +155,9 @@ class Desk:
             self.owners.add(name)
             self.pending.append(("rows", Update(("orders", name), "1")))
         self.pulse("replies", ticket, ("claim", name))
-        self.pulse("returns", ticket, (ROOT, NodeInput("1", 0, 0)))
+        self.pulse("returns", ticket, (ROOT, CallEnd.RETURNED("1")))
         self.pulse(
-            "intents", ticket, (ROOT, Intent(0, resource, DeclarationInput(kind, action, resource, target, -1), 0, ""))
+            "intents", ticket, (ROOT, WireIntent(0, resource, DeclarationInput(kind, action, resource, target, -1)))
         )
         return ticket
 

@@ -5,7 +5,8 @@ import asyncio
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.codec import Update, checked
 from mz_workflows_runtime.deployment import registration
-from mz_workflows_runtime.engine import ASSIGNMENT, EVALUATION, INPUTS, program
+from mz_workflows_runtime.engine import ASSIGNMENT, INPUTS, program
+from mz_workflows_runtime.inputs import AssignmentId, Evaluation
 from mz_workflows_runtime.server import pulse, server
 from scripts.measure_stream import DEPLOYED, OWNER, app, record
 from tests.protocol.relay import Relay
@@ -20,11 +21,11 @@ def test_the_benchmark_follows_the_engine():
             await db.advance([*registration(DEPLOYED), ("slots", Update(1)), ("rows", driver)])
             while assigned := await db.peek("evaluate", db.epoch):
                 [row] = assigned
-                _, epoch = checked(ASSIGNMENT, row.key)
-                owner, (fn, args) = checked(EVALUATION, row.value)
-                found.append((fn, args))
+                job = Evaluation.assigned(AssignmentId(*checked(ASSIGNMENT, row.key)), row.value)
+                found.append((job.fn, job.args))
                 assert len(found) <= len(expected), found
-                relay = Relay(app, pb.Invoke(fn=fn, owner=":".join(owner), args=args), epoch=epoch, db=db)
+                invoke = pb.Invoke(fn=job.fn, owner=":".join(job.owner), args=job.args)
+                relay = Relay(app, invoke, epoch=job.id.epoch, db=db)
                 finish = await relay.run(2)
                 await db.stage(relay.rows)
                 await db.advance(pulse("finish", finish.id, (1, finish.count), db.epoch + 1))

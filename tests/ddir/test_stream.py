@@ -14,8 +14,18 @@ from mz_workflows_runtime.inputs import (
     DONE,
     MAINTAIN,
     AssignmentId,
+    CallEnd,
     Command,
+    DeclarationInput,
+    DeclarationSite,
+    EndSite,
+    Handle,
+    Invocation,
     ProviderReply,
+    Question,
+    Read,
+    ReadResult,
+    Reason,
     RuleInput,
     Settlement,
     Slot,
@@ -34,7 +44,16 @@ output "edges_at" = current_links | map((n, e : Edge) -> (n, e.position));
 )
 
 
-async def rejected(relay):
+ROOT, CHILD = Handle.ROOT_HANDLE(), Handle.CHILD_HANDLE("1")
+QUOTE, PRICE = Question.ROOT("quote"), Question.HELPER(("price", '["West"]'))
+
+
+def reasons(rows):
+    """The rules that a rejected reply broke, by ticket."""
+    return {(row.key, Reason.of(row.value[0])) for row in rows}
+
+
+async def rejected(relay, *expected):
     job = relay.job
     driver = relay.app.functions[job.fn].driver
     async with server(PROBE, INPUTS) as db:
@@ -48,7 +67,7 @@ async def rejected(relay):
         assert await db.peek("evaluate", 1)
         await db.stage(relay.rows)
         await db.advance(pulse("finish", job.id, (1, len(relay.rows)), 2))
-        assert await db.peek("invalid", 2) == [Update(1)]
+        assert reasons(await db.peek("invalid", 2)) == {(1, reason) for reason in expected}
         assert not await db.peek("live", 2)
         assert not await db.peek("service", 2)
         assert not await db.peek("bindings", 2)
@@ -62,7 +81,8 @@ def test_duplicate_finish_does_not_double_publish():
             await start(db)
             await db.stage(example())
             await db.advance([*pulse("finish", (1, 10), (1, 5), 11), *pulse("finish", (1, 10), (2, 5), 11)])
-            assert {r.key for r in await db.peek("invalid", 11)} == {1, 2}
+            duplicate = Reason.DUPLICATE_FINISH
+            assert reasons(await db.peek("invalid", 11)) == {(1, duplicate), (2, duplicate)}
             assert not await db.peek("live", 11)
 
     asyncio.run(run())
@@ -70,11 +90,11 @@ def test_duplicate_finish_does_not_double_publish():
 
 def example():
     rows = [
-        ("link", "", (0, "1", 0)),
-        ("read", "1", (0, "prices", "West", "4", 0)),
-        ("end", "1", (("price", '["West"]'), ("4", 0, 0), 1, 0)),
-        ("link", "", (1, "1", 0)),
-        ("end", "", (("quote", ""), ("8", 0, 0), 2, 0)),
+        ("link", ROOT, (0, "1", 0)),
+        ("read", CHILD, Read(0, "prices", "West", ReadResult.PRESENT("4"))),
+        ("end", CHILD, EndSite(PRICE, CallEnd.RETURNED("4"), 1)),
+        ("link", ROOT, (1, "1", 0)),
+        ("end", ROOT, EndSite(QUOTE, CallEnd.RETURNED("8"), 2)),
     ]
     return [(name, Update((1, 10), (i, h, v))) for i, (name, h, v) in enumerate(rows, 1)]
 
@@ -89,7 +109,7 @@ async def start(db):
         ],
         10,
     )
-    assert await db.peek("evaluate", 10) == [Update((1, 10), (("quote", "A"), ("quote", "1")))]
+    assert await db.peek("evaluate", 10) == [Update((1, 10), (("quote", "A"), Invocation.RUN_WORKFLOW("1")))]
 
 
 @pytest.mark.parametrize("split,edit", [(False, False), (True, False), (True, True)])
@@ -121,8 +141,20 @@ def test_atomic_finish(split, edit):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("damage", ["duplicate", "hole", "cycle", "orphan", "wrong root", "forged", "read", "conflict"])
-def test_bad_stream(damage):
+@pytest.mark.parametrize(
+    "damage, reason",
+    [
+        ("duplicate", Reason.DUPLICATE_FACT),
+        ("hole", Reason.FACT_OUT_OF_RANGE),
+        ("cycle", Reason.UNFINISHED_CALL),
+        ("orphan", Reason.UNATTACHED_CALL),
+        ("wrong root", Reason.WRONG_ROOT),
+        ("forged", Reason.UNKNOWN_CALL),
+        ("read", Reason.UNKNOWN_READ),
+        ("conflict", Reason.CONFLICTING_ANSWERS),
+    ],
+)
+def test_bad_stream(damage, reason):
     async def run():
         rows = example()
         match damage:
@@ -131,28 +163,33 @@ def test_bad_stream(damage):
             case "hole":
                 rows.pop(1)
             case "cycle":
-                rows[0] = ("link", Update((1, 10), (1, "", (0, "", 0))))
+                rows[0] = ("link", Update((1, 10), (1, CHILD, (0, "1", 0))))
             case "orphan":
-                rows.append(("end", Update((1, 10), (6, "x", (("unused", "[]"), ("1", 0, 0), 0, 0)))))
+                unused = EndSite(Question.HELPER(("unused", "[]")), CallEnd.RETURNED("1"), 0)
+                rows.append(("end", Update((1, 10), (6, Handle.CHILD_HANDLE("x"), unused))))
             case "wrong root":
-                rows[-1] = ("end", Update((1, 10), (5, "", (("other", ""), ("8", 0, 0), 2, 0))))
+                rows[-1] = (
+                    "end",
+                    Update((1, 10), (5, ROOT, EndSite(Question.ROOT("other"), CallEnd.RETURNED("8"), 2))),
+                )
             case "forged":
-                rows[3] = ("link", Update((1, 10), (4, "", (1, "fake", 0))))
+                rows[3] = ("link", Update((1, 10), (4, ROOT, (1, "fake", 0))))
             case "read":
-                rows[3] = ("reread", Update((1, 10), (4, "", (1, 0))))
+                rows[3] = ("reread", Update((1, 10), (4, ROOT, (1, 0))))
             case "conflict":
-                rows[3] = ("link", Update((1, 10), (4, "", (1, "2", 1))))
-                rows.insert(4, ("end", Update((1, 10), (5, "2", (("price", '["West"]'), ("5", 0, 0), 0, 0)))))
-                rows[-1] = ("end", Update((1, 10), (6, "", (("quote", ""), ("8", 0, 0), 2, 0))))
+                rows[3] = ("link", Update((1, 10), (4, ROOT, (1, "2", 1))))
+                other = EndSite(PRICE, CallEnd.RETURNED("5"), 0)
+                rows.insert(4, ("end", Update((1, 10), (5, Handle.CHILD_HANDLE("2"), other))))
+                rows[-1] = ("end", Update((1, 10), (6, ROOT, EndSite(QUOTE, CallEnd.RETURNED("8"), 2))))
         async with server(PROBE, INPUTS) as db:
             await start(db)
             await db.stage(rows)
             await db.advance(pulse("finish", (1, 10), (1, len(rows)), 12), 12)
-            assert await db.peek("invalid", 12) == [Update(1)]
+            assert (1, reason) in reasons(await db.peek("invalid", 12))
             assert not await db.peek("live", 12)
             assert not await db.peek("edges_at", 12)
             # Rejection releases the only slot. The retry gets a new read pin.
-            assert await db.peek("evaluate", 12) == [Update((1, 12), (("quote", "A"), ("quote", "1")))]
+            assert await db.peek("evaluate", 12) == [Update((1, 12), (("quote", "A"), Invocation.RUN_WORKFLOW("1")))]
             await db.advance()
             assert not await db.peek("pending_rows", 13)
 
@@ -176,7 +213,7 @@ def test_blocked_final_cannot_supply_a_result():
         await relay.stream.batch(pb.Batch(first=2, facts=[pb.Fact(end=pb.End(final=pb.Final(result="[]")))]))
         await relay.stream.finish(pb.Finish(count=2))
         relay.rows = relay.events.get_nowait().rows
-        await rejected(relay)
+        await rejected(relay, Reason.UNREPORTED_STOP)
 
     asyncio.run(run())
 
@@ -225,7 +262,7 @@ def test_saga_grants_stay_internal_and_reject_duplicate_resources():
         [Update(key, ("op", 1, '"a"', ("purchase", "a")))] if key[-1] == ("purchase", "a") else []
     )
     asyncio.run(relay.run())
-    asyncio.run(rejected(relay))
+    asyncio.run(rejected(relay, Reason.REPEATED_RESOURCE))
 
 
 def test_reject_skipping_an_earned_inverse():
@@ -274,7 +311,7 @@ def test_reject_skipping_an_earned_inverse():
         await relay.exchange(pb.Batch(first=9, facts=[pb.Fact(end=pb.End(suspended=True))]))
         await relay.stream.finish(pb.Finish(count=9))
         relay.rows = relay.events.get_nowait().rows
-        await rejected(relay)
+        await rejected(relay, Reason.SKIPPED_REVERSAL)
 
     asyncio.run(run())
 
@@ -308,7 +345,7 @@ def test_a_pause_needs_an_unknown_outcome(outcome):
         await relay.stream.finish(pb.Finish(count=3))
         relay.rows = relay.events.get_nowait().rows
         if outcome == 0:
-            await rejected(relay)
+            await rejected(relay, Reason.PAUSE_WITHOUT_DOUBT)
             return
         async with server(PROBE, INPUTS) as db:
             await db.advance(
@@ -372,6 +409,7 @@ def test_authorization_stream(withdraw):
             tails = {name: await db.tail(name) for name in ("send", "skip", "transfer")}
             driver = ("orders", "A")
             owner = ("quote", "A")
+            request = DeclarationInput(MAINTAIN, "hold", "A", "4", 10)
             await db.advance(
                 [
                     ("bindings", Update("orders", ("quote", "@quote"))),
@@ -382,8 +420,8 @@ def test_authorization_stream(withdraw):
             )
             await db.stage(
                 [
-                    ("intent", Update((1, 1), (1, "", (0, "stock", (1, "hold", "A", "4", 10), 0, "", 0)))),
-                    ("end", Update((1, 1), (2, "", (("quote", ""), ("4", 0, 0), 1, 0)))),
+                    ("intent", Update((1, 1), (1, ROOT, DeclarationSite(0, "stock", request)))),
+                    ("end", Update((1, 1), (2, ROOT, EndSite(QUOTE, CallEnd.RETURNED("4"), 1)))),
                 ]
             )
             await db.advance(pulse("finish", (1, 1), (1, 2), 2))
@@ -440,12 +478,13 @@ def test_an_estimate_bounds_the_command_until_usage_replaces_it(usage, charged):
                     ("capabilities", Update((0, "hold"), (0, -1))),
                 ]
             )
+            request = DeclarationInput(MAINTAIN, "hold", "A", "4", -1)
             rule = RuleInput.of("stock", MAINTAIN, "4", policy)
             await db.stage(
                 [
-                    ("intent", Update((1, 1), (1, "", (0, "stock", (MAINTAIN, "hold", "A", "4", -1), 0, "", 0)))),
-                    ("rule", Update((1, 1), (2, "", rule))),
-                    ("end", Update((1, 1), (3, "", (("quote", ""), ("4", 0, 0), 1, 0)))),
+                    ("intent", Update((1, 1), (1, ROOT, DeclarationSite(0, "stock", request)))),
+                    ("rule", Update((1, 1), (2, ROOT, rule))),
+                    ("end", Update((1, 1), (3, ROOT, EndSite(QUOTE, CallEnd.RETURNED("4"), 1)))),
                 ]
             )
             await db.advance(pulse("finish", (1, 1), (1, 3), 2))

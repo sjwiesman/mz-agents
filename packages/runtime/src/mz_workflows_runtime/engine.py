@@ -14,6 +14,7 @@ from .bridge import Cut, cuts, publish
 from .codec import Change, Update, checked
 from .deployment import installed, registration
 from .inputs import AssignmentId, Authorize, Command, Evaluation, Service, Slot, Stage, WorkerEvent, changes
+from .invocation import explain
 from .prefix import connect
 from .programs import DEFINITIONS, PARTS, source
 from .providers import COMMAND, deliver, finding, history_row
@@ -89,8 +90,6 @@ TAILS = (
 )
 LOOKUPS = ("blocked", "rows", "reuse", "steps", "receipts")
 ASSIGNMENT = (int, int)
-# The owner, and the function with its arguments.
-EVALUATION = ((str, str), (str, str))
 
 
 def program(workers: int) -> str:
@@ -120,8 +119,7 @@ def dispatch(slots: dict[int, Slot], stamp: int, delta: dict[str, list[Update]])
             if channel == "service":
                 slot.jobs.put_nowait(Service(key))
             else:
-                owner, (fn, args) = checked(EVALUATION, row.value)
-                slot.jobs.put_nowait(Evaluation(key, owner, fn, args))
+                slot.jobs.put_nowait(Evaluation.assigned(key, row.value))
 
 
 class Drain:
@@ -189,9 +187,8 @@ def output_batches(tails: dict[str, Tail], epoch: int):
             by_time[row.time][name].append(row)
     for stamp in sorted(by_time):
         delta = by_time[stamp]
-        for error in delta.pop("invalid", []):
-            if error.diff > 0:
-                raise ProtocolError(f"invalid invocation facts for ticket {error.key} at {stamp}")
+        if rejected := [row for row in delta.pop("invalid", []) if row.diff > 0]:
+            raise ProtocolError(f"invalid invocation facts at {stamp}: {explain(rejected)}")
         yield stamp, delta
 
 

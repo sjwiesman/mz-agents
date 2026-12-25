@@ -102,7 +102,6 @@ let unclaimed = requested(r, v) * !occupied_resources(r, _) |- (r, v);
 -- Keep those facts under the same replacement and reachability rules as
 -- reads. An omitted inverse in a new proof cannot inherit authority from
 -- an older execution of that node.
-struct Acquisition = { operation: Text, target: Json, receipt: Json };
 let compensations = wire_compensations;
 var saved_acquisitions : (NodeKey, (Text, Json, Acquisition));
 let new_acquisitions = compensations | join(owners, (_, ((q, r, v, a), o)) -> ((o, q), (r, v, a)));

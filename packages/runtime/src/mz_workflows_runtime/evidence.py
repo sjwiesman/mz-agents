@@ -11,7 +11,7 @@ from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_contracts.schema_pb2 import Schema
 
-from .inputs import COMMIT, MAINTAIN, OBSERVE, UNDO, DeclarationInput, Intent, StockInput
+from .inputs import COMMIT, MAINTAIN, OBSERVE, UNDO, DeclarationInput, DeclarationSite, StockInput
 from .registry import Deployed
 from .rules import FACT, Compiled
 
@@ -20,7 +20,7 @@ type Policies = list[tuple[int, Compiled | None]]
 
 
 class Binding(NamedTuple):
-    intent: Intent
+    intent: DeclarationSite
     policies: Policies
     stock: list[StockInput]
 
@@ -119,7 +119,7 @@ class Policy:
             for sampled in sorted({term.name for term in terms if term.part == FACT and term.name.startswith("@")}):
                 pool, _, part = sampled[1:].partition("/")
                 stock.append(StockInput(name, declaration.payload, pool, part, applied))
-        return Binding(Intent(pos, name, request, 0, ""), policies, stock)
+        return Binding(DeclarationSite(pos, name, request), policies, stock)
 
     def policies(self, declaration: pb.Declaration, kind: int) -> Policies:
         """A hold brings the rules for releasing it, because the release can outlive the workflow.

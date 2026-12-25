@@ -5,7 +5,10 @@ winning values as well as versions. The guards run the installed resolver by its
 """
 
 from pathlib import Path
+from typing import NamedTuple
 
+from mz_workflows_runtime.codec import Tagged
+from mz_workflows_runtime.inputs import DeclarationInput, Invocation, Variant
 from mz_workflows_runtime.programs import DEFINITIONS, PARTS, source
 
 ROOT = Path(__file__).parent
@@ -56,6 +59,28 @@ INPUTS = (
     "stock",
     "tracked",
 )
+
+
+class Evidence(Variant):
+    APPLIED, OBSERVED = range(2)
+
+
+class Expectation(Variant):
+    DECLARED, WAITING, CONSUMED = range(3)
+
+
+class WireIntent(NamedTuple):
+    """A request as intake passes it on. Only the direct program reads one from outside."""
+
+    position: int
+    resource: str
+    request: DeclarationInput
+    expectation: Tagged = Expectation.DECLARED()
+
+
+def service(resource: str):
+    """How the direct program shows a call that got a worker, where an evaluation has its owner and invocation."""
+    return ("", resource), Invocation.RUN_HELPER(("", resource))
 
 
 def program(workers: int):

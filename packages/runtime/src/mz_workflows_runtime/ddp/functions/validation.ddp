@@ -2,31 +2,118 @@
 --
 -- A ticket identifies the reply within a batch. A handle names an
 -- occurrence of a call inside it. Every position below belongs to one
--- such call. The empty handle denotes the root.
-type Occurrence = (Ticket, Text);
+-- such call. The root is the outermost call and has a handle of its own.
+-- The relay is the part of the runtime that forwards worker facts. It
+-- numbers every child that runs.
+--
+--   variant       lane   payload      sent as
+--   RootHandle       0   ()           inject(0,tuple())
+--   ChildHandle      1   name of it   inject(1,list(53)) for child 5
+enum Handle = RootHandle | ChildHandle Text;
+type Occurrence = (Ticket, Handle);
 
--- A call can finish with a result or suspend while it waits for data.
--- EndSite gives its question and the number of positions used. A link
--- names a child and the first position that cited that child.
-struct NodeInput = { result: Text, deadline: Millis, gap: int };
--- The step is 1 if the call waits for its last child to be frozen, and 2 if it
--- stops because an outcome it read is unknown.
-struct EndSite = { question: Question, node: NodeInput, size: int, step: int };
+-- Why did a call end?
+--
+-- The worker chooses one of these. Keep the choice until the whole reply is
+-- checked. Only then does nodes.ddp derive the saved result from it.
+--
+--   variant     lane   payload    meaning
+--   Returned       0   JSON       an ordinary answer, even null
+--   Decided        1   ()         a permanent decision, in facts of its own
+--   Stopped        2   ()         a blocked read, a pending wait or a stopped child
+--   Timer          3   deadline   run again at this time
+--   WorkLimit      4   ()         the worker used up its allowance of calls
+--   Freeze         5   ()         wait until the last child is frozen
+--   Pause          6   ()         wait until an unknown outcome is settled
+enum CallEnd = Returned Json | Decided | Stopped | Timer Millis | WorkLimit | Freeze | Pause;
+
+-- EndSite gives the question of a call, how it ended and the number of
+-- positions it used. A link names a child and the first position that cited
+-- it. Only a child can be linked, so it needs no variant for the root.
+struct EndSite = { question: Question, end: CallEnd, size: int };
 struct LinkSite = { position: int, child: Text, first: int };
 
+-- Which answer did the caller see?
+--
+-- A use cites the declaration whose receipt the caller read. Every answered
+-- use keeps its operation ID. Only an acquisition also keeps the receipt,
+-- because it is the only one that a saga may give back.
+--
+--   variant    lane   payload              meaning
+--   Unanswered    0   ()                   no answer yet
+--   Acquired      1   operation, receipt   this saga obtained it
+--   Obtained      2   operation            it succeeded, with no right to undo it
+--   Declined      3   operation            it was refused
+--   InDoubt       4   operation            nobody knows whether it happened
+enum UseResult = Unanswered | Acquired (Text, Json) | Obtained Text | Declined Text | InDoubt Text;
+struct UseSite = { position: int, declaration: int, result: UseResult };
+
 -- A wait groups requests whose answers must arrive together. A declaration
--- describes a request, and an intent adds its position and expected result.
--- A use cites the declaration whose receipt the caller read. A reversal
+-- describes a request and the position that made it. An observation is asked
+-- and answered at one position, so it carries its own result. A reversal
 -- identifies which earlier action is being undone.
+--
+--   variant    lane   payload   example
+--   NoAnswer      0   ()        still missing at the pin
+--   Answered      1   Outcome   Success $4, or Refusal with an empty reason
+enum ObservationResult = NoAnswer | Answered Outcome;
 struct DeclarationInput = { kind: int, name: Text, key: Text, target: Text, delay: Millis };
-struct WireIntent = { position: int, resource: Text, request: DeclarationInput, awaited: int, expected: Text, observed: int };
+struct DeclarationSite = { position: int, resource: Text, request: DeclarationInput };
+struct ObservationSite = { position: int, resource: Text, request: DeclarationInput, result: ObservationResult };
 struct WaitGroup = { first: int, size: int };
-struct UseSite = { position: int, declaration: int, operation: Text, status: int, receipt: Text };
 struct Reversal = { position: int, forward: int };
 
+-- An acquisition joins the operation and receipt of an acquired use with the
+-- target from its declaration.
+struct Acquisition = { operation: Text, target: Json, receipt: Json };
+
 -- A cached answer supplies the child question and its result.
-struct Reference = { child: Question, result: Text };
+struct Reference = { child: Question, result: Json };
 struct HitSite = { handle: Text, answer: Reference };
+
+-- A finish closes an assignment. The engine already knows whom it assigned.
+struct Finish = { ticket: Ticket, facts: int };
+struct ClosingInvocation = { ticket: Ticket, facts: int, owner: Owner, invocation: Invocation };
+
+-- What is wrong with a reply?
+--
+-- Each failed check adds one row under the ticket. The row says which rule
+-- failed and the smallest place that shows it. It never quotes the worker. A
+-- bad link names its caller, because the worker can put any text in the link.
+--
+--   3 -> (PartialAnswer, AtPosition (ChildHandle 5, 2))
+--   3 -> (WrongFactCount, WholeReply)
+--
+-- An ordinal has a place of its own. A repeated ordinal can belong to two calls.
+enum FaultSite = WholeReply | AtFact int | InCall Handle | AtPosition (Handle, int);
+struct ValidationError = { reason: Reason, site: FaultSite };
+
+--   check_stream              check_calls            check_waits
+--   DuplicateFinish           UnknownCall            WrongGroupSize
+--   SharedTicket              UnfinishedCall         MisplacedMember
+--   DuplicateFact             UnattachedCall         RepeatedMember
+--   WrongFactCount            ConflictingAnswers     WorkAfterWait
+--   FactOutOfRange                                   PartialAnswer
+--   MissingEnd                                       NeedlessHiding
+--   WrongRoot
+--
+--   check_saga                declarations           stops
+--   UnpairedAction            RepeatedResource       WorkAfterStop
+--   UnearnedReversal          UnknownDeclaration     UnexplainedStop
+--   ActionAfterRefusal        EarlyUse               SeveralStops
+--   WrongReversalOrder        RepeatedWait           UnreportedStop
+--   SkippedReversal                                  InvalidTimer
+--   ReversalAfterRefusal                             FreezeWithoutCall
+--   MissingReversal                                  PauseWithoutDoubt
+--                                                    UnknownRead
+enum Reason = DuplicateFinish | SharedTicket | DuplicateFact | WrongFactCount | FactOutOfRange | MissingEnd | WrongRoot
+    | UnknownCall | UnfinishedCall | UnattachedCall | ConflictingAnswers
+    | WrongGroupSize | MisplacedMember | RepeatedMember | WorkAfterWait | PartialAnswer | NeedlessHiding
+    | UnpairedAction | UnearnedReversal | ActionAfterRefusal | WrongReversalOrder | SkippedReversal
+    | ReversalAfterRefusal | MissingReversal
+    | RepeatedResource | UnknownDeclaration | EarlyUse | RepeatedWait
+    | WorkAfterStop | UnexplainedStop | SeveralStops | UnreportedStop | InvalidTimer
+    | FreezeWithoutCall | PauseWithoutDoubt | UnknownRead;
 
 -- Did a wait disclose a partial answer?
 --
@@ -44,32 +131,35 @@ struct HitSite = { handle: Text, answer: Reference };
 func check_waits {
     input hidden_members : ((Occurrence, WaitGroup), int);
     input effect_members : ((Occurrence, WaitGroup), UseSite);
-    input observation_members : ((Occurrence, WaitGroup), WireIntent);
+    input observation_members : ((Occurrence, WaitGroup), ObservationSite);
     input terminals : (Occurrence, (int, EndSite));
 
-    let pending_effects = effect_members(key, (_, _, _, 0, _)) |- (key, ());
-    let pending_observations = observation_members(key, (_, _, _, 1, _, _)) |- (key, ());
+    let pending_effects = effect_members(key, UseSite { result = Unanswered(), .. }) |- (key, ());
+    let pending_observations = observation_members(key, ObservationSite { result = NoAnswer(), .. }) |- (key, ());
 
     --   pending_effects       ((3,h1), (2,3)) -> () for a missing effect
     --   pending_observations  ((3,h1), (2,3)) -> () for a missing observation
     --   pending_groups        ((3,h1), (2,3)) -> () even when both occur
     let pending_groups = pending_effects + pending_observations | distinct;
 
-    --   answered_members   ((ticket, handle), group) -> () per terminal use
-    --   partial_disclosure ticket with an answer in a pending group
-    --   unexpected_hidden  ticket with a withheld site in a ready group
-    let answered_members = (effect_members | filter((_, u : UseSite) -> (u.status, 0) ne) | map((k, _) -> (k, ())))
-        + (observation_members(k, (_, _, _, 0, _, _)) |- (k, ()));
-    let partial_disclosure = answered_members(((t, h), g), _) * pending_groups(((t, h), g), _) |- (t, ());
-    let unexpected_hidden = hidden_members(((t, h), g), _) * !pending_groups(((t, h), g), _) |- (t, ());
+    --   answered_members   ((ticket, handle), group) -> position of a terminal use
+    --   partial_disclosure an answer in a pending group
+    --   unexpected_hidden  a withheld site in a ready group
+    let answered_members = (effect_members | filter((_, u : UseSite) -> (u.result, () inject Unanswered) ne)
+            | map((k, u : UseSite) -> (k, u.position)))
+        + (observation_members(k, ObservationSite { position, result = Answered(_), .. }) |- (k, position));
+    let partial_disclosure = answered_members(((t, h), g), p) * pending_groups(((t, h), g), _)
+        |- (t, ValidationError { reason = () inject PartialAnswer, site = (h, p) inject AtPosition });
+    let unexpected_hidden = hidden_members(((t, h), g), p) * !pending_groups(((t, h), g), _)
+        |- (t, ValidationError { reason = () inject NeedlessHiding, site = (h, p) inject AtPosition });
 
     --   group_positions   ((ticket, handle), group) -> position
     --
     -- Three positions must fit in [2,5) and the call must extend through 5.
     -- Check uniqueness across the entire call so overlapping groups cannot both
     -- claim a site. A pending group must finish exactly at the end of the call.
-    let group_positions = hidden_members + (effect_members(key, (p, _, _, _, _)) |- (key, p))
-        + (observation_members(key, (p, _, _, _, _, _)) |- (key, p));
+    let group_positions = hidden_members + (effect_members(key, UseSite { position, .. }) |- (key, position))
+        + (observation_members(key, ObservationSite { position, .. }) |- (key, position));
 
     --   group_sizes       ((3,h1), (2,3)) -> 3
     --   wrong_size        two rows for the promised three
@@ -78,16 +168,18 @@ func check_waits {
     --   past_wait         pending [2,5) followed by a site at 5
     let group_sizes = group_positions | map((key, _) -> (key, ())) | count;
     let wrong_size = group_sizes | filter(((_, g : WaitGroup), n) -> (n, g.size) ne)
-        | map((((t, _), _), _) -> (t, ()));
+        | map((((t, h), g : WaitGroup), _) -> (t, ValidationError { reason = () inject WrongGroupSize, site = (h, g.first) inject AtPosition }));
     let misplaced = group_positions | map(((k, g), p) -> (k, (g, p)))
         | join(terminals, (k, ((g : WaitGroup, p), (_, e : EndSite))) -> (k, (g.first, (g.first, g.size) add, p, e.size)))
         | filter((_, (first, end, p, n)) -> ((first, 0) lt, (p, first) lt, (p, end) ge, (end, n) gt) any)
-        | map(((t, _), _) -> (t, ()));
+        | map(((t, h), (_, _, p, _)) -> (t, ValidationError { reason = () inject MisplacedMember, site = (h, p) inject AtPosition }));
     let repeated_member = group_positions | map(((k, _), p) -> ((k, p), ())) | count
-        | filter((_, n) -> (n, 1) ne) | map((((t, _), _), _) -> (t, ()));
-    let past_wait = pending_groups | map(((k, g : WaitGroup), _) -> (k, (g.first, g.size) add))
-        | join(terminals, (k, (end, (_, e : EndSite))) -> (k, (end, e.size)))
-        | filter((_, (end, n)) -> (end, n) ne) | map(((t, _), _) -> (t, ()));
+        | filter((_, n) -> (n, 1) ne)
+        | map((((t, h), p), _) -> (t, ValidationError { reason = () inject RepeatedMember, site = (h, p) inject AtPosition }));
+    let past_wait = pending_groups | map(((k, g : WaitGroup), _) -> (k, (g.first, (g.first, g.size) add)))
+        | join(terminals, (k, ((first, end), (_, e : EndSite))) -> (k, (first, end, e.size)))
+        | filter((_, (_, end, n)) -> (end, n) ne)
+        | map(((t, h), (first, _, _)) -> (t, ValidationError { reason = () inject WorkAfterWait, site = (h, first) inject AtPosition }));
 
     output awaits = pending_groups((k, _), _) |- (k, ());
     output errors = wrong_size + misplaced + repeated_member + past_wait
@@ -97,21 +189,21 @@ func check_waits {
 -- Does this finish identify one complete stream?
 --
 -- The owner pairs a workflow with the key of its input row, the driver.
--- The assigned question names the function and arguments to run. A repair
--- can assign just a helper called by the workflow.
+-- The assigned invocation is the workflow with its driver row. A repair can
+-- assign just a helper called by the workflow.
 --
---   attempts        ticket -> (expected count, owner, assigned question)
+--   attempts        ticket -> (expected count, owner, assigned invocation)
 --   finish_counts   assignment -> number of finishes
 --   ticket_counts   ticket -> number of assignments finishing under it
 --
 -- Neither a second finish nor a shared ticket may multiply the evidence.
 -- The payload F is opaque here. Only the handle and ordinal matter.
 func check_stream<F> {
-    input closing : (AssignmentId, (Ticket, int, Owner, Question));
+    input closing : (AssignmentId, ClosingInvocation);
     input completed_stream : (Occurrence, (int, F));
     input terminals : (Occurrence, (int, EndSite));
 
-    let attempts = closing | map((_, (t, n, o, q)) -> (t, (n, o, q)));
+    let attempts = closing(_, ClosingInvocation { ticket, facts, owner, invocation }) |- (ticket, (facts, owner, invocation));
     let finish_counts = closing | map((id, _) -> (id, ())) | count;
     let ticket_counts = attempts | map((t, _) -> (t, ())) | count;
 
@@ -120,8 +212,10 @@ func check_stream<F> {
     --
     -- An ordinal is unique only within its own ticket. Mixing two assignments
     -- first could make one stream appear to complete the other.
-    let duplicate_finish = closing(id, (t, _, _, _)) * !finish_counts(id, 1) |- (t, ());
-    let duplicate_ticket = attempts(t, _) * !ticket_counts(t, 1) |- (t, ());
+    let duplicate_finish = closing(id, ClosingInvocation { ticket, .. }) * !finish_counts(id, 1)
+        |- (ticket, ValidationError { reason = () inject DuplicateFinish, site = () inject WholeReply });
+    let duplicate_ticket = attempts(t, _) * !ticket_counts(t, 1)
+        |- (t, ValidationError { reason = () inject SharedTicket, site = () inject WholeReply });
 
     --   ordinals   (ticket, i) -> ()
     --
@@ -130,35 +224,38 @@ func check_stream<F> {
     -- three tests prove coverage of 1 through n without enumerating that range.
     let ordinals = completed_stream | map(((t, _), (i, _)) -> ((t, i), ()));
     let repeated = ordinals | count | filter((_, n) -> (n, 1) ne)
-        | map(((t, _), _) -> (t, ()));
+        | map(((t, i), _) -> (t, ValidationError { reason = () inject DuplicateFact, site = i inject AtFact }));
 
     -- stream_sizes counts rows without collapsing equal ordinals. short_stream
     -- compares that total with the declared size, catching excess rows too.
     -- outside checks the interval independently of that count.
     let stream_sizes = ordinals | map(((t, _), _) -> (t, ())) | count;
-    let short_stream = attempts(t, (n, _, _)) * !stream_sizes(t, n) |- (t, ());
+    let short_stream = attempts(t, (n, _, _)) * !stream_sizes(t, n)
+        |- (t, ValidationError { reason = () inject WrongFactCount, site = () inject WholeReply });
     let outside = completed_stream((t, _), (i, _)) * attempts(t, (n, _, _)) |- (t, (i, n))
-        | filter((_, (i, n)) -> ((i, 1) lt, (i, n) gt) any) | map((t, _) -> (t, ()));
+        | filter((_, (i, n)) -> ((i, 1) lt, (i, n) gt) any)
+        | map((t, (i, _)) -> (t, ValidationError { reason = () inject FactOutOfRange, site = i inject AtFact }));
 
-    -- Every handle with facts needs exactly one terminal. The empty handle
-    -- identifies the top of this execution. For a driver run its saved question
-    -- uses empty arguments. A helper repair retains the assigned arguments.
+    -- Every handle with facts needs exactly one terminal. RootHandle identifies
+    -- the top of this execution. A workflow run saves its answer under Root. A
+    -- helper repair saves it under the question that was assigned.
     let terminal_counts = terminals | map((k, _) -> (k, ())) | count;
-    let orphan_fact = completed_stream((t, h), _) * !terminal_counts((t, h), 1) |- (t, ());
+    let orphan_fact = completed_stream((t, h), _) * !terminal_counts((t, h), 1)
+        |- (t, ValidationError { reason = () inject MissingEnd, site = h inject InCall });
 
     --   terminal_counts        (3,h1) -> 1
     --   orphan_fact            ticket with a handle lacking exactly one end
-    --   stream_roots           3 -> actual question at the empty handle
+    --   stream_roots           3 -> actual question at RootHandle
     --   expected_stream_roots  3 -> question derived from the assignment
     --   wrong_root             ticket lacking that exact match
-    let stream_roots = terminals | filter(((_, h), _) -> (h len, 0) eq)
-        | map(((t, _), (_, e : EndSite)) -> (t, e.question));
-    let expected_stream_roots = attempts | map((t, (_, (driver, _), (fn, args))) ->
-        (t, (fn, ((driver, fn) eq, (0, 0) range, args) select)));
-    let wrong_root = expected_stream_roots(t, q) * !stream_roots(t, q) |- (t, ());
+    let stream_roots = terminals((t, RootHandle()), (_, EndSite { question, .. })) |- (t, question);
+    let expected_stream_roots = (attempts(t, (_, Owner { workflow, .. }, RunWorkflow(_))) |- (t, workflow inject Root))
+        + (attempts(t, (_, _, RunHelper(asked))) |- (t, asked inject Helper));
+    let wrong_root = expected_stream_roots(t, q) * !stream_roots(t, q)
+        |- (t, ValidationError { reason = () inject WrongRoot, site = () inject RootHandle inject InCall });
 
-    -- Only the owner and question are needed once the count is checked.
-    output assignments = attempts | map((t, (_, o, q)) -> (t, (o, q)));
+    -- Only the owner and invocation are needed once the count is checked.
+    output assignments = attempts | map((t, (_, owner, invocation)) -> (t, (owner, invocation)));
     output errors = duplicate_finish + duplicate_ticket + repeated + short_stream
         + outside + orphan_fact + wrong_root;
 }
@@ -171,12 +268,13 @@ func check_stream<F> {
 -- A repeat at 5 citing site 2 must find that same child first called at 2
 -- by the same parent. A position in a sibling cannot satisfy the join.
 func check_calls {
-    input citations : (Occurrence, (Text, int, int));
+    input citations : (Occurrence, (Handle, int, int));
     input hit_sites : (Occurrence, HitSite);
     input terminals : (Occurrence, (int, EndSite));
 
     let first_calls = citations(k, (h, p, p)) |- (k, (h, p));
-    let bad_repeat = citations((t, c), (h, _, p)) * !first_calls((t, c), (h, p)) |- (t, ());
+    let bad_repeat = citations((t, c), (h, at, p)) * !first_calls((t, c), (h, p))
+        |- (t, ValidationError { reason = () inject UnknownCall, site = (h, at) inject AtPosition });
 
     -- A cached hit can satisfy a citation directly. A fresh child must finish
     -- before its caller. Strictly decreasing end ordinals rule out a cycle of
@@ -187,13 +285,14 @@ func check_calls {
     --   valid_children  (3,h1) -> (caller, position) for an earlier child end
     --   missing_link    neither a valid end nor a cache hit
     --   unattached      an executed non-root with no incoming first call
-    let cached_hits = hit_sites((t, h), (c, _)) |- ((t, c), h);
+    let cached_hits = hit_sites((t, h), (c, _)) |- ((t, c inject ChildHandle), h);
     let valid_children = citations((t, c), (h, p, _)) * terminals((t, c), (i, _))
         * terminals((t, h), (j, _)) * @lt(i, j) |- ((t, c), (h, p));
     let missing_link = citations((t, c), (h, p, _)) * !valid_children((t, c), (h, p))
-        * !cached_hits((t, c), h) |- (t, ());
+        * !cached_hits((t, c), h) |- (t, ValidationError { reason = () inject UnfinishedCall, site = (h, p) inject AtPosition });
     let unattached = terminals((t, h), _) * !first_calls((t, h), _) |- (t, h)
-        | filter((_, h) -> (h len, 0) ne) | map((t, _) -> (t, ()));
+        | filter((_, h) -> (h, () inject RootHandle) ne)
+        | map((t, h) -> (t, ValidationError { reason = () inject UnattachedCall, site = h inject InCall }));
 
     -- Compare distinct result bytes by question. Two identical answers can
     -- share a saved node. Choosing the later occurrence would hide disagreement
@@ -202,13 +301,20 @@ func check_calls {
     -- inconsistent counts distinct results after forgetting the handle.
     -- For a ticket with two price(West) calls, $4 and $4 give one result.
     -- $4 and $5 produce a counterexample even if both calls were attached.
-    let inconsistent = terminals | map(((t, _), (_, e : EndSite)) -> ((t, e.question), e.node.result))
-        | distinct | map((k, _) -> (k, ())) | count | filter((_, n) -> (n, 1) gt)
-        | map(((t, _), _) -> (t, ()));
+    --
+    -- A call that stops has no result, however it stops. None stands for that, so
+    -- a question that stopped once and answered once is inconsistent too.
+    let results = terminals | map(((t, _), (_, e : EndSite)) ->
+        let (answered, value) = e.end match (Returned (v -> (1, v)), Decided (_ -> (0, "")), Stopped (_ -> (0, "")),
+            Timer (_ -> (0, "")), WorkLimit (_ -> (0, "")), Freeze (_ -> (0, "")), Pause (_ -> (0, ""))) in
+        ((t, e.question), (value, answered) branch Option map_variant None (_ -> ())));
+    let inconsistent = results | distinct | map((k, _) -> (k, ())) | count | filter((_, n) -> (n, 1) gt)
+        | map(((t, _), _) -> (t, ValidationError { reason = () inject ConflictingAnswers, site = () inject WholeReply }));
 
     -- A child that actually ran contributes a local handle. Repeated
     -- citations must not multiply that handle in the saved graph.
-    output local_handles = terminals((t, h), (_, (q, _, _, _))) * first_calls((t, h), _) |- (t, (q, h));
+    let executed = terminals((t, h), (_, EndSite { question, .. })) * first_calls((t, h), _) |- (t, (question, h));
+    output local_handles = executed(t, (q, ChildHandle(c))) |- (t, (q, c));
     output errors = bad_repeat + missing_link + unattached + inconsistent;
 }
 
@@ -223,17 +329,19 @@ func check_calls {
 --
 --   declaration    0        2        4          6           8
 --   operation      book     pay      ship       undo pay    undo book
---   use status     owned    owned    refused    success     success
+--   use result     Acquired Acquired Declined   Obtained    Obtained
 func check_saga {
     input terminals : (Occurrence, (int, EndSite));
     input sagas : (Text, ());
-    input effects_at : ((Occurrence, int), WireIntent);
+    input effects_at : ((Occurrence, int), DeclarationSite);
     input uses_at : ((Occurrence, int), UseSite);
     input reversals : (Occurrence, Reversal);
     input inverses : (Text, (Text, Text));
     input awaits : (Occurrence, ());
 
-    let saga_sites = terminals((t, h), (_, ((fn, _), _, n, _))) * sagas(fn, _) |- ((t, h), n);
+    let call_sizes = terminals | map((k, (_, e : EndSite)) ->
+        (e.question match (Root (fn -> fn), Helper ((fn, _) -> fn)), (k, e.size)));
+    let saga_sites = call_sizes(fn, (k, n)) * sagas(fn, _) |- (k, n);
     let saga_ops = effects_at((k, p), d) * saga_sites(k, _) |- ((k, p), d);
     let pairs = saga_ops | join(uses_at, ((k, p), (d, u : UseSite)) -> (k, (p, d, u)))
         | filter((_, (p, _, u : UseSite)) -> ((p, 1) add, u.position) eq);
@@ -249,22 +357,24 @@ func check_saga {
     let bad_pairs = saga_sites | filter((_, n) -> (n, 0) gt)
         | map((k, n) -> ((k, n), ()));
     let paired = pair_counts | map((k, n) -> ((k, (n, n) add), ()));
-    let broken_saga = bad_pairs(((t, h), n), _) * !paired(((t, h), n), _) |- (t, ());
+    let broken_saga = bad_pairs(((t, h), n), _) * !paired(((t, h), n), _)
+        |- (t, ValidationError { reason = () inject UnpairedAction, site = h inject InCall });
 
     -- Separate forward pairs from inverse sites and recover the registered
-    -- forward action of each inverse. Only a status-1 forward use contributes
+    -- forward action of each inverse. Only an Acquired forward use contributes
     -- to saga_earned. Seeing another owner's successful receipt earns nothing.
     let inverse_sites_by_pos = reversals(k, (p, a)) |- ((k, p), a);
-    let unwinding = pairs(k, (p, (_, _, (_, name, _, _, _), _, _, _), u))
+    let unwinding = pairs(k, (p, DeclarationSite { request = DeclarationInput { name, .. }, .. }, u))
         * inverse_sites_by_pos((k, p), a) * inverses(name, (forward, _)) |- (k, (p, forward, a, u));
 
     -- inverse_sites_by_pos separates unwinding from forward_sites. Here
     -- failures_at contains 4 and saga_earned retains the acquisitions at 0
     -- and 2. A successful but unowned use adds no entry to that set.
     let forward_sites = pairs(k, (p, d, u)) * !inverse_sites_by_pos((k, p), _) |- (k, (p, d, u));
-    let failures_at = forward_sites(k, (p, _, (_, _, _, 3, _))) |- (k, p);
-    output saga_earned = forward_sites(k, (p, (_, _, (_, name, _, target, _), _, _, _), (_, _, op, 1, receipt)))
-        |- ((k, name), (p, (op, target, receipt)));
+    let failures_at = forward_sites(k, (p, _, UseSite { result = Declined(_), .. })) |- (k, p);
+    output saga_earned = forward_sites(k, (p, DeclarationSite { request = DeclarationInput { name, target, .. }, .. },
+            UseSite { result = Acquired((operation, receipt)), .. }))
+        |- ((k, name), (p, Acquisition { operation, target, receipt }));
 
     --   earned_reversals   call -> (inverse position, forward position)
     --
@@ -277,10 +387,12 @@ func check_saga {
     --   forged_reversal   cited action has no earned inverse at this site
     --   past_failure      another forward call follows the first refusal
     --   wrong_order       later undo cites an equal or later forward site
-    let forged_reversal = unwinding((t, h), (p, _, _, _)) * !earned_reversals((t, h), (p, _)) |- (t, ());
-    let past_failure = failures_at((t, h), p) * forward_sites((t, h), (i, _, _)) * @lt(p, i) |- (t, ());
+    let forged_reversal = unwinding((t, h), (p, _, _, _)) * !earned_reversals((t, h), (p, _))
+        |- (t, ValidationError { reason = () inject UnearnedReversal, site = (h, p) inject AtPosition });
+    let past_failure = failures_at((t, h), p) * forward_sites((t, h), (i, _, _)) * @lt(p, i)
+        |- (t, ValidationError { reason = () inject ActionAfterRefusal, site = (h, i) inject AtPosition });
     let wrong_order = earned_reversals((t, h), (p, i)) * earned_reversals((t, h), (q, j))
-        * @lt(p, q) * @le(i, j) |- (t, ());
+        * @lt(p, q) * @le(i, j) |- (t, ValidationError { reason = () inject WrongReversalOrder, site = (h, q) inject AtPosition });
 
     -- omitted contains any acquired position still owed after a failure.
     -- Undoing 0 while skipping 2 is invalid even if undo 0 then fails. A failed
@@ -296,10 +408,13 @@ func check_saga {
     -- bad_saga rolls these and the earlier pairing failures up to the ticket.
     let owned_at = saga_earned((k, _), (p, _)) |- (k, p);
     let omitted = owned_at(k, p) * failures_at(k, _) * !earned_reversals(k, (_, p)) |- (k, p);
-    let skipped_inverse = omitted((t, h), p) * earned_reversals((t, h), (_, q)) * @lt(q, p) |- (t, ());
-    let failed_unwind = unwinding(k, (p, _, _, (_, _, _, 3, _))) |- (k, p);
-    let past_reversal = failed_unwind((t, h), p) * unwinding((t, h), (q, _, _, _)) * @lt(p, q) |- (t, ());
-    let early_exit = omitted((t, h), _) * !failed_unwind((t, h), _) * !awaits((t, h), _) |- (t, ());
+    let skipped_inverse = omitted((t, h), p) * earned_reversals((t, h), (_, q)) * @lt(q, p)
+        |- (t, ValidationError { reason = () inject SkippedReversal, site = (h, p) inject AtPosition });
+    let failed_unwind = unwinding(k, (p, _, _, UseSite { result = Declined(_), .. })) |- (k, p);
+    let past_reversal = failed_unwind((t, h), p) * unwinding((t, h), (q, _, _, _)) * @lt(p, q)
+        |- (t, ValidationError { reason = () inject ReversalAfterRefusal, site = (h, q) inject AtPosition });
+    let early_exit = omitted((t, h), p) * !failed_unwind((t, h), _) * !awaits((t, h), _)
+        |- (t, ValidationError { reason = () inject MissingReversal, site = (h, p) inject AtPosition });
 
     output errors = broken_saga + forged_reversal + past_failure + wrong_order
         + skipped_inverse + past_reversal + early_exit;

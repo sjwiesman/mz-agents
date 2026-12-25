@@ -2,10 +2,11 @@
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Literal, NamedTuple
+from enum import Enum
+from typing import Any, Literal, NamedTuple, Self
 from uuid import uuid4
 
-from .codec import Change, Items, Tagged, Update
+from .codec import Change, Items, OneOf, Tagged, Term, Update, checked
 from .rules import Compiled, fact
 from .server import pulse
 
@@ -18,17 +19,134 @@ OBSERVE, MAINTAIN, COMMIT, PROMOTE, UNDO, SAMPLE, LOOKUP = range(7)
 REFUSED, DONE, UNKNOWN = range(3)
 
 
+class Variant(Enum):
+    """The variants of one DDP enum. The value of a member is its lane, so the order is that of the declaration.
+
+    Calling a member builds the term. No other module knows a lane.
+    """
+
+    def __call__(self, payload: Term = ()) -> Tagged:
+        return Tagged(self.value, payload)
+
+    @classmethod
+    def of(cls, term: Tagged):
+        return cls(term.lane)
+
+
+class Handle(Variant):
+    ROOT_HANDLE, CHILD_HANDLE = range(2)
+
+
+class Question(Variant):
+    """What a saved answer belongs to. A root has no arguments, because its driver row can change."""
+
+    ROOT, HELPER = range(2)
+
+
+class Invocation(Variant):
+    """What a worker runs. A workflow gets its current driver row."""
+
+    RUN_WORKFLOW, RUN_HELPER = range(2)
+
+
+class CallEnd(Variant):
+    RETURNED, DECIDED, STOPPED, TIMER, WORK_LIMIT, FREEZE, PAUSE = range(7)
+
+
+class UseResult(Variant):
+    UNANSWERED, ACQUIRED, OBTAINED, DECLINED, IN_DOUBT = range(5)
+
+
+class Outcome(Variant):
+    SUCCESS, REFUSAL, UNFIT, UNKNOWN = range(4)
+
+
+class ObservationResult(Variant):
+    NO_ANSWER, ANSWERED = range(2)
+
+
+class ReadResult(Variant):
+    PRESENT, MISSING, BLOCKED = range(3)
+
+
+class FaultSite(Variant):
+    WHOLE_REPLY, AT_FACT, IN_CALL, AT_POSITION = range(4)
+
+
+class Reason(Variant):
+    """Why validation rejected a reply. functions/validation.ddp groups these by the check that finds them."""
+
+    DUPLICATE_FINISH = 0
+    SHARED_TICKET = 1
+    DUPLICATE_FACT = 2
+    WRONG_FACT_COUNT = 3
+    FACT_OUT_OF_RANGE = 4
+    MISSING_END = 5
+    WRONG_ROOT = 6
+    UNKNOWN_CALL = 7
+    UNFINISHED_CALL = 8
+    UNATTACHED_CALL = 9
+    CONFLICTING_ANSWERS = 10
+    WRONG_GROUP_SIZE = 11
+    MISPLACED_MEMBER = 12
+    REPEATED_MEMBER = 13
+    WORK_AFTER_WAIT = 14
+    PARTIAL_ANSWER = 15
+    NEEDLESS_HIDING = 16
+    UNPAIRED_ACTION = 17
+    UNEARNED_REVERSAL = 18
+    ACTION_AFTER_REFUSAL = 19
+    WRONG_REVERSAL_ORDER = 20
+    SKIPPED_REVERSAL = 21
+    REVERSAL_AFTER_REFUSAL = 22
+    MISSING_REVERSAL = 23
+    REPEATED_RESOURCE = 24
+    UNKNOWN_DECLARATION = 25
+    EARLY_USE = 26
+    REPEATED_WAIT = 27
+    WORK_AFTER_STOP = 28
+    UNEXPLAINED_STOP = 29
+    SEVERAL_STOPS = 30
+    UNREPORTED_STOP = 31
+    INVALID_TIMER = 32
+    FREEZE_WITHOUT_CALL = 33
+    PAUSE_WITHOUT_DOUBT = 34
+    UNKNOWN_READ = 35
+
+
+class ValidationError(NamedTuple):
+    reason: Tagged
+    site: Tagged
+
+
+HANDLE = OneOf(((), str))
+VALIDATION_ERROR = (OneOf(((),) * len(Reason)), OneOf(((), int, HANDLE, (HANDLE, int))))
+
+
 class AssignmentId(NamedTuple):
     slot: int
     epoch: int
 
 
+# The owner, and either the driver row or a helper with its arguments.
+EVALUATION = ((str, str), OneOf((str, (str, str))))
+
+
 @dataclass(frozen=True)
 class Evaluation:
+    """One run, as the worker sees it. A workflow has the name in its owner and its driver row as arguments."""
+
     id: AssignmentId
     owner: tuple[str, str]
     fn: str
     args: str
+
+    @classmethod
+    def assigned(cls, key: AssignmentId, value: Any) -> Self:
+        owner, invocation = checked(EVALUATION, value)
+        if Invocation.of(invocation) is Invocation.RUN_WORKFLOW:
+            return cls(key, owner, owner[0], invocation.payload)
+        return cls(key, owner, *invocation.payload)
 
 
 @dataclass(frozen=True)
@@ -88,11 +206,6 @@ class Settlement:
     outcome: ProviderReply | int | None = None
 
 
-class Question(NamedTuple):
-    fn: str
-    args: str
-
-
 type WorkerEvent = Slot | Authorize | Completion | Settlement
 
 
@@ -141,10 +254,21 @@ class Review(NamedTuple):
     request: str
 
 
-class NodeInput(NamedTuple):
-    result: str
-    deadline: int
-    gap: int
+class EndSite(NamedTuple):
+    question: Tagged
+    end: Tagged  # a CallEnd
+    size: int
+
+
+class DecisionSite(NamedTuple):
+    """The terms of a decision. The worker can leave out each of the options."""
+
+    id: str
+    size: int
+    otherwise: Tagged
+    deadline: Tagged
+    review: Tagged  # the source of the vote and the label that accepts
+    timeout: Tagged
 
 
 class StepAnswer(NamedTuple):
@@ -165,17 +289,14 @@ class WaitGroup(NamedTuple):
 class UseSite(NamedTuple):
     position: int
     declaration: int
-    operation: str
-    status: int
-    receipt: str
+    result: Tagged  # a UseResult
 
 
-class ReadInput(NamedTuple):
+class Read(NamedTuple):
     position: int
     source: str
     key: str
-    value: str
-    blocked: int
+    result: Tagged  # a ReadResult
 
 
 class StockInput(NamedTuple):
@@ -189,7 +310,7 @@ class StockInput(NamedTuple):
 
 
 class Reference(NamedTuple):
-    child: Question
+    child: Tagged  # a Question
     result: str
 
 
@@ -201,13 +322,17 @@ class DeclarationInput(NamedTuple):
     delay: int
 
 
-class Intent(NamedTuple):
+class DeclarationSite(NamedTuple):
     position: int
     resource: str
     request: DeclarationInput
-    awaited: int
-    expected: str
-    observed: int = 0
+
+
+class ObservationSite(NamedTuple):
+    position: int
+    resource: str
+    request: DeclarationInput
+    result: Tagged  # an ObservationResult
 
 
 class RuleInput(NamedTuple):

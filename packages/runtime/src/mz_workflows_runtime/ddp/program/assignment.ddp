@@ -107,12 +107,12 @@ set queued = line - (line(job, age) * matched(job, _) |- (job, age));
 
 -- 4. What exactly will the worker run?
 --
--- A question pairs the function with its current arguments. Read both
--- when the job gets a slot. A provider job is called a service. It acts
+-- An invocation is a workflow with its current driver row, or one helper with
+-- its arguments. Read it when the job gets a slot. A provider job is called a service. It acts
 -- on a resource such as a shipment. calls.ddp records what it holds.
 --
 --   selected    Evaluate(A17) -> (2, 9)
---   assigned    (2, 9) -> (Evaluate(A17), current question)
+--   assigned    (2, 9) -> (Evaluate(A17), current invocation)
 --
 -- Even after West changes at 10, this worker reads at 9. busy needs just
 -- the job identity to exclude concurrent work. The consumer of assigned
@@ -125,5 +125,5 @@ set busy = held + (assigned | map((id, (job, _)) -> (id, job)));
 -- Place in the program
 --   inputs      slots, held and reply_time describe the worker pool
 --   graph, providers and calls supply demand
---   intake and delivery retain the question or offer selected here
+--   intake and delivery retain the invocation or offer selected here
 --   dispatch routes the two kinds of assignment to the pump

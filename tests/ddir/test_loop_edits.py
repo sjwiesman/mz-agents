@@ -11,6 +11,7 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.deployment import load, registration
 from mz_workflows_runtime.engine import INPUTS, program
+from mz_workflows_runtime.inputs import AssignmentId, Evaluation
 from mz_workflows_runtime.server import pulse, server
 from tests.protocol.relay import Relay
 
@@ -66,9 +67,10 @@ async def settle(db, batch_size):
     """Run assignments until none is left, as the pump does."""
     runs = 0
     while assigned := await db.peek("evaluate", db.epoch):
-        [(slot, (owner, (fn, args)))] = [(row.key, row.value) for row in assigned]
-        job = pb.Invoke(fn=fn, owner=":".join(owner), args=args)
-        relay = Relay(app, job, epoch=slot[1], db=db)
+        [row] = assigned
+        job = Evaluation.assigned(AssignmentId(*row.key), row.value)
+        invoke = pb.Invoke(fn=job.fn, owner=":".join(job.owner), args=job.args)
+        relay = Relay(app, invoke, epoch=job.id.epoch, db=db)
         finish = await relay.run(batch_size)
         await db.stage(relay.rows)
         await db.advance(pulse("finish", finish.id, (1, finish.count), db.epoch + 1))

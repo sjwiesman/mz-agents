@@ -33,7 +33,49 @@ The [relay](../packages/runtime/src/mz_workflows_runtime/stream.py) checks acces
 
 A pinned lookup never waits for the next source cut. A value in `rows` answers directly. On a miss the relay checks the source-wide block at the same pin before reporting absence. An ordinary call uses `reuse`. A step uses `steps`, where a seal takes precedence over a live answer. Only a sealed step lets the calling workflow continue immediately.
 
-The worker flushes before a dependent request, at 64 facts, around 64 KiB or at completion. The runtime streams bounded chunks into the pump and applies backpressure. A frame is limited to 8 MiB. The relay permits up to 512 active grants, 262,144 worker facts, 262,144 projected facts and 64 MiB of projected payload per assignment. A single projected fact can contain up to 8 MiB. Oversized attempts fail. The SDK retains the live stack and at most 128 memoized reads and 128 compute answers per frame. Declaration bindings survive only until their declaring frame closes.
+The worker flushes before a dependent request, at 64 facts, around 64 KiB or at completion. The runtime streams bounded chunks into the pump and applies backpressure. A frame is limited to 8 MiB. The relay permits up to 512 active grants, 262,144 worker facts, 262,144 projected facts and 64 MiB of projected payload per assignment. A single projected fact can contain up to 8 MiB. [Projected payload](#projected-payload) says what counts. Oversized attempts fail. The SDK retains the live stack and at most 128 memoized reads and 128 compute answers per frame. Declaration bindings survive only until their declaring frame closes.
+
+### Projected payload
+
+The limits of 8 MiB and 64 MiB count what a fact means. How the engine stores it makes no difference, so another runtime accepts and rejects the same replies. Each projected fact counts a fixed number of bytes and the UTF-8 length of its texts. An absent text counts nothing, just like an empty one. A number, a flag or an option is part of the fixed size whether it is present or not. The call that a fact belongs to counts nothing. A size may equal its limit.
+
+| Projected fact | Fixed | Texts |
+| --- | --- | --- |
+| `lookup` or `repeat` | 16 | The occurrence of the child |
+| The answer to a `lookup` that is reused, in addition | 0 | The occurrence, function, arguments and result. A sealed answer projects nothing |
+| `fetch` for a row | 16 | The source, the key and the payload of the reply |
+| `reread` | 16 | |
+| `declare` or `compensate` | 40 | The resource ID, action, key and target. For `compensate` they are those of the inverse |
+| `compensate`, in addition | 16 | |
+| Each sampled pool key that an allocation with `applied_by` uses | 0 | The resource ID, target, pool, key and the resource ID of the provider's action |
+| Each effect in a group | 40 | The operation ID if there is an answer, and the receipt if this workflow acquired it. A refusal or an unknown outcome does not count its text |
+| Each observation in a group | 56 | The observation ID, name, arguments and the text of the answer |
+| Each member of a group whose answer is withheld, instead | 24 | |
+| The rules of one request or decision, unless they are empty | 24 | The resource ID and target of a request, and the [terms](#terms-of-rules) |
+| `Final` | 56 | `Until.source`, `Until.accept` and `otherwise` |
+| Each result of a `Final`, one for each member of a page | 8 | The result |
+| Each entry of `Until.release` | 0 | The label and the value |
+| `end` | 32 | The function, the arguments of a compute, and the returned value or `Final.result`. A driver row does not count |
+
+A final result therefore counts twice, once for its `end` and once as results. The occurrence of a child is the ordinal of its `lookup` in decimal. Resource and observation IDs are the [digests](contracts.md#identity). A hold of a provider's action projects its rules twice, for the hold and for its release. An observation projects its rules only if its answer is not withheld. A request that is sent again counts again, with its rules.
+
+#### Terms of rules
+
+The terms are those of the compiled [policy](conformance.md#policies). Each counts 32 bytes and these texts:
+
+| Part of a term | Bytes |
+| --- | --- |
+| A constant | 0 |
+| A live field | Its view, field and key, and 2 |
+| The newest count of a sampled pool | The pool and key, and 2 |
+| The usage that a provider reports | 6 |
+| The balance of a pool or counter | Its name and key, and 1. The balance for undoing holds counts 8 more |
+
+- A **condition** has a term for each value or balance in its amount. Multiples of the same one are added first, and a sum of zero is left out. Each term counts 6 more if a failure refuses, and the pool, key and 1 if the condition has `taking`.
+- A **size** has a term for each value in its amount. Each counts 4 more, and `taking` as in a condition. Equal sizes with the same `taking` count once.
+- A **posting** has a term for each value in its amount, which counts the value and the balance. Each counts 5 more for `granted`, 4 for `held`, 6 for `refused` and the length of the outcome or label for `ended`. Equal terms count once. Terms that differ in their number, such as takes of 2 and 3 units, count separately, although the policy format adds them up.
+
+For example, a call that takes one unit of `stock/a` from a pool of 10 has five terms. The constant and the balance of the condition count 32 and 39 bytes. The postings `held`, `done` and `failed` count 43, 43 and 45.
 
 ## The worker's core
 
