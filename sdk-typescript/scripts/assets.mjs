@@ -24,6 +24,8 @@ root.loadSync([
   join(REPOSITORY, "sdk-core/proto/expansion.proto"),
   "mz_workflows_contracts/application.proto",
   "mz_workflows_contracts/rules.proto",
+  // Only the test kit reads network frames. A worker passes them through.
+  "mz_workflows_contracts/protocol/runtime.proto",
 ]);
 // A reference to a missing type fails here and not in the application of a user.
 root.resolveAll();

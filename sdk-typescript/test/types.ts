@@ -87,8 +87,10 @@ export function options(): void {
   const required = { target: Order, receipt: t.text, key: "id", timeoutMs: 1 } as const;
   // @ts-expect-error leave out the flag instead
   action("not-undoable", { ...required, undoable: false });
-  // @ts-expect-error rules need a pool
-  action("unlimited", { ...required, limitedBy: [] });
+  // Empty grants allow rules on constants, but still require a rules handler.
+  const checked = action("checked", { ...required, limitedBy: [] });
+  // @ts-expect-error the handler must supply the declared rules
+  application("checks", checked).bindings().bind(checked, { apply: () => "ok" });
   // @ts-expect-error only an undoable action can be maintained
   workflow("hold", { over: orders, output: t.text, maintains: [book] });
   // @ts-expect-error a workflow is not callable

@@ -3,45 +3,43 @@
 // The core decides what happens next, and this file does it. Each step of the core returns before the
 // worker waits or runs a callback. A request of a function drives the session until its answer is there,
 // so a nested function runs while its caller is suspended on the promise of its request.
-import {
-  type ActionJob,
-  type Bindings,
-  type Operations,
-  type ResolvedAction,
-  type ResolvedApplication,
-  type ResolvedFunction,
-  resolveBindings,
-} from "./application.js";
-import type { AnyAction } from "./definitions.js";
-import { read, write } from "./internal/codec.js";
+import { type Bindings, type ResolvedApplication, resolveBindings } from "./application.js";
+import { ObservationFailed, Refused, Retryable, Unknown } from "./effects.js";
+import type { ResolvedAdvanced } from "./internal/advanced-bindings.js";
+import { Misuse, ToolError } from "./internal/advanced-errors.js";
+import { ArtifactReader } from "./internal/advanced-expansion.js";
+import type { DeclaredRules, End, Reported, ResolvedAction } from "./internal/code.js";
 import { Core, type Session } from "./internal/core.js";
+import type { Host } from "./internal/host.js";
 import { type Connection, ConnectionClosed, SocketConnection } from "./internal/transport.js";
-import { type Output, type Resume, Rules, type Run, type RunPolicy, type RunProvider, pack } from "./internal/wire.js";
-import { schemaOf } from "./schema.js";
+import {
+  type Int64,
+  type Output,
+  type Resume,
+  Rules,
+  type Run,
+  type RunPolicy,
+  type RunProvider,
+  pack,
+} from "./internal/wire.js";
+import { whole } from "./rules.js";
 
+export { Refused, Unknown } from "./effects.js";
 export { type Connection, ConnectionClosed } from "./internal/transport.js";
 
 // A longer delay overflows the timers of Node, which then fire at once.
 const MAX_DELAY_MS = 2 ** 31 - 1;
 
-/**
- * The action definitely did not happen.
- *
- * `commit` and `maintain` reject with it, and a function can catch it to choose a fallback. A handler
- * throws it only if nothing happened and nothing will. The runtime stores the message.
- */
-export class Refused extends Error {
-  override readonly name = "Refused";
-}
+const MAX_CALL_BUDGET = 1024;
 
-/**
- * Nobody knows whether the action happened.
- *
- * If it leaves a function, the function pauses until somebody settles the outcome. A `lookup` handler
- * throws it to be asked again. The runtime stores the message.
- */
-export class Unknown extends Error {
-  override readonly name = "Unknown";
+export interface WorkerOptions {
+  /**
+   * The number of nested calls without a stored answer that one job can run, from 0 to 1024. The job then
+   * ends, and the runtime starts it again with their answers. Without it the core chooses.
+   */
+  readonly callBudget?: number;
+  /** Whether `runWorker` runs the `start` handlers, which is the default. `serve` always runs them. */
+  readonly startProviders?: boolean;
 }
 
 /** Ends a function that cannot go on in this job. A later job starts it from the top. */
@@ -57,18 +55,24 @@ class Unwind extends Error {
  * Serve an application until the runtime closes the connection. Any other end rejects.
  *
  * The artifact has to be the one that the application builds, and every definition needs its code. Both
- * are checked before the worker connects.
+ * are checked before the worker connects. The `start` handlers also run before that.
  */
-export async function serve(app: Bindings, artifact: Uint8Array, address: string | URL): Promise<void> {
-  const host = open(app, artifact);
+export async function serve(
+  app: Bindings,
+  artifact: Uint8Array,
+  address: string | URL,
+  options: WorkerOptions = {},
+): Promise<void> {
+  const opened = open(app, artifact, options);
   let connection: SocketConnection | undefined;
   try {
+    await start(opened);
     connection = await SocketConnection.open(address);
-    await new Worker(host, connection).run();
+    await new Worker(opened, connection).run();
   } catch (error) {
     if (!(error instanceof ConnectionClosed && error.isNormal)) throw error;
   } finally {
-    host.session.close();
+    opened.session.close();
     await connection?.close();
   }
 }
@@ -79,61 +83,183 @@ export async function serve(app: Bindings, artifact: Uint8Array, address: string
  * It never resolves. It rejects with `connection.closed.reason`, or with the first error that ended the
  * session before that.
  */
-export async function runWorker(app: Bindings, artifact: Uint8Array, connection: Connection): Promise<void> {
-  const host = open(app, artifact);
+export async function runWorker(
+  app: Bindings,
+  artifact: Uint8Array,
+  connection: Connection,
+  options: WorkerOptions = {},
+): Promise<void> {
+  const opened = open(app, artifact, options);
   try {
-    await new Worker(host, connection).run();
+    if (options.startProviders ?? true) await start(opened);
+    await new Worker(opened, connection).run();
   } finally {
-    host.session.close();
+    opened.session.close();
   }
 }
 
 /** What a worker needs besides its connection. The caller closes the session. */
-interface Host {
+interface Opened {
   readonly app: ResolvedApplication;
+  readonly advanced: ResolvedAdvanced;
+  readonly artifact: ArtifactReader;
   readonly core: Core;
   readonly session: Session;
+  readonly callBudget: number | undefined;
 }
 
-function open(bindings: Bindings, artifact: Uint8Array): Host {
+function open(bindings: Bindings, artifact: Uint8Array, { callBudget }: WorkerOptions): Opened {
+  // The messages of the core would truncate a budget that does not fit.
+  if (callBudget !== undefined && whole("callBudget", callBudget, 0) > MAX_CALL_BUDGET) {
+    throw new RangeError(`callBudget is at most ${MAX_CALL_BUDGET}`);
+  }
   const app = resolveBindings(bindings);
   const expected = app.application.build().artifact;
   const core = new Core();
   const session = core.open(artifact);
-  if (Buffer.compare(expected, artifact) !== 0) {
+  try {
+    if (Buffer.compare(expected, artifact) !== 0) {
+      throw new Error("the artifact is not the one that this application builds");
+    }
+    const reader = new ArtifactReader(artifact);
+    return { app, advanced: app.advanced(reader), artifact: reader, core, session, callBudget };
+  } catch (error) {
     session.close();
-    throw new Error("the artifact is not the one that this application builds");
+    throw error;
   }
-  return { app, core, session };
+}
+
+/** Run the start handlers of observables and models, one after the other. */
+async function start({ app, advanced }: Opened): Promise<void> {
+  for (const provider of [...app.observables.values(), ...advanced.models.values()]) await provider.start();
+}
+
+/** What a run of a function needs from its worker. */
+interface Driver {
+  readonly core: Core;
+  /** Why the session is over, if it is. */
+  readonly stopped: { readonly error: unknown } | undefined;
+  /** Take one step of the core and follow it until a function has control. */
+  advance(input: object): Promise<Output>;
+  /** End the session and return the error to throw. */
+  fail(error: unknown): unknown;
 }
 
 /** One run of a function. The core knows it by its token. */
-interface Callback {
-  readonly token: string;
+class FunctionRun implements Host {
+  readonly core: Core;
   readonly name: string;
+  readonly token: Int64;
+  readonly #driver: Driver;
   /** The request that has no answer yet. While there is one, the function does not have control. */
-  pending: string | undefined;
+  #pending: string | undefined;
+  /** Whether the pending request waits for the core. */
+  #isAsking = false;
+  #isUnwinding = false;
+  #hasEnded = false;
+
+  constructor(driver: Driver, { token, fn }: Run) {
+    this.#driver = driver;
+    this.core = driver.core;
+    this.name = fn;
+    this.token = token;
+  }
+
+  get pending(): string | undefined {
+    return this.#pending;
+  }
+
   /** Whether the core has told the function to unwind. Its result then does not count. */
-  unwinding: boolean;
-  ended: boolean;
+  get isUnwinding(): boolean {
+    return this.#isUnwinding;
+  }
+
+  /** The function has returned or thrown, so its context no longer works. */
+  end(): void {
+    this.#hasEnded = true;
+  }
+
+  // The request is pending before `run` starts, because encoding a value can run code of the application,
+  // such as a getter.
+  async request<T>(what: string, run: () => Promise<T>): Promise<T> {
+    if (this.#hasEnded) throw new Error(`${what}: this context of ${this.name} has ended`);
+    const { stopped } = this.#driver;
+    if (stopped) throw stopped.error;
+    if (this.#pending !== undefined) {
+      throw new Error(`${this.name} started a ${what} during its ${this.#pending}: await one request before the next`);
+    }
+    if (this.#isUnwinding) throw new Unwind();
+    this.#pending = what;
+    try {
+      return await run();
+    } finally {
+      this.#pending = undefined;
+    }
+  }
+
+  async ask(input: object): Promise<Resume> {
+    if (this.#pending === undefined || this.#isAsking) {
+      throw new Error(`${this.name} can only ask one thing at a time, and only inside a request`);
+    }
+    this.#isAsking = true;
+    try {
+      return this.#answer(await this.#driver.advance(withToken(input, this.token)));
+    } finally {
+      this.#isAsking = false;
+    }
+  }
+
+  #answer(output: Output): Resume {
+    switch (output.transfer) {
+      case "resume":
+        return output.resume;
+      case "unwind":
+        this.#isUnwinding = true;
+        throw new Unwind();
+      case "rejected": {
+        // Nothing changed, so the function can go on.
+        const { code, message } = output.rejected;
+        if (code === "CODE_DECLINED") throw new ToolError(message);
+        throw new Misuse(`the core rejected a request of ${this.name}: ${message}`);
+      }
+      default:
+        throw this.#driver.fail(new Error(`the core answered ${this.name} with ${output.transfer}`));
+    }
+  }
+}
+
+/** Add a token to the only operation of an input. */
+function withToken(input: object, token: Int64): object {
+  return Object.fromEntries(Object.entries(input).map(([operation, fields]) => [operation, { ...fields, token }]));
 }
 
 type ActionRun = Exclude<RunProvider, { readonly kind: "OBSERVE" }>;
 
 /** Drives one session. The caller owns the session and the connection, and closes both. */
-class Worker {
+class Worker implements Driver {
+  readonly core: Core;
   readonly #app: ResolvedApplication;
-  readonly #core: Core;
+  readonly #advanced: ResolvedAdvanced;
+  readonly #artifact: ArtifactReader;
   readonly #session: Session;
   readonly #connection: Connection;
-  // Why the session is over. The core gets no input after this, and every later request gets this error.
+  /** The fields that go with the frame of an assignment. */
+  readonly #assignment: object;
+  // The core gets no input after this is set, and every later request gets its error.
   #stopped: { readonly error: unknown } | undefined;
 
-  constructor({ app, core, session }: Host, connection: Connection) {
+  constructor({ app, advanced, artifact, core, session, callBudget }: Opened, connection: Connection) {
+    this.core = core;
     this.#app = app;
-    this.#core = core;
+    this.#advanced = advanced;
+    this.#artifact = artifact;
     this.#session = session;
     this.#connection = connection;
+    this.#assignment = callBudget === undefined ? {} : { callBudget };
+  }
+
+  get stopped(): { readonly error: unknown } | undefined {
+    return this.#stopped;
   }
 
   /** Take jobs until something fails, which includes a normal close of the connection. */
@@ -141,16 +267,17 @@ class Worker {
     try {
       this.#send(this.#session.first);
       for (;;) {
-        const output = await this.#drive(this.#step({ frame: await this.#receive() }));
+        const frame = await this.#receive();
+        const output = await this.advance({ frame, ...this.#assignment });
         if (output.transfer !== "idle") throw new Error(`the core ended a job with ${output.transfer}`);
       }
     } catch (error) {
-      throw this.#fail(error);
+      throw this.fail(error);
     }
   }
 
-  /** Follow the transfers until one belongs to the code that asked. */
-  async #drive(output: Output): Promise<Output> {
+  async advance(input: object): Promise<Output> {
+    let output = this.#step(input);
     for (;;) {
       switch (output.transfer) {
         case "awaitReply":
@@ -173,26 +300,26 @@ class Worker {
 
   // Functions
 
-  async #runFunction({ token, fn, args }: Run): Promise<Output> {
-    const callback: Callback = { token, name: fn, pending: undefined, unwinding: false, ended: false };
-    let result: string | undefined;
+  async #runFunction(job: Run): Promise<Output> {
+    const { token, fn, args } = job;
+    const run = new FunctionRun(this, job);
+    let end: End | undefined;
     let failure: { readonly error: unknown } | undefined;
     try {
-      const bound = this.#function(fn);
-      const value = await bound.invoke(read(this.#core, args, bound.args), this.#operations(callback));
-      callback.ended = true;
-      if (callback.pending !== undefined) {
-        throw new Error(`${fn} returned before its ${callback.pending} had an answer: await every request`);
+      const finish = await this.#call(run, args);
+      run.end();
+      if (run.pending !== undefined) {
+        throw new Error(`${fn} returned before its ${run.pending} had an answer: await every request`);
       }
-      if (!callback.unwinding) result = write(this.#core, value, bound.result);
+      if (!run.isUnwinding) end = finish();
     } catch (error) {
-      callback.ended = true;
+      run.end();
       failure = { error };
     }
 
     // The core cannot take the end of a function that still waits for an answer.
-    if (failure && callback.pending !== undefined) throw this.#fail(failure.error);
-    if (callback.unwinding) {
+    if (failure && run.pending !== undefined) throw this.fail(failure.error);
+    if (run.isUnwinding) {
       // This also holds if the function caught the Unwind and returned.
       if (failure && !(failure.error instanceof Unwind)) console.error(`cleanup of ${fn} failed`, failure.error);
       return this.#finish({ unwound: { token } });
@@ -203,117 +330,51 @@ class Worker {
         // The core refuses if it never gave this function an unknown outcome. Then the error stands.
         if (output.transfer !== "rejected") return output;
       }
-      throw this.#fail(failure.error);
+      throw this.fail(failure.error);
     }
-    return this.#finish({ complete: { token, result } });
+    if (!end) throw this.fail(new Error(`${fn} has no result`));
+    return this.#finish(withToken(end, token));
   }
 
-  #operations(callback: Callback): Operations {
-    const { token } = callback;
-    const ask = (input: object) => this.#ask(callback, input);
-
-    const effect = (kind: "commit" | "maintain") => (action: AnyAction, target: unknown) =>
-      this.#request(callback, `${kind} of ${action.name}`, async () => {
-        const json = write(this.#core, target, schemaOf(action.target));
-        const { handle } = await ask({
-          declare: { token, action: action.name, target: json, maintain: kind === "maintain" },
-        });
-        const answer = await ask({ wait: { token, handles: [present(handle, "handle")] } });
-        if (answer.refusal !== undefined) throw new Refused(answer.refusal);
-        if (answer.unknown !== undefined) throw new Unknown(answer.unknown);
-        return read(this.#core, present(answer.results[0], "receipt"), schemaOf(action.receipt));
-      });
-
-    return {
-      read: (view, key) =>
-        this.#request(callback, `read of ${view.name}`, async () => {
-          const { value } = await ask({ read: { token, source: view.name, key } });
-          return value === undefined ? undefined : read(this.#core, value, schemaOf(view.row));
-        }),
-      call: (compute, args) =>
-        this.#request(callback, `call of ${compute.name}`, async () => {
-          const bound = this.#function(compute.name);
-          const { value } = await ask({
-            call: { token, fn: compute.name, args: write(this.#core, args, bound.args) },
-          });
-          return read(this.#core, present(value, "result"), bound.result);
-        }),
-      commit: effect("commit"),
-      maintain: effect("maintain"),
-    };
+  /** Run the code of a function. One that the core generated already returns canonical JSON. */
+  async #call(run: FunctionRun, args: string): Promise<() => End> {
+    const generated = this.#advanced.functions.get(run.name);
+    if (!generated) return bound(this.#app.functions, run.name, "function").run(run, args);
+    const result = await generated(run, args);
+    return () => ({ complete: { result } });
   }
 
-  /**
-   * Run one request of a function. A request that is not allowed now rejects before the core hears of it.
-   *
-   * The request is pending before `operation` starts, because encoding a value can run code of the
-   * application, such as a getter.
-   */
-  async #request<T>(callback: Callback, what: string, operation: () => Promise<T>): Promise<T> {
-    const { name, pending } = callback;
-    if (callback.ended) throw new Error(`${what}: this context of ${name} has ended`);
-    if (this.#stopped) throw this.#stopped.error;
-    if (pending !== undefined) {
-      throw new Error(`${name} started a ${what} during its ${pending}: await one request before the next`);
-    }
-    if (callback.unwinding) throw new Unwind();
-    callback.pending = what;
-    try {
-      return await operation();
-    } finally {
-      callback.pending = undefined;
-    }
-  }
+  // Rules
 
-  /** Give the core an operation of a function, and wait until the function has control again. */
-  async #ask(callback: Callback, input: object): Promise<Resume> {
-    const output = await this.#drive(this.#step(input));
-    switch (output.transfer) {
-      case "resume":
-        return output.resume;
-      case "unwind":
-        callback.unwinding = true;
-        throw new Unwind();
-      case "rejected":
-        // Nothing changed, so the function can go on.
-        throw new Error(`the core rejected a request of ${callback.name}: ${output.rejected.message}`);
-      default:
-        throw this.#fail(new Error(`the core answered ${callback.name} with ${output.transfer}`));
-    }
-  }
-
-  #function(name: string): ResolvedFunction {
-    const bound = this.#app.functions.get(name);
-    if (!bound) throw new Error(`no code is bound to the function ${name}`);
-    return bound;
-  }
-
-  // Actions
-
-  #action(name: string): ResolvedAction {
-    const bound = this.#app.actions.get(name);
-    if (!bound) throw new Error(`no code is bound to the action ${name}`);
-    return bound;
-  }
-
-  #runPolicy({ token, name, payload, observation, decision }: RunPolicy): Output {
+  #runPolicy(policy: RunPolicy): Output {
     let rules: Uint8Array;
     try {
-      if (observation || decision) throw new Error(`the policy of ${name} is not supported`);
-      const action = this.#action(name);
-      // The policy gets a value of its own, because the caller can change the target that it passed.
-      rules = pack(Rules, action.rules(read(this.#core, payload, action.target)));
+      rules = pack(Rules, this.#rulesFor(policy));
     } catch (error) {
-      throw this.#fail(error);
+      throw this.fail(error);
     }
-    return this.#finish({ policyResult: { token, rules } });
+    return this.#finish({ policyResult: { token: policy.token, rules } });
   }
 
+  #rulesFor({ name, payload, observation, decision }: RunPolicy): DeclaredRules {
+    if (decision) return bound(this.#app.functions, name, "decision").rules(this.core, payload);
+    if (observation) {
+      const model = this.#advanced.models.get(name);
+      return model?.rules(payload) ?? bound(this.#app.observables, name, "observable").rules(this.core, payload);
+    }
+    return this.#action(name).rules(this.core, payload);
+  }
+
+  #action(name: string): ResolvedAction {
+    return bound(this.#app.actions, name, "action");
+  }
+
+  // Providers
+
   async #runProvider(job: RunProvider): Promise<Output> {
-    if (job.kind === "OBSERVE") throw this.#fail(new Error(`the observable ${job.name} is not supported`));
     const { closed } = this.#connection;
     // Nobody would learn the outcome of a handler that starts now.
-    if (closed.aborted) throw this.#fail(closed.reason);
+    if (closed.aborted) throw this.fail(closed.reason);
 
     const work = new AbortController();
     const disconnect = () => work.abort(closed.reason);
@@ -325,7 +386,7 @@ class Worker {
       event = await unlessAborted(this.#handle(job, work.signal), work.signal);
     } catch {
       // #handle never rejects, so this is an abort.
-      if (closed.aborted) throw this.#fail(closed.reason);
+      if (closed.aborted) throw this.fail(closed.reason);
       event = { timedOut: true };
     } finally {
       clearTimeout(timer);
@@ -336,47 +397,49 @@ class Worker {
   }
 
   /**
-   * Run a handler and say how it ended, in the fields of `ProviderResult`. Only Refused promises that
-   * nothing happened. After an abort the answer does not count.
+   * Run a handler and say how it ended, in the fields of `ProviderResult`. Only a refusal and a Retryable
+   * promise that nothing happened. After an abort the answer does not count.
    */
-  async #handle(job: ActionRun, signal: AbortSignal): Promise<object> {
-    const { name, kind, operation, owner, key } = job;
-    let action: ResolvedAction;
-    let receipt: unknown;
+  async #handle(job: RunProvider, signal: AbortSignal): Promise<object> {
+    const { name, kind } = job;
+    let reported: Reported;
     try {
-      action = this.#action(name);
-      const context = Object.freeze({ operation, owner, key, signal });
-      receipt = await action.run(this.#decodeJob(job, action), context);
+      if (job.kind === "OBSERVE") {
+        const model = this.#advanced.models.get(name);
+        if (model) return await model.answer(job.args, signal);
+      }
+      reported =
+        job.kind === "OBSERVE"
+          ? await bound(this.#app.observables, name, "observable").run(this.core, job.args, signal)
+          : await this.#act(job, signal);
     } catch (error) {
-      if (error instanceof Refused) return { refusal: error.message };
+      if (isRefusal(kind, error)) return { refusal: error.message };
+      if (error instanceof Retryable) return { retryable: error.message };
       if (error instanceof Unknown) return { unknown: error.message };
       // The details can hold secrets, so they stay in this process.
       if (!signal.aborted) console.error(`the ${kind} handler of ${name} failed`, error);
       return { failed: true };
     }
-    // An undo has no receipt, and the core expects null.
-    if (kind === "UNDO") return { returned: "null" };
     if (signal.aborted) return { failed: true };
+    // The usage counts even if the value is invalid.
+    const usage = reported.usage === undefined ? {} : { usage: reported.usage };
     try {
-      return { returned: write(this.#core, receipt, action.receipt) };
+      return { ...usage, returned: reported.toJson() };
     } catch (error) {
-      console.error(`the ${kind} handler of ${name} returned an invalid receipt`, error);
-      return { invalid: true };
+      console.error(`the ${kind} handler of ${name} returned an invalid result`, error);
+      return { ...usage, invalid: true };
     }
   }
 
-  #decodeJob(job: ActionRun, action: ResolvedAction): ActionJob {
-    const target = (json: string) => read(this.#core, json, action.target);
-    const receipt = (json: string) => read(this.#core, json, action.receipt);
-    switch (job.kind) {
-      case "APPLY":
-      case "LOOKUP":
-        return { kind: job.kind, target: target(job.target) };
-      case "UPDATE":
-        return { kind: job.kind, receipt: receipt(job.receipt), target: target(job.target) };
-      case "UNDO":
-        return { kind: job.kind, receipt: receipt(job.receipt) };
-    }
+  async #act(job: ActionRun, signal: AbortSignal): Promise<Reported> {
+    const { name, operation, owner, key } = job;
+    const context = (of: string): Parameters<ResolvedAction["run"]>[2] =>
+      Object.freeze({ operation, owner, key: of, signal });
+    // The core adds an action that reverses a commit of a saga. Its target has the commit.
+    const reversal = job.kind === "APPLY" ? this.#artifact.reversal(this.core, name, job.target) : undefined;
+    if (!reversal) return this.#action(name).run(this.core, job, context(key));
+    const { action, key: original, receipt } = reversal;
+    return this.#action(action).run(this.core, { kind: "REVERSE", receipt }, context(original));
   }
 
   // The session
@@ -385,14 +448,14 @@ class Worker {
     try {
       return await unlessAborted(this.#connection.receive(), this.#connection.closed);
     } catch (error) {
-      throw this.#fail(error);
+      throw this.fail(error);
     }
   }
 
   /** End a callback. Its caller cannot handle a rejection of this, so that ends the session. */
   #finish(input: object): Output {
     const output = this.#step(input);
-    if (output.transfer === "rejected") throw this.#fail(new Error(output.rejected.message));
+    if (output.transfer === "rejected") throw this.fail(new Error(output.rejected.message));
     return output;
   }
 
@@ -403,7 +466,7 @@ class Worker {
       output = this.#session.step(input);
       this.#send(output);
     } catch (error) {
-      throw this.#fail(error);
+      throw this.fail(error);
     }
     if (output.transfer === "closed") {
       const { code, message } = output.closed;
@@ -417,7 +480,7 @@ class Worker {
    * Abort the session and return the error to throw. This runs before any function unwinds, so that
    * cleanup cannot ask for more work. The first error is the one to report.
    */
-  #fail(error: unknown): unknown {
+  fail(error: unknown): unknown {
     if (this.#stopped) return this.#stopped.error;
     this.#stopped = { error };
     const reason = this.#connection.closed.aborted ? "REASON_CANCELLED" : "REASON_HOST_FAILED";
@@ -434,6 +497,17 @@ class Worker {
   }
 }
 
+/** An observable refuses with ObservationFailed, which says nothing about what an action did. */
+function isRefusal(kind: RunProvider["kind"], error: unknown): error is Refused {
+  return error instanceof Refused && error instanceof ObservationFailed === (kind === "OBSERVE");
+}
+
+function bound<T>(code: ReadonlyMap<string, T>, name: string, kind: string): T {
+  const found = code.get(name);
+  if (found === undefined) throw new Error(`no code is bound to the ${kind} ${name}`);
+  return found;
+}
+
 /** Wait for a result, or reject with the reason of the signal if that aborts first. */
 async function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   const { promise: aborted, reject } = Promise.withResolvers<never>();
@@ -445,9 +519,4 @@ async function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<
   } finally {
     signal.removeEventListener("abort", stop);
   }
-}
-
-function present<T>(value: T | undefined, what: string): T {
-  if (value === undefined) throw new Error(`the core returned no ${what}`);
-  return value;
 }

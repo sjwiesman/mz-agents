@@ -1,11 +1,24 @@
 // Tests of definitions, artifacts and bindings. They need the Wasm module, and no database or network.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Operations, application, resolveBindings } from "../src/application.js";
-import { action, compute, pool, view, workflow } from "../src/definitions.js";
+import { type Bindings, application, resolveBindings } from "../src/application.js";
+import {
+  type Pool,
+  action,
+  allocation,
+  compute,
+  counter,
+  decision,
+  observable,
+  pool,
+  view,
+  workflow,
+} from "../src/definitions.js";
+import { measured } from "../src/effects.js";
 import type { ProviderContext } from "../src/handlers.js";
 import { Core } from "../src/internal/core.js";
-import { t } from "../src/schema.js";
+import { argumentsSchema, schemaOf, t } from "../src/schema.js";
+import { ScriptedHost } from "./scripted-host.js";
 
 const Order = t.record({ id: t.text, zone: t.text, boxes: t.integer });
 const Rate = t.record({ price: t.integer });
@@ -38,13 +51,14 @@ const hold = action("hold", {
 const keep = workflow("keep", { over: orders, output: t.boolean, maintains: [hold] });
 const holding = application("holding-1", keep);
 
-const order = { id: "A", zone: "north", boxes: 3 };
+const ORDER = '{"boxes":3,"id":"A","zone":"north"}';
 const ctx: ProviderContext = {
   operation: "op-1",
   owner: "ship:A",
   key: "A",
   signal: new AbortController().signal,
 };
+const core = new Core();
 
 const text = { root: { text: {} } };
 const integer = { root: { integer: {} } };
@@ -60,13 +74,7 @@ const orderSchema = {
   },
 };
 
-/** Operations that fail, except for those that a test replaces. */
-function operations(replaced: Partial<Operations>): Operations {
-  const unexpected = async () => assert.fail("unexpected operation");
-  return { read: unexpected, call: unexpected, commit: unexpected, maintain: unexpected, ...replaced };
-}
-
-function boundShipping() {
+function boundShipping(): Bindings {
   return shipping
     .bindings()
     .bind(quote, async (ctx, order) => {
@@ -85,8 +93,20 @@ function boundShipping() {
     });
 }
 
+function functionOf(app: Bindings, name: string) {
+  const found = resolveBindings(app).functions.get(name);
+  assert.ok(found, name);
+  return found;
+}
+
+function actionOf(app: Bindings, name: string) {
+  const found = resolveBindings(app).actions.get(name);
+  assert.ok(found, name);
+  return found;
+}
+
 test("the shipping artifact has the portable declarations", () => {
-  const expected = new Core().build({
+  const expected = core.build({
     version: 1,
     build: "shipping-1",
     views: [
@@ -124,7 +144,7 @@ test("the shipping artifact has the portable declarations", () => {
 });
 
 test("a maintained action declares its handlers and can be its own key", () => {
-  const expected = new Core().build({
+  const expected = core.build({
     version: 1,
     build: "holding-1",
     views: [{ name: "app.orders", keyColumn: "id", row: orderSchema }],
@@ -148,12 +168,106 @@ test("a maintained action declares its handlers and can be its own key", () => {
   assert.equal(holding.build().fingerprint, expected.fingerprint);
 });
 
+test("allocations, observables, decisions and counters reach the artifact", () => {
+  const Slot = t.record({ dock: t.text, load: t.text });
+  const Batch = t.record({ id: t.text, orders: t.list(Order) });
+  const batches = view("app.batches", { key: "id", row: Batch });
+  const docks = pool("docks", { limit: 2 });
+  const attempts = counter("attempts", { windowMs: 60_000 });
+
+  const reserve = allocation("reserve", { target: Slot, key: ["dock", "load"], limitedBy: [docks], waitForRoom: true });
+  const pay = action("pay", { target: Order, receipt: t.text, key: "id", timeoutMs: 1_000 });
+  const allot = allocation("allot", { target: Order, appliedBy: pay, limitedBy: [trucks] });
+  const charge = action("charge", { target: Order, receipt: t.text, key: "id", timeoutMs: 1_000, compensable: true });
+  const price = observable("price", { input: t.text, output: t.integer, version: "2", ttlMs: 500, timeoutMs: 1_000 });
+  const claim = decision("claim", { over: orders, output: t.text, reads: [rates], limitedBy: [trucks, attempts] });
+  const rank = decision("rank", {
+    over: batches,
+    output: t.list(t.integer),
+    page: { items: "orders", key: "id", limit: 10 },
+  });
+  const plan = workflow("plan", {
+    over: orders,
+    output: t.text,
+    reads: [claim, rank],
+    commits: [allot, charge],
+    maintains: [reserve],
+  });
+  const ask = compute("ask", { input: t.text, output: t.integer, observes: [price] });
+
+  const slot = schemaOf(Slot);
+  const expected = core.build({
+    version: 1,
+    build: "docks-1",
+    views: [
+      { name: "app.batches", keyColumn: "id", row: schemaOf(Batch) },
+      { name: "app.orders", keyColumn: "id", row: orderSchema },
+      { name: "app.rates", keyColumn: "zone", row: schemaOf(Rate) },
+    ],
+    pools: [
+      { name: "docks", fixed: 2 },
+      { name: "trucks", fixed: 5 },
+    ],
+    counters: [{ name: "attempts", windowMs: 60_000 }],
+    functions: [
+      { name: "ask", compute: { args: argumentsSchema(t.text) }, result: integer, observes: ["price"] },
+      { name: "claim", decision: { over: "app.orders", rules: {} }, result: text, views: ["app.rates"] },
+      {
+        name: "plan",
+        workflow: { over: "app.orders" },
+        result: text,
+        outputs: ["claim", "rank"],
+        commit: ["allot", "charge"],
+        maintain: ["reserve"],
+      },
+      {
+        name: "rank",
+        decision: { over: "app.batches", page: { items: "orders", key: "id", limit: 10 } },
+        result: schemaOf(t.list(t.integer)),
+      },
+    ],
+    actions: [
+      {
+        name: "allot",
+        target: orderSchema,
+        identity: { fields: ["id"] },
+        allocation: { appliedBy: "pay", rules: {} },
+      },
+      {
+        name: "charge",
+        target: orderSchema,
+        identity: { fields: ["id"] },
+        provider: { receipt: text, timeoutMs: 1_000, compensate: true },
+      },
+      {
+        name: "pay",
+        target: orderSchema,
+        identity: { fields: ["id"] },
+        provider: { receipt: text, timeoutMs: 1_000 },
+      },
+      {
+        name: "reserve",
+        target: slot,
+        identity: { fields: ["dock", "load"] },
+        allocation: { rules: { wait: true } },
+      },
+    ],
+    observables: [
+      { name: "price", version: "2", args: argumentsSchema(t.text), result: integer, timeoutMs: 1_000, ttlMs: 500 },
+    ],
+  });
+  // The application finds everything else through these.
+  assert.equal(application("docks-1", plan, ask).build().fingerprint, expected.fingerprint);
+});
+
 test("different definitions cannot share a name", () => {
   const sameName = view("app.rates", { key: "zone", row: Rate });
   assert.throws(() => application("twice", rates, sameName), /two different definitions .* view app\.rates/);
-  // The runtime calls both computes and workflows by name.
-  const sameFunction = compute("ship", { input: t.text, output: t.text });
-  assert.throws(() => application("twice", ship, sameFunction), /compute ship/);
+  // The runtime calls every kind of function by name.
+  const sameCompute = compute("ship", { input: t.text, output: t.text });
+  assert.throws(() => application("twice", ship, sameCompute), /compute ship/);
+  const sameDecision = decision("ship", { over: orders, output: t.text });
+  assert.throws(() => application("twice", ship, sameDecision), /decision ship/);
   // A pool and an action do not get in each other's way.
   application("apart", pool("book", { limit: 1 }), book).build();
 });
@@ -180,6 +294,17 @@ test("definitions are immutable and need whole numbers", () => {
   assert.throws(() => action("reserve", { ...required, timeoutMs: 1, reserveAfterMs: 1 }), /needs limitedBy/);
   assert.throws(() => pool("negative", { limit: -1 }), RangeError);
   assert.throws(() => trucks.take("all", 1.5), RangeError);
+
+  const Batch = t.record({ orders: t.list(Order) });
+  const paged = (limit: number) =>
+    decision("paged", {
+      over: view("app.batches", { key: "id", row: Batch }),
+      output: t.list(t.text),
+      page: { items: "orders", key: "id", limit },
+    });
+  assert.throws(() => paged(0), RangeError);
+  // The messages of the core have 32 bits for it.
+  assert.throws(() => paged(2 ** 32), RangeError);
 });
 
 test("every definition gets its code exactly once", () => {
@@ -194,71 +319,50 @@ test("every definition gets its code exactly once", () => {
   assert.deepEqual([...resolveBindings(boundShipping()).functions.keys()].sort(), ["quote", "ship"]);
 });
 
-test("handlers match what the action declares, even without the compiler", () => {
+test("handlers match what the definition declares, even without the compiler", () => {
   const apply = () => "truck";
   const rules = () => [];
   // @ts-expect-error lookup is missing
-  assert.throws(() => shipping.bindings().bind(book, { apply, rules }), /needs a lookup handler/);
+  assert.throws(() => shipping.bindings().bind(book, { apply, rules }), /needs the lookup handler/);
   // @ts-expect-error rules is missing
-  assert.throws(() => shipping.bindings().bind(book, { apply, lookup: apply }), /needs a rules handler/);
+  assert.throws(() => shipping.bindings().bind(book, { apply, lookup: apply }), /needs the rules handler/);
   // @ts-expect-error undo is not declared
   assert.throws(() => shipping.bindings().bind(book, { apply, lookup: apply, rules, undo: apply }), /not declare its undo/);
   // @ts-expect-error apply is missing
-  assert.throws(() => shipping.bindings().bind(book, { lookup: apply, rules }), /needs an apply handler/);
+  assert.throws(() => shipping.bindings().bind(book, { lookup: apply, rules }), /needs the apply handler/);
   // @ts-expect-error an action has handlers
   assert.throws(() => shipping.bindings().bind(book, apply), /needs an object/);
   // @ts-expect-error a compute is a function
   assert.throws(() => shipping.bindings().bind(quote, { apply }), /needs a function/);
+
+  const reserve = allocation("reserve", { target: t.text, key: "self", limitedBy: [trucks] });
+  const claim = decision("claim", { over: orders, output: t.text });
+  const claims = application("claims-1", reserve, claim);
+  // @ts-expect-error the runtime carries out an allocation itself
+  assert.throws(() => claims.bindings().bind(reserve, { apply, rules }), /not declare its apply/);
+  // @ts-expect-error the decision has no limitedBy
+  assert.throws(() => claims.bindings().bind(claim, { handle: () => ({ result: "" }), rules }), /not declare its rules/);
 });
 
 test("a function runs with its input and typed requests", async () => {
-  const { application, functions } = resolveBindings(boundShipping());
-  assert.equal(application, shipping);
-  const quoted = functions.get("quote");
-  const shipped = functions.get("ship");
-  assert.ok(quoted && shipped);
+  const app = boundShipping();
+  assert.equal(resolveBindings(app).application, shipping);
 
-  const core = new Core();
-  // A compute has a list of arguments and a workflow has a row.
-  core.validate(JSON.stringify([order]), quoted.args);
-  core.validate(JSON.stringify(order), shipped.args);
-  core.validate("12", quoted.result);
-  assert.throws(() => core.validate(JSON.stringify(order), quoted.args));
+  const quoting = new ScriptedHost({ value: '{"price":4}' });
+  const quoted = await functionOf(app, "quote").run(quoting, `[${ORDER}]`);
+  assert.deepEqual(quoted(), { complete: { result: "12" } });
+  assert.deepEqual(quoting.asked, [{ read: { source: "app.rates", key: "north" } }]);
 
-  const requests: unknown[] = [];
-  const price = await quoted.invoke(
-    [order],
-    operations({
-      async read(view, key) {
-        requests.push([view, key]);
-        return { price: 4 };
-      },
-    }),
-  );
-  assert.equal(price, 12);
+  const host = new ScriptedHost({ value: "12" }, { handle: "1" }, { results: ['"truck-1"'] });
+  const shipped = await functionOf(app, "ship").run(host, ORDER);
+  assert.deepEqual(shipped(), { complete: { result: '"truck-1/12"' } });
+  assert.deepEqual(host.asked, [
+    { call: { fn: "quote", args: `[${ORDER}]`, freeze: false } },
+    { declare: { action: "book", target: ORDER } },
+    { wait: { handles: ["1"] } },
+  ]);
 
-  const result = await shipped.invoke(
-    order,
-    operations({
-      async call(compute, args) {
-        requests.push([compute, args]);
-        return 12;
-      },
-      async commit(action, target) {
-        requests.push([action, target]);
-        return "truck-1";
-      },
-    }),
-  );
-  assert.equal(result, "truck-1/12");
-  const expected = [
-    [rates, "north"],
-    [quote, [order]],
-    [book, order],
-  ];
-  assert.deepEqual(requests, expected);
-
-  await assert.rejects(quoted.invoke([order], operations({ read: async () => undefined })), /no rate/);
+  await assert.rejects(functionOf(app, "quote").run(new ScriptedHost({}), `[${ORDER}]`), /no rate/);
 });
 
 test("a function cannot use a definition of another application", async () => {
@@ -267,37 +371,57 @@ test("a function cannot use a definition of another application", async () => {
   const app = application("compute-1", quote)
     .bindings()
     .bind(quote, async (ctx, order) => (await ctx.read(lookalike, order.zone))?.price ?? 0);
-  const quoted = resolveBindings(app).functions.get("quote");
-  assert.ok(quoted);
-  await assert.rejects(quoted.invoke([order], operations({})), /view app\.rates is not a definition/);
+  const host = new ScriptedHost();
+  await assert.rejects(functionOf(app, "quote").run(host, `[${ORDER}]`), /view app\.rates is not a definition/);
+  assert.deepEqual(host.asked, []);
 });
 
-test("a maintain reaches its own operation", async () => {
-  const app = holding
+test("a decision ends with its proposal as JSON", async () => {
+  const approvals = view("app.approvals", { key: "admission_id", row: t.record({ outcome: t.text }) });
+  const claim = decision("claim", { over: orders, output: t.text, reads: [approvals], limitedBy: [trucks] });
+  const app = application("claims-1", claim)
     .bindings()
-    .bind(keep, async (ctx, order) => (await ctx.maintain(hold, order.id)) === 7)
-    .bind(hold, { apply: () => 7, update: () => 7, undo: () => undefined });
-  const kept = resolveBindings(app).functions.get("keep");
-  assert.ok(kept);
-  const maintain = async (action: unknown, target: unknown) => {
-    assert.equal(action, hold);
-    assert.equal(target, "A");
-    return 7;
-  };
-  assert.equal(await kept.invoke(order, operations({ maintain })), true);
+    .bind(claim, {
+      handle: (_ctx, order) => ({
+        result: `for ${order.id}`,
+        otherwise: "full",
+        deadline: new Date(5_000),
+        review: { view: approvals, accept: "yes", release: { no: "rejected", expired: "late" }, timeoutMs: 1_000 },
+      }),
+      rules: (order) => [trucks.take("all", order.boxes)],
+    });
+  const claimed = functionOf(app, "claim");
+  const finish = await claimed.run(new ScriptedHost(), ORDER);
+  assert.deepEqual(finish(), {
+    decide: {
+      result: '"for A"',
+      otherwise: '"full"',
+      deadlineMs: 5_000,
+      pending: {
+        source: "app.approvals",
+        accept: "yes",
+        release: { no: '"rejected"', expired: '"late"' },
+        timeoutMs: 1_000,
+      },
+    },
+  });
+  assert.deepEqual(claimed.rules(core, ORDER), {
+    rules: [{ take: { pool: "trucks", key: "all", units: { constant: 3 } } }],
+  });
 });
 
 test("each provider job runs its handler", async () => {
-  const booked = resolveBindings(boundShipping()).actions.get("book");
-  assert.ok(booked);
-  assert.equal(await booked.run({ kind: "APPLY", target: order }, ctx), "truck-A-3");
-  assert.equal(await booked.run({ kind: "LOOKUP", target: order }, ctx), "found-op-1");
-  await assert.rejects(booked.run({ kind: "UNDO", receipt: "truck" }, ctx), /has no undo handler/);
+  const booked = actionOf(boundShipping(), "book");
+  const applied = await booked.run(core, { kind: "APPLY", target: ORDER }, ctx);
+  assert.equal(applied.toJson(), '"truck-A-3"');
+  assert.equal(applied.usage, undefined);
+  assert.equal((await booked.run(core, { kind: "LOOKUP", target: ORDER }, ctx)).toJson(), '"found-op-1"');
+  await assert.rejects(booked.run(core, { kind: "UNDO", receipt: '"truck"' }, ctx), /has no undo handler/);
 
   // Handlers can be methods of an object with state.
   class Desk {
     readonly undone: number[] = [];
-    apply = async () => 1;
+    apply = async () => measured(1, 7);
     update(_ctx: ProviderContext, receipt: number, target: string) {
       return receipt + target.length + this.undone.length;
     }
@@ -307,31 +431,45 @@ test("each provider job runs its handler", async () => {
     }
   }
   const desk = new Desk();
-  const app = holding.bindings().bind(hold, desk).bind(keep, () => true);
-  const held = resolveBindings(app).actions.get("hold");
-  assert.ok(held);
-  assert.equal(await held.run({ kind: "UPDATE", receipt: 1, target: "AB" }, ctx), 3);
-  assert.equal(await held.run({ kind: "UNDO", receipt: 3 }, ctx), null);
+  const held = actionOf(holding.bindings().bind(hold, desk).bind(keep, () => true), "hold");
+  const measuredHold = await held.run(core, { kind: "APPLY", target: '"AB"' }, ctx);
+  assert.equal(measuredHold.toJson(), "1");
+  assert.equal(measuredHold.usage, 7);
+  assert.equal((await held.run(core, { kind: "UPDATE", receipt: "1", target: '"AB"' }, ctx)).toJson(), "3");
+  assert.equal((await held.run(core, { kind: "UNDO", receipt: "3" }, ctx)).toJson(), "null");
   assert.deepEqual(desk.undone, [3]);
-  assert.throws(() => held.rules("A"), /has no rules handler/);
+  assert.throws(() => held.rules(core, '"A"'), /has no rules handler/);
 });
 
-test("rules take only from the pools of the action", () => {
-  const booked = resolveBindings(boundShipping()).actions.get("book");
-  assert.ok(booked);
-  assert.deepEqual(booked.rules(order), {
+test("the reversal of a commit prefers compensate over undo", async () => {
+  const calls: string[] = [];
+  const options = { target: t.text, receipt: t.text, key: "self", timeoutMs: 1_000, undoable: true } as const;
+  const both = action("both", { ...options, compensable: true });
+  const only = action("only", options);
+  const apply = () => "receipt";
+  const app = application("reversals-1", both, only)
+    .bindings()
+    .bind(both, { apply, undo: () => calls.push("undo"), compensate: () => calls.push("compensate") })
+    .bind(only, { apply, undo: () => calls.push("only undo") });
+  for (const name of ["both", "only"]) {
+    const reversed = await actionOf(app, name).run(core, { kind: "REVERSE", receipt: '"receipt"' }, ctx);
+    assert.equal(reversed.toJson(), "null");
+  }
+  assert.deepEqual(calls, ["compensate", "only undo"]);
+});
+
+test("rules use only what limitedBy lists", () => {
+  assert.deepEqual(actionOf(boundShipping(), "book").rules(core, ORDER), {
     rules: [{ take: { pool: "trucks", key: "all", units: { constant: 3 } } }],
   });
 
-  const bind = (rules: () => ReturnType<typeof trucks.take>[]) => {
+  const bound = (rules: () => ReturnType<Pool["take"]>[]) => {
     const app = application("book-1", book).bindings();
     app.bind(book, { apply: () => "truck", lookup: () => "truck", rules });
-    const bound = resolveBindings(app).actions.get("book");
-    assert.ok(bound);
-    return bound;
+    return actionOf(app, "book");
   };
   const other = pool("trucks", { limit: 5 });
-  assert.throws(() => bind(() => [other.take("all", 1)]).rules(order), /does not list pool trucks/);
+  assert.throws(() => bound(() => [other.take("all", 1)]).rules(core, ORDER), /limitedBy does not list pool trucks/);
   // @ts-expect-error rules are synchronous
-  assert.throws(() => bind(async () => []).rules(order), /has to return a list/);
+  assert.throws(() => bound(async () => []).rules(core, ORDER), /has to return a list/);
 });
