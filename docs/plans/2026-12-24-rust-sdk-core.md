@@ -1,6 +1,18 @@
 # Embed one Rust workflow core in Python and Java
 
-**Proposed for `ddir-runtime`, December 24, 2026.** Start with a working vertical slice in both languages. Prove that a Java worker can finish a job started by a Python worker before porting the rest of the SDK.
+**Implementation on `ddir-runtime`, December 24, 2026.** The [binding guide](../sdk-core.md), [C host](../../sdk-core/example-c/), [packaged Java consumers](../../sdk-java/consumers/) and [performance results](../sdk-measurements.md) accompany the implementation. The sequence below records the original plan.
+
+| Evidence | Result |
+| --- | --- |
+| Portability | The linked Wasm module has no imports. The native and Wasm hosts completed 100,000 session lifetimes with cancellation. Linux sanitizer replay checked the C adapter. |
+| SDK boundary | The async Python SDK uses PyO3. Java 27 uses FFM. Both submit expansion requests for generated declarations. The runtime and the protocol-only worker run without either SDK. |
+| Mixed workers | Both assignment orders and two live slots passed against DDIR. The [scenarios](../../tests/conformance/embedded/) also cover replay, unknowns, proposals and compensation. |
+| Distribution | Clean Python wheels and both local Java consumers passed on macOS arm64 and emulated Linux x86-64. Packages have not been published. |
+| Remaining checks | The independent Java usability exercise and a Java regression comparison with an earlier release are outstanding. [Host coverage](../sdk-core.md#limits-of-the-hosts) differs. Adapter CPU on echo jobs warrants further profiling. |
+
+The alpha SDK accepts a new fingerprint when normalizing a finite nested loop schema. Of 27 example applications, only freight changed. Its `select_load` settings now inline `ExceptionDetail`. The live freight scenario passed.
+
+**Original proposal.** Start with a working vertical slice in both languages. Prove that a Java worker can finish a job started by a Python worker before porting the rest of the SDK.
 
 The first release should let an application author use the same workflow semantics from Python and Java. Adding a third language should require a native value adapter, callback dispatch, transport, packaging and idiomatic public APIs. It should require no changes to the runtime or to the algorithms in Rust.
 

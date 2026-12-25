@@ -15,7 +15,7 @@ uv run --locked pytest -q sdk-core/python/tests
 
 ## Export declarations
 
-[Shipping](example/shipping.py) uses immutable definitions. After building the extension, run `sdk-core/python/export.sh /tmp/shipping.pb` to export the artifact and print its fingerprint. Rust checks the portable declarations. The [cross-language check](../README.md#build-an-application) compares the result with the Java export.
+[Shipping](example/shipping.py) uses immutable definitions. After building the extension, run `sdk-core/python/export.sh /tmp/shipping.pb` to export the artifact and print its fingerprint. Rust checks the portable declarations. The [cross-language check](../README.md#compare-artifacts-between-languages) compares the result with the Java export.
 
 ## Write callbacks
 
