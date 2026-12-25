@@ -104,7 +104,7 @@ def test_claude_reads_calls_and_replays_its_turn_unchanged():
     _, sent = ask_claude("end_turn", [{"type": "text", "text": '{"n": 3}'}], past)
     assert sent["messages"][1] == {"role": "assistant", "content": [THINKING, USE]}
     assert sent["messages"][2]["content"] == [
-        {"type": "tool_result", "tool_use_id": "t1", "content": '{"n": 2}', "is_error": True}
+        {"type": "tool_result", "tool_use_id": "t1", "content": '{"n":2}', "is_error": True}
     ]
 
 

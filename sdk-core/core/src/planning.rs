@@ -9,6 +9,7 @@ use crate::values;
 
 mod agent;
 mod loops;
+mod model;
 mod saga;
 
 /// Execute one event as described in the planning contract.
@@ -38,6 +39,7 @@ fn transition(input: &[u8]) -> Result<String, String> {
         Some("loop") => loops::step,
         Some("saga") => saga::step,
         Some("agent") => agent::step,
+        Some("model") => model::step,
         _ => return Err("unknown planning machine".into()),
     };
     let (state, next) = step(state, event)?;

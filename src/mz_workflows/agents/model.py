@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Literal, cast
 
+from mz_sdk_python.planning import advance
 from pydantic import BaseModel, Field, JsonValue
 
 from mz_workflows.sdk.policy import Measured, Observable, Place
@@ -17,8 +18,6 @@ if TYPE_CHECKING:
 
 # Reasoning models can think for a while before they answer.
 MODEL_TIMEOUT = timedelta(minutes=2)
-# Room for what a provider adds to a request, such as its own instructions for using tools.
-OVERHEAD = 2_000
 
 type Stopped = Literal["limit", "refused", "truncated", "schema", "failed"]
 
@@ -141,8 +140,14 @@ class Adapter(ABC):
         """
 
     def bound(self, request: Request) -> int:
-        """The most tokens this turn can use, for Turn.bound. A token is at least one byte of the request."""
-        return len(request.model_dump_json().encode()) + self.max_tokens + OVERHEAD
+        """The most tokens this turn can use, for Turn.bound. A token is at least one byte of the request.
+
+        The core adds room for what a provider puts around a request, such as its own instructions for
+        using tools.
+        """
+        size = {"request": request.model_dump(mode="json"), "max_tokens": self.max_tokens}
+        _, found = advance("model", None, "bound", size)
+        return found["bound"]["units"]
 
     def start(self) -> None:  # noqa: B027
         """Build the client. Only a worker calls this, before it connects, so the runtime needs no key."""

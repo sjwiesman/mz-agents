@@ -135,6 +135,57 @@ or `error`. The fixture format omits empty optional fields. The host keeps JSON 
   `CODE_DECLINED` and makes no new declaration. `LeaveTool` collects outstanding answers before
   returning `Resume.left`. Report those effects, including unknowns, with the tool result.
 
+### Ask a provider
+
+The `model` machine writes the request for OpenAI or Anthropic and reads the response. The host
+owns the credentials, the transport and the retries. Every field of a `Request` and a `Reply` is present.
+Here is a request with one previous tool call and its result. The nested `reply` shows the shape
+of a `Reply`. A final answer sets `output` and has an empty `calls` list. Keep `raw` unchanged
+between turns so the provider can recover its signed or encrypted content.
+
+```json
+{
+  "agent": "dispatch", "account": "west", "instructions": "Choose a dock.", "prompt": "Load A",
+  "output": {"type": "object", "properties": {"dock": {"type": "string"}}, "required": ["dock"]},
+  "tools": [{"name": "free", "description": "List free docks.", "parameters": {"type": "object"}}],
+  "history": [{
+    "reply": {
+      "calls": [{"id": "1", "tool": "free", "arguments": {}}],
+      "output": null, "stopped": null, "detail": "",
+      "raw": [{"type": "tool_use", "id": "1", "name": "free", "input": {}}]
+    },
+    "results": [{"id": "1", "tool": "free", "content": ["B"], "error": false}],
+    "note": ""
+  }]
+}
+```
+
+| Event | `next` |
+| --- | --- |
+| `{"start":{"provider":"openai","model":"gpt-5.2","effort":null,"max_tokens":16000}}` | `{"ready":{"version":"openai-1/gpt-5.2/None/16000"}}` |
+| `{"request":{"request":Request}}` | `{"send":{"body":...}}` |
+| `{"response":{"body":...}}` | `{"reply":{"reply":Reply,"usage":12}}` or `{"failure":{"message":"..."}}` |
+| `{"status":{"code":429}}` | `{"retry":{}}` or `{"failure":{"message":"..."}}` |
+| `{"bound":{"request":Request,"max_tokens":16000}}` | `{"bound":{"units":18345}}` |
+
+- The state holds only the settings, so every later event leaves it unchanged. `bound` also works
+  with null state.
+- The provider is `openai` or `anthropic`. A null `effort` means `medium` for Anthropic and leaves
+  the reasoning settings out for OpenAI. The version contains every setting that changes answers.
+- The body has no `agent`, `account` or credentials. A field that does not apply is absent. For
+  Anthropic the output schema is already in the form that Claude enforces. A host that streams
+  adds that itself and passes the collected message to `response`.
+- Send `status` for an HTTP status other than success. A `failure` is final, because asking again
+  cannot help.
+- `usage` is null if the provider did not count it. The whole estimate then stays spent.
+- `response` takes the body as JSON or as a string with the original text. Use the text if the
+  model can write a number that JSON here cannot hold, such as an integer beyond 64 bits. The turn
+  then stops with `schema` and keeps its usage. As JSON, such a body is an `error`.
+
+[The model tests](../tests/test_model_plan.py) show the complete bodies for both providers.
+
+### Compare the hosts
+
 [The replay check](../tests/test_plans.py) compares the encoded response at each step, then
 uses a different host's response to drive the next event. Set `MZ_PLAN_HOSTS=1` after building
 the Python extension and running `sdk-java/test.sh` to include PyO3 and Java FFM alongside
