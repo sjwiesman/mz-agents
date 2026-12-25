@@ -1,35 +1,167 @@
-"""Check what the runtime makes of an artifact and of the rules that a worker sends."""
+"""Check what the runtime makes of an artifact and of the rules that a worker sends.
 
+This needs the contracts and the runtime. It imports no SDK and no worker core.
+"""
+
+import json
 import re
+from collections import Counter
+from pathlib import Path
 from typing import Any
 
 import pytest
+from google.protobuf.json_format import ParseDict
 
-from mz_workflows_contracts import dumps
+from mz_workflows_contracts import ContractError, dumps
+from mz_workflows_contracts.application_pb2 import RuleSettings
+from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_contracts.rules_pb2 import Rules
+from mz_workflows_contracts.schema_pb2 import Schema
+from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.deployment import load, registration
-from tests.conformance.replay import fixture, plain, replay
+from mz_workflows_runtime.evidence import canonical
+from mz_workflows_runtime.rules import ACCOUNT, FACT, POST, Compiled, Term
+from tests.conformance.runtime_rows import Rows
 from tests.contracts.vectors import fixture as contract
 
+HERE = Path(__file__).parent
 ARTIFACT = contract("vectors")["application"]
 DEPLOYED = load(bytes.fromhex(ARTIFACT["bytes"]))
+ROWS = Rows(DEPLOYED.specification)
+
+
+def fixture(name: str) -> Any:
+    return json.loads((HERE / f"{name}.json").read_text(encoding="utf-8"))
+
+
+POLICIES = fixture("policies")
 
 
 def test_registration():
     assert DEPLOYED.fingerprint == ARTIFACT["id"]
-    rows: list[Any] = []
+    found = []
     for name, update in registration(DEPLOYED):
-        assert (update.diff, update.time) == (1, 0)
-        value = plain(update.value)
-        if name == "nonce":
+        fact = ROWS.installed(name, update)
+        if "deployment" in fact:
             # Each installation draws its own.
-            [nonce, prefix] = value
-            assert re.fullmatch("[0-9a-f]{32}", nonce)
-            value = ["$nonce", prefix]
-        rows.append([name, plain(update.key), value])
-    # All rows arrive at one timestamp, so their order means nothing.
-    assert sorted(map(dumps, rows)) == sorted(map(dumps, fixture("registration")))
+            assert re.fullmatch("[0-9a-f]{32}", fact["deployment"]["nonce"])
+            fact["deployment"]["nonce"] = "$nonce"
+        found.append({"time": update.time, "diff": update.diff, "fact": fact})
+    expected = fixture("registration")
+    stamp = {"time": expected["time"], "diff": expected["diff"]}
+    assert Counter(map(dumps, found)) == Counter(dumps({**stamp, "fact": fact}) for fact in expected["facts"])
 
 
-@pytest.mark.parametrize("steps", fixture("policies").values(), ids=fixture("policies"))
+def unordered(policy: Any) -> Any:
+    """Sort the parts of a policy whose order means nothing. The conditions keep theirs."""
+    if policy is None:
+        return None
+
+    def amounts(items: list[Any]) -> list[Any]:
+        return [{**item, "amount": sorted(item["amount"], key=dumps)} for item in items]
+
+    return {
+        **policy,
+        "conditions": amounts(policy["conditions"]),
+        "sizes": sorted(amounts(policy["sizes"]), key=dumps),
+        "postings": sorted(amounts(policy["postings"]), key=dumps),
+    }
+
+
+def compiled(kind: str, request: dict[str, Any]) -> Compiled | None:
+    named = request["rules"]
+    rules = ParseDict(contract("rules")["valid"][named] if isinstance(named, str) else named, Rules())
+    settings = ParseDict(request["settings"], RuleSettings())
+    options = {key: value for key, value in request.items() if key not in ("rules", "settings")}
+    match kind:
+        case "call":
+            return DEPLOYED.compiler.call(rules, settings, **options)
+        case "decision":
+            return DEPLOYED.compiler.decision(rules, settings, **options)
+        case "allocation":
+            return DEPLOYED.compiler.allocation(rules, settings, **options)
+    raise ValueError(f"unknown request: {kind}")
+
+
+@pytest.mark.parametrize("steps", POLICIES.values(), ids=POLICIES)
 def test_policies(steps):
-    replay(steps, machine=DEPLOYED.compiler)
+    for number, step in enumerate(steps, 1):
+        [(kind, request)] = [(key, value) for key, value in step.items() if key not in ("gives", "error")]
+        assert ("gives" in step) != ("error" in step), f"step {number} needs one of gives and error"
+        if "error" in step:
+            with pytest.raises(ContractError) as caught:
+                compiled(kind, request)
+            assert {"contract": str(caught.value)} == step["error"], f"step {number}: {kind}"
+            continue
+        found = unordered(ROWS.policy(compiled(kind, request)))
+        # Compare text, because 1, 1.0 and true are equal in Python.
+        assert dumps(found) == dumps(unordered(step["gives"])), f"step {number}: {kind}"
+
+
+VALUES = [
+    pytest.param(case["schema"], text, text in case["valid"], id=f"{name}: {text}")
+    for name, case in contract("values").items()
+    for text in (*case["valid"], *case["invalid"])
+]
+JSON = {"root": {"scalar": "JSON"}}
+
+
+@pytest.mark.parametrize(
+    ("schema", "text", "valid"),
+    [
+        *VALUES,
+        # U+FF61 is below U+1F69A by code point and by UTF-8 bytes, but above it by UTF-16 units.
+        pytest.param(JSON, '{"｡":1,"🚚":2}', True, id="keys by code point"),
+        pytest.param(JSON, '{"🚚":2,"｡":1}', False, id="keys by UTF-16 unit"),
+    ],
+)
+def test_the_runtime_accepts_only_canonical_text(schema, text, valid):
+    of = ParseDict(schema, Schema())
+    if valid:
+        assert dumps(canonical(of, text, "value")) == text
+        return
+    with pytest.raises(ProtocolError, match="invalid value"):
+        canonical(of, text, "value")
+
+
+TAKE = Term(ACCOUNT, 0, "gpus/a", 1)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        Term(5, 0, "gpus/a", 1),
+        Term(ACCOUNT, 0, "other/a", 1),
+        Term(ACCOUNT, 0, "gpus/", 1),
+        Term(ACCOUNT, 0, "release:bought/a", 1),
+        Term(ACCOUNT, 0, "gpus/a", 1, "size"),
+        Term(ACCOUNT, 0, "gpus/a", 1, "done"),
+        Term(ACCOUNT, 0, "gpus/a", 1, "", "bought/a"),
+        Term(FACT, 0, "app.orders.units/a", 1),
+        Term(FACT, 0, "@bought/a", 1),
+        Term(FACT, 0, "", 1, lasts=5),
+        Term(POST, 0, "gpus/a", 1),
+        Term(POST, 1, "gpus/a", 1, "grant"),
+    ],
+)
+def test_a_row_outside_the_format_is_an_error(row):
+    assert ROWS.policy(Compiled(0, -1, (TAKE,)))
+    with pytest.raises(ValueError, match="no place"):
+        ROWS.policy(Compiled(0, -1, (row,)))
+
+
+@pytest.mark.parametrize(
+    ("name", "update"),
+    [
+        ("other", Update("a")),
+        ("bindings", Update("app.orders", ("admit", "@sell"))),
+        ("capabilities", Update((0, "charge"), (2, -1))),
+        ("capabilities", Update((0, "charge"), (1, 5))),
+        ("capabilities", Update((1, "model"), (0, 0))),
+        ("constants", Update("", 2)),
+        ("pools", Update("app.orders", ("limit", "credit/", "app.accounts.limit_cents/"))),
+    ],
+)
+def test_an_input_outside_the_format_is_an_error(name, update):
+    with pytest.raises(ValueError, match="no place"):
+        ROWS.installed(name, update)

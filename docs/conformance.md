@@ -7,7 +7,7 @@ bash scripts/check_vectors.sh      # the reference core, the runtime and the Pyt
 bash scripts/check_sdk_core.sh     # the Rust core, native and Wasm
 ```
 
-The first script runs the [reference core](#the-reference-core) in an environment without the SDK and the runtime. It then checks registration and compiled rules with the runtime, and the generated declarations with the Python SDK. The second builds and tests the [Rust core](../sdk-core/README.md) that every SDK runs. It needs Rust, its Wasm target and Node.
+The first script runs the [reference core](#the-reference-core) in an environment without the SDK and the runtime. It checks registration and compiled rules in a second environment, which has the runtime and its dependencies but no SDK and neither core. The Python SDK then checks the generated declarations. The second builds and tests the [Rust core](../sdk-core/README.md) that every SDK runs. It needs Rust, its Wasm target and Node.
 
 A binding embeds the Rust core, so it does not implement the commands in these files. To write one, start with [the SDK core](sdk-core.md#write-a-binding).
 
@@ -21,8 +21,8 @@ A binding embeds the Rust core, so it does not implement the commands in these f
 | [provider.json](../tests/core/provider.json) | The handler that a request needs, and the outcome that its end stands for |
 | [keys.json](../tests/conformance/keys.json) | The key that identifies a request |
 | [batches.json](../tests/conformance/batches.json) | Where a batch ends, and the limit on facts |
-| [policies.json](../tests/conformance/policies.json) | Logical rules and the rows they compile to |
-| [registration.json](../tests/conformance/registration.json) | The engine's inputs for an installed application |
+| [policies.json](../tests/conformance/policies.json) | Logical rules and the policies they compile to |
+| [registration.json](../tests/conformance/registration.json) | What the runtime tells its engine about an installed application |
 | [generated.json](../tests/conformance/generated.json) | The declarations that an SDK makes of a loop, a saga and an agent |
 
 The [contract fixtures](contracts.md#fixtures) cover canonical values, schemas, identities, rules and the bytes and ID of an application. The [frames](../tests/protocol/frames.txt) cover the bytes of the protocol, and the [traces](../tests/protocol/traces.json) cover whole exchanges between the runtime and a worker.
@@ -48,7 +48,7 @@ The Rust core has the interface of [host.proto](../sdk-core/proto/host.proto), a
 
 ## Cases
 
-A case is a list of steps for one machine. Each step has one command with its arguments by name, and what comes of it.
+A case of the core is a list of steps for one machine. [The runtime files](#the-runtime-files) have a format of their own. Each step has one command with its arguments by name, and what comes of it.
 
 ```json
 {
@@ -67,13 +67,83 @@ Messages are ProtoJSON with the field names of the [schema](../proto/mz_workflow
 
 Calls and handles share one sequence that starts at 1 for the assigned call. An `effects` list in a fetch has the ordinals of facts instead.
 
-Five files have a shape of their own.
+Three more files have a shape of their own.
 
 - `provider.json` has two groups of independent cases. In `commands` a request `frame` gives the kind of handler, its name, its timeout and the values it takes. In `outcomes` the `kind` of a handler and the `event` that ended it give an `Outcome` message. The events are `returned`, `invalid`, `timedout` and `raised`. Every `error` is of the kind `protocol`, so a case has only its message. [The SDK core](sdk-core.md#call-providers) explains the kinds and events under their names in host.proto.
 - A case in `batches.json` stages facts and then flushes. `[65, 1]` in `facts` stands for 65 facts of the form `{"end": {"result": "x"}}`, whose text is one `x` long. Each batch is its first ordinal and its number of facts.
-- `registration.json` has the input, key and value of each row in any order. Tuples are arrays. `$nonce` stands for 32 random hex digits.
 - `generated.json` is one application as ProtoJSON without its schemas, so it is not an artifact. The loop is `climb`, the saga is `sell` and the agent is `buyer`. [test_registration.py](../tests/conformance/test_registration.py) declares them in Python. `settings` shows selected parts of the text in the artifact. For an agent it names the model, the instructions, the tools, the limits and what each tool may use, without empty grants.
-- In `policies.json` the command is the kind of request. Rules can be the name of a valid case in [rules.json](../tests/contracts/rules.json). A compiled term lists its part, condition, name, units, event, rate and duration, in the order that the [compiler](../packages/runtime/src/mz_workflows_runtime/rules.py) sorts them.
+
+## The runtime files
+
+`registration.json` and `policies.json` say what the runtime tells its engine, by meaning and not by row. A runtime with another engine can use them unchanged. It needs a function like [runtime_rows.py](../tests/conformance/runtime_rows.py), which turns its own rows into these facts and rejects any row that has no place here. The exact rows of this runtime are in [test_artifact.py](../tests/runtime/test_artifact.py).
+
+Every field is present. `null` says that there is no value, so `"reserve_ms": null` never holds a place and `"reserve_ms": 0` holds one at once. An object with one key such as `{"granted": {}}` is an alternative with its name as the key. Compare results as canonical JSON, where `1`, `1.0` and `true` differ.
+
+### Installation
+
+`facts` lists what one installation adds. Each fact arrives `diff` times at `time`, where 0 is the first closed snapshot of the installation. Compare them as a multiset, so that a repeated fact is an error. Their order means nothing.
+
+| Fact | Meaning |
+| --- | --- |
+| `driver` | Each row of the view starts the function |
+| `saga` | The function can commit an inverse, so it can undo what it acquired |
+| `decision`, `page` | The function makes final decisions, and at most `limit` of them for one row |
+| `action` | An action, and whether a new target can replace what it holds |
+| `local_action` | The engine carries out the action without a provider |
+| `inverse` | The action reverses `undoes`, and `answer` is its result as canonical JSON text |
+| `lookup` | How long to wait before each question about an unknown outcome |
+| `observable` | How long an answer lasts. With `null` it does not expire |
+| `tracked` | The engine follows the rows of the view |
+| `pool` | The view's field that gives a pool its limit or its price |
+| `sample` | The observable that counts a pool |
+| `unit` | The number 1, which a constant multiplies. A runtime that stores constants directly has no such fact and leaves it out of the comparison |
+| `deployment` | The start of every local operation ID and of every text that refuses a request. A nonce is 32 lowercase hex digits, drawn anew by each installation. Check that first, then compare it as `$nonce` |
+
+### Policies
+
+The command of a step is the kind of request: `call`, `decision` or `allocation`. Steps are independent. `rules` is ProtoJSON or the name of a valid case in [rules.json](../tests/contracts/rules.json), and `settings` is the `RuleSettings` of the declaration. The other arguments are optional.
+
+| Argument | Meaning |
+| --- | --- |
+| `release` of a call | Compile the rules for undoing a hold |
+| `firm` of a call | `false` for an observation, which cannot refuse |
+| `accept`, `release` of a decision | The label that accepts a review, and the labels that release it |
+| `applied` of an allocation | A provider uses up what it takes |
+
+Each step has either `gives` or `error`. `"gives": null` means that the request has no rules.
+
+- **`defer_ms`** delays the place in line. **`reserve_ms`** is how long others can pass before the request holds its place.
+- **`conditions`** must each come to at most zero. A failure waits or refuses. They are in the order of their numbers, which start at 0. Every check comes first in the order of the request. Then comes one condition for each pool key that the request takes from, in the order of its first take. A condition without terms is left out and keeps its number.
+- **`sizes`** are amounts that must not be negative. The request waits while one is. Their order means nothing.
+- **`taking`** is the pool key that an allocation takes from. An allocation that gets smaller skips the condition.
+- **`postings`** change a balance. Their order means nothing. `when` is `granted`, `held` until the request ends, `refused` by the condition with that number, or `ended` as an outcome or a review label. A change expires after `expires_ms`. With `null` it stands, or ends with the hold.
+- **`change`** says how the amount counts. `raise` and `lower` fix it when the change happens, and they stay apart because a possible reduction never makes up for a take. `follow_price` prices it again whenever the price changes.
+
+An `amount` is a sum, so its order means nothing and each value appears once. Multiples of the same value are added first. A constant of zero is left out.
+
+| Term | Value |
+| --- | --- |
+| `{"constant": 5}` | 5 |
+| `{"times": 2, "live": …}` | Twice a live field |
+| `{"times": -1, "sampled": …}` | Less the newest count of a sampled pool |
+| `{"times": 1, "used": …}` | What requests have taken from a pool |
+| `{"times": 1, "undo_used": …}` | What undoing holds has taken, which has a balance of its own |
+| `{"times": 1, "count": …}` | The count of a counter |
+| `{"estimate": 2000}` | The usage that the provider reports. The hold was for 2000 |
+
+In this posting a call held an estimated 2000 tokens. If it fails, the usage that the provider reports replaces the estimate and counts for a minute.
+
+```json
+{
+  "when": {"ended": {"as": "failed"}},
+  "balance": {"used": {"name": "tokens", "key": "support"}},
+  "change": "raise",
+  "amount": [{"estimate": 2000}],
+  "expires_ms": 60000
+}
+```
+
+[test_runtime.py](../tests/conformance/test_runtime.py) also gives every text in [values.json](../tests/contracts/values.json) to the runtime. It must accept the valid ones byte for byte and reject the others.
 
 ## The reference core
 
