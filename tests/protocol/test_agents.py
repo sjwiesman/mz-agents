@@ -12,13 +12,18 @@ from pydantic import BaseModel, Field, TypeAdapter
 from mz_workflows import App, Ctx, EffectFailed, EffectUnknown, ObservationFailed, ReadCtx
 from mz_workflows.agents import AgentStopped, Limits, Reply, Request, Run, ToolError
 from mz_workflows.agents.testing import Scripted, answer, call, calls
-from mz_workflows.agents.tools import UNKNOWN, build_tool
+from mz_workflows.agents.tools import build_tool
 from mz_workflows.sdk.app import Function, encode
 from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import Update
 from tests.protocol.relay import Relay
+
+UNKNOWN = (
+    "Nobody knows yet whether this happened. Do not repeat it or do something else in its place. "
+    "Say in your answer that somebody has to check it."
+)
 
 
 class Ticket(BaseModel):

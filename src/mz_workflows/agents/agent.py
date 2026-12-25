@@ -194,16 +194,15 @@ class Steps:
         """Run one call. Whatever goes wrong with it is the model's to hear about."""
         tool = next(tool for tool in self.tools if tool.name == call["tool"])
         ctx._enter_tool(self.scopes[tool.name], effects)
-        told = problem = None
         try:
             value = await tool.run(ctx._for_tool(), case, call["arguments"])
-            told = propose(run, tool.proposes, value) if tool.proposes else content(tool, value)
+            told = {"content": propose(run, tool.proposes, value) if tool.proposes else content(value)}
         except ProtocolError:
             raise
         except Exception as exc:  # noqa: BLE001
-            problem = failure(tool, exc)
+            told = failure(tool, exc)
         # The tool may have started more than the part that failed.
-        return run.send("used", left=ctx._leave_tool(), content=told, failure=problem)
+        return run.send("used", left=ctx._leave_tool(), acts=bool(tool.maintain or tool.commit), **told)
 
 
 def propose(run: Plan, action: Action, value: Any) -> str:

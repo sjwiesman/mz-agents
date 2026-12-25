@@ -5,7 +5,9 @@ import re
 from examples.agents.provider import tried
 from mz_workflows.agents import Reply, Request
 from mz_workflows.agents.testing import answer, call
-from mz_workflows.agents.tools import UNKNOWN
+
+# The scripted model recognizes the warning in the tool result.
+UNKNOWN = "Nobody knows yet whether this happened."
 
 
 def reply(request: Request) -> Reply:

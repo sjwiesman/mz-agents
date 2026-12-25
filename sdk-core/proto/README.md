@@ -139,6 +139,29 @@ or `error`. The fixture format omits empty optional fields. The host keeps JSON 
   `CODE_DECLINED` and makes no new declaration. `LeaveTool` collects outstanding answers before
   returning `Resume.left`. Report those effects, including unknowns, with the tool result.
 
+The `used` event reports how a tool call ended. The host classifies the end, and the core writes what
+the model hears. `left` is required and comes from `Resume.left`. The other fields are optional.
+
+| Field | Send it for | The model hears |
+|---|---|---|
+| `content` | The result as JSON | The result |
+| `acts` | `true` if the tool can hold or commit. The default is `false` | `Done.` if `content` is null and nothing went wrong |
+| `failure` | An explicit refusal or error, such as `CODE_DECLINED` | The text unchanged |
+| `invalid` | What is wrong with the arguments | `Invalid arguments.` and the text |
+| `unexpected` | The type name of any other exception | `The tool failed with KeyError.` |
+| `unknown` | The reason of an unknown outcome that ended the tool | A warning not to repeat the action, with the reason |
+
+Send at most one of `failure`, `invalid` and `unexpected`. More than one is an error. Log an unexpected
+exception in the host and never send its message, which can hold secrets.
+
+There is one warning even if both `unknown` and `left.unknown` are set. It names both reasons if they
+differ, `unknown` first. It follows a failure, and it replaces `content` and `left.refusal`. After this
+event the model hears `The tool failed with KeyError.`, the warning and `(timed out)`:
+
+```json
+{"used":{"left":{"effects":{},"unknown":"timed out"},"acts":true,"unexpected":"KeyError"}}
+```
+
 ### Ask a provider
 
 The `model` machine writes the request for OpenAI or Anthropic and reads the response. The host

@@ -255,46 +255,43 @@ class BoundAgent[I: BaseModel, O: BaseModel]:
         remembered = {key: _remembered(effect) for key, effect in effects.items()}
         grants = self.settings.grants[tool.name]
         ctx._ask(enter_tool=pb.EnterTool(token=ctx._token, function=grants, effects=remembered))
-        told: dict[str, Any] = {}
-        doubt = None
         try:
-            told["content"] = self._run_tool(ctx, run, case, tool, body, call["arguments"])
+            told = self._run_tool(ctx, run, case, tool, body, call["arguments"])
         except EffectUnknown as unknown:
-            doubt = str(unknown)
+            told = {"unknown": str(unknown)}
         except RequestRejected as rejected:
             # Any other rejection is a mistake in the tool, and the model cannot correct it.
             if rejected.code != pb.Rejected.CODE_DECLINED:
                 raise
-            told["failure"] = rejected.message
+            told = {"failure": rejected.message}
         except (ToolError, EffectRefused, ObservationFailed, PlanError) as error:
-            told["failure"] = str(error) or type(error).__name__
+            told = {"failure": str(error) or type(error).__name__}
         except Exception as error:
             # The model wrote the arguments, so a tool that chokes on them must not stop the other
             # workflows. The message could hold anything, so only the log gets it.
             log.exception("Tool %s failed", tool.name)
-            told["failure"] = f"The tool failed with {type(error).__name__}."
+            told = {"unexpected": type(error).__name__}
         # This waits for everything that the tool started, however it ended.
         left = _left(ctx._ask(leave_tool=pb.LeaveTool(token=ctx._token)).left)
-        if doubt is not None:
-            left.setdefault("unknown", doubt)
-        return run.send("used", left=left, **told)
+        return run.send("used", left=left, acts=bool(tool.commits), **told)
 
-    def _run_tool(self, ctx: "Context", run: Plan, case: I, tool: Tool[Any], body: ToolBody, written: Any) -> Any:
+    def _run_tool(
+        self, ctx: "Context", run: Plan, case: I, tool: Tool[Any], body: ToolBody, written: Any
+    ) -> dict[str, Any]:
+        """Return the field of the used event for the result, or for arguments that do not fit."""
         try:
             arguments = tool.arguments.model_validate_json(dumps(written), strict=True, extra="forbid")
         except ValidationError as error:
-            raise ToolError(f"Invalid arguments. {_explain(error)}") from error
+            return {"invalid": _explain(error)}
         value = body(ctx, case, arguments)
         if action := tool.proposes:
             payload = encode(TypeAdapter(action.target), value)
             by = {"fields": list(identity(action).fields)}
-            return run.send("propose", action=action.name, by=by, payload=payload)
-        if value is None and tool.commits:
-            return "Done."
+            return {"content": run.send("propose", action=action.name, by=by, payload=payload)}
         content = ANY.dump_python(value, mode="json")
         # A value without a wire form fails this call, and not the whole run.
         dumps(content)
-        return content
+        return {"content": content}
 
 
 def _settings(agent: Agent[Any, Any], turn: str) -> _Settings:

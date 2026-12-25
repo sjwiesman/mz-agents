@@ -1,7 +1,7 @@
 """Turn a Python function into something a model can call.
 
 The core holds a running tool to its grants and remembers what the run asked for. This module has the
-functions and types behind that, and turns exceptions into what the model hears.
+functions and types behind that, and tells the core what kind of failure an exception is.
 """
 
 import inspect
@@ -24,13 +24,6 @@ if TYPE_CHECKING:
     from mz_workflows.sdk.app import App
 
 log = logging.getLogger(__name__)
-
-# What the model hears if a tool lets EffectUnknown out. The core has the same words for an unknown
-# outcome that the tool never looked at.
-UNKNOWN = (
-    "Nobody knows yet whether this happened. Do not repeat it or do something else in its place. "
-    "Say in your answer that somebody has to check it."
-)
 
 
 class ToolError(Exception):
@@ -134,20 +127,20 @@ def explain(exc: ValueError) -> str:
     return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'value'}: {e['msg']}" for e in exc.errors())
 
 
-def failure(tool: Tool, exc: Exception) -> str:
-    """What the model hears about an exception that left a tool."""
+def failure(tool: Tool, exc: Exception) -> dict[str, str]:
+    """The field of the used event for an exception that left a tool. The core words it for the model."""
     match exc:
         case ValidationError():
-            return f"Invalid arguments. {explain(exc)}"
+            return {"invalid": explain(exc)}
         case EffectUnknown():
-            return f"{UNKNOWN} ({exc})"
+            return {"unknown": str(exc)}
         case ToolError() | Declined() | EffectFailed() | ObservationFailed():
-            return str(exc) or type(exc).__name__
+            return {"failure": str(exc) or type(exc).__name__}
         case _:
             # The arguments come from the model, so a tool that chokes on them must not stop the other
             # workflows. Its message could hold anything, so only the log gets it.
             log.error("Tool %s failed", tool.name, exc_info=exc)
-            return f"The tool failed with {type(exc).__name__}."
+            return {"unexpected": type(exc).__name__}
 
 
 def grants(tools: Sequence[Tool]) -> tuple[list[Use], tuple[Action, ...], tuple[Action, ...]]:
@@ -162,10 +155,8 @@ def grants(tools: Sequence[Tool]) -> tuple[list[Use], tuple[Action, ...], tuple[
 ANY = TypeAdapter(Any)
 
 
-def content(tool: Tool, value: Any) -> Any:
-    """What a tool returned, as JSON for the model. An action without a receipt is still done."""
-    if value is None and (tool.maintain or tool.commit):
-        return "Done."
+def content(value: Any) -> Any:
+    """What a tool returned, as JSON for the model."""
     found = ANY.dump_python(value, mode="json")
     # A value without a wire form fails this call, and not the whole run.
     dumps(found)

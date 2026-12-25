@@ -117,13 +117,7 @@ enum Event {
         by: Identity,
         payload: String,
     },
-    Used {
-        #[serde(deserialize_with = "record")]
-        left: Left,
-        #[serde(default)]
-        content: Value,
-        failure: Option<String>,
-    },
+    Used(#[serde(deserialize_with = "record")] Used),
     State {},
 }
 
@@ -145,6 +139,27 @@ struct Task {
 struct Identity {
     #[serde(default)]
     fields: Vec<String>,
+}
+
+/// How one tool call ended. The host classifies an exception, and the core words it for the model.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Used {
+    #[serde(deserialize_with = "record")]
+    left: Left,
+    #[serde(default)]
+    content: Value,
+    /// The tool can hold or commit, so an absent result still means that something was done.
+    #[serde(default)]
+    acts: bool,
+    /// An explicit refusal or error, which the model reads as it is.
+    failure: Option<String>,
+    /// What is wrong with the arguments that the model wrote.
+    invalid: Option<String>,
+    /// The type of any other exception. Its message could hold anything, so it stays in the host.
+    unexpected: Option<String>,
+    /// The reason of an unknown outcome that ended the tool.
+    unknown: Option<String>,
 }
 
 /// Every effect of the run so far, and how the actions of one tool ended.
@@ -341,11 +356,7 @@ impl Run {
                 by,
                 payload,
             } => self.propose(action, &by.fields, &payload),
-            Event::Used {
-                left,
-                content,
-                failure,
-            } => self.used(left, content, failure),
+            Event::Used(used) => self.used(used),
             Event::State {} => Ok(json!({"state": self.state})),
         }
     }
@@ -429,15 +440,22 @@ impl Run {
     /// Take what a tool returned, or why it failed.
     ///
     /// The model also hears of an action that failed without the tool looking at it. It always hears
-    /// of an unknown outcome, because it must not try something else in its place.
-    fn used(
-        &mut self,
-        left: Left,
-        content: Value,
-        failure: Option<String>,
-    ) -> Result<Value, String> {
+    /// of an unknown outcome, because it must not try something else in its place. One warning covers
+    /// the outcome that ended the tool and the one that it never looked at.
+    fn used(&mut self, used: Used) -> Result<Value, String> {
+        let left = used.left;
+        let failure = match (used.failure, used.invalid, used.unexpected) {
+            (failure, None, None) => failure,
+            (None, Some(reason), None) => Some(format!("Invalid arguments. {reason}")),
+            (None, None, Some(name)) => Some(format!("The tool failed with {name}.")),
+            _ => return Err("a tool call fails in one way".into()),
+        };
+        let unknown = match (used.unknown, left.unknown) {
+            (Some(raised), Some(missed)) if raised != missed => Some(format!("{raised}; {missed}")),
+            (raised, missed) => raised.or(missed),
+        };
         self.state.effects = left.effects;
-        let failure = match (failure, left.unknown, left.refusal) {
+        let failure = match (failure, unknown, left.refusal) {
             (Some(failure), Some(unknown), _) => Some(format!("{failure} {UNKNOWN} ({unknown})")),
             (None, Some(unknown), _) => Some(format!("{UNKNOWN} ({unknown})")),
             (None, None, Some(refusal)) if refusal.is_empty() => {
@@ -448,7 +466,8 @@ impl Run {
         };
         match failure {
             Some(failure) => self.told(Value::String(failure), true),
-            None => self.told(content, false),
+            None if used.acts && used.content.is_null() => self.told(json!("Done."), false),
+            None => self.told(used.content, false),
         }
     }
 
@@ -526,6 +545,11 @@ mod tests {
             (json!({"stop": {}}), "unknown variant `stop`"),
             (json!({"state": {"x": 1}}), "unknown field `x`"),
             (json!({"used": {"left": []}}), "expected a map"),
+            (json!({"used": [{"effects": {}}]}), "expected a map"),
+            (
+                json!({"used": {"left": {"effects": {}}, "acts": null}}),
+                "expected a boolean",
+            ),
         ] {
             malformed(&state, event, expected);
         }
@@ -618,15 +642,93 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_empty_refusal_still_has_a_message() {
+    /// A run whose model has asked for one tool call.
+    fn called() -> Value {
         let reply = json!({"calls": [{"id": "c1", "tool": "buy", "arguments": {}}]});
         let (state, _) = step(begin(json!({})), json!({"replied": {"reply": reply}})).unwrap();
-        let used = json!({"used": {"left": {"effects": {}, "refusal": ""}, "content": "ok"}});
-        let (state, _) = step(state, used).unwrap();
+        state
+    }
+
+    /// Send `used` with these fields and this end of its actions, and check what the model hears.
+    fn hears(mut used: Value, mut left: Value, content: Value, error: bool) {
+        left["effects"] = json!({});
+        used["left"] = left;
+        let (state, _) = step(called(), json!({"used": used.clone()})).unwrap();
         assert_eq!(
             state["state"]["history"][0]["results"][0],
-            json!({"id": "c1", "tool": "buy", "content": "The action was refused.", "error": true})
+            json!({"id": "c1", "tool": "buy", "content": content, "error": error}),
+            "{used}"
         );
+    }
+
+    #[test]
+    fn only_a_tool_that_acts_is_done_without_a_result() {
+        for (used, content) in [
+            (json!({}), Value::Null),
+            (json!({"content": null, "acts": false}), Value::Null),
+            (json!({"acts": true}), json!("Done.")),
+            (json!({"content": null, "acts": true}), json!("Done.")),
+            (json!({"content": false, "acts": true}), json!(false)),
+            (json!({"content": "", "acts": true}), json!("")),
+        ] {
+            hears(used, json!({}), content, false);
+        }
+    }
+
+    #[test]
+    fn a_failure_is_worded_by_its_kind() {
+        let sold_out = json!({"refusal": "sold out"});
+        let bug = "The tool failed with KeyError.";
+        for (used, left, content) in [
+            (json!({"failure": "No dock."}), json!({}), "No dock."),
+            (
+                json!({"invalid": "sku: missing"}),
+                json!({}),
+                "Invalid arguments. sku: missing",
+            ),
+            (
+                json!({"unexpected": "KeyError", "acts": true}),
+                json!({}),
+                bug,
+            ),
+            (json!({"unexpected": "KeyError"}), sold_out.clone(), bug),
+            (json!({"acts": true}), sold_out, "sold out"),
+            (
+                json!({"content": "ok"}),
+                json!({"refusal": ""}),
+                "The action was refused.",
+            ),
+        ] {
+            hears(used, left, json!(content), true);
+        }
+        let both = json!({"used": {"left": {"effects": {}}, "invalid": "a", "unexpected": "B"}});
+        fails(&called(), both, "a tool call fails in one way");
+    }
+
+    #[test]
+    fn an_unknown_outcome_gets_one_warning_with_each_reason() {
+        let lost = json!({"unknown": "lost"});
+        for (used, left, before, reasons) in [
+            (lost.clone(), json!({}), "", "lost"),
+            (json!({"acts": true}), lost.clone(), "", "lost"),
+            (lost.clone(), lost.clone(), "", "lost"),
+            (
+                lost.clone(),
+                json!({"unknown": "timed out"}),
+                "",
+                "lost; timed out",
+            ),
+            // An unknown outcome counts for more than a refusal, and it follows a failure.
+            (lost.clone(), json!({"refusal": "sold out"}), "", "lost"),
+            (
+                json!({"unexpected": "KeyError"}),
+                lost,
+                "The tool failed with KeyError. ",
+                "lost",
+            ),
+        ] {
+            let content = format!("{before}{UNKNOWN} ({reasons})");
+            hears(used, left, json!(content), true);
+        }
     }
 }
