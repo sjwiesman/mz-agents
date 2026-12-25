@@ -11,11 +11,10 @@ from mz_workflows_contracts.application_pb2 import Function
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import MAX_BATCH, MAX_FACTS, ProtocolError, decode, reply
 
-from .codec import Change, Tagged, Term, Update, checked
+from .codec import NONE, Change, Tagged, Term, Update, checked
 from .evidence import Policies, Policy, canonical, canonical_result, final_values
 from .inputs import (
-    COMMIT,
-    OBSERVE,
+    Audience,
     Completion,
     DeclarationInput,
     DeclarationSite,
@@ -23,8 +22,10 @@ from .inputs import (
     Evaluation,
     Handle,
     ObservationSite,
+    Operation,
     Question,
     Read,
+    ReceiptKey,
     Reference,
     RowAnswer,
     RuleInput,
@@ -38,7 +39,7 @@ from .invocation import answer, decision, ending, observed, read, used, values
 from .registry import Deployed
 from .rules import Compiled
 from .server import Server, point
-from .sizes import FIXED, MAX_FACT, MAX_STAGED, policy_size, text_size
+from .sizes import FIXED, IN_DOUBT, MAX_FACT, MAX_STAGED, policy_size, text_size
 from .waits import resolve
 
 # A flag and a value. RowAnswer and StepAnswer say what the flag means.
@@ -71,17 +72,17 @@ class Stream:
         self.db, self.deployed, self.job, self.events = db, deployed, job, events
         self.policy = Policy(deployed, ":".join(job.owner))
         # The rules of every request so far, by resource, operation and target.
-        self.quoted: dict[tuple[str, int, str], Compiled | None] = {}
+        self.quoted: dict[tuple[str, Operation, str], Compiled | None] = {}
         self.stack = [Grant(Handle.ROOT_HANDLE(), deployed.functions[job.fn], job.args)]
         self.sequence = self.count = self.size = self.buffered = 0
         self.rows: list[Change] = []
 
-    async def emit(self, channel: str, value: Term, *texts: str, terms: int = 0):
-        """Stage a fact. The texts and the size of its rule terms count toward the limits, and the value does not."""
+    async def emit(self, channel: str, value: Term, *texts: str, extra: int = 0):
+        """Stage a fact. The texts and any extra size count toward the limits, and the value does not."""
         self.count += 1
         if self.count > MAX_FACTS:
             raise ProtocolError("too many staged facts")
-        size = FIXED[channel] + text_size(texts) + terms
+        size = FIXED[channel] + text_size(texts) + extra
         self.size += size
         if size > MAX_FACT or self.size > MAX_STAGED:
             raise ProtocolError("staged data limit exceeded")
@@ -218,9 +219,9 @@ class Stream:
             if policy:
                 await self.rule(intent.resource, kind, intent.request.target, policy)
 
-    async def rule(self, resource: str, kind: int, target: str, policy: Compiled):
+    async def rule(self, resource: str, kind: Operation, target: str, policy: Compiled):
         row = RuleInput.of(resource, kind, target, policy)
-        await self.emit("rule", row, resource, target, terms=policy_size(policy))
+        await self.emit("rule", row, resource, target, extra=policy_size(policy))
 
     async def declare(self, frame: Grant, declaration: pb.Declaration, forward: pb.Declaration | None = None):
         binding = self.policy.bind(frame.fn, declaration, frame.site(), forward)
@@ -242,9 +243,10 @@ class Stream:
             effects.append(frame.declarations[identifier])
         queries = [self.policy.question(frame.fn, q) for q in request.observations]
 
-        members = [(d.resource, d.request.target, d.request.kind) for d in effects]
-        members.extend((q.fingerprint, q.args, OBSERVE) for q in queries)
-        result = await resolve(self.db, self.job.id, self.job.owner, members)
+        me = Audience.PRIVATE(self.job.owner)
+        members = [ReceiptKey(d.resource, d.request.target, d.request.kind, me) for d in effects]
+        members.extend(ReceiptKey(q.fingerprint, q.args, Operation.OBSERVE(), me) for q in queries)
+        result = await resolve(self.db, self.job.id, members)
         group = WaitGroup(frame.position, len(members))
         frame.waiting = result.waiting
         reply = pb.Values()
@@ -256,13 +258,15 @@ class Stream:
             record = result.members[i]
             found = used(record, self.job.owner)
             acquired = UseResult.of(found) is UseResult.ACQUIRED
+            receipt = record.outcome.payload if record and acquired else ""
             answer(member, record, acquired=acquired)
             if record and acquired:
                 frame.acquired[identifier] = dumps(
-                    {"operation": record.operation, "target": d.request.target, "receipt": record.value}
+                    {"operation": record.operation, "target": d.request.target, "receipt": receipt}
                 )
-            texts = (record.operation, record.value if acquired else "") if record else ()
-            await self.emit("use", (group, UseSite(frame.site(), d.position, found)), *texts)
+            texts = (record.operation, checked(str, receipt)) if record else ()
+            doubted = IN_DOUBT if UseResult.of(found) is UseResult.IN_DOUBT else 0
+            await self.emit("use", (group, UseSite(frame.site(), d.position, found)), *texts, extra=doubted)
         for i, q in enumerate(queries, start=len(effects)):
             member = reply.observations.add()
             if i not in result.members:
@@ -271,9 +275,9 @@ class Stream:
             record = result.members[i]
             answered = observed(record)
             answer(member, record)
-            req = DeclarationInput(OBSERVE, q.name, "", q.args, -1)
+            req = DeclarationInput(Operation.OBSERVE(), q.name, "", q.args, NONE)
             site = ObservationSite(frame.site(), q.fingerprint, req, answered)
-            texts = (q.fingerprint, q.name, q.args, record.value if record else "")
+            texts = (q.fingerprint, q.name, q.args, checked(str, record.outcome.payload) if record else "")
             await self.emit("observation", (group, site), *texts)
             await self.rules(site, q.policies)
         return reply
@@ -315,7 +319,7 @@ class Stream:
         for i, value in enumerate(results, 1):
             await self.emit("item", (i, value), value)
         if policy:
-            await self.rule("", COMMIT, "", policy)
+            await self.rule("", Operation.COMMIT, "", policy)
         for branch in final.pending.release.items():
             await self.emit("branch", branch, *branch)
 

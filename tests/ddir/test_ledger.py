@@ -13,7 +13,7 @@ from mz_workflows.sdk.rules import Pool
 from mz_workflows_contracts.application import MAX_NUMBER
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.bridge import publish
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import Update, some
 from mz_workflows_runtime.deployment import load as load_artifact
 from mz_workflows_runtime.evidence import Policy
 from mz_workflows_runtime.rules import UNIT, account
@@ -855,7 +855,7 @@ def test_a_recount_clears_the_quantity_that_was_booked(held):
     async def scenario(desk):
         desk.pending += [
             ("sample_sources", Update("stock", "count")),
-            ("capabilities", Update((1, "count"), (0, 1000))),
+            ("observables", Update("count", some(1000))),
         ]
         desk.live(items, "k", units=5)
         desk.bind("order", bind("seat", "maintain" if held else "commit"))

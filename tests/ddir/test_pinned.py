@@ -9,11 +9,20 @@ import pytest
 from mz_workflows import App, Ctx, EffectFailed
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import NONE, Update, optional, some
 from mz_workflows_runtime.deployment import load, registration
 from mz_workflows_runtime.engine import INPUTS, LOOKUPS, program
 from mz_workflows_runtime.evidence import Policy
-from mz_workflows_runtime.inputs import COMMIT, OBSERVE, Outcome, Question, Reason, UseResult, WaitGroup
+from mz_workflows_runtime.inputs import (
+    Audience,
+    Operation,
+    Outcome,
+    Question,
+    Reason,
+    ReceiptKey,
+    UseResult,
+    WaitGroup,
+)
 from mz_workflows_runtime.server import ServerError, pulse, server
 from tests.ddir.programs import Evidence, Expectation
 from tests.ddir.test_quote import Order, Rate
@@ -26,20 +35,23 @@ PROBE = (
     program(1).replace(
         "let settled = external + local_records;",
         """
-let injected = input "inject_record" : (Text, (Owner, int, Text, Text, int, Text, int));
-let settled = external + local_records + (injected
-    | map((r, (owner, kind, name, target, ok, v, expires)) ->
-        (r, Record { owner, request = (((), kind) branch Operation, name, "", target, 0, -1),
-            operation = r, outcome = (ok, v inject Success, v inject Refusal) select, since = 1, expires })));
+let injected = input "inject_record" : (Text, Record);
+let settled = external + local_records + injected;
 """,
     )
     + """
 output "dependencies" = wire_intents | map((_, (_, v : WireIntent)) -> (v.resource, v.expectation));
-output "consumed" = wire_receipt_uses | map((_, (_, op)) -> (op, ()));
+output "consumed" = wire_receipt_uses | map((_, (_, evidence)) -> (evidence, ()));
 output "costs_at" = wire_rules | flatmap((_, (_, v : RuleInput)) -> (v.resource, v.policy.terms) cap_list)
     | filter((_, rule : Rule) -> (rule.event, "held") eq) | map((r, rule : Rule) -> (r, rule.units));
 """
 )
+
+
+def stored(operation, owner, kind, name, target, outcome, expires=None):
+    """A Record of receipts.ddp for a request without a key, an update mode or timing of its own."""
+    request = (kind(), name, "", some(target), 0, NONE, NONE)
+    return owner, request, operation, outcome, 1, optional(expires)
 
 
 def test_single_program_interleaved_reads():
@@ -142,9 +154,9 @@ def test_mixed_wait_at_pin(missing):
     resources = {k: resource(deployed, job.owner, f'"{k}"') for k in ("a", "b")}
     resources["obs"] = q.fingerprint
     records = {
-        "a": (("work", "other"), COMMIT, "buy", '"a"', 1, '"shared"', 0),
-        "b": (("work", "1"), COMMIT, "buy", '"b"', 0, "declined", 0),
-        "obs": (("work", "1"), OBSERVE, "ask", q.args, 1, '"secret"', 13),
+        "a": stored("a", ("work", "other"), Operation.COMMIT, "buy", '"a"', Outcome.SUCCESS('"shared"')),
+        "b": stored("b", ("work", "1"), Operation.COMMIT, "buy", '"b"', Outcome.REFUSAL("declined")),
+        "obs": stored("obs", ("work", "1"), Operation.OBSERVE, "ask", q.args, Outcome.SUCCESS('"secret"'), 13),
     }
 
     async def run():
@@ -183,7 +195,7 @@ def test_mixed_wait_at_pin(missing):
             for name in ("a", "b"):
                 assert deps[resources[name]] == (Expectation.WAITING() if name in missing else Expectation.DECLARED())
             assert {row.key for row in await db.peek("consumed", 13)} == (
-                set() if missing else {resources["a"], resources["b"]}
+                set() if missing else {Evidence.APPLIED("a"), Evidence.APPLIED("b")}
             )
             if missing and "obs" not in missing:
                 assert q.fingerprint not in deps
@@ -263,19 +275,20 @@ def test_invalid_group_never_publishes(damage, reasons):
 def test_ambiguous_receipts_fail_before_disclosure():
     from unittest.mock import AsyncMock
 
-    from mz_workflows_runtime.providers import receipt
+    from mz_workflows_runtime.providers import Answer, receipt
     from mz_workflows_runtime.server import point
 
     async def run():
         db = AsyncMock()
         owner = ("work", "1")
-        key = ("r", "t", COMMIT, owner)
-        db.peek.return_value = [Update(key, ("op", 1, "null", owner), 2)]
+        key = ReceiptKey("r", "t", Operation.COMMIT(), Audience.PRIVATE(owner))
+        found = Answer("op", Outcome.SUCCESS("null"), some(owner))
+        db.peek.return_value = [Update(key, found, 2)]
         with pytest.raises(ServerError, match="ambiguous"):
             await point(db, "receipts", 1, key)
-        db.peek.side_effect = lambda name, pin, k: [Update(k, ("op", 1, "null", owner))]
+        db.peek.side_effect = lambda name, pin, k: [Update(k, found)]
         with pytest.raises(ProtocolError, match="ambiguous"):
-            await receipt(db, 1, owner, "r", "t", COMMIT)
+            await receipt(db, 1, key)
 
     asyncio.run(run())
 
@@ -307,8 +320,14 @@ def test_only_the_acquiring_saga_gets_a_grant():
         bought = resource(deployed, ":".join(owner), target)
         async with server(PROBE, (*INPUTS, "inject_record")) as db:
             initial = list(registration(deployed))
-            for r, name, ok in [(bought, "buy", 1), ("reversal", "buy$compensate", 1), ("declined", "buy", 0)]:
-                initial.extend(pulse("inject_record", r, (owner, COMMIT, name, target, ok, '"a"', 0), 10))
+            done, declined = Outcome.SUCCESS('"a"'), Outcome.REFUSAL('"a"')
+            for r, name, outcome in [
+                (bought, "buy", done),
+                ("reversal", "buy$compensate", done),
+                ("declined", "buy", declined),
+            ]:
+                record = stored(r, owner, Operation.COMMIT, name, target, outcome)
+                initial.extend(pulse("inject_record", r, record, 10))
             await db.advance(initial, 10)
             for who in (owner, other):
                 job = pb.Invoke(fn="work", owner=":".join(who), args='{"boxes":1,"zone":"west"}')
@@ -317,8 +336,9 @@ def test_only_the_acquiring_saga_gets_a_grant():
                 [answer] = relay.values_sent.answers
                 assert answer.result == target and answer.acquired == (who == owner)
             for r in ("reversal", "declined"):
-                result = await receipt(db, 10, owner, r, target, COMMIT)
-                assert result and result.acquired_by == ("", "")
+                key = ReceiptKey(r, target, Operation.COMMIT(), Audience.PRIVATE(owner))
+                result = await receipt(db, 10, key)
+                assert result and result.acquired_by == NONE
             assert db.epoch == 10
 
     asyncio.run(run())

@@ -53,11 +53,14 @@ struct UseSite = { position: int, declaration: int, result: UseResult };
 -- and answered at one position, so it carries its own result. A reversal
 -- identifies which earlier action is being undone.
 --
+-- A worker declares Observe, Maintain and Commit only. promote_after turns a
+-- hold into a commit once it is that old, and None leaves it a hold.
+--
 --   variant    lane   payload   example
 --   NoAnswer      0   ()        still missing at the pin
 --   Answered      1   Outcome   Success $4, or Refusal with an empty reason
 enum ObservationResult = NoAnswer | Answered Outcome;
-struct DeclarationInput = { kind: int, name: Text, key: Text, target: Text, delay: Millis };
+struct DeclarationInput = { kind: Operation, name: Text, key: Text, target: Json, promote_after: Option(Millis) };
 struct DeclarationSite = { position: int, resource: Text, request: DeclarationInput };
 struct ObservationSite = { position: int, resource: Text, request: DeclarationInput, result: ObservationResult };
 struct WaitGroup = { first: int, size: int };

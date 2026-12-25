@@ -232,47 +232,55 @@ let selection_time = selections - (selections | delay((_, (_, (t))) -> ((t, 1) a
 -- resource bytes, separating two selections in the same millisecond.
 --
 -- scales ranges from 1 to 10^18. For timestamp 12 the first two bytes are
--- the digits 2 and 1, followed by zeros. local_time pairs that prefix and
--- the deployment refusal text with the same numeric time.
-let local_time = nonce | join(selection_time, (_, ((id, refusal), t)) ->
+-- the digits 2 and 1, followed by zeros. local_time pairs that prefix
+-- with the same numeric time.
+let local_time = nonce | join(selection_time, (_, ((id, _), t)) ->
     let scales = (1 enlist, (0, 18) range map (_ -> 10) scan_mul) append in
     let digits = (t, scales) cap_list map ((n, d) -> (((n, d) div, 10) rem, 48) add) in
-    ((), (((id, digits) append, refusal), t)));
+    ((), ((id, digits) append, t)));
 
--- Both verdicts carry the previous target for history. Success normally
--- returns the requested target. Promotion keeps the identity of the hold
+-- Success normally
+-- returns the requested target. An undo has none, so its result is empty.
+-- Promotion keeps the identity of the hold
 -- that actually acquired the units. A replacement preserves its start.
-let ok_local = local_wins | map((r, v) -> ((), (r, v, 1, (0, 0) range)));
+let ok_local = local_wins | map((r, offer : Offer) ->
+    ((), (r, offer, offer.request.target match (None (_ -> ""), Some (target -> target)) inject Success)));
 let loss_parties = local_losses | map((r, offer : Offer) -> (offer.request.name, (r, offer)));
 let no_local = (loss_parties(name, v) * local_names(name, _) |- (name, v)
         | map((_, (r, offer : Offer)) -> (Applicant { resource = r, owner = offer.owner } inject Allocating, (r, offer))))
     + (loss_parties(name, v) * !local_names(name, _) |- (name, v)
         | map((_, (r, offer : Offer)) -> (Applicant { resource = r, owner = offer.owner } inject Calling, (r, offer))))
-    | join(refusal_text, (_, ((r, offer), why)) -> ((), (r, offer, 0, why)));
+    | join(refusal_text, (_, ((r, offer), why)) -> ((), (r, offer, why)))
+    | join(nonce, (_, ((r, offer, why), (_, refusal))) -> ((), (r, offer, (refusal, why) append inject Unfit)));
 
---   ok_local   () -> (resource, offer, 1, no text)
---   no_local   () -> (resource, offer, 0, the rules that failed)
+--   ok_local   () -> (resource, offer, Success with the target)
+--   no_local   () -> (resource, offer, Unfit with the rules that failed)
 --
 -- A single time witness stamps every local winner and loser together.
--- The ok bit selects the receipt or the refusal text.
+-- A hold that exists already supplies its start, and its operation if it is
+-- promoted. The context goes along for the history.
 let verdicts = ok_local + no_local
-    | join(local_time, (_, ((r, offer : Offer, ok, why), ((id, refusal), now))) ->
+    | join(local_time, (_, ((r, offer : Offer, outcome), (id, now))) ->
+        let fresh = (id, r) append in
+        let (acquired, since) = ((fresh, now), offer.context) cap_sum match (
+            Creating ((new, _) -> new), Holding ((_, hold : PreviousHold) -> (hold.operation, hold.since)),
+            Sampling ((new, _) -> new), Inquiring ((new, _) -> new)) in
         (r, (Record {
             owner = offer.owner, request = offer.request,
-            operation = ((offer.request.kind, () inject Promote) eq, offer.prior, (id, r) append) select,
-            outcome = (ok, offer.request.target inject Success, (refusal, why) append inject Unfit) select,
-            since = ((offer.since, 0) eq, now, offer.since) select, expires = 0
-        }, offer.old)));
+            operation = ((offer.request.kind, () inject Promote) eq, acquired, fresh) select,
+            outcome, since, expires = (0, 0) branch Option map_variant None (_ -> ())
+        }, offer.context)));
 
 -- An inverse returns the registered answer for that inverse. Keep the
 -- outcome tag when substituting those bytes. regular and inversions reunite
 -- in results_local for both feedback and public history.
 let regular = verdicts - (verdicts(r, v) * reversing(r, _) |- (r, v));
 let inversions = verdicts | join(reversing, (r,
-    ((Record { owner, request, operation, outcome, since, expires }, old), (_, answer))) ->
-    let ok = outcome match (Success (_ -> 1), Refusal (_ -> 0), Unfit (_ -> 0), Unknown (_ -> 0)) in
-    (r, (Record { owner, request, operation,
-        outcome = (ok, answer inject Success, answer inject Refusal) select, since, expires }, old)));
+    ((Record { owner, request, operation, outcome, since, expires }, context), (_, answer))) ->
+    let inverted = (answer, outcome) cap_sum match (
+        Success ((v, _) -> v inject Success), Refusal ((v, _) -> v inject Refusal),
+        Unfit ((v, _) -> v inject Refusal), Unknown ((v, _) -> v inject Refusal)) in
+    (r, (Record { owner, request, operation, outcome = inverted, since, expires }, context)));
 let results_local = regular + inversions;
 
 -- 10. What right to compensate remains?
@@ -320,15 +328,21 @@ let stock_now = active_stock::rows;
 set stock_saved = stock_now;
 
 --   sample_sources   drives -> count
---   samplers         drives -> (count, lifetime from registration)
+--   samplers         lifetime from registration -> (drives, count)
+--   samplers_with_ttl   drives -> (count, 30000)
+--
+-- Every sampled pool has a lifetime, because an application with a count that
+-- never expires cannot be installed.
 let sample_sources = input "sample_sources" : (Text, Text);
-let samplers = sample_sources | map((pool, name) -> ((1, name), pool))
-    | join(capabilities, ((_, name), (pool, (_, ttl))) -> (pool, (name, ttl)));
+let samplers = sample_sources | map((pool, name) -> (name, pool)) | join(registered_observables)
+    | map((name, (pool, ttl)) -> (ttl, (pool, name)));
+let samplers_with_ttl = samplers(Some(ttl), (pool, name)) |- (pool, (name, ttl));
 let stock_index = stock_now | map(((o, _), (r, target, pool, key, provider)) ->
     (pool, (o, r, target, key, provider)))
-    | join(samplers, (pool, ((o, r, v, key, provider), (name, ttl))) ->
+    | join(samplers_with_ttl, (pool, ((o, r, v, key, provider), (name, ttl))) ->
         ((o, r, v), ((pool, key), (provider, name, key, ttl)))) | distinct;
-let buying = allocation_offers | map((k : Applicant, offer : Offer) -> ((k.owner, k.resource, offer.request.target), ()))
+let buying = allocation_offers(Applicant { resource, owner }, Offer { request = Request { target = Some(target), .. }, .. })
+        |- ((owner, resource, target), ())
     | join(stock_index, ((owner, r, v), (_, (k, info))) -> (Applicant { resource = r, owner }, (v, k, info)));
 
 --   acquired   (provider resource, target) -> SampleRequest
@@ -366,15 +380,17 @@ let ask = needed_counts(k, v) * !unavailable_counts(k, _) |- (k, v);
 
 --   sampling   synthetic resource -> Offer
 --
--- The offer preserves the pool, key, observable and lifetime.
+-- The offer names the partition and the lifetime of the count.
 -- A synthetic owner lets the count travel through the normal service path.
 let sampling = ask | map(((pool, key), (name, args, ttl)) ->
     let resource = ((pool, "/") append, key) append in
     let owner = ((0, 0) range, resource) in
     (Applicant { resource, owner }, Offer {
-    owner,
-    request = Request { kind = () inject Sample, name, key = pool, target = args, update = 0, delay = ttl },
-    old = (0, 0) range, receipt = (0, 0) range, prior = (0, 0) range, since = 0
+    owner, context = (pool, key) inject Sampling,
+    request = Request {
+        kind = () inject Sample, name, key = pool, target = args inject Some, update = 0,
+        promote_after = (0, 0) branch Option map_variant None (_ -> ()), ttl = ttl inject Some
+    }
 }));
 
 -- options leaves out the operations handled locally. Add the counts and the

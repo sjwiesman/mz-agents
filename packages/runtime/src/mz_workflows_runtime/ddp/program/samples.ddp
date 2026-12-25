@@ -34,8 +34,8 @@ let provider_slots = busy(id, Service(resource)) |- (id, resource);
 -- a different target cannot retire this purchase. An unknown outcome is no
 -- reply. The purchase keeps its debit until somebody settles it.
 var acquisitions : ((Text, Json), SampleRequest);
-let returned = external | filter((_, record : Record) -> (record.request.kind, () inject Commit) eq)
-    | map((r, record : Record) -> ((r, record.request.target), ()));
+let returned = external(resource, Record { request = Request { kind = Commit(), target = Some(target), .. }, .. })
+    |- ((resource, target), ());
 let applied_stock = acquisitions | join(returned, (key, (v, _)) -> (key, v));
 let unfinished_stock = acquisitions - applied_stock;
 

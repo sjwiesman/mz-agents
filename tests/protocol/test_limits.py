@@ -16,14 +16,14 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Add, Amount, Balance, Check, LiveField, Rule, Rules, Take, Term
 from mz_workflows_runtime import stream
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import NONE, Update
+from mz_workflows_runtime.inputs import Outcome
 from mz_workflows_runtime.waits import Group
-from tests.protocol.relay import Relay
+from tests.protocol.relay import PRIVATE, SHARED, Relay, receipt
 
 MIB = 1 << 20
 # A resource or observation ID.
 DIGEST = 64
-NOBODY = ("", "")
 ONE = Amount(constant=1)
 
 
@@ -109,13 +109,13 @@ APP = shop()
 
 
 def start(fn="work", **found):
-    """A relay whose lookups answer from these indexes. Receipts are by owner."""
+    """A relay whose lookups answer from these indexes. Only the owner reads a receipt that it acquired."""
     relay = Relay(APP, pb.Invoke(owner=f"{fn}:a", fn=fn, args=ROW))
 
     def peek(index, epoch, key):
         value = found.get(index)
         if index == "receipts" and value is not None:
-            value = value if key[-1] == value[-1] else None
+            value = value if key[-1] == (SHARED if value[-1] == NONE else PRIVATE((fn, "a"))) else None
         return [] if value is None else [Update(key, value)]
 
     relay.db.peek.side_effect = peek
@@ -205,27 +205,33 @@ INTENT = 40 + DIGEST + 3 + 3 + 5
 
 
 @pytest.mark.parametrize(
-    "receipt, texts",
+    "found, texts",
     [
         (None, 0),
-        (("op", 1, '"西"', ("work", "a")), 2 + 5),
-        (("op", 1, '"西"', NOBODY), 2),
-        (("op", 0, "refused", NOBODY), 2),
-        (("op", 2, "lost", NOBODY), 2),
+        (receipt(Outcome.SUCCESS('"西"'), ("work", "a")), 2 + 5),
+        (receipt(Outcome.SUCCESS('"西"')), 2),
+        (receipt(Outcome.REFUSAL("refused")), 2),
+        # A use of an unknown outcome counts 8 bytes more than its operation ID.
+        (receipt(Outcome.UNKNOWN("lost")), 2 + 8),
     ],
     ids=["pending", "acquired", "obtained", "refused", "unknown"],
 )
-def test_effects(receipt, texts):
-    assert sizes(start(receipts=receipt), declare("buy", "commit"), group(1)) == [INTENT, 40 + texts]
+def test_effects(found, texts):
+    assert sizes(start(receipts=found), declare("buy", "commit"), group(1)) == [INTENT, 40 + texts]
 
 
 @pytest.mark.parametrize(
-    "receipt, text",
-    [(None, 0), (("op", 1, '"西"', NOBODY), 5), (("op", 0, "", NOBODY), 0), (("op", 0, "no", NOBODY), 2)],
+    "found, text",
+    [
+        (None, 0),
+        (receipt(Outcome.SUCCESS('"西"')), 5),
+        (receipt(Outcome.REFUSAL("")), 0),
+        (receipt(Outcome.REFUSAL("no")), 2),
+    ],
     ids=["pending", "success", "empty refusal", "refusal"],
 )
-def test_observations(receipt, text):
-    assert sizes(start(receipts=receipt), group(questions=1)) == [56 + DIGEST + 4 + 7 + text]
+def test_observations(found, text):
+    assert sizes(start(receipts=found), group(questions=1)) == [56 + DIGEST + 4 + 7 + text]
 
 
 def test_a_withheld_answer(monkeypatch):
@@ -239,7 +245,7 @@ def test_a_withheld_answer(monkeypatch):
 
 
 def test_a_compensation():
-    relay = start("sell", receipts=("op", 1, '"西"', ("sell", "a")))
+    relay = start("sell", receipts=receipt(Outcome.SUCCESS('"西"'), ("sell", "a")))
     inverse = '{"operation":"op","receipt":"\\"西\\"","target":"\\"西\\""}'
     facts = (declare("book", "commit", rules=Rules()), group(1, fn="sell"), pb.Fact(compensate=1))
     [_, _, undone] = sizes(relay, *facts)

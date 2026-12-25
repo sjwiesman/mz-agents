@@ -29,14 +29,15 @@ let current_rules = active_rules::rows;
 set rules_saved = current_rules;
 
 -- An offer is an operation the engine proposes to send. Match its owner,
--- kind and target, so the rules for a different target never apply. Two
+-- kind and target, so the rules for a different target never apply. An undo has
+-- no target and never matches here, see part 2. Two
 -- calls that make the same request bring the same rules. allocations.ddp uses
 -- the same index.
 --
 --   requested_calls   (resource, owner, kind, target) -> ()
 --   quoted            applicant -> Policy
 let rule_index = current_rules | map(((o, _), (r, kind, v, policy)) ->
-    ((r, o, ((), kind) branch Operation, v), policy)) | distinct;
+    ((r, o, kind, v inject Some), policy)) | distinct;
 let requested_calls = offers | map((k : Applicant, offer : Offer) ->
     ((k.resource, k.owner, offer.request.kind, offer.request.target), ()));
 let quoted = requested_calls | join(rule_index, ((r, owner, _, _), (_, policy)) -> (Applicant { resource = r, owner }, policy));
@@ -131,20 +132,19 @@ let cleared = ruling::granted(Calling(k), _) |- (k, ());
 
 --   chosen_calls   resource -> an applicant that may start
 --   ready_calls    the same without resources that already have a worker
---   demand         Job -> payload
+--   demand         Job -> Task
 --
 -- A call without rules goes straight to the queue. A granted call without a
 -- free worker holds nothing yet. It asks again at the next cut, still ahead
--- of everyone who arrived after it. Jobs of both kinds share one queue, so a
--- service needs an Invocation too. Nobody runs it. It has an empty function
--- name and repeats the resource.
+-- of everyone who arrived after it. Jobs of both kinds share one queue. The
+-- Task says what the job is about today, see assignment.ddp.
 let chosen_calls = unruled + cleared | map((k : Applicant, _) -> (k.resource, k)) | min;
 let ready_calls = chosen_calls(r, k) * !in_flight_calls(r, _) |- (r, k);
-let services = ready_calls | map((r, _) -> (r inject Service, ("", r) inject RunHelper));
+let services = ready_calls | map((r, k) -> (r inject Service, k inject Deliver));
 let turned_down = ruling::refused(Calling(k), _) * offers(k, offer) * !call_backorders(k, _) |- (k, offer)
     | map((k : Applicant, offer : Offer) -> (k.resource, ((offer.request.kind, () inject Commit) ne, offer)));
 let call_losses = turned_down(r, v) * !chosen_calls(r, _) |- (r, v);
-let demand = (evaluations | map((owner, invocation) -> (owner inject Evaluate, invocation))) + services;
+let demand = (evaluations | map((owner, invocation) -> (owner inject Evaluate, invocation inject Run))) + services;
 
 -- 5. What does a started call remember?
 --
@@ -154,9 +154,8 @@ let demand = (evaluations | map((owner, invocation) -> (owner inject Evaluate, i
 --
 --   call_holds     holder -> (account, amount) while the call runs
 --   call_endings   holder -> postings for the ways it can end
-let starting = assigned(id, (Service(r), _)) |- (r, id);
-let started = starting | map((r, _) -> (r, ())) | distinct;
-let starting_calls = starting | join(ready_calls, (_, (id, k)) -> (k, id));
+let starting_calls = assigned(id, (_, Deliver(k))) |- (k, id);
+let started = starting_calls | map((k : Applicant, _) -> (k.resource, ())) | distinct;
 let holders = starting_calls | map((k, id) -> (k inject Calling, id inject Running));
 let call_holds = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") eq)
     | join(holders, (_, ((rule : Rule, n), h)) -> (h, (rule.name, n)));

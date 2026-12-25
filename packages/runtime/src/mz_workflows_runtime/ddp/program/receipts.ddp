@@ -23,35 +23,49 @@
 --
 --   Declared   no answer used
 --   Waiting    evaluation stopped for lack of an answer
---   Consumed   an action operation ID or an observation outcome was used
+--   Consumed   the Evidence of an answer was used
 --
--- Two actions returning identical bytes can be different operations.
--- An observation instead depends on its Outcome, including the refusal tag.
-enum Evidence = Applied Text | Observed Outcome;
+-- Two actions returning identical bytes can be different operations, so the
+-- evidence of an action is its operation ID. An observation instead depends on
+-- its Outcome, including the refusal tag.
+--
+--   variant    lane   payload     the caller read
+--   Applied       0   operation   its definitive outcome, even a refusal
+--   Disputed      1   operation   that nobody knows whether it happened
+--   Observed      2   Outcome     exactly this answer
+--
+-- An operation keeps its ID when a doubt about it is settled. The evidence goes
+-- from Disputed X to Applied X, and that change runs its reader again.
+enum Evidence = Applied Text | Disputed Text | Observed Outcome;
 enum Expectation = Declared | Waiting | Consumed Evidence;
 
--- The order fixes the integer tags used on the wire. Promotion makes an
--- existing hold permanent. Undo removes a hold. Sample asks for a physical
--- count and takes a separate path through delivery. Lookup asks what became
--- of an earlier operation.
-enum Operation = Observe | Maintain | Commit | Promote | Undo | Sample | Lookup;
-
 -- A request includes the business key, target and registered update mode.
--- delay carries the observation lifetime or promotion timing. The intent
+-- Each term that applies to some operations only is an option.
+--
+--   field           None                               Some
+--   target          an undo, which only removes        what is wanted, as JSON
+--   promote_after   never becomes permanent by itself  adopt a hold of this age
+--   ttl             the answer stays                   reuse it for this long
+--
+-- An action has no ttl and an observation no promotion. The intent
 -- adds the resource index, site and expectation specific to this execution.
-struct Request = { kind: Operation, name: Text, key: Text, target: Text, update: int, delay: Millis };
+struct Request = {
+    kind: Operation, name: Text, key: Text, target: Option(Json), update: int,
+    promote_after: Option(Millis), ttl: Option(Millis)
+};
 struct Intent = { position: int, resource: Text, request: Request, expectation: Expectation };
 
--- Intake sends the same thing in terms of the worker's declaration. The kind is
--- still a number and the capability is missing. Part 3 below adds both.
+-- Intake sends the same thing in terms of the worker's declaration. Part 3
+-- below adds what the deployment says about the action or observable.
 struct WireIntent = { position: int, resource: Text, request: DeclarationInput, expectation: Expectation };
 
 -- The runtime code forwarding worker facts is the relay. It supplies
--- the trusted resource and target. Deployment supplies capabilities,
--- the permitted operations keyed by (is observation, name). The time
--- to live (ttl) limits reuse.
-struct Capability = { update: int, ttl: Millis };
-let capabilities = input "capabilities" : ((int, Text), Capability);
+-- the trusted resource and target. Deployment supplies what each name permits.
+--
+--   actions       name -> 1 if a hold can change its target in place
+--   observables   name -> time to live (ttl), which limits reuse
+let registered_actions = input "actions" : (Text, int);
+let registered_observables = input "observables" : (Text, Option(Millis));
 
 -- 2. Where did the caller first depend on this action?
 --
@@ -60,9 +74,9 @@ let capabilities = input "capabilities" : ((int, Text), Capability);
 -- The outermost call is the root. In the example op X is the operation
 -- that created the shipment.
 --
---   receipt_uses   (ticket, question, declaration 1) -> (site 3, op X)
---                                                  -> (site 5, op X)
---   earliest       same key                         -> (site 3, op X)
+--   receipt_uses   (ticket, question, declaration 1) -> (site 3, Applied X)
+--                                                  -> (site 5, Applied X)
+--   earliest       same key                         -> (site 3, Applied X)
 --
 -- Preserve untouched declarations. For a consumed action place the evidence
 -- at 3. If West changes at 2, that earlier read must win the repair order.
@@ -75,11 +89,12 @@ let untouched = declarations(k, v) * !earliest(k, _) |- (k, v);
 -- consumed_inputs retains the declaration key for this join but writes the
 -- use position into the payload. A declaration can exist for a long time
 -- before its answer affects the caller's control flow.
-let consumed_inputs = declarations | join(earliest, (k, (d : WireIntent, (position, op))) ->
-    (k, WireIntent { position, resource = d.resource, request = d.request, expectation = op inject Applied inject Consumed }));
+let consumed_inputs = declarations | join(earliest, (k, (d : WireIntent, (position, evidence))) ->
+    (k, WireIntent { position, resource = d.resource, request = d.request, expectation = evidence inject Consumed }));
 
--- Ordinary commits can adopt a compatible hold immediately. Give them zero
--- promotion delay. A saga is a sequence of actions with registered ways
+-- Ordinary commits can adopt a compatible hold immediately. Give them a present
+-- promotion delay of zero. No worker can send that, because the relay accepts
+-- only positive delays, and only for a hold. A saga is a sequence of actions with registered ways
 -- to undo earlier successes if a later action fails. An acquisition is
 -- a success the saga itself obtained. Keep the original terms so we can
 -- tell which saga earned the right to reverse it.
@@ -88,8 +103,8 @@ let incoming = untouched + consumed_inputs
     | map(((t, q, _), v) -> (t, (q, v)));
 let by_function = incoming | map((t, (q : Question, v)) ->
     (q match (Root (fn -> fn), Helper ((fn, _) -> fn)), (t, q, v)));
-let commitments = by_function(fn, (t, q, (pos, r, (2, name, key, target, delay), e)))
-    * !sagas(fn, _) |- (t, (q, (pos, r, (2, name, key, target, delay), e)));
+let commitments = by_function(fn, (t, q, v)) * !sagas(fn, _) |- (t, (q, v))
+    | filter((_, (_, v : WireIntent)) -> (v.request.kind, () inject Commit) eq);
 
 --   incoming      ticket -> (question, declaration or use)
 --   by_function   the same requests by the function that made them
@@ -98,29 +113,42 @@ let commitments = by_function(fn, (t, q, (pos, r, (2, name, key, target, delay),
 --
 -- The subtraction below removes the old terms before adding their
 -- replacement. Each declaration contributes one intent either way.
-let adopt = commitments | map((t, (q, (pos, r, (kind, name, key, target, _), e))) ->
-    (t, (q, (pos, r, (kind, name, key, target, 0), e))));
+let adopt = commitments
+    | map((t, (q, WireIntent { position, resource, request = DeclarationInput { kind, name, key, target, .. }, expectation })) ->
+        (t, (q, WireIntent {
+            position, resource, expectation,
+            request = DeclarationInput { kind, name, key, target, promote_after = 0 inject Some }
+        })));
 
 -- 3. Complete the request.
 --
--- Intake already says what the caller expects. The capability adds how an
--- action accepts a new target and how long an observation lasts. Only an
--- observation has a time to live of its own. An action keeps the promotion
--- delay from its declaration.
+-- Intake already says what the caller expects. The deployment adds how an
+-- action accepts a new target and how long an observation lasts.
 --
---   incoming                    capability   intent
---   (3, X, hold, Consumed)      (1, -1)      update 1, delay from the hold
---   (4, Y, observe, Waiting)    (0, 20)      update 0, delay 20
-let intents = incoming - commitments + adopt
-    | map((t, (q, (position, resource, (kind, name, key, target, delay), expectation))) ->
-        (((kind, 0) eq, name), (t, q, position, resource, kind, key, target, delay, expectation)))
-    | join(capabilities, ((observe, name), ((t, q, position, resource, kind, key, target, promotion, expectation), (update, ttl))) ->
-        let delay = (observe, ttl, promotion) select in
+--   incoming                    registered     intent
+--   (3, X, hold, Consumed)      1              update 1, promote_after of the hold
+--   (4, Y, observe, Waiting)    Some(20)       update 0, ttl Some(20)
+--
+-- An action and an observable can have the same name, so split by kind first.
+let requests_by_name = incoming - commitments + adopt | map((t, (q, v : WireIntent)) -> (v.request.name, (t, q, v)));
+let questions_by_name = requests_by_name | filter((_, (_, _, v : WireIntent)) -> (v.request.kind, () inject Observe) eq);
+let effects_by_name = requests_by_name - questions_by_name;
+let intents = (effects_by_name | join(registered_actions, (name, ((t, q, v : WireIntent), update)) ->
         (t, (q, Intent {
-            position, resource,
-            request = Request { kind = ((), kind) branch Operation, name, key, target, update, delay },
-            expectation
-        })));
+            position = v.position, resource = v.resource, expectation = v.expectation,
+            request = Request {
+                kind = v.request.kind, name, key = v.request.key, target = v.request.target inject Some, update,
+                promote_after = v.request.promote_after, ttl = (0, 0) branch Option map_variant None (_ -> ())
+            }
+        }))))
+    + (questions_by_name | join(registered_observables, (name, ((t, q, v : WireIntent), ttl)) ->
+        (t, (q, Intent {
+            position = v.position, resource = v.resource, expectation = v.expectation,
+            request = Request {
+                kind = v.request.kind, name, key = v.request.key, target = v.request.target inject Some, update = 0,
+                promote_after = (0, 0) branch Option map_variant None (_ -> ()), ttl
+            }
+        }))));
 
 --   uses            NodeKey -> Intent
 --   offered         replacements from winning tickets
@@ -151,9 +179,13 @@ let by_resource = attached_uses | map((n, intent : Intent) ->
 -- the receipt index at settlement. A local allocation at 7
 -- changes balances immediately but its record joins here at 8. That one
 -- timestamp of feedback separates choosing an allocation from observing it.
+--
+-- since is when the resource got into this state. A hold keeps the time it
+-- began, however often its target changes. expires is None for a record that
+-- only another operation can replace.
 struct Record = {
     owner: Owner, request: Request, operation: Text,
-    outcome: Outcome, since: Millis, expires: Millis
+    outcome: Outcome, since: Millis, expires: Option(Millis)
 };
 var local_records : (Text, Record);
 
@@ -177,13 +209,14 @@ let previous_receipts = records - (records(r, v) * applied(r, _) |- (r, v));
 let keep_receipts = applied | filter((_, r : Record) -> (r.request.kind, () inject Undo) ne);
 let receipts = previous_receipts + keep_receipts;
 
--- An expiry of 30 retracts the receipt at 30. Zero means no scheduled
+-- An expiry of Some(30) retracts the receipt at 30. None schedules no
 -- retraction. An earlier replacement also retracts the pending expiry.
 --
 -- expiring carries the original Record through delay. Retraction must
 -- remove those exact bytes, even if the resource has since been reused.
-let expiring = receipts | filter((_, r : Record) -> (r.expires, 0) gt);
-let active = receipts - (expiring | delay((_, r : Record) -> (r.expires)));
+let by_expiry = receipts | map((r, v : Record) -> (v.expires, (r, v)));
+let expiring = by_expiry(Some(end), row) |- (end, row);
+let active = receipts - (expiring | delay((end, _) -> (end)) | map((_, row) -> row));
 set records = active;
 
 -- 5. When is an old refusal still useful?
@@ -229,9 +262,6 @@ set refused = failures;
 --
 -- An unknown change to a hold puts the hold itself in doubt. trusted leaves out
 -- the old receipt, so an owner that goes back to the old target waits as well.
-enum Audience = Shared | Private Owner;
-struct ReceiptKey = { resource: Text, target: Text, kind: Operation, audience: Audience };
-struct Answer = { operation: Text, success: int, value: Text, acquired_by: Owner };
 let trusted = active(r, v) * !open_doubts(r, _) |- (r, v);
 let outcomes = trusted + failures + undecided;
 let permanent = active | filter((_, r : Record) ->
@@ -241,45 +271,43 @@ let scoped = outcomes - shared_commits;
 
 -- outcomes includes trusted records, refusals and doubts. shared_commits selects
 -- the records to index under Commit. scoped keeps the rest under the
--- original owner. Only permanent successes get a second lookup key.
-let visible = (scoped | map((r, v : Record) ->
-        ((r, v.request.target, v.request.kind, v.owner inject Private), v)))
-    + (shared_commits | map((r, v : Record) ->
-        ((r, v.request.target, () inject Commit, () inject Shared), v)))
-    + (permanent | map((r, v : Record) ->
-        ((r, v.request.target, () inject Maintain, () inject Shared), v)));
+-- original owner. Only permanent successes get a second lookup key. A refused
+-- undo has no target, so no worker can ask for it and it gets no key.
+let audiences = (scoped | map((r, v : Record) -> (v.request.target, (r, v.request.kind, v.owner inject Private, v))))
+    + (shared_commits | map((r, v : Record) -> (v.request.target, (r, () inject Commit, () inject Shared, v))))
+    + (permanent | map((r, v : Record) -> (v.request.target, (r, () inject Maintain, () inject Shared, v))));
+let visible = audiences(Some(target), (resource, kind, audience, v))
+    |- (ReceiptKey { resource, target, kind, audience }, v);
 
 -- Reading a shared commit does not make B9 the acquiring saga. Recover
 -- the original workflow and require both saga registration and a known
--- forward action before carrying its owner as a possible grantee.
+-- forward action before carrying its owner as a possible grantee. Only a success
+-- can be given back.
 let grantable = visible((r, target, Commit(), Shared()), v) |- (r, (target, v))
+    | filter((_, (_, v : Record)) -> v.outcome match (Success (_ -> 1), Refusal (_ -> 0), Unfit (_ -> 0), Unknown (_ -> 0)))
     | map((r, (target, v : Record)) -> (v.owner.workflow, (r, target, v)))
     | join(sagas, (_, ((r, target, v : Record), _)) -> (v.request.name, (r, target, v)))
     | join(forward_names, (_, ((r, target, v : Record), _)) ->
         ((r, target, () inject Commit, () inject Shared), v));
 
---   receipts   (resource, target, kind ordinal, scope) -> Answer
+--   receipts   ReceiptKey -> Answer
 --
--- The empty owner encodes shared scope. A failed operation carries no
--- grantee, and neither does one in doubt. success is 1 for a result, 0 for a
--- refusal and 2 for an unknown outcome. The relay compares a nonempty grantee to the active owner before
+-- The relay compares a grantee to the active owner before
 -- issuing a compensation handle. Both lookup paths use this same index.
 --
---   grantable         shared commit and registered reversible action
---   ordinary_answers  every other visible answer
---   receipt_answers   both sets with the prospective grantee attached
+--   grantable         successful shared commit of a registered reversible action
+--   ordinary_answers  every other visible answer, with None as its grantee
 --
 -- Only the commit key can carry acquired_by. A lookup of the same success
 -- through the Maintain key receives the value without the right to undo.
 let ordinary_answers = visible - grantable;
-let receipt_answers = (ordinary_answers | map((k, v) -> (k, (v, ("", "")))))
-    + (grantable | map((k, v : Record) -> (k, (v, v.owner))));
-output "receipts" = receipt_answers | map(((r, target, kind, audience), (v : Record, grantee)) ->
-    let scope = audience match (Shared (_ -> ("", "")), Private (owner -> owner)) in
-    let (value, success) = v.outcome match (
-        Success (a -> (a, 1)), Refusal (a -> (a, 0)), Unfit (a -> (a, 0)), Unknown (a -> (a, 2))) in
-    let acquired_by = ((success, 1) eq, grantee, ("", "")) select in
-    ((r, target, kind enlist unweave .0 head, scope), Answer { operation = v.operation, success, value, acquired_by }));
+output "receipts" = (ordinary_answers | map((k, v : Record) -> (k, Answer {
+        operation = v.operation, outcome = v.outcome,
+        acquired_by = (v.owner, 0) branch Option map_variant None (_ -> ())
+    })))
+    + (grantable | map((k, v : Record) -> (k, Answer {
+        operation = v.operation, outcome = v.outcome, acquired_by = v.owner inject Some
+    })));
 
 -- 7. Would a repeat read justify the same continuation?
 --
@@ -287,14 +315,24 @@ output "receipts" = receipt_answers | map(((r, target, kind, audience), (v : Rec
 --   available                site -> (saved expectation, current evidence)
 --
 -- Probe the same two scopes used at fetch. Waiting differs from any actual
--- answer, so arrival wakes a waiter. A consumed action compares operation
--- identity. An observation compares the tagged outcome.
-let awaited = by_resource | filter((_, (_, _, _, expectation)) -> (expectation, () inject Declared) ne);
-let personal = awaited | map((r, ((o, q), pos, req : Request, e)) ->
-    ((r, req.target, req.kind, o inject Private), (((o, q), pos), e)));
+-- answer, so arrival wakes a waiter. An observation compares the tagged
+-- outcome. A consumed action compares the operation and whether it is in doubt.
+--
+--   saved         current record      the caller
+--   Applied X     X, Success          keeps its answer
+--   Disputed X    X, Unknown          keeps waiting
+--   Disputed X    X, Refusal          runs again, once, and saves Applied X
+let awaited = by_resource(r, (n, position, Request { target = Some(target), kind, .. }, expectation))
+    |- (r, (n, position, kind, target, expectation))
+    | filter((_, (_, _, _, _, expectation)) -> (expectation, () inject Declared) ne);
+let personal = awaited | map((r, ((o, q), pos, kind, target, e)) ->
+    ((r, target, kind, o inject Private), (((o, q), pos), e)));
 let public_reads = personal | map(((r, target, kind, _), slot) -> ((r, target, kind, () inject Shared), slot));
 let available = personal + public_reads | join(visible, (k : ReceiptKey, ((slot, e), v : Record)) ->
-    (slot, (e, ((k.kind, () inject Observe) eq, v.outcome inject Observed, v.operation inject Applied) select)));
+    let cited = (v.operation, v.outcome) cap_sum match (
+        Success ((op, _) -> op inject Applied), Refusal ((op, _) -> op inject Applied),
+        Unfit ((op, _) -> op inject Applied), Unknown ((op, _) -> op inject Disputed)) in
+    (slot, (e, ((k.kind, () inject Observe) eq, v.outcome inject Observed, cited) select)));
 
 -- mismatch catches changed or newly present answers. lost catches a
 -- consumed answer that vanished entirely, for example at expiry. A missing

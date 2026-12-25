@@ -17,7 +17,7 @@ from mz_workflows_contracts.application_pb2 import RuleSettings
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_contracts.schema_pb2 import Schema
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import Update, some
 from mz_workflows_runtime.deployment import load, registration
 from mz_workflows_runtime.evidence import canonical
 from mz_workflows_runtime.rules import ACCOUNT, FACT, POST, Compiled, Term
@@ -155,9 +155,9 @@ def test_a_row_outside_the_format_is_an_error(row):
     [
         ("other", Update("a")),
         ("bindings", Update("app.orders", ("admit", "@sell"))),
-        ("capabilities", Update((0, "charge"), (2, -1))),
-        ("capabilities", Update((0, "charge"), (1, 5))),
-        ("capabilities", Update((1, "model"), (0, 0))),
+        ("actions", Update("charge", 2)),
+        ("observables", Update("model", some("5"))),
+        ("observables", Update("model", some(0))),
         ("constants", Update("", 2)),
         ("pools", Update("app.orders", ("limit", "credit/", "app.accounts.limit_cents/"))),
     ],

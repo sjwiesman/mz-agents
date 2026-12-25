@@ -36,7 +36,7 @@ set checking = unchecked + reserved;
 -- 2. Compare the entire offer at 9.
 --
 -- A change from $12 to $15 removes matching even though the resource key
--- stays the same. A new owner or prior receipt also changes the match.
+-- stays the same. A new owner or an earlier hold also changes the match.
 --
 --   granted     (2, 7) -> (operation, original reservation)
 --   open_orders earlier authorizations whose workers have yet to return
@@ -60,8 +60,22 @@ set authorized = open_orders + granted;
 -- transfers_due finds every returning authorization. The Promote filter
 -- narrows that set to transfers. Ordinary sends require a separate reply.
 let transfers_due = authorized(id, (op, (r, offer))) * done(id, _) |- (id, (op, r, offer));
-let copies = transfers_due | filter((_, (_, _, a : Offer)) -> (a.request.kind, () inject Promote) eq)
-    | map((id, (op, r, a : Offer)) -> (id, (op, r, a, a.receipt inject Success, a.prior)));
+--
+-- A Settlement says how one operation ended. The history logs it under its own
+-- operation. The receipt cites receipt_operation, which differs only for a
+-- promotion.
+--
+--   settlement            operation   receipt_operation
+--   hold X is applied     X           X
+--   Y promotes it         Y           X
+struct Settlement = { operation: Text, resource: Text, offer: Offer, outcome: Outcome, receipt_operation: Text };
+let promotions_due = transfers_due | filter((_, (_, _, a : Offer)) -> (a.request.kind, () inject Promote) eq);
+let copies = promotions_due(id, (operation, resource, Offer { owner, request, context = Holding(hold) }))
+        |- (id, (operation, resource, owner, request, hold))
+    | map((id, (operation, resource, owner, request, hold : PreviousHold)) -> (id, Settlement {
+        operation, resource, offer = Offer { owner, request, context = hold inject Holding },
+        outcome = hold.receipt inject Success, receipt_operation = hold.operation
+    }));
 
 --   sends      new grants other than promotion
 --   bounds     assignment -> estimate the reported usage must not exceed
@@ -90,10 +104,10 @@ let commands = unbounded + (sends | join(bounds));
 -- The worker supplies an outcome and usage. Only an authorization and a
 -- return for that same (slot, start) recover the trusted resource and offer.
 -- Samples have a separate count channel. Promotions use copies above.
-struct ProviderReply = { success: int, value: Text, usage: Option(int) };
+struct ProviderReply = { outcome: Outcome, usage: Option(int) };
 let replies_in = input "settlements" : (AssignmentId, ProviderReply);
 
---   replies_in         assignment -> (1 done, 0 refused or 2 unknown, bytes, optional usage)
+--   replies_in         assignment -> (Outcome, optional usage)
 --   returned_answers   assignment -> (operation, resource, offer, reply)
 --   answering          action or observation replies that settle their holds
 let returned_answers = replies_in(id, result) * authorized(id, (op, (r, offer))) * done(id, _)
@@ -102,7 +116,15 @@ let answering = returned_answers | filter((_, (_, _, a : Offer, _)) ->
     ((a.request.kind, () inject Promote) ne, (a.request.kind, () inject Sample) ne, (a.request.kind, () inject Lookup) ne) all);
 
 --   settled_calls   (2, 7) -> (done or failed, optional usage, 12)
---   delivered   (2, 7) -> (operation, resource, offer, outcome, operation)
+--   delivered       (2, 7) -> Settlement
+--
+--   outcome    charged as   receipt                          sent again
+--   Success    done         replaces what was there          no
+--   Refusal    failed       leaves what was there            no
+--   Unknown    done         none, a doubt opens instead      no
+--
+-- A provider never replies Unfit. That is what a local rule says, and it would
+-- count as a refusal.
 --
 -- None means that the provider gave no usage figure. Some(0) says that it used
 -- nothing. The runtime has already rejected a negative figure and one above the
@@ -110,20 +132,20 @@ let answering = returned_answers | filter((_, (_, _, a : Offer, _)) ->
 -- It reaches both the receipt and the balances. The balances count an unknown
 -- outcome as done, see ledger.ddp.
 let settled_calls = answering | map((id, (_, _, _, v : ProviderReply)) ->
-        ((), (id, (v.success, "done", "failed") select, v.usage)))
+        ((), (id, v.outcome match (Success (_ -> "done"), Refusal (_ -> "failed"), Unfit (_ -> "failed"), Unknown (_ -> "done")), v.usage)))
     | join(reply_time, (_, ((id, event, usage), t)) -> (id, (event, usage, t)));
-let delivered = answering | map((id, (op, r, a, v : ProviderReply)) ->
-    let definitive = ((v.success, 1) eq, v.value inject Success, v.value inject Refusal) select in
-    (id, (op, r, a, ((v.success, 2) eq, v.value inject Unknown, definitive) select, op)));
+let delivered = answering | map((id, (operation, resource, offer, v : ProviderReply)) ->
+    (id, Settlement { operation, resource, offer, outcome = v.outcome, receipt_operation = operation }));
 
---   completed_orders   resource -> (Record, old target, log ID, start)
+--   completed_orders   resource -> (Record, Context, log ID, start)
 --
 -- A maintain asks to keep a hold in place. An observation is a read-only
 -- request whose answer may be reused for a limited time.
 --
--- Here start is 7 and now is 12. The begin flag starts a first maintain at
+-- Here start is 7 and now is 12. A first maintain begins at
 -- settlement. A replacement inherits the earlier start. A successful
--- observation with delay 20 expires at 32. A refusal gets no such deadline.
+-- observation with a ttl of Some(20) expires at Some(32). A refusal gets no such
+-- deadline, and neither does an action, which has no ttl.
 -- external drops the logging fields before updating the receipt index. It
 -- leaves out unknown outcomes. Once somebody settles one, settled_doubts brings
 -- the same operation back with its answer.
@@ -132,13 +154,16 @@ let returned_orders = delivered + copies | map((id, v) -> ((), (id, v)))
 let explained_orders = settled_doubts | map((id, v) -> ((), (id, v)))
     | join(clear_time, (_, ((id, v), now)) -> (id, (v, now)));
 let completed_orders = returned_orders + explained_orders
-    | map(((_, start), ((op, r, a : Offer, outcome, operation), now)) ->
-        let begin = ((a.request.kind, () inject Maintain) eq, (a.since, 0) eq) all in
-        let expires = ((a.request.kind, () inject Observe) eq, (a.request.delay, 0) gt,
-            outcome match (Success (_ -> 1), Refusal (_ -> 0), Unfit (_ -> 0), Unknown (_ -> 0))) all in
-        (r, (Record { owner = a.owner, request = a.request, operation, outcome,
-            since = (begin, now, a.since) select,
-            expires = (expires, (now, (expires, a.request.delay, 0) select) add, 0) select }, a.old, op, start)));
+    | map(((_, start), (v : Settlement, now)) ->
+        let since = (now, v.offer.context) cap_sum match (
+            Creating ((now, _) -> now), Holding ((_, hold : PreviousHold) -> hold.since),
+            Sampling ((now, _) -> now), Inquiring ((now, _) -> now)) in
+        let (limited, ttl) = v.offer.request.ttl match (None (_ -> (0, 0)), Some (ttl -> (1, ttl))) in
+        let expires = (limited, v.outcome match (Success (_ -> 1), Refusal (_ -> 0), Unfit (_ -> 0), Unknown (_ -> 0))) all in
+        (v.resource, (Record {
+            owner = v.offer.owner, request = v.offer.request, operation = v.receipt_operation, outcome = v.outcome, since,
+            expires = ((now, ttl) add, expires) branch Option map_variant None (_ -> ())
+        }, v.offer.context, v.operation, start)));
 let external = completed_orders | map((r, (record, _, _, _)) -> (r, record))
     | filter((_, record : Record) ->
         record.outcome match (Success (_ -> 1), Refusal (_ -> 1), Unfit (_ -> 1), Unknown (_ -> 0)));
@@ -157,31 +182,34 @@ let external = completed_orders | map((r, (record, _, _, _)) -> (r, record))
 let counts_in = input "reports" : (AssignmentId, int);
 let returned_counts = counts_in(id, n) * authorized(id, (_, (r, offer))) * done(id, _)
     |- (id, (r, offer, n));
-let reports = returned_counts | filter((_, (_, a : Offer, _)) -> (a.request.kind, () inject Sample) eq)
-    | map((id, (r, a : Offer, n)) -> ((), (id, r, (a.request.key, a.request.target), n, a.request.delay)))
+let reports = returned_counts(id, (r, Offer { request = Request { ttl = Some(ttl), .. }, context = Sampling(partition), .. }, n))
+        |- ((), (id, r, partition, n, ttl))
     | join(reply_time, (_, ((id, r, k, n, ttl), t)) -> (id, (r, k, n, (t, ttl) add)));
 
 -- 6. What will a reader of history see?
 --
 -- A local allocation has no provider slot. local_log fills in its selection
 -- time so the two paths can share a History row. Undo uses the public
--- maintain kind with an empty target. The status distinguishes a refusal
+-- maintain kind and has no target. previous is the target of the hold that was
+-- there before, if there was one. The status distinguishes a refusal
 -- from an encoded result even when their text happens to agree. An operation
 -- with an unknown outcome gets a second row under its ID once it is settled.
 struct History = {
     operation: Text, owner: Owner, kind: Text, name: Text, key: Text,
-    target: Text, old: Text, answer: Text, status: Text, start: Millis
+    target: Option(Json), previous: Option(Json), answer: Text, status: Text, start: Millis
 };
-let local_log = results_local | map((r, (record : Record, old)) -> ((), (r, record, old, record.operation)))
-    | join(selection_time, (_, ((r, record, old, op), t)) -> (r, (record, old, op, t)));
-output "history" = completed_orders + local_log | map((r, (record : Record, old, operation, start)) ->
+let local_log = results_local | map((r, (record : Record, context)) -> ((), (r, record, context, record.operation)))
+    | join(selection_time, (_, ((r, record, context, op), t)) -> (r, (record, context, op, t)));
+output "history" = completed_orders + local_log | map((r, (record : Record, context, operation, start)) ->
+    let (old, held) = context match (Creating (_ -> ("", 0)), Holding (hold : PreviousHold -> (hold.target, 1)),
+        Sampling (_ -> ("", 0)), Inquiring (_ -> ("", 0))) in
     let kind = record.request.kind match (Observe (_ -> "observe"), Maintain (_ -> "maintain"),
         Commit (_ -> "commit"), Promote (_ -> "promote"), Undo (_ -> "maintain"), Sample (_ -> "sample"),
         Lookup (_ -> "lookup")) in
     let (answer, status) = record.outcome match (Success (v -> (v, "result")), Refusal (v -> (v, "refusal")),
         Unfit (v -> (v, "refusal")), Unknown (v -> (v, "unknown"))) in
     (r, History { operation, owner = record.owner, kind, name = record.request.name, key = record.request.key,
-        target = record.request.target, old, answer, status, start }));
+        target = record.request.target, previous = (old, held) branch Option map_variant None (_ -> ()), answer, status, start }));
 
 -- Place in the program
 --   assignment  selects a resource and gives it a slot

@@ -15,9 +15,12 @@ from pydantic import BaseModel
 
 from mz_workflows import App, Live, require, wait_for
 from mz_workflows_runtime.bridge import publish
-from mz_workflows_runtime.inputs import DONE, REFUSED, UNKNOWN
+from mz_workflows_runtime.inputs import Outcome
 
 from .desk import drive
+
+# How often each call ends each way. The two in the middle can also settle an unknown outcome.
+ENDINGS = [Outcome.SUCCESS] * 3 + [Outcome.REFUSAL] * 2 + [Outcome.UNKNOWN]
 
 
 class Item(BaseModel):
@@ -322,12 +325,12 @@ class Model:
             for leg in legs if label == "yes" else ():
                 self.post(leg, now)
             self.count(request, label, now)
-        for name, (ok, usage) in settled.items():
+        for name, (ended, usage) in settled.items():
             del self.held[name]
             request = self.later.pop(name)
-            if ok == UNKNOWN:
+            if ended is Outcome.UNKNOWN:
                 self.doubts[name] = request, now
-            if not ok:
+            if ended is Outcome.REFUSAL:
                 del self.caller[request.resource]
             for rule, units in self.sized[name]:
                 match rule:
@@ -340,11 +343,11 @@ class Model:
                         self.post(Leg(f"{rule.pool}/{rule.key}", rate, -units), now)
             # What a call counts stands however it ends. What it took from a reusable pool comes back.
             self.count(request, "", now)
-            self.count(request, "done" if ok else "failed", now)
+            self.count(request, "failed" if ended is Outcome.REFUSAL else "done", now)
         for name, happened in found.items():
             # An unknown outcome counted as done. A failure is counted from the time the call ended.
             request, ended = self.doubts.pop(name)
-            if not happened:
+            if happened is Outcome.REFUSAL:
                 self.seen["corrected"] += 1
                 del self.caller[request.resource]
                 self.count(request, "failed", ended)
@@ -718,15 +721,15 @@ def check_everything(seed, cuts):
                 del reviews[name]
                 desk.vote(name, label)
             settled = {
-                n: (random.choice([DONE, DONE, DONE, REFUSED, REFUSED, UNKNOWN]), random.choice([None, 0, 1]))
+                n: (random.choice(ENDINGS), random.choice([None, 0, 1]))
                 for n, at in running.items()
                 if at < t - 1 and random.random() < 0.4
             }
-            for name, (ok, usage) in settled.items():
+            for name, (ended, usage) in settled.items():
                 del running[name]
                 metered = any(isinstance(rule, Take) and rule.estimate for rule in kinds[name].spec)
-                desk.settle(kinds[name].resource, success=ok, usage=usage if metered else None)
-            found = {n: random.choice([DONE, REFUSED]) for n in model.doubts if random.random() < 0.3}
+                desk.settle(kinds[name].resource, ended, usage=usage if metered else None)
+            found = {n: random.choice(ENDINGS[2:4]) for n in model.doubts if random.random() < 0.3}
             for name, happened in found.items():
                 desk.find(kinds[name].resource, happened)
             withdrawn = [

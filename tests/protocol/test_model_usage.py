@@ -13,9 +13,9 @@ from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.worker import call_provider
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError, decode, reply
-from mz_workflows_runtime.codec import NONE, optional, some
+from mz_workflows_runtime.codec import NONE, checked, optional, some
 from mz_workflows_runtime.deployment import load
-from mz_workflows_runtime.inputs import DONE, OBSERVE, REFUSED, AssignmentId, Command, ProviderReply, Service, Slot
+from mz_workflows_runtime.inputs import AssignmentId, Command, Operation, Outcome, ProviderReply, Service, Slot
 from mz_workflows_runtime.providers import deliver
 
 REQUEST = Request(agent="a", account="a", instructions="", prompt="", history=[], tools=[], output={})
@@ -49,7 +49,9 @@ def settle(adapter: Scripted, timeout: timedelta | None = None) -> tuple[pb.Outc
     async def run():
         socket: Any = Worker()
         slot, target = Slot(1), encode(model.args, (REQUEST,))
-        slot.delivery.put_nowait(Command("op", ("run", "1"), OBSERVE, "model", "", target, "", "", "", some(BOUND)))
+        kind = Operation.OBSERVE()
+        command = Command("op", ("run", "1"), kind, "model", "", some(target), NONE, NONE, NONE, some(BOUND))
+        slot.delivery.put_nowait(command)
         return await deliver(socket, load(app.build_artifact()), asyncio.Queue(), Service(AssignmentId(1, 3)), slot)
 
     settled = asyncio.run(run()).outcome
@@ -64,7 +66,8 @@ def test_a_report_arrives_as_it_was_made(turn, stopped, units):
     outcome, settled = settle(Scripted([turn if units is None else Measured(turn, units)]))
     assert outcome.HasField("usage") == (units is not None)
     assert settled.usage == optional(units)
-    assert settled.success == DONE and Reply.model_validate_json(settled.value).stopped == stopped
+    assert Outcome.of(settled.outcome) is Outcome.SUCCESS
+    assert Reply.model_validate_json(checked(str, settled.outcome.payload)).stopped == stopped
 
 
 def test_a_report_above_the_bound_is_refused():
@@ -78,7 +81,7 @@ def test_a_refused_request_reports_nothing():
 
     outcome, settled = settle(Scripted(refuse))
     assert outcome == pb.Outcome(refusal="no")
-    assert settled == ProviderReply(REFUSED, "no", NONE)
+    assert settled == ProviderReply(Outcome.REFUSAL("no"), NONE)
 
 
 def test_a_timeout_reports_nothing_and_settles_nothing():
