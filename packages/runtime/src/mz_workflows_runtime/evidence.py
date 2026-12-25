@@ -14,7 +14,7 @@ from mz_workflows_contracts.schema_pb2 import Schema
 from .codec import optional
 from .inputs import DeclarationInput, DeclarationSite, Operation, StockInput
 from .registry import Deployed
-from .rules import FACT, Compiled
+from .rules import Compiled
 
 # The operation that each policy applies to. None says that the rules came out empty.
 type Policies = list[tuple[Operation, Compiled | None]]
@@ -115,8 +115,7 @@ class Policy:
         if provider := action.allocation.applied_by:
             # The engine counts again once this provider call has settled.
             applied = resource(provider, key)
-            terms = [term for _, policy in policies if policy for term in policy.terms]
-            for sampled in sorted({term.name for term in terms if term.part == FACT and term.name.startswith("@")}):
+            for sampled in sorted({name for _, policy in policies if policy for name in policy.sampled}):
                 pool, _, part = sampled[1:].partition("/")
                 stock.append(StockInput(name, declaration.payload, pool, part, applied))
         return Binding(DeclarationSite(pos, name, request), policies, stock)

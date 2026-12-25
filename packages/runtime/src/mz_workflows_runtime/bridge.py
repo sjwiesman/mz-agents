@@ -5,19 +5,24 @@ from collections import defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
 from itertools import batched
-from typing import NamedTuple
 
 from psycopg import AsyncConnection, sql
 
-from .codec import Change, Tagged, Update, checked
+from .codec import Change, Tagged, Update, checked, present
 from .inputs import (
     DECISION,
     EVIDENCE,
     REVIEW,
+    WAITING,
+    WAITING_REQUEST,
+    ActionName,
     Decision,
     DecisionState,
     ResolutionEvidence,
     Review,
+    WaitBalance,
+    WaitingRequest,
+    WaitReason,
     source_change,
 )
 
@@ -82,19 +87,45 @@ def state_columns(state: Tagged) -> tuple[str | None, str | None, str | None, st
     return review.source, review.accept, review.request, status, proof
 
 
-class Waiting(NamedTuple):
-    """One reason why one request is still waiting. waiting.ddp explains the reasons."""
+def reason_columns(reason: Tagged) -> tuple[str, str | None, int | None]:
+    """The reason of mw.waiting_requests, with its name and quantity. A column that does not apply is None."""
+    match WaitReason.of(reason):
+        case WaitReason.SHORT_BALANCE:
+            short = WaitBalance(*reason.payload)
+            return "balance", short.account, short.needs
+        case WaitReason.UNMET_FIELD:
+            return "field", reason.payload, None
+        case WaitReason.MISSING_NUMBER:
+            return "missing", reason.payload, None
+        case WaitReason.NO_WORKER:
+            return "worker", None, None
+        case WaitReason.IMPOSSIBLE:
+            return "never", None, None
 
-    owner: tuple[str, str]
-    action: str
-    action_key: str
-    reason: str
-    name: str
-    needs: int
-    place: int
 
+def waiting_row(row: Update) -> tuple[str, str, str]:
+    """One row of the mirror: the lasting name of the request, the reason within it, and the columns as JSON.
 
-WAITING = ((str, str), str, str, str, str, int, int)
+    The quantity is not in the key. A request whose need changes gives up one row for another with
+    the same key, and publish turns the two into one version.
+    """
+    request, why = checked(WAITING, row.key)
+    waiting = WaitingRequest(*checked(WAITING_REQUEST, row.value))
+    reason, name, needs = reason_columns(why)
+    action = present(waiting.action)
+    named = ActionName(*action) if action is not None else None
+    workflow, row_key = waiting.owner
+    columns = {
+        "workflow": workflow,
+        "row_key": row_key,
+        "action": named and named.name,
+        "action_key": named and named.key,
+        "reason": reason,
+        "name": name,
+        "needs": needs,
+        "place": present(waiting.place),
+    }
+    return request, f"{reason}:{name or ''}", json.dumps(columns)
 
 
 async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Update]]):
@@ -105,11 +136,15 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
             if row.time != epoch or abs(row.diff) != 1:
                 raise ValueError("unexpected mirror delta")
             assert isinstance(row.key, tuple) and len(row.key) == 2
-            key = kind, *row.key
+            if kind == "waiting":
+                request, reason, value = waiting_row(row)
+                key = kind, request, reason
+            else:
+                key, value = (kind, *row.key), row.value
             if row.diff > 0:
                 if batch.get(key) is not None:
                     raise ValueError("multiple current answers")
-                batch[key] = row.value
+                batch[key] = value
             elif kind != "releases":
                 # Release alternatives are immutable events. Only their
                 # insertion is published. Other tails carry replacements.
@@ -128,8 +163,6 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
                 binding = (decided.id, decided.start, decided.owner[1], *state_columns(decided.state), decided.end)
             elif kind == "balances":
                 balance = checked(int, row_value)
-            elif kind == "waiting":
-                encoded = json.dumps(Waiting(*checked(WAITING, row_value))._asdict())
             else:
                 encoded = row_value
         records.append((kind, workflow, key, epoch, encoded, *binding, balance))

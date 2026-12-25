@@ -43,7 +43,9 @@ let settled = external + local_records + injected;
 output "dependencies" = wire_intents | map((_, (_, v : WireIntent)) -> (v.resource, v.expectation));
 output "consumed" = wire_receipt_uses | map((_, (_, evidence)) -> (evidence, ()));
 output "costs_at" = wire_rules | flatmap((_, (_, v : RuleInput)) -> (v.resource, v.policy.terms) cap_list)
-    | filter((_, rule : Rule) -> (rule.event, "held") eq) | map((r, rule : Rule) -> (r, rule.units));
+    | flatmap((r, rule) -> (r, rule match (Tests (_ -> (0, 0)), Sizes (_ -> (0, 0)), Posts (p : PostingRule ->
+        ((p.event, () inject WhileHeld) eq, p.units)))) enlist)
+    | filter((_, (held, _)) -> held) | map((r, (_, units)) -> (r, units));
 """
 )
 

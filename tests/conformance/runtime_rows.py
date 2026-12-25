@@ -10,24 +10,43 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from mz_workflows_contracts.application_pb2 import Application
-from mz_workflows_runtime.codec import NONE, Tagged, Update, checked, option, present, some
-from mz_workflows_runtime.rules import ACCOUNT, FACT, LIVE_POST, LOWER, POST, Compiled, Term
+from mz_workflows_runtime.codec import NONE, OneOf, Tagged, Update, checked, option, present, some
+from mz_workflows_runtime.rules import (
+    Compiled,
+    Completion,
+    ConditionTerm,
+    Ending,
+    OnFailure,
+    Operand,
+    PostingChange,
+    PostingEvent,
+    PostingRule,
+    Rule,
+    SizeTerm,
+)
 
 type Fact = dict[str, Any]
 
-CHANGES = {POST: "raise", LOWER: "lower", LIVE_POST: "follow_price"}
-FAILURES = {"": "wait", "refuse": "refuse"}
+CHANGES = {
+    PostingChange.RAISES: "raise",
+    PostingChange.LOWERS: "lower",
+    PostingChange.FOLLOWS_PRICE: "follow_price",
+}
+FAILURES = {OnFailure.WAIT: "wait", OnFailure.REFUSE: "refuse"}
+ENDS = {Completion.DONE: "done", Completion.FAILED: "failed"}
+
+# The shape of a rule, written out here so that a changed row is an error.
+UNITS = ((), ())
+TEST = (int, OneOf((str, str)), int, OneOf(UNITS), option(str))
+SIZE = (int, str, int, option(str))
+EVENT = OneOf(((), (), int, OneOf((OneOf(UNITS), str))))
+POSTING = (EVENT, str, int, str, OneOf(((), (), ())), option(int))
+RULE = OneOf((TEST, SIZE, POSTING))
 
 
 def expect(ok: bool, row: Any):
     if not ok:
         raise ValueError(f"the fixture format has no place for {row!r}")
-
-
-def optional(value: int, absent: int) -> int | None:
-    """A number that the rows replace with a sentinel when there is none."""
-    expect(type(value) is int and value >= min(absent, 0), value)
-    return None if value == absent else value
 
 
 def delay(value: Any) -> int | None:
@@ -65,8 +84,10 @@ class Rows:
         expect(kind == "used" or not undo, name)
         return {"undo_used" if undo else kind: {"name": of, "key": key}}
 
-    def pool(self, name: str) -> Fact | None:
-        if not name:
+    def pool(self, taking: Tagged) -> Fact | None:
+        """The pool key that an allocation takes from. A present name is never empty."""
+        name = present(taking)
+        if name is None:
             return None
         found = self.balance(name)
         expect("used" in found, name)
@@ -90,74 +111,87 @@ class Rows:
             totals[name] += times
         return [value(name, times) for name, times in totals.items() if name or times]
 
-    def tests(self, rows: list[Term]) -> tuple[list[Fact], list[Fact]]:
-        """The conditions in the order of their numbers, and the amounts that must not be negative."""
-        numbered: dict[int, list[Term]] = defaultdict(list)
-        for row in rows:
-            expect(row.lasts == 0 and row.condition >= 0, row)
-            numbered[row.condition].append(row)
-        conditions, sizes = [], []
-        for number, group in sorted(numbered.items()):
-            first = group[0]
-            expect(all((row.event, row.rate) == (first.event, first.rate) for row in group), group)
-            facts = [(row.name, row.units) for row in group if row.part == FACT]
-            accounts = [(row.name, row.units) for row in group if row.part == ACCOUNT]
-            amount = self.amount(facts, self.value)
-            taking = self.pool(first.rate)
-            if first.event == "size":
-                expect(not accounts, group)
-                sizes.append({"amount": amount, "taking": taking})
-                continue
-            expect(first.event in FAILURES, first)
-            amount += self.amount(accounts, lambda name, times: {"times": times, **self.balance(name)})
-            on_failure = FAILURES[first.event]
-            conditions.append({"number": number, "amount": amount, "on_failure": on_failure, "taking": taking})
-        return conditions, sizes
+    def condition(self, number: int, group: list[ConditionTerm]) -> Fact:
+        """The terms of one condition agree on everything but what they multiply."""
+        first = group[0]
+        expect(all((term.on_failure, term.taking) == (first.on_failure, first.taking) for term in group), group)
+        named = [(Operand.of(term.operand), term.operand.payload, term.units) for term in group]
+        facts = [(name, units) for operand, name, units in named if operand is Operand.FACT_VALUE]
+        balances = [(name, units) for operand, name, units in named if operand is Operand.BALANCE]
+        amount = self.amount(facts, self.value)
+        amount += self.amount(balances, lambda name, times: {"times": times, **self.balance(name)})
+        on_failure = FAILURES[OnFailure.of(first.on_failure)]
+        return {"number": number, "amount": amount, "on_failure": on_failure, "taking": self.pool(first.taking)}
 
-    def posting(self, group: list[Term]) -> Fact:
+    def size(self, group: list[SizeTerm]) -> Fact:
+        """An amount that must not be negative."""
+        expect(all(term.taking == group[0].taking for term in group), group)
+        amount = self.amount([(term.fact, term.units) for term in group], self.value)
+        return {"amount": amount, "taking": self.pool(group[0].taking)}
+
+    @staticmethod
+    def when(event: Tagged) -> Fact:
+        match PostingEvent.of(event):
+            case PostingEvent.ON_GRANT:
+                return {"granted": {}}
+            case PostingEvent.WHILE_HELD:
+                return {"held": {}}
+            case PostingEvent.ON_REFUSAL:
+                expect(event.payload >= 0, event)
+                return {"refused": {"condition": event.payload}}
+        ending = event.payload
+        if Ending.of(ending) is Ending.CALL_ENDED:
+            return {"ended": {"as": ENDS[Completion.of(ending.payload)]}}
+        expect(ending.payload != "", event)
+        return {"ended": {"as": ending.payload}}
+
+    def posting(self, group: list[PostingRule]) -> Fact:
         """Rows that differ only in what they multiply are one change."""
         row = group[0]
-        match row.event:
-            case "grant":
-                when: Fact = {"granted": {}}
-            case "held":
-                when = {"held": {}}
-            case "refuse":
-                when = {"refused": {"condition": row.condition}}
-            case label:
-                expect(label != "", row)
-                when = {"ended": {"as": label}}
-        expect(row.event == "refuse" or row.condition == 0, row)
+        change = PostingChange.of(row.change)
         if any(term.rate == "@usage" for term in group):
-            expect(len(group) == 1 and row.part == POST, group)
+            expect(len(group) == 1 and change is PostingChange.RAISES, group)
             amount = [{"estimate": row.units}]
         else:
             amount = self.amount([(term.rate, term.units) for term in group], self.value)
+        lasts = present(row.lasts)
+        expect(lasts is None or lasts > 0, row)
         return {
-            "when": when,
-            "balance": self.balance(row.name),
-            "change": CHANGES[row.part],
+            "when": self.when(row.event),
+            "balance": self.balance(row.account),
+            "change": CHANGES[change],
             "amount": amount,
-            "expires_ms": optional(row.lasts, 0),
+            "expires_ms": lasts,
         }
 
     def policy(self, compiled: Compiled | None) -> Fact | None:
         if compiled is None:
             return None
-        tests: list[Term] = []
-        postings: dict[tuple, list[Term]] = defaultdict(list)
-        for row in compiled.terms:
-            if row.part in (FACT, ACCOUNT):
-                tests.append(row)
-            else:
-                expect(row.part in CHANGES, row)
-                postings[row.part, row.condition, row.name, row.event, row.lasts].append(row)
-        conditions, sizes = self.tests(tests)
+        conditions: dict[int, list[ConditionTerm]] = defaultdict(list)
+        sizes: dict[int, list[SizeTerm]] = defaultdict(list)
+        postings: dict[tuple, list[PostingRule]] = defaultdict(list)
+        for rule in compiled.terms:
+            try:
+                checked(RULE, rule)
+            except ValueError:
+                expect(False, rule)
+            match Rule.of(rule):
+                case Rule.TESTS:
+                    test = ConditionTerm(*rule.payload)
+                    conditions[test.condition].append(test)
+                case Rule.SIZES:
+                    size = SizeTerm(*rule.payload)
+                    sizes[size.number].append(size)
+                case Rule.POSTS:
+                    post = PostingRule(*rule.payload)
+                    postings[post.change, post.event, post.account, post.lasts].append(post)
+        numbers = [*conditions, *sizes]
+        expect(len(set(numbers)) == len(numbers) and all(n >= 0 for n in numbers), numbers)
         return {
             "defer_ms": compiled.defer_ms,
             "reserve_ms": delay(compiled.reserve_ms),
-            "conditions": conditions,
-            "sizes": sizes,
+            "conditions": [self.condition(number, group) for number, group in sorted(conditions.items())],
+            "sizes": [self.size(group) for _, group in sorted(sizes.items())],
             "postings": [self.posting(group) for group in postings.values()],
         }
 

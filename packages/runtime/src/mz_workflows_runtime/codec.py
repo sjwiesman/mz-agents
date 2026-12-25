@@ -4,7 +4,8 @@ import struct
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any
+from enum import Enum
+from typing import Any, Self
 
 # DDIR commands and binary replies share this vocabulary. Struct fields cross in declaration
 # order. Text and JSON cross as UTF-8 bytes so equality includes the exact encoding the worker
@@ -21,7 +22,21 @@ class Tagged:
     """One case of an enum. The lane is the position of the variant in its declaration."""
 
     lane: int
-    payload: Term = ()
+    payload: Any = ()  # a Term whose shape depends on the lane
+
+
+class Variant(Enum):
+    """The variants of one DDP enum. The value of a member is its lane, so the order is that of the declaration.
+
+    Calling a member builds the term. Nothing else in the runtime knows a lane, except the options below.
+    """
+
+    def __call__(self, payload: Term = ()) -> Tagged:
+        return Tagged(self.value, payload)
+
+    @classmethod
+    def of(cls, term: Tagged) -> Self:
+        return cls(term.lane)
 
 
 # DDIR declares Option as None and then Some. Only the helpers here know the lanes.

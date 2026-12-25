@@ -2,122 +2,175 @@
 --
 -- A pool such as tokens can run out. A policy says what a request takes from
 -- it, and what else must be true. Python evaluates the policy for one exact
--- request and sends a list of flat rules. An account is a named running
+-- request and sends a list of rules. An account is a named running
 -- balance, such as tokens/A for what team A has used. A fact is a number
 -- some source maintains, such as plans.tokens/A for the limit.
 --
---   part  condition  name        units        event        rate       lasts
---    0        c      a fact      multiplier   on failure   taken      .
---    1        c      an account  multiplier   on failure   taken      .
---    2        c      an account  amount       when it      price      duration
---    3        c      an account  amount       when it      price      duration
---    4        c      an account  amount       when it      price      duration
+-- A rule is one of three things. An enum crosses the boundary as the position
+-- of its variant, see types.ddp.
 --
--- Parts 0 and 1 are the terms of condition c, whose sum must be at most
--- zero. The event refuse makes a failure final. An empty event makes the
--- request wait. An allocation that takes from a pool names the pool's
--- account under rate, so that a smaller target can skip the test.
+--   variant   lane   payload         one row is
+--   Tests        0   ConditionTerm   a multiple in a condition
+--   Sizes        1   SizeTerm        a multiple in an amount that must not be negative
+--   Posts        2   PostingRule     a change to a balance when something happens
 --
--- The event size marks an amount instead of a condition. A live quantity or
--- price can turn out negative, and taking -5 would put 5 units into a pool.
--- The terms of a size add up to the amount. While that is below zero nobody
--- knows what the request means, so it waits as if a number were missing. The
--- price of a pool is a size of its own in every rule that reads the pool.
+-- 1. What must be true?
 --
--- The other parts are postings, which change a balance at an event. The amount
--- is units times a price. Parts 2 and 4 fix the price when the request goes
--- ahead and part 3 looks it up afresh each time. A posting lasts for its
--- duration, or forever at zero.
+-- The terms of condition c add up to a number that must be at most zero. A
+-- term multiplies a fact or a balance. The empty name is a fact that is
+-- always 1, which turns a constant into one more term.
 --
--- Several rows of part 2 or 4 can make up one amount, such as 15 less a live
+--   variant     lane   payload       multiplies
+--   FactValue      0   its name      a fact
+--   Balance        1   its account   a balance
+--
+-- Every term of a condition repeats what a failure does. Refuse is final and
+-- Wait keeps the request in line, see decide.ddp. An allocation that takes from
+-- a pool names the pool's account under taking, so that a smaller target can
+-- skip the test. It is None in every other rule.
+--
+-- 2. Which amounts have to make sense?
+--
+-- A live quantity or price can turn out negative, and taking -5 would put 5
+-- units into a pool. The terms of a size add up to such an amount. While that is
+-- below zero nobody knows what the request means, so it waits as if a number were
+-- missing. The price of a pool is a size of its own in every rule that reads the
+-- pool. Sizes take their numbers after those of the conditions, so one number
+-- never means both.
+--
+-- 3. What changes, and when?
+--
+-- A posting changes a balance at an event. OnRefusal names the condition that
+-- failed, so a request refused for another reason pays no penalty.
+--
+--   variant       lane   payload     the posting counts
+--   OnGrant          0   ()          from the moment the request goes ahead
+--   WhileHeld        1   ()          from then until the request ends
+--   OnRefusal        2   condition   from the moment this condition refuses it
+--   OnEnd            3   Ending      once the request ends that way
+--
+-- A provider call ends in one of two ways. A review ends with a label that the
+-- application chose. A label is data, so a review that ends as "done" has
+-- nothing to do with a call that is Done.
+--
+--   variant       lane   payload      example
+--   CallEnded        0   Completion   Done or Failed, in that order
+--   ReviewEnded      1   the label    approved
+--
+-- The amount is units times a price. The price is the fact under rate.
+--
+--   variant        lane   the posting
+--   Raises            0   keeps the price of the moment the request goes ahead
+--   Lowers            1   does too, but puts units back
+--   FollowsPrice      2   is priced afresh whenever the price changes
+--
+-- Several rows with one change can make up one amount, such as 15 less a live
 -- quantity. Only their sum means anything. With 10 units it takes 5, and must
--- not hold 15 while giving back 10. Part 2 raises the balance and part 4
--- lowers it, so what a request may add never makes up for what it takes.
+-- not hold 15 while giving back 10. Raises and Lowers add up apart, so what a
+-- request may add never makes up for what it takes. One row that
+-- raises can therefore have negative units.
+--
+-- A posting lasts for some milliseconds, or for good if lasts is None.
 --
 -- Every number is at most 10^15 in size, but a quantity times a price can be
 -- far more, and integers wrap. A product here and in decide.ddp and ledger.ddp
 -- therefore stops short of 2 * 10^15. It still exceeds every limit. The factor
 -- room is how many units reach that at this price.
 --
---   event       the posting counts
---   grant       from the moment the request goes ahead
---   held        from then until the request ends
---   refuse      from the moment condition c refuses the request
---   any other   once the request ends that way, such as done or approved
+-- 4. What does one policy look like?
 --
 -- Team A may use 100 tokens in any 20 milliseconds. A call that expects to
--- use 60 has these rules.
+-- use 60 has these rules. The rate @usage stands for what the provider reports.
 --
---   (0, 0, "",         -100,  "",       "",       0)
---   (0, 0, "",           60,  "",       "",       0)     used + 60 - 100 <= 0
---   (1, 0, tokens/A,      1,  "",       "",       0)
---   (2, 0, tokens/A,     60,  held,     "",       0)     while it runs
---   (2, 0, tokens/A,     60,  done,     @usage,  20)     the reported usage
---   (2, 0, tokens/A,     60,  failed,   @usage,  20)
+--   Tests  condition  operand            units   on_failure   taking
+--              0      FactValue ""        -100     Wait        None
+--              0      FactValue ""          60     Wait        None       used + 60 - 100 <= 0
+--              0      Balance tokens/A       1     Wait        None
 --
--- The empty name is a fact that is always 1, which turns a constant into one
--- more term. The policy also gives the place in line. It defers the arrival,
--- and says how long to wait before holding a place. None never holds one and
--- Some 0 holds it at once, see QueueEntry in types.ddp.
-struct Rule = { part: int, condition: int, name: Text, units: int, event: Text, rate: Text, lasts: Millis };
+--   Posts  event                    account    units   rate     change   lasts
+--          WhileHeld                tokens/A     60    ""       Raises   None      while it runs
+--          OnEnd (CallEnded Done)   tokens/A     60    @usage   Raises   Some 20   the reported usage
+--          OnEnd (CallEnded Failed) tokens/A     60    @usage   Raises   Some 20
+--
+-- rules.py adds the two constants up and sends -40 once. The policy also gives
+-- the place in line. It defers the arrival, and says how long to wait before
+-- holding a place. None never holds one and Some 0 holds it at once, see
+-- QueueEntry in types.ddp.
+enum Operand = FactValue Text | Balance Text;
+struct ConditionTerm = { condition: int, operand: Operand, units: int, on_failure: OnFailure, taking: Option(Text) };
+struct SizeTerm = { number: int, fact: Text, units: int, taking: Option(Text) };
+enum Completion = Done | Failed;
+enum Ending = CallEnded Completion | ReviewEnded Text;
+enum PostingEvent = OnGrant | WhileHeld | OnRefusal int | OnEnd Ending;
+enum PostingChange = Raises | Lowers | FollowsPrice;
+struct PostingRule = {
+    event: PostingEvent, account: Text, units: int, rate: Text, change: PostingChange, lasts: Option(Millis)
+};
+enum Rule = Tests ConditionTerm | Sizes SizeTerm | Posts PostingRule;
 struct Policy = { defer_ms: Millis, reserve_ms: Option(Millis), terms: List(Rule) };
 struct RuleInput = { resource: Text, kind: Operation, target: Json, policy: Policy };
 
 -- Turn the rules into the inputs of decide.
 --
---   postings   request -> (rule, amount at today's price)
---   moves      request -> (cause, account, side, amount), see decide.ddp
---   blocked    requests that cannot be priced
---   negative   request -> size that is below zero, if every number is known
+--   fact_terms      request -> (condition, on failure, fact, multiplier)
+--   account_terms   request -> (condition, on failure, account, multiplier)
+--   postings        request -> (PostingRule, amount at today's price)
+--   moves           request -> (cause, account, side, amount), see decide.ddp
+--   blocked         requests that cannot be priced
+--   negative        (request, number) of a size below zero, if every number is known
 --
--- The rule in postings has its price multiplied in unless the price is
--- live. The amount of a posting at the rate @usage arrives with the reply.
+-- The rule in postings has its price multiplied in unless it follows the
+-- price. The amount of a posting at the rate @usage arrives with the reply.
 --
 -- A balance has a high side that counts every held charge and a low side that
 -- counts every held reduction. A grant or a penalty is certain and moves both
 -- sides. A hold moves only the side it could hurt, and so does a place in
 -- line.
+--
+--   rule                       moves
+--   OnGrant 20 for A           (Granted, A, High, 20)  (Granted, A, Low, 20)  (Reserved, A, High, 20)
+--   WhileHeld 60 for A         (Granted, A, High, 60)  (Reserved, A, High, 60)
+--   OnRefusal 1, 3 for B       (Refused 1, B, High, 3)  (Refused 1, B, Low, 3)
 func read_rules<I> {
     input asked : (I, Rule);
     input facts : (Text, int);
 
-    let numbers = asked | filter((_, rule : Rule) -> (rule.part, 0) eq);
-    let sizes = numbers | filter((_, rule : Rule) -> (rule.event, "size") eq);
-    output fact_terms = numbers | filter((_, rule : Rule) -> (rule.event, "size") ne)
-        | map((i, rule : Rule) -> (i, (rule.condition, (rule.event, "refuse") eq, rule.name, rule.units)));
-    output account_terms = asked | filter((_, rule : Rule) -> (rule.part, 1) eq)
-        | map((i, rule : Rule) -> (i, (rule.condition, (rule.event, "refuse") eq, rule.name, rule.units)));
+    let sizes = asked(i, Sizes(size)) |- (i, size);
+    output fact_terms = asked(i, Tests(ConditionTerm { condition, operand = FactValue(name), units, on_failure, .. }))
+        |- (i, (condition, on_failure, name, units));
+    output account_terms = asked(i, Tests(ConditionTerm { condition, operand = Balance(name), units, on_failure, .. }))
+        |- (i, (condition, on_failure, name, units));
 
-    let posts = asked | filter((_, rule : Rule) -> (rule.part, 1) gt);
-    let metered = posts | filter((_, rule : Rule) -> (rule.rate, "@usage") eq);
-    let rated = posts - metered | map((i, rule : Rule) -> (rule.rate, (i, rule)));
-    let priced = rated | join(facts, (_, ((i, rule : Rule), v)) ->
+    let posts = asked(i, Posts(p)) |- (i, p);
+    let metered = posts | filter((_, p : PostingRule) -> (p.rate, "@usage") eq);
+    let rated = posts - metered | map((i, p : PostingRule) -> (p.rate, (i, p)));
+    let priced = rated | join(facts, (_, ((i, p : PostingRule), v)) ->
         let room = (2000000000000000, ((v, v neg) max, 1) max) div in
-        (i, (rule, (((rule.units, room neg) max, room) min, v) mul)));
-    let live = priced | filter((_, (rule : Rule, _)) -> (rule.part, 3) eq);
+        (i, (p, (((p.units, room neg) max, room) min, v) mul)));
+    let live = priced | filter((_, (p : PostingRule, _)) -> (p.change, () inject FollowsPrice) eq);
     let fixed = priced - live
-        | map((i, (Rule { part, condition, name, event, lasts, .. }, n)) -> ((i, part, condition, name, event, lasts), n)) | sum
-        | map(((i, part, condition, name, event, lasts), n) ->
-            (i, (Rule { part, condition, name, units = n, event, rate = "", lasts }, n)));
-    output postings = (metered | map((i, rule) -> (i, (rule, 0)))) + live + fixed;
+        | map((i, (PostingRule { event, account, change, lasts, .. }, n)) -> ((i, event, account, change, lasts), n)) | sum
+        | map(((i, event, account, change, lasts), n) ->
+            (i, (PostingRule { event, account, units = n, rate = "", change, lasts }, n)));
+    output postings = (metered | map((i, p) -> (i, (p, 0)))) + live + fixed;
 
-    let causes = postings | map((i, (rule : Rule, n)) -> (rule.event, (i, rule.condition, rule.name, n)));
-    let certain = causes | filter((event, _) -> ((event, "grant") eq, (event, "refuse") eq) any)
-        | map((event, (i, c, a, n)) -> (i, (((event, "grant") eq, (0, 0), (2, c)) select, a, n)));
-    let taken = causes | filter((event, _) -> ((event, "grant") eq, (event, "held") eq) any)
-        | map((event, (i, _, a, n)) -> (i, (event, a, n)));
-    output moves = (certain | map((i, (cause, a, n)) -> (i, (cause, a, 0, n))))
-        + (certain | map((i, (cause, a, n)) -> (i, (cause, a, 1, n))))
-        + (taken | filter((_, (event, _, _)) -> (event, "held") eq)
-            | map((i, (_, a, n)) -> (i, ((0, 0), a, (n, 0) lt, n))))
-        + (taken | map((i, (_, a, n)) -> (i, ((1, 0), a, (n, 0) lt, n))));
+    let granted = postings(i, (PostingRule { event = OnGrant(), account, .. }, n)) |- (i, (account, n));
+    let held = postings(i, (PostingRule { event = WhileHeld(), account, .. }, n)) |- (i, (account, n));
+    let certain = (granted | map((i, (a, n)) -> (i, (() inject Granted, a, n))))
+        + (postings(i, (PostingRule { event = OnRefusal(c), account, .. }, n)) |- (i, (c inject Refused, account, n)));
+    let possible = (held | map((i, (a, n)) -> (i, (() inject Granted, a, n))))
+        + (granted + held | map((i, (a, n)) -> (i, (() inject Reserved, a, n))));
+    output moves = (certain | map((i, (cause, a, n)) -> (i, (cause, a, () inject High, n))))
+        + (certain | map((i, (cause, a, n)) -> (i, (cause, a, () inject Low, n))))
+        + (possible | map((i, (cause, a, n)) ->
+            (i, (cause, a, ((n, 0) lt, () inject Low, () inject High) select, n))));
 
     -- A missing number blocks the request that needs it. Part of a size says
     -- nothing about its sign, so test only the requests with every number.
-    let cited = (rated | map((rate, (i, _)) -> (rate, i))) + (sizes | map((i, rule : Rule) -> (rule.name, i)));
+    let cited = (rated | map((rate, (i, _)) -> (rate, i))) + (sizes | map((i, size : SizeTerm) -> (size.fact, i)));
     let unknown = cited(name, i) * !facts(name, _) |- (i, ()) | distinct;
     let measured = sizes(i, v) * !unknown(i, _) |- (i, v);
-    output negative = measured | map((i, rule : Rule) -> (rule.name, ((i, rule.condition), rule.units)))
+    output negative = measured | map((i, size : SizeTerm) -> (size.fact, ((i, size.number), size.units)))
         | join(facts, (_, ((k, n), v)) ->
             let room = (2000000000000000, ((v, v neg) max, 1) max) div in
             (k, (((n, room neg) max, room) min, v) mul)) | sum | filter((_, n) -> (n, 0) lt) | map((k, _) -> k);

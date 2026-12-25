@@ -84,8 +84,7 @@ let copies = promotions_due(id, (operation, resource, Offer { owner, request, co
 -- A send without an estimate has no limit. One command per assignment depends
 -- on a single bound. Python requires all estimates of a call to be equal.
 let sends = granted | filter((_, (_, v : Reservation)) -> (v.offer.request.kind, () inject Promote) ne);
-let bounds = later(Running(id), rule) |- (id, rule) | filter((_, rule : Rule) -> (rule.rate, "@usage") eq)
-    | map((id, rule : Rule) -> (id, rule.units inject Some)) | distinct;
+let bounds = later(Running(id), EndPosting { units, rate = "@usage", .. }) |- (id, units inject Some) | distinct;
 
 --   (2, 7)  payment with an estimate of 60   limit Some(60)
 --   (3, 7)  payment without one              limit None
@@ -115,13 +114,13 @@ let returned_answers = replies_in(id, result) * authorized(id, (op, (r, offer)))
 let answering = returned_answers | filter((_, (_, _, a : Offer, _)) ->
     ((a.request.kind, () inject Promote) ne, (a.request.kind, () inject Sample) ne, (a.request.kind, () inject Lookup) ne) all);
 
---   settled_calls   (2, 7) -> (done or failed, optional usage, 12)
+--   settled_calls   (2, 7) -> (Completion, optional usage, 12)
 --   delivered       (2, 7) -> Settlement
 --
 --   outcome    charged as   receipt                          sent again
---   Success    done         replaces what was there          no
---   Refusal    failed       leaves what was there            no
---   Unknown    done         none, a doubt opens instead      no
+--   Success    Done         replaces what was there          no
+--   Refusal    Failed       leaves what was there            no
+--   Unknown    Done         none, a doubt opens instead      no
 --
 -- A provider never replies Unfit. That is what a local rule says, and it would
 -- count as a refusal.
@@ -132,8 +131,10 @@ let answering = returned_answers | filter((_, (_, _, a : Offer, _)) ->
 -- It reaches both the receipt and the balances. The balances count an unknown
 -- outcome as done, see ledger.ddp.
 let settled_calls = answering | map((id, (_, _, _, v : ProviderReply)) ->
-        ((), (id, v.outcome match (Success (_ -> "done"), Refusal (_ -> "failed"), Unfit (_ -> "failed"), Unknown (_ -> "done")), v.usage)))
-    | join(reply_time, (_, ((id, event, usage), t)) -> (id, (event, usage, t)));
+        let how = v.outcome match (Success (_ -> () inject Done), Refusal (_ -> () inject Failed),
+            Unfit (_ -> () inject Failed), Unknown (_ -> () inject Done)) in
+        ((), (id, how, v.usage)))
+    | join(reply_time, (_, ((id, how, usage), t)) -> (id, (how, usage, t)));
 let delivered = answering | map((id, (operation, resource, offer, v : ProviderReply)) ->
     (id, Settlement { operation, resource, offer, outcome = v.outcome, receipt_operation = operation }));
 

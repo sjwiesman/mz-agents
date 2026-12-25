@@ -14,7 +14,10 @@ from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.evidence import Policy
 from mz_workflows_runtime.inputs import Outcome, UseResult
+from mz_workflows_runtime.rules import PostingEvent
 from tests.protocol.relay import PRIVATE, SHARED, Relay, receipt
+
+HELD = PostingEvent.WHILE_HELD()
 
 
 class Command(BaseModel):
@@ -152,7 +155,7 @@ def test_saga_provenance_and_refusal():
     inverse = relay.values("intent")[-1].request
     assert relay.values("reverse") == [(4, 0)]
     # The inverse is charged for the original target, on a balance the forward actions never touch.
-    held = [(t.name, t.units) for v in relay.values("rule") for t in v.policy.terms if t.event == "held"]
+    held = [(t.account, t.units) for v in relay.values("rule") for t in v.policy.postings if t.event == HELD]
     assert held == [("shared/abc", 3), ("shared/3", 1), ("release:shared/abc", 3)]
     # The compensation carries no rules, and nothing evaluates the policy again for it.
     assert quoted == ["abc", "3"]

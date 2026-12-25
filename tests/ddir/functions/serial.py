@@ -11,13 +11,21 @@ from pathlib import Path
 
 from mz_workflows.sdk.rules import EXPIRED, Amount, Check, Move, Pool, Row, Rule, Take
 from mz_workflows_contracts.rules import RESERVED
-from mz_workflows_runtime.codec import Change, Update, optional, present
+from mz_workflows_runtime.codec import Change, Tagged, Update, optional, present
 from mz_workflows_runtime.programs import source
-from mz_workflows_runtime.rules import UNIT, USAGE
+from mz_workflows_runtime.rules import UNIT, USAGE, Ending, OnFailure, PostingEvent
 from mz_workflows_runtime.server import pulse, server
 
 CALLERS = Path(__file__).with_name("ddp")
-LEDGER = source("types", "functions/decide") + (CALLERS / "ledger.ddp").read_text()
+LEDGER = source("types", "functions/decide", "functions/rules") + (CALLERS / "ledger.ddp").read_text()
+GRANT, HELD = PostingEvent.ON_GRANT(), PostingEvent.WHILE_HELD()
+
+
+def ends(label: str) -> Tagged:
+    """The event of a posting for one outcome. The harness names every outcome with a label."""
+    return PostingEvent.ON_END(Ending.REVIEW_ENDED(label))
+
+
 INPUTS = ("asks", "fact_terms", "account_terms", "posts", "facts", "settled")
 
 
@@ -125,46 +133,47 @@ def request(
     rows: list[Change] = [("asks", Update(name, line))]
     for c, (facts, accounts, firm, _) in enumerate(conditions):
         for channel, terms in (("fact_terms", facts), ("account_terms", accounts)):
-            rows.extend((channel, Update(name, (c, int(firm), k, n))) for k, n in terms.items() if n)
+            fails = OnFailure.REFUSE() if firm else OnFailure.WAIT()
+            rows.extend((channel, Update(name, (c, fails, k, n))) for k, n in terms.items() if n)
 
-    def post(balance: str, units: Bag[str], *events: str, lasts: int = 0, live: bool = False, condition: int = 0):
+    def post(balance: str, units: Bag[str], *events: Tagged, lasts: int = 0, live: bool = False):
         for event in events:
             for rate, n in units.items():
                 # A hold keeps the price it was granted at and lasts until it settles.
-                kept = (0, 0) if event == "held" else (int(live), lasts)
-                rows.append(("posts", Update(name, (event, balance, n, rate, *kept, condition))))
+                kept = (0, None) if event == HELD else (int(live), lasts or None)
+                rows.append(("posts", Update(name, (event, balance, n, rate, kept[0], optional(kept[1])))))
 
-    def change(move: Move, *events: str, condition: int = 0):
+    def change(move: Move, *events: Tagged):
         balance, units = f"{move.source.name}/{move.key}", worth(move.source, move.key, move.units)
         if isinstance(move.source, Pool):
             units = Bag({rate: -n for rate, n in units.items()})
-            post(balance, units, *events, live=move.source.price is not None, condition=condition)
+            post(balance, units, *events, live=move.source.price is not None)
         else:
-            post(balance, units, *events, lasts=move.source.window_ms, condition=condition)
+            post(balance, units, *events, lasts=move.source.window_ms)
 
     for c, (_, _, _, failure) in enumerate(conditions):
         for move in failure:
-            change(move, "refuse", condition=c)
+            change(move, PostingEvent.ON_REFUSAL(c))
     for move in moves:
-        change(move, *((move.when,) if move.when else ("held", *outcomes) if outcomes else ("grant",)))
+        change(move, *((ends(move.when),) if move.when else (HELD, *map(ends, outcomes)) if outcomes else (GRANT,)))
     for (pool, key), group in takes.items():
         balance, metered = f"{pool.name}/{key}", False
         for take in group:
             if not outcomes:
-                events = ("grant",)
+                events = (GRANT,)
             elif pool.reusable:
-                events = ("held",)
+                events = (HELD,)
             elif take.estimate:
                 # Nothing reports usage for a hold that timed out, so its estimate stands.
-                events = ("held", *(event for event in outcomes if event == EXPIRED))
+                events = (HELD, *(ends(event) for event in outcomes if event == EXPIRED))
                 metered = True
             else:
-                events = ("held", *outcomes)
+                events = (HELD, *map(ends, outcomes))
             units = worth(pool, key, take.units)
             post(balance, units, *events, lasts=pool.window_ms, live=pool.price is not None)
         if metered:
             # One report covers every estimate this request made on the pool.
-            settled = (event for event in outcomes if event != EXPIRED)
+            settled = (ends(event) for event in outcomes if event != EXPIRED)
             post(balance, Bag({USAGE: 1}), *settled, lasts=pool.window_ms)
     return rows
 
@@ -208,7 +217,7 @@ class Serial:
             self.ends.pop(name, None)
             self.held.pop(name, None)
             for e, account, n, rate, lasts in self.later.pop(name, ()):
-                if e == event:
+                if e == ends(event):
                     metered = rate == USAGE
                     self.post(account, UNIT if metered else rate, n * usage if metered else n, lasts, now)
         self.timed = [row for row in self.timed if row[3] > now]
@@ -228,7 +237,7 @@ class Serial:
                 value = self.facts.get(atom) if kind == "fact" else self.balance(atom, n < 0)
                 missing |= value is None
                 totals[c] += n * (value or 0)
-                firm[c] = hard
+                firm[c] = hard == OnFailure.REFUSE()
             if missing:
                 unknown.add(name)
                 continue
@@ -236,20 +245,21 @@ class Serial:
             if failed and not any(firm[c] for c in failed):
                 waiting[name] = failed
                 if reserve is not None and now >= self.arrived[name] + reserve and settled_by_waiting[name]:
-                    legs = [(a, n * self.facts[rate]) for e, a, n, rate, *_ in posts if e in ("held", "grant")]
+                    legs = [(a, n * self.facts[rate]) for e, a, n, rate, *_ in posts if e in (HELD, GRANT)]
                     self.places[name] = legs
                 continue
-            due = {("refuse", c) for c in failed if firm[c]} or {("grant", 0)}
+            due = {PostingEvent.ON_REFUSAL(c) for c in failed if firm[c]} or {GRANT}
             self.decided[name] = "refused" if failed else "granted", now
-            for e, account, n, rate, live, lasts, c in posts:
+            for e, account, n, rate, live, kept_for in posts:
+                lasts = present(kept_for)
                 fixed = n if live or rate == USAGE else n * self.facts[rate]
-                if (e, c) in due:
+                if e in due:
                     self.post(account, rate if live else UNIT, fixed, lasts, now)
-                elif not failed and e == "held":
+                elif not failed and e == HELD:
                     self.held.setdefault(name, []).append((account, fixed))
                     if timeout:
                         self.ends[name] = now + timeout
-                elif not failed and e not in ("grant", "refuse"):
+                elif not failed and PostingEvent.of(e) is PostingEvent.ON_END:
                     kept = rate if live or rate == USAGE else UNIT
                     self.later.setdefault(name, []).append((e, account, fixed, kept, lasts))
         self.reserving, self.places = set(self.places), {}

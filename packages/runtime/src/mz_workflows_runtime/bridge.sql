@@ -184,7 +184,8 @@ CREATE INDEX counter_key_idx ON counter_values (counter, counter_key);
 --   worker    nothing but a free worker
 --   never     a rule compares only constants and fails
 --
--- Every reason but balance has a needs of NULL, because no quantity applies.
+-- The runtime writes null for what does not apply: needs for every reason but
+-- balance, name for worker and never, and place for a call that is not in line.
 -- place orders the line. If available covers needs, a request with an earlier
 -- place holds the difference. A decision has no action. undo marks what
 -- undoing a hold or a booking draws on. Its available is what is left for that.
@@ -192,13 +193,12 @@ CREATE VIEW waiting_requests AS
 SELECT request, workflow, row_key, action, action_key, undo, reason, name, needs,
        CASE WHEN undo THEN pool_limit - undo_used ELSE available END AS available, place
 FROM (
-    SELECT workflow AS request, encoded::jsonb->'owner'->>0 AS workflow, encoded::jsonb->'owner'->>1 AS row_key,
-           nullif(encoded::jsonb->>'action', '') AS action, nullif(encoded::jsonb->>'action_key', '') AS action_key,
-           encoded::jsonb->>'reason' AS reason, nullif(regexp_replace(encoded::jsonb->>'name', '^release:', ''), '') AS name,
-           encoded::jsonb->>'name' LIKE 'release:%' AS undo,
-           CASE WHEN encoded::jsonb->>'reason' = 'balance' THEN (encoded::jsonb->>'needs')::bigint END AS needs,
-           nullif((encoded::jsonb->>'place')::bigint, 0) AS place
-    FROM mirror_heads WHERE kind = 'waiting' AND encoded IS NOT NULL
+    SELECT workflow AS request, body->>'workflow' AS workflow, body->>'row_key' AS row_key,
+           body->>'action' AS action, body->>'action_key' AS action_key, body->>'reason' AS reason,
+           regexp_replace(body->>'name', '^release:', '') AS name,
+           coalesce(body->>'name' LIKE 'release:%', false) AS undo,
+           (body->>'needs')::bigint AS needs, (body->>'place')::bigint AS place
+    FROM (SELECT workflow, encoded::jsonb AS body FROM mirror_heads WHERE kind = 'waiting' AND encoded IS NOT NULL) heads
 ) waits
 LEFT JOIN pool_balances ON name = pool || '/' || pool_key AND reason = 'balance';
 CREATE INDEX waiting_idx ON waiting_requests (workflow, row_key);
