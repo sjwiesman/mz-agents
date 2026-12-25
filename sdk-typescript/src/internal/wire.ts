@@ -26,7 +26,9 @@ export class MessageType<T extends object> {
   }
 
   encode(fields: object): Uint8Array {
-    return this.#type.encode(this.#type.fromObject(checkFields(fields))).finish();
+    const message = this.#type.fromObject(checkFields(fields));
+    omitDefaults(this.#type, message);
+    return this.#type.encode(message).finish();
   }
 
   decode(bytes: Uint8Array): T {
@@ -70,6 +72,29 @@ function checkValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(checkValue);
   if (typeof value === "object" && value !== null && !(value instanceof Uint8Array)) return checkFields(value);
   return value;
+}
+
+// The core accepts only the canonical encoding, which leaves out a zero, false or empty scalar unless
+// the field has presence. protobufjs writes every field that is set.
+function omitDefaults(type: Type, message: object): void {
+  const values = message as Record<string, unknown>;
+  for (const field of type.fieldsArray) {
+    if (!Object.hasOwn(values, field.name)) continue;
+    const value = values[field.name];
+    const { resolvedType } = field.resolve();
+    if (resolvedType instanceof protobuf.Type) {
+      const items: unknown[] = field.repeated || field.map ? Object.values(value as object) : [value];
+      for (const item of items) omitDefaults(resolvedType, item as object);
+    } else if (!field.repeated && !field.map && !field.partOf && isDefault(value)) {
+      delete values[field.name];
+    }
+  }
+}
+
+function isDefault(value: unknown): boolean {
+  if (value instanceof Uint8Array) return value.length === 0;
+  // A 64-bit integer is an object of the library long.
+  return typeof value === "object" ? String(value) === "0" : !value;
 }
 
 const descriptor: INamespace = JSON.parse(readFileSync(new URL("./wire.json", import.meta.url), "utf8"));
@@ -184,6 +209,9 @@ export interface Rules {
 export const Application = contract<Application>("Application");
 export const Rules = contract<Rules>("Rules");
 export const Schema = contract<Schema>("Schema");
+export const Identity = contract<ActionDeclaration["identity"]>("Identity");
+/** The input `enterTool` takes one of these in serialized form, with the name and grants of a tool. */
+export const Function = contract<FunctionDeclaration>("Function");
 
 // Calls outside a session
 
@@ -197,7 +225,15 @@ export type ValueResult =
   | { readonly result: "value"; readonly value: string }
   | { readonly result: "error"; readonly error: string };
 
+export type RuleResult =
+  | { readonly result: "rules"; readonly rules: Uint8Array }
+  | { readonly result: "error"; readonly error: string };
+
 export const BuildResult = host<BuildResult>("BuildResult");
+/** An application with models, loops, sagas and agents, as expansion.proto describes them. */
+export const Expansion = host<object>("Expansion");
+export const RuleRequest = host<object>("RuleRequest");
+export const RuleResult = host<RuleResult>("RuleResult");
 export const ValueRequest = host<object>("ValueRequest");
 export const ValueResult = host<ValueResult>("ValueResult");
 

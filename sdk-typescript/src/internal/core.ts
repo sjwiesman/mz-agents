@@ -3,7 +3,22 @@
 // The module has no imports, so it cannot call the host. sdk-core/ffi/include/mz_sdk_ffi.h defines the
 // functions and who owns the memory.
 import { readFileSync } from "node:fs";
-import { Application, BuildResult, Input, Output, Schema, ValueRequest, ValueResult, pack, unpack } from "./wire.js";
+import {
+  Application,
+  BuildResult,
+  Expansion,
+  Identity,
+  Input,
+  Output,
+  RuleRequest,
+  RuleResult,
+  Rules,
+  Schema,
+  ValueRequest,
+  ValueResult,
+  pack,
+  unpack,
+} from "./wire.js";
 
 const ABI_VERSION = 1;
 
@@ -21,6 +36,9 @@ export interface CoreExports {
   mz_dealloc(data: number, size: number): void;
   mz_free(output: number): void;
   mz_build(data: number, length: number, output: number): number;
+  mz_expand(data: number, length: number, output: number): number;
+  mz_plan(data: number, length: number, output: number): number;
+  mz_rules(data: number, length: number, output: number): number;
   mz_value(data: number, length: number, output: number): number;
   mz_open(data: number, length: number, session: number, output: number): number;
   mz_step(session: number, data: number, length: number, output: number): number;
@@ -71,13 +89,28 @@ export class Core {
 
   /** Build an artifact from structural declarations, which can be in any order. */
   build(application: object): { artifact: Uint8Array; fingerprint: string } {
-    const { output } = this.#call("mz_build", pack(Application, application), (data, length, _session, out) =>
-      this.#wasm.mz_build(data, length, out),
-    );
-    const { artifact, fingerprint, error } = unpack(BuildResult, output);
-    if (error) throw new Error(`invalid declarations: ${error}`);
-    if (!artifact || !fingerprint) throw new Error("the core returned no artifact");
-    return { artifact, fingerprint };
+    return built(this.#transform("mz_build", pack(Application, application)));
+  }
+
+  /** Like `build`, for the fields of an Expansion, which describes models, loops, sagas and agents. */
+  expand(expansion: object): { artifact: Uint8Array; fingerprint: string } {
+    return built(this.#transform("mz_expand", pack(Expansion, expansion)));
+  }
+
+  /**
+   * Advance a plan by one event. The request and the response are JSON, and a refused event gives a
+   * response with an `error`. The class Plan keeps the state between events.
+   */
+  plan(json: string): string {
+    return new TextDecoder().decode(this.#transform("mz_plan", new TextEncoder().encode(json)));
+  }
+
+  /** Check the rules of a policy against an artifact, and serialize them in normalized form. */
+  rules(artifact: Uint8Array, rules: object): Uint8Array {
+    const request = pack(RuleRequest, { artifact, rules: pack(Rules, rules) });
+    const result = unpack(RuleResult, this.#transform("mz_rules", request));
+    if (result.result !== "rules") throw new Error(`invalid rules: ${result.error}`);
+    return result.rules;
   }
 
   /** The canonical JSON of a value. Undefined becomes null. */
@@ -85,12 +118,25 @@ export class Core {
     // The declared type of stringify leaves out that a function or symbol has no JSON.
     const json: string | undefined = JSON.stringify(value ?? null, (_key, item: unknown) => exact(item));
     if (json === undefined) throw new TypeError(`a ${typeof value} has no JSON`);
-    return this.#canonicalize(json);
+    return this.canonicalize(json);
+  }
+
+  /** The canonical text of JSON in any spelling. No number passes through JavaScript. */
+  canonicalize(json: string): string {
+    return this.#value({ json, canonicalize: {} });
   }
 
   /** The canonical text of JSON in any spelling, after a check against a schema. */
   validate(json: string, schema: object): string {
-    return this.#value({ json: this.#canonicalize(json), validate: { schema: pack(Schema, schema) } });
+    return this.#value({ json: this.canonicalize(json), validate: { schema: pack(Schema, schema) } });
+  }
+
+  /** The key of a target, after a check against its schema. Without fields the target is the key. */
+  identify(json: string, schema: object, identity: object): string {
+    return this.#value({
+      json: this.canonicalize(json),
+      identify: { schema: pack(Schema, schema), identity: pack(Identity, identity) },
+    });
   }
 
   /** Open a session. The caller has to close it. */
@@ -116,17 +162,15 @@ export class Core {
     }
   }
 
-  #canonicalize(json: string): string {
-    return this.#value({ json, canonicalize: {} });
-  }
-
   #value(request: object): string {
-    const { output } = this.#call("mz_value", pack(ValueRequest, request), (data, length, _session, out) =>
-      this.#wasm.mz_value(data, length, out),
-    );
-    const result = unpack(ValueResult, output);
+    const result = unpack(ValueResult, this.#transform("mz_value", pack(ValueRequest, request)));
     if (result.result !== "value") throw new Error(`invalid value: ${result.error}`);
     return result.value;
+  }
+
+  // Call an operation that needs no session.
+  #transform(name: "mz_build" | "mz_expand" | "mz_plan" | "mz_rules" | "mz_value", input: Uint8Array): Uint8Array {
+    return this.#call(name, input, (data, length, _session, out) => this.#wasm[name](data, length, out)).output;
   }
 
   // Copy the input into the module and the output out of it, and release both. The operation gets the
@@ -177,6 +221,13 @@ export class Core {
       throw error;
     }
   }
+}
+
+function built(output: Uint8Array): { artifact: Uint8Array; fingerprint: string } {
+  const { artifact, fingerprint, error } = unpack(BuildResult, output);
+  if (error) throw new Error(`invalid declarations: ${error}`);
+  if (!artifact || !fingerprint) throw new Error("the core returned no artifact");
+  return { artifact, fingerprint };
 }
 
 /** One connection to the runtime, as the core sees it. */

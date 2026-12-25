@@ -21,6 +21,7 @@ const root = new protobuf.Root();
 root.resolvePath = (_, path) => (isAbsolute(path) ? path : join(REPOSITORY, "proto", path));
 root.loadSync([
   join(REPOSITORY, "sdk-core/proto/host.proto"),
+  join(REPOSITORY, "sdk-core/proto/expansion.proto"),
   "mz_workflows_contracts/application.proto",
   "mz_workflows_contracts/rules.proto",
 ]);
