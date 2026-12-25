@@ -1,8 +1,106 @@
 {
   "no rules": [
-    {"call": {"rules": "no rules", "settings": {}}},
-    {"decision": {"rules": "no rules", "settings": {}}},
+    {"call": {"rules": "no rules", "settings": {}}, "gives": null},
+    {"decision": {"rules": "no rules", "settings": {}}, "gives": null},
     {"allocation": {"rules": "no rules", "settings": {}}, "error": {"contract": "empty allocation"}}
+  ],
+  "a missing reserve delay differs from zero": [
+    {
+      "call": {
+        "rules": {"rules": [{"take": {"pool": "gpus", "key": "a", "units": {"constant": 1}}}]},
+        "settings": {}
+      },
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": null,
+        "conditions": [{
+          "number": 0,
+          "amount": [{"constant": -3}, {"times": 1, "used": {"name": "gpus", "key": "a"}}],
+          "on_failure": "wait",
+          "taking": null
+        }],
+        "sizes": [],
+        "postings": [{
+          "when": {"held": {}},
+          "balance": {"used": {"name": "gpus", "key": "a"}},
+          "change": "raise",
+          "amount": [{"constant": 1}],
+          "expires_ms": null
+        }]
+      }
+    },
+    {
+      "call": {
+        "rules": {"rules": [{"take": {"pool": "gpus", "key": "a", "units": {"constant": 1}}}]},
+        "settings": {"reserve_after_ms": 0}
+      },
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": 0,
+        "conditions": [{
+          "number": 0,
+          "amount": [{"constant": -3}, {"times": 1, "used": {"name": "gpus", "key": "a"}}],
+          "on_failure": "wait",
+          "taking": null
+        }],
+        "sizes": [],
+        "postings": [{
+          "when": {"held": {}},
+          "balance": {"used": {"name": "gpus", "key": "a"}},
+          "change": "raise",
+          "amount": [{"constant": 1}],
+          "expires_ms": null
+        }]
+      }
+    },
+    {
+      "call": {
+        "rules": {"rules": [{"take": {"pool": "gpus", "key": "a", "units": {"constant": 1}}}]},
+        "settings": {"defer_ms": 7, "reserve_after_ms": 30000}
+      },
+      "gives": {
+        "defer_ms": 7,
+        "reserve_ms": 30000,
+        "conditions": [{
+          "number": 0,
+          "amount": [{"constant": -3}, {"times": 1, "used": {"name": "gpus", "key": "a"}}],
+          "on_failure": "wait",
+          "taking": null
+        }],
+        "sizes": [],
+        "postings": [{
+          "when": {"held": {}},
+          "balance": {"used": {"name": "gpus", "key": "a"}},
+          "change": "raise",
+          "amount": [{"constant": 1}],
+          "expires_ms": null
+        }]
+      }
+    }
+  ],
+  "a call that only reads a counter takes nothing": [
+    {
+      "call": {
+        "rules": {"rules": [{"check": {
+          "amount": {"constant": 1, "terms": [{"times": -1, "count": {"name": "bought", "key": "a"}}]},
+          "on_failure": "WAIT"
+        }}]},
+        "settings": {},
+        "firm": false
+      },
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": null,
+        "conditions": [{
+          "number": 0,
+          "amount": [{"constant": 1}, {"times": -1, "count": {"name": "bought", "key": "a"}}],
+          "on_failure": "wait",
+          "taking": null
+        }],
+        "sizes": [],
+        "postings": []
+      }
+    }
   ],
   "a provider call holds an estimate until the provider reports its usage": [
     {
@@ -10,16 +108,58 @@
         "rules": "an estimate, a live limit and a failure count",
         "settings": {"defer_ms": 5, "reserve_after_ms": 0}
       },
-      "gives": {"compiled": {"defer_ms": 5, "reserve_ms": 0, "terms": [
-        [0, 0, "", -120, "", "", 0],
-        [0, 0, "app.limits.price/EUR", 1, "", "", 0],
-        [0, 1, "", -98000, "", "", 0],
-        [1, 1, "tokens/support", 1, "", "", 0],
-        [2, 0, "failures/support", 1, "failed", "", 5000],
-        [2, 0, "tokens/support", 2000, "done", "@usage", 60000],
-        [2, 0, "tokens/support", 2000, "failed", "@usage", 60000],
-        [2, 0, "tokens/support", 2000, "held", "", 0]
-      ]}}
+      "gives": {
+        "defer_ms": 5,
+        "reserve_ms": 0,
+        "conditions": [
+          {
+            "number": 0,
+            "amount": [
+              {"constant": -120},
+              {"times": 1, "live": {"view": "app.limits", "field": "price", "key": "EUR"}}
+            ],
+            "on_failure": "wait",
+            "taking": null
+          },
+          {
+            "number": 1,
+            "amount": [{"constant": -98000}, {"times": 1, "used": {"name": "tokens", "key": "support"}}],
+            "on_failure": "wait",
+            "taking": null
+          }
+        ],
+        "sizes": [],
+        "postings": [
+          {
+            "when": {"held": {}},
+            "balance": {"used": {"name": "tokens", "key": "support"}},
+            "change": "raise",
+            "amount": [{"constant": 2000}],
+            "expires_ms": null
+          },
+          {
+            "when": {"ended": {"as": "done"}},
+            "balance": {"used": {"name": "tokens", "key": "support"}},
+            "change": "raise",
+            "amount": [{"estimate": 2000}],
+            "expires_ms": 60000
+          },
+          {
+            "when": {"ended": {"as": "failed"}},
+            "balance": {"used": {"name": "tokens", "key": "support"}},
+            "change": "raise",
+            "amount": [{"estimate": 2000}],
+            "expires_ms": 60000
+          },
+          {
+            "when": {"ended": {"as": "failed"}},
+            "balance": {"count": {"name": "failures", "key": "support"}},
+            "change": "raise",
+            "amount": [{"constant": 1}],
+            "expires_ms": 5000
+          }
+        ]
+      }
     }
   ],
   "a release uses a balance of its own": [
@@ -28,11 +168,24 @@
         "rules": {"rules": [{"take": {"pool": "gpus", "key": "a", "units": {"constant": 2}}}]},
         "settings": {}
       },
-      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
-        [0, 0, "", -2, "", "", 0],
-        [1, 0, "gpus/a", 1, "", "", 0],
-        [2, 0, "gpus/a", 2, "held", "", 0]
-      ]}}
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": null,
+        "conditions": [{
+          "number": 0,
+          "amount": [{"constant": -2}, {"times": 1, "used": {"name": "gpus", "key": "a"}}],
+          "on_failure": "wait",
+          "taking": null
+        }],
+        "sizes": [],
+        "postings": [{
+          "when": {"held": {}},
+          "balance": {"used": {"name": "gpus", "key": "a"}},
+          "change": "raise",
+          "amount": [{"constant": 2}],
+          "expires_ms": null
+        }]
+      }
     },
     {
       "call": {
@@ -40,54 +193,348 @@
         "settings": {},
         "release": true
       },
-      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
-        [0, 0, "", -2, "", "", 0],
-        [1, 0, "release:gpus/a", 1, "", "", 0],
-        [2, 0, "release:gpus/a", 2, "held", "", 0]
-      ]}}
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": null,
+        "conditions": [{
+          "number": 0,
+          "amount": [{"constant": -2}, {"times": 1, "undo_used": {"name": "gpus", "key": "a"}}],
+          "on_failure": "wait",
+          "taking": null
+        }],
+        "sizes": [],
+        "postings": [{
+          "when": {"held": {}},
+          "balance": {"undo_used": {"name": "gpus", "key": "a"}},
+          "change": "raise",
+          "amount": [{"constant": 2}],
+          "expires_ms": null
+        }]
+      }
+    }
+  ],
+  "takes from one key add up": [
+    {
+      "call": {
+        "rules": {"rules": [
+          {"take": {"pool": "tokens", "key": "a", "units": {"constant": 3}}},
+          {"take": {"pool": "tokens", "key": "a", "units": {"constant": 3}}},
+          {"take": {"pool": "tokens", "key": "a", "units": {"constant": 4}}}
+        ]},
+        "settings": {}
+      },
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": null,
+        "conditions": [{
+          "number": 0,
+          "amount": [{"constant": -99990}, {"times": 1, "used": {"name": "tokens", "key": "a"}}],
+          "on_failure": "wait",
+          "taking": null
+        }],
+        "sizes": [],
+        "postings": [
+          {
+            "when": {"held": {}},
+            "balance": {"used": {"name": "tokens", "key": "a"}},
+            "change": "raise",
+            "amount": [{"constant": 10}],
+            "expires_ms": null
+          },
+          {
+            "when": {"ended": {"as": "done"}},
+            "balance": {"used": {"name": "tokens", "key": "a"}},
+            "change": "raise",
+            "amount": [{"constant": 10}],
+            "expires_ms": 60000
+          },
+          {
+            "when": {"ended": {"as": "failed"}},
+            "balance": {"used": {"name": "tokens", "key": "a"}},
+            "change": "raise",
+            "amount": [{"constant": 10}],
+            "expires_ms": 60000
+          }
+        ]
+      }
+    }
+  ],
+  "checks come before takes, and takes in the order of their first use": [
+    {
+      "decision": {
+        "rules": {"rules": [
+          {"take": {"pool": "placed", "key": "x", "units": {"constant": 5}}},
+          {"take": {"pool": "credit", "key": "ann", "units": {"constant": 1}}},
+          {"check": {
+            "amount": {"constant": -2, "terms": [{"times": 1, "count": {"name": "failures", "key": "ann"}}]},
+            "on_failure": "REFUSE"
+          }},
+          {"take": {"pool": "placed", "key": "x", "units": {"constant": 2}}}
+        ]},
+        "settings": {}
+      },
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": null,
+        "conditions": [
+          {
+            "number": 0,
+            "amount": [{"constant": -2}, {"times": 1, "count": {"name": "failures", "key": "ann"}}],
+            "on_failure": "refuse",
+            "taking": null
+          },
+          {
+            "number": 1,
+            "amount": [{"constant": 7}, {"times": 1, "used": {"name": "placed", "key": "x"}}],
+            "on_failure": "refuse",
+            "taking": null
+          },
+          {
+            "number": 2,
+            "amount": [
+              {"constant": 1},
+              {"times": -1, "live": {"view": "app.accounts", "field": "limit_cents", "key": "ann"}},
+              {"times": 1, "used": {"name": "credit", "key": "ann"}}
+            ],
+            "on_failure": "refuse",
+            "taking": null
+          }
+        ],
+        "sizes": [],
+        "postings": [
+          {
+            "when": {"granted": {}},
+            "balance": {"used": {"name": "placed", "key": "x"}},
+            "change": "raise",
+            "amount": [{"constant": 7}],
+            "expires_ms": null
+          },
+          {
+            "when": {"granted": {}},
+            "balance": {"used": {"name": "credit", "key": "ann"}},
+            "change": "raise",
+            "amount": [{"constant": 1}],
+            "expires_ms": null
+          }
+        ]
+      }
+    }
+  ],
+  "a key is any text": [
+    {
+      "decision": {
+        "rules": {"rules": [
+          {"add": {"counter": "bought", "key": "é/🚚", "units": {"constant": 1}}},
+          {"add": {"counter": "bought", "key": "@usage", "units": {"constant": 2}}},
+          {"add": {"counter": "bought", "key": "release:gpus/a", "units": {"constant": 3}}}
+        ]},
+        "settings": {}
+      },
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": null,
+        "conditions": [],
+        "sizes": [],
+        "postings": [
+          {
+            "when": {"granted": {}},
+            "balance": {"count": {"name": "bought", "key": "é/🚚"}},
+            "change": "raise",
+            "amount": [{"constant": 1}],
+            "expires_ms": null
+          },
+          {
+            "when": {"granted": {}},
+            "balance": {"count": {"name": "bought", "key": "@usage"}},
+            "change": "raise",
+            "amount": [{"constant": 2}],
+            "expires_ms": null
+          },
+          {
+            "when": {"granted": {}},
+            "balance": {"count": {"name": "bought", "key": "release:gpus/a"}},
+            "change": "raise",
+            "amount": [{"constant": 3}],
+            "expires_ms": null
+          }
+        ]
+      }
+    }
+  ],
+  "the largest numbers": [
+    {
+      "decision": {
+        "rules": {"rules": [{"check": {
+          "amount": {
+            "constant": -1000000000000000,
+            "terms": [{"times": 1000, "count": {"name": "bought", "key": "a"}}]
+          },
+          "on_failure": "REFUSE"
+        }}]},
+        "settings": {}
+      },
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": null,
+        "conditions": [{
+          "number": 0,
+          "amount": [{"constant": -1000000000000000}, {"times": 1000, "count": {"name": "bought", "key": "a"}}],
+          "on_failure": "refuse",
+          "taking": null
+        }],
+        "sizes": [],
+        "postings": []
+      }
+    },
+    {
+      "decision": {
+        "rules": {"rules": [
+          {"take": {"pool": "credit", "key": "ann", "units": {"constant": 1000000000000000}}},
+          {"take": {"pool": "credit", "key": "ann", "units": {"constant": 1}}}
+        ]},
+        "settings": {}
+      },
+      "error": {"contract": "a number in a rule is at most 10**15, and a balance counts at most 1000 times"}
     }
   ],
   "a refused decision pays its penalty": [
     {
       "decision": {"rules": "an overdraft adds a strike", "settings": {}},
-      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
-        [0, 1, "", 500, "refuse", "", 0],
-        [0, 1, "app.accounts.limit_cents/ann", -1, "refuse", "", 0],
-        [1, 0, "failures/ann", 1, "refuse", "", 0],
-        [1, 1, "credit/ann", 1, "refuse", "", 0],
-        [2, 0, "credit/ann", 500, "grant", "", 0],
-        [2, 1, "failures/ann", 1, "refuse", "", 5000]
-      ]}}
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": null,
+        "conditions": [
+          {
+            "number": 0,
+            "amount": [{"times": 1, "count": {"name": "failures", "key": "ann"}}],
+            "on_failure": "refuse",
+            "taking": null
+          },
+          {
+            "number": 1,
+            "amount": [
+              {"constant": 500},
+              {"times": -1, "live": {"view": "app.accounts", "field": "limit_cents", "key": "ann"}},
+              {"times": 1, "used": {"name": "credit", "key": "ann"}}
+            ],
+            "on_failure": "refuse",
+            "taking": null
+          }
+        ],
+        "sizes": [],
+        "postings": [
+          {
+            "when": {"granted": {}},
+            "balance": {"used": {"name": "credit", "key": "ann"}},
+            "change": "raise",
+            "amount": [{"constant": 500}],
+            "expires_ms": null
+          },
+          {
+            "when": {"refused": {"condition": 1}},
+            "balance": {"count": {"name": "failures", "key": "ann"}},
+            "change": "raise",
+            "amount": [{"constant": 1}],
+            "expires_ms": 5000
+          }
+        ]
+      }
     }
   ],
   "a live number of units must not be negative": [
     {
       "decision": {"rules": "an assignment stays within what was bought", "settings": {}},
-      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
-        [0, 0, "", 300, "refuse", "", 0],
-        [0, 1, "app.accounts.limit_cents/ann", -1, "refuse", "", 0],
-        [0, 1, "app.limits.price/EUR", 300, "refuse", "", 0],
-        [0, 2, "app.limits.price/EUR", 300, "size", "", 0],
-        [1, 0, "bought/c1/original", -1, "refuse", "", 0],
-        [1, 0, "placed/c1/original", 1, "refuse", "", 0],
-        [1, 1, "credit/ann", 1, "refuse", "", 0],
-        [2, 0, "credit/ann", 300, "grant", "app.limits.price/EUR", 0],
-        [4, 0, "credit/ann", -1, "refuse", "", 0]
-      ]}}
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": null,
+        "conditions": [
+          {
+            "number": 0,
+            "amount": [
+              {"constant": 300},
+              {"times": 1, "used": {"name": "placed", "key": "c1/original"}},
+              {"times": -1, "count": {"name": "bought", "key": "c1/original"}}
+            ],
+            "on_failure": "refuse",
+            "taking": null
+          },
+          {
+            "number": 1,
+            "amount": [
+              {"times": 300, "live": {"view": "app.limits", "field": "price", "key": "EUR"}},
+              {"times": -1, "live": {"view": "app.accounts", "field": "limit_cents", "key": "ann"}},
+              {"times": 1, "used": {"name": "credit", "key": "ann"}}
+            ],
+            "on_failure": "refuse",
+            "taking": null
+          }
+        ],
+        "sizes": [{
+          "amount": [{"times": 300, "live": {"view": "app.limits", "field": "price", "key": "EUR"}}],
+          "taking": null
+        }],
+        "postings": [
+          {
+            "when": {"granted": {}},
+            "balance": {"used": {"name": "credit", "key": "ann"}},
+            "change": "raise",
+            "amount": [{"times": 300, "live": {"view": "app.limits", "field": "price", "key": "EUR"}}],
+            "expires_ms": null
+          },
+          {
+            "when": {"refused": {"condition": 0}},
+            "balance": {"used": {"name": "credit", "key": "ann"}},
+            "change": "lower",
+            "amount": [{"constant": -1}],
+            "expires_ms": null
+          }
+        ]
+      }
     }
   ],
   "a priced pool follows its price": [
     {
       "decision": {"rules": "a trade moves two sides of a priced pool", "settings": {"wait": true}},
-      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
-        [0, 0, "app.limits.ceiling/ABC/buy", -1, "", "", 0],
-        [0, 0, "app.limits.price/ABC/buy", 20, "", "", 0],
-        [0, 1, "app.limits.price/ABC/buy", 1, "size", "", 0],
-        [0, 2, "app.limits.price/ABC/sell", 20, "size", "", 0],
-        [1, 0, "room/ABC/buy", 1, "", "", 0],
-        [3, 0, "room/ABC/buy", 20, "grant", "app.limits.price/ABC/buy", 0],
-        [3, 0, "room/ABC/sell", -20, "grant", "app.limits.price/ABC/sell", 0]
-      ]}}
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": null,
+        "conditions": [{
+          "number": 0,
+          "amount": [
+            {"times": 20, "live": {"view": "app.limits", "field": "price", "key": "ABC/buy"}},
+            {"times": -1, "live": {"view": "app.limits", "field": "ceiling", "key": "ABC/buy"}},
+            {"times": 1, "used": {"name": "room", "key": "ABC/buy"}}
+          ],
+          "on_failure": "wait",
+          "taking": null
+        }],
+        "sizes": [
+          {
+            "amount": [{"times": 1, "live": {"view": "app.limits", "field": "price", "key": "ABC/buy"}}],
+            "taking": null
+          },
+          {
+            "amount": [{"times": 20, "live": {"view": "app.limits", "field": "price", "key": "ABC/sell"}}],
+            "taking": null
+          }
+        ],
+        "postings": [
+          {
+            "when": {"granted": {}},
+            "balance": {"used": {"name": "room", "key": "ABC/buy"}},
+            "change": "follow_price",
+            "amount": [{"times": 20, "live": {"view": "app.limits", "field": "price", "key": "ABC/buy"}}],
+            "expires_ms": null
+          },
+          {
+            "when": {"granted": {}},
+            "balance": {"used": {"name": "room", "key": "ABC/sell"}},
+            "change": "follow_price",
+            "amount": [{"times": -20, "live": {"view": "app.limits", "field": "price", "key": "ABC/sell"}}],
+            "expires_ms": null
+          }
+        ]
+      }
     }
   ],
   "a review holds a reusable pool and names what counts": [
@@ -101,26 +548,72 @@
         "accept": "yes",
         "release": ["no"]
       },
-      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
-        [0, 0, "", -2, "refuse", "", 0],
-        [1, 0, "gpus/a", 1, "refuse", "", 0],
-        [2, 0, "bought/a", 1, "no", "", 0],
-        [2, 0, "gpus/a", 2, "held", "", 0]
-      ]}}
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": null,
+        "conditions": [{
+          "number": 0,
+          "amount": [{"constant": -2}, {"times": 1, "used": {"name": "gpus", "key": "a"}}],
+          "on_failure": "refuse",
+          "taking": null
+        }],
+        "sizes": [],
+        "postings": [
+          {
+            "when": {"held": {}},
+            "balance": {"used": {"name": "gpus", "key": "a"}},
+            "change": "raise",
+            "amount": [{"constant": 2}],
+            "expires_ms": null
+          },
+          {
+            "when": {"ended": {"as": "no"}},
+            "balance": {"count": {"name": "bought", "key": "a"}},
+            "change": "raise",
+            "amount": [{"constant": 1}],
+            "expires_ms": null
+          }
+        ]
+      }
     }
   ],
   "an allocation takes from a sampled pool": [
     {
       "allocation": {"rules": "a take keeps a reserve", "settings": {}, "applied": true},
-      "gives": {"compiled": {"defer_ms": 0, "reserve_ms": -1, "terms": [
-        [0, 0, "", 10, "refuse", "", 0],
-        [0, 0, "@stock/drive", -1, "refuse", "", 0],
-        [0, 1, "", 1000000000000000, "refuse", "stock/drive", 0],
-        [0, 1, "@stock/drive", -1, "refuse", "stock/drive", 0],
-        [1, 0, "stock/drive", 1, "refuse", "", 0],
-        [1, 1, "stock/drive", 1, "refuse", "stock/drive", 0],
-        [2, 0, "stock/drive", 1000000000000000, "grant", "", 0]
-      ]}}
+      "gives": {
+        "defer_ms": 0,
+        "reserve_ms": null,
+        "conditions": [
+          {
+            "number": 0,
+            "amount": [
+              {"constant": 10},
+              {"times": -1, "sampled": {"name": "stock", "key": "drive"}},
+              {"times": 1, "used": {"name": "stock", "key": "drive"}}
+            ],
+            "on_failure": "refuse",
+            "taking": null
+          },
+          {
+            "number": 1,
+            "amount": [
+              {"constant": 1000000000000000},
+              {"times": -1, "sampled": {"name": "stock", "key": "drive"}},
+              {"times": 1, "used": {"name": "stock", "key": "drive"}}
+            ],
+            "on_failure": "refuse",
+            "taking": {"name": "stock", "key": "drive"}
+          }
+        ],
+        "sizes": [],
+        "postings": [{
+          "when": {"granted": {}},
+          "balance": {"used": {"name": "stock", "key": "drive"}},
+          "change": "raise",
+          "amount": [{"constant": 1000000000000000}],
+          "expires_ms": null
+        }]
+      }
     }
   ],
   "rules that do not suit the request": [

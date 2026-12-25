@@ -6,17 +6,20 @@ import pytest
 from google.protobuf.json_format import ParseDict
 
 from mz_workflows_contracts import ContractError, application_id, digest, encode_application
+from mz_workflows_contracts.application_pb2 import RuleSettings
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_contracts.schema_pb2 import Schema
 from mz_workflows_runtime.codec import Update, checked
 from mz_workflows_runtime.deployment import install, load, registration
 from mz_workflows_runtime.evidence import Policy, final_values
 from mz_workflows_runtime.install import adapter
 from mz_workflows_runtime.providers import finding
+from mz_workflows_runtime.rules import Compiled, Term
 from mz_workflows_runtime.values import from_sql
 from tests.contracts.test_contracts import named
-from tests.contracts.vectors import application
+from tests.contracts.vectors import application, fixture
 
 
 def deployed():
@@ -173,3 +176,72 @@ def test_record_shapes():
     for bad in (None, ("a", 1), ("a", 2, (7, "")), ("a", True, (7, "")), ("a", 1, [7, ""]), (1, 1, (7, ""))):
         with pytest.raises(ValueError, match="shape"):
             checked(shape, bad)
+
+
+def test_policy_rows():
+    """The exact rows that the engine receives. policies.json says what they mean."""
+    compiler = deployed().compiler
+
+    def rules(name):
+        return ParseDict(fixture("rules")["valid"][name], Rules())
+
+    estimate = rules("an estimate, a live limit and a failure count")
+    assert compiler.call(estimate, RuleSettings(defer_ms=5, reserve_after_ms=0)) == Compiled(
+        5,
+        0,
+        (
+            Term(0, 0, "", -120, "", "", 0),
+            Term(0, 0, "app.limits.price/EUR", 1, "", "", 0),
+            Term(0, 1, "", -98_000, "", "", 0),
+            Term(1, 1, "tokens/support", 1, "", "", 0),
+            Term(2, 0, "failures/support", 1, "failed", "", 5_000),
+            Term(2, 0, "tokens/support", 2_000, "done", "@usage", 60_000),
+            Term(2, 0, "tokens/support", 2_000, "failed", "@usage", 60_000),
+            Term(2, 0, "tokens/support", 2_000, "held", "", 0),
+        ),
+    )
+    trade = rules("a trade moves two sides of a priced pool")
+    assert compiler.decision(trade, RuleSettings(wait=True)) == Compiled(
+        0,
+        -1,
+        (
+            Term(0, 0, "app.limits.ceiling/ABC/buy", -1, "", "", 0),
+            Term(0, 0, "app.limits.price/ABC/buy", 20, "", "", 0),
+            Term(0, 1, "app.limits.price/ABC/buy", 1, "size", "", 0),
+            Term(0, 2, "app.limits.price/ABC/sell", 20, "size", "", 0),
+            Term(1, 0, "room/ABC/buy", 1, "", "", 0),
+            Term(3, 0, "room/ABC/buy", 20, "grant", "app.limits.price/ABC/buy", 0),
+            Term(3, 0, "room/ABC/sell", -20, "grant", "app.limits.price/ABC/sell", 0),
+        ),
+    )
+    bought = rules("an assignment stays within what was bought")
+    assert compiler.decision(bought, RuleSettings()) == Compiled(
+        0,
+        -1,
+        (
+            Term(0, 0, "", 300, "refuse", "", 0),
+            Term(0, 1, "app.accounts.limit_cents/ann", -1, "refuse", "", 0),
+            Term(0, 1, "app.limits.price/EUR", 300, "refuse", "", 0),
+            Term(0, 2, "app.limits.price/EUR", 300, "size", "", 0),
+            Term(1, 0, "bought/c1/original", -1, "refuse", "", 0),
+            Term(1, 0, "placed/c1/original", 1, "refuse", "", 0),
+            Term(1, 1, "credit/ann", 1, "refuse", "", 0),
+            Term(2, 0, "credit/ann", 300, "grant", "app.limits.price/EUR", 0),
+            Term(4, 0, "credit/ann", -1, "refuse", "", 0),
+        ),
+    )
+    stock = rules("a take keeps a reserve")
+    limit = 10**15
+    assert compiler.allocation(stock, RuleSettings(), applied=True) == Compiled(
+        0,
+        -1,
+        (
+            Term(0, 0, "", 10, "refuse", "", 0),
+            Term(0, 0, "@stock/drive", -1, "refuse", "", 0),
+            Term(0, 1, "", limit, "refuse", "stock/drive", 0),
+            Term(0, 1, "@stock/drive", -1, "refuse", "stock/drive", 0),
+            Term(1, 0, "stock/drive", 1, "refuse", "", 0),
+            Term(1, 1, "stock/drive", 1, "refuse", "stock/drive", 0),
+            Term(2, 0, "stock/drive", limit, "grant", "", 0),
+        ),
+    )

@@ -3,13 +3,14 @@
 -- Someone looks at an order that has not moved for an hour. ledger.ddp knows
 -- why, but its verdicts disappear with the cut. This file turns them into rows that an application can query. Nothing here affects a decision.
 --
--- West has 10 seats and 8 are in use. Four requests are left over.
+-- West has 10 seats and 8 are in use. Five requests are left over.
 --
 --   request   rules                          why it waits
 --   sale      take 3 seats                   balance   seats/West      needs 3
 --   pay       wait until the rate is <= 120  field     rates.ask/EUR
 --   group     take seats in East             missing   halls.seats/East
 --   call      none, but no worker is free    worker
+--   probe     wait until errors/West is 0    balance   errors/West     needs 0
 --
 -- One more reason is never, for a rule that compares constants and fails.
 
@@ -103,6 +104,10 @@ let request_places = places + (offers(k, _) * !call_line(k, _) |- (k inject Call
 
 --   why_waiting   request -> (reason, name, units needed)
 --   waiting       (lasting name, reason:name) -> what the mirror publishes
+--
+-- Only balance has a quantity. The probe takes nothing, so its 0 is an answer.
+-- The 0 of every other reason fills the column, and bridge.sql shows it as
+-- NULL.
 --
 -- A pool can have the same name as a live field, and one request can be short
 -- of the one and wait for the other. The reason keeps their rows apart.

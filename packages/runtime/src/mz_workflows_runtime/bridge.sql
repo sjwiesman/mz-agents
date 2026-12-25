@@ -176,11 +176,13 @@ CREATE INDEX counter_key_idx ON counter_values (counter, counter_key);
 -- One row for each reason a request is still waiting.
 --
 --   balance   a pool is short, or a counter is too high. needs is what the
---             request would take
+--             request would take, or 0 if it only reads the balance
 --   field     a live field of a view does not satisfy a rule
 --   missing   a price or limit has no value
 --   worker    nothing but a free worker
+--   never     a rule compares only constants and fails
 --
+-- Every reason but balance has a needs of NULL, because no quantity applies.
 -- place orders the line. If available covers needs, a request with an earlier
 -- place holds the difference. A decision has no action. undo marks what
 -- undoing a hold or a booking draws on. Its available is what is left for that.
@@ -192,7 +194,7 @@ FROM (
            nullif(encoded::jsonb->>'action', '') AS action, nullif(encoded::jsonb->>'action_key', '') AS action_key,
            encoded::jsonb->>'reason' AS reason, nullif(regexp_replace(encoded::jsonb->>'name', '^release:', ''), '') AS name,
            encoded::jsonb->>'name' LIKE 'release:%' AS undo,
-           nullif((encoded::jsonb->>'needs')::bigint, 0) AS needs,
+           CASE WHEN encoded::jsonb->>'reason' = 'balance' THEN (encoded::jsonb->>'needs')::bigint END AS needs,
            nullif((encoded::jsonb->>'place')::bigint, 0) AS place
     FROM mirror_heads WHERE kind = 'waiting' AND encoded IS NOT NULL
 ) waits
