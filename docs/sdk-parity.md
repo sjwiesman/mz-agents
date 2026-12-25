@@ -151,7 +151,7 @@ Three more limits apply.
 - **Decision rules, timers and unknown outcomes** mix languages only against a scripted runtime. The [engine tests](../tests/ddir/) run such features on Materialize and DDIR without Java.
 - **Claude and OpenAI** are tested with recorded or constructed responses in both languages. No test here calls the real services.
 
-The [JavaScript sample](../sdk-core/example-js/) builds the shipping artifact independently. The `mixed` checks pair it with Java and Python and verify lookups, both assignment orders and two concurrent slots. Its purpose is to demonstrate another binding for the core. The sample covers a subset of SDK features.
+The [TypeScript SDK](../sdk-typescript/) builds the shipping artifact independently. The `mixed` checks pair its Wasm worker with Java and Python and verify lookups, both assignment orders and two concurrent slots.
 
 ## Run the checks
 

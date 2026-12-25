@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[3]
 WORKERS = {
     "python": ["sdk-core/python/run.sh"],
     "java": ["sdk-java/run.sh"],
-    "wasm": ["node", "sdk-core/example-js/traces.mjs"],
+    "wasm": ["node", "sdk-typescript/build/examples/traces.js"],
     "reference": [sys.executable, "-m", "tests.conformance.embedded.reference"],
 }
 # The first start of a worker can compile its host code.

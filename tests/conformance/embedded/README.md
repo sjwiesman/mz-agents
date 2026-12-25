@@ -11,8 +11,9 @@ These checks start workers in different languages as separate processes. Some pl
 | [live_plans](live_plans.py) | Python and Java | Yes | A saga with a loop, and an agent that proposes |
 | [live_providers](live_providers.py) | Async Python and Java | Yes | The `providers` application through a create, an edit and a delete |
 | [agent_workflow](agent_workflow.py) | Async Python and Java | Yes | An agent over a view that holds an allocation |
+| [typescript_inventory](typescript_inventory.py) | TypeScript, from the packed npm package | Yes | A hold that is created, updated and undone |
 
-"Python" is the [synchronous host](../../../sdk-core/python/README.md) unless the table says async. The [JavaScript host](../../../sdk-core/example-js/) is the worker named `wasm`. It takes part in `check` and `mixed`.
+"Python" is the [synchronous host](../../../sdk-core/python/README.md) unless the table says async. The [TypeScript SDK](../../../sdk-typescript/README.md) is the worker named `wasm` in `check` and `mixed`. In the checks from `paired` to `agent_workflow` it [can replace Java](#compare-the-sdks).
 
 ## Set up
 
@@ -24,12 +25,13 @@ sdk-java/test.sh
 eval "$(bash scripts/build_ddir.sh --release)"
 ```
 
-The JavaScript worker needs Node 24.2 or later, the Wasm module and one npm package.
+The TypeScript workers need Node 24.2 or later and the Wasm module. `npm test` also compiles the examples that the checks run.
 
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo build --manifest-path sdk-core/Cargo.toml --locked --release --target wasm32-unknown-unknown
-npm ci --prefix sdk-core/example-js --ignore-scripts
+npm ci --prefix sdk-typescript --ignore-scripts
+npm test --prefix sdk-typescript
 ```
 
 The live checks need Materialize at `$MZ_URL`, by default `localhost:16875`. They fail if it is missing. Do not run another database test at the same time.
@@ -84,21 +86,35 @@ uv run --locked python -m tests.conformance.embedded.live_providers
 uv run --locked python -m tests.conformance.embedded.agent_workflow
 ```
 
+The second worker is Java by default. Set `MZ_SECOND_SDK=typescript` to run any of these checks with the [TypeScript examples](../../../sdk-typescript/examples/) instead. They have the names of the Java classes in lower case.
+
+```sh
+MZ_SECOND_SDK=typescript uv run --locked python -m tests.conformance.embedded.paired
+```
+
 - **`paired`** suspends on a deadline in one worker and replays in the other. It checks the pinned time and compares decisions and pool requests with the expected frames. It also covers reversible holds, loop ranges, saga replay after a missing answer, a refusal, an unknown outcome, and an agent whose model requests go to the opposite worker. It compares all facts, including the proposed action and target.
 - **`providers`** writes out the rules and outcomes it expects, so a mistake that both SDKs share cannot pass. One worker books, the other changes the booking and the first one ends it. It also covers a refusal, a retryable failure and an unexpected exception, whose text has to stay in the worker.
 - **`live_plans`** lets the runtime assign the work, and the relay switches languages after every assignment. The returns example must pick, refuse to ship and compensate exactly once. The advice example must ask the model twice and leave the operation history empty.
 - **`live_providers`** checks outputs, balances, counters and the operation history after each change to a request. The relay switches languages as above, and a second run starts with the other language.
 - **`agent_workflow`** checks that both workers get model calls and workflow runs. The reported tokens have to replace the estimates, and deleting the row has to release the dock. The model is scripted.
 
+## Check the npm package
+
+```sh
+bash sdk-typescript/consumer/check.sh
+```
+
+The script packs the TypeScript SDK, installs it in a project outside the repository and compiles a strict consumer against it. The consumer builds an artifact and serves it while `typescript_inventory` creates, changes and deletes an order. Run `npm test` first, because the script packs what that built. It also needs the setup of the live checks, and npm downloads the dependencies of the consumer.
+
 ## What a worker command does
 
-`check` starts `sdk-core/python/run.sh`, `sdk-java/run.sh` or `node sdk-core/example-js/traces.mjs` from the repository root with two arguments, `<artifact-path> <websocket-address>`. A script must be executable. A worker
+`check` starts `sdk-core/python/run.sh`, `sdk-java/run.sh` or `node sdk-typescript/build/examples/traces.js` from the repository root with two arguments, `<artifact-path> <websocket-address>`. A script must be executable. A worker
 
 - opens one connection and serves both `total` and `price`
 - exits with status 0 when the server closes with 1000 or 1001. The runtime sends 1001 when it shuts down
 - exits with another status after any other close or a fatal error
 
-`mixed` starts `sdk-core/python/ship.sh`, `sdk-java/ship.sh` or `node sdk-core/example-js/shipping.mjs`. They take a third argument, `<log-path>`. Their carrier returns `truck-` and the key of the request, and appends the operation ID and a newline to the log for each booking. The address ends in the name of the worker, and the worker has to keep that path. The rest of the contract is the same.
+`mixed` starts `sdk-core/python/ship.sh`, `sdk-java/ship.sh` or `node sdk-typescript/build/examples/shipping.js`. They take a third argument, `<log-path>`. Their carrier returns `truck-` and the key of the request, and appends the operation ID and a newline to the log for each booking. The address ends in the name of the worker, and the worker has to keep that path. The rest of the contract is the same.
 
 A worker has 120 seconds to start, because its first run can compile host code. The recorded exchange, a changed output and the exit after a shutdown have 30 seconds each. The check kills the process group of the worker and drops the database when it passes, fails or is interrupted.
 

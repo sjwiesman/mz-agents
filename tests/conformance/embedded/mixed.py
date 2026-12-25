@@ -37,7 +37,7 @@ from tests.conformance.standalone.check import OUTPUT, POOLS, RUNTIME
 WORKERS = {
     "python": ("sdk-core/python/ship.sh",),
     "java": ("sdk-java/ship.sh",),
-    "wasm": ("node", "sdk-core/example-js/shipping.mjs"),
+    "wasm": ("node", "sdk-typescript/build/examples/shipping.js"),
 }
 ASYNC_PYTHON = (sys.executable, "-m", "tests.conformance.embedded.async_shipping")
 MAX_FRAME = 8 << 20

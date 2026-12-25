@@ -70,10 +70,11 @@ Only `mz-workflows-sdk` imports your code. `mz-workflows` needs the artifact and
 | [`mz-workflows-runtime`](packages/runtime/) | The engine and `mz-workflows` | Contracts |
 | [`mz-sdk-python`](sdk-core/python/) | PyO3 extension with the shared Rust core | Contracts |
 | [`com.materialize:workflows`](sdk-java/) | Java 27 SDK with a platform jar | Shared core via FFM |
+| [`@materialize/workflows`](sdk-typescript/) | TypeScript SDK for Node 24.2 or later | Shared core as a Wasm module |
 | [`mz-workflows-core`](packages/core/) | Python reference implementation for conformance tests only | Contracts |
 | [`mz-workflows-contracts`](packages/contracts/) | The [artifact](docs/contracts.md) and the [worker protocol](docs/protocol.md) | |
 
-Java applications start with the [Java guide](sdk-java/README.md). [SDK parity](docs/sdk-parity.md) compares it with Python. Both SDKs own the network connection and execute user code, and the shared [Rust core](sdk-core/README.md) accepts and returns bytes. To write an SDK in another language, follow the [binding guide](docs/sdk-core.md#write-a-binding). A [JavaScript sample](sdk-core/example-js/) runs the core as a WebAssembly module without imports.
+Java applications start with the [Java guide](sdk-java/README.md), and TypeScript applications with the [TypeScript guide](sdk-typescript/README.md). [SDK parity](docs/sdk-parity.md) compares them with Python. Each SDK owns the network connection and executes user code, and the shared [Rust core](sdk-core/README.md) accepts and returns bytes. To write an SDK in another language, follow the [binding guide](docs/sdk-core.md#write-a-binding).
 
 The runtime also needs a DDIR server. Outside a checkout, set `MZ_WORKFLOWS_DDIR_SERVER` to its path. Run `scripts/check_wheels.sh` to build every package and check each one in an environment of its own.
 

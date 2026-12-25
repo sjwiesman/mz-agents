@@ -10,9 +10,8 @@ This is the core that every SDK runs. It checks and encodes artifacts, orders fa
 | [proto](proto/README.md) | The messages between a host and the core |
 | [tests](tests/) | Comparisons of native and Wasm |
 | [example-c](example-c/README.md) | A host in C for one recorded job, without a socket |
-| [example-js](example-js/) | A small worker on Node 24 and the Wasm module. It uses no SDK |
 
-The production Python SDK is [src/mz_workflows](../src/mz_workflows/). It uses the extension of `python/` and has an async worker of its own. The [Java SDK](../sdk-java/README.md) calls the C ABI. [SDK parity](../docs/sdk-parity.md) compares what they offer. The Python package [packages/core](../packages/core/) is a [reference for tests](../docs/conformance.md#the-reference-core), and no SDK uses it.
+The production Python SDK is [src/mz_workflows](../src/mz_workflows/). It uses the extension of `python/` and has an async worker of its own. The [Java SDK](../sdk-java/README.md) calls the C ABI, and the [TypeScript SDK](../sdk-typescript/README.md) calls the same functions in the Wasm module. [SDK parity](../docs/sdk-parity.md) compares what they offer. The Python package [packages/core](../packages/core/) is a [reference for tests](../docs/conformance.md#the-reference-core), and no SDK uses it.
 
 ## Check a change
 
@@ -67,41 +66,45 @@ cargo build --manifest-path sdk-core/Cargo.toml --locked --release --target wasm
 
 The module is `sdk-core/target/wasm32-unknown-unknown/release/mz_sdk_ffi.wasm`. It has the same functions as the C library, and `mz_alloc` and `mz_dealloc` for the arguments of a call. It has no imports, so it needs no WASI, OS service or JavaScript callback. The test instantiates it with an empty import object.
 
-A host copies its input into linear memory, calls the function and copies the result before releasing it. Obtain a new view of memory after a call that can grow it. Discard the instance on a trap. [core.mjs](example-js/core.mjs) does all of this. [wasm_host.mjs](tests/wasm_host.mjs) is the driver of the tests.
+A host copies its input into linear memory, calls the function and copies the result before releasing it. Obtain a new view of memory after a call that can grow it. Discard the instance on a trap. [core.ts](../sdk-typescript/src/internal/core.ts) does all of this. [wasm_host.mjs](tests/wasm_host.mjs) is the driver of the tests.
 
-### Run the JavaScript worker
+### Run the TypeScript worker
 
-[example-js](example-js/) needs Node 24.2 or later and protobufjs, which loads the `.proto` files at run time. No generated code is checked in.
+The [TypeScript SDK](../sdk-typescript/README.md) needs Node 24.2 or later. Its build copies the Wasm module into the package and writes a protobufjs descriptor of the `.proto` files. No generated code is checked in.
 
 | File | Contents |
 | --- | --- |
-| [core.mjs](example-js/core.mjs) | Loads the module, copies buffers, and exposes `build`, `encode` and sessions |
-| [worker.mjs](example-js/worker.mjs) | The socket, callbacks, policies, and handlers with timeouts |
-| [traces.mjs](example-js/traces.mjs) | A worker for a prebuilt artifact with a compute and a workflow |
-| [shipping.mjs](example-js/shipping.mjs) | Builds and serves the shipping application, with an action and a lookup |
+| [core.ts](../sdk-typescript/src/internal/core.ts) | Loads the module, copies buffers, and exposes its operations and sessions |
+| [transport.ts](../sdk-typescript/src/internal/transport.ts) | The socket |
+| [worker.ts](../sdk-typescript/src/worker.ts) | Callbacks, policies, and handlers with timeouts |
+| [traces.ts](../sdk-typescript/examples/traces.ts) | A worker for the prebuilt artifacts of the embedded check |
+| [shipping.ts](../sdk-typescript/examples/shipping.ts) | Builds and serves the shipping application, with an action and a lookup |
 
 After building the module, run
 
 ```sh
-npm ci --prefix sdk-core/example-js --ignore-scripts
-node sdk-core/example-js/shipping.mjs /tmp/wasm.pb
+npm ci --prefix sdk-typescript --ignore-scripts
+npm test --prefix sdk-typescript
+node sdk-typescript/build/examples/shipping.js /tmp/wasm.pb
 uv run --locked python -m tests.conformance.embedded.check --stage recorded wasm
 ```
 
-The second command writes the artifact and prints its fingerprint. The [embedded checks](../tests/conformance/embedded/README.md) also run this worker against Materialize, alone and beside a Python or Java worker. It is a sample and covers [part of the core](../docs/sdk-core.md#limits-of-the-hosts). Neither SDK runs on Wasm.
+`npm test` also builds the package and the examples. The third command writes the artifact and prints its fingerprint. If the file exists, it only compares the bytes. The [embedded checks](../tests/conformance/embedded/README.md) call this worker `wasm` and also run it against Materialize, alone and beside a Python or Java worker.
 
 An empty import table cannot prove that a code path never tries to use an unavailable service. Keep I/O, clocks, random inputs, executors and logging out of the core, and run new transitions on both targets.
 
 ## Compare artifacts between languages
 
-The [async Python](../tests/conformance/embedded/async_shipping.py), [synchronous Python](python/example/shipping.py), [Java](../sdk-java/example/shipping/Shipping.java) and [JavaScript](example-js/shipping.mjs) shipping examples declare the same views, compute, action, pool and workflow. Each host describes its types, and the core returns the artifact and its fingerprint. Exporting needs no provider. The Java host needs JDK 27, Maven and protoc.
+The [async Python](../tests/conformance/embedded/async_shipping.py), [synchronous Python](python/example/shipping.py), [Java](../sdk-java/example/shipping/Shipping.java) and [TypeScript](../sdk-typescript/examples/shipping.ts) shipping examples declare the same views, compute, action, pool and workflow. Each host describes its types, and the core returns the artifact and its fingerprint. Exporting needs no provider. The Java host needs JDK 27, Maven and protoc. Build the TypeScript example [as above](#run-the-typescript-worker) first.
 
 ```sh
 cargo build --manifest-path sdk-core/Cargo.toml --locked --release --workspace
 out=$(mktemp -d)
 sdk-core/python/export.sh "$out/python.pb"
 sdk-java/export.sh "$out/java.pb"
+node sdk-typescript/build/examples/shipping.js "$out/typescript.pb"
 cmp "$out/python.pb" "$out/java.pb"
+cmp "$out/python.pb" "$out/typescript.pb"
 ```
 
 The [mixed execution check](../tests/conformance/embedded/mixed.py) runs this workflow with workers of any two languages. It switches languages while the receipt is missing, and verifies one operation and one charge. It needs Materialize and DDIR. The [guide to the embedded checks](../tests/conformance/embedded/README.md) also has those that need no database.
