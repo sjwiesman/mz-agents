@@ -11,8 +11,8 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Add, Amount, Balance, Check, Rule, Rules, Take, Term
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.inputs import MAINTAIN, UNDO, RuleInput
-from tests.protocol.relay import Relay
+from mz_workflows_runtime.inputs import Operation, Outcome, RuleInput
+from tests.protocol.relay import PRIVATE, Relay, receipt
 
 
 class Row(BaseModel):
@@ -197,7 +197,7 @@ def test_a_hold_brings_the_rules_for_its_release():
     rows = [row.value[-1] for name, row in relay.events.get_nowait().rows if name == "rule"]
     assert all(isinstance(row, RuleInput) for row in rows)
     held = [(row.kind, term.name) for row in rows for term in row.policy.terms if term.event == "held"]
-    assert held == [(MAINTAIN, "calls/a"), (UNDO, "release:calls/a")]
+    assert held == [(Operation.MAINTAIN(), "calls/a"), (Operation.UNDO(), "release:calls/a")]
 
 
 def test_a_decision_is_judged_on_the_row_it_was_sent():
@@ -232,9 +232,10 @@ def test_a_compensation_uses_the_rules_that_the_forward_action_was_sent_with():
     async def sell(saga: Saga, row: Row) -> str:
         return await saga.commit(book, row.name)
 
+    owner = ("sell", "a")
     relay = Relay(app, pb.Invoke(owner="sell:a", fn="sell", args=ROW))
     relay.db.peek.side_effect = lambda name, epoch, key: (
-        [Update(key, ("op", 1, '"a"', ("sell", "a")))] if key[-1] == ("sell", "a") else []
+        [Update(key, receipt(Outcome.SUCCESS('"a"'), owner))] if key[-1] == PRIVATE(owner) else []
     )
     # These rules differ from the policy, so the test sees which of the two the release follows.
     sent = declare(kind="commit", rules=take("slots", "b", 2))

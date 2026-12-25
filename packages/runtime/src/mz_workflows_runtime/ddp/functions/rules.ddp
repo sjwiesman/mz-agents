@@ -61,7 +61,7 @@
 -- means never.
 struct Rule = { part: int, condition: int, name: Text, units: int, event: Text, rate: Text, lasts: Millis };
 struct Policy = { defer_ms: Millis, reserve_ms: Millis, terms: List(Rule) };
-struct RuleInput = { resource: Text, kind: int, target: Json, policy: Policy };
+struct RuleInput = { resource: Text, kind: Operation, target: Json, policy: Policy };
 
 -- Turn the rules into the inputs of decide.
 --

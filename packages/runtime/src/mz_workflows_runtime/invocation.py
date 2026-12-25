@@ -15,11 +15,8 @@ from collections.abc import Iterable
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 
-from .codec import Tagged, Update, checked, optional
+from .codec import Tagged, Update, checked, optional, present
 from .inputs import (
-    DONE,
-    REFUSED,
-    UNKNOWN,
     VALIDATION_ERROR,
     CallEnd,
     DecisionSite,
@@ -62,34 +59,41 @@ def used(record: Answer | None, owner: tuple[str, str]) -> Tagged:
     """What an action's answer allows the owner to do. Only a success that it acquired can be reversed."""
     if record is None:
         return UseResult.UNANSWERED()
-    if record.acquired_by == owner:
-        if record.success != DONE:
+    ended = Outcome.of(record.outcome)
+    if present(record.acquired_by) == owner:
+        if ended is not Outcome.SUCCESS:
             raise ProtocolError("only a success can be acquired")
-        return UseResult.ACQUIRED((record.operation, record.value))
-    ended = {DONE: UseResult.OBTAINED, REFUSED: UseResult.DECLINED, UNKNOWN: UseResult.IN_DOUBT}
-    return ended[record.success](record.operation)
+        return UseResult.ACQUIRED((record.operation, checked(str, record.outcome.payload)))
+    match ended:
+        case Outcome.SUCCESS:
+            return UseResult.OBTAINED(record.operation)
+        case Outcome.REFUSAL | Outcome.UNFIT:
+            return UseResult.DECLINED(record.operation)
+        case Outcome.UNKNOWN:
+            return UseResult.IN_DOUBT(record.operation)
 
 
 def observed(record: Answer | None) -> Tagged:
     if record is None:
         return ObservationResult.NO_ANSWER()
-    if record.success == UNKNOWN:
+    if Outcome.of(record.outcome) is Outcome.UNKNOWN:
         # An observation changes nothing, so its provider must give a definitive reply.
         raise ProtocolError("an observation cannot have an unknown outcome")
-    ended = Outcome.SUCCESS if record.success == DONE else Outcome.REFUSAL
-    return ObservationResult.ANSWERED(ended(record.value))
+    return ObservationResult.ANSWERED(record.outcome)
 
 
 def answer(reply: pb.Answer, record: Answer | None, *, acquired: bool = False):
     """Tell the worker. An answer without a terminal says that the member is not available."""
     if record is None:
         return
-    if record.success == DONE:
-        reply.result = record.value
-    elif record.success == REFUSED:
-        reply.refusal = record.value
-    else:
-        reply.unknown = record.value
+    text = checked(str, record.outcome.payload)
+    match Outcome.of(record.outcome):
+        case Outcome.SUCCESS:
+            reply.result = text
+        case Outcome.REFUSAL | Outcome.UNFIT:
+            reply.refusal = text
+        case Outcome.UNKNOWN:
+            reply.unknown = text
     if acquired:
         reply.acquired = True
 

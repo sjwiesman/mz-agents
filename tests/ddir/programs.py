@@ -17,13 +17,13 @@ GUARDS = source("types") + (ROOT / "guards.ddp").read_text() + source("program/r
 GUARD_INPUTS = ("checks", "edits", "replies")
 
 INPUTS = (
+    "actions",
     "authorize",
     "bindings",
     "blocked_sources",
     "branches",
     "by_hand",
     "calls",
-    "capabilities",
     "compensations",
     "constants",
     "decision_rules",
@@ -40,6 +40,7 @@ INPUTS = (
     "lookups",
     "members",
     "nonce",
+    "observables",
     "pages",
     "pools",
     "proposals",
@@ -62,7 +63,25 @@ INPUTS = (
 
 
 class Evidence(Variant):
-    APPLIED, OBSERVED = range(2)
+    APPLIED, DISPUTED, OBSERVED = range(3)
+
+
+class Task(Variant):
+    """What a job is about. A call has its resource and owner, and an evaluation has its invocation."""
+
+    DELIVER, RUN = range(2)
+
+
+class HoldBefore(Variant):
+    NO_HOLD, HAD_HOLD = range(2)
+
+
+class Context(Variant):
+    CREATING, HOLDING, SAMPLING, INQUIRING = range(4)
+
+
+class Job(Variant):
+    SERVICE, EVALUATE = range(2)
 
 
 class Expectation(Variant):
@@ -78,9 +97,14 @@ class WireIntent(NamedTuple):
     expectation: Tagged = Expectation.DECLARED()
 
 
-def service(resource: str):
-    """How the direct program shows a call that got a worker, where an evaluation has its owner and invocation."""
-    return ("", resource), Invocation.RUN_HELPER(("", resource))
+def service(resource: str, owner: tuple[str, str]):
+    """How the direct program shows a call that got a worker."""
+    return Job.SERVICE(resource), Task.DELIVER((resource, owner))
+
+
+def evaluation(owner: tuple[str, str], row: str):
+    """How it shows a workflow that got one."""
+    return Job.EVALUATE(owner), Task.RUN(Invocation.RUN_WORKFLOW(row))
 
 
 def program(workers: int):

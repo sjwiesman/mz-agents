@@ -217,8 +217,8 @@ def test_commit_refusal_is_shared(mz):
 
 def test_receipt_visibility():
     """A fresh lookup and a saved dependency see the same exact receipt."""
-    from mz_workflows_runtime.codec import Update
-    from mz_workflows_runtime.inputs import COMMIT, MAINTAIN, OBSERVE, PROMOTE
+    from mz_workflows_runtime.codec import NONE, Update, optional, some
+    from mz_workflows_runtime.inputs import Audience, Operation, Outcome, ReceiptKey
     from mz_workflows_runtime.server import pulse, server
 
     # Inject independent records and readers at the two sides of the
@@ -228,27 +228,16 @@ def test_receipt_visibility():
         .replace(
             "let settled = external + local_records;",
             """
-struct WireRecord = {
-    owner: Owner, request: WireRequest, operation: Text,
-    answer: Text, success: int, since: Millis, expires: Millis
-};
-
-let probes = input "probe_records" : (Text, WireRecord);
-let settled = external + local_records + (probes
-    | map((r, (owner, (kind, name, key, target, update, delay), op, answer, ok, since, expires)) ->
-        (r, Record { owner, request = (((), kind) branch Operation, name, key, target, update, delay),
-            operation = op, outcome = (ok, answer inject Success, answer inject Refusal) select, since, expires })));
+let probes = input "probe_records" : (Text, Record);
+let settled = external + local_records + probes;
 """,
         )
         .replace(
-            "let awaited = by_resource |",
+            "let personal = awaited |",
             """
-let readers = input "probe_readers" : (Text, (Owner, int, int, Text, Text, int));
-let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) ->
-    let answer = ((tag, 1) eq, v inject Success, v inject Refusal) select in
-    let evidence = (tag, answer inject Observed, v inject Applied) select in
-    (r, ((o, "fn" inject Root), pos, (((), kind) branch Operation, "fn", "", target, 0, 0),
-         evidence inject Consumed)))) |""",
+let readers = input "probe_readers" : (Text, (Owner, int, Operation, Text, Evidence));
+let personal = awaited + (readers | map((r, (o, pos, kind, target, evidence)) ->
+    (r, ((o, "fn" inject Root), pos, kind, target, evidence inject Consumed)))) |""",
         )
     )
     program += (
@@ -257,56 +246,56 @@ let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) -
 
     async def run():
         a, b = ("fn", "a"), ("fn", "b")
-        shared = ("", "")
+        shared, private = Audience.SHARED(), Audience.PRIVATE
+        observe, maintain, commit = Operation.OBSERVE, Operation.MAINTAIN, Operation.COMMIT
+        done, refused = Outcome.SUCCESS("null"), Outcome.REFUSAL("null")
 
-        def record(r, kind, target, ok=1, op="op", end=0):
-            return r, (a, (kind, "fn", "", target, 0, 0), op, "null", ok, 1, end)
+        def record(r, kind, target, outcome=done, op="op", end=None):
+            return r, (a, (kind(), "fn", "", some(target), 0, NONE, NONE), op, outcome, 1, optional(end))
 
         records = [
-            record("buy", COMMIT, "x"),
-            record("transfer", PROMOTE, "x"),
-            record("deny", COMMIT, "x", 0),
-            record("hold", MAINTAIN, "y", 0),
-            record("obs", OBSERVE, "x", end=4),
+            record("buy", commit, "x"),
+            record("transfer", Operation.PROMOTE, "x"),
+            record("deny", commit, "x", refused),
+            record("hold", maintain, "y", refused),
+            record("obs", observe, "x", end=4),
         ]
         rows = [change for rec in records for change in pulse("probe_records", *rec, 2)]
         cases = [
-            ("buy", b, MAINTAIN, "x", shared),
-            ("transfer", b, COMMIT, "x", shared),
-            ("deny", b, COMMIT, "x", shared),
-            ("deny", a, MAINTAIN, "x", None),
-            ("hold", a, MAINTAIN, "x", a),
-            ("hold", a, MAINTAIN, "y", a),
-            ("hold", b, MAINTAIN, "y", None),
-            ("hold", b, MAINTAIN, "x", None),
-            ("hold", a, COMMIT, "x", None),
-            ("buy", a, COMMIT, "y", None),
-            ("obs", a, OBSERVE, "x", a),
+            ("buy", b, maintain, "x", shared),
+            ("transfer", b, commit, "x", shared),
+            ("deny", b, commit, "x", shared),
+            ("deny", a, maintain, "x", None),
+            ("hold", a, maintain, "x", private(a)),
+            ("hold", a, maintain, "y", private(a)),
+            ("hold", b, maintain, "y", None),
+            ("hold", b, maintain, "x", None),
+            ("hold", a, commit, "x", None),
+            ("buy", a, commit, "y", None),
+            ("obs", a, observe, "x", private(a)),
         ]
         for pos, (resource, owner, kind, target, _) in enumerate(cases):
-            observed = int(kind == OBSERVE)
-            rows.append(
-                ("probe_readers", Update(resource, (owner, pos, kind, target, "null" if observed else "op", observed)))
-            )
+            evidence = direct.Evidence.OBSERVED(done) if kind is observe else direct.Evidence.APPLIED("op")
+            rows.append(("probe_readers", Update(resource, (owner, pos, kind(), target, evidence))))
         async with server(program, (*direct.INPUTS, "probe_records", "probe_readers")) as db:
-            await db.advance(pulse("probe_records", *record("hold", MAINTAIN, "x"), 1))
+            await db.advance(pulse("probe_records", *record("hold", maintain, "x"), 1))
             await db.advance(rows)
             for pos, (resource, owner, kind, target, scope) in enumerate(cases):
-                for check in (shared, owner):
-                    hit = await db.peek("receipts", 2, (resource, target, kind, check))
+                for check in (shared, private(owner)):
+                    hit = await db.peek("receipts", 2, ReceiptKey(resource, target, kind(), check))
                     assert bool(hit) == (scope == check), (resource, kind, target, scope, check)
                 assert bool(await db.peek("valid", 2, pos)) == (scope is not None)
             await db.advance(
                 [
-                    *pulse("probe_records", *record("obs", OBSERVE, "x", op="fresh", end=5), 3),
-                    *pulse("probe_records", *record("hold", MAINTAIN, "x", op="new"), 3),
+                    *pulse("probe_records", *record("obs", observe, "x", op="fresh", end=5), 3),
+                    *pulse("probe_records", *record("hold", maintain, "x", op="new"), 3),
                 ]
             )
             assert await db.peek("valid", 3, 10)
             assert not await db.peek("valid", 3, 4)
-            await db.advance(pulse("probe_records", *record("obs", OBSERVE, "x", 0, op="refusal"), 4))
+            await db.advance(pulse("probe_records", *record("obs", observe, "x", refused, op="refusal"), 4))
             assert not await db.peek("valid", 4, 10)
-            await db.advance(pulse("probe_records", *record("obs", OBSERVE, "x", op="again", end=6), 5))
+            await db.advance(pulse("probe_records", *record("obs", observe, "x", op="again", end=6), 5))
             assert await db.peek("valid", 5, 10)
             await db.advance([], 6)
             assert not await db.peek("valid", 6, 10)
@@ -352,9 +341,9 @@ async def settlement(operation: str, usage: int | None, limit: int | None):
     from unittest.mock import AsyncMock
 
     from mz_workflows_contracts.protocol import runtime_pb2 as pb
-    from mz_workflows_runtime.codec import optional
+    from mz_workflows_runtime.codec import NONE, optional, some
     from mz_workflows_runtime.deployment import load
-    from mz_workflows_runtime.inputs import OBSERVE, AssignmentId, Authorize, Command, Service, Slot
+    from mz_workflows_runtime.inputs import AssignmentId, Authorize, Command, Operation, Service, Slot
 
     app = App("meter")
 
@@ -374,7 +363,8 @@ async def settlement(operation: str, usage: int | None, limit: int | None):
     slot = Slot(1)
     call = asyncio.create_task(engine.deliver(socket, load(app.build_artifact()), events, job, slot))
     assert await events.get() == Authorize(job.id)
-    slot.delivery.put_nowait(Command("op", ("quote", "A"), OBSERVE, "ask", "", '["West"]', "", "", "", optional(limit)))
+    kind, args = Operation.OBSERVE(), some('["West"]')
+    slot.delivery.put_nowait(Command("op", ("quote", "A"), kind, "ask", "", args, NONE, NONE, NONE, optional(limit)))
     try:
         return await call
     finally:
@@ -401,7 +391,7 @@ def test_invalid_reply_cannot_settle(operation, usage, limit, error):
 @pytest.mark.parametrize("usage,limit", [(None, 5), (None, None), (0, 5), (5, 5), (0, 0), (0, None), (6, None)])
 def test_a_reply_keeps_whether_usage_was_reported(usage, limit):
     from mz_workflows_runtime.codec import NONE, some
-    from mz_workflows_runtime.inputs import DONE, ProviderReply
+    from mz_workflows_runtime.inputs import Outcome, ProviderReply
 
     reported = NONE if usage is None else some(usage)
-    assert asyncio.run(settlement("op", usage, limit)).outcome == ProviderReply(DONE, '"West"', reported)
+    assert asyncio.run(settlement("op", usage, limit)).outcome == ProviderReply(Outcome.SUCCESS('"West"'), reported)

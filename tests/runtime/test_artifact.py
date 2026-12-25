@@ -11,9 +11,10 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_contracts.schema_pb2 import Schema
-from mz_workflows_runtime.codec import Update, checked
+from mz_workflows_runtime.codec import NONE, Update, checked, some
 from mz_workflows_runtime.deployment import install, load, registration
 from mz_workflows_runtime.evidence import Policy, final_values
+from mz_workflows_runtime.inputs import Outcome
 from mz_workflows_runtime.install import adapter
 from mz_workflows_runtime.providers import finding
 from mz_workflows_runtime.rules import Compiled, Term
@@ -56,12 +57,12 @@ def test_registration():
             ("local_names", Update("reserve")),
             ("inverses", Update("charge$compensate", ("charge", "null"))),
             ("lookups", Update("charge", 30_000)),
-            ("capabilities", Update((0, "charge"), (1, -1))),
-            ("capabilities", Update((0, "charge$compensate"), (0, -1))),
-            ("capabilities", Update((0, "purchase"), (0, -1))),
-            ("capabilities", Update((0, "reserve"), (1, -1))),
-            ("capabilities", Update((1, "available"), (0, 30_000))),
-            ("capabilities", Update((1, "model"), (0, -1))),
+            ("actions", Update("charge", 1)),
+            ("actions", Update("charge$compensate", 0)),
+            ("actions", Update("purchase", 0)),
+            ("actions", Update("reserve", 1)),
+            ("observables", Update("available", some(30_000))),
+            ("observables", Update("model", NONE)),
             ("constants", Update("", 1)),
             ("tracked", Update("app.accounts")),
             ("tracked", Update("app.batches")),
@@ -136,11 +137,11 @@ def test_what_a_person_found_out():
         change = finding(app, ("by_hand", Update((name, "op"), (happened, text, undo))))
         return change and change[1]
 
-    assert found("charge", 1, '"receipt"') == Update("op", (1, '"receipt"'))
-    assert found("charge", 0, "no such card") == Update("op", (0, "no such card"))
+    assert found("charge", 1, '"receipt"') == Update("op", Outcome.SUCCESS('"receipt"'))
+    assert found("charge", 0, "no such card") == Update("op", Outcome.REFUSAL("no such card"))
     assert found("charge", 1, "7") is None
-    assert found("charge", 1, "null", undo=1) == Update("op", (1, "null"))
-    assert found("charge$compensate", 1, "null") == Update("op", (1, "null"))
+    assert found("charge", 1, "null", undo=1) == Update("op", Outcome.SUCCESS("null"))
+    assert found("charge$compensate", 1, "null") == Update("op", Outcome.SUCCESS("null"))
     assert found("charge$compensate", 1, '"receipt"') is None
 
 

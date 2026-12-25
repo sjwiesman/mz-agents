@@ -27,42 +27,53 @@
 -- asked is the time of the last attempt to find out.
 struct Doubt = { id: AssignmentId, operation: Text, offer: Offer, why: Text, asked: Millis };
 var doubts : (Text, Doubt);
-let unclear_orders = delivered(id, (op, r, a, Unknown(why), _)) |- (id, (op, r, a, why));
+let unclear_orders = delivered(id, Settlement { operation, resource, offer, outcome = Unknown(why), .. })
+    |- (id, (operation, resource, offer, why));
 let unclear = unclear_orders | map((id, _) -> (id, ()));
 let new_doubts = unclear_orders | map((id, v) -> ((), (id, v)))
     | join(reply_time, (_, ((id, (operation, r, offer, why)), t)) -> (r, Doubt { id, operation, offer, why, asked = t }));
 
 -- 2. Who can say what happened?
 --
---   by_hand     operation -> (happened, receipt or reason), from a person
---   looked_up   operation -> the reply of the lookup handler
---   findings    resource -> (answer, Doubt)
+--   by_hand            operation -> Outcome, from a person
+--   looked_up          operation -> Outcome, from the lookup handler
+--   manual_findings    operation -> what a person said
+--   lookup_findings    operation -> what a lookup found out, if no person said
+--   findings           resource -> (Outcome, Doubt)
 --
 -- A person can answer while a lookup runs. If both arrive in one cut the
 -- person wins. A later answer finds no doubt and changes nothing. A lookup that
--- cannot tell either says so with success 2, and leaves the doubt open.
-let by_hand = input "by_hand" : (Text, (int, Text));
-let looked_up = returned_answers | filter((_, (_, _, a : Offer, _)) -> (a.request.kind, () inject Lookup) eq)
-    | map((_, (_, _, a : Offer, v : ProviderReply)) -> (a.prior, (v.success, v.value)));
-let told = (by_hand | map((op, (ok, v)) -> (op, (0, ok, v))))
-    + (looked_up | filter((_, (ok, _)) -> (ok, 2) ne) | map((op, (ok, v)) -> (op, (1, ok, v))));
+-- cannot tell either returns Unknown, and leaves the doubt open.
+--
+-- The table of settlements can hold several rows for one operation. If they
+-- arrive in one cut and contradict each other, a refusal goes first.
+let by_hand = input "by_hand" : (Text, Outcome);
+let looked_up = returned_answers(_, (_, _, Offer { context = Inquiring(Inquiry { operation, .. }), .. }, ProviderReply { outcome, .. }))
+    |- (operation, outcome);
+let manual_findings = by_hand | map((op, outcome) ->
+        let refusals_first = outcome match (Success (_ -> 1), Refusal (_ -> 0), Unfit (_ -> 0), Unknown (_ -> 1)) in
+        (op, (refusals_first, outcome)))
+    | min | map((op, (_, outcome)) -> (op, outcome));
+let undecided_lookups = looked_up(op, Unknown(_)) |- (op, ());
+let lookup_findings = looked_up(op, outcome) * !undecided_lookups(op, _) * !manual_findings(op, _) |- (op, outcome);
 let by_operation = doubts | map((r, d : Doubt) -> (d.operation, (r, d)));
-let findings = by_operation | join(told, (_, ((r, d), answer)) -> (r, (answer, d))) | min;
+let findings = by_operation | join(manual_findings + lookup_findings, (_, ((r, d), outcome)) -> (r, (outcome, d)));
 
 -- 3. How does it end?
 --
---   settled_doubts   assignment -> (operation, resource, offer, outcome, operation)
+--   settled_doubts   assignment -> Settlement
 --   clear_time       () -> the time of this cut if it settles a doubt
 --   settle_time      () -> the same, or the time of a reply
 --
--- settled_doubts has the shape of a reply in delivery.ddp and takes its path
+-- A Settlement is what a reply becomes in delivery.ddp. This one takes its path
 -- from there. The receipt, the history, an undo and a recount then need no
 -- rules of their own. The operation keeps its ID, so a saga that owns the
 -- booking still owns it.
 --
 -- No worker returns when a person answers, so the time comes from the answer.
-let settled_doubts = findings | map((r, ((_, ok, v), d : Doubt)) ->
-    (d.id, (d.operation, r, d.offer, (ok, v inject Success, v inject Refusal) select, d.operation)));
+let settled_doubts = findings | map((resource, (outcome, d : Doubt)) -> (d.id, Settlement {
+    operation = d.operation, resource, offer = d.offer, outcome, receipt_operation = d.operation
+}));
 let cleared_at = settled_doubts | lift;
 let clear_time = cleared_at - (cleared_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
@@ -71,7 +82,7 @@ let settle_time = reply_time + clear_time | distinct;
 --   postponed     resource -> (Doubt, time) after a lookup that could not tell
 --   open_doubts   resource -> Doubt at the end of this cut
 let unsettled_doubts = doubts - (doubts(r, d) * findings(r, _) |- (r, d));
-let no_answer = looked_up | filter((_, (ok, _)) -> (ok, 2) eq) | map((op, _) -> ((), op))
+let no_answer = undecided_lookups | map((op, _) -> ((), op))
     | join(reply_time, (_, (op, t)) -> (op, t));
 let postponed = by_operation | join(no_answer, (_, ((r, d), t)) -> (r, (d, t)))
     | join(unsettled_doubts, (r, ((d, t), _)) -> (r, (d, t)));
@@ -84,13 +95,13 @@ set doubts = open_doubts;
 --
 --   undecided   resource -> Record that receipts.ddp shows in place of an answer
 --
--- The workflow cites the operation it relied on. The suffix makes the citation
--- of a doubt differ from the citation of its answer, so settling the doubt runs
--- the workflow again from that call.
+-- The Unknown outcome makes the evidence of a reader Disputed, see receipts.ddp.
+-- Settling the doubt replaces that by Applied under the same operation, so the
+-- workflow runs again from that call.
 let undecided = open_doubts | filter((_, d : Doubt) -> (d.offer.request.kind, () inject Undo) ne)
     | map((r, d : Doubt) -> (r, Record {
-        owner = d.offer.owner, request = d.offer.request, operation = (d.operation, ":unknown") append,
-        outcome = d.why inject Unknown, since = 0, expires = 0
+        owner = d.offer.owner, request = d.offer.request, operation = d.operation,
+        outcome = d.why inject Unknown, since = d.id.epoch, expires = (0, 0) branch Option map_variant None (_ -> ())
     }));
 
 -- 5. When do we ask?
@@ -101,21 +112,27 @@ let undecided = open_doubts | filter((_, d : Doubt) -> (d.offer.request.kind, ()
 -- With lookups every 30, the doubt from 12 is due at 42. Waiting before the
 -- first attempt gives a request that is still under way time to show up.
 --
--- The offer cites the operation in doubt as its prior. An undo has no lookup, so
+-- The Inquiry cites the operation in doubt and repeats the hold that the
+-- operation was to change, if there was one. An undo has no lookup, so
 -- only a person can settle it. A lookup has no rules and takes nothing.
 let lookups = input "lookups" : (Text, Millis);
 let inquiries = open_doubts | filter((_, d : Doubt) -> (d.offer.request.kind, () inject Undo) ne)
     | map((r, d : Doubt) -> (d.offer.request.name, (r, d)))
     | join(lookups, (_, ((r, d : Doubt), every)) -> ((), ((d.asked, every) add, r, d)))
     | delay((_, (due, _, _)) -> (due))
-    | map((_, (_, r, d : Doubt)) -> (Applicant { resource = r, owner = d.offer.owner }, Offer {
-        owner = d.offer.owner,
-        request = Request {
-            kind = () inject Lookup, name = d.offer.request.name, key = d.offer.request.key,
-            target = d.offer.request.target, update = 0, delay = 0
-        },
-        old = d.offer.old, receipt = d.offer.receipt, prior = d.operation, since = d.asked
-    }));
+    | map((_, (_, r, d : Doubt)) ->
+        let hold = d.offer.context match (
+            Creating (_ -> () inject NoHold), Holding (hold -> hold inject HadHold),
+            Sampling (_ -> () inject NoHold), Inquiring (q : Inquiry -> q.hold)) in
+        (Applicant { resource = r, owner = d.offer.owner }, Offer {
+            owner = d.offer.owner,
+            request = Request {
+                kind = () inject Lookup, name = d.offer.request.name, key = d.offer.request.key,
+                target = d.offer.request.target, update = 0,
+                promote_after = (0, 0) branch Option map_variant None (_ -> ()), ttl = (0, 0) branch Option map_variant None (_ -> ())
+            },
+            context = Inquiry { operation = d.operation, asked = d.asked, hold } inject Inquiring
+        }));
 
 -- Place in the program
 --   delivery      supplies unclear replies and finishes the settled ones

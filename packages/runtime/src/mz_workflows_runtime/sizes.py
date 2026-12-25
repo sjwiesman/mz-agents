@@ -34,6 +34,8 @@ FIXED = {
     "end": 32,
 }
 RULE_TERM = 32
+# A use of an unknown outcome counts this much more than a use of the same operation once it is settled.
+IN_DOUBT = 8
 
 
 def text_size(texts: Iterable[str]) -> int:

@@ -291,6 +291,37 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --   Unknown      3   reason. It may have happened. doubts.ddp waits to find out
 enum Outcome = Success Json | Refusal Text | Unfit Text | Unknown Text;
 
+-- What does an operation do to its resource?
+--
+-- Workers declare the first three. A hold maintains something while it is
+-- wanted and a commit is for good. The engine derives the others.
+--
+--   variant    lane   what the engine wants
+--   Observe       0   an answer that changes nothing
+--   Maintain      1   a hold, or a hold with another target
+--   Commit        2   a permanent action
+--   Promote       3   an existing hold made permanent
+--   Undo          4   a hold removed
+--   Sample        5   a physical count of one partition
+--   Lookup        6   what became of an earlier operation
+enum Operation = Observe | Maintain | Commit | Promote | Undo | Sample | Lookup;
+
+-- Where does a worker find the answer to a request?
+--
+-- The receipts output maps a ReceiptKey to an Answer. A commit has one answer
+-- for everybody, and a hold has one for its owner. A worker that wants several
+-- answers at once asks for them through waits.ddp, with the same keys.
+--
+--   (stock, West, Commit, Shared)            what everybody reads
+--   (stock, West, Maintain, Private A17)     what only A17 reads
+--
+-- acquired_by names the saga that obtained a success and may still give it back.
+-- It is None for every other answer. The operation keeps its ID when an unknown
+-- outcome is settled, and only the outcome changes.
+enum Audience = Shared | Private Owner;
+struct ReceiptKey = { resource: Text, target: Text, kind: Operation, audience: Audience };
+struct Answer = { operation: Text, outcome: Outcome, acquired_by: Option(Owner) };
+
 -- How does work get out of DDIR?
 --
 -- The runtime runs a loop called the pump. It sends input changes to

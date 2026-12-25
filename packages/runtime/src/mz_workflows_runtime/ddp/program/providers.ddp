@@ -119,7 +119,7 @@ set saved_acquisitions = current_acquisitions;
 --   compensations        ticket -> (question, inverse, target, acquisition)
 --   new_acquisitions     the same evidence under a winning node
 --   current_acquisitions both sources restricted to reachable questions
-let earned_by = permanent(_, Record { owner, request = Request { name, target, .. }, operation,
+let earned_by = permanent(_, Record { owner, request = Request { name, target = Some(target), .. }, operation,
     outcome = Success(receipt), .. }) |- ((owner, name, (operation, target, receipt)), ());
 
 -- Look up inverse action names in the deployment. Separate all inverse
@@ -143,52 +143,63 @@ let inverse_requests = inverse_claims | map((r, (o, req, _)) -> (r, (o, req)));
 let authorized_inverses = current_acquisitions((o, _), (r, v, a))
     * inverse_claims(r, (o, req, name)) * earned_by((o, name, a), _) |- (r, (o, req, v, a))
     | filter((_, (_, req : Request, v, a : Acquisition)) ->
-        ((req.target, v) eq, (req.key, a.operation) eq) all)
+        ((req.target, v inject Some) eq, (req.key, a.operation) eq) all)
     | map((r, (o, req, _, _)) -> (r, (o, req))) | distinct;
 let initial = unclaimed - inverse_requests + authorized_inverses;
 
 -- 5. What state would a worker replace?
 --
--- An Offer carries the previous target, receipt, operation and tenure
--- alongside the new request. For create these fields start empty. The
+-- An Offer carries what is there now alongside the new request. The
 -- fresh check in delivery compares this entire record.
-struct Offer = {
-    owner: Owner, request: Request, old: Text,
-    receipt: Text, prior: Text, since: Millis
-};
-let create = initial | map((r, (owner, request)) -> (r, Offer {
-    owner, request, old = (0, 0) range, receipt = (0, 0) range, prior = (0, 0) range, since = 0
-}));
+--
+--   variant     lane   payload        offers
+--   Creating       0   ()             a new observation, hold or commit
+--   Holding        1   PreviousHold   a replacement, promotion or undo of a hold
+--   Sampling       2   Partition      a physical count of that partition
+--   Inquiring      3   Inquiry        a lookup of an operation in doubt
+--
+-- A PreviousHold is all that anyone needs to change or undo the hold. since is
+-- when the hold began, not when its target last changed.
+--
+-- An Inquiry names the operation in doubt and the time of the last attempt to
+-- find out. If that operation was to change a hold, the hold comes along as
+-- HadHold. A lookup for a first booking has NoHold there.
+struct PreviousHold = { target: Json, receipt: Json, operation: Text, since: Millis };
+enum HoldBefore = NoHold | HadHold PreviousHold;
+struct Inquiry = { operation: Text, asked: Millis, hold: HoldBefore };
+enum Context = Creating | Holding PreviousHold | Sampling Partition | Inquiring Inquiry;
+struct Offer = { owner: Owner, request: Request, context: Context };
+let create = initial | map((r, (owner, request)) -> (r, Offer { owner, request, context = () inject Creating }));
 
--- holds active maintain records by resource
--- own requests by the owner who actually holds the resource
+--   holds   resource -> (owner, action, key, PreviousHold)
+--   own     resource -> (owner, request, PreviousHold) if the owner has the hold
 --
 -- For A17's change from two seats to three, replace_hold requires permission
 -- to update. Pass the old two-seat receipt and preserve the initial start.
 -- If the replacement fails, the old hold still exists.
-let holds = active | filter((_, r : Record) -> (r.request.kind, () inject Maintain) eq);
-let own = requested | join(holds)
-    | filter((_, ((o, _), held : Record)) -> (o, held.owner) eq);
+let holds = active(r, Record { owner, request = Request { kind = Maintain(), name, key, target = Some(target), .. },
+        operation, outcome = Success(receipt), since, .. })
+    |- (r, (owner, name, key, PreviousHold { target, receipt, operation, since }));
+let own = requested(r, (owner, request)) * holds(r, (owner, _, _, hold)) |- (r, (owner, request, hold));
 let replace_hold = own
-    | filter((_, ((_, req : Request), held : Record)) ->
-        ((req.kind, () inject Maintain) eq, (req.target, held.request.target) ne, (req.update, 1) eq) all)
-    | map((r, ((owner, request), held : Record)) -> (r, Offer {
-        owner, request, old = held.request.target, receipt = held.outcome unwrap,
-        prior = held.operation, since = held.since
-    }));
+    | filter((_, (_, req : Request, hold : PreviousHold)) ->
+        ((req.kind, () inject Maintain) eq, (req.target, hold.target inject Some) ne, (req.update, 1) eq) all)
+    | map((r, (owner, request, hold)) -> (r, Offer { owner, request, context = hold inject Holding }));
 
--- A matching target can become permanent when delay is nonnegative. A hold
--- started at 7 with delay 5 is eligible at 12. A change that removes the
--- candidate before 12 also cancels the delayed addition. A zero delay lets
+-- A matching target can become permanent if the request has a promotion delay.
+-- A hold started at 7 with Some(5) is eligible at 12. A change that removes the
+-- candidate before 12 also cancels the delayed addition. Some(0) lets
 -- an ordinary commit adopt the existing hold immediately.
-let transfers = own
-    | filter((_, ((_, req : Request), held : Record)) ->
-        ((req.target, held.request.target) eq, (req.delay, 0) ge) all)
-    | map((r, ((owner, Request { name, key, target, delay, .. }), held : Record)) ->
-        ((), ((held.since, delay) add, r, Offer {
-            owner, request = Request { kind = () inject Promote, name, key, target, update = 0, delay = 0 },
-            old = target, receipt = held.outcome unwrap, prior = held.operation, since = held.since
-        })))
+let transfers = own(r, (owner, Request { name, key, target = Some(target), promote_after = Some(after), .. }, hold))
+    |- (r, (owner, name, key, target, after, hold))
+    | filter((_, (_, _, _, target, _, hold : PreviousHold)) -> (target, hold.target) eq)
+    | map((r, (owner, name, key, target, after, hold : PreviousHold)) -> ((), ((hold.since, after) add, r, Offer {
+        owner, context = hold inject Holding,
+        request = Request {
+            kind = () inject Promote, name, key, target = target inject Some, update = 0,
+            promote_after = (0, 0) branch Option map_variant None (_ -> ()), ttl = (0, 0) branch Option map_variant None (_ -> ())
+        }
+    })))
     | delay((_, (due, _, _)) -> (due));
 
 -- transfers carries the due time until the delay has fired. promote then
@@ -201,11 +212,11 @@ let promote = transfers | map((_, (_, r, v)) -> (r, v));
 --   departed    hold owners with no present driver
 --   clearable   those absences confirmed on a ready source
 --   cleanup     confirmed departures plus owners with a full decision
---   owned       (owner, resource) -> previous state ready for comparison
+--   owned       (owner, resource) -> (action, key, PreviousHold)
 --
 -- A duplicate driver or loading source cannot prove withdrawal. A blocked
 -- execution cannot authorize arbitrary cleanup through omission.
-let hold_owners = holds | map((_, held : Record) -> (held.owner, ())) | distinct;
+let hold_owners = holds | map((_, (owner, _, _, _)) -> (owner, ())) | distinct;
 
 -- hold_owners contains each owner once, however many holds need attention.
 -- absent_owners exposes the workflow name for a source-wide block check.
@@ -213,32 +224,34 @@ let departed = hold_owners - (hold_owners(o, ()) * present(o, _) |- (o, ()));
 let absent_owners = departed | map(((fn, k), _) -> (fn, k));
 let clearable = absent_owners - (absent_owners(fn, k) * blocked_workflows(fn, _) |- (fn, k));
 let cleanup = decided + (clearable | map((fn, k) -> ((fn, k), ()))) | distinct;
-let owned = holds | map((r, held : Record) ->
-    (held.owner, (r, held.request, held.operation, held.outcome unwrap, held.since)))
-    | join(cleanup, (o, ((r, req, op, answer, since), _)) -> ((o, r), (req, op, answer, since)));
+let owned = holds | map((r, (owner, name, key, hold)) -> (owner, (r, name, key, hold)))
+    | join(cleanup, (o, ((r, name, key, hold), _)) -> ((o, r), (name, key, hold)));
 
 -- A17's new decision no longer mentions the seats. removed now contains
--- the old hold. Undo carries its original target and receipt with empty
--- new target bytes. A change of target alone still counts as wanted.
+-- the old hold. Undo carries its original target and receipt, and None as the
+-- new target. A change of target alone still counts as wanted.
 --
 --   still_wanted   (owner, resource) -> ()
---   removed        same key -> previous request, operation, answer and start
+--   removed        same key -> (action, key, PreviousHold)
 --
 -- A hold can outlive its graph when the owner leaves during a provider
 -- call. The applied receipt still contains everything needed to undo it.
 let still_wanted = desired | map((key, _) -> (key, ())) | distinct;
 let removed = owned(key, v) * !still_wanted(key, _) |- (key, v);
-let undo = removed | map(((owner, r), (Request { name, key, target, .. }, prior, receipt, since)) ->
+let undo = removed | map(((owner, r), (name, key, hold : PreviousHold)) ->
     (r, Offer {
-        owner, request = Request { kind = () inject Undo, name, key, target = (0, 0) range, update = 0, delay = 0 },
-        old = target, receipt, prior, since
+        owner, context = hold inject Holding,
+        request = Request {
+            kind = () inject Undo, name, key, target = (hold.target, 0) branch Option map_variant None (_ -> ()), update = 0,
+            promote_after = (0, 0) branch Option map_variant None (_ -> ()), ttl = (0, 0) branch Option map_variant None (_ -> ())
+        }
     }));
 
 -- 7. Which single offer represents the resource?
 --
 -- Index create, update, promotion and undo the same way as definitive
 -- failures. A refusal rules out that owner, kind and target. In particular,
--- a refused undo has the empty target. Time alone cannot make it eligible.
+-- a refused undo has None as its target. Time alone cannot make it eligible.
 -- Holds that a rule refused come back below.
 --
 -- While an outcome is unknown nothing more is sent for its resource, whoever

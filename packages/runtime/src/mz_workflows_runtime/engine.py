@@ -13,11 +13,11 @@ from mz_workflows_contracts.protocol.session import VERSION, ProtocolError, deco
 from .bridge import Cut, cuts, publish
 from .codec import Change, Update, checked
 from .deployment import installed, registration
-from .inputs import AssignmentId, Authorize, Command, Evaluation, Service, Slot, Stage, WorkerEvent, changes
+from .inputs import COMMAND, AssignmentId, Authorize, Command, Evaluation, Service, Slot, Stage, WorkerEvent, changes
 from .invocation import explain
 from .prefix import connect
 from .programs import DEFINITIONS, PARTS, source
-from .providers import COMMAND, deliver, finding, history_row
+from .providers import deliver, finding, history_row
 from .registry import Deployed
 from .server import Server, Tail, server
 from .stream import invoke
@@ -26,12 +26,12 @@ from .stream import invoke
 # rows for that input. Otherwise a downstream decision could still be waiting for evidence from
 # this epoch.
 INPUTS = (
+    "actions",
     "authorize",
     "bindings",
     "blocked_sources",
     "branch",
     "by_hand",
-    "capabilities",
     "constants",
     "end",
     "facts",
@@ -48,6 +48,7 @@ INPUTS = (
     "lookups",
     "members",
     "nonce",
+    "observables",
     "observation",
     "pages",
     "pools",

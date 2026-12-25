@@ -19,7 +19,7 @@
 --
 -- The first row lets the worker start reading. The second asks the runtime
 -- to request fresh authority. There is no provider command in that row.
-output "evaluate" = assigned(id, (Evaluate(owner), invocation)) |- (id, (owner, invocation));
+output "evaluate" = assigned(id, (Evaluate(owner), Run(invocation))) |- (id, (owner, invocation));
 output "service" = assigned(id, (Service(r), _)) |- (id, r);
 
 -- 2. What can leave after authorization?
@@ -29,24 +29,40 @@ output "service" = assigned(id, (Service(r), _)) |- (id, r);
 -- a receipt records an earlier outcome and a usage bound limits spending.
 --
 -- Suppose the payment still matches at 14. Flatten its authorized offer and
--- usage bound into the field order expected by the provider adapter. The
--- operation variant crosses the boundary as its integer ordinal. The bound
--- stays an option, so a call without an estimate has no bound at all. The old
--- target and receipt let the adapter update or undo a previous operation.
--- A lookup asks about the operation in prior.
+-- usage bound into the fields that the provider adapter forwards. A field that
+-- does not apply is None, so the adapter never has to guess from its text.
+--
+--   field      Some
+--   target     what is wanted. Only an undo has none
+--   previous   the target of the hold to change or remove
+--   receipt    the receipt of that same hold
+--   disputed   the operation that a lookup asks about
+--   limit      the most usage that the provider may report
 struct Command = {
-    operation: Text, owner: Owner, kind: int, name: Text, key: Text,
-    target: Text, old: Text, receipt: Text, prior: Text, limit: Option(int)
+    operation: Text, owner: Owner, kind: Operation, name: Text, key: Text,
+    target: Option(Json), previous: Option(Json), receipt: Option(Json),
+    disputed: Option(Text), limit: Option(int)
 };
 
 --   send   (2, 12) -> Command
 --
 -- The assignment time remains 12 even though the decision occurs at 14.
 -- A subsequent completion will use this same ID.
-output "send" = commands | map((id, ((op, (_, (owner, (kind, name, key, target, _, _),
-        old, receipt, prior, _))), limit)) ->
-    (id, Command { operation = op, owner, kind = kind enlist unweave .0 head,
-        name, key, target, old, receipt, prior, limit }));
+output "send" = commands | map((id, ((operation, v : Reservation), limit)) ->
+    let request = v.offer.request in
+    let (old, answer, held) = v.offer.context match (
+        Creating (_ -> ("", "", 0)), Holding (hold : PreviousHold -> (hold.target, hold.receipt, 1)), Sampling (_ -> ("", "", 0)),
+        Inquiring (q : Inquiry -> q.hold match (
+            NoHold (_ -> ("", "", 0)), HadHold (hold : PreviousHold -> (hold.target, hold.receipt, 1))))) in
+    let (doubt, asks) = v.offer.context match (
+        Creating (_ -> ("", 0)), Holding (_ -> ("", 0)), Sampling (_ -> ("", 0)), Inquiring (q : Inquiry -> (q.operation, 1))) in
+    (id, Command {
+        operation, owner = v.offer.owner, kind = request.kind, name = request.name, key = request.key,
+        target = request.target,
+        previous = (old, held) branch Option map_variant None (_ -> ()),
+        receipt = (answer, held) branch Option map_variant None (_ -> ()),
+        disputed = (doubt, asks) branch Option map_variant None (_ -> ()), limit
+    }));
 
 -- Making a temporary hold permanent is a promotion. We can carry over
 -- its receipt without sending another request.

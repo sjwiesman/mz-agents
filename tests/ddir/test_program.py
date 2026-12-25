@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from mz_workflows.saga import Acquisition
 from mz_workflows_runtime import engine, inputs, waits
-from mz_workflows_runtime.codec import Update, some
+from mz_workflows_runtime.codec import NONE, Update, some
 from mz_workflows_runtime.inputs import (
     AssignmentId,
     CallEnd,
@@ -21,12 +21,14 @@ from mz_workflows_runtime.inputs import (
     DeclarationInput,
     DeclarationSite,
     EndSite,
-    Invocation,
     ObservationSite,
+    Operation,
+    Outcome,
     ProviderReply,
     Question,
     Read,
     ReadResult,
+    ReceiptKey,
     Reference,
     Review,
     RowAnswer,
@@ -40,21 +42,17 @@ from mz_workflows_runtime.inputs import (
 from mz_workflows_runtime.providers import Answer, History
 from mz_workflows_runtime.rules import Compiled, Term
 from mz_workflows_runtime.server import binary, point, pulse, server
-from tests.ddir.programs import GENERAL, GUARDS, INPUTS, WireIntent, program
+from tests.ddir.programs import GENERAL, GUARDS, INPUTS, Evidence, WireIntent, evaluation, program
 
 PROGRAM = program(1)
-
-
-def test_operation_tags():
-    variants = PROGRAM.split("enum Operation =", 1)[1].split(";", 1)[0].split("|")
-    assert [getattr(inputs, name.strip().upper()) for name in variants] == list(range(7))
 
 
 @pytest.mark.parametrize("enum", Variant.__subclasses__(), ids=lambda enum: enum.__name__)
 def test_variant_order(enum):
     """A lane is a position in the declaration, so a new order here or there would change what a term means."""
-    source = re.sub(r"--.*", "", engine.program(1))
-    [variants] = re.findall(rf"\benum {enum.__name__} = ([^;]+);", source)
+    # The wait query declares its result and repeats the declarations that it shares with the program.
+    source = re.sub(r"--.*", "", engine.program(1) + waits.QUERY)
+    [variants] = set(re.findall(rf"\benum {enum.__name__} = ([^;]+);", source))
     names = [re.sub(r"\B([A-Z])", r"_\1", variant.split()[0]).upper() for variant in variants.split("|")]
     assert [(member.name, member.value) for member in enum] == [(name, lane) for lane, name in enumerate(names)]
 
@@ -80,6 +78,7 @@ def test_inputs():
         WaitGroup,
         Review,
         Answer,
+        ReceiptKey,
         DeclarationInput,
         DeclarationSite,
         ObservationSite,
@@ -144,7 +143,7 @@ def test_duplicate_and_blocked_driver():
             assert not await db.peek("assigned", 3)
             await db.advance([("blocked_sources", Update("orders", (), -1))])
             assert await point(db, "rows", 4, key) == (0, "null")
-            assert await db.peek("assigned", 4) == [Update((1, 4), (("quote", "A"), Invocation.RUN_WORKFLOW("null")))]
+            assert await db.peek("assigned", 4) == [Update((1, 4), evaluation(("quote", "A"), "null"))]
 
     asyncio.run(check())
 
@@ -198,14 +197,14 @@ output "frozen" = calls(t, (_, Edge { position, seal = 1, .. })) |- (t, position
     async def run():
         async with server(probe, INPUTS) as db:
             q = Question.ROOT("quote")
-            req = DeclarationInput(inputs.MAINTAIN, "hold", "x", "null", -1)
+            req = DeclarationInput(Operation.MAINTAIN(), "hold", "x", "null", NONE)
             rows = [
-                ("capabilities", Update((0, "hold"), (0, -1))),
+                ("actions", Update("hold", 0)),
                 *pulse("intents", 1, (q, WireIntent(2, "r", req)), 1),
                 *pulse("step_requests", (1, q), (), 1),
             ]
             for pos in [8, 4]:
-                rows.extend(pulse("receipt_uses", (1, q, 2), (pos, "op"), 1))
+                rows.extend(pulse("receipt_uses", (1, q, 2), (pos, Evidence.APPLIED("op")), 1))
                 rows.extend(
                     pulse(
                         "references",
@@ -226,7 +225,7 @@ def test_provider_events_release_the_original_slot():
     job = AssignmentId(2, 7)
     done = list(pulse("service_done", (2, 7), (), 19))
     assert list(inputs.changes(inputs.Settlement(job), 3, 19)) == done
-    for channel, outcome in [("reports", 0), ("settlements", ProviderReply(0, "refused", some(0)))]:
+    for channel, outcome in [("reports", 0), ("settlements", ProviderReply(Outcome.REFUSAL("refused"), some(0)))]:
         assert list(inputs.changes(inputs.Settlement(job, outcome), 3, 19)) == [
             *done,
             *pulse(channel, (2, 7), outcome, 19),
@@ -270,8 +269,8 @@ def test_requests_share_one_ticket_and_preserve_json():
         (v.kind, v.target, t.name, t.units) for v in rules for t in v.policy.terms if t.event == "held"
     ) == Counter(
         [
-            (inputs.COMMIT, held, "cap/A", 2),
-            (inputs.COMMIT, held, "fixed/A", 3),
-            (inputs.OBSERVE, '["西"]', "cap/A", 2),
+            (Operation.COMMIT(), held, "cap/A", 2),
+            (Operation.COMMIT(), held, "fixed/A", 3),
+            (Operation.OBSERVE(), '["西"]', "cap/A", 2),
         ]
     )

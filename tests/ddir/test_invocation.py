@@ -8,14 +8,9 @@ import pytest
 from mz_workflows import App, Ctx
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
-from mz_workflows_runtime.codec import NONE, Update, checked, some
+from mz_workflows_runtime.codec import NONE, Tagged, Update, checked, optional, some
 from mz_workflows_runtime.engine import INPUTS, output_batches, program
 from mz_workflows_runtime.inputs import (
-    COMMIT,
-    DONE,
-    OBSERVE,
-    REFUSED,
-    UNKNOWN,
     VALIDATION_ERROR,
     CallEnd,
     DeclarationInput,
@@ -26,6 +21,7 @@ from mz_workflows_runtime.inputs import (
     Invocation,
     ObservationResult,
     ObservationSite,
+    Operation,
     Outcome,
     Question,
     Read,
@@ -42,11 +38,11 @@ from mz_workflows_runtime.server import Tail, pulse, server
 from tests.protocol.relay import Relay
 from tests.protocol.test_contract import Row
 
-OWNER, NOBODY = ("quote", "A"), ("", "")
+OWNER = ("quote", "A")
 
 
-def record(success: Any, value: str, owner=NOBODY):
-    return Answer("op", success, value, owner)
+def record(outcome: Tagged, owner=None):
+    return Answer("op", outcome, optional(owner))
 
 
 @pytest.mark.parametrize(
@@ -101,13 +97,13 @@ def test_a_terminal_that_says_nothing_is_refused(end):
     [
         (None, UseResult.UNANSWERED(), ObservationResult.NO_ANSWER(), pb.Answer()),
         (
-            record(DONE, "null"),
+            record(Outcome.SUCCESS("null")),
             UseResult.OBTAINED("op"),
             ObservationResult.ANSWERED(Outcome.SUCCESS("null")),
             pb.Answer(result="null"),
         ),
         (
-            record(REFUSED, ""),
+            record(Outcome.REFUSAL("")),
             UseResult.DECLINED("op"),
             ObservationResult.ANSWERED(Outcome.REFUSAL("")),
             pb.Answer(refusal=""),
@@ -125,15 +121,15 @@ def test_answers(found, use, observation, reply):
 
 
 def test_only_the_owner_of_a_success_acquires_it():
-    assert used(record(DONE, '"r"', OWNER), OWNER) == UseResult.ACQUIRED(("op", '"r"'))
-    assert used(record(DONE, '"r"', ("quote", "B")), OWNER) == UseResult.OBTAINED("op")
-    for outcome in (REFUSED, UNKNOWN):
+    assert used(record(Outcome.SUCCESS('"r"'), OWNER), OWNER) == UseResult.ACQUIRED(("op", '"r"'))
+    assert used(record(Outcome.SUCCESS('"r"'), ("quote", "B")), OWNER) == UseResult.OBTAINED("op")
+    for outcome in (Outcome.REFUSAL, Outcome.UNFIT, Outcome.UNKNOWN):
         with pytest.raises(ProtocolError, match="only a success"):
-            used(record(outcome, "", OWNER), OWNER)
+            used(record(outcome(""), OWNER), OWNER)
 
 
 def test_an_observation_has_a_definitive_answer():
-    lost = record(UNKNOWN, "lost")
+    lost = record(Outcome.UNKNOWN("lost"))
     assert used(lost, OWNER) == UseResult.IN_DOUBT("op")
     sent = pb.Answer()
     answer(sent, lost)
@@ -192,12 +188,12 @@ def fetched(position, result):
 def asked(position, group, result=None):
     """An observation without a result is pending."""
     found = ObservationResult.ANSWERED(Outcome.SUCCESS(SECRET)) if result else ObservationResult.NO_ANSWER()
-    request = DeclarationInput(OBSERVE, "ask", "", SECRET, -1)
+    request = DeclarationInput(Operation.OBSERVE(), "ask", "", SECRET, NONE)
     return "observation", ROOT, (group, ObservationSite(position, f"ask{position}", request, found))
 
 
 def declared(position, name="pay", call=ROOT, resource=None):
-    request = DeclarationInput(COMMIT, name, "", SECRET, -1)
+    request = DeclarationInput(Operation.COMMIT(), name, "", SECRET, NONE)
     return "intent", call, DeclarationSite(position, resource or f"r{position}", request)
 
 

@@ -10,19 +10,7 @@
 -- check or inbox here. A passing test establishes a property of the rules
 -- downstream of that boundary.
 
--- 1. Which parts of an offer must the test see?
---
--- An offer describes an operation the engine could send to an external
--- service. A receipt records the previous result. Tenure measures how
--- long the existing hold has been in place.
---
--- WireRequest replaces the operation variant with its numeric tag. WireOffer
--- retains the prior receipt and tenure as well as the current request, so a
--- test can compare the complete authorized operation.
-struct WireOffer = { owner: Owner, request: WireRequest, old: Text, receipt: Text, prior: Text, since: Millis };
-struct WireRequest = { kind: int, name: Text, key: Text, target: Text, update: int, delay: Millis };
-
--- 2. Supply prevalidated ticket rows.
+-- 1. Supply prevalidated ticket rows.
 --
 --   replies       3 -> (quote,A17)
 --   final_reads   3 -> ((prices,West), Present $4)
@@ -48,32 +36,31 @@ let wire_calls = input "calls" : (Ticket, (Question, EdgeInput));
 let wire_step_requests = input "step_requests" : ((Ticket, Question), ());
 
 -- A declaration and a use have different positions. An intent already says
--- what its caller expects. Keep operation IDs on the uses. Attach acquisition evidence, provider counts and rules to the
+-- what its caller expects. Keep the evidence on the uses. Attach acquisition evidence, provider counts and rules to the
 -- question whose proof will replace them.
-let wire_receipt_uses = input "receipt_uses" : ((Ticket, Question, int), (int, Text));
+let wire_receipt_uses = input "receipt_uses" : ((Ticket, Question, int), (int, Evidence));
 let wire_intents = input "intents" : (Ticket, (Question, WireIntent));
 let wire_compensations = input "compensations" : (Ticket, (Question, Text, Json, Acquisition));
 let wire_stock = input "stock" : (Ticket, (Question, StockInput));
 let wire_rules = input "rules" : (Ticket, (Question, RuleInput));
 
--- 3. What does the harness observe?
+-- 2. What does the harness observe?
 --
--- Return the exact assignment independently of a proposed write. For an
--- evaluation, assigned carries the owner and invocation. For a service, the
--- empty workflow field lets tests recognize the resource in the same shape.
+-- Return the exact assignment independently of a proposed write. Each has its
+-- Job, which says what occupies the worker, and its Task.
 let wire_done = input "done" : (AssignmentId, ()) ;
-output "assigned" = assigned | map((id, (job, invocation)) ->
-    (id, (job match (Service (r -> ("", r)), Evaluate (owner -> owner)), invocation)));
+output "assigned" = assigned;
 
---   delivery   assignment -> (operation, resource, original offer, bound)
+--   delivery   assignment -> (operation, resource, original Offer, bound)
+--
+-- An Offer describes the operation the engine could send to an external
+-- service. It carries what is there now, such as the receipt of a hold, so a
+-- test can compare the complete authorized operation.
 --
 -- Only commands appear here. Tests of skip and transfer messages need the
 -- production dispatch fragment. Expose seals directly to check step history
 -- without conflating it with an ordinary reusable answer.
-output "delivery" = commands | map((id, ((op, (r, (owner, (kind, name, key, target, update, delay),
-        old, receipt, prior, since))), limit)) ->
-    (id, (op, r, WireOffer { owner, request = (kind enlist unweave .0 head, name, key, target, update, delay),
-        old, receipt, prior, since }, limit)));
+output "delivery" = commands | map((id, ((op, v : Reservation), limit)) -> (id, (op, v.resource, v.offer, limit)));
 output "seals" = seals;
 
 -- Place in the experiment

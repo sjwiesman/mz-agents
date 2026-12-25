@@ -48,7 +48,7 @@ The limits of 8 MiB and 64 MiB count what a fact means. How the engine stores it
 | `declare` or `compensate` | 40 | The resource ID, action, key and target. For `compensate` they are those of the inverse |
 | `compensate`, in addition | 16 | |
 | Each sampled pool key that an allocation with `applied_by` uses | 0 | The resource ID, target, pool, key and the resource ID of the provider's action |
-| Each effect in a group | 40 | The operation ID if there is an answer, and the receipt if this workflow acquired it. A refusal or an unknown outcome does not count its text |
+| Each effect in a group | 40 | The operation ID if there is an answer, and the receipt if this workflow acquired it. A refusal or an unknown outcome does not count its text. An unknown outcome counts 8 bytes more than its operation ID |
 | Each observation in a group | 56 | The observation ID, name, arguments and the text of the answer |
 | Each member of a group whose answer is withheld, instead | 24 | |
 | The rules of one request or decision, unless they are empty | 24 | The resource ID and target of a request, and the [terms](#terms-of-rules) |
@@ -158,7 +158,7 @@ DDIR reserves the offer and usage bound when assigning service. The runtime requ
 
 All three require a separately fenced settlement. Withdrawal after a send cannot erase the obligation to settle it. For external calls the worker echoes the operation ID and assignment. The runtime validates the receipt or definitive refusal and any reported usage. Omitted usage keeps the estimate. Explicit zero releases the reservation. There is no automatic resend.
 
-`Outcome.unknown` says that an action may have happened, and why nobody knows. It frees the worker like any reply, and [doubts.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/doubts.ddp) keeps the resource closed. Its evidence is the operation ID with the suffix `:unknown`, so settling the operation under its own ID reruns the reader. `Frame.inquire` carries the original `Act` to a lookup handler. A row in `mw.settlements` has the same effect. The first answer wins, and a person goes before a lookup in the same cut. An unknown or retryable outcome of an observable stops the experiment, and so does a retryable outcome of an action.
+`Outcome.unknown` says that an action may have happened, and why nobody knows. It frees the worker like any reply, and [doubts.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/doubts.ddp) keeps the resource closed. A reader saves that it relied on this operation in doubt, and settling the operation makes that evidence definitive. The operation ID stays the same, and the reader runs again once. `Frame.inquire` carries the original `Act` to a lookup handler. A row in `mw.settlements` has the same effect. The first answer wins, and a person goes before a lookup in the same cut. An unknown or retryable outcome of an observable stops the experiment, and so does a retryable outcome of an action.
 
 ## Maintenance
 

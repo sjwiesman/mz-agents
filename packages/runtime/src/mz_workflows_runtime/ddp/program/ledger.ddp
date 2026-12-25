@@ -84,7 +84,7 @@ var assumed : (AssignmentId, ((Text, Text), (int, Millis)));
 let unclear_ends = call_ends(Running(id), (when, _, k, v)) * unclear(id, _) |- (id, (when, k, v));
 let if_failed = (unclear_ends | filter((_, (when, _, _)) -> (when, "failed") eq) | map((id, (_, k, v)) -> (id, (k, v))))
     - (unclear_ends | filter((_, (when, _, _)) -> (when, "done") eq) | map((id, (_, k, v)) -> (id, (k, v))));
-let mistaken = settled_doubts(id, (_, _, _, Refusal(_), _)) |- (id, ());
+let mistaken = settled_doubts(id, Settlement { outcome = Refusal(_), .. }) |- (id, ());
 let corrections = assumed(id, v) * mistaken(id, _) |- (id, v) | map((_, v) -> v);
 set assumed = (assumed(id, v) * !settled_doubts(id, _) |- (id, v)) + if_failed;
 let landed = (call_ends | filter((_, (when, event, _, _)) -> (when, event) eq) | map((_, (_, _, k, v)) -> (k, v)))

@@ -13,8 +13,8 @@ from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.evidence import Policy
-from mz_workflows_runtime.inputs import UseResult
-from tests.protocol.relay import Relay
+from mz_workflows_runtime.inputs import Outcome, UseResult
+from tests.protocol.relay import PRIVATE, SHARED, Relay, receipt
 
 
 class Command(BaseModel):
@@ -87,7 +87,7 @@ def test_lifecycle_bound_receipt():
     job = pb.Invoke(fn="root", owner="root:a", args='{"name":"a"}')
     relay = Relay(app, job)
     relay.db.peek.side_effect = lambda _, epoch, key: (
-        [Update(key, ("op", 1, "1", ("", "")))] if key[-1] == ("root", "a") else []
+        [Update(key, receipt(Outcome.SUCCESS("1")))] if key[-1] == PRIVATE(("root", "a")) else []
     )
     asyncio.run(relay.run())
     declaration, fetch, end = relay.facts
@@ -95,6 +95,12 @@ def test_lifecycle_bound_receipt():
     assert list(fetch.fetch.effects) == [1] and end.end.result == "1"
     assert relay.values("use") == [((1, 1), (1, 0, UseResult.OBTAINED("op")))]
     assert len(relay.values("intent")) == 1
+    # Only the engine adopts a hold at once. A worker always names a positive delay.
+    policy = Policy(relay.deployed, "root:a")
+    for delay in (0, -1):
+        early = pb.Declaration(action="provision", kind="maintain", payload='"a"', promote_after_ms=delay)
+        with pytest.raises(ProtocolError, match="promotion"):
+            policy.bind(relay.deployed.functions["root"], early)
     with pytest.raises(ProtocolError, match="unknown declaration"):
         asyncio.run(Relay(app, job).exchange(pb.Batch(first=1, facts=[fetch])))
 
@@ -125,10 +131,16 @@ def test_saga_provenance_and_refusal():
 
     job = pb.Invoke(fn="onboard", owner="onboard:a", args='{"name":"abc"}')
     relay = Relay(app, job)
-    responses = iter([("a", 1, "3", ("onboard", "a")), ("b", 0, "unavailable", ("", "")), None])
+    responses = iter(
+        [
+            receipt(Outcome.SUCCESS("3"), ("onboard", "a"), "a"),
+            receipt(Outcome.REFUSAL("unavailable"), operation="b"),
+            None,
+        ]
+    )
 
     def lookup(name, epoch, key):
-        if key[-1] == ("", ""):
+        if key[-1] == SHARED:
             return []
         value = next(responses)
         return [Update(key, value)] if value else []
@@ -233,7 +245,7 @@ def test_a_workflow_pauses_on_an_unknown_outcome_it_does_not_catch(caught):
 
     relay = Relay(app, pb.Invoke(fn="ship", owner="ship:a", args='{"name":"a"}'))
     relay.db.peek.side_effect = lambda name, epoch, key: (
-        [Update(key, ("op:unknown", 2, "timed out", ("", "")))] if name == "receipts" and key[-1] == ("", "") else []
+        [Update(key, receipt(Outcome.UNKNOWN("timed out")))] if name == "receipts" and key[-1] == SHARED else []
     )
     asyncio.run(relay.run())
     end = relay.facts[-1].end

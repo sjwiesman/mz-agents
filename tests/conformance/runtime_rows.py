@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from mz_workflows_contracts.application_pb2 import Application
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import NONE, Tagged, Update, present, some
 from mz_workflows_runtime.rules import ACCOUNT, FACT, LIVE_POST, LOWER, POST, Compiled, Term
 
 type Fact = dict[str, Any]
@@ -169,11 +169,13 @@ class Rows:
                 return {"inverse": {"action": action, "undoes": undoes, "answer": answer}}
             case "lookups", str(action), int(every):
                 return {"lookup": {"action": action, "every_ms": every}}
-            case "capabilities", (0, str(action)), (update_flag, -1):
+            case "actions", str(action), update_flag:
                 return {"action": {"action": action, "updates": flag(update_flag)}}
-            case "capabilities", (1, str(observable)), (0, int(ttl)):
-                expect(ttl != 0, update)
-                return {"observable": {"observable": observable, "ttl_ms": optional(ttl, -1)}}
+            case "observables", str(observable), Tagged() as ttl:
+                expect(
+                    ttl == NONE or (ttl == some(ttl.payload) and type(ttl.payload) is int and ttl.payload > 0), update
+                )
+                return {"observable": {"observable": observable, "ttl_ms": present(ttl)}}
             case "constants", "", 1:
                 # The compiler writes a constant as a multiple of this row.
                 return {"unit": {}}

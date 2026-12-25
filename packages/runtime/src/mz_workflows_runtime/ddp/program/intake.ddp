@@ -32,7 +32,7 @@
 -- arguments of a repaired helper. eval_starts adds only evaluations. A service
 -- returns on its own channel.
 var evaluating : (AssignmentId, (Owner, Invocation));
-let eval_starts = assigned(id, (Evaluate(owner), invocation)) |- (id, (owner, invocation));
+let eval_starts = assigned(id, (Evaluate(owner), Run(invocation))) |- (id, (owner, invocation));
 
 --   finishes        (2,7) -> (ticket 3, expected number of facts)
 --   settled_slots   service IDs that still own their jobs
@@ -344,16 +344,26 @@ let wire_intents = (effect_intents(((t, h), position), (q, resource, request)) *
         |- (t, (q, WireIntent { position, resource, request, expectation = outcome inject Observed inject Consumed })));
 
 --   wire_intents        ticket -> (question, WireIntent)
---   wire_receipt_uses   (ticket, question, declaration) -> (use site, op)
+--   wire_receipt_uses   (ticket, question, declaration) -> (use site, Evidence)
 --
 -- Several successful uses can cite the same declaration. receipts.ddp
 -- keeps the first position where losing the receipt could change control
 -- flow. A pending use has no operation to put in this second index.
-let answered_uses = consumed_sites | filter((_, u : UseSite) -> (u.result, () inject Unanswered) ne);
-let wire_receipt_uses = answered_uses((t, h), u) * live_sites((t, h), q) |- (t, (q, u))
-    | map((t, (q, u : UseSite)) -> ((t, q, u.declaration), (u.position, u.result match (
-        Unanswered (_ -> ""), Acquired ((operation, _) -> operation), Obtained (operation -> operation),
-        Declined (operation -> operation), InDoubt (operation -> operation)))));
+--
+--   result                          evidence
+--   Acquired, Obtained, Declined    Applied operation
+--   InDoubt                         Disputed operation
+let cited_operations =
+    (consumed_sites(k, UseSite { position, declaration, result = Acquired((op, _)) })
+        |- (k, (declaration, position, op inject Applied)))
+    + (consumed_sites(k, UseSite { position, declaration, result = Obtained(op) })
+        |- (k, (declaration, position, op inject Applied)))
+    + (consumed_sites(k, UseSite { position, declaration, result = Declined(op) })
+        |- (k, (declaration, position, op inject Applied)))
+    + (consumed_sites(k, UseSite { position, declaration, result = InDoubt(op) })
+        |- (k, (declaration, position, op inject Disputed)));
+let wire_receipt_uses = cited_operations((t, h), (declaration, position, evidence)) * live_sites((t, h), q)
+    |- ((t, q, declaration), (position, evidence));
 
 -- Rules and stock purchases travel with the selected question. For an inverse,
 -- recover the acquisition from the earned forward site and pair it with
@@ -368,7 +378,7 @@ let wire_stock = completed_stream((t, h), (_, StockFact(v))) * live_sites((t, h)
 --   wire_compensations  ticket -> (question, resource, target, acquisition)
 let acquisitions_at = saga_earned((k, _), (f, a)) |- ((k, f), a);
 let wire_compensations = reversals((t, h), (p, f)) * acquisitions_at(((t, h), f), a)
-    * declared_effects((t, h), (p, r, (_, _, _, v, _)))
+    * declared_effects((t, h), DeclarationSite { position = p, resource = r, request = DeclarationInput { target = v, .. } })
     * live_sites((t, h), q) |- (t, (q, r, v, a));
 
 -- 8. Recover permanent terms from the assignment.

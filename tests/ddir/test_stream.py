@@ -11,8 +11,6 @@ from mz_workflows_runtime.codec import NONE, Tagged, Update, optional, some
 from mz_workflows_runtime.deployment import registration
 from mz_workflows_runtime.engine import INPUTS, dispatch, program
 from mz_workflows_runtime.inputs import (
-    DONE,
-    MAINTAIN,
     AssignmentId,
     CallEnd,
     Command,
@@ -21,6 +19,8 @@ from mz_workflows_runtime.inputs import (
     EndSite,
     Handle,
     Invocation,
+    Operation,
+    Outcome,
     ProviderReply,
     Question,
     Read,
@@ -221,7 +221,7 @@ def test_blocked_final_cannot_supply_a_result():
 def test_saga_grants_stay_internal_and_reject_duplicate_resources():
     from mz_workflows import App, Saga
     from mz_workflows_contracts.protocol import runtime_pb2 as pb
-    from tests.protocol.relay import Relay
+    from tests.protocol.relay import PRIVATE, Relay, receipt
     from tests.protocol.test_actions import Command
 
     app = App("permissions")
@@ -259,7 +259,7 @@ def test_saga_grants_stay_internal_and_reject_duplicate_resources():
         forged = pb.Declaration(kind="commit", action=inverse.name, payload="{}")
         asyncio.run(Relay(app, job).exchange(pb.Batch(first=1, facts=[pb.Fact(declare=forged)])))
     relay.db.peek.side_effect = lambda _, epoch, key: (
-        [Update(key, ("op", 1, '"a"', ("purchase", "a")))] if key[-1] == ("purchase", "a") else []
+        [Update(key, receipt(Outcome.SUCCESS('"a"'), key[-1].payload))] if key[-1] == PRIVATE(("purchase", "a")) else []
     )
     asyncio.run(relay.run())
     asyncio.run(rejected(relay, Reason.REPEATED_RESOURCE))
@@ -268,7 +268,7 @@ def test_saga_grants_stay_internal_and_reject_duplicate_resources():
 def test_reject_skipping_an_earned_inverse():
     from mz_workflows import App, Saga
     from mz_workflows_contracts.protocol import runtime_pb2 as pb
-    from tests.protocol.relay import Relay
+    from tests.protocol.relay import PRIVATE, Relay, receipt
     from tests.protocol.test_actions import Command
 
     app = App("order")
@@ -290,11 +290,14 @@ def test_reject_skipping_an_earned_inverse():
 
     job = pb.Invoke(fn=purchase.name, owner="purchase:a", args='{"name":"a"}')
     relay = Relay(app, job)
-    answers = iter([("a", 1, '"first"'), ("b", 1, '"second"'), ("c", 0, "refused"), None])
+    owner = relay.job.owner
+    first, second = Outcome.SUCCESS('"first"'), Outcome.SUCCESS('"second"')
+    refused = receipt(Outcome.REFUSAL("refused"), operation="c")
+    answers = iter([receipt(first, owner, "a"), receipt(second, owner, "b"), refused, None])
 
     def lookup(_, epoch, key):
-        if key[-1] == relay.job.owner and (answer := next(answers)):
-            return [Update(key, (*answer, relay.job.owner if answer[1] else ("", "")))]
+        if key[-1] == PRIVATE(owner) and (answer := next(answers)):
+            return [Update(key, answer)]
         return []
 
     relay.db.peek.side_effect = lookup
@@ -316,10 +319,10 @@ def test_reject_skipping_an_earned_inverse():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("outcome", [0, 2])
+@pytest.mark.parametrize("outcome", [Outcome.REFUSAL, Outcome.UNFIT, Outcome.UNKNOWN])
 def test_a_pause_needs_an_unknown_outcome(outcome):
     from mz_workflows_contracts.protocol import runtime_pb2 as pb
-    from tests.protocol.relay import Relay
+    from tests.protocol.relay import SHARED, Relay, receipt
 
     app = App("pause")
     orders = app.view("app.orders", "id", Row)
@@ -334,7 +337,7 @@ def test_a_pause_needs_an_unknown_outcome(outcome):
 
     relay = Relay(app, pb.Invoke(fn="purchase", owner="purchase:a", args='{"qty":1}'))
     relay.db.peek.side_effect = lambda name, epoch, key: (
-        [Update(key, ("op", outcome, "text", ("", "")))] if name == "receipts" and key[-1] == ("", "") else []
+        [Update(key, receipt(outcome("text")))] if name == "receipts" and key[-1] == SHARED else []
     )
 
     async def run():
@@ -344,7 +347,7 @@ def test_a_pause_needs_an_unknown_outcome(outcome):
         await relay.exchange(pb.Batch(first=3, facts=[pb.Fact(end=pb.End(paused=True))]))
         await relay.stream.finish(pb.Finish(count=3))
         relay.rows = relay.events.get_nowait().rows
-        if outcome == 0:
+        if outcome is not Outcome.UNKNOWN:
             await rejected(relay, Reason.PAUSE_WITHOUT_DOUBT)
             return
         async with server(PROBE, INPUTS) as db:
@@ -409,13 +412,13 @@ def test_authorization_stream(withdraw):
             tails = {name: await db.tail(name) for name in ("send", "skip", "transfer")}
             driver = ("orders", "A")
             owner = ("quote", "A")
-            request = DeclarationInput(MAINTAIN, "hold", "A", "4", 10)
+            request = DeclarationInput(Operation.MAINTAIN(), "hold", "A", "4", some(10))
             await db.advance(
                 [
                     ("bindings", Update("orders", ("quote", "@quote"))),
                     ("rows", Update(driver, "4")),
                     ("slots", Update(1)),
-                    ("capabilities", Update((0, "hold"), (1, -1))),
+                    ("actions", Update("hold", 1)),
                 ]
             )
             await db.stage(
@@ -445,8 +448,10 @@ def test_authorization_stream(withdraw):
                 await db.advance(done)
                 assert not await db.peek("history", 4)
                 return
-            assert commands(3) == [("send", (1, 2), ("first", owner, 1, "hold", "A", "4", "", "", "", NONE))]
-            await db.advance([*done, *pulse("settlements", (1, 2), (1, "null", NONE), 4)])
+            assert commands(3) == [
+                ("send", (1, 2), Command("first", owner, Operation.MAINTAIN(), "hold", "A", some("4"), *[NONE] * 4))
+            ]
+            await db.advance([*done, *pulse("settlements", (1, 2), ProviderReply(Outcome.SUCCESS("null"), NONE), 4)])
             await db.advance([], 14)
             assert await db.peek("service", 14) == [Update((1, 14), "stock")]
             await db.advance(pulse("authorize", (1, 14), "copy", 15))
@@ -475,11 +480,11 @@ def test_an_estimate_bounds_the_command_until_usage_replaces_it(usage, charged):
                     ("bindings", Update("orders", ("quote", "@quote"))),
                     ("rows", Update(("orders", "A"), "4")),
                     ("slots", Update(1)),
-                    ("capabilities", Update((0, "hold"), (0, -1))),
+                    ("actions", Update("hold", 0)),
                 ]
             )
-            request = DeclarationInput(MAINTAIN, "hold", "A", "4", -1)
-            rule = RuleInput.of("stock", MAINTAIN, "4", policy)
+            request = DeclarationInput(Operation.MAINTAIN(), "hold", "A", "4", NONE)
+            rule = RuleInput.of("stock", Operation.MAINTAIN, "4", policy)
             await db.stage(
                 [
                     ("intent", Update((1, 1), (1, ROOT, DeclarationSite(0, "stock", request)))),
@@ -494,7 +499,7 @@ def test_an_estimate_bounds_the_command_until_usage_replaces_it(usage, charged):
             dispatch({1: slot}, 3, {"send": sends.drain(3)})
             command = slot.delivery.get_nowait()
             assert isinstance(command, Command) and command.limit == some(5)
-            reply = ProviderReply(DONE, "null", optional(usage))
+            reply = ProviderReply(Outcome.SUCCESS("null"), optional(usage))
             await db.advance(changes(Settlement(AssignmentId(1, 2), reply), 1, 4))
             # A balance of zero has no row.
             key = ("used", "tokens/A")
@@ -504,7 +509,7 @@ def test_an_estimate_bounds_the_command_until_usage_replaces_it(usage, charged):
 
 
 def test_a_command_without_an_option_is_refused():
-    command = Command("op", ("quote", "A"), MAINTAIN, "hold", "A", "4", "", "", "", NONE)
+    command = Command("op", ("quote", "A"), Operation.MAINTAIN(), "hold", "A", some("4"), *[NONE] * 4)
     invalid: list[Any] = [-1, 5, Tagged(2), some("5"), None]
     for limit in invalid:
         with pytest.raises(ValueError):

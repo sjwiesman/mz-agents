@@ -23,10 +23,15 @@ let occupied = held | map((id : AssignmentId, _) -> (id.slot, ()));
 let running = held | map((_, job) -> (job, ()));
 let free = slots - (slots(slot, ()) * occupied(slot, _) |- (slot, ()));
 
---   ready_jobs   Job -> current payload
+--   ready_jobs   Job -> current Task
+--
+--   Job               Task                       what can change while it waits
+--   Service R         Deliver (R, A17)           another owner wants R more
+--   Evaluate A17      Run (RunWorkflow row)      an edit to the driver row
 --
 -- Demand can change while work runs. A change to the arguments of A17 must
 -- wait for its worker to finish. The job key stays the same across edits.
+enum Task = Deliver Applicant | Run Invocation;
 let ready_jobs = demand - (demand(job, v) * running(job, _) |- (job, v));
 
 -- 2. Carry the arrival time, independently of the payload.
@@ -49,7 +54,7 @@ let arrivals = needed - (needed(job, ()) * still_waiting(job, _) |- (job, ()));
 -- Keep each change at its own time by subtracting its delayed copy. Even a
 -- retraction can be a witness. distinct coalesces simultaneous causes.
 --
---   candidates_at  job -> (payload, (time))
+--   candidates_at  job -> (Task, (time))
 --   changes_at     () -> time of an eligibility change
 --   slots_at       slot -> ((), (time))
 --   connections    () -> time a new worker became available
@@ -112,11 +117,11 @@ set queued = line - (line(job, age) * matched(job, _) |- (job, age));
 -- on a resource such as a shipment. calls.ddp records what it holds.
 --
 --   selected    Evaluate(A17) -> (2, 9)
---   assigned    (2, 9) -> (Evaluate(A17), current invocation)
+--   assigned    (2, 9) -> (Evaluate(A17), Run with the current invocation)
 --
 -- Even after West changes at 10, this worker reads at 9. busy needs just
 -- the job identity to exclude concurrent work. The consumer of assigned
--- keeps the payload needed to authenticate the reply.
+-- keeps the Task needed to authenticate the reply.
 let selected = matched | map((job, slot) -> ((), (job, slot)))
     | join(dispatch_time, (_, ((job, slot), epoch)) -> (job, AssignmentId { slot, epoch }));
 let assigned = selected | join(ready_jobs, (job, (id, v)) -> (id, (job, v)));

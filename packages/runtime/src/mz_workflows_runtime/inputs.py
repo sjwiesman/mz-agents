@@ -6,17 +6,9 @@ from enum import Enum
 from typing import Any, Literal, NamedTuple, Self
 from uuid import uuid4
 
-from .codec import Change, Items, OneOf, Tagged, Term, Update, checked
+from .codec import Change, Items, OneOf, Tagged, Term, Update, checked, option
 from .rules import Compiled, fact
 from .server import pulse
-
-# These tags cross the boundary as the Operation enum in receipts.ddp. Undo appears in
-# application history as a maintain operation with no target. Stock samples and lookups never
-# enter that history.
-OBSERVE, MAINTAIN, COMMIT, PROMOTE, UNDO, SAMPLE, LOOKUP = range(7)
-
-# How a provider call ended. The third may have happened.
-REFUSED, DONE, UNKNOWN = range(3)
 
 
 class Variant(Enum):
@@ -29,7 +21,7 @@ class Variant(Enum):
         return Tagged(self.value, payload)
 
     @classmethod
-    def of(cls, term: Tagged):
+    def of(cls, term: Tagged) -> Self:
         return cls(term.lane)
 
 
@@ -58,7 +50,32 @@ class UseResult(Variant):
 
 
 class Outcome(Variant):
+    """How a request ended. UNKNOWN may have happened. The payload is the result or a reason."""
+
     SUCCESS, REFUSAL, UNFIT, UNKNOWN = range(4)
+
+
+class Operation(Variant):
+    """What an operation does to its resource. Workers declare the first three.
+
+    Undo appears in application history as a maintain operation with no target. Stock samples and
+    lookups never enter that history.
+    """
+
+    OBSERVE, MAINTAIN, COMMIT, PROMOTE, UNDO, SAMPLE, LOOKUP = range(7)
+
+
+class Audience(Variant):
+    """Who can read a receipt. A private one belongs to an owner."""
+
+    SHARED, PRIVATE = range(2)
+
+
+class ReceiptKey(NamedTuple):
+    resource: str
+    target: str
+    kind: Tagged  # an Operation
+    audience: Tagged
 
 
 class ObservationResult(Variant):
@@ -120,6 +137,8 @@ class ValidationError(NamedTuple):
 
 
 HANDLE = OneOf(((), str))
+OUTCOME = OneOf((str,) * len(Outcome))
+OPERATION = OneOf(((),) * len(Operation))
 VALIDATION_ERROR = (OneOf(((),) * len(Reason)), OneOf(((), int, HANDLE, (HANDLE, int))))
 
 
@@ -155,16 +174,32 @@ class Service:
 
 
 class Command(NamedTuple):
+    """One authorized operation. Every field after the key is an option."""
+
     operation: str
     owner: tuple[str, str]
-    kind: int
+    kind: Tagged  # an Operation
     name: str
     key: str
-    target: str
-    old: str
-    receipt: str
-    prior: str
+    target: Tagged  # an undo has none
+    previous: Tagged  # the target of the hold to change or remove
+    receipt: Tagged  # the receipt of that hold
+    disputed: Tagged  # the operation that a lookup asks about
     limit: Tagged  # the usage a provider may report, if the call made an estimate
+
+
+COMMAND = (
+    str,
+    (str, str),
+    OPERATION,
+    str,
+    str,
+    option(str),
+    option(str),
+    option(str),
+    option(str),
+    option(int),
+)
 
 
 @dataclass
@@ -193,8 +228,7 @@ class Completion:
 
 
 class ProviderReply(NamedTuple):
-    success: int  # REFUSED, DONE or UNKNOWN
-    value: str
+    outcome: Tagged  # an Outcome
     usage: Tagged  # what the provider reported, if anything
 
 
@@ -315,11 +349,11 @@ class Reference(NamedTuple):
 
 
 class DeclarationInput(NamedTuple):
-    kind: int
+    kind: Tagged  # an Operation
     name: str
     key: str
     target: str
-    delay: int
+    promote_after: Tagged  # the age in milliseconds at which a hold becomes permanent
 
 
 class DeclarationSite(NamedTuple):
@@ -337,10 +371,10 @@ class ObservationSite(NamedTuple):
 
 class RuleInput(NamedTuple):
     resource: str
-    kind: int
+    kind: Tagged  # an Operation
     target: str
     policy: Compiled
 
     @classmethod
-    def of(cls, resource: str, kind: int, target: str, policy: Compiled):
-        return cls(resource, kind, target, policy._replace(terms=Items(policy.terms)))
+    def of(cls, resource: str, kind: Operation, target: str, policy: Compiled):
+        return cls(resource, kind(), target, policy._replace(terms=Items(policy.terms)))
