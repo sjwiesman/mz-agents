@@ -289,7 +289,7 @@ def _describe(app: Application) -> expansion_pb2.Expansion:
             case Pool():
                 found.pools.append(pb.Pool(name=part.name, fixed=part.limit))
             case Action():
-                found.actions.append(_action(part))
+                found.actions.append(action_message(part))
                 pending += part.limited_by
             case Compute() | Workflow():
                 found.functions.append(_function(part))
@@ -437,7 +437,7 @@ def _decision(decision: Decision[Any, Any]) -> pb.Function:
     )
 
 
-def _action(action: Action[Any, Any]) -> pb.Action:
+def action_message(action: Action[Any, Any]) -> pb.Action:
     where = f"action {action.name}"
     every = action.lookup_every
     return pb.Action(

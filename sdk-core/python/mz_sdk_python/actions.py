@@ -10,14 +10,16 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from threading import TIMEOUT_MAX, Thread
 from time import monotonic
+from typing import Any
 
 from mz_workflows_host import host_pb2 as pb
 from pydantic import TypeAdapter
 
-from mz_workflows_contracts import identify, loads, rules_pb2
+from mz_workflows_contracts import loads, rules_pb2
 
 from .codec import encode
-from .declarations import Action, Pool, Take, identity
+from .declarations import Action, Pool, Take, action_message
+from .values import identify
 
 log = logging.getLogger(__name__)
 
@@ -100,6 +102,8 @@ class BoundAction[T, R]:
         self.compensator, self.undo, self.update = compensator, undo, update
         self.target: TypeAdapter[T] = TypeAdapter(action.target)
         self.receipt: TypeAdapter[R] = TypeAdapter(action.receipt)
+        # Only the inverse derives a key here. Any other request arrives with its key.
+        self.keyed_by = _keyed_by(action) if action.compensate else None
 
     def rules(self, payload: str) -> bytes:
         """Evaluate the policy on a target of its own, and return serialized Rules."""
@@ -127,14 +131,22 @@ class BoundAction[T, R]:
 
     def reverse(self, run: pb.RunProvider) -> pb.ProviderResult:
         """Run the compensator for a commit, which the target of the job describes."""
-        if self.compensator is None:
+        if self.compensator is None or self.keyed_by is None:
             raise LookupError(f"action {self.action.name} has no compensator")
         compensator, acquired = self.compensator, loads(run.target)
         # The key of the job names the operation to reverse. The handler gets the key of the action.
-        key = identify(identity(self.action), loads(acquired["target"]))
+        key = identify(*self.keyed_by, acquired["target"])
         context = ActionContext(run.operation, run.owner, key)
         receipt = self.receipt.validate_json(acquired["receipt"], strict=True)
         return attempt(run, lambda: compensator(context, receipt), NOTHING)
+
+
+def _keyed_by(action: Action[Any, Any]) -> tuple[bytes, bytes]:
+    """Keep the declaration bytes. The core orders fields and checks the key."""
+    declaration = action_message(action)
+    return declaration.target.SerializeToString(deterministic=True), declaration.identity.SerializeToString(
+        deterministic=True
+    )
 
 
 def attempt[R](run: pb.RunProvider, handler: Callable[[], R], returns: TypeAdapter[R]) -> pb.ProviderResult:

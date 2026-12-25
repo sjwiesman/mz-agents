@@ -142,7 +142,7 @@ pub(crate) fn normalized(of: Option<Schema>) -> Result<Schema, String> {
     Ok(schema)
 }
 
-fn sort_schema(schema: &mut Schema) -> Result<(), String> {
+pub(crate) fn sort_schema(schema: &mut Schema) -> Result<(), String> {
     if schema.definitions.len() > MAX_DEFINITIONS {
         return Err(format!(
             "a schema has at most {MAX_DEFINITIONS} definitions"

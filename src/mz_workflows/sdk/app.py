@@ -7,6 +7,7 @@ import json
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
+from functools import lru_cache
 from types import UnionType
 from typing import (
     TYPE_CHECKING,
@@ -21,12 +22,13 @@ from typing import (
     overload,
 )
 
+from mz_sdk_python import values
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.sdk.policy import NO_RULES, Observable, Place, RuleSet, integer, milliseconds, receipt_type
 from mz_workflows.sdk.rules import Counter, Pool, Row, Rule, logical, sources
 from mz_workflows.sdk.schemas import identity, plain, wire
-from mz_workflows_contracts import identify, values
+from mz_workflows_contracts import dumps
 from mz_workflows_contracts.protocol.session import ProtocolError
 
 if TYPE_CHECKING:
@@ -53,6 +55,12 @@ type Key = str | tuple[str, ...]
 NOTHING = TypeAdapter(type(None))
 
 
+@lru_cache(maxsize=1024)
+def _wire_bytes(of: TypeAdapter[Any]) -> bytes:
+    """The wire schema of a type, serialized once because the core reads it with every value."""
+    return wire(of).SerializeToString(deterministic=True)
+
+
 def encode(schema: TypeAdapter[Any], value: Any) -> str:
     """The canonical text of a value, checked against the schema that the specification has for its type.
 
@@ -61,10 +69,11 @@ def encode(schema: TypeAdapter[Any], value: Any) -> str:
     typed = schema.validate_python(value, strict=True)
     if plain(schema):
         # A validated value already fits the wire schema, and dumping it would change nothing.
-        text = values.dumps(list(typed) if isinstance(typed, tuple) else typed)
+        text = dumps(list(typed) if isinstance(typed, tuple) else typed)
         same = typed == schema.validate_json(text, strict=True)
     else:
-        text = values.encode(wire(schema), schema.dump_python(typed, mode="json", warnings="error"))
+        text = dumps(schema.dump_python(typed, mode="json", warnings="error"))
+        values.validate(_wire_bytes(schema), text)
         decoded = schema.validate_json(text, strict=True)
         same = schema.dump_python(typed) == schema.dump_python(decoded)
     if not same:
@@ -272,7 +281,8 @@ class Action[T, R]:
     def identify(self, raw: str) -> tuple[T, str]:
         """Read a target from its canonical text and get its key. A worker uses this."""
         value = self.payload.validate_json(raw, strict=True)
-        return value, identify(self.identity, values.decode(wire(self.payload), raw))
+        key = self.identity.SerializeToString(deterministic=True)
+        return value, values.identify(_wire_bytes(self.payload), key, raw)
 
     def outcome(self, clearing: bool) -> TypeAdapter:
         """The type of the receipt, or of nothing for an undo. A worker uses this."""

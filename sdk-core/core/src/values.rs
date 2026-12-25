@@ -47,7 +47,8 @@ fn answer(input: &[u8]) -> Result<String, String> {
     let ValueRequest { json, operation } = crate::decode_message("value request", input)?;
     // Matching a value and deriving a key both rely on a checked schema.
     let checked = |raw: &[u8]| {
-        let schema: pb::Schema = crate::decode_message("schema", raw)?;
+        let mut schema: pb::Schema = crate::decode_message("schema", raw)?;
+        crate::registration::sort_schema(&mut schema)?;
         check_schema(&schema)?;
         Ok::<_, String>(schema)
     };
