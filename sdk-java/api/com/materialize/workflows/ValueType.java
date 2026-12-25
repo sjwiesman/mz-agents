@@ -1,26 +1,73 @@
 package com.materialize.workflows;
 
-import java.lang.reflect.Modifier;
+import java.lang.reflect.AnnotatedType;
 import java.lang.reflect.RecordComponent;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Collections;
-import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 
-/** The portable structure of a Java type. Checking it here reports a bad type where it is declared. */
+/**
+ * The portable structure of a Java type, as in schema.proto. Checking it here reports a bad type where it
+ * is declared. {@link TypeReader} derives it, and {@link Schemas} exports it.
+ */
 sealed interface ValueType {
+    /** Types without limits. An integer or text with limits is a {@link Whole}, {@link Text} or {@link Literal}. */
     enum Scalar implements ValueType {
         TEXT,
         INTEGER,
         NUMBER,
         BOOLEAN,
         DECIMAL,
-        TIMESTAMP
+        TIMESTAMP,
+        /** Any value, which is an {@code Object} in Java. */
+        JSON,
+        NULL
     }
+
+    /** Both ends are included. The greatest {@code int} stands for no maximum. */
+    record Size(int min, int max) {
+        static final Size ANY = new Size(0, Integer.MAX_VALUE);
+
+        boolean holds(int length) {
+            return min <= length && length <= max;
+        }
+
+        boolean hasMax() {
+            return max != Integer.MAX_VALUE;
+        }
+    }
+
+    /** An integer with limits. The ends of {@code long} stand for none. */
+    record Whole(long min, long max) implements ValueType {
+        boolean holds(long value) {
+            return min <= value && value <= max;
+        }
+    }
+
+    record Text(Size size) implements ValueType {
+        boolean holds(String text) {
+            return size.holds(text.codePointCount(0, text.length()));
+        }
+    }
+
+    /** The canonical JSON of each value, in the order of the contract. All are text or all are integers. */
+    record Literal(List<String> values) implements ValueType {
+        public Literal {
+            values = values.stream().sorted(Checks.CODE_POINTS).toList();
+        }
+
+        boolean isText() {
+            return values.getFirst().startsWith("\"");
+        }
+    }
+
+    record ListOf(ValueType item, Size size) implements ValueType {}
+
+    record MapOf(ValueType key, ValueType value, Size size) implements ValueType {}
 
     /** Fields by wire name, in the order of the contract. */
     record Struct(SortedMap<String, ValueType> fields) implements ValueType {
@@ -29,19 +76,62 @@ sealed interface ValueType {
         }
     }
 
-    Map<Class<?>, Scalar> SCALARS = Map.of(
-            String.class, Scalar.TEXT,
-            Long.class, Scalar.INTEGER,
-            long.class, Scalar.INTEGER,
-            Double.class, Scalar.NUMBER,
-            double.class, Scalar.NUMBER,
-            Boolean.class, Scalar.BOOLEAN,
-            boolean.class, Scalar.BOOLEAN,
-            BigDecimal.class, Scalar.DECIMAL,
-            Instant.class, Scalar.TIMESTAMP);
+    /** An {@code Optional} has its own type and then null. A sealed interface has one option for each record. */
+    record Union(List<ValueType> options) implements ValueType {
+        public Union {
+            options = List.copyOf(options);
+        }
+    }
+
+    /** A type inside itself. The target is set once, before anything else sees the type. */
+    final class Ref implements ValueType {
+        private final Class<?> type;
+        private ValueType target;
+
+        Ref(Class<?> type) {
+            this.type = type;
+        }
+
+        Class<?> type() {
+            return type;
+        }
+
+        ValueType target() {
+            return target;
+        }
+
+        void resolve(ValueType found) {
+            target = found;
+        }
+
+        /** Leaves out the target, which contains this. */
+        @Override
+        public String toString() {
+            return "Ref[" + type.getTypeName() + "]";
+        }
+    }
+
+    Map<Class<?>, Scalar> SCALARS = Map.ofEntries(
+            Map.entry(String.class, Scalar.TEXT),
+            Map.entry(Long.class, Scalar.INTEGER),
+            Map.entry(long.class, Scalar.INTEGER),
+            Map.entry(Double.class, Scalar.NUMBER),
+            Map.entry(double.class, Scalar.NUMBER),
+            Map.entry(Boolean.class, Scalar.BOOLEAN),
+            Map.entry(boolean.class, Scalar.BOOLEAN),
+            Map.entry(BigDecimal.class, Scalar.DECIMAL),
+            Map.entry(Instant.class, Scalar.TIMESTAMP),
+            Map.entry(Object.class, Scalar.JSON),
+            Map.entry(Void.class, Scalar.NULL),
+            Map.entry(void.class, Scalar.NULL));
 
     static ValueType of(String where, Class<?> type) {
-        return of(where, type, new HashSet<>());
+        return TypeReader.read(where, type, null);
+    }
+
+    /** The type of a record component, with the limits in its annotations. */
+    static ValueType of(String where, AnnotatedType type) {
+        return TypeReader.read(where, type.getType(), type);
     }
 
     static Struct row(String where, Class<?> type) {
@@ -56,39 +146,16 @@ sealed interface ValueType {
         return alias == null ? component.getName() : alias.value();
     }
 
-    private static ValueType of(String where, Class<?> type, Set<Class<?>> enclosing) {
-        if (type == null) {
-            throw new IllegalArgumentException(where + ": a type is required");
-        }
-        Scalar scalar = SCALARS.get(type);
-        if (scalar != null) {
-            return scalar;
-        }
-        if (!type.isRecord()) {
-            throw new IllegalArgumentException(where + ": " + type.getTypeName()
-                    + " has no portable form. Use String, long, double, boolean, BigDecimal, Instant or a record of these");
-        }
-        // A binding reads components without deep reflection, so the record has to be accessible to it.
-        if (!Modifier.isPublic(type.getModifiers())
-                || !type.getModule().isExported(type.getPackageName(), ValueType.class.getModule())) {
-            throw new IllegalArgumentException(
-                    where + ": " + type.getTypeName() + " must be public and in a package that its module exports");
-        }
-        if (type.getTypeParameters().length > 0) {
-            throw new IllegalArgumentException(where + ": " + type.getTypeName() + " cannot have type parameters");
-        }
-        if (!enclosing.add(type)) {
-            throw new IllegalArgumentException(where + ": " + type.getTypeName() + " contains itself");
-        }
-        var fields = new TreeMap<String, ValueType>(Checks.CODE_POINTS);
-        for (RecordComponent component : type.getRecordComponents()) {
-            String at = where + "." + component.getName();
-            String name = Checks.text(at, "a wire name", wireName(component));
-            if (fields.put(name, of(at, component.getType(), enclosing)) != null) {
-                throw new IllegalArgumentException(at + ": two components have the wire name " + name);
-            }
-        }
-        enclosing.remove(type);
-        return new Struct(fields);
+    /** The type behind a reference. */
+    static ValueType resolve(ValueType type) {
+        return type instanceof Ref ref ? resolve(ref.target()) : type;
+    }
+
+    /** The types that a value can have, behind references and unions. */
+    static List<ValueType> alternatives(ValueType type) {
+        ValueType resolved = resolve(type);
+        return resolved instanceof Union union
+                ? union.options().stream().flatMap(option -> alternatives(option).stream()).toList()
+                : List.of(resolved);
     }
 }

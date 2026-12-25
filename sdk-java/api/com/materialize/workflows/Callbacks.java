@@ -31,29 +31,22 @@ record Callbacks(
     record Function<I, O>(
             Definition definition, Class<I> input, Class<O> output, WorkflowHandler<I, O> handler) {}
 
-    /** Code that can have a policy. The policy is null exactly if the definition lists no pool. */
+    /** Code that can have a policy. The policy is null exactly if the definition declares no rules. */
     sealed interface Ruled<T> {
         Definition definition();
 
         /** The type that the policy judges. */
         Class<T> subject();
 
-        List<Pool> pools();
+        /** What the definition declares about the policy. */
+        RuleSet declared();
 
         Policy<T> policy();
 
         /** Evaluates the policy and rejects what the definition does not grant. */
         default List<Rule> rules(T subject) {
             List<Rule> rules = List.copyOf(policy().rules(subject));
-            for (Rule rule : rules) {
-                Pool pool = switch (rule) {
-                    case Rule.Take take -> take.pool();
-                };
-                if (!pools().contains(pool)) {
-                    throw new IllegalStateException(
-                            definition() + ": its policy names " + pool + ", which limitedBy does not list");
-                }
-            }
+            declared().check(definition(), rules);
             return rules;
         }
     }
@@ -67,8 +60,8 @@ record Callbacks(
         }
 
         @Override
-        public List<Pool> pools() {
-            return definition.pools();
+        public RuleSet declared() {
+            return definition.rules();
         }
     }
 
@@ -87,8 +80,8 @@ record Callbacks(
         }
 
         @Override
-        public List<Pool> pools() {
-            return definition.pools();
+        public RuleSet declared() {
+            return definition.rules();
         }
     }
 }

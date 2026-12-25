@@ -384,7 +384,8 @@ final class Session {
         try {
             var acquired = Json.members(run.getTarget());
             receipt = Json.read(Json.text(acquired.get("receipt")), action.receipt());
-            String key = action.key().of(Json.text(acquired.get("target")));
+            String key = PortableValues.identify(
+                    Json.text(acquired.get("target")), Schemas.schema(action.targetType()), action.key().identity());
             request = new ActionContext(run.getOperation(), run.getOwner(), key);
         } catch (RuntimeException unreadable) {
             throw failed("the reversal of " + action, unreadable);

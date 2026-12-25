@@ -148,6 +148,10 @@ final class CompileTest {
 
         rejects(tests, "an action listed as a compute", "declare", "workflow.calls(BOOK);", MISMATCH);
         rejects(tests, "a view listed as an action", "declare", "workflow.commits(RATES);", MISMATCH);
+        rejects(tests, "an action limited by an action", "declare",
+                "Action.builder(\"a\", String.class, String.class).limitedBy(BOOK);", MISMATCH);
+        rejects(tests, "a decision limited by a compute", "declare",
+                "Decision.builder(\"d\", ORDERS, String.class).limitedBy(TRUCKS, QUOTE);", MISMATCH);
     }
 
     private static void accepts(Tests tests, String name, String place, String code) {

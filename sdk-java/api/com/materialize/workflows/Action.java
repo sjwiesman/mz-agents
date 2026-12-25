@@ -1,8 +1,6 @@
 package com.materialize.workflows;
 
 import java.time.Duration;
-import java.util.List;
-import java.util.TreeMap;
 
 /**
  * A change to an outside service that a workflow can ask for.
@@ -32,7 +30,7 @@ public final class Action<T, R> implements Definition {
     private final long lookupMillis;
     private final boolean compensable;
     private final boolean undoable;
-    private final List<Pool> pools;
+    private final RuleSet rules;
 
     private Action(Builder<T, R> from) {
         name = from.name;
@@ -49,7 +47,7 @@ public final class Action<T, R> implements Definition {
         lookupMillis = from.lookupMillis;
         compensable = from.compensable;
         undoable = from.undoable;
-        pools = List.copyOf(from.pools.values());
+        rules = from.rules.build();
     }
 
     /**
@@ -111,9 +109,8 @@ public final class Action<T, R> implements Definition {
         return undoable;
     }
 
-    /** The pools that a policy can name. An action has a policy exactly if it lists a pool. */
-    List<Pool> pools() {
-        return pools;
+    RuleSet rules() {
+        return rules;
     }
 
     @Override
@@ -131,7 +128,7 @@ public final class Action<T, R> implements Definition {
         private final String name;
         private final Class<T> target;
         private final Class<R> receipt;
-        private final TreeMap<String, Pool> pools = new TreeMap<>(Checks.CODE_POINTS);
+        private final RuleSet.Builder rules;
         private Key key;
         private long timeoutMillis = 10_000;
         private long lookupMillis;
@@ -142,6 +139,7 @@ public final class Action<T, R> implements Definition {
             this.name = Checks.name("action", name);
             this.target = target;
             this.receipt = receipt;
+            this.rules = new RuleSet.Builder("action " + name);
         }
 
         /**
@@ -202,18 +200,28 @@ public final class Action<T, R> implements Definition {
         }
 
         /**
-         * Declares that requests take from these pools. Each application then binds
-         * {@link Application.ActionBinding#rules}, which can name no other pool.
+         * Declares that requests have rules. Each application then binds
+         * {@link Application.ActionBinding#rules}, which can name only what is listed here. List nothing
+         * for rules that only test constants. Calling this again adds to the list.
          *
-         * @param first a pool
-         * @param more further pools
+         * @param sources each {@link Pool}, {@link Counter} and {@link View} that the rules read or change
+         * @return this builder
+         * @throws IllegalArgumentException if a source is null or shares its name with a different one
+         */
+        public Builder<T, R> limitedBy(RuleSource... sources) {
+            rules.limitedBy(sources);
+            return this;
+        }
+
+        /**
+         * Says where a request stands in line while its rules make it wait. It needs
+         * {@link #limitedBy limitedBy}. The default is {@link Place#onArrival}.
+         *
+         * @param place the place in line
          * @return this builder
          */
-        public Builder<T, R> limitedBy(Pool first, Pool... more) {
-            Checks.add(where(), pools, first);
-            for (Pool pool : more) {
-                Checks.add(where(), pools, pool);
-            }
+        public Builder<T, R> place(Place place) {
+            rules.place(place);
             return this;
         }
 
@@ -221,7 +229,8 @@ public final class Action<T, R> implements Definition {
          * Checks the options.
          *
          * @return the definition, which later changes to this builder do not affect
-         * @throws IllegalArgumentException if a type has no portable form or the key does not fit
+         * @throws IllegalArgumentException if a type has no portable form, the key does not fit or it has a
+         *     place in line without limitedBy
          */
         public Action<T, R> build() {
             return new Action<>(this);

@@ -19,7 +19,9 @@ public final class DefinitionTest {
 
     public record Tagged(List<String> tags) {}
 
-    public record Loop(String id, Loop next) {}
+    public record Tree(String id, List<Tree> children) {}
+
+    public record Bare(Thread worker) {}
 
     public record Generic<A>(String id) {}
 
@@ -34,6 +36,7 @@ public final class DefinitionTest {
     static void register(Tests tests) {
         tests.test("the export has every declaration that the workflow reaches", DefinitionTest::export);
         tests.test("types map to their portable form and wire names", DefinitionTest::types);
+        tests.test("ints, lists and recursive records have a portable form", DefinitionTest::composedTypes);
         tests.test("types without a portable form are rejected with their path", DefinitionTest::invalidTypes);
         tests.test("names, keys and durations are checked", DefinitionTest::invalidOptions);
         tests.test("a caller lists the actions of what it calls", DefinitionTest::transitiveActions);
@@ -42,6 +45,10 @@ public final class DefinitionTest {
         tests.test("names sort by code point", DefinitionTest::order);
         tests.test("a decision exports its reads, rules and pools", DefinitionTest::decision);
         tests.test("a decision and its review are checked", DefinitionTest::invalidDecisions);
+        tests.test("rules bring in the pools, counters and views that they name", DefinitionTest::ruleSources);
+        tests.test("rules without a source can be bound", DefinitionTest::constantRules);
+        tests.test("a policy can only name the exact definitions in limitedBy", DefinitionTest::ruleGrants);
+        tests.test("a place in line is exported and checked", DefinitionTest::places);
     }
 
     public record Vote(String outcome) {}
@@ -62,6 +69,83 @@ public final class DefinitionTest {
 
         String waiting = ApplicationDefinition.of("b", claim.waitForRoom().build()).toJson();
         contains(waiting, function.formatted(",\"rules\":{\"wait\":true,\"reserve_after_ms\":0}"));
+    }
+
+    private static final Counter FAILURES = Counter.of("failures", Duration.ofSeconds(10));
+
+    private static Action.Builder<String, String> pay() {
+        return Action.builder("pay", String.class, String.class).key(Key.self());
+    }
+
+    /** An application whose only action is this one. */
+    private static ApplicationDefinition paying(Action<String, String> pay) {
+        return ApplicationDefinition.of("b", Compute.builder("c", String.class, String.class).commits(pay).build());
+    }
+
+    private static void ruleSources() {
+        var pay = pay().limitedBy(VOTES, FAILURES).limitedBy(Shipping.TRUCKS).build();
+        var definition = paying(pay);
+        for (Definition source : List.of(VOTES, FAILURES, Shipping.TRUCKS)) {
+            equal(true, definition.contains(source));
+        }
+        equal(false, definition.contains(Counter.of("failures", Duration.ofSeconds(10))));
+        String json = definition.toJson();
+        contains(json, "\"views\":[{\"name\":\"app.votes\"");
+        contains(json, "\"pools\":[{\"name\":\"trucks\",\"fixed\":5}]");
+        contains(json, "\"counters\":[{\"name\":\"failures\",\"window_ms\":10000}]");
+
+        var type = IllegalArgumentException.class;
+        fails(type, "a definition is null", () -> pay().limitedBy(FAILURES, null));
+        fails(type, "different definitions with one name", () -> pay().limitedBy(FAILURES, Counter.of("failures")));
+        fails(type, "different definitions with one name", () -> pay().limitedBy(FAILURES, Pool.fixed("failures", 1)));
+    }
+
+    private static void constantRules() {
+        var pay = pay().limitedBy().build();
+        contains(paying(pay).toJson(), "\"rules\":{\"reserve_after_ms\":0}");
+        var app = Application.builder(paying(pay));
+        app.bind(pay).apply((_, target) -> target);
+        fails(IllegalStateException.class, "action pay needs rules", app::build);
+
+        Rule small = Rule.require(Amount.of(3).atMost(5));
+        app.bind(pay).rules(_ -> List.of(small));
+        equal(List.of(small), new Callbacks.Provider<>(pay, null, null, null, null, _ -> List.of(small)).rules("A"));
+    }
+
+    private static void ruleGrants() {
+        var pay = pay().limitedBy(FAILURES).build();
+        equal(1, evaluate(pay, FAILURES.add("carrier")).size());
+        equal(1, evaluate(pay, Rule.waitFor(FAILURES.count("carrier").atMost(1))).size());
+
+        var type = IllegalStateException.class;
+        var twin = Counter.of("failures", Duration.ofSeconds(10));
+        fails(type, "action pay: its policy names counter failures", () -> evaluate(pay, twin.add("carrier")));
+        fails(type, "its policy names pool trucks", () -> evaluate(pay, Shipping.TRUCKS.take("all", 1)));
+        fails(type, "its policy names pool trucks",
+                () -> evaluate(pay, Rule.require(Shipping.TRUCKS.left("all").atLeast(1))));
+    }
+
+    private static List<Rule> evaluate(Action<String, String> action, Rule rule) {
+        return new Callbacks.Provider<>(action, null, null, null, null, _ -> List.of(rule)).rules("A");
+    }
+
+    private static void places() {
+        var late = Place.onArrival().defer(Duration.ofMillis(7));
+        contains(
+                paying(pay().limitedBy().place(late.reserveAfter(Duration.ofSeconds(30))).build()).toJson(),
+                "\"rules\":{\"defer_ms\":7,\"reserve_after_ms\":30000}");
+        var claim = Decision.builder("claim", Shipping.ORDERS, String.class).limitedBy(Shipping.TRUCKS).waitForRoom();
+        contains(
+                ApplicationDefinition.of("b", claim.place(late.neverReserve()).build()).toJson(),
+                "\"rules\":{\"wait\":true,\"defer_ms\":7}");
+
+        var type = IllegalArgumentException.class;
+        fails(type, "action pay: declare limitedBy to set a place in line", () -> pay().place(late).build());
+        fails(type, "action pay: a place is required", () -> pay().place(null));
+        for (Duration wrong : List.of(Duration.ofMillis(-1), Duration.ofNanos(1), Duration.ofSeconds(Long.MAX_VALUE))) {
+            fails(type, "place: defer must be whole milliseconds", () -> Place.onArrival().defer(wrong));
+            fails(type, "place: reserveAfter must be whole milliseconds", () -> Place.onArrival().reserveAfter(wrong));
+        }
     }
 
     private static void contains(String json, String part) {
@@ -136,17 +220,30 @@ public final class DefinitionTest {
         }
     }
 
+    private static void composedTypes() {
+        var count = Compute.builder("count", Tagged.class, int.class).build();
+        String json = ApplicationDefinition.of("types", count).toJson();
+        contains(json, "{\"name\":\"tags\",\"type\":{\"list\":{\"item\":{\"text\":{}}}}}");
+        contains(json, "\"result\":{\"root\":{\"integer\":{");
+
+        // The definitions belong to the schema of the whole tuple of arguments, and a type refers to them by name.
+        var grow = Compute.builder("grow", Tree.class, String.class).build();
+        String recursive = ApplicationDefinition.of("types", grow).toJson();
+        contains(recursive, "\"args\":{\"root\":{\"tuple\":{\"items\":[");
+        contains(recursive, "\"definitions\":[");
+        contains(recursive, "\"ref\":");
+    }
+
     private static void invalidTypes() {
         var type = IllegalArgumentException.class;
-        fails(type, "view a.b.tags: java.util.List has no portable form", () -> View.of("a.b", Tagged.class, "id"));
-        fails(type, "Loop contains itself", () -> View.of("a.b", Loop.class, "id"));
+        fails(type, "view a.b.worker: java.lang.Thread has no portable form", () -> View.of("a.b", Bare.class, "id"));
         fails(type, "cannot have type parameters", () -> View.of("a.b", Generic.class, "id"));
         fails(type, "two components have the wire name a", () -> View.of("a.b", Clash.class, "a"));
         fails(type, "at least one component", () -> View.of("a.b", Empty.class, "id"));
         fails(type, "a row is a record", () -> View.of("a.b", String.class, "id"));
         fails(type, "must be public", () -> View.of("a.b", Hidden.class, "id"));
-        fails(type, "action x: receipt: int has no portable form",
-                () -> Action.builder("x", String.class, int.class).key(Key.self()).build());
+        fails(type, "action x: receipt: java.lang.Thread has no portable form",
+                () -> Action.builder("x", String.class, Thread.class).key(Key.self()).build());
     }
 
     private static void invalidOptions() {
@@ -199,8 +296,10 @@ public final class DefinitionTest {
         var first = builder.build();
         var second = builder.timeout(Duration.ofSeconds(1)).limitedBy(Shipping.TRUCKS).build();
         equal(10_000L, first.timeoutMillis());
-        equal(List.of(), first.pools());
+        equal(false, first.rules().declared());
+        equal(List.of(), first.rules().sources());
         equal(1_000L, second.timeoutMillis());
+        equal(List.of(Shipping.TRUCKS), second.rules().sources());
 
         var grants = Compute.builder("c", String.class, String.class);
         var before = grants.build();

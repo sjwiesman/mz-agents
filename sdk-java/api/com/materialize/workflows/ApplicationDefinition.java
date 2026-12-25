@@ -25,6 +25,7 @@ public final class ApplicationDefinition {
     private final SortedMap<String, Model> models = new TreeMap<>(Checks.CODE_POINTS);
     private final SortedMap<String, Action<?, ?>> actions = new TreeMap<>(Checks.CODE_POINTS);
     private final SortedMap<String, Pool> pools = new TreeMap<>(Checks.CODE_POINTS);
+    private final SortedMap<String, Counter> counters = new TreeMap<>(Checks.CODE_POINTS);
 
     private ApplicationDefinition(String build, Definition... parts) {
         this.build = Checks.text("application", "the build", build);
@@ -130,11 +131,16 @@ public final class ApplicationDefinition {
         return Collections.unmodifiableCollection(pools.values());
     }
 
+    Collection<Counter> counters() {
+        return Collections.unmodifiableCollection(counters.values());
+    }
+
     /** Whether this exact definition is part of the application, and not only its name. */
     boolean contains(Definition definition) {
         SortedMap<String, ? extends Definition> known = switch (definition) {
             case View<?> _ -> views;
             case Pool _ -> pools;
+            case Counter _ -> counters;
             case Action<?, ?> _ -> actions;
             case Model _ -> models;
             case Compute<?, ?> _, Workflow<?, ?> _, Decision<?, ?> _, Loop<?, ?> _, Saga<?, ?> _, Agent<?, ?> _ ->
@@ -147,10 +153,15 @@ public final class ApplicationDefinition {
         switch (part) {
             case null -> throw new IllegalArgumentException(this + ": a definition is null");
             case View<?> view -> Checks.add(toString(), views, view);
-            case Pool pool -> Checks.add(toString(), pools, pool);
+            case Pool pool -> {
+                if (Checks.add(toString(), pools, pool)) {
+                    pool.dependencies().forEach(this::add);
+                }
+            }
+            case Counter counter -> Checks.add(toString(), counters, counter);
             case Action<?, ?> action -> {
                 if (Checks.add(toString(), actions, action)) {
-                    action.pools().forEach(this::add);
+                    action.rules().sources().forEach(this::add);
                 }
             }
             case Compute<?, ?> compute -> {
@@ -168,7 +179,7 @@ public final class ApplicationDefinition {
                 if (Checks.add(toString(), functions, decision)) {
                     add(decision.over());
                     add(decision.grants());
-                    decision.pools().forEach(this::add);
+                    decision.rules().sources().forEach(this::add);
                 }
             }
             case Loop<?, ?> loop -> {

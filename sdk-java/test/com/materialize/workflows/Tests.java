@@ -17,6 +17,11 @@ public final class Tests {
         BindingTest.register(tests);
         CompileTest.register(tests);
         JsonTest.register(tests);
+        tests.test("portable records, containers, unions and constraints", ValuesTest::run);
+        tests.test("rule declarations, sources, policies and core normalization", RuleTest::run);
+        if (System.getProperty(com.materialize.workflows.internal.NativeCore.LIBRARY) != null) {
+            tests.test("the core canonicalizes, checks and identifies values", PortableValuesTest::run);
+        }
         SessionTest.register(tests);
         HigherTest.register(tests);
         HoldTest.register(tests);

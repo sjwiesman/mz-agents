@@ -43,6 +43,7 @@ public final class NativeCore implements Core {
     private static final MethodHandle PLAN;
     private static final MethodHandle BUILD;
     private static final MethodHandle EXPAND;
+    private static final MethodHandle VALUE;
     private static final MethodHandle OPEN;
     private static final MethodHandle STEP;
     private static final MethodHandle FREE;
@@ -67,6 +68,7 @@ public final class NativeCore implements Core {
         PLAN = linker.downcallHandle(library.findOrThrow("mz_plan"), registration);
         BUILD = linker.downcallHandle(library.findOrThrow("mz_build"), registration);
         EXPAND = linker.downcallHandle(library.findOrThrow("mz_expand"), registration);
+        VALUE = linker.downcallHandle(library.findOrThrow("mz_value"), registration);
         OPEN = linker.downcallHandle(
                 library.findOrThrow("mz_open"), FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS));
         STEP = linker.downcallHandle(
@@ -153,6 +155,11 @@ public final class NativeCore implements Core {
     /** Advance a portable plan by one event. */
     public static byte[] plan(byte[] request) {
         return transform(PLAN, request);
+    }
+
+    /** Answers a serialized {@code ValueRequest} of host.proto with a serialized {@code ValueResult}. */
+    public static byte[] value(byte[] request) {
+        return transform(VALUE, request);
     }
 
     private static BuildResult register(MethodHandle function, byte[] declarations) {

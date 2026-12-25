@@ -1,8 +1,9 @@
 package com.materialize.workflows;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.stream.Collectors;
+import mz_workflows_contracts.SchemaOuterClass.Identity;
 
 /**
  * Which part of a target names the thing that an action changes. Two requests with the same key are
@@ -56,40 +57,45 @@ public final class Key {
         return fields;
     }
 
-    /** The key of a target, which is canonical JSON. The core derives the same one. */
-    String of(String target) {
-        if (fields.isEmpty()) {
-            return part(target);
-        }
-        var members = Json.members(target);
-        if (fields.size() == 1) {
-            return part(members.get(fields.getFirst()));
-        }
-        // The escapes of JSON Pointer keep a/b and c apart from a and b/c.
-        return fields.stream()
-                .map(field -> part(members.get(field)).replace("~", "~0").replace("/", "~1"))
-                .collect(Collectors.joining("/"));
+    Identity identity() {
+        return Identity.newBuilder().addAllFields(fields).build();
     }
 
-    private static String part(String json) {
-        return json.startsWith("\"") ? Json.text(json) : json;
-    }
-
+    /** Every record of a sealed interface needs the fields. */
     void check(String where, ValueType target) {
+        var targets = ValueType.alternatives(target);
         if (fields.isEmpty()) {
-            identifies(where, "the target", target);
+            identifies(where, "the target", targets);
         }
         for (String field : fields) {
-            identifies(where, field, target instanceof ValueType.Struct struct ? struct.fields().get(field) : null);
+            var types = new ArrayList<ValueType>();
+            for (ValueType option : targets) {
+                ValueType type = option instanceof ValueType.Struct struct ? struct.fields().get(field) : null;
+                if (type == null) {
+                    throw new IllegalArgumentException(where + ": key: the target has no field " + field);
+                }
+                types.addAll(ValueType.alternatives(type));
+            }
+            identifies(where, field, types);
         }
     }
 
-    private static void identifies(String where, String what, ValueType type) {
-        if (type == null) {
-            throw new IllegalArgumentException(where + ": key: the target has no field " + what);
-        }
-        if (type != ValueType.Scalar.TEXT && type != ValueType.Scalar.INTEGER) {
+    /** A part is always text or always an integer, so that different values never share a key. */
+    private static void identifies(String where, String what, List<ValueType> types) {
+        if (!types.stream().allMatch(Key::isText) && !types.stream().allMatch(Key::isInteger)) {
             throw new IllegalArgumentException(where + ": key: " + what + " must be text or an integer");
         }
+    }
+
+    private static boolean isText(ValueType type) {
+        return type == ValueType.Scalar.TEXT
+                || type instanceof ValueType.Text
+                || type instanceof ValueType.Literal literal && literal.isText();
+    }
+
+    private static boolean isInteger(ValueType type) {
+        return type == ValueType.Scalar.INTEGER
+                || type instanceof ValueType.Whole
+                || type instanceof ValueType.Literal literal && !literal.isText();
     }
 }

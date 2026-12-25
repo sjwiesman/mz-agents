@@ -322,12 +322,12 @@ public final class Application {
         /**
          * Sets the policy of a decision. It judges the row that the handler got, and not the proposal.
          *
-         * @param policy says what each row takes
+         * @param policy says what each row needs and takes
          * @return this binding
          * @throws IllegalStateException if it is set already or the definition has no limitedBy
          */
         public DecisionBinding<I, O> rules(Policy<I> policy) {
-            if (definition.pools().isEmpty()) {
+            if (!definition.rules().declared()) {
                 throw new IllegalStateException(definition + ": declare limitedBy to bind rules");
             }
             this.policy = once(definition, "rules", this.policy, policy);
@@ -338,7 +338,7 @@ public final class Application {
             if (handler == null) {
                 problems.add(definition + " needs handle");
             }
-            if (policy == null && !definition.pools().isEmpty()) {
+            if (policy == null && definition.rules().declared()) {
                 problems.add(definition + " needs rules");
             }
         }
@@ -569,12 +569,12 @@ public final class Application {
         /**
          * Sets the policy of a request.
          *
-         * @param policy says what each target takes
+         * @param policy says what each target needs and takes
          * @return this binding
          * @throws IllegalStateException if it is set already or the definition has no limitedBy
          */
         public ActionBinding<T, R> rules(Policy<T> policy) {
-            if (definition.pools().isEmpty()) {
+            if (!definition.rules().declared()) {
                 throw new IllegalStateException(definition + ": declare limitedBy to bind rules");
             }
             this.policy = once(definition, "rules", this.policy, policy);
@@ -594,7 +594,7 @@ public final class Application {
             if (undo == null && definition.isUndoable()) {
                 problems.add(definition + " needs undo");
             }
-            if (policy == null && !definition.pools().isEmpty()) {
+            if (policy == null && definition.rules().declared()) {
                 problems.add(definition + " needs rules");
             }
         }

@@ -1,8 +1,5 @@
 package com.materialize.workflows;
 
-import java.util.List;
-import java.util.TreeMap;
-
 /**
  * Decides each row of a view once. The result never changes, even if the row does or goes away. To decide
  * again, use a new key. Use a {@link Workflow} if later changes should revise the result.
@@ -24,8 +21,7 @@ public final class Decision<I, O> implements Definition {
     private final Class<O> output;
     private final ValueType outputType;
     private final Grants grants;
-    private final List<Pool> pools;
-    private final boolean waits;
+    private final RuleSet rules;
 
     private Decision(Builder<I, O> from) {
         name = from.name;
@@ -36,11 +32,7 @@ public final class Decision<I, O> implements Definition {
         output = from.output;
         outputType = ValueType.of(this + ": output", output);
         grants = from.grants.build();
-        pools = List.copyOf(from.pools.values());
-        waits = from.waits;
-        if (waits && pools.isEmpty()) {
-            throw new IllegalArgumentException(this + ": declare limitedBy to wait for room");
-        }
+        rules = from.rules.build();
     }
 
     /**
@@ -78,13 +70,8 @@ public final class Decision<I, O> implements Definition {
         return grants;
     }
 
-    /** The pools that a policy can name. A decision has a policy exactly if it lists a pool. */
-    List<Pool> pools() {
-        return pools;
-    }
-
-    boolean waits() {
-        return waits;
+    RuleSet rules() {
+        return rules;
     }
 
     @Override
@@ -103,14 +90,14 @@ public final class Decision<I, O> implements Definition {
         private final View<I> over;
         private final Class<O> output;
         private final Grants.Builder grants;
-        private final TreeMap<String, Pool> pools = new TreeMap<>(Checks.CODE_POINTS);
-        private boolean waits;
+        private final RuleSet.Builder rules;
 
         private Builder(String name, View<I> over, Class<O> output) {
             this.name = Checks.name("decision", name);
             this.over = over;
             this.output = output;
             this.grants = new Grants.Builder("decision " + name);
+            this.rules = new RuleSet.Builder("decision " + name);
         }
 
         /**
@@ -125,30 +112,41 @@ public final class Decision<I, O> implements Definition {
         }
 
         /**
-         * Declares that the result takes from these pools. Each application then binds
-         * {@link Application.DecisionBinding#rules}, which can name no other pool, and each proposal says
-         * what to publish {@linkplain Proposal#otherwise(Object) otherwise}.
+         * Declares that the result has rules. Each application then binds
+         * {@link Application.DecisionBinding#rules}, which can name only what is listed here, and each
+         * proposal says what to publish {@linkplain Proposal#otherwise(Object) otherwise}. List nothing for
+         * rules that only test constants. Calling this again adds to the list.
          *
-         * @param first a pool
-         * @param more further pools
+         * @param sources each {@link Pool}, {@link Counter} and {@link View} that the rules read or change.
+         *     A view here is only for rules, so list it in reads too if the handler reads it
          * @return this builder
+         * @throws IllegalArgumentException if a source is null or shares its name with a different one
          */
-        public Builder<I, O> limitedBy(Pool first, Pool... more) {
-            Checks.add("decision " + name, pools, first);
-            for (Pool pool : more) {
-                Checks.add("decision " + name, pools, pool);
-            }
+        public Builder<I, O> limitedBy(RuleSource... sources) {
+            rules.limitedBy(sources);
             return this;
         }
 
         /**
-         * Waits in line if a pool is short. By default the other result is published at once. Give the
+         * Says where the decision stands in line while its rules make it wait. It needs
+         * {@link #limitedBy limitedBy}. The default is {@link Place#onArrival}.
+         *
+         * @param place the place in line
+         * @return this builder
+         */
+        public Builder<I, O> place(Place place) {
+            rules.place(place);
+            return this;
+        }
+
+        /**
+         * Waits in line if a pool is short. It needs {@link #limitedBy limitedBy}. By default the other result is published at once. Give the
          * proposal a {@linkplain Proposal#deadline(java.time.Instant) deadline} to limit the wait.
          *
          * @return this builder
          */
         public Builder<I, O> waitForRoom() {
-            waits = true;
+            rules.waitForRoom();
             return this;
         }
 
@@ -156,7 +154,8 @@ public final class Decision<I, O> implements Definition {
          * Checks the options.
          *
          * @return the definition, which later changes to this builder do not affect
-         * @throws IllegalArgumentException if a type has no portable form or it waits without a pool
+         * @throws IllegalArgumentException if a type has no portable form, or it waits or has a place in line
+         *     without limitedBy
          */
         public Decision<I, O> build() {
             return new Decision<>(this);
