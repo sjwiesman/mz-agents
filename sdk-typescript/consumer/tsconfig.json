@@ -11,5 +11,5 @@
     "rootDir": ".",
     "outDir": "build"
   },
-  "files": ["inventory.ts", "types.ts"]
+  "include": ["*.ts", "examples/*.ts"]
 }

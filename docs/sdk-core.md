@@ -199,7 +199,7 @@ The core handles every kind of assignment in the protocol. The hosts expose diff
 - **Only the TypeScript SDK runs on Wasm.** The Python and Java SDKs load native libraries.
 - **The host interface has no compatibility promise.** The core and its host ship together. The versions of the ABI, the artifact and the protocol are independent.
 - **Hosts write some of the text that a model reads.** The core words how a tool ended. The host still describes invalid arguments and names the type of an unexpected exception. These are part of the next request, so another language can ask the model a different question.
-- **Generated declarations come from one builder.** The Python and Java SDKs and the synchronous Python host use the Rust expander for loops, models, sagas and agents. The hosts still register native callbacks for the resulting names. [A test](../sdk-core/tests/test_expansion.py) compares the async SDK’s declarations with a hand-written expansion request and checks that names of finite nested host types do not affect loop settings.
+- **Generated declarations come from one builder.** All three SDKs and the synchronous Python host use the Rust expander for loops, models, sagas and agents. The hosts still register native callbacks for the resulting names. [A test](../sdk-core/tests/test_expansion.py) compares the async SDK’s declarations with a hand-written expansion request and checks that names of finite nested host types do not affect loop settings.
 
 ## Artifact and worker identity
 

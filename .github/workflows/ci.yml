@@ -96,6 +96,16 @@ jobs:
           uv run --locked python -m tests.conformance.embedded.check wasm
           uv run --locked python -m tests.conformance.embedded.mixed --workers java wasm sdk-java/build/tests/shipping.pb
           uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm --async-python sdk-java/build/tests/shipping.pb
+      - name: Share plans, providers and agents across TypeScript and Python
+        env:
+          MZ_SECOND_SDK: typescript
+        run: |
+          eval "$(bash scripts/build_ddir.sh --release)"
+          uv run --locked python -m tests.conformance.embedded.paired
+          uv run --locked python -m tests.conformance.embedded.providers
+          uv run --locked python -m tests.conformance.embedded.live_plans
+          uv run --locked python -m tests.conformance.embedded.live_providers
+          uv run --locked python -m tests.conformance.embedded.agent_workflow
       - name: Verify benchmark workloads and frame counts
         run: |
           bash sdk-core/bench/test.sh --jobs 200 --warmup 100 --rounds 1

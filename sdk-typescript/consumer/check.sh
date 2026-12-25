@@ -17,8 +17,13 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 consumer="$work/consumer"
-mkdir "$consumer"
-cp "$source"/{package.json,tsconfig.json,inventory.ts,types.ts} "$consumer/"
+mkdir -p "$consumer/examples"
+cp "$source"/{package.json,tsconfig.json,inventory.ts,types.ts,offline.ts} "$consumer/"
+
+# Compile the very same examples against the package's public declarations.
+for example in "$sdk"/examples/*.ts; do
+    sed 's|"../src/index.js"|"@materialize/workflows"|g' "$example" > "$consumer/examples/$(basename "$example")"
+done
 
 # The consumer compiles with the versions that the SDK uses.
 version() {
@@ -35,7 +40,12 @@ node_modules/.bin/tsc
 
 # The package loads its own module. A worker that reads this variable fails.
 export MZ_SDK_WASM="$work/missing.wasm"
+for example in shipping holds reminders providers returns advice dispatch; do
+    node "build/examples/$example.js" "$work/$example.pb"
+    test -s "$work/$example.pb"
+done
 node build/inventory.js "$work/inventory.pb"
+node build/offline.js
 test -s "$work/inventory.pb"
 echo "the installed package built the inventory artifact"
 
