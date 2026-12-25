@@ -8,10 +8,12 @@ import inspect
 from functools import wraps
 from typing import Any, Literal, get_type_hints
 
+from mz_sdk_python.protocol import expansion_pb2
 from pydantic import BaseModel, TypeAdapter, create_model
 
 from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, EffectUnknown, View, Workflow
 from mz_workflows.sdk.loops import CallPlan
+from mz_workflows.sdk.schemas import wire
 from mz_workflows.sdk.worker import Ctx, EffectHandle
 
 
@@ -172,6 +174,11 @@ def register_saga(app: App, over: View, actions: tuple[Action, ...]):
             return await saga._finish(inverses)
 
         run.__annotations__ = {**hints, "return": success | Compensated | Blocked}
-        return app._register(Workflow, over, (), commit=(*actions, *inverses.values()))(run)
+        fn = app._register(Workflow, over, (), commit=(*actions, *inverses.values()))(run)
+        value = TypeAdapter(hints["return"])
+        app.sagas[fn.name] = lambda: expansion_pb2.Saga(
+            name=fn.name, over=over.name, value=wire(value), actions=[action.name for action in actions]
+        )
+        return fn
 
     return register

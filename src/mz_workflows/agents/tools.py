@@ -53,6 +53,8 @@ class Tool[B: BaseModel]:
     parameters: type[BaseModel]
     case: type[B] | None
     contextual: bool
+    # The docstring. The spec also says what a proposal means, which the core adds in the artifact.
+    description: str
     uses: tuple[Use, ...] = ()
     maintain: tuple[Action, ...] = ()
     commit: tuple[Action, ...] = ()
@@ -104,10 +106,11 @@ def build_tool(
     parameters = create_model(name, __config__=ConfigDict(extra="forbid"), **fields)
     schema = parameters.model_json_schema()
     schema.pop("title", None)
+    told = description
     if proposes:
-        description += "\n\nThis proposes a change for review. It does not carry it out."
-    spec = ToolSpec(name=name, description=description, parameters=schema)
-    return Tool(name, body, spec, parameters, case, contextual, uses, maintain, commit, proposes)
+        told += "\n\nThis proposes a change for review. It does not carry it out."
+    spec = ToolSpec(name=name, description=told, parameters=schema)
+    return Tool(name, body, spec, parameters, case, contextual, description, uses, maintain, commit, proposes)
 
 
 def scope(app: "App", tool: Tool) -> Function:

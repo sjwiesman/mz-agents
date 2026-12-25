@@ -1,7 +1,7 @@
 """Describe loops, sagas and agents to the core, and compare what it writes with the Python SDK.
 
-The Python SDK registers the same application and gives the reference. The builder writes out every
-definition, so the reference goes through it too before the bytes are compared.
+The async SDK and a hand-written description both use the Rust expander. The comparisons check that
+the SDK translates its declarations correctly. generated.json separately pins the names and grants.
 
     bash scripts/check_sdk_core.sh
 """
@@ -219,6 +219,23 @@ def test_nested_descriptions(expansion, core):
         ],
     )
     same(core, app, request)
+
+
+def test_nested_loop_settings_are_independent_of_host_type_names():
+    class Purchase(BaseModel):
+        sku: str
+        units: int
+
+    def build(item):
+        app = App("basket")
+
+        @app.loop()
+        async def add(ctx: Ctx, i: int, state: list[item], inputs: item) -> Iteration[list[item]]:
+            return Continue([*state, inputs])
+
+        return app.build_artifact()
+
+    assert build(Line) == build(Purchase)
 
 
 def test_an_application_without_descriptions(expansion, core):

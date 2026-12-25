@@ -1,7 +1,8 @@
 """Split an app into what the runtime reads and what a worker runs.
 
 The declarations name everything in the app and describe its values. They have no code and no reference
-to any. The Rust core checks them and gives them one spelling, which is the artifact. The bindings
+to any. The Rust core writes the functions, actions and observables that models, loops, sagas and
+agents stand for. It checks everything and gives it one spelling, which is the artifact. The bindings
 resolve the names in the artifact to functions, handlers and native types, and stay in the SDK.
 """
 
@@ -12,16 +13,15 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from google.protobuf.json_format import MessageToDict
 from mz_sdk_python import _native
-from mz_sdk_python.protocol import host_pb2
+from mz_sdk_python.protocol import expansion_pb2, host_pb2
 from pydantic import TypeAdapter
 
 from mz_workflows.sdk.app import Action, Function, Page, View
 from mz_workflows.sdk.policy import Observable, RuleSet
 from mz_workflows.sdk.rules import Counter, Pool
 from mz_workflows.sdk.schemas import wire
-from mz_workflows_contracts import ContractError, application_pb2 as pb, dumps
+from mz_workflows_contracts import ContractError, application_pb2 as pb
 from mz_workflows_contracts.application import VERSION, Names
 
 if TYPE_CHECKING:
@@ -61,7 +61,7 @@ class Bindings:
 
 def build(app: App) -> Artifact:
     """Build the artifact of what is registered now. A declaration that breaks the contract raises ContractError."""
-    built = _native.build(_declarations(app).SerializeToString(deterministic=True))
+    built = _native.expand(_describe(app).SerializeToString(deterministic=True))
     result = host_pb2.BuildResult.FromString(built)
     if result.error:
         raise ContractError(result.error)
@@ -82,18 +82,33 @@ def bindings(app: App) -> Bindings:
     )
 
 
-def _declarations(app: App) -> pb.Application:
-    """Describe every declaration once, in the order of the source. The core sorts them."""
-    steps = {loop.step.name: loop for loop in app.loops.values()}
-    return pb.Application(
-        version=VERSION,
-        build=app.build,
-        views=_each(app.views, _view),
-        functions=_each(app.functions, lambda fn: _function(fn, steps.get(fn.name))),
-        actions=_each(app.actions, _action),
-        observables=_each(app.observables, _observable),
-        pools=_each(app.pools, lambda pool: _pool(pool, app.samplers.get(pool.name))),
-        counters=_each(app.counters, _counter),
+def _describe(app: App) -> expansion_pb2.Expansion:
+    """Describe every declaration once, in the order of the source. The core sorts them.
+
+    An app also registers what a worker runs for a model, a loop, a saga or an agent. The core writes
+    the declarations of those, so they are left out here. It also writes the loop of an agent.
+    """
+    loops = {name: loop for name, loop in app.loops.items() if name not in app.agents}
+    steps = [part.name for loop in app.loops.values() for part in (loop.step, loop.split)]
+    written = {*app.sagas, *app.agents, *steps}
+    functions = {name: fn for name, fn in app.functions.items() if name not in written}
+    actions = {name: action for name, action in app.actions.items() if not action.inverse_of}
+    observables = {name: observable for name, observable in app.observables.items() if name not in app.models}
+    return expansion_pb2.Expansion(
+        application=pb.Application(
+            version=VERSION,
+            build=app.build,
+            views=_each(app.views, _view),
+            functions=_each(functions, _function),
+            actions=_each(actions, _action),
+            observables=_each(observables, _observable),
+            pools=_each(app.pools, lambda pool: _pool(pool, app.samplers.get(pool.name))),
+            counters=_each(app.counters, _counter),
+        ),
+        models=_each(app.models, _model),
+        loops=_each(loops, _loop),
+        sagas=_each(app.sagas, lambda describe: describe()),
+        agents=_each(app.agents, lambda describe: describe()),
     )
 
 
@@ -123,7 +138,7 @@ def _view(view: View) -> pb.View:
     )
 
 
-def _function(fn: Function, loop: Loop | None) -> pb.Function:
+def _function(fn: Function) -> pb.Function:
     compute = workflow = decision = None
     if fn.driver is None:
         compute = pb.Compute(args=wire(fn.args))
@@ -136,33 +151,43 @@ def _function(fn: Function, loop: Loop | None) -> pb.Function:
         )
     else:
         workflow = pb.Workflow(over=fn.driver.name)
+    grants = _grants(fn)
     return pb.Function(
         name=fn.name,
         compute=compute,
         workflow=workflow,
         decision=decision,
         result=wire(fn.result),
+        views=grants.views,
+        outputs=grants.outputs,
+        calls=grants.calls,
+        observes=grants.observes,
+        maintain=grants.maintain,
+        commit=grants.commit,
+    )
+
+
+def _loop(loop: Loop) -> expansion_pb2.Loop:
+    """The grants are those of one step. The core derives the grants of a range from them."""
+    return expansion_pb2.Loop(
+        name=loop.name, state=wire(loop.state), inputs=wire(loop.inputs), grants=_grants(loop.step)
+    )
+
+
+def _grants(fn: Function) -> expansion_pb2.Grants:
+    return expansion_pb2.Grants(
         views=_names(source for source in fn.reads if isinstance(source, View)),
         outputs=_names(source for source in fn.reads if isinstance(source, Function)),
         calls=_names(fn.calls),
         observes=_names(fn.observes),
         maintain=_names(fn.maintained),
         commit=_names(fn.committed),
-        settings=_settings(loop) if loop else None,
     )
 
 
-def _settings(loop: Loop) -> str:
-    """A step takes its state and inputs as text, so its arguments do not say what the text holds."""
-    state, inputs = (MessageToDict(wire(of), preserving_proto_field_name=True) for of in (loop.state, loop.inputs))
-    return dumps({"state": state, "inputs": inputs, "body": getattr(loop.body, "signature", None)})
-
-
 def _action(action: Action) -> pb.Action:
-    provider = allocation = inverse = None
-    if action.inverse_of:
-        inverse = pb.Inverse(action=action.inverse_of.name)
-    elif action.local:
+    provider = allocation = None
+    if action.local:
         applied_by = action.applied_by.name if action.applied_by else None
         allocation = pb.Allocation(applied_by=applied_by, rules=_rules(action.rules))
     else:
@@ -181,7 +206,6 @@ def _action(action: Action) -> pb.Action:
         identity=action.identity,
         provider=provider,
         allocation=allocation,
-        inverse=inverse,
     )
 
 
@@ -194,6 +218,12 @@ def _observable(observable: Observable) -> pb.Observable:
         timeout_ms=observable.timeout_ms,
         ttl_ms=observable.ttl_ms,
         rules=_rules(observable.rules),
+    )
+
+
+def _model(model: Observable) -> expansion_pb2.Model:
+    return expansion_pb2.Model(
+        name=model.name, version=model.version, timeout_ms=model.timeout_ms, rules=_rules(model.rules)
     )
 
 

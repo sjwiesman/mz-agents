@@ -178,6 +178,7 @@ def register_model(
         def limit(request: Request) -> Iterable[Rule]:
             return rules(Turn(request.account, request.agent, adapter.bound(request)))
 
-    model = app.observable(version=adapter.version, timeout=timeout, rules=limit, place=place)(ask)
+    model = cast(Model, app.observable(version=adapter.version, timeout=timeout, rules=limit, place=place)(ask))
     model.start = adapter.start
-    return cast(Model, model)
+    app.models[name] = model
+    return model

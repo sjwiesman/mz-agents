@@ -30,6 +30,8 @@ from mz_workflows_contracts import identify, values
 from mz_workflows_contracts.protocol.session import ProtocolError
 
 if TYPE_CHECKING:
+    from mz_sdk_python.protocol import expansion_pb2
+
     from mz_workflows.agents import Adapter, Agent, Limits, Model, Run, Tool, Turn
     from mz_workflows.sdk.export import Bindings
     from mz_workflows.sdk.loops import Iteration, Loop
@@ -454,6 +456,10 @@ class App:
         self.actions: dict[str, Action] = {}
         self.observables: dict[str, Observable] = {}
         self.loops: dict[str, Loop] = {}
+        # The core writes what these stand for into the artifact. A worker finds the same names above.
+        self.models: dict[str, Model] = {}
+        self.sagas: dict[str, Callable[[], expansion_pb2.Saga]] = {}
+        self.agents: dict[str, Callable[[], expansion_pb2.Agent]] = {}
 
     def view[M: BaseModel](self, name: str, key: str, model: type[M], *, readiness: str | None = None) -> View[M]:
         """Declare a table or view of the database that workflows can read.

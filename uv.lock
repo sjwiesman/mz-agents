@@ -777,7 +777,6 @@ dependencies = [
     { name = "greenlet" },
     { name = "mz-sdk-python" },
     { name = "mz-workflows-contracts" },
-    { name = "protobuf" },
     { name = "pydantic" },
     { name = "websockets" },
 ]
@@ -808,7 +807,6 @@ requires-dist = [
     { name = "mz-sdk-python", editable = "sdk-core/python" },
     { name = "mz-workflows-contracts", editable = "packages/contracts" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=2,<3" },
-    { name = "protobuf", specifier = ">=7.35.1" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "websockets", specifier = ">=15.0" },
 ]

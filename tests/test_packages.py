@@ -27,7 +27,6 @@ PACKAGES = {
             "mz-sdk-python",
             "mz-workflows-contracts",
             "openai",
-            "protobuf",
             "pydantic",
             "websockets",
         },

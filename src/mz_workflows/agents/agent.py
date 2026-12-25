@@ -7,10 +7,11 @@ tools and converts their values.
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from functools import cached_property
+from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, cast
 
 from mz_sdk_python.planning import Plan, PlanError
+from mz_sdk_python.protocol import expansion_pb2
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from mz_workflows.agents.model import Model, Request, Stopped
@@ -19,6 +20,7 @@ from mz_workflows.agents.tools import Tool, ToolError, content, explain, failure
 from mz_workflows.sdk.app import Action, Compute, View, Workflow, encode
 from mz_workflows.sdk.loops import Continue, Iteration, Stop, build
 from mz_workflows.sdk.policy import ObservationFailed
+from mz_workflows.sdk.schemas import wire
 from mz_workflows.sdk.worker import Ctx
 from mz_workflows_contracts import dumps
 from mz_workflows_contracts.application_pb2 import Function
@@ -120,25 +122,32 @@ class Steps:
     def answers(self) -> TypeAdapter[BaseModel]:
         return TypeAdapter(self.output)
 
-    @cached_property
-    def permissions(self) -> dict[str, dict[str, Any]]:
-        """What each tool may use and propose. The order in which a tool lists its grants does not matter."""
-        return {
-            tool.name: {
-                "proposes": tool.proposes.name if tool.proposes else None,
-                **{grant: sorted(set(getattr(self.scopes[tool.name], grant))) for grant in GRANTS},
-            }
-            for tool in self.tools
-        }
+    def describe(self, over: View | None, maintain: Sequence[Action], commit: Sequence[Action]) -> expansion_pb2.Agent:
+        """What the runtime and its workers must agree on. The core writes the functions of the agent from it."""
+        return expansion_pb2.Agent(
+            name=self.name,
+            over=over.name if over else None,
+            case=None if over else wire(TypeAdapter(self.case)),
+            model=self.model.name,
+            instructions=self.instructions,
+            output=wire(self.answers),
+            output_json_schema=dumps(self.schema),
+            tools=[self.permit(tool) for tool in self.tools],
+            maintain=[action.name for action in maintain],
+            commit=[action.name for action in commit],
+            limits=expansion_pb2.Limits(**asdict(self.limits)),
+        )
 
-    @cached_property
-    def signature(self) -> list:
-        """What the runtime and its workers must agree on.
-
-        The function of the step has the grants of all tools together, so they are listed here by tool.
-        """
-        limits = asdict(self.limits)
-        return [self.model.name, self.instructions, self.specs, self.schema, limits, self.permissions]
+    def permit(self, tool: Tool) -> expansion_pb2.Tool:
+        """What the model sees of a tool, and what the tool may use or propose."""
+        allowed = self.scopes[tool.name]
+        return expansion_pb2.Tool(
+            name=tool.name,
+            description=tool.description,
+            parameters_json_schema=dumps(tool.spec.parameters),
+            grants=expansion_pb2.Grants(**{grant: getattr(allowed, grant) for grant in GRANTS}),
+            proposes=tool.proposes.name if tool.proposes else None,
+        )
 
     async def __call__(self, ctx: Ctx, i: int, state: State, inputs: Inputs) -> Iteration[State]:
         case = self.case.model_validate_json(inputs.case, strict=True)
@@ -268,10 +277,12 @@ def register_agent(
 
         follow.__name__ = name
         follow.__annotations__ = {"row": subject, "return": result}
-        return app._register(Workflow, over, [loop], tuple(maintain), tuple(commit))(follow)
-
-    if maintain or commit:
-        raise ValueError("list the actions of an agent with case= on the workflow that runs it")
-    run.__name__ = name
-    run.__annotations__ = {"row": subject, "question": str, "return": result}
-    return cast(Agent, app._register(Agent, None, [loop], holds, commits)(run))
+        agent = app._register(Workflow, over, [loop], tuple(maintain), tuple(commit))(follow)
+    else:
+        if maintain or commit:
+            raise ValueError("list the actions of an agent with case= on the workflow that runs it")
+        run.__name__ = name
+        run.__annotations__ = {"row": subject, "question": str, "return": result}
+        agent = cast(Agent, app._register(Agent, None, [loop], holds, commits)(run))
+    app.agents[name] = partial(steps.describe, over, tuple(maintain), tuple(commit))
+    return agent
