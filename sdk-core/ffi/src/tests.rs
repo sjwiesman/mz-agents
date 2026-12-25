@@ -8,6 +8,8 @@ use std::rc::Rc;
 use super::memory::{mz_alloc, mz_dealloc};
 use super::*;
 
+mod replay;
+
 /// Stands in for a session. It answers with the input that it got and counts its drops.
 struct Probe {
     drops: Rc<Cell<u32>>,
