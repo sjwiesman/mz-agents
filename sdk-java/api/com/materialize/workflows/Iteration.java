@@ -1,9 +1,8 @@
 package com.materialize.workflows;
 
-import java.util.Objects;
-
 /**
- * What one step of a {@link Loop} returns.
+ * What one step of a {@link Loop} returns. The state is null only if its type is {@code Void} or
+ * {@code Object}.
  *
  * {@snippet :
  * return left == 0 ? Iteration.stop(crates) : Iteration.next(crates + 1);
@@ -25,12 +24,7 @@ public sealed interface Iteration<S> {
      * @param state what the next step gets
      * @param <S> the state
      */
-    record Next<S>(S state) implements Iteration<S> {
-        /** Checks that there is a state. */
-        public Next {
-            Objects.requireNonNull(state, "state");
-        }
-    }
+    record Next<S>(S state) implements Iteration<S> {}
 
     /**
      * Ends the loop.
@@ -38,12 +32,7 @@ public sealed interface Iteration<S> {
      * @param state what {@link WorkflowContext#loop} returns
      * @param <S> the state
      */
-    record Stop<S>(S state) implements Iteration<S> {
-        /** Checks that there is a state. */
-        public Stop {
-            Objects.requireNonNull(state, "state");
-        }
-    }
+    record Stop<S>(S state) implements Iteration<S> {}
 
     /**
      * Goes on with the next step.

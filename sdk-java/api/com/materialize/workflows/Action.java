@@ -3,7 +3,8 @@ package com.materialize.workflows;
 import java.time.Duration;
 
 /**
- * A change to an outside service that a workflow can ask for.
+ * A change that a workflow can ask for. An outside service makes it, or the runtime does if it is an
+ * {@linkplain #allocation(String, Class) allocation}.
  *
  * {@snippet :
  * public static final Action<Payment, PaymentReceipt> CHARGE =
@@ -30,6 +31,9 @@ public final class Action<T, R> implements Definition {
     private final long lookupMillis;
     private final boolean compensable;
     private final boolean undoable;
+    private final boolean updatable;
+    private final boolean allocation;
+    private final Action<T, ?> appliedBy;
     private final RuleSet rules;
 
     private Action(Builder<T, R> from) {
@@ -38,16 +42,44 @@ public final class Action<T, R> implements Definition {
         receipt = from.receipt;
         targetType = ValueType.of(this + ": target", target);
         receiptType = ValueType.of(this + ": receipt", receipt);
-        key = from.key;
-        if (key == null) {
-            throw new IllegalArgumentException(this + ": a key is required");
-        }
-        key.check(toString(), targetType);
+        key = checked("action " + name, from.key, targetType);
         timeoutMillis = from.timeoutMillis;
         lookupMillis = from.lookupMillis;
         compensable = from.compensable;
         undoable = from.undoable;
+        updatable = from.updatable;
+        allocation = false;
+        appliedBy = null;
         rules = from.rules.build();
+    }
+
+    /** The receipt of an allocation is its target, so both classes are the same. */
+    private Action(AllocationBuilder<T> from, Class<R> receipt) {
+        name = from.name;
+        target = from.target;
+        this.receipt = receipt;
+        targetType = ValueType.of(this + ": target", target);
+        receiptType = targetType;
+        appliedBy = from.appliedBy;
+        if (appliedBy != null && from.key != null) {
+            throw new IllegalArgumentException(this + ": it has the key of " + appliedBy + ", so leave out its own");
+        }
+        key = checked("action " + name, appliedBy == null ? from.key : appliedBy.key, targetType);
+        timeoutMillis = 0;
+        lookupMillis = 0;
+        compensable = false;
+        undoable = true;
+        updatable = false;
+        allocation = true;
+        rules = from.rules.build();
+    }
+
+    private static Key checked(String where, Key key, ValueType target) {
+        if (key == null) {
+            throw new IllegalArgumentException(where + ": a key is required");
+        }
+        key.check(where, target);
+        return key;
     }
 
     /**
@@ -63,6 +95,36 @@ public final class Action<T, R> implements Definition {
      */
     public static <T, R> Builder<T, R> builder(String name, Class<T> target, Class<R> receipt) {
         return new Builder<>(name, target, receipt);
+    }
+
+    /**
+     * Starts the definition of something that the runtime sets aside itself, such as stock, a seat or credit.
+     * Use it when nothing outside has to change.
+     *
+     * {@snippet :
+     * static final Action<Cart, Cart> RESERVE = Action.allocation("reserve", Cart.class)
+     *         .key(Key.field("id"))
+     *         .limitedBy(STOCK, CREDIT)
+     *         .build();
+     * }
+     *
+     * <p>Its rules say what it takes. All of that is taken together, or nothing is. A workflow holds it with
+     * {@link WorkflowContext#maintain} or keeps it with {@link WorkflowContext#commit}, like any action. The
+     * receipt is the target. Each application binds {@link Application.ActionBinding#rules} and no other
+     * handler.
+     *
+     * <p>It keeps what it takes, so its rules cannot use a reusable pool, a pool with a window,
+     * {@link Pool#add(String, long)}, {@link Pool#estimate} or an {@code otherwise}. If it depends on another
+     * hold, take both in one allocation, because the other one could end first.
+     *
+     * @param name the portable name
+     * @param target a public record or a scalar with only what is set aside. If it is the whole row, an edit
+     *     to a note makes it a different request
+     * @param <T> the target
+     * @return a builder
+     */
+    public static <T> AllocationBuilder<T> allocation(String name, Class<T> target) {
+        return new AllocationBuilder<>(name, target);
     }
 
     @Override
@@ -104,9 +166,24 @@ public final class Action<T, R> implements Definition {
         return compensable;
     }
 
-    /** Whether a workflow can hold it and give it back. */
+    /** Whether a workflow can hold it and give it back. The runtime does that itself for an allocation. */
     boolean isUndoable() {
         return undoable;
+    }
+
+    /** Whether a hold can change to another target with the same key. */
+    boolean isUpdatable() {
+        return updatable;
+    }
+
+    /** Whether the runtime carries it out itself, so that it only has a policy. */
+    boolean isAllocation() {
+        return allocation;
+    }
+
+    /** The action that uses up what this allocation sets aside, or null. */
+    Action<T, ?> appliedBy() {
+        return appliedBy;
     }
 
     RuleSet rules() {
@@ -116,6 +193,104 @@ public final class Action<T, R> implements Definition {
     @Override
     public String toString() {
         return "action " + name;
+    }
+
+    /**
+     * Collects the options of an allocation.
+     *
+     * @param <T> the target, which is also the receipt
+     */
+    public static final class AllocationBuilder<T> {
+        private final String name;
+        private final Class<T> target;
+        private final RuleSet.Builder rules;
+        private Key key;
+        private Action<T, ?> appliedBy;
+
+        private AllocationBuilder(String name, Class<T> target) {
+            this.name = Checks.name("action", name);
+            this.target = target;
+            this.rules = new RuleSet.Builder("action " + name);
+            // An allocation is nothing but its rules, so every application binds them.
+            rules.limitedBy();
+        }
+
+        /**
+         * Says which part of the target names what is set aside. It is required, except with
+         * {@link #appliedBy(Action) appliedBy}. To let a workflow try several places in turn, use a key for each, as
+         * in {@code Key.fields("load", "dock")}.
+         *
+         * @param key the key, which every request for the same thing shares
+         * @return this builder
+         */
+        public AllocationBuilder<T> key(Key key) {
+            this.key = key;
+            return this;
+        }
+
+        /**
+         * Names the action that uses up what is set aside, for stock that a provider counts. The allocation
+         * has the key of that action, and a workflow asks for the allocation first.
+         *
+         * @param action an action that is not updatable, undoable or compensable. It applies no other
+         *     allocation
+         * @return this builder
+         * @throws IllegalArgumentException if the action is null
+         */
+        public AllocationBuilder<T> appliedBy(Action<T, ?> action) {
+            if (action == null) {
+                throw new IllegalArgumentException(
+                        "action " + name + ": an action is required. Is a constant used before it is set?");
+            }
+            appliedBy = action;
+            return this;
+        }
+
+        /**
+         * Lists what the rules can name. Calling this again adds to the list.
+         *
+         * @param sources each {@link Pool}, {@link Counter} and {@link View} that the rules read or change
+         * @return this builder
+         * @throws IllegalArgumentException if a source is null or shares its name with a different one
+         */
+        public AllocationBuilder<T> limitedBy(RuleSource... sources) {
+            rules.limitedBy(sources);
+            return this;
+        }
+
+        /**
+         * Waits in line if a pool is short. By default the request is refused. A refused hold is tried again
+         * when the numbers change, but keeps no place in line.
+         *
+         * @return this builder
+         */
+        public AllocationBuilder<T> waitForRoom() {
+            rules.waitForRoom();
+            return this;
+        }
+
+        /**
+         * Says where a request stands in line while its rules make it wait. The default is
+         * {@link Place#onArrival}.
+         *
+         * @param place the place in line
+         * @return this builder
+         */
+        public AllocationBuilder<T> place(Place place) {
+            rules.place(place);
+            return this;
+        }
+
+        /**
+         * Checks the options.
+         *
+         * @return the definition, which later changes to this builder do not affect
+         * @throws IllegalArgumentException if the target has no portable form, the key is missing or does not
+         *     fit, or there is a key besides that of the action that applies it
+         */
+        public Action<T, T> build() {
+            return new Action<>(this, target);
+        }
     }
 
     /**
@@ -134,6 +309,7 @@ public final class Action<T, R> implements Definition {
         private long lookupMillis;
         private boolean compensable;
         private boolean undoable;
+        private boolean updatable;
 
         private Builder(String name, Class<T> target, Class<R> receipt) {
             this.name = Checks.name("action", name);
@@ -196,6 +372,18 @@ public final class Action<T, R> implements Definition {
          */
         public Builder<T, R> undoable() {
             undoable = true;
+            return this;
+        }
+
+        /**
+         * Declares that a hold can change when its target does and its key does not. Each application then
+         * binds {@link Application.ActionBinding#update}. Without it a workflow that asks for another target
+         * waits, and the old hold stays.
+         *
+         * @return this builder
+         */
+        public Builder<T, R> updatable() {
+            updatable = true;
             return this;
         }
 

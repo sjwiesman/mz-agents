@@ -49,6 +49,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import mz_workflows_contracts.ApplicationOuterClass;
 
@@ -86,6 +88,10 @@ final class Session {
     private final Transport transport;
     private final BooleanSupplier cancelled;
     private final UnaryOperator<byte[]> planner;
+
+    /** How many nested calls one assignment can run before a gap. Null leaves the number to the core. */
+    private final Integer callBudget;
+
     private Thread owner;
 
     /** Has one thread for each run of an action handler. */
@@ -100,7 +106,12 @@ final class Session {
     /** Another thread cancels by making {@code cancelled} true and then interrupting the thread of this session. */
     Session(Application app, Core core, Transport transport, BooleanSupplier cancelled) {
         // A lambda loads the native core only once something has to be planned.
-        this(app, core, transport, cancelled, request -> NativeCore.plan(request));
+        this(app, core, transport, cancelled, request -> NativeCore.plan(request), null);
+    }
+
+    /** Gives every assignment a budget of 0 to 1024 nested calls. */
+    Session(Application app, Core core, Transport transport, BooleanSupplier cancelled, int callBudget) {
+        this(app, core, transport, cancelled, request -> NativeCore.plan(request), callBudget);
     }
 
     /** Uses another planner. It takes and returns the JSON of {@link Plan}. */
@@ -110,11 +121,22 @@ final class Session {
             Transport transport,
             BooleanSupplier cancelled,
             UnaryOperator<byte[]> planner) {
+        this(app, core, transport, cancelled, planner, null);
+    }
+
+    private Session(
+            Application app,
+            Core core,
+            Transport transport,
+            BooleanSupplier cancelled,
+            UnaryOperator<byte[]> planner,
+            Integer callBudget) {
         this.app = app;
         this.core = core;
         this.transport = transport;
         this.cancelled = cancelled;
         this.planner = planner;
+        this.callBudget = callBudget;
     }
 
     /**
@@ -136,7 +158,9 @@ final class Session {
                         if (frame == null) {
                             throw end(Abort.Reason.REASON_CANCELLED, null);
                         }
-                        yield step(frame(frame));
+                        yield step(callBudget == null
+                                ? frame(frame)
+                                : frame(frame).toBuilder().setCallBudget(callBudget).build());
                     }
                     case RUN -> invoke(output.getRun());
                     case PROVIDER -> provide(output.getProvider());
@@ -253,7 +277,7 @@ final class Session {
     }
 
     private <I, O> Input propose(Run run, Reader context, Callbacks.Decider<I, O> decision) {
-        Proposal<O> proposal = decision.handler().decide(context, Json.read(run.getArgs(), decision.subject()));
+        Proposal<O> proposal = decision.handler().decide(context, decision.subject(run.getArgs()));
         Class<O> type = decision.definition().output();
         var end = Decide.newBuilder().setToken(run.getToken()).setResult(Json.write(proposal.result(), type));
         proposal.otherwise().ifPresent(other -> end.setOtherwise(Json.write(other, type)));
@@ -307,11 +331,13 @@ final class Session {
 
     /** Evaluates the policy for a request that the suspended callback has declared. */
     private Output authorize(RunPolicy run) {
-        Callbacks.Provider<?, ?> provider = app.callbacks().actions().get(run.getName());
-        if (run.getObservation() || run.getDecision() || provider == null || provider.policy() == null) {
+        Callbacks.Ruled<?> ruled = run.getObservation()
+                ? app.callbacks().observers().get(run.getName())
+                : app.callbacks().actions().get(run.getName());
+        if (run.getDecision() || ruled == null || ruled.policy() == null) {
             throw unbound("policy for " + run.getName());
         }
-        return evaluate(run, provider);
+        return evaluate(run, ruled);
     }
 
     /** Runs a policy on a fresh decoding, whatever a callback did to its own objects. */
@@ -334,13 +360,17 @@ final class Session {
     }
 
     private static <T> ByteString rules(Callbacks.Ruled<T> ruled, String payload) {
-        return Export.rules(ruled.rules(Json.read(payload, ruled.subject()))).toByteString();
+        return Export.rules(ruled.rules(ruled.subject(payload))).toByteString();
     }
 
-    /** Code that does I/O, and how to write what it returns as JSON. */
-    private record Service<R>(String what, Callable<R> handler, Function<R, String> write) {}
+    /** Code that does I/O, which refusals it can answer with, and how to write what it returns as JSON. */
+    private record Service<R>(
+            String what,
+            Callable<Measured<R>> handler,
+            Predicate<EffectRefusedException> refusal,
+            Function<R, String> write) {}
 
-    /** Runs the code behind a model or an action and reports how it ended. The core decides what that means. */
+    /** Runs the code behind a question or an action and reports how it ended. The core decides what that means. */
     private Output provide(RunProvider run) {
         return step(Input.newBuilder().setProviderResult(perform(run, service(run))).build());
     }
@@ -348,17 +378,11 @@ final class Session {
     private Service<?> service(RunProvider run) {
         String name = run.getName();
         if (run.getKind() == RunProvider.Kind.OBSERVE) {
-            ModelHandler model = app.callbacks().models().get(name);
-            if (model == null) {
-                throw unbound("model " + name);
+            Callbacks.Observer<?, ?, ?> observer = app.callbacks().observers().get(name);
+            if (observer == null) {
+                throw unbound("observable or model " + name);
             }
-            ModelRequest request;
-            try {
-                request = ModelRequest.read(run.getArgs());
-            } catch (RuntimeException unreadable) {
-                throw failed("the request to model " + name, unreadable);
-            }
-            return new Service<ModelReply>("model " + name, () -> model.reply(request), reply -> reply.write(planner));
+            return question(run, observer);
         }
         Callbacks.Provider<?, ?> provider = app.callbacks().actions().get(name);
         if (provider != null) {
@@ -366,11 +390,32 @@ final class Session {
         }
         if (name.endsWith(COMPENSATE)) {
             provider = app.callbacks().actions().get(name.substring(0, name.length() - COMPENSATE.length()));
-            if (provider != null && provider.compensate() != null) {
+            if (provider != null && provider.reversal() != null) {
                 return reversal(run, provider);
             }
         }
         throw unbound("action " + name);
+    }
+
+    private <I, R> Service<R> question(RunProvider run, Callbacks.Observer<I, ?, R> observer) {
+        String what = observer.definition().toString();
+        I question = decode("the request to " + what, () -> observer.question(run.getArgs()));
+        return new Service<>(
+                what, () -> observer.answer(question), observer::isAnswer, answer -> observer.write(answer, planner));
+    }
+
+    /** Reads what a handler gets. A failure here ends the session, because no handler has started. */
+    private <V> V decode(String what, Supplier<V> value) {
+        try {
+            return value.get();
+        } catch (RuntimeException unreadable) {
+            throw failed(what, unreadable);
+        }
+    }
+
+    /** A failed observation inside the handler of an action does not say that the action did nothing. */
+    private static boolean isRefusal(EffectRefusedException refused) {
+        return !(refused instanceof ObservationFailedException);
     }
 
     /** The core adds this to the name of an action for the action that reverses it. */
@@ -379,79 +424,75 @@ final class Session {
     /** Its target has the target and the receipt of the original action, both as text. */
     private <T, R> Service<?> reversal(RunProvider run, Callbacks.Provider<T, R> provider) {
         Action<T, R> action = provider.definition();
-        R receipt;
-        ActionContext request;
-        try {
-            var acquired = Json.members(run.getTarget());
-            receipt = Json.read(Json.text(acquired.get("receipt")), action.receipt());
-            String key = PortableValues.identify(
-                    Json.text(acquired.get("target")), Schemas.schema(action.targetType()), action.key().identity());
-            request = new ActionContext(run.getOperation(), run.getOwner(), key);
-        } catch (RuntimeException unreadable) {
-            throw failed("the reversal of " + action, unreadable);
-        }
-        return new Service<Void>(
-                "the reversal of " + action,
-                () -> {
-                    provider.compensate().handle(request, receipt);
-                    return null;
-                },
-                _ -> "null");
+        String what = "the reversal of " + action;
+        var acquired = decode(what, () -> Json.members(run.getTarget()));
+        R receipt = decode(what, () -> Json.read(Json.text(acquired.get("receipt")), action.receipt()));
+        String key = decode(what, () -> PortableValues.identify(
+                Json.text(acquired.get("target")), Schemas.schema(action.targetType()), action.key().identity()));
+        return reversing(what, provider.reversal(), request(run, key), receipt);
     }
 
-    /** Ends a hold. The core gives its receipt and no target, and expects null. */
+    /** Ends a hold. The core gives its receipt and no target. */
     private <R> Service<?> undo(RunProvider run, Callbacks.Provider<?, R> provider) {
         UndoHandler<R> handler = provider.undo();
         if (handler == null) {
             throw unbound("UNDO handler for " + run.getName());
         }
         String what = "the undo of " + provider.definition();
-        R receipt;
-        try {
-            receipt = Json.read(run.getReceipt(), provider.definition().receipt());
-        } catch (RuntimeException unreadable) {
-            throw failed(what, unreadable);
-        }
-        var request = new ActionContext(run.getOperation(), run.getOwner(), run.getKey());
-        return new Service<Void>(
+        R receipt = decode(what, () -> Json.read(run.getReceipt(), provider.definition().receipt()));
+        return reversing(what, handler::handle, request(run, run.getKey()), receipt);
+    }
+
+    /** Code without a result, for which the core expects null. */
+    private static <R> Service<Void> reversing(
+            String what, CompensationHandler<R> handler, ActionContext request, R receipt) {
+        return new Service<>(
                 what,
                 () -> {
                     handler.handle(request, receipt);
-                    return null;
+                    return Measured.unreported(null);
                 },
+                Session::isRefusal,
                 _ -> "null");
     }
 
+    private static ActionContext request(RunProvider run, String key) {
+        return new ActionContext(run.getOperation(), run.getOwner(), key);
+    }
+
     private <T, R> Service<R> change(RunProvider run, Callbacks.Provider<T, R> provider) {
-        ActionHandler<T, R> handler = switch (run.getKind()) {
-            case APPLY -> provider.apply();
+        Object handler = switch (run.getKind()) {
+            case APPLY -> provider.create();
+            case UPDATE -> provider.update();
             case LOOKUP -> provider.lookup();
             default -> null;
         };
         if (handler == null) {
             throw unbound(run.getKind() + " handler for " + run.getName());
         }
-        T target;
-        try {
-            target = Json.read(run.getTarget(), provider.definition().target());
-        } catch (RuntimeException unreadable) {
-            // The handler has not started, so the outcome is not unknown.
-            throw failed("the target of action " + run.getName(), unreadable);
-        }
-        var request = new ActionContext(run.getOperation(), run.getOwner(), run.getKey());
+        Action<T, R> action = provider.definition();
+        T target = decode("the target of " + action, () -> Json.read(run.getTarget(), action.target()));
+        var request = request(run, run.getKey());
+        Callable<Measured<R>> call = switch (run.getKind()) {
+            case UPDATE -> {
+                R receipt = decode("the receipt of " + action, () -> Json.read(run.getReceipt(), action.receipt()));
+                yield () -> provider.update().handle(request, receipt, target);
+            }
+            // The usage was settled with the call that this asks about.
+            case LOOKUP -> () -> Measured.unreported(provider.lookup().handle(request, target));
+            default -> () -> provider.create().handle(request, target);
+        };
         return new Service<>(
-                "action " + run.getName(),
-                () -> handler.handle(request, target),
-                receipt -> Json.write(receipt, provider.definition().receipt()));
+                action.toString(), call, Session::isRefusal, receipt -> Json.write(receipt, action.receipt()));
     }
 
     private <R> ProviderResult.Builder perform(RunProvider run, Service<R> service) {
         var event = ProviderResult.newBuilder().setToken(run.getToken());
-        Future<R> pending = handlers.submit(() -> {
+        Future<Measured<R>> pending = handlers.submit(() -> {
             SERVED.set(owner);
             return service.handler().call();
         });
-        R result;
+        Measured<R> result;
         try {
             result = pending.get(run.getTimeoutMs(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException late) {
@@ -462,8 +503,11 @@ final class Session {
             throw interrupted(interrupted);
         } catch (ExecutionException ended) {
             return switch (ended.getCause()) {
-                case EffectRefusedException refused -> event.setRefusal(reason(refused));
+                case EffectRefusedException refused when service.refusal().test(refused) ->
+                    event.setRefusal(reason(refused));
+                case RetryableException passing -> event.setRetryable(reason(passing));
                 case EffectUnknownException unknown -> event.setUnknown(reason(unknown));
+                case TimeoutException _ -> event.setTimedOut(true);
                 case Throwable other -> {
                     // The message could hold anything, so only the log gets it.
                     LOG.log(System.Logger.Level.WARNING, "the handler of " + service.what() + " failed", other);
@@ -472,7 +516,9 @@ final class Session {
             };
         }
         try {
-            return event.setReturned(service.write().apply(result));
+            // The usage counts even if the value is invalid.
+            result.units().ifPresent(event::setUsage);
+            return event.setReturned(service.write().apply(result.value()));
         } catch (RuntimeException invalid) {
             LOG.log(System.Logger.Level.WARNING, service.what() + " returned an invalid result", invalid);
             return event.setInvalid(true);
@@ -623,14 +669,42 @@ final class Session {
 
         @Override
         public <R> Optional<R> read(View<R> view, String key) {
-            usable();
-            declared(view);
-            if (!Checks.unicode(key)) {
-                throw new IllegalArgumentException(view + ": a key is valid Unicode");
+            return read(view, view.name(), key, view.row());
+        }
+
+        @Override
+        public <R> Optional<R> read(Decision<?, R> decision, String key) {
+            if (decision.page() != null) {
+                throw new IllegalArgumentException(decision + ": it settles a page, so use readItem");
             }
-            var read = Read.newBuilder().setToken(token).setSource(view.name()).setKey(key);
+            return read(decision, output(decision), key, decision.output());
+        }
+
+        @Override
+        @SuppressWarnings("unchecked") // The components of an R[] have the class of R.
+        public <R> Optional<R> readItem(Decision<?, R[]> decision, String key) {
+            if (decision.page() == null) {
+                throw new IllegalArgumentException(decision + ": it settles no page, so use read");
+            }
+            var item = (Class<R>) decision.output().getComponentType();
+            return read(decision, output(decision), key, item);
+        }
+
+        /** The core tells the result of a function from a view by this prefix. */
+        static String output(Definition function) {
+            return "@" + function.name();
+        }
+
+        /** Reads a row or a result. One that is null looks like one that is not there. */
+        final <R> Optional<R> read(Definition from, String source, String key, Class<R> type) {
+            usable();
+            declared(from);
+            if (!Checks.unicode(key)) {
+                throw new IllegalArgumentException(from + ": a key is valid Unicode");
+            }
+            var read = Read.newBuilder().setToken(token).setSource(source).setKey(key);
             Resume answer = request(this, Input.newBuilder().setRead(read).build());
-            return answer.hasValue() ? Optional.of(Json.read(answer.getValue(), view.row())) : Optional.empty();
+            return answer.hasValue() ? Optional.ofNullable(Json.read(answer.getValue(), type)) : Optional.empty();
         }
     }
 
@@ -641,8 +715,21 @@ final class Session {
         }
 
         @Override
+        public <R> Optional<R> read(Workflow<?, R> workflow, String key) {
+            return read(workflow, output(workflow), key, workflow.output());
+        }
+
+        @Override
         public <I, O> O call(Compute<I, O> compute, I input) {
             return ask(compute, input, false);
+        }
+
+        @Override
+        public <I, R> Effect<R> call(Observable<I, R> observable, I input) {
+            usable();
+            declared(observable);
+            String arguments = Json.writeArguments(input, observable.input());
+            return new Requested<>(this, observable.output(), question(observable.name(), arguments));
         }
 
         @Override
@@ -682,10 +769,19 @@ final class Session {
 
         @Override
         public <C, O> AgentRun<O> run(Agent<C, O> agent, C subject, String prompt) {
+            return run(agent, subject, prompt, false);
+        }
+
+        @Override
+        public <C, O> AgentRun<O> freeze(Agent<C, O> agent, C subject, String prompt) {
+            return run(agent, subject, prompt, true);
+        }
+
+        private <C, O> AgentRun<O> run(Agent<C, O> agent, C subject, String prompt, boolean freeze) {
             usable();
             declared(agent);
             String arguments = Json.array(Json.write(subject, agent.subject()), Json.quote(prompt));
-            return AgentRun.read(invoke(agent.name(), arguments, false), agent.output());
+            return AgentRun.read(invoke(agent.name(), arguments, freeze), agent.output());
         }
 
         @Override
@@ -735,6 +831,12 @@ final class Session {
         @Override
         public Answer settle(long handle) {
             await(handle);
+            return inspect(handle);
+        }
+
+        /** What is known about a request. It has no terminal before a wait has brought one. */
+        Answer inspect(long handle) {
+            usable();
             var inspect = Inspect.newBuilder().setToken(token).setHandle(handle);
             return request(this, Input.newBuilder().setInspect(inspect).build()).getAnswer();
         }
@@ -742,11 +844,15 @@ final class Session {
         @Override
         public String observe(String name, String arguments) throws EffectRefusedException, EffectUnknownException {
             usable();
-            var observe = ObserveRequest.newBuilder().setToken(token).setName(name).setArgs(arguments);
-            Resume answer = await(
-                    request(this, Input.newBuilder().setObserve(observe).build()).getHandle());
+            Resume answer = await(question(name, arguments));
             check(answer);
             return answer.getResults(0);
+        }
+
+        /** Registers a question and returns its handle. The core asks it in the first wait for the handle. */
+        private long question(String name, String arguments) {
+            var observe = ObserveRequest.newBuilder().setToken(token).setName(name).setArgs(arguments);
+            return request(this, Input.newBuilder().setObserve(observe).build()).getHandle();
         }
 
         /** Waits for one request. The outcome can be a failure. */
@@ -758,7 +864,9 @@ final class Session {
 
         private static void check(Resume answer) throws EffectRefusedException, EffectUnknownException {
             if (answer.hasRefusal()) {
-                throw new EffectRefusedException(answer.getRefusal());
+                throw answer.getObservationFailed()
+                        ? new ObservationFailedException(answer.getRefusal())
+                        : new EffectRefusedException(answer.getRefusal());
             }
             if (answer.hasUnknown()) {
                 throw new EffectUnknownException(answer.getUnknown());
@@ -768,9 +876,19 @@ final class Session {
         @Override
         public void enter(ApplicationOuterClass.Function tool, Map<String, Remembered> effects) {
             usable();
+            // Whoever runs a loop calls its ranges too. The core adds them to the grants in the artifact, but
+            // the grants of a running tool come from here.
+            var grants = tool.toBuilder();
+            for (String called : tool.getCallsList()) {
+                String range = Loops.range(called);
+                if (app.callbacks().generated().containsKey(range)
+                        && !tool.getCallsList().contains(range)) {
+                    grants.addCalls(range);
+                }
+            }
             var enter = EnterTool.newBuilder()
                     .setToken(token)
-                    .setFunction(tool.toByteString())
+                    .setFunction(grants.build().toByteString())
                     .putAllEffects(effects);
             request(this, Input.newBuilder().setEnterTool(enter).build());
         }
@@ -789,9 +907,7 @@ final class Session {
             var wait = Wait.newBuilder().setToken(token);
             var receipts = new ArrayList<Class<? extends R>>();
             for (Effect<? extends R> effect : effects) {
-                if (!(effect instanceof Requested<? extends R> request) || request.context() != this) {
-                    throw new IllegalArgumentException("an effect belongs to the invocation that committed it");
-                }
+                Requested<? extends R> request = own(effect);
                 wait.addHandles(request.handle());
                 receipts.add(request.receipt());
             }
@@ -804,7 +920,32 @@ final class Session {
             for (int i = 0; i < receipts.size(); i++) {
                 results.add(Json.read(answer.getResults(i), receipts.get(i)));
             }
-            return List.copyOf(results);
+            // Unlike List.copyOf this takes the null of an action without a receipt.
+            return results.stream().toList();
+        }
+
+        @Override
+        public void awaitAll(Effect<?>... effects) throws EffectRefusedException, EffectUnknownException {
+            this.<Object>awaitAll(List.of(effects));
+        }
+
+        @Override
+        public <R> Optional<Effect.Outcome<R>> outcome(Effect<R> effect) {
+            Requested<R> request = own(effect);
+            Answer answer = inspect(request.handle());
+            return switch (answer.getTerminalCase()) {
+                case RESULT -> Optional.of(new Effect.Returned<>(Json.read(answer.getResult(), request.receipt())));
+                case REFUSAL -> Optional.of(new Effect.Refused<>(answer.getRefusal()));
+                case UNKNOWN -> Optional.of(new Effect.Unknown<>(answer.getUnknown()));
+                case TERMINAL_NOT_SET -> Optional.empty();
+            };
+        }
+
+        private <R> Requested<R> own(Effect<R> effect) {
+            if (effect instanceof Requested<R> request && request.context() == this) {
+                return request;
+            }
+            throw new IllegalArgumentException("an effect belongs to the invocation that asked for it");
         }
 
         @Override

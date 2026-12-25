@@ -3,6 +3,7 @@ package com.materialize.workflows;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * What a workflow or compute can do. The host of a worker supplies it for one invocation.
@@ -17,6 +18,17 @@ import java.util.List;
  */
 public interface WorkflowContext extends ReadContext {
     /**
+     * Reads the current result of a workflow for one row. The handler runs again when the result changes.
+     * If the row is there and has no result yet, the invocation ends here and goes on once it has one.
+     *
+     * @param workflow a workflow that the definition lists in reads
+     * @param key the key of its row
+     * @param <R> the result
+     * @return the result, or empty if there is no such row or the result is null
+     */
+    <R> Optional<R> read(Workflow<?, R> workflow, String key);
+
+    /**
      * Asks a compute for its current answer. An equal question shares the answer, so the compute may not
      * run at all.
      *
@@ -29,8 +41,27 @@ public interface WorkflowContext extends ReadContext {
     <I, O> O call(Compute<I, O> compute, I input);
 
     /**
+     * Asks an outside service a question that changes nothing. The question goes out once something waits
+     * for the answer, so one that nobody awaits is never asked.
+     *
+     * {@snippet :
+     * long cents = ctx.call(EXCHANGE_RATE, "EUR").await();
+     * }
+     *
+     * <p>Equal questions of one row share an answer. If the service has none to give, the await throws an
+     * {@link ObservationFailedException}.
+     *
+     * @param observable an observable that the definition lists in observes
+     * @param input the question
+     * @param <I> the question
+     * @param <R> the answer
+     * @return a handle for the answer
+     */
+    <I, R> Effect<R> call(Observable<I, R> observable, I input);
+
+    /**
      * Asks a compute once and keeps its first answer for this row. Later changes to what the compute read
-     * do not reach the caller. Use {@link #call} to follow them.
+     * do not reach the caller. Use {@link #call(Compute, Object)} to follow them.
      *
      * {@snippet :
      * long agreed = ctx.freeze(QUOTE, order);
@@ -38,14 +69,30 @@ public interface WorkflowContext extends ReadContext {
      *
      * <p>The answer belongs to this exact input. To ask again, put a revision in the input.
      *
-     * @param compute a compute that the definition lists in calls, and that commits no action
+     * @param compute a compute that the definition lists in calls, and that commits and holds no action
      * @param input the question
      * @param <I> the input
      * @param <O> the answer
      * @return the first answer
-     * @throws IllegalStateException if the compute can commit an action
+     * @throws IllegalStateException if the compute can commit or hold an action
      */
     <I, O> O freeze(Compute<I, O> compute, I input);
+
+    /**
+     * Runs an agent once and keeps how that run ended for this row. Later changes to what its tools read do
+     * not reach the caller. Use {@link #run} to follow them.
+     *
+     * <p>The run belongs to this exact case and prompt. To run it again, put a revision in either.
+     *
+     * @param agent an agent that the definition lists in agents, and whose tools commit and hold no action
+     * @param subject the case, which the tools get
+     * @param prompt what the model reads about it
+     * @param <C> the case
+     * @param <O> the final answer
+     * @return how the first run ended
+     * @throws IllegalStateException if a tool of the agent can commit or hold an action
+     */
+    <C, O> AgentRun<O> freeze(Agent<C, O> agent, C subject, String prompt);
 
     /**
      * Runs a loop until a step stops it.
@@ -54,7 +101,7 @@ public interface WorkflowContext extends ReadContext {
      * long crates = ctx.loop(PACK, 0L, order);
      * }
      *
-     * @param loop a loop that the workflow lists in loops
+     * @param loop a loop that the definition lists in loops
      * @param initial the state that the first step gets
      * @param input the input of every step
      * @param <S> the state
@@ -70,7 +117,7 @@ public interface WorkflowContext extends ReadContext {
      * var advice = ctx.run(ADVISOR, order, "Advise on order " + order.id()).output();
      * }
      *
-     * @param agent an agent that the workflow lists in agents
+     * @param agent an agent that the definition lists in agents
      * @param subject the case, which the tools get
      * @param prompt what the model reads about it
      * @param <C> the case
@@ -84,7 +131,7 @@ public interface WorkflowContext extends ReadContext {
      * handler, is the same request.
      *
      * <p>This only declares the request, and a worker calls the service separately. To make independent
-     * requests at once, commit all of them and pass them to {@link #awaitAll}.
+     * requests at once, commit all of them and pass them to {@link #awaitAll(List)}.
      *
      * @param action an action that the definition lists in commits
      * @param target what to do
@@ -138,7 +185,7 @@ public interface WorkflowContext extends ReadContext {
      * }
      *
      * <p>The requests stay independent. If one is refused, the others still go ahead. Await each one
-     * afterwards to see its own outcome. That also gives each receipt its own type if the actions differ.
+     * afterwards to see its own outcome. If their types differ, use {@link #awaitAll(Effect...)}.
      *
      * @param effects requests that this invocation has made
      * @param <R> the receipt
@@ -149,6 +196,50 @@ public interface WorkflowContext extends ReadContext {
      */
     <R> List<R> awaitAll(List<? extends Effect<? extends R>> effects)
             throws EffectRefusedException, EffectUnknownException;
+
+    /**
+     * Waits for actions and observations of any types together. After that, {@link Effect#await} returns
+     * each result with its own type and does not wait again.
+     *
+     * {@snippet :
+     * var rate = ctx.call(EXCHANGE_RATE, "EUR");
+     * var truck = ctx.commit(BOOK, order);
+     * ctx.awaitAll(rate, truck);
+     * return truck.await() + " for " + rate.await();
+     * }
+     *
+     * <p>Like {@link #awaitAll(List)} it reports the first failure in the order of the arguments, once all
+     * of them have an outcome. {@link #outcome} shows the others.
+     *
+     * @param effects requests that this invocation has made
+     * @throws EffectRefusedException if a request was refused. For an observation it is an
+     *     {@link ObservationFailedException}
+     * @throws EffectUnknownException if nobody knows whether one of them happened. Let it propagate
+     * @throws IllegalArgumentException if an effect is not from this invocation
+     */
+    void awaitAll(Effect<?>... effects) throws EffectRefusedException, EffectUnknownException;
+
+    /**
+     * Shows how a request ended, without waiting for it and without an exception. Use it once a wait for
+     * several requests has failed.
+     *
+     * {@snippet :
+     * try {
+     *     ctx.awaitAll(outbound, inbound);
+     *     return "booked";
+     * } catch (EffectRefusedException refused) {
+     *     return ctx.outcome(outbound).orElseThrow() instanceof Effect.Returned<String> ? "one way" : "none";
+     * }
+     * }
+     *
+     * <p>It does not replace {@link Effect#await}. Only that lets an unknown outcome pause the workflow.
+     *
+     * @param effect a request that this invocation has made
+     * @param <R> the receipt or the answer
+     * @return the outcome, or empty if this invocation has not waited for it
+     * @throws IllegalArgumentException if the effect is not from this invocation
+     */
+    <R> Optional<Effect.Outcome<R>> outcome(Effect<R> effect);
 
     /**
      * Returns the time of this invocation. It is the same throughout the invocation, and a later one can

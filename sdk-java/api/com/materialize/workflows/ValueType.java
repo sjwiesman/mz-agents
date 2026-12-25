@@ -69,10 +69,14 @@ sealed interface ValueType {
 
     record MapOf(ValueType key, ValueType value, Size size) implements ValueType {}
 
-    /** Fields by wire name, in the order of the contract. */
-    record Struct(SortedMap<String, ValueType> fields) implements ValueType {
+    /**
+     * Fields by wire name, in the order of the contract. For an {@link Arguments} record the arguments are
+     * the names in the order of the components, and otherwise they are null.
+     */
+    record Struct(SortedMap<String, ValueType> fields, List<String> arguments) implements ValueType {
         public Struct {
             fields = Collections.unmodifiableSortedMap(new TreeMap<>(fields));
+            arguments = arguments == null ? null : List.copyOf(arguments);
         }
     }
 
@@ -125,6 +129,7 @@ sealed interface ValueType {
             Map.entry(Void.class, Scalar.NULL),
             Map.entry(void.class, Scalar.NULL));
 
+    /** The type of a class token. This alone can be an argument list, which {@link #value} rejects. */
     static ValueType of(String where, Class<?> type) {
         return TypeReader.read(where, type, null);
     }
@@ -134,11 +139,29 @@ sealed interface ValueType {
         return TypeReader.read(where, type.getType(), type);
     }
 
+    /** The type of a row, whose components are its fields. */
     static Struct row(String where, Class<?> type) {
-        if (of(where, type) instanceof Struct struct && !struct.fields().isEmpty()) {
+        if (of(where, type) instanceof Struct struct
+                && !struct.fields().isEmpty()
+                && !isArguments(struct)
+                && !RecordForms.isInline(type)) {
             return struct;
         }
-        throw new IllegalArgumentException(where + ": a row is a record with at least one component");
+        throw new IllegalArgumentException(
+                where + ": a row is a record with at least one component, without @Arguments or @Inline");
+    }
+
+    static boolean isArguments(ValueType type) {
+        return type instanceof Struct struct && struct.arguments() != null;
+    }
+
+    /** Returns the type if it is one value, and rejects an argument list. */
+    static ValueType value(ValueType type) {
+        if (isArguments(type)) {
+            throw new IllegalArgumentException(
+                    "an @Arguments record is only the input of a compute or observable, and not a value");
+        }
+        return type;
     }
 
     static String wireName(RecordComponent component) {

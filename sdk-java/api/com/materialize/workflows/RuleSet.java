@@ -11,7 +11,7 @@ import java.util.TreeMap;
  *     policy can test constants alone
  * @param sources the pools, counters and views that the policy can name
  * @param place where a waiting request stands in line
- * @param waits whether a decision waits in line instead of publishing its other result
+ * @param waits whether a decision or an allocation waits in line instead of being refused
  */
 record RuleSet(boolean declared, List<RuleSource> sources, Place place, boolean waits) {
     RuleSet {

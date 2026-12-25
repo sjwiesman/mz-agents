@@ -9,20 +9,29 @@ final class Schemas {
     private Schemas() {}
 
     static Schema schema(ValueType type) {
-        var definitions = new Definitions(type);
+        var definitions = new Definitions(ValueType.value(type));
         return schema(type(type, definitions), definitions);
     }
 
-    /** The arguments of a compute are a tuple, so one input is a tuple with one element. */
+    /**
+     * The arguments of a compute or observable are a tuple. An {@link Arguments} record has one element for
+     * each component, in their order. Any other input is the only element.
+     */
     static Schema arguments(ValueType input) {
         var definitions = new Definitions(input);
-        var items = SchemaOuterClass.Tuple.newBuilder().addItems(type(input, definitions));
+        var items = SchemaOuterClass.Tuple.newBuilder();
+        if (input instanceof ValueType.Struct struct && struct.arguments() != null) {
+            struct.arguments()
+                    .forEach(name -> items.addItems(type(struct.fields().get(name), definitions)));
+        } else {
+            items.addItems(type(input, definitions));
+        }
         return schema(Type.newBuilder().setTuple(items).build(), definitions);
     }
 
     /** One type on its own. A recursive type refers to the definitions that {@link #schema} has. */
     static Type type(ValueType type) {
-        return type(type, new Definitions(type));
+        return type(ValueType.value(type), new Definitions(type));
     }
 
     private static Schema schema(Type root, Definitions definitions) {

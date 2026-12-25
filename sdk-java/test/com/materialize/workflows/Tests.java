@@ -27,6 +27,12 @@ public final class Tests {
         HoldTest.register(tests);
         WebSocketTest.register(tests);
         WorkerTest.register(tests);
+        ServingTest.register(tests);
+        ArgumentsTest.register(tests);
+        DeclarationTest.register(tests);
+        AdaptersTest.register(tests);
+        ContextTest.register(tests);
+        ProviderTest.register(tests);
         System.out.println(tests.passed + " passed, " + tests.failed + " failed");
         if (tests.failed > 0 || tests.passed == 0) {
             System.exit(1);

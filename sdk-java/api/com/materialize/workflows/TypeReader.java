@@ -24,6 +24,9 @@ import java.util.TreeMap;
  *
  * <p>A record or sealed interface inside itself becomes a reference. Components are read in the order of
  * their wire names, so which types become references does not depend on the order in the source.
+ *
+ * <p>An {@link Inline} record has the type of its component. An {@link Arguments} record is only valid as
+ * the class token itself.
  */
 final class TypeReader {
     /** A record or sealed interface, whose reference has a target once it is read. */
@@ -35,17 +38,24 @@ final class TypeReader {
     private final Set<ValueType.Ref> used = new LinkedHashSet<>();
     private final List<Sealed> unions = new ArrayList<>();
 
-    private TypeReader() {}
+    /** The inline records without a name that are being read since the last type with one. */
+    private final Set<Class<?>> unnamed = new HashSet<>();
+
+    /** The class token, which alone can be an argument list, or null. */
+    private final Type token;
+
+    private TypeReader(Type token) {
+        this.token = token;
+    }
 
     /** Reads a type. The annotated type is null for a class token. */
     static ValueType read(String where, Type type, AnnotatedType annotated) {
-        var reader = new TypeReader();
+        var reader = new TypeReader(annotated == null ? type : null);
         ValueType found = reader.type(where, type, annotated);
         // These follow references, so they wait until every reference has its target.
         for (ValueType.Ref ref : reader.used) {
             if (!finite(ref, new HashSet<>())) {
-                throw new IllegalArgumentException(reader.named.get(ref.type()).where() + ": "
-                        + ref.type().getTypeName() + " contains itself. Put an Optional, List or Map in between");
+                throw endless(reader.named.get(ref.type()).where(), ref.type());
             }
         }
         reader.unions.forEach(TypeReader::distinct);
@@ -154,14 +164,20 @@ final class TypeReader {
                         size);
             }
             case ParameterizedType generic when generic.getRawType() == Optional.class -> {
-                Type inner = generic.getActualTypeArguments()[0];
+                // This rejects an inline record that is only itself, so the loop below ends.
+                ValueType present = argument(where, generic, annotated, 0);
+                Type declared = generic.getActualTypeArguments()[0];
+                Type inner = declared;
+                while (RecordForms.isInline(inner)) {
+                    inner = ((Class<?>) inner).getRecordComponents()[0].getGenericType();
+                }
                 if (inner == Void.class
+                        || inner == Object.class && inner != declared
                         || inner instanceof ParameterizedType nested && nested.getRawType() == Optional.class) {
                     throw new IllegalArgumentException(
                             where + ": an empty Optional is null, so its type cannot be null too");
                 }
-                yield new ValueType.Union(
-                        List.of(argument(where, generic, annotated, 0), ValueType.Scalar.NULL));
+                yield new ValueType.Union(List.of(present, ValueType.Scalar.NULL));
             }
             default -> throw unknown(where, type);
         };
@@ -235,6 +251,14 @@ final class TypeReader {
         if (type.getTypeParameters().length > 0) {
             throw new IllegalArgumentException(where + ": " + type.getTypeName() + " cannot have type parameters");
         }
+        boolean isInline = RecordForms.isInline(type);
+        boolean isArguments = type.isAnnotationPresent(Arguments.class);
+        if (type.isRecord() ? isInline && isArguments : isInline || isArguments) {
+            throw invalid(where, type, "is invalid: @Inline and @Arguments are for records, which have one at most");
+        }
+        if (isArguments && (type != token || named.containsKey(type))) {
+            throw invalid(where, type, "is an @Arguments record, a whole argument list and not a value inside a type");
+        }
         if (type.isEnum()) {
             return enumeration(where, type);
         }
@@ -247,11 +271,48 @@ final class TypeReader {
             used.add(known.ref());
             return known.ref();
         }
+        RecordComponent only = isInline ? only(where, type) : null;
+        // One type has one name, so a record that only stands for another class has none of its own.
+        if (isInline && only.getGenericType() instanceof Class<?> other && !other.isArray()) {
+            if (!unnamed.add(type)) {
+                throw endless(where, type);
+            }
+            ValueType found = component(where, only);
+            unnamed.remove(type);
+            return found;
+        }
         var ref = new ValueType.Ref(type);
         named.put(type, new Named(where, ref));
-        ValueType found = type.isRecord() ? struct(where, type) : union(where, type);
+        unnamed.clear();
+        ValueType found;
+        if (isInline) {
+            found = component(where, only);
+        } else {
+            found = type.isRecord() ? struct(where, type, isArguments) : union(where, type);
+        }
         ref.resolve(found);
         return found;
+    }
+
+    /** The component of an inline record. */
+    private static RecordComponent only(String where, Class<?> type) {
+        RecordComponent[] components = type.getRecordComponents();
+        if (components.length != 1) {
+            throw invalid(where, type, "needs exactly one component to be @Inline");
+        }
+        checkUnnamed(where, components[0]);
+        return components[0];
+    }
+
+    private static void checkUnnamed(String where, RecordComponent component) {
+        if (component.isAnnotationPresent(WireName.class)) {
+            throw new IllegalArgumentException(where + "." + component.getName()
+                    + ": a component without a name on the wire cannot have @WireName");
+        }
+    }
+
+    private ValueType component(String where, RecordComponent component) {
+        return type(where + "." + component.getName(), component.getGenericType(), component.getAnnotatedType());
     }
 
     private static ValueType enumeration(String where, Class<?> type) {
@@ -263,21 +324,26 @@ final class TypeReader {
         }
     }
 
-    private ValueType struct(String where, Class<?> type) {
+    private ValueType struct(String where, Class<?> type, boolean isArguments) {
         RecordComponent[] components = type.getRecordComponents();
         for (RecordComponent component : components) {
+            if (isArguments) {
+                checkUnnamed(where, component);
+            }
             Checks.text(where + "." + component.getName(), "a wire name", ValueType.wireName(component));
         }
+        List<String> arguments =
+                isArguments ? Arrays.stream(components).map(RecordComponent::getName).toList() : null;
         Arrays.sort(components, Comparator.comparing(ValueType::wireName, Checks.CODE_POINTS));
         var fields = new TreeMap<String, ValueType>(Checks.CODE_POINTS);
         for (RecordComponent component : components) {
-            String at = where + "." + component.getName();
             String name = ValueType.wireName(component);
-            if (fields.put(name, type(at, component.getGenericType(), component.getAnnotatedType())) != null) {
-                throw new IllegalArgumentException(at + ": two components have the wire name " + name);
+            if (fields.put(name, component(where, component)) != null) {
+                throw new IllegalArgumentException(
+                        where + "." + component.getName() + ": two components have the wire name " + name);
             }
         }
-        return new ValueType.Struct(fields);
+        return new ValueType.Struct(fields, arguments);
     }
 
     /** A union needs two options, so an interface with one record has the type of that record. */
@@ -289,7 +355,12 @@ final class TypeReader {
             throw new IllegalArgumentException(where + ": " + invalid.getMessage(), invalid);
         }
         var options = new ArrayList<ValueType>();
-        records.forEach(record -> options.add(plain(where, record)));
+        for (Class<?> record : records) {
+            if (RecordForms.isInline(record)) {
+                throw invalid(where, record, "is an option of a sealed interface, so it cannot be @Inline");
+            }
+            options.add(plain(where, record));
+        }
         unions.add(new Sealed(where, records, options));
         return options.size() == 1 ? options.getFirst() : new ValueType.Union(options);
     }
@@ -325,6 +396,14 @@ final class TypeReader {
             case ValueType.MapOf map -> map.size().min() == 0 || finite(map.value(), path);
             case ValueType.Scalar _, ValueType.Whole _, ValueType.Text _, ValueType.Literal _ -> true;
         };
+    }
+
+    private static IllegalArgumentException invalid(String where, Class<?> type, String problem) {
+        return new IllegalArgumentException(where + ": " + type.getTypeName() + " " + problem);
+    }
+
+    private static IllegalArgumentException endless(String where, Class<?> type) {
+        return invalid(where, type, "contains itself. Put an Optional, List or Map in between");
     }
 
     private static IllegalArgumentException unknown(String where, Type type) {

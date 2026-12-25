@@ -130,6 +130,16 @@ public record ModelReply(
         }
     }
 
+    /** Writes every field in the spelling it has. {@link #write} is for a reply that the runtime keeps. */
+    String json() {
+        return Json.object(
+                "calls", Json.array(calls.stream().map(ModelReply::write).toArray(String[]::new)),
+                "detail", Json.quote(detail),
+                "output", Json.valid(outputJson.orElse("null")),
+                "raw", Json.valid(rawJson.orElse("null")),
+                "stopped", stopped.map(StopReason::json).orElse("null"));
+    }
+
     private static String write(ToolCall call) {
         return Json.object(
                 "arguments", Json.valid(call.argumentsJson()),

@@ -5,7 +5,7 @@ import java.util.Map;
 import java.util.function.UnaryOperator;
 
 /**
- * One loop, saga or agent step as the core plans it. The core keeps nothing between two events, so this
+ * One loop, saga, agent or model step as the core plans it. The core keeps nothing between two events, so this
  * holds the state that it returned and passes it back unread. Every value is canonical JSON text.
  */
 final class Plan {
@@ -25,9 +25,14 @@ final class Plan {
 
     /** Starts a plan. */
     Plan(String machine, UnaryOperator<byte[]> core, String start) {
+        this(machine, core, "start", start);
+    }
+
+    /** Some operations return a result in one step and need no start event. */
+    Plan(String machine, UnaryOperator<byte[]> core, String event, String body) {
         this.machine = Json.quote(machine);
         this.core = core;
-        send("start", start);
+        send(event, body);
     }
 
     /** Sends one event and returns what to do next. */

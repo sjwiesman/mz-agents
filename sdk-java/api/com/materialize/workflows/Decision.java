@@ -22,6 +22,7 @@ public final class Decision<I, O> implements Definition {
     private final ValueType outputType;
     private final Grants grants;
     private final RuleSet rules;
+    private final Page page;
 
     private Decision(Builder<I, O> from) {
         name = from.name;
@@ -33,6 +34,7 @@ public final class Decision<I, O> implements Definition {
         outputType = ValueType.of(this + ": output", output);
         grants = from.grants.build();
         rules = from.rules.build();
+        page = from.page;
     }
 
     /**
@@ -74,6 +76,11 @@ public final class Decision<I, O> implements Definition {
         return rules;
     }
 
+    /** The list that it settles together, or null for a single result. */
+    Page page() {
+        return page;
+    }
+
     @Override
     public String toString() {
         return "decision " + name;
@@ -91,6 +98,7 @@ public final class Decision<I, O> implements Definition {
         private final Class<O> output;
         private final Grants.Builder grants;
         private final RuleSet.Builder rules;
+        private Page page;
 
         private Builder(String name, View<I> over, Class<O> output) {
             this.name = Checks.name("decision", name);
@@ -103,11 +111,24 @@ public final class Decision<I, O> implements Definition {
         /**
          * Grants reads of these views.
          *
-         * @param views what the handler passes to {@link ReadContext#read}, and the view of a {@link Review}
+         * @param views what the handler passes to {@link ReadContext#read(View, String)}, and the view of a
+         *     {@link Review}
          * @return this builder
          */
         public Builder<I, O> reads(View<?>... views) {
             grants.reads(views);
+            return this;
+        }
+
+        /**
+         * Grants reads of the results of these other decisions. It cannot read the result of a workflow,
+         * because that can still change.
+         *
+         * @param decisions what the handler passes to {@link ReadContext#read(Decision, String)}
+         * @return this builder
+         */
+        public Builder<I, O> reads(Decision<?, ?>... decisions) {
+            grants.reads(decisions);
             return this;
         }
 
@@ -147,6 +168,22 @@ public final class Decision<I, O> implements Definition {
          */
         public Builder<I, O> waitForRoom() {
             rules.waitForRoom();
+            return this;
+        }
+
+        /**
+         * Settles a list of records together. The output is then an array with one value for each record. Such
+         * a decision has no rules.
+         *
+         * @param page which list of the row to settle
+         * @return this builder
+         * @throws IllegalArgumentException if the page is null
+         */
+        public Builder<I, O> page(Page page) {
+            if (page == null) {
+                throw new IllegalArgumentException("decision " + name + ": a page is required");
+            }
+            this.page = page;
             return this;
         }
 

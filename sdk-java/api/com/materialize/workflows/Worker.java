@@ -1,6 +1,8 @@
 package com.materialize.workflows;
 
+import com.google.protobuf.ByteString;
 import com.materialize.workflows.internal.NativeCore;
+import com.materialize.workflows.internal.Transport;
 import com.materialize.workflows.internal.WebSocketTransport;
 import java.io.IOException;
 import java.net.URI;
@@ -20,22 +22,67 @@ import java.util.concurrent.FutureTask;
  * <p>A worker handles one job at a time, on a virtual thread of its own. Start several workers to handle
  * more. They can share one {@link Application}.
  *
+ * <p>The call budget limits how many nested calls without a stored answer one job runs before it hands the
+ * rest back to the runtime. It is 128 unless you set it. With 0 every such call becomes a job of its own.
+ *
  * <p>Values keep their precision. A {@code double} is finite, a {@code BigDecimal} has no negative scale, and
  * an {@code Instant} has whole microseconds in the years 1 to 9999. A worker rejects any other value and
  * never rounds it.
  */
 public final class Worker implements AutoCloseable {
+    static final int DEFAULT_CALL_BUDGET = 128;
+    static final int MAX_CALL_BUDGET = 1024;
+
+    /** Connects to the runtime. A worker does this once, after the start hooks. */
+    @FunctionalInterface
+    private interface Connector {
+        Transport connect() throws IOException, InterruptedException;
+    }
+
+    /** Copies messages between the public interface and the one of the session. */
+    private record Adapter(Connection connection) implements Transport {
+        @Override
+        public void send(ByteString message) throws IOException, InterruptedException {
+            connection.send(message.toByteArray());
+        }
+
+        @Override
+        public ByteString receive() throws IOException, InterruptedException {
+            byte[] message = connection.receive();
+            return message == null ? null : ByteString.copyFrom(message);
+        }
+
+        @Override
+        public void close() {
+            connection.close();
+        }
+    }
+
     private final Application app;
     private final byte[] artifact;
-    private final URI endpoint;
+    private final Connector connector;
+    private final int callBudget;
     private volatile boolean closed;
     /** Set once, by {@link #run}. */
     private Thread thread;
 
-    private Worker(Application app, byte[] artifact, URI endpoint) {
-        this.app = app;
-        this.artifact = artifact;
-        this.endpoint = endpoint;
+    private Worker(Application app, byte[] artifact, Connector connector, int callBudget) {
+        this.app = Objects.requireNonNull(app, "app");
+        this.artifact = artifact.clone();
+        this.connector = connector;
+        this.callBudget = checked(callBudget);
+    }
+
+    /**
+     * Prepares a worker with the default call budget. It does not connect yet.
+     *
+     * @param app the code to run
+     * @param artifact the encoded application that is installed in the runtime
+     * @param endpoint the address of the runtime, which starts with {@code ws://} or {@code wss://}
+     * @return the worker
+     */
+    public static Worker create(Application app, byte[] artifact, URI endpoint) {
+        return create(app, artifact, endpoint, DEFAULT_CALL_BUDGET);
     }
 
     /**
@@ -44,16 +91,55 @@ public final class Worker implements AutoCloseable {
      * @param app the code to run
      * @param artifact the encoded application that is installed in the runtime
      * @param endpoint the address of the runtime, which starts with {@code ws://} or {@code wss://}
+     * @param callBudget the nested calls that one job can run, from 0 to 1024
      * @return the worker
+     * @throws IllegalArgumentException if the call budget is out of range
      */
-    public static Worker create(Application app, byte[] artifact, URI endpoint) {
-        return new Worker(
-                Objects.requireNonNull(app, "app"), artifact.clone(), Objects.requireNonNull(endpoint, "endpoint"));
+    public static Worker create(Application app, byte[] artifact, URI endpoint, int callBudget) {
+        Objects.requireNonNull(endpoint, "endpoint");
+        return new Worker(app, artifact, () -> new WebSocketTransport(endpoint), callBudget);
     }
 
     /**
-     * Connects and handles jobs. It returns when the runtime closes the connection normally or
-     * {@link #close} is called. A worker runs once.
+     * Prepares a worker with the default call budget on a connection that the caller supplies.
+     *
+     * @param app the code to run
+     * @param artifact the encoded application that the peer expects
+     * @param connection carries the messages. The worker closes it at the end of the session
+     * @return the worker
+     */
+    public static Worker over(Application app, byte[] artifact, Connection connection) {
+        return over(app, artifact, connection, DEFAULT_CALL_BUDGET);
+    }
+
+    /**
+     * Prepares a worker on a connection that the caller supplies. A test can pass a script, and so run the
+     * code of an application without a runtime.
+     *
+     * @param app the code to run
+     * @param artifact the encoded application that the peer expects
+     * @param connection carries the messages. The worker closes it at the end of the session. If it fails
+     *     before the session starts, the connection stays open
+     * @param callBudget the nested calls that one job can run, from 0 to 1024
+     * @return the worker
+     * @throws IllegalArgumentException if the call budget is out of range
+     */
+    public static Worker over(Application app, byte[] artifact, Connection connection, int callBudget) {
+        var adapter = new Adapter(Objects.requireNonNull(connection, "connection"));
+        return new Worker(app, artifact, () -> adapter, callBudget);
+    }
+
+    static int checked(int callBudget) {
+        if (callBudget < 0 || callBudget > MAX_CALL_BUDGET) {
+            throw new IllegalArgumentException(
+                    "the call budget is from 0 to " + MAX_CALL_BUDGET + ", not " + callBudget);
+        }
+        return callBudget;
+    }
+
+    /**
+     * Runs the start hooks of the application, connects and handles jobs. It returns when the runtime
+     * closes the connection normally or {@link #close} is called. A worker runs once.
      *
      * @throws IOException if there is no connection or it is lost
      * @throws InterruptedException if the calling thread is interrupted. The worker is then closed
@@ -120,17 +206,22 @@ public final class Worker implements AutoCloseable {
         }
     }
 
-    private void serve() throws IOException {
+    /** Opens the core first, so an invalid artifact starts no client. */
+    private void serve() throws Exception {
         try (var core = new NativeCore(artifact)) {
             // There is nothing to say to the runtime without a session.
             if (core.opened().hasClosed()) {
                 throw Session.closed(core.opened().getClosed());
             }
-            try (var transport = new WebSocketTransport(endpoint)) {
-                new Session(app, core, transport, () -> closed).run();
+            app.callbacks().start();
+            try (var transport = connector.connect()) {
+                new Session(app, core, transport, () -> closed, callBudget).run();
             }
         } catch (InterruptedException interrupted) {
-            // Only close() has this thread before a handler does.
+            // A start hook can also be interrupted by something other than close().
+            if (!closed) {
+                throw interrupted;
+            }
         }
     }
 }

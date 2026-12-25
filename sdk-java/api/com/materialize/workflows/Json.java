@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,7 +52,19 @@ final class Json {
     private record Part(int position, Method accessor, Type type, ValueType portable) {}
 
     /** The parts sort by wire name, and the constructor takes the components in their own order. */
-    private record Shape(Constructor<?> constructor, SortedMap<String, Part> parts) {}
+    private record Shape(Constructor<?> constructor, SortedMap<String, Part> parts) {
+        /** The parts in the order of the components, which is that of an {@link Arguments} record. */
+        List<Part> arguments() {
+            return parts.values().stream()
+                    .sorted(Comparator.comparingInt(Part::position))
+                    .toList();
+        }
+
+        /** The one part of an {@link Inline} record. */
+        Part only() {
+            return parts.firstEntry().getValue();
+        }
+    }
 
     /** An enum by its portable text, in both directions. */
     private record Constants(Map<String, Object> values, Map<Object, String> texts) {}
@@ -104,19 +117,33 @@ final class Json {
         return read(text, type, false);
     }
 
-    /** Reads the arguments of a compute, an array with its one input. */
+    /** Reads an array with the one input, or with the components of an {@link Arguments} record. */
     static <T> T readArguments(String text, Class<T> type) {
         return read(text, type, true);
     }
 
     static String write(Object value, Class<?> type) {
         var out = new StringBuilder();
-        write(out, value, type, TYPES.get(type));
+        write(out, value, type, ValueType.value(TYPES.get(type)));
         return out.toString();
     }
 
+    /** Writes the array that {@link #readArguments} reads. */
     static String writeArguments(Object input, Class<?> type) {
-        return "[" + write(input, type) + "]";
+        if (!ValueType.isArguments(TYPES.get(type))) {
+            return array(write(input, type));
+        }
+        if (input == null) {
+            throw new IllegalArgumentException("null is not a " + type.getTypeName());
+        }
+        var out = new StringBuilder("[");
+        String separator = "";
+        for (Part part : SHAPES.get(type).arguments()) {
+            out.append(separator);
+            write(out, get(input, part.accessor()), part.type(), part.portable());
+            separator = ",";
+        }
+        return out.append(']').toString();
     }
 
     @SuppressWarnings("unchecked") // `value` returns an instance of the type, or the box of a primitive type.
@@ -127,15 +154,7 @@ final class Json {
     private static Object read(String text, Type type, ValueType portable, boolean arguments) {
         try (JsonParser in = FACTORY.createParser(text)) {
             in.nextToken();
-            if (arguments) {
-                expect(in, JsonToken.START_ARRAY, type);
-                in.nextToken();
-            }
-            Object value = value(in, type, portable);
-            if (arguments) {
-                in.nextToken();
-                expect(in, JsonToken.END_ARRAY, type);
-            }
+            Object value = arguments ? arguments(in, type, portable) : value(in, type, ValueType.value(portable));
             if (in.nextToken() != null) {
                 throw mismatch(in, type);
             }
@@ -145,12 +164,38 @@ final class Json {
         }
     }
 
+    /** Reads the whole array. A missing argument fails, because the end of the array is not a value. */
+    private static Object arguments(JsonParser in, Type type, ValueType portable) throws IOException {
+        expect(in, JsonToken.START_ARRAY, type);
+        Object input;
+        if (ValueType.isArguments(portable)) {
+            Shape shape = SHAPES.get(raw(type));
+            var components = new Object[shape.parts().size()];
+            for (Part part : shape.arguments()) {
+                in.nextToken();
+                components[part.position()] = value(in, part.type(), part.portable());
+            }
+            input = construct(shape, components);
+        } else {
+            in.nextToken();
+            input = value(in, type, portable);
+        }
+        in.nextToken();
+        expect(in, JsonToken.END_ARRAY, type);
+        return input;
+    }
+
     /** Reads the value at the current token, and leaves the parser at its last token. */
     private static Object value(JsonParser in, Type type, ValueType portable) throws IOException {
         if (raw(type) == Optional.class) {
             return in.currentToken() == JsonToken.VALUE_NULL
                     ? Optional.empty()
                     : Optional.ofNullable(value(in, argument(type, 0), present(portable)));
+        }
+        if (RecordForms.isInline(type)) {
+            Shape shape = SHAPES.get(raw(type));
+            Part only = shape.only();
+            return construct(shape, new Object[] {value(in, only.type(), only.portable())});
         }
         return switch (portable) {
             case ValueType.Ref ref -> value(in, type, ref.target());
@@ -344,10 +389,15 @@ final class Json {
                 throw new IllegalArgumentException(type.getTypeName() + " needs the field " + name);
             }
         });
+        return construct(shape, components);
+    }
+
+    private static Object construct(Shape shape, Object[] components) {
         try {
             return shape.constructor().newInstance(components);
         } catch (InvocationTargetException failed) {
-            throw new IllegalArgumentException(type.getTypeName() + " rejects its fields", failed.getCause());
+            String type = shape.constructor().getDeclaringClass().getTypeName();
+            throw new IllegalArgumentException(type + " rejects its fields", failed.getCause());
         } catch (ReflectiveOperationException inaccessible) {
             throw new IllegalStateException(inaccessible);
         }
@@ -420,7 +470,12 @@ final class Json {
             }
             return;
         }
-        if (portable == ValueType.Scalar.JSON) {
+        if (RecordForms.isInline(type) && value != null) {
+            Part only = SHAPES.get(raw(type)).only();
+            write(out, get(value, only.accessor()), only.type(), only.portable());
+            return;
+        }
+        if (portable == ValueType.Scalar.JSON && !RecordForms.isInline(type)) {
             any(out, value, 0);
             return;
         }
@@ -540,7 +595,7 @@ final class Json {
                 if (type == Object.class) {
                     throw new IllegalArgumentException("a plain Object has no portable form");
                 }
-                write(out, value, type, TYPES.get(type));
+                write(out, value, type, ValueType.value(TYPES.get(type)));
             }
         }
     }
@@ -653,7 +708,7 @@ final class Json {
      * because models want an object there and not a reference.
      */
     static String schema(ValueType type) {
-        var definitions = new Definitions(type);
+        var definitions = new Definitions(ValueType.value(type));
         String root = schemaBody(ValueType.resolve(type), definitions);
         if (definitions.types().isEmpty()) {
             return root;

@@ -97,7 +97,7 @@ public final class Compute<I, O> implements Definition {
         /**
          * Grants reads of these views.
          *
-         * @param views what the handler passes to {@link WorkflowContext#read}
+         * @param views what the handler passes to {@link WorkflowContext#read(View, String)}
          * @return this builder
          */
         public Builder<I, O> reads(View<?>... views) {
@@ -106,9 +106,31 @@ public final class Compute<I, O> implements Definition {
         }
 
         /**
+         * Grants reads of the results of these workflows.
+         *
+         * @param workflows what the handler passes to {@link WorkflowContext#read(Workflow, String)}
+         * @return this builder
+         */
+        public Builder<I, O> reads(Workflow<?, ?>... workflows) {
+            grants.reads(workflows);
+            return this;
+        }
+
+        /**
+         * Grants reads of the results of these decisions.
+         *
+         * @param decisions what the handler passes to {@link WorkflowContext#read(Decision, String)}
+         * @return this builder
+         */
+        public Builder<I, O> reads(Decision<?, ?>... decisions) {
+            grants.reads(decisions);
+            return this;
+        }
+
+        /**
          * Grants calls of these computes. What they read comes with them.
          *
-         * @param computes what the handler passes to {@link WorkflowContext#call}
+         * @param computes what the handler passes to {@link WorkflowContext#call(Compute, Object)}
          * @return this builder
          */
         public Builder<I, O> calls(Compute<?, ?>... computes) {
@@ -117,13 +139,60 @@ public final class Compute<I, O> implements Definition {
         }
 
         /**
-         * Grants requests for these actions. List those of every compute it calls too.
+         * Grants questions to these observables.
+         *
+         * @param observables what the handler passes to {@link WorkflowContext#call(Observable, Object)}
+         * @return this builder
+         */
+        public Builder<I, O> observes(Observable<?, ?>... observables) {
+            grants.observes(observables);
+            return this;
+        }
+
+        /**
+         * Grants runs of these loops.
+         *
+         * @param loops what the handler passes to {@link WorkflowContext#loop}
+         * @return this builder
+         */
+        public Builder<I, O> loops(Loop<?, ?>... loops) {
+            grants.calls(loops);
+            return this;
+        }
+
+        /**
+         * Grants runs of these agents.
+         *
+         * @param agents what the handler passes to {@link WorkflowContext#run}
+         * @return this builder
+         */
+        public Builder<I, O> agents(Agent<?, ?>... agents) {
+            grants.calls(agents);
+            return this;
+        }
+
+        /**
+         * Grants requests for these actions. List those of every compute, loop and agent it calls too.
          *
          * @param actions what the handler, or anything it calls, passes to {@link WorkflowContext#commit}
          * @return this builder
          */
         public Builder<I, O> commits(Action<?, ?>... actions) {
             grants.commits(actions);
+            return this;
+        }
+
+        /**
+         * Grants holds of these actions. List those of everything it calls too. To make a hold permanent,
+         * list its action in commits as well. The hold ends once nothing calls the compute any more.
+         *
+         * @param actions what the handler, or anything it calls, passes to {@link WorkflowContext#maintain}.
+         *     Each is {@linkplain Action.Builder#undoable undoable} or an allocation
+         * @return this builder
+         * @throws IllegalArgumentException if an action cannot be undone
+         */
+        public Builder<I, O> maintains(Action<?, ?>... actions) {
+            grants.maintains(actions);
             return this;
         }
 

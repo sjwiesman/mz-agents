@@ -30,6 +30,7 @@ final class Export {
             }
         }
         app.actions().forEach(action -> out.addActions(action(action)));
+        app.observables().forEach(observable -> out.addObservables(observable(observable)));
         app.pools().forEach(pool -> out.addPools(RuleCodec.pool(pool)));
         app.counters().forEach(counter -> out.addCounters(RuleCodec.counter(counter)));
         return out.build();
@@ -39,10 +40,13 @@ final class Export {
     static Expansion expansion(ApplicationDefinition app) {
         var out = Expansion.newBuilder().setApplication(application(app));
         for (Model model : app.models()) {
-            out.addModelsBuilder()
+            var described = out.addModelsBuilder()
                     .setName(model.name())
                     .setVersion(model.version())
                     .setTimeoutMs(model.timeoutMillis());
+            if (model.rules().declared()) {
+                described.setRules(settings(model.rules()));
+            }
         }
         for (Definition function : app.functions()) {
             switch (function) {
@@ -98,7 +102,10 @@ final class Export {
     private static com.materialize.workflows.internal.host.Grants grants(Grants grants) {
         return com.materialize.workflows.internal.host.Grants.newBuilder()
                 .addAllViews(names(grants.views()))
+                .addAllOutputs(names(grants.outputs()))
                 .addAllCalls(names(grants.calls()))
+                .addAllObserves(names(grants.observes()))
+                .addAllMaintain(names(grants.holds()))
                 .addAllCommit(names(grants.actions()))
                 .build();
     }
@@ -136,6 +143,13 @@ final class Export {
                 if (decision.rules().declared()) {
                     kind.setRules(settings(decision.rules()));
                 }
+                Page page = decision.page();
+                if (page != null) {
+                    kind.getPageBuilder()
+                            .setItems(page.items())
+                            .setKey(page.key())
+                            .setLimit(page.limit());
+                }
                 yield function(decision.name(), decision.outputType(), decision.grants())
                         .setDecision(kind)
                         .build();
@@ -151,27 +165,54 @@ final class Export {
     private static ApplicationOuterClass.Function.Builder grants(
             ApplicationOuterClass.Function.Builder function, Grants grants) {
         return function.addAllViews(names(grants.views()))
+                .addAllOutputs(names(grants.outputs()))
                 .addAllCalls(names(grants.calls()))
+                .addAllObserves(names(grants.observes()))
                 .addAllMaintain(names(grants.holds()))
                 .addAllCommit(names(grants.actions()));
     }
 
     private static ApplicationOuterClass.Action action(Action<?, ?> action) {
+        var out = ApplicationOuterClass.Action.newBuilder()
+                .setName(action.name())
+                .setTarget(Schemas.schema(action.targetType()))
+                .setIdentity(action.key().identity());
+        if (!action.isAllocation()) {
+            return out.setProvider(provider(action)).build();
+        }
+        var allocation = out.getAllocationBuilder().setRules(settings(action.rules()));
+        if (action.appliedBy() != null) {
+            allocation.setAppliedBy(action.appliedBy().name());
+        }
+        return out.build();
+    }
+
+    private static ApplicationOuterClass.Provider provider(Action<?, ?> action) {
         var provider = ApplicationOuterClass.Provider.newBuilder()
                 .setReceipt(Schemas.schema(action.receiptType()))
                 .setTimeoutMs(action.timeoutMillis())
                 .setLookupMs(action.lookupMillis())
+                .setUpdate(action.isUpdatable())
                 .setUndo(action.isUndoable())
                 .setCompensate(action.isCompensable());
         if (action.rules().declared()) {
             provider.setRules(settings(action.rules()));
         }
-        return ApplicationOuterClass.Action.newBuilder()
-                .setName(action.name())
-                .setTarget(Schemas.schema(action.targetType()))
-                .setIdentity(action.key().identity())
-                .setProvider(provider)
-                .build();
+        return provider.build();
+    }
+
+    private static ApplicationOuterClass.Observable observable(Observable<?, ?> observable) {
+        var out = ApplicationOuterClass.Observable.newBuilder()
+                .setName(observable.name())
+                .setVersion(observable.version())
+                .setArgs(Schemas.arguments(observable.inputType()))
+                .setResult(Schemas.schema(observable.outputType()))
+                .setTimeoutMs(observable.timeoutMillis())
+                .setTtlMs(observable.ttlMillis());
+        if (observable.rules().declared()) {
+            out.setRules(settings(observable.rules()));
+        }
+        return out.build();
     }
 
     private static ApplicationOuterClass.RuleSettings settings(RuleSet rules) {

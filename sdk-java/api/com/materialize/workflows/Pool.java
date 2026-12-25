@@ -27,9 +27,9 @@ public final class Pool implements RuleSource {
     private final String priceField;
     private final long windowMillis;
     private final boolean reusable;
-    private final Definition sampler;
+    private final Observable<String, Long> sampler;
 
-    private Pool(Builder builder, Definition sampler) {
+    private Pool(Builder builder, Observable<String, Long> sampler) {
         this.name = builder.name;
         this.over = builder.over;
         this.limitField = builder.limitField;
@@ -66,14 +66,14 @@ public final class Pool implements RuleSource {
 
     /**
      * Defines a pool for which a provider says how much is left. It only works with an allocation that a
-     * provider applies.
+     * provider {@linkplain Action.AllocationBuilder#appliedBy(Action) applies}.
      *
      * @param name the portable name
-     * @param sampler an observable from a text key to the integer that is left. It has a time to live and no
-     *     rules
+     * @param sampler answers how much of a key is left. It has a {@linkplain Observable.Builder#ttl time to
+     *     live} and no rules
      * @return the definition
      */
-    public static Pool sampled(String name, Definition sampler) {
+    public static Pool sampled(String name, Observable<String, Long> sampler) {
         var builder = builder(name);
         return new Pool(builder, builder.present("an observable", sampler));
     }
@@ -204,7 +204,7 @@ public final class Pool implements RuleSource {
     }
 
     /** The observable that says what is left, or null. */
-    Definition sampler() {
+    Observable<String, Long> sampler() {
         return sampler;
     }
 

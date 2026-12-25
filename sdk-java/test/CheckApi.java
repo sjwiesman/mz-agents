@@ -20,7 +20,7 @@ import java.util.stream.Stream;
  */
 final class CheckApi {
     private static final String API = "com.materialize.workflows";
-    private static final Pattern QUALIFIED = Pattern.compile("((?:[a-z_]\\w*\\.)+)[A-Z]\\w*");
+    private static final Pattern QUALIFIED = Pattern.compile("(?<![\\w$.])((?:[a-z_]\\w*\\.)+)[A-Z]\\w*");
 
     public static void main(String[] args) throws Exception {
         var module = ModuleFinder.of(Path.of(args[0])).find(API).orElseThrow();

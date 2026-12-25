@@ -10,7 +10,8 @@ package com.materialize.workflows;
  * <p>Every step keeps its own result. If something that a step read changes, that step runs again, and
  * later ones only if their state differs. A plain Java loop in a handler starts over each time.
  *
- * <p>A workflow lists it in {@link Workflow.Builder#loops} and runs it with {@link WorkflowContext#loop}.
+ * <p>A workflow, a compute, a tool or another loop lists it in {@code loops} and runs it with
+ * {@link WorkflowContext#loop}.
  *
  * @param <S> the state
  * @param <I> the input, which is the same for every step
@@ -98,7 +99,7 @@ public final class Loop<S, I> implements Definition {
         /**
          * Grants reads of these views.
          *
-         * @param views what a step passes to {@link WorkflowContext#read}
+         * @param views what a step passes to {@link WorkflowContext#read(View, String)}
          * @return this builder
          */
         public Builder<S, I> reads(View<?>... views) {
@@ -107,9 +108,31 @@ public final class Loop<S, I> implements Definition {
         }
 
         /**
+         * Grants reads of the results of these workflows.
+         *
+         * @param workflows what a step passes to {@link WorkflowContext#read(Workflow, String)}
+         * @return this builder
+         */
+        public Builder<S, I> reads(Workflow<?, ?>... workflows) {
+            grants.reads(workflows);
+            return this;
+        }
+
+        /**
+         * Grants reads of the results of these decisions.
+         *
+         * @param decisions what a step passes to {@link WorkflowContext#read(Decision, String)}
+         * @return this builder
+         */
+        public Builder<S, I> reads(Decision<?, ?>... decisions) {
+            grants.reads(decisions);
+            return this;
+        }
+
+        /**
          * Grants calls of these computes.
          *
-         * @param computes what a step passes to {@link WorkflowContext#call}
+         * @param computes what a step passes to {@link WorkflowContext#call(Compute, Object)}
          * @return this builder
          */
         public Builder<S, I> calls(Compute<?, ?>... computes) {
@@ -118,13 +141,60 @@ public final class Loop<S, I> implements Definition {
         }
 
         /**
-         * Grants requests for these actions. The workflow that runs the loop lists them too.
+         * Grants questions to these observables.
+         *
+         * @param observables what a step passes to {@link WorkflowContext#call(Observable, Object)}
+         * @return this builder
+         */
+        public Builder<S, I> observes(Observable<?, ?>... observables) {
+            grants.observes(observables);
+            return this;
+        }
+
+        /**
+         * Grants runs of these other loops.
+         *
+         * @param loops what a step passes to {@link WorkflowContext#loop}
+         * @return this builder
+         */
+        public Builder<S, I> loops(Loop<?, ?>... loops) {
+            grants.calls(loops);
+            return this;
+        }
+
+        /**
+         * Grants runs of these agents.
+         *
+         * @param agents what a step passes to {@link WorkflowContext#run}
+         * @return this builder
+         */
+        public Builder<S, I> agents(Agent<?, ?>... agents) {
+            grants.calls(agents);
+            return this;
+        }
+
+        /**
+         * Grants requests for these actions. Whatever runs the loop lists them too.
          *
          * @param actions what a step, or anything it calls, passes to {@link WorkflowContext#commit}
          * @return this builder
          */
         public Builder<S, I> commits(Action<?, ?>... actions) {
             grants.commits(actions);
+            return this;
+        }
+
+        /**
+         * Grants holds of these actions. Whatever runs the loop lists them too. To make a hold permanent, list
+         * its action in commits as well.
+         *
+         * @param actions what a step, or anything it calls, passes to {@link WorkflowContext#maintain}. Each
+         *     is {@linkplain Action.Builder#undoable undoable} or an allocation
+         * @return this builder
+         * @throws IllegalArgumentException if an action cannot be undone
+         */
+        public Builder<S, I> maintains(Action<?, ?>... actions) {
+            grants.maintains(actions);
             return this;
         }
 

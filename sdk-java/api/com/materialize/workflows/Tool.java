@@ -151,7 +151,7 @@ public final class Tool<A, R> {
         /**
          * Grants reads of these views.
          *
-         * @param views what the handler passes to {@link WorkflowContext#read}
+         * @param views what the handler passes to {@link WorkflowContext#read(View, String)}
          * @return this builder
          */
         public Builder<A, R> reads(View<?>... views) {
@@ -160,9 +160,31 @@ public final class Tool<A, R> {
         }
 
         /**
+         * Grants reads of the results of these workflows.
+         *
+         * @param workflows what the handler passes to {@link WorkflowContext#read(Workflow, String)}
+         * @return this builder
+         */
+        public Builder<A, R> reads(Workflow<?, ?>... workflows) {
+            grants.reads(workflows);
+            return this;
+        }
+
+        /**
+         * Grants reads of the results of these decisions.
+         *
+         * @param decisions what the handler passes to {@link WorkflowContext#read(Decision, String)}
+         * @return this builder
+         */
+        public Builder<A, R> reads(Decision<?, ?>... decisions) {
+            grants.reads(decisions);
+            return this;
+        }
+
+        /**
          * Grants calls of these computes.
          *
-         * @param computes what the handler passes to {@link WorkflowContext#call}
+         * @param computes what the handler passes to {@link WorkflowContext#call(Compute, Object)}
          * @return this builder
          */
         public Builder<A, R> calls(Compute<?, ?>... computes) {
@@ -171,7 +193,40 @@ public final class Tool<A, R> {
         }
 
         /**
-         * Grants requests for these actions. The workflow that runs the agent lists them too.
+         * Grants questions to these observables. If one has no answer, the model hears why.
+         *
+         * @param observables what the handler passes to {@link WorkflowContext#call(Observable, Object)}
+         * @return this builder
+         */
+        public Builder<A, R> observes(Observable<?, ?>... observables) {
+            grants.observes(observables);
+            return this;
+        }
+
+        /**
+         * Grants runs of these loops.
+         *
+         * @param loops what the handler passes to {@link WorkflowContext#loop}
+         * @return this builder
+         */
+        public Builder<A, R> loops(Loop<?, ?>... loops) {
+            grants.calls(loops);
+            return this;
+        }
+
+        /**
+         * Grants runs of these other agents.
+         *
+         * @param agents what the handler passes to {@link WorkflowContext#run}
+         * @return this builder
+         */
+        public Builder<A, R> agents(Agent<?, ?>... agents) {
+            grants.calls(agents);
+            return this;
+        }
+
+        /**
+         * Grants requests for these actions. Whatever runs the agent lists them too.
          *
          * <p>One run can ask for each key once. The same request again gets the first answer.
          *
@@ -180,6 +235,23 @@ public final class Tool<A, R> {
          */
         public Builder<A, R> commits(Action<?, ?>... actions) {
             grants.commits(actions);
+            return this;
+        }
+
+        /**
+         * Grants holds of these actions. Whatever runs the agent lists them too. To make a hold permanent, list
+         * its action in commits as well.
+         *
+         * <p>One run can ask for each key once, with one target. If the model can try several, put its choice
+         * in the key.
+         *
+         * @param actions what the handler, or anything it calls, passes to {@link WorkflowContext#maintain}.
+         *     Each is {@linkplain Action.Builder#undoable undoable} or an allocation
+         * @return this builder
+         * @throws IllegalArgumentException if an action cannot be undone
+         */
+        public Builder<A, R> maintains(Action<?, ?>... actions) {
+            grants.maintains(actions);
             return this;
         }
 

@@ -23,6 +23,9 @@ public final class RuleTest {
     private static final Counter STRIKES = Counter.of("strikes");
     private static final Counter FAILURES = Counter.of("failures", Duration.ofSeconds(10));
 
+    private static final Observable<String, Long> SEATS_LEFT =
+            Observable.builder("seats_left", String.class, Long.class).ttl(Duration.ofSeconds(5)).build();
+
     private RuleTest() {}
 
     static void run() {
@@ -56,13 +59,12 @@ public final class RuleTest {
         pool(
                 "{'name':'value','live':{'view':'app.stock','fixed':0,'price_field':'unit_price'}}",
                 Pool.builder("value").over(STOCK).price("unit_price").build());
-        // Only the name of the sampler matters here. The core checks what it is.
-        Pool sampled = Pool.sampled("seats", STRIKES);
-        pool("{'name':'seats','sampled_by':'strikes'}", sampled);
+        Pool sampled = Pool.sampled("seats", SEATS_LEFT);
+        pool("{'name':'seats','sampled_by':'seats_left'}", sampled);
 
         equal(List.of(), CREDIT.dependencies());
         equal(List.of(STOCK), UNITS.dependencies());
-        equal(List.of(STRIKES), sampled.dependencies());
+        equal(List.of(SEATS_LEFT), sampled.dependencies());
 
         var builder = Pool.builder("p").limit(1);
         var before = builder.build();

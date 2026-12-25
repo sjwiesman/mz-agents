@@ -8,7 +8,7 @@ package com.materialize.workflows;
  * definitions, so refer to the constant instead of building it again.
  */
 public sealed interface Definition
-        permits RuleSource, Action, Compute, Workflow, Decision, Loop, Saga, Agent, Model {
+        permits RuleSource, Action, Compute, Workflow, Decision, Loop, Saga, Agent, Model, Observable {
     /**
      * The portable name. Workers in every language and the runtime use it.
      *

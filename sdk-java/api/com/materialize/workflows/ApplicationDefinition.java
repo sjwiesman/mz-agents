@@ -24,6 +24,7 @@ public final class ApplicationDefinition {
     private final SortedMap<String, Definition> functions = new TreeMap<>(Checks.CODE_POINTS);
     private final SortedMap<String, Model> models = new TreeMap<>(Checks.CODE_POINTS);
     private final SortedMap<String, Action<?, ?>> actions = new TreeMap<>(Checks.CODE_POINTS);
+    private final SortedMap<String, Observable<?, ?>> observables = new TreeMap<>(Checks.CODE_POINTS);
     private final SortedMap<String, Pool> pools = new TreeMap<>(Checks.CODE_POINTS);
     private final SortedMap<String, Counter> counters = new TreeMap<>(Checks.CODE_POINTS);
 
@@ -127,6 +128,10 @@ public final class ApplicationDefinition {
         return Collections.unmodifiableCollection(actions.values());
     }
 
+    Collection<Observable<?, ?>> observables() {
+        return Collections.unmodifiableCollection(observables.values());
+    }
+
     Collection<Pool> pools() {
         return Collections.unmodifiableCollection(pools.values());
     }
@@ -143,6 +148,7 @@ public final class ApplicationDefinition {
             case Counter _ -> counters;
             case Action<?, ?> _ -> actions;
             case Model _ -> models;
+            case Observable<?, ?> _ -> observables;
             case Compute<?, ?> _, Workflow<?, ?> _, Decision<?, ?> _, Loop<?, ?> _, Saga<?, ?> _, Agent<?, ?> _ ->
                 functions;
         };
@@ -162,6 +168,9 @@ public final class ApplicationDefinition {
             case Action<?, ?> action -> {
                 if (Checks.add(toString(), actions, action)) {
                     action.rules().sources().forEach(this::add);
+                    if (action.appliedBy() != null) {
+                        add(action.appliedBy());
+                    }
                 }
             }
             case Compute<?, ?> compute -> {
@@ -202,12 +211,23 @@ public final class ApplicationDefinition {
                     }
                 }
             }
-            case Model model -> Checks.add(toString(), models, model);
+            case Model model -> {
+                if (Checks.add(toString(), models, model)) {
+                    model.rules().sources().forEach(this::add);
+                }
+            }
+            case Observable<?, ?> observable -> {
+                if (Checks.add(toString(), observables, observable)) {
+                    observable.rules().sources().forEach(this::add);
+                }
+            }
         }
     }
 
     private void add(Grants grants) {
         grants.views().forEach(this::add);
+        grants.outputs().forEach(this::add);
+        grants.observes().forEach(this::add);
         grants.calls().forEach(this::add);
         grants.actions().forEach(this::add);
         grants.holds().forEach(this::add);

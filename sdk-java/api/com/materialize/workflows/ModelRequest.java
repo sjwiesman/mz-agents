@@ -76,6 +76,43 @@ public record ModelRequest(
                         .toList());
     }
 
+    /** Writes the request as {@link #read} takes it, but outside of the array. */
+    String write() {
+        return Json.object(
+                "account", Json.quote(account),
+                "agent", Json.quote(agent),
+                "history", Json.array(history.stream().map(ModelRequest::write).toArray(String[]::new)),
+                "instructions", Json.quote(instructions),
+                "output", Json.valid(outputSchemaJson),
+                "prompt", Json.quote(prompt),
+                "tools", Json.array(tools.stream().map(ModelRequest::write).toArray(String[]::new)));
+    }
+
+    private static String write(Exchange exchange) {
+        return Json.object(
+                "note", Json.quote(exchange.note()),
+                "reply", exchange.reply().json(),
+                "results",
+                        Json.array(exchange.results().stream()
+                                .map(ModelRequest::write)
+                                .toArray(String[]::new)));
+    }
+
+    private static String write(ToolResult result) {
+        return Json.object(
+                "content", Json.valid(result.contentJson()),
+                "error", Boolean.toString(result.error()),
+                "id", Json.quote(result.id()),
+                "tool", Json.quote(result.tool()));
+    }
+
+    private static String write(ToolSpec tool) {
+        return Json.object(
+                "description", Json.quote(tool.description()),
+                "name", Json.quote(tool.name()),
+                "parameters", Json.valid(tool.parametersSchemaJson()));
+    }
+
     private static ToolSpec tool(String json) {
         var tool = Json.members(json);
         return new ToolSpec(Json.text(tool.get("name")), Json.text(tool.get("description")), tool.get("parameters"));

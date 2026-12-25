@@ -111,7 +111,7 @@ public final class DefinitionTest {
 
         Rule small = Rule.require(Amount.of(3).atMost(5));
         app.bind(pay).rules(_ -> List.of(small));
-        equal(List.of(small), new Callbacks.Provider<>(pay, null, null, null, null, _ -> List.of(small)).rules("A"));
+        equal(List.of(small), new Callbacks.Provider<>(pay, null, null, null, null, null, _ -> List.of(small)).rules("A"));
     }
 
     private static void ruleGrants() {
@@ -128,7 +128,7 @@ public final class DefinitionTest {
     }
 
     private static List<Rule> evaluate(Action<String, String> action, Rule rule) {
-        return new Callbacks.Provider<>(action, null, null, null, null, _ -> List.of(rule)).rules("A");
+        return new Callbacks.Provider<>(action, null, null, null, null, null, _ -> List.of(rule)).rules("A");
     }
 
     private static void places() {

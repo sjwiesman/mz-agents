@@ -10,7 +10,7 @@ package com.materialize.workflows;
  * <p>It shares only {@code Exception} with {@link EffectUnknownException}. A fallback in
  * {@code catch (Exception e)} would run for both and could do the work twice.
  */
-public final class EffectRefusedException extends Exception {
+public sealed class EffectRefusedException extends Exception permits ObservationFailedException {
     private static final long serialVersionUID = 1L;
 
     /**

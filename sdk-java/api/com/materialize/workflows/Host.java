@@ -20,7 +20,7 @@ interface Host extends WorkflowContext {
     /** Starts a plan of the core. */
     Plan plan(String machine, String start);
 
-    /** Calls a function by name, as {@link #call} does. */
+    /** Calls a function by name, as {@link #call(Compute, Object)} does. */
     String invoke(String function, String arguments);
 
     /** Commits an action and returns the handle. */

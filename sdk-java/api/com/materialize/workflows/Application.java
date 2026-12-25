@@ -61,6 +61,12 @@ public final class Application {
         return handler;
     }
 
+    private static void limited(Definition definition, RuleSet rules) {
+        if (!rules.declared()) {
+            throw new IllegalStateException(definition + ": declare limitedBy to bind rules");
+        }
+    }
+
     /** Collects the code of one application. */
     public static final class Builder {
         private final ApplicationDefinition definition;
@@ -71,6 +77,7 @@ public final class Application {
         private final Map<Definition, SagaBinding<?, ?>> sagas = new IdentityHashMap<>();
         private final Map<Definition, AgentBinding<?, ?>> agents = new IdentityHashMap<>();
         private final Map<Definition, ModelBinding> models = new IdentityHashMap<>();
+        private final Map<Definition, ObservableBinding<?, ?>> observables = new IdentityHashMap<>();
 
         private Builder(ApplicationDefinition definition) {
             this.definition = definition;
@@ -192,6 +199,22 @@ public final class Application {
         }
 
         /**
+         * Binds the code of an observable.
+         *
+         * @param observable an observable of this application
+         * @param <I> the input
+         * @param <R> the answer
+         * @return where to put its handler and its rules
+         * @throws IllegalArgumentException if the application does not have this definition
+         */
+        @SuppressWarnings("unchecked") // The map has the binding of an observable under that observable.
+        public <I, R> ObservableBinding<I, R> bind(Observable<I, R> observable) {
+            known(observable);
+            return (ObservableBinding<I, R>)
+                    observables.computeIfAbsent(observable, _ -> new ObservableBinding<>(observable));
+        }
+
+        /**
          * Checks that everything has the code it needs.
          *
          * @return the application, which later changes to this builder do not affect
@@ -222,13 +245,23 @@ public final class Application {
                     }
                 }
             }
-            var boundModels = new HashMap<String, ModelHandler>();
+            var observers = new HashMap<String, Callbacks.Observer<?, ?, ?>>();
+            var starts = new ArrayList<Runnable>();
+            for (Observable<?, ?> observable : definition.observables()) {
+                ObservableBinding<?, ?> binding = bind(observable);
+                binding.check(problems);
+                observers.put(observable.name(), binding.callback());
+                if (binding.start != null) {
+                    starts.add(binding.start);
+                }
+            }
             for (Model model : definition.models()) {
                 ModelBinding binding = bind(model);
-                if (binding.handler == null) {
-                    problems.add(model + " needs reply");
+                binding.check(problems);
+                observers.put(model.name(), binding.callback());
+                if (binding.start != null) {
+                    starts.add(binding.start);
                 }
-                boundModels.put(model.name(), binding.handler);
             }
             var boundActions = new HashMap<String, Callbacks.Provider<?, ?>>();
             for (Action<?, ?> action : definition.actions()) {
@@ -240,7 +273,8 @@ public final class Application {
                 throw new IllegalStateException(definition + ": " + String.join(", ", problems));
             }
             return new Application(
-                    definition, new Callbacks(boundFunctions, boundDecisions, boundActions, generated, boundModels));
+                    definition,
+                    new Callbacks(boundFunctions, boundDecisions, boundActions, generated, observers, starts));
         }
 
         @SuppressWarnings("unchecked") // The map has the binding of a function under that function.
@@ -327,9 +361,7 @@ public final class Application {
          * @throws IllegalStateException if it is set already or the definition has no limitedBy
          */
         public DecisionBinding<I, O> rules(Policy<I> policy) {
-            if (!definition.rules().declared()) {
-                throw new IllegalStateException(definition + ": declare limitedBy to bind rules");
-            }
+            limited(definition, definition.rules());
             this.policy = once(definition, "rules", this.policy, policy);
             return this;
         }
@@ -469,36 +501,207 @@ public final class Application {
         }
     }
 
-    /** The code that asks a model. */
+    /**
+     * The code that asks a model. Set {@link #reply} or {@link #replyMeasured}, and {@link #rules} exactly if
+     * the definition has limitedBy. The order does not matter.
+     */
     public static final class ModelBinding {
         private final Model definition;
-        private ModelHandler handler;
+        private MeasuredModelHandler handler;
+        private Policy<Turn> policy;
+        private Runnable start;
 
         private ModelBinding(Model definition) {
             this.definition = definition;
         }
 
         /**
-         * Sets the code that asks the provider.
+         * Binds an adapter and starts its client when a worker starts.
+         *
+         * @param adapter a provider with the settings used to define this model
+         * @return this binding
+         * @throws IllegalArgumentException if the version or token limit differs
+         * @throws IllegalStateException if a handler or startup hook is already bound
+         */
+        public ModelBinding adapter(ModelAdapter adapter) {
+            if (!definition.version().equals(adapter.version()) || definition.maxTokens() != adapter.maxTokens()) {
+                throw new IllegalArgumentException(definition + " has different provider settings");
+            }
+            if (handler != null || start != null) {
+                throw new IllegalStateException(definition + " already has a reply handler or startup hook");
+            }
+            return replyMeasured(adapter).start(() -> {
+                try {
+                    adapter.start();
+                } catch (Exception failure) {
+                    if (failure instanceof InterruptedException) {
+                        Thread.currentThread().interrupt();
+                    }
+                    throw new IllegalStateException("could not start " + definition, failure);
+                }
+            });
+        }
+
+        /**
+         * Sets the code that asks the provider. It reports no usage, so an estimate that the rules took stays
+         * spent.
          *
          * @param handler calls the service
+         * @return this binding
          * @throws IllegalStateException if it is set already
          */
-        public void reply(ModelHandler handler) {
+        public ModelBinding reply(ModelHandler handler) {
+            return replyMeasured(handler == null ? null : request -> Measured.unreported(handler.reply(request)));
+        }
+
+        /**
+         * Sets the code that asks the provider and reports the tokens that it counted.
+         *
+         * @param handler calls the service
+         * @return this binding
+         * @throws IllegalStateException if it is set already
+         */
+        public ModelBinding replyMeasured(MeasuredModelHandler handler) {
             this.handler = once(definition, "reply", this.handler, handler);
+            return this;
+        }
+
+        /**
+         * Sets the policy of a turn, which all agents with this model share. A turn waits until its rules
+         * pass, so use {@link Rule#waitFor} and not {@link Rule#require}.
+         *
+         * @param policy says what each turn needs and takes, usually an estimate of {@link Turn#bound}
+         * @return this binding
+         * @throws IllegalStateException if it is set already or the definition has no limitedBy
+         */
+        public ModelBinding rules(Policy<Turn> policy) {
+            limited(definition, definition.rules());
+            this.policy = once(definition, "rules", this.policy, policy);
+            return this;
+        }
+
+        /**
+         * Sets code that prepares the client, so that a missing credential fails at once. Each worker runs it
+         * before it connects, so it can run more than once.
+         *
+         * @param start builds the client. What it throws ends the worker
+         * @return this binding
+         * @throws IllegalStateException if it is set already
+         */
+        public ModelBinding start(Runnable start) {
+            this.start = once(definition, "start", this.start, start);
+            return this;
+        }
+
+        private void check(List<String> problems) {
+            if (handler == null) {
+                problems.add(definition + " needs reply");
+            }
+            if (policy == null && definition.rules().declared()) {
+                problems.add(definition + " needs rules");
+            }
+        }
+
+        private Callbacks.Consulted callback() {
+            return new Callbacks.Consulted(definition, handler, policy);
         }
     }
 
     /**
-     * The code of an action. Set {@link #apply}, and {@link #rules}, {@link #lookup}, {@link #undo} and
-     * {@link #compensate} exactly if the definition declares them. The order does not matter.
+     * The code of an observable. Set {@link #handle} or {@link #handleMeasured}, and {@link #rules} exactly if
+     * the definition has limitedBy. The order does not matter.
+     *
+     * @param <I> the input
+     * @param <R> the answer
+     */
+    public static final class ObservableBinding<I, R> {
+        private final Observable<I, R> definition;
+        private MeasuredObservationHandler<I, R> handler;
+        private Policy<I> policy;
+        private Runnable start;
+
+        private ObservableBinding(Observable<I, R> definition) {
+            this.definition = definition;
+        }
+
+        /**
+         * Sets the code that asks the service. It reports no usage, so an estimate that the rules took stays
+         * spent.
+         *
+         * @param handler calls the service
+         * @return this binding
+         * @throws IllegalStateException if it is set already
+         */
+        public ObservableBinding<I, R> handle(ObservationHandler<I, R> handler) {
+            return handleMeasured(handler == null ? null : input -> Measured.unreported(handler.handle(input)));
+        }
+
+        /**
+         * Sets the code that asks the service and reports what the call used.
+         *
+         * @param handler calls the service
+         * @return this binding
+         * @throws IllegalStateException if it is set already
+         */
+        public ObservableBinding<I, R> handleMeasured(MeasuredObservationHandler<I, R> handler) {
+            this.handler = once(definition, "handle", this.handler, handler);
+            return this;
+        }
+
+        /**
+         * Sets the policy of a call. The call waits until its rules pass, so use {@link Rule#waitFor} and not
+         * {@link Rule#require}.
+         *
+         * @param policy says what each input needs and takes
+         * @return this binding
+         * @throws IllegalStateException if it is set already or the definition has no limitedBy
+         */
+        public ObservableBinding<I, R> rules(Policy<I> policy) {
+            limited(definition, definition.rules());
+            this.policy = once(definition, "rules", this.policy, policy);
+            return this;
+        }
+
+        /**
+         * Sets code that prepares the client, so that a missing credential fails at once. Each worker runs it
+         * before it connects, so it can run more than once.
+         *
+         * @param start builds the client. What it throws ends the worker
+         * @return this binding
+         * @throws IllegalStateException if it is set already
+         */
+        public ObservableBinding<I, R> start(Runnable start) {
+            this.start = once(definition, "start", this.start, start);
+            return this;
+        }
+
+        private void check(List<String> problems) {
+            if (handler == null) {
+                problems.add(definition + " needs handle");
+            }
+            if (policy == null && definition.rules().declared()) {
+                problems.add(definition + " needs rules");
+            }
+        }
+
+        private Callbacks.Asked<I, R> callback() {
+            return new Callbacks.Asked<>(definition, handler, policy);
+        }
+    }
+
+    /**
+     * The code of an action. Set {@link #apply} or {@link #applyMeasured}, and {@link #rules},
+     * {@link #update}, {@link #lookup}, {@link #undo} and {@link #compensate} exactly if the definition
+     * declares them. An {@linkplain Action#allocation allocation} has rules and nothing else. The order does
+     * not matter.
      *
      * @param <T> the target
      * @param <R> the receipt
      */
     public static final class ActionBinding<T, R> {
         private final Action<T, R> definition;
-        private ActionHandler<T, R> apply;
+        private MeasuredActionHandler<T, R> apply;
+        private MeasuredUpdateHandler<T, R> update;
         private ActionHandler<T, R> lookup;
         private CompensationHandler<R> compensate;
         private UndoHandler<R> undo;
@@ -509,14 +712,61 @@ public final class Application {
         }
 
         /**
-         * Sets the code that makes the change.
+         * Sets the code that makes the change. It reports no usage, so an estimate that the rules took stays
+         * spent.
          *
          * @param handler calls the service
          * @return this binding
-         * @throws IllegalStateException if it is set already
+         * @throws IllegalStateException if it is set already or the definition is an allocation
          */
         public ActionBinding<T, R> apply(ActionHandler<T, R> handler) {
+            return applyMeasured(
+                    handler == null
+                            ? null
+                            : (request, target) -> Measured.unreported(handler.handle(request, target)));
+        }
+
+        /**
+         * Sets the code that makes the change and reports what the call used.
+         *
+         * @param handler calls the service
+         * @return this binding
+         * @throws IllegalStateException if it is set already or the definition is an allocation
+         */
+        public ActionBinding<T, R> applyMeasured(MeasuredActionHandler<T, R> handler) {
+            external("apply");
             apply = once(definition, "apply", apply, handler);
+            return this;
+        }
+
+        /**
+         * Sets the code that changes a hold when its target changes and its key does not.
+         *
+         * @param handler calls the service with the latest receipt and the new target
+         * @return this binding
+         * @throws IllegalStateException if it is set already or the definition is not updatable
+         */
+        public ActionBinding<T, R> update(UpdateHandler<T, R> handler) {
+            return updateMeasured(
+                    handler == null
+                            ? null
+                            : (request, receipt, target) ->
+                                    Measured.unreported(handler.handle(request, receipt, target)));
+        }
+
+        /**
+         * Sets the code that changes a hold, like {@link #update}, and reports what the call used.
+         *
+         * @param handler calls the service with the latest receipt and the new target
+         * @return this binding
+         * @throws IllegalStateException if it is set already or the definition is not updatable
+         */
+        public ActionBinding<T, R> updateMeasured(MeasuredUpdateHandler<T, R> handler) {
+            external("update");
+            if (!definition.isUpdatable()) {
+                throw new IllegalStateException(definition + ": declare updatable to bind an update");
+            }
+            update = once(definition, "update", update, handler);
             return this;
         }
 
@@ -529,6 +779,7 @@ public final class Application {
          * @throws IllegalStateException if it is set already or the definition has no lookupEvery
          */
         public ActionBinding<T, R> lookup(ActionHandler<T, R> handler) {
+            external("lookup");
             if (definition.lookupMillis() == 0) {
                 throw new IllegalStateException(definition + ": declare lookupEvery to bind a lookup");
             }
@@ -537,13 +788,15 @@ public final class Application {
         }
 
         /**
-         * Sets the code that reverses the action for a {@link Saga}.
+         * Sets the code that reverses the action for a {@link Saga}. For an action that is only undoable, a
+         * saga uses {@link #undo}.
          *
          * @param handler calls the service with the receipt
          * @return this binding
          * @throws IllegalStateException if it is set already or the definition is not compensable
          */
         public ActionBinding<T, R> compensate(CompensationHandler<R> handler) {
+            external("compensate");
             if (!definition.isCompensable()) {
                 throw new IllegalStateException(definition + ": declare compensable to bind a compensation");
             }
@@ -559,6 +812,7 @@ public final class Application {
          * @throws IllegalStateException if it is set already or the definition is not undoable
          */
         public ActionBinding<T, R> undo(UndoHandler<R> handler) {
+            external("undo");
             if (!definition.isUndoable()) {
                 throw new IllegalStateException(definition + ": declare undoable to bind an undo");
             }
@@ -574,16 +828,25 @@ public final class Application {
          * @throws IllegalStateException if it is set already or the definition has no limitedBy
          */
         public ActionBinding<T, R> rules(Policy<T> policy) {
-            if (!definition.rules().declared()) {
-                throw new IllegalStateException(definition + ": declare limitedBy to bind rules");
-            }
+            limited(definition, definition.rules());
             this.policy = once(definition, "rules", this.policy, policy);
             return this;
         }
 
+        /** Rejects a handler of an allocation, which the runtime carries out itself. */
+        private void external(String what) {
+            if (definition.isAllocation()) {
+                throw new IllegalStateException(definition + ": an allocation has rules and no " + what);
+            }
+        }
+
         private void check(List<String> problems) {
-            if (apply == null) {
+            boolean external = !definition.isAllocation();
+            if (apply == null && external) {
                 problems.add(definition + " needs apply");
+            }
+            if (update == null && definition.isUpdatable()) {
+                problems.add(definition + " needs update");
             }
             if (lookup == null && definition.lookupMillis() > 0) {
                 problems.add(definition + " needs lookup");
@@ -591,7 +854,7 @@ public final class Application {
             if (compensate == null && definition.isCompensable()) {
                 problems.add(definition + " needs compensate");
             }
-            if (undo == null && definition.isUndoable()) {
+            if (undo == null && definition.isUndoable() && external) {
                 problems.add(definition + " needs undo");
             }
             if (policy == null && definition.rules().declared()) {
@@ -600,7 +863,7 @@ public final class Application {
         }
 
         private Callbacks.Provider<T, R> callback() {
-            return new Callbacks.Provider<>(definition, apply, lookup, compensate, undo, policy);
+            return new Callbacks.Provider<>(definition, apply, update, lookup, compensate, undo, policy);
         }
     }
 }
