@@ -194,12 +194,6 @@ public final class JsonTest {
         for (String field : new String[] {"at", "ratio", "unit_price", "weight"}) {
             equal(true, problems.stream().anyMatch(problem -> problem.startsWith(field + ": expected ")));
         }
-
-        equal("{\"type\":\"number\"}", Json.schema(ValueType.Scalar.NUMBER));
-        equal("{\"format\":\"date-time\",\"type\":\"string\"}", Json.schema(ValueType.Scalar.TIMESTAMP));
-        equal(
-                "{\"pattern\":\"^-?(0|[1-9][0-9]*)(\\\\.[0-9]+)?$\",\"type\":\"string\"}",
-                Json.schema(ValueType.Scalar.DECIMAL));
     }
 
     private static void canonical() {

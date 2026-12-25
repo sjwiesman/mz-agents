@@ -299,19 +299,6 @@ public final class ValuesTest {
     }
 
     private static void models() {
-        String line = "{\"additionalProperties\":false,\"properties\":{\"sku\":{\"type\":\"string\"},\"units\":"
-                + "{\"maximum\":2147483647,\"minimum\":-2147483648,\"type\":\"integer\"}},"
-                + "\"required\":[\"sku\",\"units\"],\"type\":\"object\"}";
-        equal(line, Json.schema(ValueType.of("x", Line.class)));
-        equal(
-                "{\"$defs\":{\"Tree\":TREE},\"additionalProperties\":false,PROPERTIES}"
-                        .replace("TREE", "{\"additionalProperties\":false,PROPERTIES}")
-                        .replace("PROPERTIES", "\"properties\":{\"children\":{\"items\":{\"$ref\":\"#/$defs/Tree\"},"
-                                + "\"type\":\"array\"},\"name\":{\"type\":\"string\"}},"
-                                + "\"required\":[\"children\",\"name\"],\"type\":\"object\""),
-                Json.schema(ValueType.of("x", Tree.class)));
-        equal("{\"items\":{},\"type\":\"array\"}", Json.schema(ValueType.of("x", Object[].class)));
-
         var bill = ValueType.of("x", Bill.class);
         equal(List.of(), Json.problems("{\"fallback\":null,\"payment\":{\"iban\":\"D\"}}", bill));
         var problems = Json.problems("{\"fallback\":1,\"payment\":{\"iban\":\"D\",\"note\":10}}", bill);

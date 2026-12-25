@@ -254,7 +254,7 @@ public final class ArgumentsTest {
         var type = ValueType.of("x", Picky.class);
         fails(INVALID, message, () -> Schemas.schema(type));
         fails(INVALID, message, () -> Schemas.type(type));
-        fails(INVALID, message, () -> Json.schema(type));
+        fails(INVALID, message, () -> ModelSchema.output(Picky.class, type));
         fails(INVALID, message, () -> Json.write(new Picky(1), Picky.class));
         fails(INVALID, message, () -> Json.write(new Picky(1), Object.class));
         fails(INVALID, message, () -> Json.read("{\"units\":1}", Picky.class));
@@ -319,7 +319,9 @@ public final class ArgumentsTest {
                 "{\"root\":{\"ref\":\"Nest\"},\"definitions\":[{\"name\":\"Nest\",\"type\":"
                         + list("{\"ref\":\"Nest\"}") + "}]}",
                 schema(Nest.class));
-        equal("{\"maxLength\":12,\"minLength\":1,\"type\":\"string\"}", Json.schema(ValueType.of("x", Sku.class)));
+        equal(
+                "{\"maxLength\":12,\"minLength\":1,\"type\":\"string\"}",
+                ModelSchema.output(Sku.class, ValueType.of("x", Sku.class)));
         Key.self().check("x", ValueType.of("x", Sku.class));
     }
 

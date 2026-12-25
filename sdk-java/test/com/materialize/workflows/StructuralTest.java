@@ -239,8 +239,14 @@ public final class StructuralTest {
         equal(
                 "{\"maxItems\":2,\"minItems\":2,\"prefixItems\":[{\"type\":\"string\"},{\"type\":\"integer\"}],"
                         + "\"type\":\"array\"}",
-                Json.schema(ValueType.of("x", Pair.class)));
-        equal("{\"maxItems\":0,\"minItems\":0,\"type\":\"array\"}", Json.schema(ValueType.of("x", None.class)));
+                model(Pair.class));
+        equal("{\"maxItems\":0,\"minItems\":0,\"type\":\"array\"}", model(None.class));
+        // A recursive tuple is a definition, and its elements refer to it.
+        var node = Json.members(model(Node.class));
+        equal("\"#/$defs/Node\"", node.get("$ref"));
+        equal(
+                "[{\"type\":\"string\"},{\"items\":{\"$ref\":\"#/$defs/Node\"},\"type\":\"array\"}]",
+                Json.members(Json.members(node.get("$defs")).get("Node")).get("prefixItems"));
     }
 
     private static void tupleMistakes() {
@@ -324,9 +330,11 @@ public final class StructuralTest {
                         + "{\"name\":\"rate\",\"type\":{\"literal\":{\"values\":[\"0.5\",\"2.0\"]}}}]}}}",
                 schema(Literals.class));
         var type = ValueType.of("x", Literals.class);
-        String json = Json.schema(type);
-        equal(true, json.contains("\"on\":{\"enum\":[true],\"type\":\"boolean\"}"));
-        equal(true, json.contains("\"rate\":{\"enum\":[0.5,2.0],\"type\":\"number\"}"));
+        // A model gets the values in the order of the source.
+        var properties = Json.members(Json.members(model(Literals.class)).get("properties"));
+        equal("{\"const\":true,\"type\":\"boolean\"}", properties.get("on"));
+        equal("{\"enum\":[2.0,0.5],\"type\":\"number\"}", properties.get("rate"));
+        equal("{\"items\":{\"enum\":[true,false],\"type\":\"boolean\"},\"type\":\"array\"}", properties.get("all"));
         equal(
                 List.of("on: expected one of true", "rate: expected one of 0.5, 2.0"),
                 Json.problems("{\"all\":[],\"on\":false,\"rate\":1.0}", type));
@@ -370,6 +378,10 @@ public final class StructuralTest {
 
     private static String schema(Class<?> type) {
         return Export.json(Schemas.schema(ValueType.of("x", type)));
+    }
+
+    private static String model(Class<?> type) {
+        return ModelSchema.output(type, ValueType.of("x", type));
     }
 
     private static String items(String... items) {

@@ -171,7 +171,7 @@ final class ModelSchema {
                 if (!keys.isEmpty()) {
                     out.put("propertyNames", text(keys));
                 }
-                sizes(out, "Properties", annotated);
+                sizes(out, "Properties", size(annotated));
                 out.put("type", "\"object\"");
             }
             case ParameterizedType list -> list(out, argument(list, annotated, 0), annotated);
@@ -186,18 +186,17 @@ final class ModelSchema {
             case Class<?> plain when plain.isRecord() || plain.isEnum() -> {
                 return definition(plain);
             }
-            case Class<?> plain when plain == BigDecimal.class ->
-                out.put("anyOf", "[{\"type\":\"number\"},{\"type\":\"string\"}]");
             default -> {
                 OneOf oneOf = annotated == null ? null : annotated.getAnnotation(OneOf.class);
                 if (oneOf != null) {
                     literal(out, oneOf);
                 } else {
                     String name = type.getTypeName();
-                    out.putAll(Json.members(Json.schema(
+                    scalar(
+                            out,
                             annotated == null
                                     ? ValueType.of(name, (Class<?>) type)
-                                    : ValueType.of(name, annotated))));
+                                    : ValueType.of(name, annotated));
                 }
             }
         }
@@ -212,17 +211,56 @@ final class ModelSchema {
 
     private static void list(SortedMap<String, String> out, SortedMap<String, String> item, AnnotatedType annotated) {
         out.put("items", text(item));
-        sizes(out, "Items", annotated);
+        sizes(out, "Items", size(annotated));
         out.put("type", "\"array\"");
     }
 
-    private static void sizes(SortedMap<String, String> out, String what, AnnotatedType annotated) {
+    private static ValueType.Size size(AnnotatedType annotated) {
         Length length = annotated == null ? null : annotated.getAnnotation(Length.class);
-        if (length != null && length.min() > 0) {
-            out.put("min" + what, Integer.toString(length.min()));
+        return length == null ? ValueType.Size.ANY : new ValueType.Size(length.min(), length.max());
+    }
+
+    private static void sizes(SortedMap<String, String> out, String what, ValueType.Size size) {
+        if (size.min() > 0) {
+            out.put("min" + what, Integer.toString(size.min()));
         }
-        if (length != null && length.max() != Integer.MAX_VALUE) {
-            out.put("max" + what, Integer.toString(length.max()));
+        if (size.hasMax()) {
+            out.put("max" + what, Integer.toString(size.max()));
+        }
+    }
+
+    /** A type without parts. The others need their Java type, so {@link #schema} writes them. */
+    private static void scalar(SortedMap<String, String> out, ValueType type) {
+        switch (type) {
+            case ValueType.Whole whole -> {
+                if (whole.min() != Long.MIN_VALUE) {
+                    out.put("minimum", Long.toString(whole.min()));
+                }
+                if (whole.max() != Long.MAX_VALUE) {
+                    out.put("maximum", Long.toString(whole.max()));
+                }
+                out.put("type", "\"integer\"");
+            }
+            case ValueType.Text text -> {
+                sizes(out, "Length", text.size());
+                out.put("type", "\"string\"");
+            }
+            case ValueType.Scalar scalar -> {
+                switch (scalar) {
+                    case TEXT -> out.put("type", "\"string\"");
+                    case INTEGER -> out.put("type", "\"integer\"");
+                    case NUMBER -> out.put("type", "\"number\"");
+                    case BOOLEAN -> out.put("type", "\"boolean\"");
+                    case DECIMAL -> out.put("anyOf", "[{\"type\":\"number\"},{\"type\":\"string\"}]");
+                    case TIMESTAMP -> {
+                        out.put("format", "\"date-time\"");
+                        out.put("type", "\"string\"");
+                    }
+                    case NULL -> out.put("type", "\"null\"");
+                    case JSON -> {} // An empty schema accepts everything.
+                }
+            }
+            default -> throw new AssertionError(type);
         }
     }
 
@@ -240,7 +278,7 @@ final class ModelSchema {
         } else {
             out.put("enum", array(values));
         }
-        out.putAll(Json.members(Json.schema(new ValueType.Literal(values).scalar())));
+        scalar(out, new ValueType.Literal(values).scalar());
     }
 
     /** One of several schemas, without unions inside the union. */
@@ -282,6 +320,7 @@ final class ModelSchema {
             body = keywords();
             body.put("maxItems", size);
             body.put("minItems", size);
+            // JSON Schema does not allow an empty list of elements.
             if (!items.isEmpty()) {
                 body.put("prefixItems", array(items));
             }

@@ -4,6 +4,7 @@ import static com.materialize.workflows.Tests.equal;
 import static com.materialize.workflows.Tests.fails;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -94,6 +95,8 @@ public final class ModelSchemaTest {
 
     static void register(Tests tests) {
         tests.test("a model schema has no derived titles unless a type asks for them", ModelSchemaTest::plain);
+        tests.test("a model schema has the form of each scalar", ModelSchemaTest::scalars);
+        tests.test("a model schema has the limits of each component", ModelSchemaTest::limits);
         tests.test("a titled model schema has the form of pydantic", ModelSchemaTest::titled);
         tests.test("a recursive type refers to its definition", ModelSchemaTest::recursive);
         tests.test("a tool can have no arguments", ModelSchemaTest::empty);
@@ -110,8 +113,14 @@ public final class ModelSchemaTest {
     }
 
     private static void plain() {
-        // A flat record has the same schema everywhere, so an application without annotations keeps its artifact.
-        equal(Json.schema(ValueType.of("x", Plain.class)), output(Plain.class));
+        // Every field is required, in the order of the names. There are no titles or definitions.
+        equal(
+                Map.of(
+                        "additionalProperties", "false",
+                        "properties", "{\"boxes\":{\"type\":\"integer\"},\"zone\":{\"type\":\"string\"}}",
+                        "required", "[\"boxes\",\"zone\"]",
+                        "type", "\"object\""),
+                Json.members(output(Plain.class)));
         equal(output(Plain.class), parameters(Plain.class));
         equal(
                 "{\"$defs\":{\"Line\":" + LINE + "},\"additionalProperties\":false,\"properties\":"
@@ -126,6 +135,33 @@ public final class ModelSchemaTest {
         var bill = Json.members(Json.members(output(Bill.class)).get("properties"));
         equal("{\"anyOf\":[{\"$ref\":\"#/$defs/Card\"},{\"$ref\":\"#/$defs/Transfer\"}]}", bill.get("payment"));
         equal("{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"string\"},{\"type\":\"null\"}]}", bill.get("tip"));
+    }
+
+    private static void scalars() {
+        equal("{\"type\":\"string\"}", output(String.class));
+        equal("{\"type\":\"integer\"}", output(long.class));
+        equal("{\"maximum\":2147483647,\"minimum\":-2147483648,\"type\":\"integer\"}", output(int.class));
+        equal("{\"type\":\"number\"}", output(double.class));
+        equal("{\"type\":\"boolean\"}", output(boolean.class));
+        equal("{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"string\"}]}", output(BigDecimal.class));
+        equal("{\"format\":\"date-time\",\"type\":\"string\"}", output(Instant.class));
+        equal("{\"type\":\"null\"}", output(Void.class));
+        // An Object can be any value.
+        equal("{}", output(Object.class));
+        equal("{\"items\":{},\"type\":\"array\"}", output(Object[].class));
+    }
+
+    private static void limits() {
+        var expected = Map.of(
+                "code", "{\"maxLength\":3,\"minLength\":1,\"type\":\"string\"}",
+                "tags", "{\"items\":{\"maxLength\":1,\"type\":\"string\"},\"maxItems\":2,\"type\":\"array\"}",
+                "low", "{\"minimum\":1,\"type\":\"integer\"}",
+                "near", "{\"maximum\":5,\"minimum\":-5,\"type\":\"integer\"}",
+                "letter", "{\"enum\":[\"b\",\"a\"],\"type\":\"string\"}",
+                "size", "{\"enum\":[10,9],\"type\":\"integer\"}",
+                "flags", "{\"additionalProperties\":{\"type\":\"boolean\"},\"minProperties\":1,"
+                        + "\"propertyNames\":{\"maxLength\":2},\"type\":\"object\"}");
+        equal(expected, Json.members(Json.members(output(ValuesTest.Limits.class)).get("properties")));
     }
 
     private static void titled() {
@@ -176,6 +212,19 @@ public final class ModelSchemaTest {
         equal(definitions + "\"$ref\":\"#/$defs/Tree\"}", output(Tree.class));
         // Tool arguments are an object and not a reference.
         equal(definitions + "\"additionalProperties\":false," + body + "\"type\":\"object\"}", parameters(Tree.class));
+
+        // Without titles the definition also rejects other fields.
+        var plain = Json.members(output(ValuesTest.Tree.class));
+        equal("\"#/$defs/Tree\"", plain.get("$ref"));
+        var definition = Json.members(Json.members(plain.get("$defs")).get("Tree"));
+        equal("false", definition.get("additionalProperties"));
+        equal("[\"children\",\"name\"]", definition.get("required"));
+        equal(
+                "{\"items\":{\"$ref\":\"#/$defs/Tree\"},\"type\":\"array\"}",
+                Json.members(definition.get("properties")).get("children"));
+        var arguments = Json.members(parameters(ValuesTest.Tree.class));
+        equal(false, arguments.containsKey("$ref"));
+        equal(definition.get("properties"), arguments.get("properties"));
     }
 
     private static void empty() {

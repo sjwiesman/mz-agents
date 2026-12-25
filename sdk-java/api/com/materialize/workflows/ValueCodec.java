@@ -15,8 +15,8 @@ import java.util.regex.Pattern;
  * <p>No message has the value in it, because that can be private.
  */
 final class ValueCodec {
-    /** The text of a decimal, except that zero has no sign. JSON Schema reads the pattern the same way. */
-    static final Pattern DECIMAL = Pattern.compile("^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$");
+    /** The text of a decimal, except that zero has no sign. */
+    private static final Pattern DECIMAL = Pattern.compile("^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$");
 
     /** Bounds the digits that a short number such as {@code 1e999999999} expands to. */
     private static final int MAX_SCALE = 1000;
